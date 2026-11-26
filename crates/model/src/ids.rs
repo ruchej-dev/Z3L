@@ -87,7 +87,9 @@ impl fmt::Display for MachiningId {
 /// program assigns one. The document names it by the number the library handed out, and the type
 /// lives here rather than in `materials`: a document may name any material the shop owns, and the
 /// render's own base stays free of the document (`AGENTS.md` §3, ADR 0244). The shell converts one
-/// into a `materials::MaterialId` where the two meet (Y7). Zero is not a material.
+/// into a `materials::MaterialId` where the two meet (Y7). A nomenclature record names its own
+/// material the same way — a board, an edge band and a handle alike — so the two halves of a
+/// shop's vocabulary share one type (`docs/domain/nomenclature.md` §7, O16). Zero is not a material.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(transparent)]
 pub struct MaterialRef(NonZeroU32);

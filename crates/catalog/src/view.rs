@@ -5,7 +5,7 @@
 //! §15). The slugs below are the one vocabulary the directory and its readers share; a kind declares
 //! them like any other property, so a workshop's own sheet kind answers the same query.
 
-use model::ItemId;
+use model::{ItemId, MaterialRef};
 use units::Length;
 
 use crate::directory::Directory;
@@ -21,8 +21,8 @@ pub const THICKNESS_SLUG: &str = "thickness";
 pub const WIDTH_SLUG: &str = "width";
 /// The property naming what a record looks like, as the decor's own name: `oak`, `white`.
 ///
-/// A text rather than a colour: a workshop reads its decor by name, and the scene's tint arrives
-/// with the appearance block, which has its own consumer (`§7`).
+/// A text rather than a colour: a workshop reads its decor by name, and the scene's material arrives
+/// from the render's library, which the record names by a reference (`§7`).
 pub const COLOR_SLUG: &str = "color";
 /// The property naming the stock group a record is bought in.
 pub const GROUP_SLUG: &str = "group";
@@ -124,6 +124,17 @@ impl Directory {
             width: self.length(item, WIDTH_SLUG)?,
             color: self.text(item, COLOR_SLUG).map(str::to_owned),
         })
+    }
+
+    /// The render material `id` is made of, when the record names one (`§7`).
+    ///
+    /// The one reader that asks nothing about the kind's traits: a board, an edge band and a handle
+    /// say which material they are made of the same way, because what differs between them is their
+    /// kind and not how they speak about a material. A record the directory does not carry, and a
+    /// record that names no material, both answer `None`; whether the library still holds the number
+    /// is asked by the side that has the library, because this crate never does (ADR 0244).
+    pub fn material(&self, id: ItemId) -> Option<MaterialRef> {
+        self.item(id)?.render_material()
     }
 
     /// Every board the directory carries, in id order.
@@ -336,6 +347,22 @@ mod tests {
         let directory = directory(item(id, 2, props), [fastener]);
         assert!(directory.board(id).is_none(), "a bought piece is not a board");
         assert!(directory.banding(id).is_none(), "and not a band either");
+    }
+
+    #[test]
+    fn a_record_answers_the_render_material_it_names_and_none_when_it_names_none() {
+        let millimetres = |value: i64| Length::from_micrometres(value * 1_000);
+        let props = || BTreeMap::from([(code(1), PropertyValue::Length(millimetres(18)))]);
+        let (_, kind) = registry();
+        let id = ItemId::new(712, 34).expect("an item id");
+        let material = MaterialRef::new(7).expect("a material");
+
+        let named = directory(item(id, 1, props()).with_render_material(material), [kind.clone()]);
+        assert_eq!(named.material(id), Some(material), "the reference the record carries");
+
+        let bare = directory(item(id, 1, props()), [kind]);
+        assert_eq!(bare.material(id), None, "a record that names no material answers none");
+        assert_eq!(bare.material(ItemId::new(712, 99).expect("an item id")), None, "neither does an absent record");
     }
 
     #[test]

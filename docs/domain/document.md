@@ -251,8 +251,9 @@ no longer matches the recorded one:
 - Changing properties in the directory under the same id is applied on the next scene load or when a
   new directory revision arrives.
 - A new directory revision is applied to a loaded scene without a restart: the snapshot is swapped at
-  a frame boundary, derived data — thickness, appearance, resolved instances, holes, diagnostics — is
-  recomputed and the undo history is untouched ([Nomenclature directory](nomenclature.md) §13).
+  a frame boundary, derived data — thickness, the render material it names, resolved instances, holes,
+  diagnostics — is recomputed and the undo history is untouched
+  ([Nomenclature directory](nomenclature.md) §13).
 
 ## 7. Diagnostics
 

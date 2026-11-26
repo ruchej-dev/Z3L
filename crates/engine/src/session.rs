@@ -17,7 +17,7 @@ use thiserror::Error;
 
 use crate::batch::{self, BatchEffect, BatchOptions, BatchReport, BatchStep};
 use crate::commands::{CommandError, CommandOutcome, CommandRegistry};
-use crate::diagnostics::{PanelDiagnostic, diagnose_panel};
+use crate::diagnostics::{PanelDiagnostic, RecordMaterialGap, diagnose_panel, record_material_gaps};
 use crate::no_contact::NoContact;
 use crate::panel_cmds::{CREATE_ID as PANEL_CREATE_ID, PanelCreate};
 use crate::preview::Preview;
@@ -461,6 +461,15 @@ impl Session {
     /// Resolves the derived issues of one panel against the session directory.
     pub fn panel_diagnostics(&self, panel_id: Id) -> Vec<PanelDiagnostic> {
         diagnose_panel(&self.project, &self.directory, panel_id)
+    }
+
+    /// Every catalogue record whose render material the session's library does not carry.
+    ///
+    /// The session is the one value that holds both halves (`§7`, ADR 0244): the record still
+    /// resolves and keeps its numbers, and only the picture it names is gone. Read-only, so a card
+    /// can ask on every rebuild.
+    pub fn record_material_gaps(&self) -> Vec<RecordMaterialGap> {
+        record_material_gaps(&self.directory, &self.materials)
     }
 
     /// Answers one question about the scene, reading it and writing nothing.

@@ -1,13 +1,16 @@
-//! Derived panel diagnostics.
+//! Derived diagnostics.
 //!
 //! Problems that a document can keep — a missing material, a non-positive core or machining that
 //! no longer fits — are computed from the project and catalogue on demand. They are never stored in
-//! the document and never make a scene unreadable.
+//! the document and never make a scene unreadable. A catalogue record whose render material the
+//! workshop's library no longer carries is read the same way (`§7`): the record still resolves and
+//! only its picture is gone.
 
 use catalog::Directory;
+use materials::{Library, MaterialId};
 use model::{
-    ContourSegmentId, CoreViolation, CutoutDepth, EdgeId, Id, ItemId, MachiningId, PanelGeometryError, Project,
-    ProjectError, VertexId,
+    ContourSegmentId, CoreViolation, CutoutDepth, EdgeId, Id, ItemId, MachiningId, MaterialRef, PanelGeometryError,
+    Project, ProjectError, VertexId,
 };
 use units::Length;
 
@@ -157,6 +160,36 @@ pub fn diagnose_panel(project: &Project, catalog: &Directory, panel_id: Id) -> V
     }
 
     diagnostics
+}
+
+/// One catalogue record whose render material the workshop's library does not carry.
+///
+/// The record is not broken: it keeps its id, its kind, its numbers and every query that answers
+/// it, exactly as a panel whose catalogue material is absent keeps working from its fallback
+/// (`§9.3`). Only the picture its surfaces would wear is gone, so this is reported beside the
+/// record and never as a load refusal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RecordMaterialGap {
+    /// The record that names the material.
+    pub record: ItemId,
+    /// The number it names.
+    pub material: MaterialRef,
+}
+
+/// Every record whose render material `library` does not carry, in catalogue id order.
+///
+/// The directory and the library are two values with one reader (`§7`, ADR 0244): the catalogue
+/// never sees the library, so the comparison happens here, in the one place that holds both. A
+/// record that names no material is complete and is not reported.
+pub fn record_material_gaps(directory: &Directory, library: &Library) -> Vec<RecordMaterialGap> {
+    directory
+        .items()
+        .filter_map(|item| {
+            let material = item.render_material()?;
+            let wanted = MaterialId::new(material.get())?;
+            library.get(wanted).is_none().then_some(RecordMaterialGap { record: item.id(), material })
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -520,5 +553,67 @@ mod tests {
     fn missing_panels_have_no_diagnostics() {
         let project = sample_project();
         assert!(diagnose_panel(&project, &sample_catalog(), Id::new(999).expect("id")).is_empty());
+    }
+
+    /// A one-record catalogue: a sheet that names `material` when it names one.
+    fn record_catalog(material: Option<MaterialRef>) -> Directory {
+        let kind = catalog::Kind::new(
+            catalog::KindCode::new(1).expect("a kind code"),
+            catalog::Slug::new("sheet-material").expect("a slug"),
+            "Sheet material",
+            [],
+            [],
+            [catalog::Trait::Sheet],
+        )
+        .expect("a kind");
+        let record = catalog::NomenclatureItem::new(
+            ItemId::new(1, 1).expect("a record id"),
+            kind.code(),
+            "Oak board",
+            catalog::Slug::new("oak").expect("a slug"),
+            std::collections::BTreeMap::new(),
+        )
+        .expect("a record");
+        let record = match material {
+            Some(material) => record.with_render_material(material),
+            None => record,
+        };
+        Directory::new(
+            [record],
+            catalog::KindRegistry::new([kind]).expect("one kind"),
+            catalog::PropertyRegistry::default(),
+            catalog::FamilyRegistry::default(),
+            catalog::ExternalSystemRegistry::default(),
+        )
+        .expect("a directory")
+    }
+
+    /// A library holding the materials `ids` name, each a plain base.
+    fn library_of(ids: &[u32]) -> Library {
+        let records = ids.iter().filter_map(|id| {
+            let id = MaterialId::new(*id)?;
+            let base = materials::Base::new([0.5, 0.4, 0.3], None, 0.4, 0.0, 1.5, 0.0, [0.0; 3]).ok()?;
+            materials::Material::of_base(id, format!("Material {id}"), base).ok()
+        });
+        Library::new(records).expect("a library")
+    }
+
+    #[test]
+    fn a_record_whose_material_is_gone_is_a_gap_and_the_record_still_resolves() {
+        let gone = MaterialRef::new(9).expect("a material");
+        let kept = MaterialRef::new(4).expect("a material");
+        let library = library_of(&[4]);
+
+        let gaps = record_material_gaps(&record_catalog(Some(gone)), &library);
+        assert_eq!(gaps, vec![RecordMaterialGap { record: ItemId::new(1, 1).expect("a record id"), material: gone }]);
+        let directory = record_catalog(Some(gone));
+        assert!(directory.item(ItemId::new(1, 1).expect("a record id")).is_some(), "the record still resolves");
+        assert_eq!(directory.items().count(), 1, "and stays the one record the package carries");
+
+        assert!(record_material_gaps(&record_catalog(Some(kept)), &library).is_empty(), "the library carries it");
+        assert!(
+            record_material_gaps(&record_catalog(None), &library).is_empty(),
+            "a record that names none is complete"
+        );
     }
 }

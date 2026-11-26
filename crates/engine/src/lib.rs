@@ -48,7 +48,7 @@ pub use contour_cmds::{
     CONTOUR_UNION_ID, CONTOUR_UNION_LABEL, ContourBoolean, ContourBooleanPlan, ContourOp, MAX_BOOLEAN_OPERANDS,
     is_contour_operand,
 };
-pub use diagnostics::{PanelDiagnostic, diagnose_panel};
+pub use diagnostics::{PanelDiagnostic, RecordMaterialGap, diagnose_panel, record_material_gaps};
 pub use family::Family;
 pub use guide::{EXAMPLE_CORNER_RADIUS, SCENE_BRIEF_NODES, Stance, example_frame, guide, scene_brief};
 pub use inspect::{Code, Finding, Severity, SuggestedCommand, inspect};

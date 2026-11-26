@@ -6,8 +6,8 @@
 //!
 //! The design is one decision repeated at four scales (ADR 0148):
 //!
-//! - **one item envelope** ([`NomenclatureItem`]): an id, a kind, a name, a slug, typed properties
-//!   and nothing a consumer may special-case;
+//! - **one item envelope** ([`NomenclatureItem`]): an id, a kind, a name, a slug, typed properties,
+//!   the render material it names (`§7`) and nothing a consumer may special-case;
 //! - **registries, not code**: [`Kind`], [`Property`] and [`Family`] are rows a package carries, so a
 //!   workshop's own vocabulary arrives as data;
 //! - **traits are the closed vocabulary** ([`Trait`]): a consumer asks whether an item is a sheet or

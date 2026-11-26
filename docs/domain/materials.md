@@ -6,7 +6,7 @@ and place them (ADR 0148).
 
 The specification lives in:
 
-- [Nomenclature directory](nomenclature.md) — items, kinds, properties, families, appearance and finish,
+- [Nomenclature directory](nomenclature.md) — items, kinds, properties, families, render material and finish,
   part documents, packages, prices, revision and storage;
 - [Processing and rules](technology.md) — machining, tools, placement rules and derived holes.
 
