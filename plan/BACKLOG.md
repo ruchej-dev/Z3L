@@ -216,6 +216,25 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Done
 
+- `[x]` **X139** the material window stops the frame on a record with a coat, and the gloss unit never reaches the row
+  Why: Observation (the owner): pressing *Materials* in the render place ended the program with
+   `add_space makes no sense in a grid layout` (egui 0.37 `ui.rs:1801`). Expectation: the
+   window draws any record the library holds, a coat included. Suspected cause, reproduced
+   headless in the same session: the coat grid in `crates/ui/src/material_window.rs` draws each
+   channel's `Scrub` straight into a grid cell, and a field with a unit asks its layout for the
+   air before that unit (`crates/ui/src/scrub.rs`); a grid has no air, and `egui` stops the
+   frame. Which record is drawn decides whether it fires: a library whose first record carries
+   a coat crashes on the frame the window opens.
+  Shape: The field and its unit are one `ui.horizontal` inside the grid cell — the pattern the
+   base grid's colour row and the product card's corner rows already use — taken by both of the
+   window's grids, so a channel that gains a unit later cannot bring the defect back. `Scrub`
+   keeps its own rule rather than learning the grid's: a field with a unit is placed in a
+   layout that can take air, and the caller that cannot says why.
+  Done: A headless frame test over the open window draws a record with a coat: the gloss number
+   and its `%` are in the frame's drawn text and the frame does not stop; `material_window`'s
+   other tests stay green; cargo xtask ci is green.
+  `files: crates/ui/src/material_window.rs,crates/ui/src/scrub.rs` — `d6d8d95`
+
 - `[x]` **X138** the render place shows the work area's drawing pointer over its own margins
   Why: Observation (the owner): with the Render place open, the pointer over the place's
    margins — the rail of numbers, the status row, the air beside the picture — is the work
