@@ -51,7 +51,7 @@ Related decisions: [0094](../decisions/0094-a-class-registry-gives-the-machine-i
 
 | Layer | How fast it moves | What it is |
 |---|---|---|
-| **Nomenclature** | slowly, by a person | items, kinds, properties, families, appearance, finish, part documents, compatibility |
+| **Nomenclature** | slowly, by a person | items, kinds, properties, families, render material, finish, part documents, compatibility |
 | **Rules** | with the nomenclature | selection rules, fastener patterns and supplier tables (see [Processing and rules](technology.md)) |
 | **Overlays** | often, from outside | stock on hand, a supplier's price list, external keys an importer fills |
 
@@ -69,7 +69,7 @@ complete; removing a package leaves items *absent*, which is a diagnostic and ne
 | `slug` | non-empty, ASCII, unique within the kind; for search, export and generated names |
 | `archived` | when true the item still resolves and every card says it is out of production |
 | `props` | the typed property set, validated against the kind's schema |
-| `appearance` | optional: colour, texture reference, roughness — the render side (§7) |
+| `render_material` | optional: the number of a material of the render's library (§7) |
 | `finish` | optional: the reportable finish (§7) |
 | `part` | optional: the part document (§8) |
 | `external` | zero or more `ExternalKey` rows (§5.3) |
@@ -165,18 +165,32 @@ One registry serves every record, so a board decor, its matching edge banding an
 same family; that is what "oak corpus, brown plug" needs, and a colour comparison cannot give it. A
 record may be in one family. Ranks are unique within a family and a duplicate is a validation error.
 
-## 7. Appearance and finish
+## 7. The render material and the finish
 
 Two independent blocks, because they answer two different questions:
 
 | Block | Question | Consumers |
 |---|---|---|
-| `Appearance` | what does it look like in the scene | `scene` and `render`, through the shell's translation |
+| `render_material` | what does it look like in the scene | `scene` and `render`, through the shell's translation |
 | `Finish` | what is it finished with, as the shop writes it | reports, order package, card |
 
-`Appearance` is colour, an optional texture reference inside the package, roughness and metallic
-level. The shell translates it into scene material data; `scene`, `render`, `model` and `param` never
-see a directory type.
+`render_material` is a **reference and never a description**: the number a material of the render's
+library hands out (`crates/materials`). The record stores no colour, no picture and no roughness of
+its own, so one edit in the library reaches every record that names it, exactly as a directory edit
+reaches every document (ADR 0244). The field is called `render_material` because a workshop's own
+"material" is a *property* — chipboard, abs — while the render's is the picture the surface wears;
+the two words must not become one.
+
+The workshop's two lists — sheet materials and decorative coatings — are two **kinds** and not two
+fields: a record's kind says which list it stands in, and both name their material the same way. A
+board, an edge band and a hardware item therefore speak alike; what differs between them is their
+kind, never how they speak about a material (`view::material`).
+
+A record that names no material is complete — a workshop may know a plate it does not draw yet. A
+record that names a material the library no longer carries **still resolves**: it keeps its id, its
+kind and its numbers, and the gap is reported as a diagnostic beside the record, never as a refusal
+to load, exactly as an absent catalogue item leaves a panel working from its fallback (§9.3). The
+catalogue never reads the library's file: the side that holds both values makes the comparison.
 
 `Finish` is structured facets: kind (`veneer`, `lacquer`, `film`, `enamel`, `paint`, `stain`),
 material or species (`oak`, `beech`, `aluminium`), effect (`patina-gold`, `matte`, `gloss`), coat
@@ -184,8 +198,9 @@ count, and gloss. **The report line is composed, never stored**: `crates/text` t
 the sentence, so word order, cases and localisation live in one place. A finish detail that is an
 object in its own right — a moulding, a carved element — is an item of its own kind, not a facet.
 
-The two may disagree on purpose: a white facade (`Appearance`) with a matte enamel finish (`Finish`)
-is a normal record, not a data error.
+The two may disagree on purpose: a white board (`render_material`) with a matte enamel finish
+(`Finish`) is a normal record, not a data error. A face that is a veneer and then a lacquer names
+two library records and composes them where the record becomes a frame (O18).
 
 ## 8. Part documents
 
@@ -325,7 +340,7 @@ resolves through live inside those packages, so one version names them all.
   stat) and validates a new snapshot when the revision moved.
 - The new snapshot is applied **at a frame boundary, whole**: parse, validate, build the index
   (items by id, by kind, by slug, by family, by external key), then swap one value.
-- What is recomputed afterwards is derived data only: a panel's material thickness and appearance, an
+- What is recomputed afterwards is derived data only: a panel's material thickness and the picture it wears, an
   instance's resolved contents and holes, selection results, diagnostics. Untouched nodes are not
   rebuilt (the revision keys the cache).
 - **Undo is untouched**: the directory is not the document, and a directory update invalidates nothing
@@ -394,6 +409,9 @@ nomenclature/
 - `family(code)`, `family_members(family) -> [ItemRef]` ordered by rank;
 - `board(id) -> Option<BoardView>`, `banding(id) -> Option<BandingView>`, `tool(id) -> Option<ToolView>`
   — narrow typed views that check the kind's traits, so a consumer never matches a kind code;
+- `material(id) -> Option<MaterialRef>` — the render material the record names (§7), asked of every
+  kind the same way; whether the library still carries that number is the consumer's question,
+  because the directory never holds the library;
 - `price(id) -> Option<Price>`, `on_hand(id) -> Option<Count>`;
 - `select(slot, anchor) -> Selection` (§10);
 - `resolve_instance(item) -> ResolvedPart` with the graph guards of §9.2.
@@ -408,7 +426,7 @@ a slug repeats within its kind; a kind is unknown; a required property is missin
 accepted by its kind; a value has the wrong type or leaves its range; a `Ref` resolves to nothing; a
 family code is unknown or a rank repeats; an external system is unknown; a part document breaks its
 contract or its hash link; the dependency graph has a cycle; a rule table is incomplete or
-overlapping; a price has no usable currency; a package `requires` a registry revision it cannot
+overlapping; a price has no usable currency; a render material is written as zero; a package `requires` a registry revision it cannot
 satisfy; the revision file is older than the newest file it names.
 
 ## 17. Tests
@@ -418,6 +436,8 @@ satisfy; the revision file is older than the newest file it names.
   refused with the package and the row named;
 - an archived item resolves and a card says so; an absent item leaves the scene open with a
   diagnostic and a placeholder of the recorded size;
+- a record answers the render material it names, and one that names none answers nothing; a record
+  naming a material the library does not carry is a diagnostic over a record that still resolves;
 - a part document that instantiates another item resolves recursively; a diamond resolves twice; a
   cycle is refused with the chain; depth and part-budget limits are enforced;
 - a part document that violates the contract is refused, and so is a part document that changes

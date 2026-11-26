@@ -13,7 +13,7 @@
 
 use std::collections::BTreeMap;
 
-use model::ItemId;
+use model::{ItemId, MaterialRef};
 use serde::{Deserialize, Serialize};
 
 use crate::error::CatalogError;
@@ -260,6 +260,12 @@ pub struct ItemWire {
     /// Where the record sits inside its family.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rank: Option<u16>,
+    /// The render material the record is made of, by the number the library handed out (`§7`).
+    ///
+    /// Written beside the workshop's own `material` property and never as it: that one is a word
+    /// (`chipboard`, `abs`), this one is the picture the surface wears.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub render_material: Option<MaterialRef>,
 }
 
 impl ManifestWire {
@@ -395,6 +401,7 @@ impl ItemWire {
             external: item.external().to_vec(),
             family,
             rank: item.rank(),
+            render_material: item.render_material(),
         })
     }
 
@@ -436,6 +443,9 @@ impl ItemWire {
             item = item.in_family(family.code(), self.rank);
         } else if self.rank.is_some() {
             return Err(CatalogError::RankWithoutFamily { item: self.id });
+        }
+        if let Some(material) = self.render_material {
+            item = item.with_render_material(material);
         }
         Ok(item)
     }
@@ -545,6 +555,7 @@ mod tests {
             external: Vec::new(),
             family: None,
             rank: None,
+            render_material: None,
         };
         let item = wire.to_item(&kinds, &properties, &crate::family::FamilyRegistry::default()).expect("a record");
         assert_eq!(item.kind(), KindCode::new(1).expect("a code"));
@@ -585,6 +596,7 @@ mod tests {
             external: Vec::new(),
             family: None,
             rank: None,
+            render_material: None,
         };
         let json = serde_json::to_string(&wire).expect("serialize");
         assert!(json.contains("\"minor\":320000") && json.contains("supplier-egger"), "{json}");
@@ -624,6 +636,7 @@ mod tests {
             external: Vec::new(),
             family: family.map(str::to_owned),
             rank,
+            render_material: None,
         };
 
         let item = record(Some("oak"), Some(2)).to_item(&kinds, &properties, &families).expect("a record");
@@ -663,9 +676,47 @@ mod tests {
             external: Vec::new(),
             family: None,
             rank: None,
+            render_material: None,
         };
         let refusal =
             wire.to_item(&kinds, &properties, &crate::family::FamilyRegistry::default()).expect_err("no such kind");
         assert!(refusal.to_string().contains("sheet-material"), "{refusal}");
+    }
+
+    #[test]
+    fn a_render_material_travels_as_the_number_the_library_handed_out() {
+        let properties = crate::property::PropertyRegistry::default();
+        let kinds = crate::kind::KindRegistry::new([Kind::new(
+            KindCode::new(1).expect("a code"),
+            Slug::new("sheet-material").expect("a slug"),
+            "Sheet material",
+            [],
+            [],
+            [Trait::Sheet],
+        )
+        .expect("a kind")])
+        .expect("one kind");
+        let file = r#"{"id":"712-34","kind":"sheet-material","name":"Oak board","slug":"oak",
+            "render_material":4}"#;
+        let wire = serde_json::from_str::<ItemWire>(file).expect("a record that names a material reads");
+        assert_eq!(wire.render_material, MaterialRef::new(4));
+
+        let item = wire.to_item(&kinds, &properties, &crate::family::FamilyRegistry::default()).expect("a record");
+        assert_eq!(item.render_material(), MaterialRef::new(4), "the envelope carries the reference");
+        let written = ItemWire::from_item(&item, &kinds, &properties, &crate::family::FamilyRegistry::default())
+            .expect("the record in writing");
+        let json = serde_json::to_string(&written).expect("serialize");
+        assert!(json.contains("\"render_material\":4"), "{json}");
+
+        let bare = r#"{"id":"712-34","kind":"sheet-material","name":"Oak board","slug":"oak"}"#;
+        let none = serde_json::from_str::<ItemWire>(bare).expect("a record with no material reads");
+        assert_eq!(none.render_material, None, "the field is optional, and an empty record is complete");
+    }
+
+    #[test]
+    fn a_render_material_of_zero_is_refused_rather_than_read_as_none() {
+        let file = r#"{"id":"712-34","kind":"sheet-material","name":"Oak","slug":"oak",
+            "render_material":0}"#;
+        assert!(serde_json::from_str::<ItemWire>(file).is_err(), "zero names no material: ids start at 1");
     }
 }

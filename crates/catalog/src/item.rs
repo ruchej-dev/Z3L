@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 use std::fmt;
 
-use model::ItemId;
+use model::{ItemId, MaterialRef};
 use serde::{Deserialize, Serialize};
 
 use crate::directory::Directory;
@@ -75,8 +75,9 @@ impl ExternalKey {
 /// One nomenclature record: an item of the directory.
 ///
 /// The envelope is deliberately small (`§3`): an id, a kind, a name, a slug, an archived flag, typed
-/// properties and the foreign keys an importer fills. Appearance, finish and the part document join
-/// it with their readers, so no field exists here that nothing reads.
+/// properties, the material of the render's library it is made of and the foreign keys an importer
+/// fills. Finish and the part document join it with their readers, so no field exists here that
+/// nothing reads.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NomenclatureItem {
     id: ItemId,
@@ -95,6 +96,17 @@ pub struct NomenclatureItem {
     /// Where the record sits inside its family, from the reference sample outwards.
     #[serde(default)]
     rank: Option<u16>,
+    /// The material of the render's library this record is made of (`§7`).
+    ///
+    /// A reference and never a description: the library is the render's own (`crates/materials`),
+    /// the record only points at one of its numbers, and one edit to a material reaches every record
+    /// that names it (ADR 0244). A board, an edge band and a handle speak the same way, because a
+    /// material is a material whatever the kind is called.
+    ///
+    /// It is called `render_material` because a workshop's own "material" is a *property* — chipboard,
+    /// abs — and the render's is the picture the surface wears; the two words must not become one.
+    #[serde(default)]
+    render_material: Option<MaterialRef>,
 }
 
 impl NomenclatureItem {
@@ -114,7 +126,32 @@ impl NomenclatureItem {
         if length > MAX_ITEM_NAME_CHARS {
             return Err(CatalogError::TooLong { text: name, length, limit: MAX_ITEM_NAME_CHARS });
         }
-        Ok(Self { id, kind, name, slug, archived: false, props, external: Vec::new(), family: None, rank: None })
+        Ok(Self {
+            id,
+            kind,
+            name,
+            slug,
+            archived: false,
+            props,
+            external: Vec::new(),
+            family: None,
+            rank: None,
+            render_material: None,
+        })
+    }
+
+    /// The same record made of `material` of the render's library (`§7`).
+    pub const fn with_render_material(mut self, material: MaterialRef) -> Self {
+        self.render_material = Some(material);
+        self
+    }
+
+    /// The render material the record is made of, when it names one.
+    ///
+    /// The directory answers whether a record *has* the reference; whether the library still carries
+    /// that number is not this crate's question, because the library is the render's (ADR 0244).
+    pub const fn render_material(&self) -> Option<MaterialRef> {
+        self.render_material
     }
 
     /// The same item marked out of production: it still resolves, and every card says so.

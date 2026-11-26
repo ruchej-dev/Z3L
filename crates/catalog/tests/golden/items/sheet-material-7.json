@@ -1,0 +1,15 @@
+{
+  "id": "1-7",
+  "kind": "sheet-material",
+  "name": "Oak shelf",
+  "slug": "oak-shelf",
+  "archived": false,
+  "props": {
+    "thickness": {
+      "type": "length",
+      "value": 18000
+    }
+  },
+  "external": [],
+  "render_material": 4
+}

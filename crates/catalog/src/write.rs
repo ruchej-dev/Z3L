@@ -746,6 +746,28 @@ mod tests {
     }
 
     #[test]
+    fn a_written_record_matches_the_golden() {
+        // The checked-in file is the schema's witness (ADR 0096): the render material is written as
+        // the number the library handed out, beside the workshop's own `material` property.
+        let temp = TempDir::new("golden");
+        package_folder(temp.path());
+        let mut writer = FolderWriter::open(temp.path()).expect("the lock");
+        let material = model::MaterialRef::new(4).expect("a material");
+        let item = an_item(7, "Oak shelf", 18_000).with_render_material(material);
+        let path = writer.save_item("starter", &item).expect("the write");
+        drop(writer);
+
+        let written = fs::read(&path).expect("the written record");
+        let golden = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden/items/sheet-material-7.json");
+        if std::env::var_os("Z3L_UPDATE_GOLDEN").is_some() {
+            fs::create_dir_all(golden.parent().expect("a folder")).expect("create the golden folder");
+            fs::write(&golden, &written).expect("update the golden");
+            return;
+        }
+        assert_eq!(written, fs::read(&golden).expect("the golden file"), "`{}` matches the golden", path.display());
+    }
+
+    #[test]
     fn a_saved_record_reads_back_under_its_own_name() {
         let temp = TempDir::new("save");
         package_folder(temp.path());
