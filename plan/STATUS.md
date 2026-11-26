@@ -1,6 +1,6 @@
 # Status
 
-STATE: milestone=M7 phase=T task=- state=idle base=f61b36f updated=2026-11-26
+STATE: milestone=M7 phase=T task=- state=idle base=ff06175adcadf4721a2674029d25ab2a49127a35 updated=2026-11-27
 STREAMS: agent=J catalog=O prototypes=Q render=Y,L
 
 Read this file first; the two commands print the state and one task, `AGENTS.md` §1.1 orders a broken plan.
@@ -46,9 +46,11 @@ keeps the numbers, and a ring refuses the ones it cannot have (N31, ADR 0240). A
 of those records on its own card: a picker over the
 workshop's library beside the panel's catalogue material and above an object's numbers, one undo
 entry per assignment, an empty library and a lost number both said in words, and the row kept where
-the picture placement will sit (U129, ADR 0254). The plan's work order
-still opens with a catalogue record that refers to a library material instead of describing it
-(O16).
+the picture placement will sit (U129, ADR 0254). A nomenclature record names the render's material
+by the number the library hands out instead of describing it: a board, an edge band and a handle
+speak alike, the `Appearance` block the specification used to promise is gone, and a record whose
+material the library no longer carries still resolves, with the gap reported as a diagnostic beside
+it rather than as a refusal to load (O16, ADR 0244).
 
 ## Next
 

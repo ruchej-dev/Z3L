@@ -45,23 +45,6 @@ been reproduced. Taking it moves the line into `## Now` at its place in the work
 name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
-- `[ ]` **O16** a catalogue record refers to a library material instead of describing it
-  Why: docs/domain/nomenclature.md section 7 promises an Appearance block on the record:
-   colour, a texture reference, roughness, metallic. The owner's model is the other way round:
-   materials live in their own library (Y8) and a nomenclature record refers to one. Two
-   descriptions of one material disagree on the first order, because the panel would name the
-   record oak while the render read an inline block and drew another wood.
-  Shape: An optional material reference on the nomenclature item envelope, the stable id the
-   library hands out; the wire schema and its golden file in the same change (ADR 0096: before
-   the first release the format has no past); a view::material reader beside board and banding;
-   and section 7 rewritten, with the Appearance block retiring and a reference replacing it. A
-   record whose material is gone is a diagnostic over a record that still resolves, the way an
-   absent catalogue item already is. A panel, a band and a hardware item refer the same way:
-   what differs between them is their kind, not how they speak about a material.
-  Done: Tests: a record with a material answers its id and one without answers none; a record
-   naming a material that is not there is a diagnostic and still resolves; the golden file
-   matches the current schema; a zero id is refused; cargo xtask ci is green.
-  `files: crates/catalog/src,docs/domain/nomenclature.md,crates/catalog/src/wire.rs`
 ## Bugs
 ## Next
 - `[ ]` **J12** the profile becomes skill cards, and a card becomes a recorded prototype
@@ -215,6 +198,24 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/ui/src/panel_card.rs,crates/ui/src/object_card.rs,crates/ui/src`
 
 ## Done
+
+- `[x]` **O16** a catalogue record refers to a library material instead of describing it
+  Why: docs/domain/nomenclature.md section 7 promises an Appearance block on the record:
+   colour, a texture reference, roughness, metallic. The owner's model is the other way round:
+   materials live in their own library (Y8) and a nomenclature record refers to one. Two
+   descriptions of one material disagree on the first order, because the panel would name the
+   record oak while the render read an inline block and drew another wood.
+  Shape: An optional material reference on the nomenclature item envelope, the stable id the
+   library hands out; the wire schema and its golden file in the same change (ADR 0096: before
+   the first release the format has no past); a view::material reader beside board and banding;
+   and section 7 rewritten, with the Appearance block retiring and a reference replacing it. A
+   record whose material is gone is a diagnostic over a record that still resolves, the way an
+   absent catalogue item already is. A panel, a band and a hardware item refer the same way:
+   what differs between them is their kind, not how they speak about a material.
+  Done: Tests: a record with a material answers its id and one without answers none; a record
+   naming a material that is not there is a diagnostic and still resolves; the golden file
+   matches the current schema; a zero id is refused; cargo xtask ci is green.
+  `files: crates/catalog/src,docs/domain/nomenclature.md,crates/catalog/src/wire.rs` — `ff06175`
 
 - `[x]` **X139** the material window stops the frame on a record with a coat, and the gloss unit never reaches the row
   Why: Observation (the owner): pressing *Materials* in the render place ended the program with
