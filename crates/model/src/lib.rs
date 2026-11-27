@@ -89,7 +89,10 @@ pub use primitive::{
     Cone, DEFAULT_BANDS, DEFAULT_SEGMENTS, MAX_BANDS, MAX_PRIMITIVE_SIZE, MAX_SEGMENTS, MIN_BANDS, MIN_PRIMITIVE_SIZE,
     MIN_SEGMENTS, Primitive, PrimitiveError, PrimitiveKind, PrimitiveShape, Sphere,
 };
-pub use profile::{Sheet, WorkshopProfile};
+pub use profile::{
+    MAX_GAP, MAX_RAIL_DROP, MAX_SHEET_SIDE, MIN_SHEET_SIDE, STANDARDS_VERSION, Sheet, Standards, StandardsError,
+    WorkshopProfile,
+};
 pub use project::{
     Capture, FillMode, FillMount, FillPlan, FillRefusal, FillRequest, FillRowAsk, FillRowPlan, FillRowRefusal,
     MoveAxes, MoveAxis, MoveLimit, MoveRule, MoveSettings, Niche, NichePlane, NicheRefusal, NicheShape, Probe,

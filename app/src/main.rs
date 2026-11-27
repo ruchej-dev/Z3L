@@ -103,7 +103,7 @@ use crate::scene_build::empty_session_with;
 /// `~/.config/z3l` — and because the project owns no domain to name. A `.desktop`, Flatpak or Wayland
 /// identity that wants reverse DNS takes its own line here and changes nothing else (ADR 0135).
 pub(crate) const APP_ID: &str = "z3l";
-use crate::settings_store::SettingsStore;
+use crate::settings_store::{SettingsStore, StandardsStore};
 use crate::shortcuts::{take_assistant_key, take_shortcuts};
 use crate::side_panels::{
     ANIMATION_SECONDS, Chrome, EXPANDED_WIDTH, PanelEvent, PanelHead, PanelRects, PanelSide, PanelSlot, Panels,
@@ -327,6 +327,11 @@ struct App {
     product_card: ProductCard,
     /// Why the defaults were used instead of the saved workspace, shown in the status bar.
     settings_notice: Option<crate::settings_store::Notice>,
+    /// The workshop's own numbers, as `standards.json` holds them (O2).
+    ///
+    /// Every tab's session is seeded from this one value: a scene opened later measures by the same
+    /// gaps and sheet as the first, and a scene carries none of them (ADR 0191).
+    standards: model::Standards,
     /// The pick the system file manager is answering, if one is in flight (ADR 0182).
     picker: Picker,
     /// The tab that asked for the pick in flight, so its answer lands there and not in whichever tab
@@ -389,7 +394,9 @@ impl App {
         let (preference, preset, accent) = loaded.settings.install_args();
         theme::install_with(&cc.egui_ctx, preference, preset, accent);
         cc.egui_ctx.set_zoom_factor(ui_scale::factor(loaded.settings.appearance.ui_scale));
-        Self::compose(&cc.egui_ctx, Some(render_state), settings_store, loaded)
+        let standards_store = StandardsStore::beside(&settings_store);
+        let standards = standards_store.load();
+        Self::compose(&cc.egui_ctx, Some(render_state), settings_store, loaded, standards_store, standards)
     }
 
     /// Composes the window around the workshop's directory: the rows a session starts from, and the
@@ -404,16 +411,25 @@ impl App {
         render_state: Option<egui_wgpu::RenderState>,
         settings_store: SettingsStore,
         loaded: crate::settings_store::Loaded,
+        standards_store: StandardsStore,
+        standards: crate::settings_store::StandardsLoaded,
     ) -> Result<Self, String> {
+        // The first run writes the file a workshop then edits by hand: a shop that never stated its
+        // numbers has no other place to find out that they are a file at all (O2).
+        if let Err(reason) = standards_store.ensure_file() {
+            log::warn!("the workshop standards could not be written beside the settings: {reason}");
+        }
         let root = settings_store.catalogue_root();
         let start = catalogue_watch::open(root.as_deref());
         let catalogue_watch = catalogue_watch::Watch::start(root, start.revision);
         let store = settings_store.materials();
         let materials = materials_watch::open(store.as_ref());
         let materials_watch = materials_watch::Watch::start(store, materials.revision);
-        let session = empty_session_with(start.catalogue)?.with_materials(materials.library);
+        let session = empty_session_with(start.catalogue)?
+            .with_materials(materials.library)
+            .with_profile(standards.standards.profile);
         let watching = Watching { catalogue: catalogue_watch, materials: materials_watch };
-        let mut app = Self::build(ctx, render_state, settings_store, loaded, session, watching)?;
+        let mut app = Self::build(ctx, render_state, settings_store, loaded, standards, session, watching)?;
         app.apply_channel(ctx);
         if let Some(refusal) = start.refusal {
             log::warn!("the workshop directory could not be read; the starter rows are in use: {refusal}");
@@ -459,6 +475,11 @@ impl App {
         ctx.set_zoom_factor(ui_scale::factor(settings.appearance.ui_scale));
         let loaded = crate::settings_store::Loaded { settings, notice: None };
         let settings_store = SettingsStore::at(settings_path);
+        // The standards beside the test's own settings file: a test plants the file it wants the
+        // shell to read, and never touches the developer's own (O2).
+        let standards_store = StandardsStore::beside(&settings_store);
+        let standards = standards_store.load();
+        let session = session.with_profile(standards.standards.profile);
         // A test drives the same worker the window drives, over the folder beside its own settings
         // file. The stamp is taken now, so the folder the test wrote before it built the shell is
         // the state the shell starts from and only a later write is a reload (O5).
@@ -468,7 +489,15 @@ impl App {
         // the workshop's: a test that replaces a picture drives the same reload path (Y8).
         let store = settings_store.materials();
         let materials = materials_watch::Watch::start(store.clone(), materials_watch::open(store.as_ref()).revision);
-        Self::build(ctx, render_state, settings_store, loaded, session, Watching { catalogue: directory, materials })
+        Self::build(
+            ctx,
+            render_state,
+            settings_store,
+            loaded,
+            standards,
+            session,
+            Watching { catalogue: directory, materials },
+        )
     }
 
     /// Composes the shell around one document, one workspace and, when the window has one, its GPU.
@@ -480,6 +509,7 @@ impl App {
         render_state: Option<egui_wgpu::RenderState>,
         settings_store: SettingsStore,
         loaded: crate::settings_store::Loaded,
+        standards: crate::settings_store::StandardsLoaded,
         session: engine::Session,
         watching: Watching,
     ) -> Result<Self, String> {
@@ -512,7 +542,8 @@ impl App {
             render_place: render_place::RenderPlace::new(),
             palette: Palette::new(),
             product_card: ProductCard::new(),
-            settings_notice: loaded.notice,
+            settings_notice: standards.notice.or(loaded.notice),
+            standards: standards.standards,
             picker: Picker::new(),
             pick_tab: None,
             pending_question: None,
@@ -958,8 +989,9 @@ impl App {
         // window holds and the materials every tab is drawn with (Y8, Y7).
         let library = self.tabs.active().session.materials_shared();
         let pictures = self.settings_store.materials();
-        let document =
+        let mut document =
             Document::open(self.render_state.as_ref(), &self.settings, &self.shell, path, catalog, library, pictures)?;
+        document.use_standards(&self.standards);
         self.tabs.add(document);
         Ok(())
     }
@@ -967,7 +999,9 @@ impl App {
     /// Opens an empty *Untitled* scene in a new tab.
     fn new_tab(&mut self) -> Result<(), String> {
         let library = self.tabs.active().session.materials_shared();
-        let session = empty_session_with(self.tabs.active().session.catalogue_shared())?.with_materials(library);
+        let session = empty_session_with(self.tabs.active().session.catalogue_shared())?
+            .with_materials(library)
+            .with_profile(self.standards.profile);
         let settings = &self.settings;
         let shell = &self.shell;
         let pictures = self.settings_store.materials();
@@ -1085,7 +1119,7 @@ impl App {
                 self.render_state.as_ref(),
                 &self.settings,
                 &self.shell,
-                plan_mode(session.with_materials(library)),
+                plan_mode(session.with_materials(library).with_profile(self.standards.profile)),
                 PreservedSections::new(),
                 pictures,
             )

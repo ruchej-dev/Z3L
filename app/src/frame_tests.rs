@@ -73,7 +73,23 @@ impl Harness {
 
     /// A headless application around one session, for a test that wants a document of its own.
     fn with_session(name: &str, session: engine::Session) -> Self {
-        let path = testkit::scratch_dir(name).join("settings.json");
+        Self::in_folder(name, session, |_| {})
+    }
+
+    /// The same, with `plant` called on the fresh workspace folder before the shell reads it.
+    ///
+    /// A scratch folder is wiped when it is named, so a file the shell must find at start — the
+    /// workshop's standards — has to be written after the folder exists and before the app is built.
+    fn with_standards(name: &str, session: engine::Session, body: &str) -> Self {
+        Self::in_folder(name, session, |folder| {
+            std::fs::write(folder.join("standards.json"), body).expect("the standards file a workshop edits");
+        })
+    }
+
+    fn in_folder(name: &str, session: engine::Session, plant: impl FnOnce(&std::path::Path)) -> Self {
+        let folder = testkit::scratch_dir(name);
+        plant(&folder);
+        let path = folder.join("settings.json");
         let ctx = egui::Context::default();
         // The accessible tree names every ribbon face with the rectangle it took, which is how a test
         // aims at a caret without repeating the strip's layout.
@@ -9229,4 +9245,54 @@ fn a_deleted_record_leaves_the_reference_and_the_window_names_the_id_it_left_beh
     );
     let missing = Message::MaterialMissing.with(Lang::En, [1]);
     assert!(harness.drew(&missing), "the id the scene still names is listed: {:?}", harness.drawn);
+}
+
+#[test]
+fn the_standards_file_seeds_the_profile_of_the_session_the_window_opens() {
+    let body =
+        format!(r#"{{"version": {}, "profile": {{"door_gap": 3000, "rail_drop": 45000}}}}"#, model::STANDARDS_VERSION);
+    let harness = Harness::with_standards(
+        "frame-standards-seed",
+        crate::scene_build::demo_session().expect("the sample session builds"),
+        &body,
+    );
+    let profile = harness.app.tabs.active().session.profile();
+    assert_eq!(
+        profile.door_gap,
+        Length::from_millimetres(3).expect("a gap"),
+        "the session measures by the shop's file, not by the record"
+    );
+    assert_eq!(profile.rail_drop, Length::from_millimetres(45).expect("a drop"));
+    assert_eq!(harness.app.standards.profile, *profile, "and the shell keeps the same value for the next tab");
+}
+
+#[test]
+fn a_stale_standards_file_is_a_sentence_in_the_status_bar_and_the_record_numbers_stay() {
+    let body = format!(r#"{{"version": {}, "profile": {{"door_gap": 3000}}}}"#, model::STANDARDS_VERSION + 1);
+    let mut harness = Harness::with_standards(
+        "frame-standards-stale",
+        crate::scene_build::demo_session().expect("the sample session builds"),
+        &body,
+    );
+    assert_eq!(
+        harness.app.tabs.active().session.profile(),
+        &model::WorkshopProfile::default(),
+        "a file this build does not read moves nothing"
+    );
+    assert!(
+        matches!(harness.app.settings_notice, Some(crate::settings_store::Notice::StandardsUnusable(_))),
+        "a stale file is a fact the shop must see, not a silent start"
+    );
+    harness.settle();
+    let bar = recolorless(&harness.drawn);
+    assert!(
+        bar.iter().any(|line| line.contains("workshop standards") && line.contains("version")),
+        "the status bar says which version it found and which it reads: {:?}",
+        harness.drawn
+    );
+}
+
+/// The drawn text with its whitespace kept as one space, so a sentence that wraps still matches.
+fn recolorless(drawn: &[String]) -> Vec<String> {
+    drawn.iter().map(|line| line.split_whitespace().collect::<Vec<_>>().join(" ")).collect()
 }
