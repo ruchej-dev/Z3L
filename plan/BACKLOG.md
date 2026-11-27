@@ -78,7 +78,7 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    the English pair; a test loads a settings file carrying `russian` and asserts the window
    draws Russian on its first frame, from the store and not a literal; `cargo xtask ci` is
    green.
-  `files: app/src/directory_app.rs,app/src/directory_watch.rs,app/src/cli.rs,crates/ui/src/directory.rs,crates/text/src/messages.rs,crates/catalog/src/lib.rs,plan/map.md,docs/domain/nomenclature.md`
+  `files: app/src,crates/ui/src,crates/text/src,crates/catalog/src,plan/map.md,docs/domain/nomenclature.md`
 
 ## Bugs
 ## Next
