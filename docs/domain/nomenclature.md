@@ -464,6 +464,28 @@ resolves through live inside those packages, so one version names them all.
   change is copied into the shop's own package, taking an id from that package's block (§18.1);
 - a package that fails validation leaves the previous snapshot in place and reports the sentence.
 
+### 12.1. The window
+
+The catalogue application is its own screen (ADR 0158) and its layout is one tab per surface over a
+navigator, a table and a card (ADR 0257). This is the target state, and O26–O30 are the steps.
+
+| Part | Holds | Rule |
+|---|---|---|
+| Tabs | *Library*, *Registries*, *Packages* | a tab names a surface, never a kind; the filter, the open folder and the sort survive a switch |
+| Navigator | the folder tree, a count per branch, *Unfiled*, and a by-folder/by-kind switch | folders are registry rows (§4.2), so the tree is as deep as the packages declare; the open branches are the window's view state |
+| Table | name, kind, decor, thickness, price, folder, archived; a sortable header | only the rows inside the viewport are widgets; a frame draws a slice of one query's answer |
+| Card | the record's fields from its kind's sets (§4.1), the folder's breadcrumb, the price's provenance (§11) | one record per save, one revision |
+| Filter | one text field over the name, the slug, the article and the external keys (§5.3), a kind filter, a folder filter, an archived switch, and the count that matched | the query runs off the frame path; a keystroke costs the worker, not the frame |
+
+- A catalogue of a million records is navigated rather than scrolled: a per-revision index answers
+  the query, and the frame reads the visible rows of its answer.
+- The window's own state — tab, open branches, sort, filter, selection — is the window's, never a
+  package's, exactly as a camera is never a document's (§4.10).
+- A folder is authored in the window and a record is filed into it there (§4.2); deleting a folder
+  that still holds children or records is refused, naming them.
+- Many records are edited as one write: one selection, one revision, one sentence naming what was
+  written.
+
 ## 13. Revision and hot reload
 
 - The catalogue carries a revision. The catalogue application bumps it on every committed write.
