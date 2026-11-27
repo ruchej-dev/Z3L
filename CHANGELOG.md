@@ -1,0 +1,21 @@
+# Changelog
+
+What a person using Z3L notices, newest first: the feature that arrived, the behaviour that changed,
+the thing that is gone and the defect that is fixed. A line says what that person can now do — not
+which module changed — and cites the task that delivered it and its decision when there is one, so
+the sentence leads to the record: `(Y10, ADR 0243)`.
+
+The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). `## Unreleased` stays on top,
+then one section per release, each grouped `Added`, `Changed`, `Removed`, `Fixed` and `Security`. A
+release replaces `## Unreleased` with `## <version> — <YYYY-MM-DD>` and the version the workspace
+carries; a released heading is never rewritten and no line moves under a released one.
+
+A file-format change is its own line and names the files that stop opening. Before `1.0` a schema
+bump deletes the old loader (ADR 0096), so a reader who misses that line loses the day's work: the
+entry is the warning.
+
+`AGENTS.md` §6.3 says who writes a line and when — the primary checkout, in the change that delivers
+it. A refactor, a test, a plan edit and a dependency nobody sees add no line, because the commit
+already says what happened; history before this file is `git log --oneline`.
+
+## Unreleased
