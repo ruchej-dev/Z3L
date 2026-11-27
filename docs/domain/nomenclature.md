@@ -6,7 +6,9 @@ the part documents that carry their geometry, the rules that pick and place them
 the editor reads them through. The program today reads one package: the starter rows in
 `catalog::default_catalogue`, loaded as a `Catalogue` through the item envelope and its registries
 (ADR 0148); a workshop's own packages arrive as folders beside the workspace settings. The instance
-node and the part documents are the part of this specification that has not landed yet.
+node and the part documents are the part of this specification that has not landed yet. Sections 4.1,
+4.2 and 5.4–5.6 are the shape ADR 0255 accepted — a kind composes property sets, a record is filed in
+a folder, and a unit is a registry row — and §11 is the one ADR 0256 accepted.
 
 Related documents:
 
@@ -23,7 +25,9 @@ Related decisions: [0094](../decisions/0094-a-class-registry-gives-the-machine-i
 [0150](../decisions/0150-machining-is-derived-and-rules-are-tables.md),
 [0031](../decisions/0031-external-resources-keep-their-own-system-of-record.md),
 [0096](../decisions/0096-before-the-first-release-the-format-has-no-past.md),
-[0120](../decisions/0120-sheets-and-money-are-additive-in-the-package.md).
+[0120](../decisions/0120-sheets-and-money-are-additive-in-the-package.md),
+[0255](../decisions/0255-a-kind-composes-property-sets-and-a-record-is-filed-in-a-folder.md),
+[0256](../decisions/0256-a-price-and-a-stock-count-arrive-from-a-named-source.md).
 
 ## 1. Terms
 
@@ -38,6 +42,12 @@ Related decisions: [0094](../decisions/0094-a-class-registry-gives-the-machine-i
   nestable, consumable, bought, shop, and the price unit.
 - **Property** — a registry row declaring one attribute: type, unit, range, requiredness, external key.
 - **Family** — a registry row grouping records for substitution, with a rank inside the family.
+- **Folder** — a registry row of the directory's own tree: where a workshop files a record, by
+  application, series or supplier. Never a behaviour and never a second kind (§4.2).
+- **Property set** — a registry row naming a group of properties a kind cites, with their
+  requiredness and the default a new record starts at (§4.1).
+- **Unit** — a registry row naming a measure and its scale to the base integer of its quantity (§5.4).
+- **Asset** — a file inside a package, named by a relative path and a content hash (§5.5).
 - **Part document** — a scene document under a narrow contract that carries one item's geometry and
   meaning.
 - **Instance** — a scene node that is an item: its placement is document data, its contents come from
@@ -65,9 +75,11 @@ complete; removing a package leaves items *absent*, which is a diagnostic and ne
 |---|---|
 | `id` | `ItemId`, composite `(package: u32, serial: u32)`, non-zero, unique in the catalogue, never reused, not a document `Id` |
 | `kind` | a `KindCode` that exists in the connected packages' registry |
+| `folder` | optional: the folder row the record is filed under (§4.2); an unfiled record is listed under *Unfiled* and never hidden |
 | `name` | non-empty, shown to people |
 | `slug` | non-empty, ASCII, unique within the kind; for search, export and generated names |
 | `archived` | when true the item still resolves and every card says it is out of production |
+| `unit` | optional: the unit row a stock count is read in (§5.4); absent means the kind's `PriceUnit` trait decides |
 | `props` | the typed property set, validated against the kind's schema |
 | `render_material` | optional: the number of a material of the render's library (§7) |
 | `finish` | optional: the reportable finish (§7) |
@@ -78,6 +90,11 @@ Rules:
 
 - an item with no part document and no price is still a complete record: a workshop may know a material
   it does not stock;
+- a record's properties are complete at its own id: a set's default is copied when the record is made
+  (§4.1) and never resolved on read, so a later edit cannot change what a panel is made of;
+- `article` is a reserved property slug — the maker's own code, searched and matched by an importer —
+  and not a field; the reserved slugs are `thickness`, `width`, `color`, `sheet-length`, `sheet-width`,
+  `group`, `article` and `price`;
 - an item's kind never changes under the same id; a record that becomes a different thing is a new item
   and the old one is archived;
 - a document that references an absent item keeps working from its fallback (§9.3), and the card
@@ -122,6 +139,54 @@ The starter kinds, grouped the way the workshop speaks, are rows and not code:
 A new kind is a registry row in a package. A new trait is a code change and a decision, because a
 trait is behaviour.
 
+### 4.1. Property sets
+
+A kind is a type; its schema is the **expansion** of the property sets it cites plus the rows it
+declares itself, computed once when the catalogue loads. A set is one registry row:
+
+| Field | Rule |
+|---|---|
+| `code` | allocated by the package that declares the row |
+| `slug` | unique among the sets |
+| `label` | non-empty, shown to people |
+| `entries` | one per property: the row, whether the kind requires it, and the value a new record starts at |
+
+The standard sets, shipped in the starter package, are `sheet` (length, width, thickness),
+`sheet-material` (a sheet plus density, texture and homogeneity), `linear` (length and the profile's
+two sides), `banding` (thickness and width), `price` and `purchase` (article, unit, stock group). A
+workshop composes its own from the same rows, and a kind may cite as many sets as it needs.
+
+Rules:
+
+- `accepts` and `required` still answer the expansion, so every consumer and the loader keep asking the
+  question they ask today;
+- a set a kind cites, and a property a set entry names, must exist in the connected packages; both are
+  load refusals naming the set;
+- a default is **copied into a record when it is created**, not resolved when it is read: no query
+  walks a chain, and a parent record cannot exist (§3);
+- a required property is still refused when a record does not carry it, whatever its set says.
+
+### 4.2. Folders
+
+A folder is a registry row of the directory's own tree, and one tree serves every kind:
+
+| Field | Rule |
+|---|---|
+| `code` | allocated by the package that declares the row |
+| `slug` | unique among the folders |
+| `label` | non-empty |
+| `parent` | optional: another folder row; a root has none |
+
+Rules:
+
+- a kind says what a record **is**; a folder says where a workshop **looks for it**. Filing by
+  application, series or supplier is a sentence about the shop and not about the thing, so a folder
+  carries no trait and no consumer reads one;
+- the tree is acyclic and bound to a depth of 16; a missing parent, a cycle or a deeper chain is a load
+  refusal naming the folder;
+- a record names at most one folder; an unfiled record is listed under *Unfiled* and is never hidden;
+- a folder is as writable as the package that declares it (§12).
+
 ## 5. Properties
 
 ### 5.1. Value types
@@ -129,24 +194,35 @@ trait is behaviour.
 | Type | Payload |
 |---|---|
 | `Length` | integer micrometres (ADR 0003), with an accepted range per property |
+| `Number` | an integer in the base of the property's unit (§5.4), with an accepted range — a density in grams per cubic metre, a ratio in per-mille |
 | `Count` | an integer count, unsigned |
+| `Bool` | a flag: whether a decor is textured, whether a material is homogeneous |
 | `Money` | whole minor units plus the catalogue's currency |
 | `Text` | a string with a maximum length |
-| `Enum` | a slug from the property's own closed list |
+| `Enum` | a slug from the property's own closed, **ordered** list: the shop's order, not the alphabet's |
 | `Ref` | an `ItemId`; the referenced item exists, or the value is a diagnostic |
 | `Date` | a calendar date |
 | `Color` | a colour in the document's colour form, for display |
+| `Asset` | a file inside a package: a path relative to the package's root and a content hash (§5.5) |
+
+A row also declares a **mode**: `single`, the default, or `set`. A set value is a list of values of
+the row's own type, ordered and without repeats; it is how a record names several application areas
+or several materials it is compatible with. A set of sets, and a set value that repeats one, are
+refused.
 
 No floating-point physical size ever enters a property. A value is stored typed, so a reader never
 interprets a string.
 
 ### 5.2. Registry row and validation
 
-A property row declares `code`, `slug`, `label`, type, unit or enum list, minimum and maximum,
-requiredness, and the categories of kinds that accept it. Loading a package refuses, with the package,
-item, property and value named: an unknown type, a value of the wrong type, a value outside its
-range, a missing required property, a property the kind does not accept, a duplicated property code,
-and a `Ref` that resolves to nothing in the connected packages.
+A property row declares `code`, `slug`, `label`, its type with its unit or its ordered list, its mode,
+its minimum and maximum, and its external key. The kinds that accept it are the sets and kinds that
+cite it (§4.1). Loading a package refuses, with the package, item, property and value named: an
+unknown type or unit, a value of the wrong type, a value outside its range, a mode that does not match
+its value, a repeated value in an enum list or in a set value, a missing required property, a property
+the kind does not accept, a duplicated property code, a `Ref` that resolves to nothing in the
+connected packages, and an `Asset` whose path leaves its package or whose file the package does not
+carry (§5.5).
 
 ### 5.3. External keys
 
@@ -154,6 +230,47 @@ An item carries `ExternalKey { system, key }`. `system` is an `ExternalSystemId`
 (`1c`, `erp`, `supplier-egger`, …), never a free string, so `1C` and `1с` cannot become two worlds.
 A property may carry its own external key, which is how an importer knows where a supplier's column
 lands. Nothing is matched by name: a record without the declared key is not updated by an import.
+
+### 5.4. Units
+
+A unit is one registry row: `code`, `slug`, `label`, `quantity`, `scale`, `decimals`.
+
+- **the quantity is closed and lives in code** — length, area, volume, mass, density, angle, count and
+  time — because a consumer asks for a base integer and must know which one it is. The units
+  themselves are data: `mm`, `m`, `µm`; `mm²`, `m²`; `kg/m³`, `g/cm³`; `%` and `‰`; `piece`, `sheet`,
+  `metre`, `set`;
+- **a value is stored in the quantity's base integer** — micrometres, square millimetres, grams per
+  cubic metre, millidegrees, a count — and `scale` is the integer a person's unit multiplies by to
+  reach it, so a unit is a presentation and never a second storage;
+- `decimals` is what a field shows, and it never narrows what the file holds;
+- a record's `unit` (§3) names what its stock count and its price are read in, and it must agree with
+  its kind's `PriceUnit` trait; a disagreement is a load refusal naming both. The trait says how code
+  computes (per sheet, per metre, per piece, per set), the unit says how a person reads it.
+
+### 5.5. Assets
+
+An `Asset` names a file the package carries: a path relative to the package's root and a content
+hash. A picture, a texture, a macro, a model — all the same way.
+
+- **the path is relative and never absolute**, because a package is copied between workshops as a
+  folder and an absolute path would break the copy;
+- **reading searches the workshop's own packages first**, then the package that declared the record, so
+  a workshop may replace a supplier's picture without editing the supplier's package. The fallback is
+  for files only: a record overridden by another record is a refusal (ADR 0148);
+- **the hash is the version**: a changed file at the same path is reported as a new version to accept,
+  never applied silently, exactly as a part document's hash works (§8);
+- a path that leaves the package (`..`, an absolute path, a symlink out) is a load refusal.
+
+### 5.6. The millimetre a person types
+
+The directory stores micrometres and shows millimetres. The card's length field reads and writes
+millimetres, and a drag resolves to 0.1 mm, the resolution a shop works to.
+
+- the field carries the stored value whole and commits only text a person typed (`Scrub`, X54), so a
+  record an import placed at 18 050 µm is shown as 18.1 mm and keeps 18 050 µm through a rename;
+- a range is shown in the unit it is typed in, so a refusal reads `thickness must be 1…60 mm`;
+- no floating-point physical size enters the file: the float lives inside one field for as long as a
+  pointer is over it, and the writer rounds to the micrometre (ADR 0003, `AGENTS.md` §4.3).
 
 ## 6. Families
 
@@ -296,6 +413,10 @@ A price is an item property with provenance: `value` in whole minor units, `curr
 `date`. The **unit** is not stored: it is the kind's `PriceUnit` trait, read as `PriceUnit::of(kind)`,
 and a kind that names two units is refused when it loads.
 
+The record's price is the **shop's own**: what an order costs a part from, with its provenance. A
+supplier's price is a **quote** and lives in an overlay beside the record (§2), because one decor is
+bought from two or three dealers at once and a record holds one number (ADR 0256).
+
 - the stored value is `catalog::Price { minor, currency, source, date }`, so a price without a usable
   currency cannot be built; a file whose currency is not an ISO 4217 code with a minor scale is
   refused by the reader with that sentence;
@@ -305,16 +426,22 @@ and a kind that names two units is refused when it loads.
 - the catalogue application edits one price at a time: one record, one revision;
 - an importer reads a price list (`system,key,price_minor,currency,date`), matches every row through
   the item's foreign key and never by name, refuses a row on its own line, and writes the rows it
-  applies as **one revision per package** — the catalogue's history is its revision (`§13`), so a
-  batch is one entry rather than one per price;
+  applies as **one overlay and one revision** — the catalogue's history is its revision (`§13`), so a
+  batch is one entry rather than one per price, and a supplier's list never restamps the shop's own
+  price;
 - a card and a report show the date and warn when a price is older than the workshop's limit, judged
   against a day the shell supplies (the catalogue has no clock) and against the package's own export
   time for an order package;
-- **stock on hand is not a property**: it is volatile, and it lives in an overlay file
-  `packages/<package>/overlays/<name>.json` — `version`, `source` (a registry system), `date` and one
-  `{ id, on_hand }` row per record. `Catalogue::on_hand(id)` answers the count with the overlay it
-  came from; two overlays that count one record are refused naming both; an overlay for an absent
-  record leaves the catalogue complete.
+- **a supplier's price is a quote in an overlay**, and **stock on hand is not a property**: both are
+  volatile and live in `packages/<package>/overlays/<name>.json` — `version`, `kind` (`stock` or
+  `price`), `source` (a registry system), `date` and one row per record. `Catalogue::quotes(id)`
+  answers every source's price and `Catalogue::price(id)` the record's own; `Catalogue::on_hand(id,
+  source)` answers one source's count, and the card sums the sources it chooses to sum, so no total is
+  stored and no query hides which counts it added;
+- **two overlays may share a record only from different sources**: two that count one record from the
+  same source are refused naming both files, and a quoted source wins nothing without a person's
+  choice — the preferred source is the workshop's setting and never the record's;
+- an overlay for an absent record leaves the catalogue complete.
 
 ## 12. Packages
 
@@ -331,6 +458,9 @@ resolves through live inside those packages, so one version names them all.
 - **conflicts refuse**: an id claimed twice, a package whose `requires` cannot be satisfied, a part
   document breaking the contract, a rule table that is incomplete or overlapping — each is a refusal
   naming the package and the row; no merge, no precedence by load order;
+- **a package may be read-only** — the directory's own list marks it, and the window refuses a save
+  into it with a sentence. A supplier's range is imported to be read; a record the shop wants to
+  change is copied into the shop's own package, taking an id from that package's block (§18.1);
 - a package that fails validation leaves the previous snapshot in place and reports the sentence.
 
 ## 13. Revision and hot reload
@@ -359,11 +489,13 @@ the record behind it is not document data. The first implementation is a folder:
 
 ```text
 nomenclature/
-  directory.json                  the connected packages and their order
+  directory.json                  the connected packages, their order and which are read-only (§12)
   packages/<package>/manifest.json   the package's number, name and version
-  packages/<package>/registry.json   the kinds, properties and families the package declares
+  packages/<package>/registry.json   the kinds, properties, families, sets, units and folders the package declares
   packages/<package>/items/*.json one record per file, stable order, diffable
   packages/<package>/parts/*.z3l  part documents
+  packages/<package>/assets/      pictures, textures and macros a record names (§5.5)
+  packages/<package>/overlays/*.json prices and stock on hand, one source per file (§11)
   packages/<package>/rules/*.json rule tables
   packages/<package>/overlays/*.json prices, stock on hand
   lock                            the writer's lock file
@@ -384,6 +516,8 @@ nomenclature/
 - a record is one file named `<kind slug>-<serial>.json`, so a rename of the record's own slug
   rewrites one file and one path stays in a diff; a rewrite writes a temporary sibling and renames it
   over the target, so a failure in the middle leaves the old record whole;
+- an asset is read through the package chain: the workshop's own packages first, the declaring package
+  second (§5.5), and a record stores only the relative path and the hash, never a resolved path;
 - the folder's `revision()` is the hash of every file a snapshot reads — its name, size and
   modification time — so it needs no file of its own and a folder edited by hand is watched like one
   written by the application. A file that is not there is part of it too: a folder that gained its
@@ -422,18 +556,34 @@ never see a package and never hold a revision.
 ## 16. Validation checklist
 
 Loading refuses, naming package and row, when: an id is zero or duplicated; a name or slug is empty;
-a slug repeats within its kind; a kind is unknown; a required property is missing; a property is not
-accepted by its kind; a value has the wrong type or leaves its range; a `Ref` resolves to nothing; a
-family code is unknown or a rank repeats; an external system is unknown; a part document breaks its
+a slug repeats within its kind; a kind is unknown; a kind cites a set that does not exist, and a set
+entry names a property that does not; a required property is missing; a property is not accepted by
+its kind; a value has the wrong type, the wrong mode or leaves its range; a set value or an enum list
+repeats one; a `Ref` resolves to nothing; a `Number` names an unknown unit, and a record's unit
+contradicts its kind's `PriceUnit` trait; a folder's parent is missing, the folder tree has a cycle or
+is deeper than 16; a family code is unknown or a rank repeats; an external system is unknown; an
+`Asset` path leaves its package or the package does not carry the file; a part document breaks its
 contract or its hash link; the dependency graph has a cycle; a rule table is incomplete or
 overlapping; a price has no usable currency; a render material is written as zero; a package `requires` a registry revision it cannot
 satisfy; the revision file is older than the newest file it names.
 
 ## 17. Tests
 
-- an item of each starter kind loads and is found by id, kind, slug, family and external key;
+- an item of each starter kind loads and is found by id, kind, slug, folder, family and external key;
 - a duplicate id, a missing required property, an out-of-range length and a wrong value type are each
   refused with the package and the row named;
+- a kind that cites two sets accepts their union and still refuses a record missing a required row;
+  a kind citing an unknown set is refused naming the set;
+- a record created from a kind starts at its sets' defaults, keeps them as its own after the set
+  changes, and a record's own value is what a reader answers;
+- a folder tree with a cycle, a missing parent or seventeen levels is refused; a record names at most
+  one folder and an unfiled record is listed, not hidden;
+- a length typed at 18.5 mm is stored as 18 500 µm and read back as 18.5 mm; a record an import placed
+  at 18 050 µm is shown as 18.1 mm and keeps 18 050 µm after a rename;
+- an asset is found in the workshop's own package before the declaring one, and a path leaving the
+  package is refused;
+- a quote overlay and a stock overlay from two sources coexist on one record, and two stock overlays
+  of one source are refused naming both files;
 - an archived item resolves and a card says so; an absent item leaves the scene open with a
   diagnostic and a placeholder of the recorded size;
 - a record answers the render material it names, and one that names none answers nothing; a record
@@ -458,8 +608,8 @@ satisfy; the revision file is older than the newest file it names.
    workshop reserves? Two workshops extending the same supplier package must not collide.
 2. Localisation of names, labels and finish facets: one string per record now, a table of translations
    later, or never.
-3. Textures: a file inside the package, a hash into a shared resource directory, or a path the
-   workshop manages.
+3. Textures: an `Asset` inside the package answers where the file lives (§5.5); which of the two a
+   surface draws — the record's own picture or the render material it names (§7) — is still open.
 4. Grain direction, sheet nesting and stock accounting are properties of a board and rules of the
    cutting plan; their shape is not fixed here.
 5. Multi-user editing: the same folder behind a lock with one writer, or a small server behind the same
