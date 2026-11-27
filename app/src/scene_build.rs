@@ -381,7 +381,7 @@ pub fn contact_engine() -> Arc<dyn geom::Contact> {
 /// The shell reads `nomenclature/` beside `settings.json`, so a workshop's directory replaces the
 /// starter rows without a rebuild, and a failure is reported rather than swallowed: the editor keeps
 /// working on the starter package and says which file was refused (`docs/domain/nomenclature.md`
-/// §13). A caller that watches the folder — the window — reads it through `directory_watch`
+/// §13). A caller that watches the folder — the window — reads it through `catalogue_watch`
 /// instead and keeps the refusal for the status bar; this one is the command line's and the
 /// fixtures' way in.
 pub fn default_catalog() -> Result<catalog::Directory, String> {
@@ -390,8 +390,8 @@ pub fn default_catalog() -> Result<catalog::Directory, String> {
     if cfg!(test) {
         return catalog::default_directory().map_err(describe);
     }
-    let root = crate::settings_store::config_dir().map(|folder| folder.join(crate::directory_watch::DIRECTORY_DIR));
-    let start = crate::directory_watch::open(root.as_deref());
+    let root = crate::settings_store::config_dir().map(|folder| folder.join(crate::catalogue_watch::CATALOGUE_DIR));
+    let start = crate::catalogue_watch::open(root.as_deref());
     if let Some(refusal) = &start.refusal {
         log::warn!("the workshop directory could not be read; the starter rows are in use: {refusal}");
     }

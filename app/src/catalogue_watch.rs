@@ -1,4 +1,4 @@
-//! The workshop's nomenclature directory, read again when another application changes it.
+//! The workshop's catalogue, read again when another application changes it.
 //!
 //! The directory is edited in its own application (ADR 0148, `docs/domain/nomenclature.md` §13), so
 //! the editor depends on a revision it does not own. That revision is watched **off the frame
@@ -21,8 +21,8 @@ use catalog::{Directory, DirectorySource, FolderSource, Revision};
 
 /// The folder beside the workspace settings that holds the connected packages.
 ///
-/// Settings and the directory sit beside each other, so a workshop copies one folder and moves both.
-pub(crate) const DIRECTORY_DIR: &str = "nomenclature";
+/// Settings and the catalogue sit beside each other, so a workshop copies one folder and moves both.
+pub(crate) const CATALOGUE_DIR: &str = "nomenclature";
 
 /// How often the worker reads the folder's stamp.
 ///
@@ -117,7 +117,7 @@ impl Watch {
         };
         let source = FolderSource::at(root);
         let spawned = thread::Builder::new()
-            .name("z3l-directory".to_owned())
+            .name("z3l-catalogue".to_owned())
             .spawn(move || poll(source, &ticks, &events, revision));
         match spawned {
             Ok(_) => Self { inbox, _tick: Some(tick) },
@@ -225,7 +225,7 @@ mod tests {
     #[test]
     fn a_folder_a_workshop_never_connected_is_the_starter_package() {
         let root = testkit::scratch_dir("watch-absent");
-        let start = open(Some(&root.join(DIRECTORY_DIR)));
+        let start = open(Some(&root.join(CATALOGUE_DIR)));
         assert_eq!(start.refusal, None, "a folder that is not there is not a failure");
         assert_eq!(start.directory, starter(), "a workspace that connected nothing works from the starter rows");
         assert!(start.revision.is_some(), "there is still a stamp to watch");
@@ -234,7 +234,7 @@ mod tests {
     #[test]
     fn a_changed_record_reaches_the_shell_as_one_whole_snapshot() {
         let root = testkit::scratch_dir("watch-reload");
-        let folder = root.join(DIRECTORY_DIR);
+        let folder = root.join(CATALOGUE_DIR);
         write_sample_folder(&folder, millimetres(18), "Chipboard");
         let start = open(Some(&folder));
         let name = |directory: &Directory| directory.board(board()).map(|board| board.name.clone());
@@ -257,7 +257,7 @@ mod tests {
     #[test]
     fn a_broken_package_is_refused_once_and_the_rows_in_use_stay() {
         let root = testkit::scratch_dir("watch-broken");
-        let folder = root.join(DIRECTORY_DIR);
+        let folder = root.join(CATALOGUE_DIR);
         write_sample_folder(&folder, millimetres(18), "Chipboard");
         let start = open(Some(&folder));
         let watch = Watch::start(Some(folder.clone()), start.revision);

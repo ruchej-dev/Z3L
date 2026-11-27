@@ -107,7 +107,7 @@ struct Draft {
 ///
 /// The state is view state: which item is open, what the filter says, on which half of the column the
 /// person is looking. Nothing here is a document, and nothing here is written to a scene file.
-pub struct DirectoryEditor {
+pub struct CatalogueEditor {
     root: PathBuf,
     source: FolderSource,
     packages: Vec<PackageInfo>,
@@ -117,7 +117,7 @@ pub struct DirectoryEditor {
     /// The item the card shows.
     selection: Option<ItemId>,
     draft: Option<Draft>,
-    /// The package a new record goes into, as an index into [`DirectoryEditor::packages`].
+    /// The package a new record goes into, as an index into [`CatalogueEditor::packages`].
     new_package: usize,
     filter: String,
     view: View,
@@ -146,7 +146,7 @@ impl PriceAging {
     }
 }
 
-impl DirectoryEditor {
+impl CatalogueEditor {
     /// Opens the folder at `root`, reading it at once.
     ///
     /// A folder that does not read is not a failure to open the window: the editor keeps the sentence
@@ -201,7 +201,7 @@ impl DirectoryEditor {
     /// Reads the folder again, keeping the open record when it still resolves.
     ///
     /// This is what the *Reload* button and a supplier's copied folder both do; the editor's own
-    /// watcher does the same thing at a frame boundary (`app/src/directory_watch.rs`).
+    /// watcher does the same thing at a frame boundary (`app/src/catalogue_watch.rs`).
     pub fn reload(&mut self) {
         self.packages.clear();
         self.directory = None;
@@ -273,8 +273,8 @@ impl DirectoryEditor {
     /// a value the reader would refuse is a sentence and an untouched folder, and the reader's stamp
     /// moves once, after the record is in place.
     pub fn save(&mut self, lang: Lang) -> Result<ItemId, String> {
-        let draft = self.draft.as_ref().ok_or_else(|| Message::DirectoryPickItem.text(lang))?;
-        let directory = self.directory.as_ref().ok_or_else(|| Message::DirectoryEmpty.text(lang))?;
+        let draft = self.draft.as_ref().ok_or_else(|| Message::CataloguePickItem.text(lang))?;
+        let directory = self.directory.as_ref().ok_or_else(|| Message::CatalogueEmpty.text(lang))?;
         let item = draft.to_item(directory)?;
         let id = item.id();
         let package = self
@@ -296,7 +296,7 @@ impl DirectoryEditor {
             draft.is_new = false;
             draft.slug_follows_name = false;
         }
-        self.status = Some(Message::DirectorySaved.text(lang).to_owned());
+        self.status = Some(Message::CatalogueSaved.text(lang).to_owned());
         Ok(id)
     }
 
@@ -311,7 +311,7 @@ impl DirectoryEditor {
     /// Whether the person pressed *Import prices*, as a request the shell performs.
     ///
     /// The editor creates no dialog and asks no operating system for a path (ADR 0182): the shell owns
-    /// the system file manager, hands the chosen file back to [`DirectoryEditor::import_prices`], and
+    /// the system file manager, hands the chosen file back to [`CatalogueEditor::import_prices`], and
     /// this flag is the one word between them.
     pub fn take_import_request(&mut self) -> bool {
         std::mem::take(&mut self.import_requested)
@@ -326,7 +326,7 @@ impl DirectoryEditor {
     pub fn import_prices(&mut self, path: &Path, lang: Lang) -> Result<String, String> {
         let text = std::fs::read_to_string(path)
             .map_err(|error| Message::PriceListUnread.text(lang).replace("{}", &error.to_string()))?;
-        let directory = self.directory.as_ref().ok_or_else(|| Message::DirectoryEmpty.text(lang))?;
+        let directory = self.directory.as_ref().ok_or_else(|| Message::CatalogueEmpty.text(lang))?;
         let batch = catalog::PriceBatch::read(&text, directory);
         let refused: Vec<String> =
             batch.refused().take(REFUSALS_SHOWN).map(|(line, reason)| format!("{line}: {reason}")).collect();
@@ -370,7 +370,7 @@ impl DirectoryEditor {
     /// Draws the window's body into `ui`.
     ///
     /// The shell gives one `Ui` and the editor creates no host of its own: a panel, a window or an
-    /// area belongs to `app/src/directory_app.rs`, which owns this screen's frame (`cargo xtask
+    /// area belongs to `app/src/catalogue_app.rs`, which owns this screen's frame (`cargo xtask
     /// ui-rules`).
     pub fn show(&mut self, ui: &mut Ui) {
         let lang = crate::language(ui.ctx());
@@ -396,11 +396,11 @@ impl DirectoryEditor {
     /// The folder, the package a new record goes into, and the two actions.
     fn toolbar(&mut self, ui: &mut Ui, lang: Lang) {
         ui.horizontal(|ui| {
-            ui.strong(Message::DirectoryTitle.text(lang));
+            ui.strong(Message::CatalogueTitle.text(lang));
             ui.separator();
-            ui.small(Message::DirectoryFolder.text(lang));
+            ui.small(Message::CatalogueFolder.text(lang));
             ui.monospace(self.root.to_string_lossy().to_string());
-            if ui.button(Message::DirectoryReload.text(lang)).clicked() {
+            if ui.button(Message::CatalogueReload.text(lang)).clicked() {
                 self.reload();
             }
             ui.separator();
@@ -416,14 +416,14 @@ impl DirectoryEditor {
                         }
                     });
             }
-            if ui.button(Message::DirectoryNewItem.text(lang)).clicked() {
+            if ui.button(Message::CatalogueNewItem.text(lang)).clicked() {
                 self.new_item();
             }
-            if ui.button(Message::DirectorySave.text(lang)).clicked() {
+            if ui.button(Message::CatalogueSave.text(lang)).clicked() {
                 // The refusal is already the status line: `save` writes its own sentence.
                 let _ = self.save(lang);
             }
-            if ui.button(Message::DirectoryImportPrices.text(lang)).clicked() {
+            if ui.button(Message::CatalogueImportPrices.text(lang)).clicked() {
                 // The shell owns the system file manager, so the press becomes a request it takes.
                 self.import_requested = true;
             }
@@ -433,13 +433,13 @@ impl DirectoryEditor {
     /// The left column: the item list, or the registries it is read through.
     fn tree(&mut self, ui: &mut Ui, lang: Lang) {
         ui.horizontal(|ui| {
-            ui.selectable_value(&mut self.view, View::Items, Message::DirectoryItems.text(lang));
-            ui.selectable_value(&mut self.view, View::Registry, Message::DirectoryRegistry.text(lang));
+            ui.selectable_value(&mut self.view, View::Items, Message::CatalogueItems.text(lang));
+            ui.selectable_value(&mut self.view, View::Registry, Message::CatalogueRegistry.text(lang));
         });
         ui.separator();
-        ui.add(TextEdit::singleline(&mut self.filter).hint_text(Message::DirectoryFilter.text(lang)));
+        ui.add(TextEdit::singleline(&mut self.filter).hint_text(Message::CatalogueFilter.text(lang)));
         let Some(directory) = self.directory.as_ref() else {
-            ui.small(self.refusal.clone().unwrap_or_else(|| Message::DirectoryEmpty.text(lang).to_owned()));
+            ui.small(self.refusal.clone().unwrap_or_else(|| Message::CatalogueEmpty.text(lang).to_owned()));
             return;
         };
         let filter = self.filter.to_lowercase();
@@ -472,7 +472,7 @@ impl DirectoryEditor {
     /// The registry view: the kinds and the rows that make them, read-only.
     fn registry(&self, ui: &mut Ui, lang: Lang) {
         let Some(directory) = self.directory.as_ref() else {
-            ui.small(Message::DirectoryEmpty.text(lang));
+            ui.small(Message::CatalogueEmpty.text(lang));
             return;
         };
         for kind in directory.kinds().iter() {
@@ -482,7 +482,7 @@ impl DirectoryEditor {
             for code in kind.accepts() {
                 let Some(row) = directory.properties().get(*code) else { continue };
                 let required = if kind.required().contains(code) {
-                    format!(" *  {}", Message::DirectoryRequired.text(lang))
+                    format!(" *  {}", Message::CatalogueRequired.text(lang))
                 } else {
                     String::new()
                 };
@@ -494,11 +494,11 @@ impl DirectoryEditor {
     /// The card: the open record, its kind's rows, and the one writing action.
     fn card(&mut self, ui: &mut Ui, lang: Lang) {
         let Some(directory) = self.directory.as_ref() else {
-            ui.small(self.refusal.clone().unwrap_or_else(|| Message::DirectoryEmpty.text(lang).to_owned()));
+            ui.small(self.refusal.clone().unwrap_or_else(|| Message::CatalogueEmpty.text(lang).to_owned()));
             return;
         };
         let Some(mut draft) = self.draft.take() else {
-            ui.small(Message::DirectoryPickItem.text(lang));
+            ui.small(Message::CataloguePickItem.text(lang));
             if self.status.is_some() {
                 ui.separator();
                 ui.small(self.status.clone().unwrap_or_default());
@@ -509,11 +509,11 @@ impl DirectoryEditor {
         let kinds: Vec<(KindCode, String)> =
             directory.kinds().iter().map(|kind| (kind.code(), kind.label().to_owned())).collect();
         ui.horizontal(|ui| {
-            ui.small(Message::DirectoryIdentifier.text(lang));
+            ui.small(Message::CatalogueIdentifier.text(lang));
             ui.monospace(format!("{}", draft.id));
             if draft.is_new {
                 ui.separator();
-                ui.small(Message::DirectoryKind.text(lang));
+                ui.small(Message::CatalogueKind.text(lang));
                 let selected = kinds
                     .iter()
                     .find(|(code, _)| *code == draft.kind)
@@ -525,25 +525,25 @@ impl DirectoryEditor {
                 });
             } else if let Some(kind) = directory.kinds().get(draft.kind) {
                 ui.separator();
-                ui.small(Message::DirectoryKind.text(lang));
+                ui.small(Message::CatalogueKind.text(lang));
                 ui.label(kind.label());
             }
         });
 
         ui.horizontal(|ui| {
-            ui.small(Message::DirectoryName.text(lang));
+            ui.small(Message::CatalogueName.text(lang));
             ui.add(TextEdit::singleline(&mut draft.name));
         });
         ui.horizontal(|ui| {
-            ui.small(Message::DirectorySlug.text(lang));
+            ui.small(Message::CatalogueSlug.text(lang));
             if ui.add(TextEdit::singleline(&mut draft.slug)).changed() {
                 draft.slug_follows_name = false;
             }
         });
-        ui.checkbox(&mut draft.archived, Message::DirectoryArchived.text(lang));
+        ui.checkbox(&mut draft.archived, Message::CatalogueArchived.text(lang));
         ui.separator();
 
-        ui.strong(Message::DirectoryProperties.text(lang));
+        ui.strong(Message::CatalogueProperties.text(lang));
         if let Some(kind) = directory.kinds().get(draft.kind) {
             let rows: Vec<Property> =
                 kind.accepts().iter().filter_map(|code| directory.properties().get(*code).cloned()).collect();
@@ -576,14 +576,14 @@ impl DirectoryEditor {
     fn status_line(&self, ui: &mut Ui, lang: Lang) {
         ui.horizontal(|ui| {
             if let Some(package) = self.packages.first() {
-                ui.small(format!("{}: {}", Message::DirectoryPackage.text(lang), package.label));
+                ui.small(format!("{}: {}", Message::CataloguePackage.text(lang), package.label));
             }
             ui.separator();
             let sentence = self
                 .status
                 .clone()
                 .or_else(|| self.refusal.clone())
-                .unwrap_or_else(|| Message::DirectoryNothingSaved.text(lang).to_owned());
+                .unwrap_or_else(|| Message::CatalogueNothingSaved.text(lang).to_owned());
             ui.small(sentence);
         });
     }
@@ -914,7 +914,7 @@ mod tests {
         let root = folder("directory-save");
         let starter = FolderSource::at(&root);
         let before = starter.revision().expect("a stamp");
-        let mut editor = DirectoryEditor::open(&root);
+        let mut editor = CatalogueEditor::open(&root);
         assert!(editor.directory().is_some(), "the folder reads: {:?}", editor.refusal());
 
         editor.new_item();
@@ -936,7 +936,7 @@ mod tests {
             Some(&PropertyValue::Length(Length::from_micrometres(18_000))),
             "the millimetres the field showed are micrometres in the record"
         );
-        assert_eq!(editor.status(), Some(Message::DirectorySaved.text(Lang::En)));
+        assert_eq!(editor.status(), Some(Message::CatalogueSaved.text(Lang::En)));
         assert_eq!(editor.open_item(), Some(id), "the card keeps the record it saved");
     }
 
@@ -1000,7 +1000,7 @@ mod tests {
         assert_eq!(PriceAging { max_age_days: None, ..aging }.freshness(&price), None, "no limit, no verdict");
         assert_eq!(PriceAging::default().freshness(&price), None, "and no day either");
 
-        let mut editor = DirectoryEditor::open(folder("directory-aging"));
+        let mut editor = CatalogueEditor::open(folder("directory-aging"));
         editor.set_price_aging(Some(today), Some(180));
         assert_eq!(editor.price_aging, aging, "the window keeps the rule it was given and no other");
     }
@@ -1020,7 +1020,7 @@ mod tests {
         )
         .expect("the price list");
         let before = FolderSource::at(&root).revision().expect("a stamp");
-        let mut editor = DirectoryEditor::open(&root);
+        let mut editor = CatalogueEditor::open(&root);
         assert!(editor.directory().is_some(), "the folder reads: {:?}", editor.refusal());
         let sentence = editor.import_prices(&list, Lang::En).expect("one row is a price");
         assert!(sentence.contains("1 prices written, 2 rows refused"), "{sentence}");
@@ -1047,7 +1047,7 @@ mod tests {
         std::fs::write(&list, "system,key,price_minor,currency,date\nerp,A-9,240000,RUB,2026-11-20\n")
             .expect("the price list");
         let before = FolderSource::at(&root).revision().expect("a stamp");
-        let mut editor = DirectoryEditor::open(&root);
+        let mut editor = CatalogueEditor::open(&root);
         let refusal = editor.import_prices(&list, Lang::En).expect_err("no record is named A-9");
         assert!(refusal.contains("no price was written"), "{refusal}");
         assert_eq!(FolderSource::at(&root).revision().expect("a stamp"), before, "nothing was written");
@@ -1058,7 +1058,7 @@ mod tests {
     fn a_value_outside_its_range_is_a_sentence_and_the_folder_does_not_move() {
         let root = folder("directory-refused");
         let before: Revision = FolderSource::at(&root).revision().expect("a stamp");
-        let mut editor = DirectoryEditor::open(&root);
+        let mut editor = CatalogueEditor::open(&root);
         editor.new_item();
         let draft = editor.draft.as_mut().expect("a new record");
         draft.name = "Too thick".to_owned();
@@ -1074,7 +1074,7 @@ mod tests {
         // Headless: the surface is driven through a raw input pass and the result is read back from
         // the frame's own shapes, so the screen is checked without taking the person's display.
         let root = folder("directory-draws");
-        let mut editor = DirectoryEditor::open(&root);
+        let mut editor = CatalogueEditor::open(&root);
         editor.new_item();
         let draft = editor.draft.as_mut().expect("a new record");
         draft.name = "White melamine".to_owned();
@@ -1094,6 +1094,34 @@ mod tests {
         output.drop_without_applying_deltas();
         assert!(drawn.iter().any(|text| text.contains("White melamine")), "the card names the record: {drawn:?}");
         assert!(drawn.iter().any(|text| text.starts_with("18")), "and shows its thickness: {drawn:?}");
+    }
+
+    #[test]
+    fn the_screen_speaks_the_language_the_context_carries() {
+        // O19: every word of the screen comes from the message table in the language the shell set,
+        // so a workshop that chose Russian reads a Russian window and nothing is a literal.
+        let root = folder("catalogue-language");
+        let mut editor = CatalogueEditor::open(&root);
+        let russian = drawn_in(&mut editor, Lang::Ru);
+        assert!(russian.iter().any(|text| text == "Справочник номенклатуры"), "the Russian title: {russian:?}");
+        assert!(russian.iter().any(|text| text == "Новый предмет"), "the Russian new-item button: {russian:?}");
+        let english = drawn_in(&mut editor, Lang::En);
+        assert!(english.iter().any(|text| text == "Nomenclature catalogue"), "the English title: {english:?}");
+        assert!(english.iter().any(|text| text == "New item"), "{english:?}");
+    }
+
+    /// One headless frame of the screen in `lang`, as the words it painted.
+    fn drawn_in(editor: &mut CatalogueEditor, lang: Lang) -> Vec<String> {
+        let context = egui::Context::default();
+        crate::set_language(&context, lang);
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 600.0))),
+            ..Default::default()
+        };
+        let output = context.run_ui(input, |ui| editor.show(ui));
+        let drawn = texts(&output.shapes);
+        output.drop_without_applying_deltas();
+        drawn
     }
 
     /// Every text one frame painted, so a headless test can read the screen.

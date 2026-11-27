@@ -35,7 +35,7 @@ writes nothing unless it is asked:
 ```sh
 z3l                              # open the editor
 z3l scene.z3l                    # open the editor on a scene
-z3l directory [folder]           # edit a nomenclature folder
+z3l catalogue [folder]           # edit the workshop's catalogue
 z3l run scene.z3l --commands steps.jsonl [--out result.z3l] [--dry-run]
 z3l export scene.z3l --out package/
 z3l render scene.z3l --out plate.png [--size 1920x1080] [--samples 256] [--studio 60]
