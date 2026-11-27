@@ -45,18 +45,6 @@ been reproduced. Taking it moves the line into `## Now` at its place in the work
 name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
-- `[~]` **O22** the starter package carries the shop’s sections, its standard sets and its units
-  Why: The starter package ships two kinds; a workshop’s first run needs the sections the owner
-   listed — materials, profiles and cutters, banding, components, assemblies — and the standard
-   sets and unit rows they are written in.
-  Shape: `starter.rs` gains the folder tree, the standard sets (`sheet`, `sheet-material`,
-   `linear`, `banding`, `price`, `purchase`), the units and the kinds (chipboard, MDF, HDF,
-   glass, edge banding, profile, component, assembly) with their traits; every row is data a
-   consumer already asks for through a view.
-  Done: A default catalogue answers a board, a band and a profile through their views; the
-   folder tree lists the sections; a kind’s accepted rows come from its sets.
-  `files: crates/catalog/src/starter.rs,crates/catalog/src/view.rs`
-
 ## Bugs
 ## Next
 - `[ ]` **J12** the profile becomes skill cards, and a card becomes a recorded prototype
@@ -227,6 +215,18 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/catalog/src/item.rs,crates/catalog/src/wire.rs,crates/catalog/src/source.rs`
 
 ## Done
+
+- `[x]` **O22** the starter package carries the shop’s sections, its standard sets and its units
+  Why: The starter package ships two kinds; a workshop’s first run needs the sections the owner
+   listed — materials, profiles and cutters, banding, components, assemblies — and the standard
+   sets and unit rows they are written in.
+  Shape: `starter.rs` gains the folder tree, the standard sets (`sheet`, `sheet-material`,
+   `linear`, `banding`, `price`, `purchase`), the units and the kinds (chipboard, MDF, HDF,
+   glass, edge banding, profile, component, assembly) with their traits; every row is data a
+   consumer already asks for through a view.
+  Done: A default catalogue answers a board, a band and a profile through their views; the
+   folder tree lists the sections; a kind’s accepted rows come from its sets.
+  `files: crates/catalog/src/starter.rs,crates/catalog/src/view.rs` — `4ca38d1`
 
 - `[x]` **O21** the registry carries sets, units and folders, and a record carries its folder and its unit
   Why: ADR 0255 composes a kind’s schema from property sets and files a record in a folder; the

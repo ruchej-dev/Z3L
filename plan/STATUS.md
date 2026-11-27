@@ -1,6 +1,6 @@
 # Status
 
-STATE: milestone=M7 phase=T task=- state=idle base=9f9ec01 updated=2026-11-27
+STATE: milestone=M7 phase=T task=- state=idle base=4ca38d1 updated=2026-11-27
 STREAMS: agent=J catalog=O prototypes=Q render=Y,L
 
 Read this file first; the two commands print the state and one task, `AGENTS.md` §1.1 orders a broken plan.
@@ -50,9 +50,9 @@ the picture placement will sit (U129, ADR 0254). A nomenclature record names the
 by the number the library hands out instead of describing it: a board, an edge band and a handle
 speak alike, the `Appearance` block the specification used to promise is gone, and a record whose
 material the library no longer carries still resolves, with the gap reported as a diagnostic beside
-it rather than as a refusal to load (O16, ADR 0244). The catalogue is called that in code too:
-`z3l catalogue`, `ui::CatalogueEditor`, `catalog::Catalogue` (O19). Its shape (O20, ADR 0255,
-ADR 0256) and its registries (O21: sets, units, folders) are built; a frame is one part (G5).
+it rather than as a refusal to load (O16, ADR 0244). The catalogue is called that in code too: `z3l
+catalogue`, `ui::CatalogueEditor`, `catalog::Catalogue` (O19). Its shape (O20, ADR 0255) and its
+registries (O21), shipped by the starter package (O22), are built; a frame is one part (G5).
 
 ## Next
 
