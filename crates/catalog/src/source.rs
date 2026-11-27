@@ -443,11 +443,6 @@ pub(crate) fn load(root: &Path, packages: &[String]) -> Result<Catalogue, LoadEr
         }
     }
 
-    let kinds = KindRegistry::new(kinds.iter().map(|row| row.value.clone())).map_err(|error| LoadError::File {
-        package: String::new(),
-        path: PathBuf::from(REGISTRY_FILE),
-        reason: error.to_string(),
-    })?;
     let properties = PropertyRegistry::new(properties.iter().map(|row| row.value.clone())).map_err(|error| {
         LoadError::File { package: String::new(), path: PathBuf::from(REGISTRY_FILE), reason: error.to_string() }
     })?;
@@ -457,6 +452,17 @@ pub(crate) fn load(root: &Path, packages: &[String]) -> Result<Catalogue, LoadEr
     let sets = crate::set::SetRegistry::new(sets.iter().map(|row| row.value.clone())).map_err(|error| {
         LoadError::File { package: String::new(), path: PathBuf::from(REGISTRY_FILE), reason: error.to_string() }
     })?;
+    // A kind's schema is its own rows plus the sets it cites, and a record is checked against that
+    // schema and not against the rows the file happened to write beside the kind (`§4.1`, ADR 0255).
+    // The fold happens here as well as in `Catalogue::new` because a record is turned into an item
+    // before the catalogue exists, and a set-provided row would otherwise read as an unaccepted one.
+    let kinds = KindRegistry::new(kinds.iter().map(|row| row.value.clone()))
+        .and_then(|kinds| kinds.expanded(&sets))
+        .map_err(|error| LoadError::File {
+            package: String::new(),
+            path: PathBuf::from(REGISTRY_FILE),
+            reason: error.to_string(),
+        })?;
     let units = crate::unit::UnitRegistry::new(units.iter().map(|row| row.value.clone())).map_err(|error| {
         LoadError::File { package: String::new(), path: PathBuf::from(REGISTRY_FILE), reason: error.to_string() }
     })?;
@@ -710,6 +716,77 @@ mod tests {
             (band.thickness, band.width),
             (units::Length::from_micrometres(2_000), units::Length::from_micrometres(22_000))
         );
+    }
+
+    /// A package whose kind is composed from a set, and one record carrying a row the set names.
+    ///
+    /// This is the shape ADR 0255 asks a workshop to write: the kind declares no accepted row of its
+    /// own and cites the sets its schema is composed from.
+    fn set_composed_folder(root: &Path) -> PathBuf {
+        let package = root.join(PACKAGES_DIR).join("workshop");
+        fs::create_dir_all(package.join(ITEMS_DIR)).expect("create the package");
+        fs::write(root.join(DIRECTORY_FILE), serde_json::json!({ "version": 1, "packages": ["workshop"] }).to_string())
+            .expect("write the connected list");
+        fs::write(
+            package.join(MANIFEST_FILE),
+            serde_json::json!({ "version": 1, "id": 1, "name": "Workshop", "package_version": 1 }).to_string(),
+        )
+        .expect("write the manifest");
+        fs::write(
+            package.join(REGISTRY_FILE),
+            serde_json::json!({
+                "version": 2,
+                "properties": [
+                    { "code": 1, "slug": "thickness", "label": "Thickness", "type": "length", "min_um": 400, "max_um": 1000000 },
+                    { "code": 2, "slug": "color", "label": "Decor", "type": "text", "max_chars": 48 }
+                ],
+                "sets": [{
+                    "code": 1, "slug": "sheet-material", "label": "Sheet material",
+                    "entries": [
+                        { "property": 1, "required": true },
+                        { "property": 2, "required": false }
+                    ]
+                }],
+                "kinds": [{
+                    "code": 1, "slug": "chipboard", "label": "Chipboard",
+                    "accepts": [], "required": [], "sets": ["sheet-material"], "traits": ["sheet", "price-sheet"]
+                }],
+                "units": [{ "code": 5, "slug": "sheet", "label": "Sheet", "quantity": "count", "scale": 1, "decimals": 0 }],
+                "families": []
+            })
+            .to_string(),
+        )
+        .expect("write the registry");
+        fs::write(
+            package.join(ITEMS_DIR).join("board-1.json"),
+            serde_json::json!({
+                "id": "1-1", "kind": "chipboard", "name": "Graphite oak", "slug": "board-1",
+                "unit": "sheet",
+                "props": {
+                    "thickness": { "type": "length", "value": 25000 },
+                    "color": { "type": "text", "value": "graphite oak" }
+                }
+            })
+            .to_string(),
+        )
+        .expect("write the record");
+        package
+    }
+
+    #[test]
+    fn a_record_carrying_a_row_its_kind_takes_from_a_set_reads_back() {
+        // The fold that composes a kind's schema happens in `Catalogue::new`, and a record is turned
+        // into an item before the catalogue exists: read against the rows the file wrote beside the
+        // kind alone, a set-provided property looked like an unaccepted one and the package refused.
+        let temp = TempDir::new("set-composed");
+        set_composed_folder(&temp.0);
+        let directory = FolderSource::at(&temp.0).snapshot().expect("a kind composed from its sets loads");
+        let id = ItemId::new(1, 1).expect("an item id");
+        let board = directory.board(id).expect("a board");
+        assert_eq!(board.thickness, units::Length::from_micrometres(25_000));
+        assert_eq!(board.color.as_deref(), Some("graphite oak"), "a row the set names is the record's");
+        let kind = directory.kinds().by_slug("chipboard").expect("the kind");
+        assert_eq!(kind.accepts().len(), 2, "the schema is the set's, once folded in");
     }
 
     /// Adds the `erp` system to the starter package's registry and writes one overlay beside it.
