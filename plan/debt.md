@@ -13,10 +13,12 @@ module size, layer arrows and duplicated knowledge, `[plan]` the plan tool and i
 - `[scene]` A scene's factory numbers are one number and a build's default: `overlay_lap` is
   fourteen millimetres in `DEFAULT_OVERLAY_LAP` (`crates/project/src/lib.rs`) and a file written
   before the `settings` section existed answers it, so a scene built on the default does not say
-  which number it was built with. The home of a workshop's own numbers is O2's standards file (the
-  versioned file read through `app/src/settings_store.rs`); the day it lands, a new scene takes its
-  lap from there, an existing file keeps the number it carries, and this constant becomes only the
-  reader's last resort (U124, ADR 0240).
+  which number it was built with. O2 landed the home — `standards.json`, `model::Standards` — but
+  the flip did not: a new scene still takes `SceneSettings::default()`, because the number crosses
+  the `project` layer and the shell's new-scene path rather than the session's profile. What lands
+  it: `Standards` gains the lap, `Document::new` takes the `SceneSettings` to start from, and an
+  existing file keeps the number it carries, so this constant becomes only the reader's last resort
+  (U124, O2, ADR 0240, ADR 0259).
 
 - `[engine]` A front laid over the frame cannot be turned into one inside the opening yet. The two
   are told apart by the placement along the depth and by the trims, so the operation the owner

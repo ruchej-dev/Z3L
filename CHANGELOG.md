@@ -25,3 +25,11 @@ already says what happened; history before this file is `git log --oneline`.
 - `z3l --version` and the first line of the log name the build that is running: the version, the
   commit it was compiled from and the scene file format it reads, so a report says which build
   produced it while every development build still calls itself `0.1.0` (K6).
+
+### Changed
+
+- The numbers a workshop builds by — the clearance around a shelf, the gap between fronts, the drop
+  of a hanging rail and the sheet a part is cut from — live in `standards.json` beside the settings,
+  which the first start writes with the commonest numbers so a shop can edit it; the inspector
+  measures by that file, and one this build cannot read is a sentence in the status bar while the
+  record's numbers stay (O2, ADR 0259).

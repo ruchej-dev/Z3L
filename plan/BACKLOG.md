@@ -70,16 +70,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   Done: cargo xtask docs lists the record, section 18 keeps the seed list, and
    plan/questions.md carries the four questions.
   `files: docs/domain/prototypes.md,docs/decisions/README.md`
-- `[ ]` **O2** a workshop's own numbers live in a file the build reads, not in the code
-  Why: Panel thickness, shelf pitch, the maximum span, drill distances and gaps belong to the
-   workshop, and today they are literals in a scenario. Where the file lives is an open
-   question, so the task waits for its answer.
-  Shape: One versioned file read through the atomic writer in app/src/settings_store.rs,
-   validated on load, offering defaults to the card; a value outside its range is a sentence,
-   not a fallback.
-  Done: A test loads a standards file, a command takes its default from it, and a stale file is
-   a notice.
-  `files: app/src/settings_store.rs,crates/model/src/`
 - `[ ]` **Q1** a node can say it is a compartment, what kind of prototype built it, and that it is frozen by hand
   Why: The prototype work needs three facts the document cannot store today: which container is
    a section, which prototype and card produced a node, so a command works while the library is
@@ -296,6 +286,17 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/catalog/src/source.rs,crates/catalog/src/write.rs,crates/catalog/src/wire.rs,docs/performance.md`
 
 ## Done
+
+- `[x]` **O2** a workshop's own numbers live in a file the build reads, not in the code
+  Why: Panel thickness, shelf pitch, the maximum span, drill distances and gaps belong to the
+   workshop, and today they are literals in a scenario. Where the file lives is an open
+   question, so the task waits for its answer.
+  Shape: One versioned file read through the atomic writer in app/src/settings_store.rs,
+   validated on load, offering defaults to the card; a value outside its range is a sentence,
+   not a fallback.
+  Done: A test loads a standards file, a command takes its default from it, and a stale file is
+   a notice.
+  `files: app/src/settings_store.rs,crates/model/src/` — `73588dd`
 
 - `[x]` **K6** the build names itself: version, commit and file format in one line
   Why: Every development build calls itself `0.1.0`, and the first line of `z3l.log` says only
