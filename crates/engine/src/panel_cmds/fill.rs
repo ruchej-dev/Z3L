@@ -20,7 +20,7 @@
 //!
 //! Changes when: the fill gains a class trait, a refusal or a third reading of the section.
 
-use catalog::Directory;
+use catalog::Catalogue;
 use geom::{Contact, DVec3};
 use model::{ClassCode, Fill, FillMode, FillMount, FillRequest, Id, Level, Project, Sight};
 use schemars::JsonSchema;
@@ -106,12 +106,12 @@ fn fill_enabled(session: &Session, params: &Value) -> bool {
         && project.is_container(params.parent)
         && params.fill().is_ok()
         && allow_creation(project, params.parent, session.active_product()).is_ok()
-        && session.directory().boards().next().is_some()
+        && session.catalogue().boards().next().is_some()
 }
 
 fn fill_run(
     project: &mut Project,
-    catalog: &Directory,
+    catalog: &Catalogue,
     params: &Value,
     contact: &dyn Contact,
 ) -> Result<CommandOutcome, CommandError> {

@@ -6,7 +6,7 @@
 //!
 //! [ADR 0036]: ../docs/decisions/0036-cameras-and-lights-are-scene-objects.md
 
-use catalog::Directory;
+use catalog::Catalogue;
 use geom::Contact;
 use model::{CameraLens, CameraProjection, Id, LightKind, LightNode, LightSize, LightSpec, Placement, Project};
 use schemars::JsonSchema;
@@ -51,7 +51,7 @@ fn camera_create_enabled(session: &Session, params: &Value) -> bool {
 
 fn camera_create_run(
     project: &mut Project,
-    _catalog: &Directory,
+    _catalog: &Catalogue,
     params: &Value,
     _contact: &dyn Contact,
 ) -> Result<CommandOutcome, CommandError> {
@@ -104,7 +104,7 @@ fn light_create_enabled(session: &Session, params: &Value) -> bool {
 
 fn light_create_run(
     project: &mut Project,
-    _catalog: &Directory,
+    _catalog: &Catalogue,
     params: &Value,
     _contact: &dyn Contact,
 ) -> Result<CommandOutcome, CommandError> {
@@ -164,7 +164,7 @@ fn scene_active_camera_set_enabled(session: &Session, params: &Value) -> bool {
 
 fn scene_active_camera_set_run(
     project: &mut Project,
-    _catalog: &Directory,
+    _catalog: &Catalogue,
     params: &Value,
     _contact: &dyn Contact,
 ) -> Result<CommandOutcome, CommandError> {
@@ -206,7 +206,7 @@ fn camera_lens_set_enabled(session: &Session, params: &Value) -> bool {
 
 fn camera_lens_set_run(
     project: &mut Project,
-    _catalog: &Directory,
+    _catalog: &Catalogue,
     params: &Value,
     _contact: &dyn Contact,
 ) -> Result<CommandOutcome, CommandError> {
@@ -261,7 +261,7 @@ fn camera_projection_set_enabled(session: &Session, params: &Value) -> bool {
 
 fn camera_projection_set_run(
     project: &mut Project,
-    _catalog: &Directory,
+    _catalog: &Catalogue,
     params: &Value,
     _contact: &dyn Contact,
 ) -> Result<CommandOutcome, CommandError> {
@@ -312,7 +312,7 @@ fn light_params_set_enabled(session: &Session, params: &Value) -> bool {
 
 fn light_params_set_run(
     project: &mut Project,
-    _catalog: &Directory,
+    _catalog: &Catalogue,
     params: &Value,
     _contact: &dyn Contact,
 ) -> Result<CommandOutcome, CommandError> {

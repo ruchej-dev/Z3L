@@ -26,11 +26,11 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-use crate::directory::Directory;
+use crate::catalogue::Catalogue;
 use crate::error::CatalogError;
 use crate::item::NomenclatureItem;
-use crate::source::{DirectorySource, DirectoryWire, FolderSource, LoadError, Revision};
-use crate::wire::{DIRECTORY_VERSION, ItemWire, MANIFEST_VERSION, ManifestWire, RegistryWire};
+use crate::source::{CatalogueSource, CatalogueWire, FolderSource, LoadError, Revision};
+use crate::wire::{CATALOGUE_VERSION, ItemWire, MANIFEST_VERSION, ManifestWire, RegistryWire};
 
 /// The lock file one writer holds, in the directory's root.
 const LOCK_FILE: &str = "lock";
@@ -166,7 +166,7 @@ impl FolderWriter {
     }
 
     /// The directory as it stands, read through the same port the editor uses.
-    pub fn snapshot(&self) -> Result<Directory, WriteError> {
+    pub fn snapshot(&self) -> Result<Catalogue, WriteError> {
         Ok(FolderSource::at(&self.root).snapshot()?)
     }
 
@@ -239,7 +239,7 @@ impl FolderWriter {
         records.extend(items.iter().cloned());
         // The cheapest gate there is: the directory the reader would build decides, so a save and a
         // reload cannot disagree about what a valid record is — for the whole batch, not per record.
-        Directory::new(records, kinds, properties, families, systems)?;
+        Catalogue::new(records, kinds, properties, families, systems)?;
 
         let mut paths = Vec::with_capacity(items.len());
         for (item, wire) in &saved {
@@ -365,7 +365,7 @@ impl FolderWriter {
         }
         // The set was validated with the loader's own rows a line ago, and the copy is in place, so
         // this is the one write that makes the package visible.
-        let listing = DirectoryWire { version: DIRECTORY_VERSION, packages: candidate };
+        let listing = CatalogueWire { version: CATALOGUE_VERSION, packages: candidate };
         write_json(&self.root.join(DIRECTORY_FILE), &listing)?;
         Ok(landing)
     }
@@ -385,7 +385,7 @@ impl FolderWriter {
     /// Connects `candidate` after the loader has accepted it, and answers the moved stamp.
     fn write_listing(&mut self, candidate: Vec<String>) -> Result<Revision, WriteError> {
         crate::source::load(&self.root, &candidate)?;
-        let listing = DirectoryWire { version: DIRECTORY_VERSION, packages: candidate };
+        let listing = CatalogueWire { version: CATALOGUE_VERSION, packages: candidate };
         write_json(&self.root.join(DIRECTORY_FILE), &listing)?;
         self.revision()
     }
@@ -661,7 +661,7 @@ mod tests {
             if !names.iter().any(|connected| connected == name) {
                 names.push(name.to_owned());
             }
-            let listing = DirectoryWire { version: DIRECTORY_VERSION, packages: names };
+            let listing = CatalogueWire { version: CATALOGUE_VERSION, packages: names };
             write_json(&root.join(DIRECTORY_FILE), &listing).expect("write the list");
         }
         package
@@ -673,7 +673,7 @@ mod tests {
         fs::create_dir_all(package.join(ITEMS_DIR)).expect("create the package");
         write_json(
             &root.join("directory.json"),
-            &DirectoryWire { version: DIRECTORY_VERSION, packages: vec!["starter".to_owned()] },
+            &CatalogueWire { version: CATALOGUE_VERSION, packages: vec!["starter".to_owned()] },
         )
         .expect("write the connected list");
         write_json(&package.join(MANIFEST_FILE), &ManifestWire::new(1, "Starter")).expect("write the manifest");
@@ -886,7 +886,7 @@ mod tests {
     /// A directory of its own: one package named `shop` and nothing else.
     fn shop_folder(root: &Path) -> PathBuf {
         let package = package_of(root, "shop", 3, false);
-        let listing = DirectoryWire { version: DIRECTORY_VERSION, packages: vec!["shop".to_owned()] };
+        let listing = CatalogueWire { version: CATALOGUE_VERSION, packages: vec!["shop".to_owned()] };
         write_json(&root.join(DIRECTORY_FILE), &listing).expect("write the list");
         package
     }

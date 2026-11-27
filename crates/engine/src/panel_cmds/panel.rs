@@ -14,7 +14,7 @@
 //! It does not do: the edge and corner trims (`banding.rs`), the machining records
 //! (`machining.rs`), or any geometry derivation.
 
-use catalog::Directory;
+use catalog::Catalogue;
 use geom::Contact;
 use geom::DVec3;
 use model::{
@@ -207,13 +207,13 @@ fn contour_create_enabled(session: &Session, params: &Value) -> bool {
     params.validate_name().is_ok()
         && session.project().is_container(params.parent)
         && allow_creation(session.project(), params.parent, session.active_product()).is_ok()
-        && session.directory().board(params.material).is_some()
+        && session.catalogue().board(params.material).is_some()
         && session.project().validate_panel_contour(params.parent, params.source).is_ok()
 }
 
 fn contour_create_run(
     project: &mut Project,
-    catalog: &Directory,
+    catalog: &Catalogue,
     params: &Value,
     _contact: &dyn Contact,
 ) -> Result<CommandOutcome, CommandError> {
@@ -286,7 +286,7 @@ fn bevel_set_enabled(session: &Session, params: &Value) -> bool {
 
 fn bevel_set_run(
     project: &mut Project,
-    _catalog: &Directory,
+    _catalog: &Catalogue,
     params: &Value,
     _contact: &dyn Contact,
 ) -> Result<CommandOutcome, CommandError> {
@@ -333,7 +333,7 @@ fn bevel_clear_enabled(session: &Session, params: &Value) -> bool {
 
 fn bevel_clear_run(
     project: &mut Project,
-    _catalog: &Directory,
+    _catalog: &Catalogue,
     params: &Value,
     _contact: &dyn Contact,
 ) -> Result<CommandOutcome, CommandError> {
@@ -385,7 +385,7 @@ fn trim_set_enabled(session: &Session, params: &Value) -> bool {
 
 fn trim_set_run(
     project: &mut Project,
-    _catalog: &Directory,
+    _catalog: &Catalogue,
     params: &Value,
     _contact: &dyn Contact,
 ) -> Result<CommandOutcome, CommandError> {
@@ -453,7 +453,7 @@ fn outline_set_enabled(session: &Session, params: &Value) -> bool {
 
 fn outline_set_run(
     project: &mut Project,
-    _catalog: &Directory,
+    _catalog: &Catalogue,
     params: &Value,
     _contact: &dyn Contact,
 ) -> Result<CommandOutcome, CommandError> {
@@ -506,7 +506,7 @@ fn outline_contour_enabled(session: &Session, params: &Value) -> bool {
 
 fn outline_contour_run(
     project: &mut Project,
-    _catalog: &Directory,
+    _catalog: &Catalogue,
     params: &Value,
     _contact: &dyn Contact,
 ) -> Result<CommandOutcome, CommandError> {
@@ -523,7 +523,7 @@ fn create_enabled(session: &Session, params: &Value) -> bool {
     params.validate_name().is_ok()
         && session.project().is_container(params.parent)
         && allow_creation(session.project(), params.parent, session.active_product()).is_ok()
-        && session.directory().board(params.material).is_some()
+        && session.catalogue().board(params.material).is_some()
 }
 
 /// Stable id of the typed panel creation command.
@@ -604,14 +604,14 @@ fn create_standard_enabled(session: &Session, params: &Value) -> bool {
         !params.name.trim().is_empty()
             && session.project().is_container(params.parent)
             && allow_creation(session.project(), params.parent, session.active_product()).is_ok()
-            && session.directory().board(params.material).is_some()
+            && session.catalogue().board(params.material).is_some()
     })
 }
 
 /// Creates one typed panel.
 fn create_standard_run(
     project: &mut Project,
-    catalog: &Directory,
+    catalog: &Catalogue,
     params: &Value,
     _contact: &dyn Contact,
 ) -> Result<CommandOutcome, CommandError> {
@@ -622,7 +622,7 @@ fn create_standard_run(
 
 fn create_run(
     project: &mut Project,
-    catalog: &Directory,
+    catalog: &Catalogue,
     params: &Value,
     _contact: &dyn Contact,
 ) -> Result<CommandOutcome, CommandError> {
@@ -638,7 +638,7 @@ fn create_run(
 /// here, so the two cannot store a board differently.
 pub(super) fn create_panel(
     project: &mut Project,
-    catalog: &Directory,
+    catalog: &Catalogue,
     params: PanelCreate,
 ) -> Result<Id, CommandError> {
     params.validate_name()?;
@@ -762,7 +762,7 @@ fn build_set_enabled(session: &Session, params: &Value) -> bool {
 
 fn build_set_run(
     project: &mut Project,
-    _catalog: &Directory,
+    _catalog: &Catalogue,
     params: &Value,
     contact: &dyn Contact,
 ) -> Result<CommandOutcome, CommandError> {
@@ -895,7 +895,7 @@ fn rename_enabled(session: &Session, params: &Value) -> bool {
 
 fn rename_run(
     project: &mut Project,
-    _catalog: &Directory,
+    _catalog: &Catalogue,
     params: &Value,
     _contact: &dyn Contact,
 ) -> Result<CommandOutcome, CommandError> {
@@ -942,7 +942,7 @@ fn resize_enabled(session: &Session, params: &Value) -> bool {
 
 fn resize_run(
     project: &mut Project,
-    _catalog: &Directory,
+    _catalog: &Catalogue,
     params: &Value,
     _contact: &dyn Contact,
 ) -> Result<CommandOutcome, CommandError> {
@@ -1011,7 +1011,7 @@ fn material_set_enabled(session: &Session, params: &Value) -> bool {
     let Ok(params) = PanelMaterialSet::parse(params) else {
         return false;
     };
-    let Some(material) = session.directory().board(params.material) else {
+    let Some(material) = session.catalogue().board(params.material) else {
         return false;
     };
     session.project().panel(params.panel).is_some_and(|panel| panel.geometry(material.thickness).is_ok())
@@ -1019,7 +1019,7 @@ fn material_set_enabled(session: &Session, params: &Value) -> bool {
 
 fn material_set_run(
     project: &mut Project,
-    catalog: &Directory,
+    catalog: &Catalogue,
     params: &Value,
     _contact: &dyn Contact,
 ) -> Result<CommandOutcome, CommandError> {

@@ -162,7 +162,7 @@ pub(crate) fn answer(session: &Session, query: Query) -> Result<Value, QueryErro
 /// The rows are the session's snapshot in the catalogue's own order, so two reads of one session
 /// answer the same list.
 fn materials(session: &Session) -> Value {
-    let directory = session.directory();
+    let directory = session.catalogue();
     let rows: Vec<Value> = directory
         .items()
         .map(|item| {
@@ -321,7 +321,7 @@ fn parts(project: &Project, session: &Session) -> Result<Value, QueryError> {
     // a package built for one table needs no clock of its own.
     let document = DocumentMeta { file: None, revision: project.revision().get(), hash: None };
     let options = ExportOptions { timestamp: None, document, order: None, price_max_age_days: None };
-    let package = OrderPackage::build(project, session.directory(), options)?;
+    let package = OrderPackage::build(project, session.catalogue(), options)?;
     let table = package.table("parts").ok_or(QueryError::NoPartsTable)?;
     Ok(rows_of(table))
 }

@@ -27,7 +27,7 @@
     clippy::unreachable
 )]
 
-mod directory;
+mod catalogue;
 mod error;
 mod external;
 mod family;
@@ -46,7 +46,7 @@ mod view;
 mod wire;
 mod write;
 
-pub use directory::Directory;
+pub use catalogue::Catalogue;
 pub use error::CatalogError;
 pub use external::{ExternalSystem, ExternalSystemRegistry};
 pub use family::{Family, FamilyCode, FamilyRegistry};
@@ -59,14 +59,14 @@ pub use price::{Freshness, Price, PriceSource, PriceUnit, PriceView};
 pub use property::{Date, Property, PropertyCode, PropertyRegistry, PropertyType, PropertyValue, Rgb};
 pub use select::{DEFAULT_SLUG, Selection, Slot, SlotId, Step};
 pub use slug::{MAX_SLUG_CHARS, Slug};
-pub use source::{DirectorySource, FolderSource, LoadError, Revision};
-pub use starter::{GROUP_SLUG, MATERIAL_SLUG, PRICE_SLUG, Starter, default_directory};
+pub use source::{CatalogueSource, FolderSource, LoadError, Revision};
+pub use starter::{GROUP_SLUG, MATERIAL_SLUG, PRICE_SLUG, Starter, default_catalogue};
 pub use view::{
     BandingView, BoardView, COLOR_SLUG, SHEET_LENGTH_SLUG, SHEET_WIDTH_SLUG, SheetView, StockView, THICKNESS_SLUG,
     WIDTH_SLUG,
 };
 pub use wire::{
-    DIRECTORY_VERSION, FamilyWire, ItemWire, KindWire, MANIFEST_VERSION, ManifestWire, PropertyTypeWire, PropertyWire,
+    CATALOGUE_VERSION, FamilyWire, ItemWire, KindWire, MANIFEST_VERSION, ManifestWire, PropertyTypeWire, PropertyWire,
     REGISTRY_VERSION, RegistryWire, RequiresWire,
 };
 pub use write::{FolderWriter, WriteError};

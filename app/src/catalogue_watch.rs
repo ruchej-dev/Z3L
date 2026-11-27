@@ -17,7 +17,7 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread;
 use std::time::Duration;
 
-use catalog::{Directory, DirectorySource, FolderSource, Revision};
+use catalog::{Catalogue, CatalogueSource, FolderSource, Revision};
 
 /// The folder beside the workspace settings that holds the connected packages.
 ///
@@ -39,7 +39,7 @@ const POLL: Duration = Duration::from_millis(2);
 /// The directory a workspace starts from, and what the watcher must know to take over from it.
 pub(crate) struct Start {
     /// The rows a new session opens with: the workshop's, or the starter package.
-    pub(crate) directory: Directory,
+    pub(crate) catalogue: Catalogue,
     /// The stamp the folder was read at; a worker that starts here finds nothing new.
     pub(crate) revision: Option<Revision>,
     /// Why the workshop's folder was not read, when it was not. The caller shows the sentence and
@@ -54,15 +54,15 @@ pub(crate) struct Start {
 /// package is the whole directory.
 pub(crate) fn open(root: Option<&Path>) -> Start {
     let Some(root) = root else {
-        return Start { directory: starter(), revision: None, refusal: None };
+        return Start { catalogue: starter(), revision: None, refusal: None };
     };
     let source = FolderSource::at(root);
     // The stamp is read before the snapshot, so a write that lands between the two reads moves the
     // stamp the watcher holds and is caught by its next poll instead of being lost.
     let revision = source.revision().ok();
     match load(&source) {
-        Ok(directory) => Start { directory, revision, refusal: None },
-        Err(refusal) => Start { directory: starter(), revision, refusal: Some(refusal) },
+        Ok(catalogue) => Start { catalogue, revision, refusal: None },
+        Err(refusal) => Start { catalogue: starter(), revision, refusal: Some(refusal) },
     }
 }
 
@@ -71,7 +71,7 @@ pub(crate) fn open(root: Option<&Path>) -> Start {
 /// A folder that holds no package is the starter package, not an empty directory: a workshop that
 /// connected nothing still has rows to work from, and an empty directory would leave every panel
 /// card with nothing to offer. A single bad file is a refusal and never a half-loaded directory.
-fn load(source: &FolderSource) -> Result<Directory, String> {
+fn load(source: &FolderSource) -> Result<Catalogue, String> {
     let directory = source.snapshot().map_err(|error| error.to_string())?;
     if directory.is_empty() {
         return Ok(starter());
@@ -80,14 +80,14 @@ fn load(source: &FolderSource) -> Result<Directory, String> {
 }
 
 /// The bundled package every workshop starts from.
-fn starter() -> Directory {
-    catalog::default_directory().unwrap_or_default()
+fn starter() -> Catalogue {
+    catalog::default_catalogue().unwrap_or_default()
 }
 
 /// A newer directory, or the sentence that refused one, waiting for a frame boundary.
 pub(crate) enum Reload {
     /// A whole snapshot, validated off the frame path and ready to swap in.
-    Loaded(Arc<Directory>),
+    Loaded(Arc<Catalogue>),
     /// A revision this build cannot read; the rows in use stay in place.
     Refused(String),
 }
@@ -227,7 +227,7 @@ mod tests {
         let root = testkit::scratch_dir("watch-absent");
         let start = open(Some(&root.join(CATALOGUE_DIR)));
         assert_eq!(start.refusal, None, "a folder that is not there is not a failure");
-        assert_eq!(start.directory, starter(), "a workspace that connected nothing works from the starter rows");
+        assert_eq!(start.catalogue, starter(), "a workspace that connected nothing works from the starter rows");
         assert!(start.revision.is_some(), "there is still a stamp to watch");
     }
 
@@ -237,8 +237,8 @@ mod tests {
         let folder = root.join(CATALOGUE_DIR);
         write_sample_folder(&folder, millimetres(18), "Chipboard");
         let start = open(Some(&folder));
-        let name = |directory: &Directory| directory.board(board()).map(|board| board.name.clone());
-        assert_eq!(name(&start.directory).as_deref(), Some("Chipboard"), "the folder is what the session holds");
+        let name = |directory: &Catalogue| directory.board(board()).map(|board| board.name.clone());
+        assert_eq!(name(&start.catalogue).as_deref(), Some("Chipboard"), "the folder is what the session holds");
 
         let watch = Watch::start(Some(folder.clone()), start.revision);
         assert!(watch.take().is_none(), "a folder nobody touched hands nothing over");

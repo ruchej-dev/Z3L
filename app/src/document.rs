@@ -726,7 +726,7 @@ impl Document {
         settings: &Settings,
         shell: &Shell,
         path: &Path,
-        directory: Arc<catalog::Directory>,
+        directory: Arc<catalog::Catalogue>,
         library: Arc<materials::Library>,
         pictures: Option<materials::Store>,
     ) -> Result<Self, String> {
@@ -1212,8 +1212,8 @@ impl Document {
     /// thicknesses they were built from, so only the panels of a changed board are rebuilt. The
     /// selection, the tools and the undo history are the document's, which a directory never
     /// touches (ADR 0148, `docs/domain/nomenclature.md` §13).
-    pub(crate) fn set_directory(&mut self, directory: Arc<catalog::Directory>) {
-        self.session.set_directory(directory);
+    pub(crate) fn set_catalogue(&mut self, directory: Arc<catalog::Catalogue>) {
+        self.session.set_catalogue(directory);
     }
 
     /// Installs a newer snapshot of the workshop's render material library in this tab's session.
@@ -2537,7 +2537,7 @@ impl Document {
         let anchor = row.anchor.clone();
         let material = self
             .session
-            .directory()
+            .catalogue()
             .boards()
             .next()
             .map(|board| board.id)
@@ -2905,7 +2905,7 @@ impl Document {
 
     /// The thickness a filled part takes: the catalogue's first panel material.
     fn fill_thickness(&self) -> Option<Length> {
-        self.session.directory().boards().next().map(|board| board.thickness)
+        self.session.catalogue().boards().next().map(|board| board.thickness)
     }
 
     /// Creates the ghost's part through one `panel.create`, class included.

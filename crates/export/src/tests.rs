@@ -223,7 +223,7 @@ fn a_glass_material_makes_its_facade_read_as_glass() {
     let (project, _) = fixture();
     let catalog = catalog::Starter::new()
         .board(1, "Glass", "glass", millimetres(18), "clear", None)
-        .directory()
+        .catalogue()
         .expect("a package whose board is glass");
     let package = OrderPackage::build(&project, &catalog, golden_options(&project)).expect("the package");
     let facades = package.table("facades").expect("the facades table");
@@ -362,7 +362,7 @@ fn a_catalogue_without_stock_writes_no_sheet_row_and_no_currency() {
     let (project, _) = fixture();
     let catalog = catalog::Starter::new()
         .board(1, "Chipboard", "chipboard", millimetres(18), "white", None)
-        .directory()
+        .catalogue()
         .expect("a package with no stock block");
     let package = OrderPackage::build(&project, &catalog, golden_options(&project)).expect("the package");
     assert!(package.table("sheets").expect("the sheets table").rows().is_empty());

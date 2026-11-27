@@ -64,7 +64,7 @@ fn mesh_vertices_move_enabled(session: &Session, params: &Value) -> bool {
 
 fn mesh_vertices_move_run(
     project: &mut Project,
-    _catalog: &catalog::Directory,
+    _catalog: &catalog::Catalogue,
     params: &Value,
     _contact: &dyn Contact,
 ) -> Result<CommandOutcome, CommandError> {

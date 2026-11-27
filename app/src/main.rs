@@ -281,7 +281,7 @@ enum Gesture {
 /// test's workspace is read exactly as a workshop's is.
 struct Watching {
     /// The packages a shop connects, and the rows a panel is cut from.
-    directory: catalogue_watch::Watch,
+    catalogue: catalogue_watch::Watch,
     /// The materials a facade is drawn with, and the pictures beside them (Y8).
     materials: materials_watch::Watch,
 }
@@ -409,8 +409,8 @@ impl App {
         let store = settings_store.materials();
         let materials = materials_watch::open(store.as_ref());
         let materials_watch = materials_watch::Watch::start(store, materials.revision);
-        let session = empty_session_with(start.directory)?.with_materials(materials.library);
-        let watching = Watching { directory: catalogue_watch, materials: materials_watch };
+        let session = empty_session_with(start.catalogue)?.with_materials(materials.library);
+        let watching = Watching { catalogue: catalogue_watch, materials: materials_watch };
         let mut app = Self::build(ctx, render_state, settings_store, loaded, session, watching)?;
         app.apply_channel(ctx);
         if let Some(refusal) = start.refusal {
@@ -466,7 +466,7 @@ impl App {
         // the workshop's: a test that replaces a picture drives the same reload path (Y8).
         let store = settings_store.materials();
         let materials = materials_watch::Watch::start(store.clone(), materials_watch::open(store.as_ref()).revision);
-        Self::build(ctx, render_state, settings_store, loaded, session, Watching { directory, materials })
+        Self::build(ctx, render_state, settings_store, loaded, session, Watching { catalogue: directory, materials })
     }
 
     /// Composes the shell around one document, one workspace and, when the window has one, its GPU.
@@ -754,12 +754,12 @@ impl App {
     /// a directory update is not an edit, and a scene that was dirty before it is dirty after it
     /// (`docs/domain/nomenclature.md` §13). A revision that could not be read keeps the rows in use
     /// and says why in the status bar.
-    fn take_directory(&mut self) {
-        while let Some(reload) = self.watching.directory.take() {
+    fn take_catalogue(&mut self) {
+        while let Some(reload) = self.watching.catalogue.take() {
             match reload {
                 catalogue_watch::Reload::Loaded(directory) => {
                     for (_, document) in self.tabs.iter_mut() {
-                        document.set_directory(Arc::clone(&directory));
+                        document.set_catalogue(Arc::clone(&directory));
                     }
                 }
                 catalogue_watch::Reload::Refused(refusal) => {
@@ -951,7 +951,7 @@ impl App {
             self.tabs.activate(id);
             return Ok(());
         }
-        let catalog = self.tabs.active().session.directory_shared();
+        let catalog = self.tabs.active().session.catalogue_shared();
         // A tab opened beside another one opens on the same shared snapshots: the directory the
         // window holds and the materials every tab is drawn with (Y8, Y7).
         let library = self.tabs.active().session.materials_shared();
@@ -965,7 +965,7 @@ impl App {
     /// Opens an empty *Untitled* scene in a new tab.
     fn new_tab(&mut self) -> Result<(), String> {
         let library = self.tabs.active().session.materials_shared();
-        let session = empty_session_with(self.tabs.active().session.directory_shared())?.with_materials(library);
+        let session = empty_session_with(self.tabs.active().session.catalogue_shared())?.with_materials(library);
         let settings = &self.settings;
         let shell = &self.shell;
         let pictures = self.settings_store.materials();
@@ -1075,7 +1075,7 @@ impl App {
 
     /// Replaces the last tab with an empty *Untitled* scene.
     fn empty_tab(&mut self, id: TabId) {
-        let directory = self.tabs.active().session.directory_shared();
+        let directory = self.tabs.active().session.catalogue_shared();
         let library = self.tabs.active().session.materials_shared();
         let pictures = self.settings_store.materials();
         let built = empty_session_with(directory).and_then(|session| {
@@ -1891,7 +1891,7 @@ impl App {
         // A directory another application finished writing is swapped in here, at the frame
         // boundary, before anything this frame derives from it: the tree, the cards, the meshes and
         // the diagnostics all read the one snapshot, and the undo history never sees it (O5).
-        self.take_directory();
+        self.take_catalogue();
         self.take_materials();
         // The file manager answers on its own schedule, so its path is taken at the same boundary
         // and becomes the open or the save the gesture would have been (ADR 0182).

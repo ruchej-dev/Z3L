@@ -380,7 +380,7 @@ fn intersect_enabled(session: &Session, params: &Value) -> bool {
 
 fn union_run(
     project: &mut Project,
-    _catalog: &catalog::Directory,
+    _catalog: &catalog::Catalogue,
     params: &Value,
     _contact: &dyn Contact,
 ) -> Result<CommandOutcome, CommandError> {
@@ -389,7 +389,7 @@ fn union_run(
 
 fn subtract_run(
     project: &mut Project,
-    _catalog: &catalog::Directory,
+    _catalog: &catalog::Catalogue,
     params: &Value,
     _contact: &dyn Contact,
 ) -> Result<CommandOutcome, CommandError> {
@@ -398,7 +398,7 @@ fn subtract_run(
 
 fn intersect_run(
     project: &mut Project,
-    _catalog: &catalog::Directory,
+    _catalog: &catalog::Catalogue,
     params: &Value,
     _contact: &dyn Contact,
 ) -> Result<CommandOutcome, CommandError> {

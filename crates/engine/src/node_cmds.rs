@@ -11,7 +11,7 @@
 use geom::Contact;
 use std::collections::HashSet;
 
-use catalog::Directory;
+use catalog::Catalogue;
 use model::{
     ClassCode, DecorMapping, FrameAnchor, Id, MaterialRef, PivotLocal, Placement, Project, ProjectError,
     PropertyChange, PropertyValue, SYSTEM_CLASS,
@@ -63,7 +63,7 @@ fn assembly_create_enabled(session: &Session, params: &Value) -> bool {
 
 fn assembly_create_run(
     project: &mut Project,
-    _catalog: &Directory,
+    _catalog: &Catalogue,
     params: &Value,
     _contact: &dyn Contact,
 ) -> Result<CommandOutcome, CommandError> {
@@ -102,7 +102,7 @@ fn node_rename_enabled(session: &Session, params: &Value) -> bool {
 
 fn node_rename_run(
     project: &mut Project,
-    _catalog: &Directory,
+    _catalog: &Catalogue,
     params: &Value,
     _contact: &dyn Contact,
 ) -> Result<CommandOutcome, CommandError> {
@@ -142,7 +142,7 @@ fn node_delete_enabled(session: &Session, params: &Value) -> bool {
 
 fn node_delete_run(
     project: &mut Project,
-    _catalog: &Directory,
+    _catalog: &Catalogue,
     params: &Value,
     _contact: &dyn Contact,
 ) -> Result<CommandOutcome, CommandError> {
@@ -187,7 +187,7 @@ fn node_delete_many_enabled(session: &Session, params: &Value) -> bool {
 
 fn node_delete_many_run(
     project: &mut Project,
-    _catalog: &Directory,
+    _catalog: &Catalogue,
     params: &Value,
     _contact: &dyn Contact,
 ) -> Result<CommandOutcome, CommandError> {
@@ -244,7 +244,7 @@ fn node_duplicate_enabled(session: &Session, params: &Value) -> bool {
 
 fn node_duplicate_run(
     project: &mut Project,
-    _catalog: &Directory,
+    _catalog: &Catalogue,
     params: &Value,
     _contact: &dyn Contact,
 ) -> Result<CommandOutcome, CommandError> {
@@ -282,7 +282,7 @@ fn node_group_enabled(session: &Session, params: &Value) -> bool {
 
 fn node_group_run(
     project: &mut Project,
-    _catalog: &Directory,
+    _catalog: &Catalogue,
     params: &Value,
     _contact: &dyn Contact,
 ) -> Result<CommandOutcome, CommandError> {
@@ -320,7 +320,7 @@ fn node_ungroup_enabled(session: &Session, params: &Value) -> bool {
 
 fn node_ungroup_run(
     project: &mut Project,
-    _catalog: &Directory,
+    _catalog: &Catalogue,
     params: &Value,
     _contact: &dyn Contact,
 ) -> Result<CommandOutcome, CommandError> {
@@ -370,7 +370,7 @@ fn node_placement_set_enabled(session: &Session, params: &Value) -> bool {
 
 fn node_placement_set_run(
     project: &mut Project,
-    _catalog: &Directory,
+    _catalog: &Catalogue,
     params: &Value,
     contact: &dyn Contact,
 ) -> Result<CommandOutcome, CommandError> {
@@ -436,7 +436,7 @@ fn node_placement_world_zero_enabled(session: &Session, params: &Value) -> bool 
 
 fn node_placement_world_zero_run(
     project: &mut Project,
-    _catalog: &Directory,
+    _catalog: &Catalogue,
     params: &Value,
     _contact: &dyn Contact,
 ) -> Result<CommandOutcome, CommandError> {
@@ -503,7 +503,7 @@ fn node_placement_set_many_enabled(session: &Session, params: &Value) -> bool {
 
 fn node_placement_set_many_run(
     project: &mut Project,
-    _catalog: &Directory,
+    _catalog: &Catalogue,
     params: &Value,
     contact: &dyn Contact,
 ) -> Result<CommandOutcome, CommandError> {
@@ -560,7 +560,7 @@ fn node_pivot_set_enabled(session: &Session, params: &Value) -> bool {
 
 fn node_pivot_set_run(
     project: &mut Project,
-    _catalog: &Directory,
+    _catalog: &Catalogue,
     params: &Value,
     _contact: &dyn Contact,
 ) -> Result<CommandOutcome, CommandError> {
@@ -609,7 +609,7 @@ fn node_decor_set_enabled(session: &Session, params: &Value) -> bool {
 
 fn node_decor_set_run(
     project: &mut Project,
-    _catalog: &Directory,
+    _catalog: &Catalogue,
     params: &Value,
     _contact: &dyn Contact,
 ) -> Result<CommandOutcome, CommandError> {
@@ -662,7 +662,7 @@ fn node_material_set_enabled(session: &Session, params: &Value) -> bool {
 
 fn node_material_set_run(
     project: &mut Project,
-    _catalog: &Directory,
+    _catalog: &Catalogue,
     params: &Value,
     _contact: &dyn Contact,
 ) -> Result<CommandOutcome, CommandError> {
@@ -703,7 +703,7 @@ fn node_pivot_center_enabled(session: &Session, params: &Value) -> bool {
 
 fn node_pivot_center_run(
     project: &mut Project,
-    _catalog: &Directory,
+    _catalog: &Catalogue,
     params: &Value,
     _contact: &dyn Contact,
 ) -> Result<CommandOutcome, CommandError> {
@@ -746,7 +746,7 @@ fn node_origin_rebase_enabled(session: &Session, params: &Value) -> bool {
 
 fn node_origin_rebase_run(
     project: &mut Project,
-    _catalog: &Directory,
+    _catalog: &Catalogue,
     params: &Value,
     _contact: &dyn Contact,
 ) -> Result<CommandOutcome, CommandError> {
@@ -811,7 +811,7 @@ fn property_set_enabled(session: &Session, params: &Value) -> bool {
 
 fn property_set_run(
     project: &mut Project,
-    _catalog: &Directory,
+    _catalog: &Catalogue,
     params: &Value,
     _contact: &dyn Contact,
 ) -> Result<CommandOutcome, CommandError> {
@@ -870,7 +870,7 @@ fn property_set_many_enabled(session: &Session, params: &Value) -> bool {
 
 fn property_set_many_run(
     project: &mut Project,
-    _catalog: &Directory,
+    _catalog: &Catalogue,
     params: &Value,
     _contact: &dyn Contact,
 ) -> Result<CommandOutcome, CommandError> {
@@ -916,7 +916,7 @@ fn property_clear_enabled(session: &Session, params: &Value) -> bool {
 
 fn property_clear_run(
     project: &mut Project,
-    _catalog: &Directory,
+    _catalog: &Catalogue,
     params: &Value,
     _contact: &dyn Contact,
 ) -> Result<CommandOutcome, CommandError> {
@@ -951,7 +951,7 @@ fn component_convert_to_group_enabled(session: &Session, params: &Value) -> bool
 
 fn component_convert_to_group_run(
     project: &mut Project,
-    _catalog: &Directory,
+    _catalog: &Catalogue,
     params: &Value,
     _contact: &dyn Contact,
 ) -> Result<CommandOutcome, CommandError> {

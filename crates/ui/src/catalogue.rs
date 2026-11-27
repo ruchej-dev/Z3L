@@ -1,9 +1,9 @@
-//! The directory application's screen: one folder of nomenclature items, edited.
+//! The catalogue application's screen: one folder of nomenclature items, edited.
 //!
-//! The editor reads a directory and writes one record at a time (`docs/domain/nomenclature.md` §12,
+//! The editor reads a catalogue and writes one record at a time (`docs/domain/nomenclature.md` §12,
 //! §14, ADR 0158). It is not a second editor of the scene: it owns no document, it has no undo, and
 //! its one write is a record plus the package's revision — the editor's undo history is untouched by
-//! a directory revision (§13).
+//! a catalogue revision (§13).
 //!
 //! Three facts shape the screen:
 //!
@@ -14,7 +14,7 @@
 //!   of, so a package's own vocabulary arrives as fields and a workshop's property is editable the
 //!   day its package declares it.
 //! - **a save is one write and one sentence.** The card keeps a draft, the writer validates the
-//!   candidate directory, and the package's revision moves last, so the editor applies the new rows
+//!   candidate catalogue, and the package's revision moves last, so the editor applies the new rows
 //!   at its next frame boundary without the maker restarting anything.
 //!
 //! What it is not: a 3D viewer (authoring a part is ordinary editor work on an empty document, ADR
@@ -24,7 +24,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use catalog::{
-    Currency, Directory, DirectorySource, FolderSource, FolderWriter, KindCode, Money, NomenclatureItem, Price,
+    Catalogue, CatalogueSource, Currency, FolderSource, FolderWriter, KindCode, Money, NomenclatureItem, Price,
     Property, PropertyCode, PropertyType, PropertyValue, Slug,
 };
 use egui::{Align, Layout, TextEdit, Ui, vec2};
@@ -53,7 +53,7 @@ enum View {
     Registry,
 }
 
-/// One package the directory connects: the folder it lives in and the number its items carry.
+/// One package the catalogue connects: the folder it lives in and the number its items carry.
 #[derive(Clone, Debug)]
 struct PackageInfo {
     folder: String,
@@ -103,7 +103,7 @@ struct Draft {
     is_new: bool,
 }
 
-/// The directory application's state and its one screen.
+/// The catalogue application's state and its one screen.
 ///
 /// The state is view state: which item is open, what the filter says, on which half of the column the
 /// person is looking. Nothing here is a document, and nothing here is written to a scene file.
@@ -111,7 +111,7 @@ pub struct CatalogueEditor {
     root: PathBuf,
     source: FolderSource,
     packages: Vec<PackageInfo>,
-    directory: Option<Directory>,
+    catalogue: Option<Catalogue>,
     /// Why the folder did not read, when it did not.
     refusal: Option<String>,
     /// The item the card shows.
@@ -127,7 +127,7 @@ pub struct CatalogueEditor {
     import_requested: bool,
     /// Today, and the age past which a price is called stale, as the shell supplies them.
     ///
-    /// The directory has no clock: the day a card judges a price against is the shell's, and the limit
+    /// The catalogue has no clock: the day a card judges a price against is the shell's, and the limit
     /// is the workshop's, so this window keeps neither rule of its own.
     price_aging: PriceAging,
 }
@@ -158,7 +158,7 @@ impl CatalogueEditor {
             root,
             source,
             packages: Vec::new(),
-            directory: None,
+            catalogue: None,
             refusal: None,
             selection: None,
             draft: None,
@@ -178,9 +178,9 @@ impl CatalogueEditor {
         &self.root
     }
 
-    /// The directory as the last read left it, or `None` while it does not read.
-    pub fn directory(&self) -> Option<&Directory> {
-        self.directory.as_ref()
+    /// The catalogue as the last read left it, or `None` while it does not read.
+    pub fn catalogue(&self) -> Option<&Catalogue> {
+        self.catalogue.as_ref()
     }
 
     /// Why the folder did not read.
@@ -204,7 +204,7 @@ impl CatalogueEditor {
     /// watcher does the same thing at a frame boundary (`app/src/catalogue_watch.rs`).
     pub fn reload(&mut self) {
         self.packages.clear();
-        self.directory = None;
+        self.catalogue = None;
         self.refusal = None;
         match self.source.packages() {
             Ok(names) => {
@@ -226,11 +226,11 @@ impl CatalogueEditor {
             }
         }
         match self.source.snapshot() {
-            Ok(directory) => self.directory = Some(directory),
+            Ok(catalogue) => self.catalogue = Some(catalogue),
             Err(error) => self.refusal = Some(error.to_string()),
         }
         if let Some(id) = self.selection
-            && self.directory.as_ref().is_none_or(|directory| directory.item(id).is_none())
+            && self.catalogue.as_ref().is_none_or(|catalogue| catalogue.item(id).is_none())
         {
             self.selection = None;
             self.draft = None;
@@ -239,10 +239,10 @@ impl CatalogueEditor {
 
     /// Opens one record in the card.
     pub fn select(&mut self, id: ItemId) {
-        let Some(directory) = self.directory.as_ref() else { return };
-        let Some(item) = directory.item(id) else { return };
+        let Some(catalogue) = self.catalogue.as_ref() else { return };
+        let Some(item) = catalogue.item(id) else { return };
         self.selection = Some(id);
-        self.draft = Some(Draft::of(directory, item, false));
+        self.draft = Some(Draft::of(catalogue, item, false));
         self.status = None;
     }
 
@@ -251,9 +251,9 @@ impl CatalogueEditor {
     /// The serial is the package's next free number rather than a guess at a name, because the id is
     /// what a scene stores and a rename must not move it (§18.1 the id block is the package's).
     pub fn new_item(&mut self) {
-        let Some(directory) = self.directory.as_ref() else { return };
+        let Some(catalogue) = self.catalogue.as_ref() else { return };
         let Some(package) = self.packages.get(self.new_package).cloned() else { return };
-        let serial = directory
+        let serial = catalogue
             .items()
             .filter(|item| item.id().package() == package.id)
             .map(|item| item.id().serial())
@@ -261,21 +261,21 @@ impl CatalogueEditor {
             .unwrap_or(0)
             .saturating_add(1);
         let Some(id) = ItemId::new(package.id, serial) else { return };
-        let Some(kind) = directory.kinds().iter().next().map(|kind| kind.code()) else { return };
+        let Some(kind) = catalogue.kinds().iter().next().map(|kind| kind.code()) else { return };
         self.selection = None;
-        self.draft = Some(Draft::new(id, kind, directory));
+        self.draft = Some(Draft::new(id, kind, catalogue));
         self.status = None;
     }
 
     /// Writes the open record into its package, and reads the folder again.
     ///
-    /// One save is one record and one revision: the writer validates the whole candidate directory, so
+    /// One save is one record and one revision: the writer validates the whole candidate catalogue, so
     /// a value the reader would refuse is a sentence and an untouched folder, and the reader's stamp
     /// moves once, after the record is in place.
     pub fn save(&mut self, lang: Lang) -> Result<ItemId, String> {
         let draft = self.draft.as_ref().ok_or_else(|| Message::CataloguePickItem.text(lang))?;
-        let directory = self.directory.as_ref().ok_or_else(|| Message::CatalogueEmpty.text(lang))?;
-        let item = draft.to_item(directory)?;
+        let catalogue = self.catalogue.as_ref().ok_or_else(|| Message::CatalogueEmpty.text(lang))?;
+        let item = draft.to_item(catalogue)?;
         let id = item.id();
         let package = self
             .packages
@@ -326,11 +326,11 @@ impl CatalogueEditor {
     pub fn import_prices(&mut self, path: &Path, lang: Lang) -> Result<String, String> {
         let text = std::fs::read_to_string(path)
             .map_err(|error| Message::PriceListUnread.text(lang).replace("{}", &error.to_string()))?;
-        let directory = self.directory.as_ref().ok_or_else(|| Message::CatalogueEmpty.text(lang))?;
-        let batch = catalog::PriceBatch::read(&text, directory);
+        let catalogue = self.catalogue.as_ref().ok_or_else(|| Message::CatalogueEmpty.text(lang))?;
+        let batch = catalog::PriceBatch::read(&text, catalogue);
         let refused: Vec<String> =
             batch.refused().take(REFUSALS_SHOWN).map(|(line, reason)| format!("{line}: {reason}")).collect();
-        let records = batch.records(directory);
+        let records = batch.records(catalogue);
         if records.is_empty() {
             let sentence = batch.sentence();
             let shown = if refused.is_empty() { String::new() } else { format!(" — {}", refused.join("; ")) };
@@ -379,14 +379,14 @@ impl CatalogueEditor {
         let body = (ui.available_height() - STATUS_HEIGHT).max(MIN_BODY);
         ui.horizontal_top(|ui| {
             ui.allocate_ui_with_layout(vec2(TREE_WIDTH, body), Layout::top_down(Align::Min), |ui| {
-                egui::ScrollArea::vertical().id_salt("directory-tree").show(ui, |ui| match self.view {
+                egui::ScrollArea::vertical().id_salt("catalogue-tree").show(ui, |ui| match self.view {
                     View::Items => self.tree(ui, lang),
                     View::Registry => self.registry(ui, lang),
                 });
             });
             ui.separator();
             ui.allocate_ui_with_layout(vec2(ui.available_width(), body), Layout::top_down(Align::Min), |ui| {
-                egui::ScrollArea::vertical().id_salt("directory-card").show(ui, |ui| self.card(ui, lang));
+                egui::ScrollArea::vertical().id_salt("catalogue-card").show(ui, |ui| self.card(ui, lang));
             });
         });
         ui.separator();
@@ -405,7 +405,7 @@ impl CatalogueEditor {
             }
             ui.separator();
             if !self.packages.is_empty() {
-                egui::ComboBox::from_id_salt("directory-package")
+                egui::ComboBox::from_id_salt("catalogue-package")
                     .selected_text(
                         self.packages.get(self.new_package).map_or_else(String::new, |package| package.label.clone()),
                     )
@@ -438,14 +438,14 @@ impl CatalogueEditor {
         });
         ui.separator();
         ui.add(TextEdit::singleline(&mut self.filter).hint_text(Message::CatalogueFilter.text(lang)));
-        let Some(directory) = self.directory.as_ref() else {
+        let Some(catalogue) = self.catalogue.as_ref() else {
             ui.small(self.refusal.clone().unwrap_or_else(|| Message::CatalogueEmpty.text(lang).to_owned()));
             return;
         };
         let filter = self.filter.to_lowercase();
         let mut opened = None;
-        for kind in directory.kinds().iter() {
-            let mut items: Vec<(&str, ItemId, bool)> = directory
+        for kind in catalogue.kinds().iter() {
+            let mut items: Vec<(&str, ItemId, bool)> = catalogue
                 .items_of_kind(kind.code())
                 .map(|item| (item.name(), item.id(), item.is_archived()))
                 .filter(|(name, _, _)| filter.is_empty() || name.to_lowercase().contains(&filter))
@@ -471,16 +471,16 @@ impl CatalogueEditor {
 
     /// The registry view: the kinds and the rows that make them, read-only.
     fn registry(&self, ui: &mut Ui, lang: Lang) {
-        let Some(directory) = self.directory.as_ref() else {
+        let Some(catalogue) = self.catalogue.as_ref() else {
             ui.small(Message::CatalogueEmpty.text(lang));
             return;
         };
-        for kind in directory.kinds().iter() {
+        for kind in catalogue.kinds().iter() {
             ui.add_space(4.0);
             ui.strong(kind.label());
             ui.small(kind.slug().as_str());
             for code in kind.accepts() {
-                let Some(row) = directory.properties().get(*code) else { continue };
+                let Some(row) = catalogue.properties().get(*code) else { continue };
                 let required = if kind.required().contains(code) {
                     format!(" *  {}", Message::CatalogueRequired.text(lang))
                 } else {
@@ -493,7 +493,7 @@ impl CatalogueEditor {
 
     /// The card: the open record, its kind's rows, and the one writing action.
     fn card(&mut self, ui: &mut Ui, lang: Lang) {
-        let Some(directory) = self.directory.as_ref() else {
+        let Some(catalogue) = self.catalogue.as_ref() else {
             ui.small(self.refusal.clone().unwrap_or_else(|| Message::CatalogueEmpty.text(lang).to_owned()));
             return;
         };
@@ -507,7 +507,7 @@ impl CatalogueEditor {
         };
 
         let kinds: Vec<(KindCode, String)> =
-            directory.kinds().iter().map(|kind| (kind.code(), kind.label().to_owned())).collect();
+            catalogue.kinds().iter().map(|kind| (kind.code(), kind.label().to_owned())).collect();
         ui.horizontal(|ui| {
             ui.small(Message::CatalogueIdentifier.text(lang));
             ui.monospace(format!("{}", draft.id));
@@ -518,12 +518,12 @@ impl CatalogueEditor {
                     .iter()
                     .find(|(code, _)| *code == draft.kind)
                     .map_or_else(String::new, |(_, label)| label.clone());
-                egui::ComboBox::from_id_salt("directory-kind").selected_text(selected).show_ui(ui, |ui| {
+                egui::ComboBox::from_id_salt("catalogue-kind").selected_text(selected).show_ui(ui, |ui| {
                     for (code, label) in &kinds {
                         ui.selectable_value(&mut draft.kind, *code, label);
                     }
                 });
-            } else if let Some(kind) = directory.kinds().get(draft.kind) {
+            } else if let Some(kind) = catalogue.kinds().get(draft.kind) {
                 ui.separator();
                 ui.small(Message::CatalogueKind.text(lang));
                 ui.label(kind.label());
@@ -544,10 +544,10 @@ impl CatalogueEditor {
         ui.separator();
 
         ui.strong(Message::CatalogueProperties.text(lang));
-        if let Some(kind) = directory.kinds().get(draft.kind) {
+        if let Some(kind) = catalogue.kinds().get(draft.kind) {
             let rows: Vec<Property> =
-                kind.accepts().iter().filter_map(|code| directory.properties().get(*code).cloned()).collect();
-            egui::Grid::new("directory-props").num_columns(2).spacing([12.0, 4.0]).show(ui, |ui| {
+                kind.accepts().iter().filter_map(|code| catalogue.properties().get(*code).cloned()).collect();
+            egui::Grid::new("catalogue-props").num_columns(2).spacing([12.0, 4.0]).show(ui, |ui| {
                 for row in rows {
                     let required = kind.required().contains(&row.code());
                     let label = if required { format!("{} *", row.label()) } else { row.label().to_owned() };
@@ -591,12 +591,12 @@ impl CatalogueEditor {
 
 impl Draft {
     /// A record that is not in the folder yet, with one field per property its kind accepts.
-    fn new(id: ItemId, kind: KindCode, directory: &Directory) -> Self {
+    fn new(id: ItemId, kind: KindCode, catalogue: &Catalogue) -> Self {
         let mut values = BTreeMap::new();
-        if let Some(row) = directory.kinds().get(kind) {
+        if let Some(row) = catalogue.kinds().get(kind) {
             for code in row.accepts() {
-                if let Some(property) = directory.properties().get(*code) {
-                    values.insert(*code, ValueDraft::default_for(property.ty(), directory.currency()));
+                if let Some(property) = catalogue.properties().get(*code) {
+                    values.insert(*code, ValueDraft::default_for(property.ty(), catalogue.currency()));
                 }
             }
         }
@@ -613,15 +613,15 @@ impl Draft {
     }
 
     /// The edit of a record the folder carries.
-    fn of(directory: &Directory, item: &NomenclatureItem, is_new: bool) -> Self {
+    fn of(catalogue: &Catalogue, item: &NomenclatureItem, is_new: bool) -> Self {
         let kind = item.kind();
         let mut values = BTreeMap::new();
-        if let Some(row) = directory.kinds().get(kind) {
+        if let Some(row) = catalogue.kinds().get(kind) {
             for code in row.accepts() {
-                let Some(property) = directory.properties().get(*code) else { continue };
+                let Some(property) = catalogue.properties().get(*code) else { continue };
                 let value = match item.prop(*code) {
                     Some(value) => ValueDraft::of(property.ty(), value),
-                    None => ValueDraft::default_for(property.ty(), directory.currency()),
+                    None => ValueDraft::default_for(property.ty(), catalogue.currency()),
                 };
                 values.insert(*code, value);
             }
@@ -639,10 +639,10 @@ impl Draft {
     }
 
     /// The record this draft writes, or the sentence that says why it cannot be one.
-    fn to_item(&self, directory: &Directory) -> Result<NomenclatureItem, String> {
+    fn to_item(&self, catalogue: &Catalogue) -> Result<NomenclatureItem, String> {
         let mut props = BTreeMap::new();
         for (code, value) in &self.values {
-            let Some(row) = directory.properties().get(*code) else { continue };
+            let Some(row) = catalogue.properties().get(*code) else { continue };
             props.insert(*code, value.to_value(row.ty())?);
         }
         let slug = Slug::new(&self.slug).map_err(|error| error.to_string())?;
@@ -790,7 +790,7 @@ fn field(
             }
         }
         (PropertyType::Enum(options), Some(ValueDraft::Choice(mut chosen))) => {
-            egui::ComboBox::from_id_salt(format!("directory-enum-{chosen}")).selected_text(chosen.clone()).show_ui(
+            egui::ComboBox::from_id_salt(format!("catalogue-enum-{chosen}")).selected_text(chosen.clone()).show_ui(
                 ui,
                 |ui| {
                     for option in options {
@@ -911,11 +911,11 @@ mod tests {
     fn a_new_item_with_properties_is_saved_and_read_back_on_a_new_revision() {
         // O6's Done: the person authors a record with its properties, saves it, and the editor reads
         // it back on a new revision.
-        let root = folder("directory-save");
+        let root = folder("catalogue-save");
         let starter = FolderSource::at(&root);
         let before = starter.revision().expect("a stamp");
         let mut editor = CatalogueEditor::open(&root);
-        assert!(editor.directory().is_some(), "the folder reads: {:?}", editor.refusal());
+        assert!(editor.catalogue().is_some(), "the folder reads: {:?}", editor.refusal());
 
         editor.new_item();
         let draft = editor.draft.as_mut().expect("a new record");
@@ -927,8 +927,8 @@ mod tests {
 
         let after = FolderSource::at(&root).revision().expect("a stamp");
         assert_ne!(before, after, "the editor applies the new rows because the revision moved");
-        let directory = editor.directory().expect("read back");
-        let saved = directory.item(id).expect("the record the card wrote");
+        let catalogue = editor.catalogue().expect("read back");
+        let saved = catalogue.item(id).expect("the record the card wrote");
         assert_eq!(saved.name(), "Oak shelf");
         assert_eq!(saved.slug().as_str(), "oak-shelf");
         assert_eq!(
@@ -1000,7 +1000,7 @@ mod tests {
         assert_eq!(PriceAging { max_age_days: None, ..aging }.freshness(&price), None, "no limit, no verdict");
         assert_eq!(PriceAging::default().freshness(&price), None, "and no day either");
 
-        let mut editor = CatalogueEditor::open(folder("directory-aging"));
+        let mut editor = CatalogueEditor::open(folder("catalogue-aging"));
         editor.set_price_aging(Some(today), Some(180));
         assert_eq!(editor.price_aging, aging, "the window keeps the rule it was given and no other");
     }
@@ -1009,7 +1009,7 @@ mod tests {
     fn a_price_list_is_one_write_and_the_status_line_names_the_rows_it_refused() {
         // O8's Done, through the screen: the person picks a supplier's CSV, the batch prices what its
         // keys name, and the revision moves once — not once per row.
-        let root = priced_folder("directory-prices");
+        let root = priced_folder("catalogue-prices");
         let list = root.join("prices.csv");
         std::fs::write(
             &list,
@@ -1021,7 +1021,7 @@ mod tests {
         .expect("the price list");
         let before = FolderSource::at(&root).revision().expect("a stamp");
         let mut editor = CatalogueEditor::open(&root);
-        assert!(editor.directory().is_some(), "the folder reads: {:?}", editor.refusal());
+        assert!(editor.catalogue().is_some(), "the folder reads: {:?}", editor.refusal());
         let sentence = editor.import_prices(&list, Lang::En).expect("one row is a price");
         assert!(sentence.contains("1 prices written, 2 rows refused"), "{sentence}");
         assert_eq!(editor.status(), Some(sentence.as_str()), "the status line is the batch's own sentence");
@@ -1032,9 +1032,9 @@ mod tests {
 
         let after = FolderSource::at(&root).revision().expect("a stamp");
         assert_ne!(before, after, "the batch moved the revision");
-        let directory = editor.directory().expect("read back");
+        let catalogue = editor.catalogue().expect("read back");
         let id = ItemId::new(1, 1).expect("an id");
-        let price = directory.price(directory.item(id).expect("the record")).expect("the price the batch wrote");
+        let price = catalogue.price(catalogue.item(id).expect("the record")).expect("the price the batch wrote");
         assert_eq!(price.value().minor(), 320_000);
         assert_eq!(price.currency().code(), "RUB");
         assert_eq!(price.price.source().system().map(|system| system.as_str()), Some("erp"));
@@ -1042,7 +1042,7 @@ mod tests {
 
     #[test]
     fn a_price_list_that_writes_nothing_is_a_sentence_and_leaves_the_folder_alone() {
-        let root = priced_folder("directory-prices-refused");
+        let root = priced_folder("catalogue-prices-refused");
         let list = root.join("prices.csv");
         std::fs::write(&list, "system,key,price_minor,currency,date\nerp,A-9,240000,RUB,2026-11-20\n")
             .expect("the price list");
@@ -1056,7 +1056,7 @@ mod tests {
 
     #[test]
     fn a_value_outside_its_range_is_a_sentence_and_the_folder_does_not_move() {
-        let root = folder("directory-refused");
+        let root = folder("catalogue-refused");
         let before: Revision = FolderSource::at(&root).revision().expect("a stamp");
         let mut editor = CatalogueEditor::open(&root);
         editor.new_item();
@@ -1073,7 +1073,7 @@ mod tests {
     fn the_card_draws_the_record_it_opened() {
         // Headless: the surface is driven through a raw input pass and the result is read back from
         // the frame's own shapes, so the screen is checked without taking the person's display.
-        let root = folder("directory-draws");
+        let root = folder("catalogue-draws");
         let mut editor = CatalogueEditor::open(&root);
         editor.new_item();
         let draft = editor.draft.as_mut().expect("a new record");

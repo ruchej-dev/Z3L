@@ -480,19 +480,19 @@ impl PanelCard {
     ) {
         let lang = crate::language(ui.ctx());
         if let Some(material) = current
-            && session.directory().board(material).is_none()
+            && session.catalogue().board(material).is_none()
         {
             ui.colored_label(theme::danger(ui), Message::PanelMaterialMissingCatalogue.with(lang, [material]));
         }
         let selected_text = match current {
             Some(material) => session
-                .directory()
+                .catalogue()
                 .board(material)
                 .map_or_else(|| Message::MissingMaterial.with(lang, [material]), |material| material.name.to_owned()),
             None => Message::NoMaterial.text(lang).to_owned(),
         };
         ComboBox::from_id_salt(("panel_material", panel_id.get())).selected_text(selected_text).show_ui(ui, |ui| {
-            for material in session.directory().boards().collect::<Vec<_>>() {
+            for material in session.catalogue().boards().collect::<Vec<_>>() {
                 let selected = current == Some(material.id);
                 if ui.selectable_label(selected, material.name).clicked() && !selected {
                     actions.push(Action::SetMaterial { panel: panel_id, material: material.id });
@@ -742,7 +742,7 @@ impl PanelCard {
             }
             return;
         }
-        let bands: Vec<catalog::BandingView> = session.directory().bandings().collect();
+        let bands: Vec<catalog::BandingView> = session.catalogue().bandings().collect();
         let Some(material) = bands.first() else {
             ui.label(Message::AddEdgeMaterial.text(lang));
             return;
@@ -1177,7 +1177,7 @@ fn band_key(source: SegmentSource) -> u64 {
 
 fn material_name(session: &Session, material: ItemId, lang: crate::Lang) -> String {
     session
-        .directory()
+        .catalogue()
         .banding(material)
         .map_or_else(|| Message::MissingMaterial.with(lang, [material]), |material| material.name.to_owned())
 }
@@ -1196,7 +1196,7 @@ fn show_edge_band_row(
         ComboBox::from_id_salt(("band_material", panel_id.get(), band_key(SegmentSource::Edge(edge))))
             .selected_text(material_name(session, band.material(), lang))
             .show_ui(ui, |ui| {
-                for material in session.directory().bandings().collect::<Vec<_>>() {
+                for material in session.catalogue().bandings().collect::<Vec<_>>() {
                     let chosen = band.material() == material.id;
                     if ui.selectable_label(chosen, material.name).clicked() && !chosen {
                         actions.push(Action::SetBand {
@@ -1209,7 +1209,7 @@ fn show_edge_band_row(
                 }
             });
         let mut included = band.included_in_size();
-        let material_known = session.directory().banding(band.material()).is_some();
+        let material_known = session.catalogue().banding(band.material()).is_some();
         if ui.add_enabled(material_known, egui::Checkbox::new(&mut included, Message::Included.text(lang))).changed() {
             actions.push(Action::SetBand {
                 panel: panel_id,
@@ -1239,7 +1239,7 @@ fn show_corner_band_row(
         ComboBox::from_id_salt(("band_material", panel_id.get(), band_key(SegmentSource::Corner(corner))))
             .selected_text(material_name(session, band.material(), lang))
             .show_ui(ui, |ui| {
-                for material in session.directory().bandings().collect::<Vec<_>>() {
+                for material in session.catalogue().bandings().collect::<Vec<_>>() {
                     let chosen = band.material() == material.id;
                     if ui.selectable_label(chosen, material.name).clicked() && !chosen {
                         actions.push(Action::SetCornerBand {
@@ -1252,7 +1252,7 @@ fn show_corner_band_row(
                 }
             });
         let mut included = band.included_in_size();
-        let material_known = session.directory().banding(band.material()).is_some();
+        let material_known = session.catalogue().banding(band.material()).is_some();
         if ui.add_enabled(material_known, egui::Checkbox::new(&mut included, Message::Included.text(lang))).changed() {
             actions.push(Action::SetCornerBand {
                 panel: panel_id,
@@ -1282,7 +1282,7 @@ fn show_ring_band_row(
         ComboBox::from_id_salt(("band_material", panel_id.get(), band_key(SegmentSource::Ring(segment))))
             .selected_text(material_name(session, band.material(), lang))
             .show_ui(ui, |ui| {
-                for material in session.directory().bandings().collect::<Vec<_>>() {
+                for material in session.catalogue().bandings().collect::<Vec<_>>() {
                     let chosen = band.material() == material.id;
                     if ui.selectable_label(chosen, material.name).clicked() && !chosen {
                         actions.push(Action::SetRingBand {
@@ -1295,7 +1295,7 @@ fn show_ring_band_row(
                 }
             });
         let mut included = band.included_in_size();
-        let material_known = session.directory().banding(band.material()).is_some();
+        let material_known = session.catalogue().banding(band.material()).is_some();
         if ui.add_enabled(material_known, egui::Checkbox::new(&mut included, Message::Included.text(lang))).changed() {
             actions.push(Action::SetRingBand {
                 panel: panel_id,

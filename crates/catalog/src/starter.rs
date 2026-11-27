@@ -3,7 +3,7 @@
 //! A workspace with no directory cannot make a panel, and a package is what a directory is made of,
 //! so the first package is shipped in code the same way its file will be shipped later: two kinds,
 //! their property rows and the records a workshop starts from. Nothing here is a constant a consumer
-//! reads — the reader asks the [`Directory`] it builds, exactly as it will ask a package off disk.
+//! reads — the reader asks the [`Catalogue`] it builds, exactly as it will ask a package off disk.
 //!
 //! The board is stocked as a 2800 x 2070 mm sheet and priced by the sheet, because the order package
 //! writes both and an empty stock block would leave those columns untested (ADR 0120).
@@ -13,7 +13,7 @@ use std::collections::BTreeMap;
 use model::ItemId;
 use units::Length;
 
-use crate::directory::Directory;
+use crate::catalogue::Catalogue;
 use crate::error::CatalogError;
 use crate::external::ExternalSystemRegistry;
 use crate::family::FamilyRegistry;
@@ -74,7 +74,7 @@ struct BandRow {
     color: String,
 }
 
-/// A package built row by row, then read as one [`Directory`].
+/// A package built row by row, then read as one [`Catalogue`].
 #[derive(Clone, Debug, Default)]
 pub struct Starter {
     boards: Vec<BoardRow>,
@@ -158,7 +158,7 @@ impl Starter {
     }
 
     /// Reads the rows as one directory, refusing a duplicate id or an out-of-range value.
-    pub fn directory(self) -> Result<Directory, CatalogError> {
+    pub fn catalogue(self) -> Result<Catalogue, CatalogError> {
         let properties = properties()?;
         let kinds = KindRegistry::new([sheet_kind()?, banding_kind()?])?;
         let mut items = Vec::with_capacity(self.boards.len() + self.bands.len());
@@ -195,7 +195,7 @@ impl Starter {
             let slug = Slug::new(format!("band-{}", band.serial))?;
             items.push(NomenclatureItem::new(id, kind_code(BANDING_KIND_CODE), band.name.clone(), slug, props)?);
         }
-        Directory::new(items, kinds, properties, FamilyRegistry::default(), ExternalSystemRegistry::default())
+        Catalogue::new(items, kinds, properties, FamilyRegistry::default(), ExternalSystemRegistry::default())
     }
 }
 
@@ -263,7 +263,7 @@ fn banding_kind() -> Result<Kind, CatalogError> {
 /// The 4 mm HDF row is not a convenience: an applied or a grooved back is a thin sheet and an inset
 /// one is a carcass board, so without the row the planes of two back types would have no material to
 /// read and would fall back to a number written in code (`docs/domain/prototypes.md` §16.4).
-pub fn default_directory() -> Result<Directory, CatalogError> {
+pub fn default_catalogue() -> Result<Catalogue, CatalogError> {
     let millimetres = |value: i64| Length::from_micrometres(value.saturating_mul(1_000));
     let sheet = Some((millimetres(2_800), millimetres(2_070)));
     Starter::new()
@@ -276,7 +276,7 @@ pub fn default_directory() -> Result<Directory, CatalogError> {
         .banding(101, "Oak ABS edge", "abs", millimetres(2), millimetres(22), "oak")
         .banding(102, "White ABS edge", "abs", millimetres(2), millimetres(22), "white")
         .currency(Currency::new("RUB", 100).ok())
-        .directory()
+        .catalogue()
 }
 
 #[cfg(test)]
@@ -288,7 +288,7 @@ mod tests {
 
     #[test]
     fn the_default_directory_answers_a_board_and_a_band() {
-        let directory = default_directory().expect("the starter package");
+        let directory = default_catalogue().expect("the starter package");
         let oak = ItemId::new(STARTER_PACKAGE, 1).expect("an item id");
         let board = directory.board(oak).expect("a board");
         assert_eq!(board.name, "Oak veneered chipboard");
@@ -311,7 +311,7 @@ mod tests {
     fn the_default_directory_carries_the_thin_sheet_a_back_is_cut_from() {
         // An applied or a grooved back is 4 mm and an inset one is the 18 mm carcass board, so the
         // default package must answer both instead of leaving one to a number in code.
-        let directory = default_directory().expect("the starter package");
+        let directory = default_catalogue().expect("the starter package");
         let thin = directory
             .boards()
             .find(|board| board.thickness == Length::from_micrometres(4_000))
@@ -335,7 +335,7 @@ mod tests {
 
     #[test]
     fn a_board_is_priced_by_the_sheet_in_the_currency_its_package_names() {
-        let directory = default_directory().expect("the starter package");
+        let directory = default_catalogue().expect("the starter package");
         let oak = ItemId::new(STARTER_PACKAGE, 1).expect("an item id");
         let price = directory.price(directory.item(oak).expect("the board")).expect("the price the board carries");
         assert_eq!(price.unit, PriceUnit::Sheet);
@@ -350,7 +350,7 @@ mod tests {
         let refusal = Starter::new()
             .board(7, "Oak board", "chipboard", Length::from_micrometres(18_000), "oak", None)
             .stocked("oak-18", Money::from_minor(320_000))
-            .directory()
+            .catalogue()
             .expect_err("no currency, no price");
         let sentence = refusal.to_string();
         assert!(sentence.contains("1-7") && sentence.contains("no currency"), "{sentence}");
@@ -360,7 +360,7 @@ mod tests {
     fn a_board_without_a_serial_is_refused() {
         let refusal = Starter::new()
             .board(0, "No serial", "chipboard", Length::from_micrometres(18_000), "white", None)
-            .directory()
+            .catalogue()
             .expect_err("a record needs a serial");
         assert!(refusal.to_string().contains("serial"), "{refusal}");
     }
@@ -369,7 +369,7 @@ mod tests {
     fn a_value_outside_the_declared_range_is_refused_with_the_record_named() {
         let refusal = Starter::new()
             .board(7, "Fat board", "chipboard", Length::from_micrometres(5_000_000), "white", None)
-            .directory()
+            .catalogue()
             .expect_err("5 m is not a board");
         let sentence = refusal.to_string();
         assert!(sentence.contains("1-7") && sentence.contains("5000 mm"), "{sentence}");

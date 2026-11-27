@@ -12,7 +12,7 @@ use std::io::Write as _;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use catalog::Directory;
+use catalog::Catalogue;
 use model::Project;
 
 use crate::error::ExportError;
@@ -75,7 +75,7 @@ impl OrderPackage {
     ///
     /// Nothing is written here: a package that fails to build leaves the filesystem untouched. The
     /// records are ordered by their key, so two builds of one revision are identical.
-    pub fn build(project: &Project, catalog: &Directory, options: ExportOptions) -> Result<Self, ExportError> {
+    pub fn build(project: &Project, catalog: &Catalogue, options: ExportOptions) -> Result<Self, ExportError> {
         let aging = PriceAging {
             today: options.timestamp.as_deref().and_then(exported_on),
             limit_days: options.price_max_age_days,

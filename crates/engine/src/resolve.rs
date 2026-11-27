@@ -5,12 +5,12 @@
 
 use std::collections::BTreeMap;
 
-use catalog::{Directory, Selection, Slot, SlotId, Step};
+use catalog::{Catalogue, Selection, Slot, SlotId, Step};
 use model::{BandingSpec, Id, ItemId, Node, Panel, PanelGeometry, Project, ProjectError, PropertyValue, Revision};
 use units::Length;
 
 /// The resolved panel thickness: catalogue material first, stored fallback otherwise.
-pub(crate) fn panel_thickness(panel: &Panel, catalog: &Directory) -> Length {
+pub(crate) fn panel_thickness(panel: &Panel, catalog: &Catalogue) -> Length {
     panel
         .material()
         .and_then(|id| catalog.board(id))
@@ -18,19 +18,19 @@ pub(crate) fn panel_thickness(panel: &Panel, catalog: &Directory) -> Length {
 }
 
 /// The resolved thickness for any banding owner.
-pub(crate) fn spec_thickness(spec: &BandingSpec, catalog: &Directory) -> Length {
+pub(crate) fn spec_thickness(spec: &BandingSpec, catalog: &Catalogue) -> Length {
     catalog.banding(spec.material()).map_or(spec.last_known_thickness(), |material| material.thickness)
 }
 
 /// The resolved width for any banding owner.
-pub(crate) fn spec_width(spec: &BandingSpec, catalog: &Directory) -> Length {
+pub(crate) fn spec_width(spec: &BandingSpec, catalog: &Catalogue) -> Length {
     catalog.banding(spec.material()).map_or(spec.last_known_width(), |material| material.width)
 }
 
 /// Resolves one panel's core, overall and effective thickness.
 pub(crate) fn panel_geometry(
     project: &Project,
-    catalog: &Directory,
+    catalog: &Catalogue,
     panel_id: Id,
 ) -> Result<PanelGeometry, ProjectError> {
     let panel = project.panel(panel_id).ok_or(ProjectError::PanelNotFound { id: panel_id })?;
@@ -63,10 +63,10 @@ pub fn choice_of(project: &Project, node: Id, slot: &Slot) -> Option<ItemId> {
 
 /// Resolves `slot` for `node`, reading the person's choice from the node's own properties.
 ///
-/// The six steps themselves live in the directory (`catalog::Directory::select`); this is the one
+/// The six steps themselves live in the directory (`catalog::Catalogue::select`); this is the one
 /// place a document node becomes an anchor and a choice. A node with no anchor answers a miss on the
 /// compatibility step, because no record can belong to a corpus the node does not name.
-pub fn resolve_slot(project: &Project, catalog: &Directory, node: Id, slot: &Slot) -> Selection {
+pub fn resolve_slot(project: &Project, catalog: &Catalogue, node: Id, slot: &Slot) -> Selection {
     let Some(anchor) = anchor_of(project, node) else {
         return Selection::Miss {
             step: Step::Compatibility,
@@ -109,7 +109,7 @@ impl SelectionCache {
     pub fn resolve(
         &mut self,
         project: &Project,
-        catalog: &Directory,
+        catalog: &Catalogue,
         directory: Revision,
         node: Id,
         slot: &Slot,
@@ -158,7 +158,7 @@ mod tests {
     ///
     /// The oak plug is the first of its family, so a corpus that belongs to `oak` resolves it by rank;
     /// `archived` marks it out of production, which is how a second, changed directory is built.
-    fn slot_catalog(archived: bool) -> Directory {
+    fn slot_catalog(archived: bool) -> Catalogue {
         let code = |value: u16| PropertyCode::new(value).expect("a code");
         let slug = |text: &str| Slug::new(text).expect("a slug");
         let kind = |value: u16| KindCode::new(value).expect("a kind code");
@@ -204,7 +204,7 @@ mod tests {
         if archived {
             oak_plug = oak_plug.archived();
         }
-        Directory::new(
+        Catalogue::new(
             [
                 record(100, 1, "Oak board", 1, None),
                 record(101, 1, "White board", 2, None),
@@ -272,7 +272,7 @@ mod tests {
     #[test]
     fn missing_materials_keep_the_stored_fallbacks() {
         let project = sample_project();
-        let catalog = Directory::default();
+        let catalog = Catalogue::default();
         let geometry = panel_geometry(&project, &catalog, Id::new(2).expect("id")).expect("resolved geometry");
         assert_eq!(geometry.thickness(), sample_panel_thickness());
     }
@@ -281,7 +281,7 @@ mod tests {
     fn missing_panels_are_reported() {
         let project = sample_project();
         let error =
-            panel_geometry(&project, &Directory::default(), Id::new(999).expect("id")).expect_err("missing panel");
+            panel_geometry(&project, &Catalogue::default(), Id::new(999).expect("id")).expect_err("missing panel");
         assert!(matches!(error, ProjectError::PanelNotFound { id } if id == Id::new(999).expect("id")));
     }
 

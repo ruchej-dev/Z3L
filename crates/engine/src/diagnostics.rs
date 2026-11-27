@@ -6,7 +6,7 @@
 //! workshop's library no longer carries is read the same way (`§7`): the record still resolves and
 //! only its picture is gone.
 
-use catalog::Directory;
+use catalog::Catalogue;
 use materials::{Library, MaterialId};
 use model::{
     ContourSegmentId, CoreViolation, CutoutDepth, EdgeId, Id, ItemId, MachiningId, MaterialRef, PanelGeometryError,
@@ -73,7 +73,7 @@ pub enum PanelDiagnostic {
 ///
 /// A missing panel has no issues to report and yields an empty list. The function is read-only and
 /// can run on every rebuild.
-pub fn diagnose_panel(project: &Project, catalog: &Directory, panel_id: Id) -> Vec<PanelDiagnostic> {
+pub fn diagnose_panel(project: &Project, catalog: &Catalogue, panel_id: Id) -> Vec<PanelDiagnostic> {
     let Some(panel) = project.panel(panel_id) else {
         return Vec::new();
     };
@@ -181,7 +181,7 @@ pub struct RecordMaterialGap {
 /// The directory and the library are two values with one reader (`§7`, ADR 0244): the catalogue
 /// never sees the library, so the comparison happens here, in the one place that holds both. A
 /// record that names no material is complete and is not reported.
-pub fn record_material_gaps(directory: &Directory, library: &Library) -> Vec<RecordMaterialGap> {
+pub fn record_material_gaps(directory: &Catalogue, library: &Library) -> Vec<RecordMaterialGap> {
     directory
         .items()
         .filter_map(|item| {
@@ -556,7 +556,7 @@ mod tests {
     }
 
     /// A one-record catalogue: a sheet that names `material` when it names one.
-    fn record_catalog(material: Option<MaterialRef>) -> Directory {
+    fn record_catalog(material: Option<MaterialRef>) -> Catalogue {
         let kind = catalog::Kind::new(
             catalog::KindCode::new(1).expect("a kind code"),
             catalog::Slug::new("sheet-material").expect("a slug"),
@@ -578,7 +578,7 @@ mod tests {
             Some(material) => record.with_render_material(material),
             None => record,
         };
-        Directory::new(
+        Catalogue::new(
             [record],
             catalog::KindRegistry::new([kind]).expect("one kind"),
             catalog::PropertyRegistry::default(),
