@@ -24,7 +24,7 @@ pub(crate) fn write_sample_folder(folder: &Path, board: Length, name: &str) {
     write_json(&folder.join("directory.json"), serde_json::json!({ "version": 1, "packages": ["sample"] }));
     write_json(
         &package.join("manifest.json"),
-        serde_json::json!({ "version": 1, "id": 1, "name": "Sample", "package_version": 1 }),
+        serde_json::json!({ "version": catalog::MANIFEST_VERSION, "id": 1, "name": "Sample", "package_version": 1 }),
     );
     write_json(
         &package.join("registry.json"),

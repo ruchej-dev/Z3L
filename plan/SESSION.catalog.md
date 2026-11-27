@@ -5,10 +5,11 @@ task: O11
 goal: placement rules are typed tables
 
 steps:
-  [ ] starting the task
+  [x] starting the task
+  [ ] the table, its wire form and the load check
 
-now: starting the task
+now: the closing commit in the stream
 blocked: nothing
-run: cargo xtask task O11
-resume: read the first `files:` path and its callers
+run: cargo xtask ci
+resume: commit, then the primary merges and closes
 ```

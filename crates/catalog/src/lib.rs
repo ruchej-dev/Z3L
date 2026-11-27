@@ -13,7 +13,10 @@
 //! - **traits are the closed vocabulary** ([`Trait`]): a consumer asks whether an item is a sheet or
 //!   banded, never what its kind is called, so a new kind needs no code change;
 //! - **a snapshot, not a live store**: a reader holds one value of one revision and the shell swaps
-//!   it whole (ADR 0148, `§13`).
+//!   it whole (ADR 0148, `§13`);
+//! - **rules are tables** ([`RuleTable`]): a package's fastener pattern or supplier table is typed
+//!   axes and typed cells, complete and non-overlapping when it loads, answered down the item →
+//!   prototype → standard chain (ADR 0150, 0260).
 //!
 //! The `ItemId` itself lives in `model`, because a scene node stores it and `model` must not depend
 //! on the directory: the id is document data, the record behind it is not.
@@ -39,6 +42,7 @@ mod money;
 mod overlay;
 mod price;
 mod property;
+mod rule;
 mod select;
 mod set;
 mod slug;
@@ -63,6 +67,11 @@ pub use price::{Freshness, Price, PriceSource, PriceUnit, PriceView};
 pub use property::{
     Asset, Date, MAX_ASSET_PATH_CHARS, MAX_SET_VALUES, Property, PropertyCode, PropertyMode, PropertyRegistry,
     PropertyType, PropertyValue, Rgb,
+};
+pub use rule::{
+    AxisDomain, AxisKey, AxisType, AxisValue, FieldType, MAX_AXES, MAX_AXIS_POSITIONS, MAX_AXIS_VALUES, MAX_CELLS,
+    MAX_FIELDS, MAX_POSITIONS, Pattern, PatternCount, RuleAxis, RuleCell, RuleFamily, RuleField, RuleOwner,
+    RuleRegistry, RuleTable, RuleTableParts, RuleValue,
 };
 pub use select::{DEFAULT_SLUG, Selection, Slot, SlotId, Step};
 pub use set::{MAX_SET_ENTRIES, Set, SetCode, SetEntry, SetRegistry};

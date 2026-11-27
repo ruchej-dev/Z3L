@@ -23,6 +23,10 @@ use crate::kind::{Kind, KindCode, KindRegistry, Trait};
 use crate::money::{Currency, Money};
 use crate::price::Price;
 use crate::property::{Property, PropertyCode, PropertyRegistry, PropertyType, PropertyValue};
+use crate::rule::{
+    AxisDomain, AxisKey, AxisType, AxisValue, FieldType, Pattern, PatternCount, RuleAxis, RuleCell, RuleFamily,
+    RuleField, RuleOwner, RuleTable, RuleTableParts, RuleValue,
+};
 use crate::set::{Set, SetCode, SetEntry, SetRegistry};
 use crate::slug::Slug;
 use crate::unit::{Quantity, Unit, UnitCode, UnitRegistry};
@@ -505,6 +509,46 @@ pub fn default_catalogue() -> Result<Catalogue, CatalogError> {
         .stocked("cornice-oak", Money::from_minor(45_000))
         .currency(Currency::new("RUB", 100).ok())
         .catalogue()
+        .and_then(|directory| directory.with_rules(default_rules()?))
+}
+
+/// The fastener pattern the starter package ships: the shop's System 32 row on a side panel.
+///
+/// A thickness picks the screw length and the pattern the panel is drilled to: a 32 mm pitch, 37 mm
+/// from the near edge, one row per shelf. It is the package's own data, so a workshop overrides the
+/// numbers in its own package instead of in our code (`docs/domain/technology.md` §5, ADR 0150).
+fn default_rules() -> Result<Vec<RuleTable>, CatalogError> {
+    let thickness = |value: i64| millimetres(value).micrometres();
+    let axis = RuleAxis::of(
+        slug("thickness")?,
+        AxisType::Length,
+        AxisDomain::Steps { min: thickness(16), max: thickness(22), step: thickness(2) },
+    );
+    let fields = [
+        RuleField::new(slug("length")?, FieldType::Length, true),
+        RuleField::new(slug("pattern")?, FieldType::Positions, true),
+    ];
+    let pattern = Pattern::new(millimetres(32), millimetres(37), millimetres(32), PatternCount::Fit);
+    let mut cells = Vec::new();
+    for value in [16, 18, 20, 22] {
+        cells.push(RuleCell::new(
+            [AxisKey::point(AxisValue::Length(millimetres(value)))],
+            [
+                (slug("length")?, RuleValue::Length(millimetres(value.saturating_add(2)))),
+                (slug("pattern")?, RuleValue::Positions(pattern.clone())),
+            ],
+        ));
+    }
+    Ok(vec![RuleTable::new(RuleTableParts {
+        id: slug("system-32-side")?,
+        label: "System 32 row on a side panel".to_owned(),
+        family: RuleFamily::Fastener,
+        rule: slug("side-panel-pattern")?,
+        owner: RuleOwner::Standard,
+        axes: vec![axis],
+        fields: fields.to_vec(),
+        cells,
+    })?])
 }
 
 #[cfg(test)]
@@ -513,6 +557,30 @@ mod tests {
 
     use super::*;
     use crate::price::{PriceSource, PriceUnit};
+
+    #[test]
+    fn the_default_directory_carries_the_shop_s_fastener_pattern() {
+        let directory = default_catalogue().expect("the starter package");
+        let table = directory.rule("system-32-side").expect("the starter's own table");
+        let mut inputs = BTreeMap::new();
+        inputs.insert(slug("thickness").expect("a slug"), AxisValue::Length(millimetres(18)));
+        let cell = table.apply(&inputs).expect("the 18 mm row");
+        let field = slug("pattern").expect("a slug");
+        let expected = Pattern::new(millimetres(32), millimetres(37), millimetres(32), PatternCount::Fit);
+        assert_eq!(cell.value(&field), Some(&RuleValue::Positions(expected.clone())), "the cell answers the pattern");
+        let positions: Vec<i64> =
+            expected.positions(millimetres(720)).into_iter().map(|position| position.micrometres() / 1_000).collect();
+        assert_eq!(positions.len(), 21, "37 + 20 x 32 mm on a 720 mm side");
+        assert_eq!(positions.first(), Some(&37));
+        assert_eq!(positions.last(), Some(&677));
+        assert_eq!(
+            directory
+                .rule_for(&table.rule().clone(), RuleFamily::Fastener, ItemId::new(1, 1).expect("an id"), None)
+                .map(RuleTable::id),
+            Some(table.id()),
+            "the standard answers when the item has no table of its own"
+        );
+    }
 
     #[test]
     fn the_default_directory_answers_a_board_a_band_and_a_profile() {

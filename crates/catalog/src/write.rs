@@ -942,6 +942,48 @@ mod tests {
     }
 
     #[test]
+    fn an_export_carries_the_package_s_rule_tables() {
+        let from = TempDir::new("export-rules");
+        let package = package_folder(from.path());
+        {
+            let mut writer = FolderWriter::open(from.path()).expect("the lock");
+            writer.save_item("starter", &an_item(7, "Oak shelf", 18_000)).expect("the write");
+        }
+        let rules = package.join("rules");
+        fs::create_dir_all(&rules).expect("the rules folder");
+        let table = serde_json::json!({
+            "version": crate::wire::RULE_VERSION,
+            "id": "system-32-side",
+            "rule": "side-panel-pattern",
+            "label": "System 32 row on a side panel",
+            "family": "fastener",
+            "owner": { "kind": "standard" },
+            "axes": [{ "kind": "values", "key": "thickness", "type": "length", "values": [18000] }],
+            "result": [{ "key": "pitch", "type": "length", "required": true }],
+            "cells": [{ "keys": [18000], "result": { "pitch": 32000 } }],
+        });
+        write_json(&rules.join("system-32-side.json"), &table).expect("write the table");
+        let mut manifest: ManifestWire = read_json(&package.join(MANIFEST_FILE)).expect("the manifest");
+        manifest.rules.push("system-32-side".to_owned());
+        write_json(&package.join(MANIFEST_FILE), &manifest).expect("write the manifest");
+        assert!(FolderSource::at(from.path()).snapshot().expect("the source reads").rule("system-32-side").is_some());
+
+        let handover = from.path().join("handover").join("starter");
+        let writer = FolderWriter::open(from.path()).expect("the lock");
+        writer.export_package("starter", &handover).expect("the export");
+        drop(writer);
+        assert!(handover.join("rules").join("system-32-side.json").is_file(), "the table travels with the package");
+
+        let into = TempDir::new("import-rules");
+        shop_folder(into.path());
+        let mut writer = FolderWriter::open(into.path()).expect("the lock");
+        writer.import_package(&handover).expect("the import accepts the table it brings");
+        drop(writer);
+        let target = FolderSource::at(into.path()).snapshot().expect("the target reads");
+        assert!(target.rule("system-32-side").is_some(), "and the copy answers it");
+    }
+
+    #[test]
     fn an_import_that_claims_a_connected_number_is_refused_with_both_packages_named() {
         let from = TempDir::new("clash-source");
         package_folder(from.path());

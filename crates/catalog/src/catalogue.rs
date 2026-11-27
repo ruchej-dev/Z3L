@@ -15,7 +15,9 @@ use crate::item::NomenclatureItem;
 use crate::kind::{KindCode, KindRegistry};
 use crate::overlay::{OnHand, StockOverlay};
 use crate::property::{PropertyRegistry, PropertyType};
+use crate::rule::{RuleFamily, RuleOwner, RuleRegistry, RuleTable, RuleValue};
 use crate::set::SetRegistry;
+use crate::slug::Slug;
 use crate::unit::UnitRegistry;
 
 /// Every registry the connected packages declare, as one value.
@@ -52,6 +54,7 @@ pub struct Catalogue {
     sets: SetRegistry,
     units: UnitRegistry,
     folders: FolderRegistry,
+    rules: RuleRegistry,
     by_kind: BTreeMap<KindCode, Vec<ItemId>>,
     by_slug: BTreeMap<KindCode, BTreeMap<String, ItemId>>,
     by_external: BTreeMap<(String, String), ItemId>,
@@ -252,6 +255,72 @@ impl Catalogue {
         Ok(self)
     }
 
+    /// The rule tables the connected packages declare.
+    pub const fn rules(&self) -> &RuleRegistry {
+        &self.rules
+    }
+
+    /// The rule table with `id`, when a package declares it.
+    pub fn rule(&self, id: &str) -> Option<&RuleTable> {
+        self.rules.get(id)
+    }
+
+    /// The table that answers `rule` for `item`, walked down the owner chain (`§5`).
+    ///
+    /// The item's own table answers first, the prototype's next, the workshop standard's last. The
+    /// prototype step answers nothing while no prototype record exists; a table may already name
+    /// its prototype, so the chain needs no change when one does (Q1, Q2).
+    pub fn rule_for(
+        &self,
+        rule: &Slug,
+        family: RuleFamily,
+        item: ItemId,
+        prototype: Option<&Slug>,
+    ) -> Option<&RuleTable> {
+        if let Some(table) = self.rules.of(rule, family, &RuleOwner::Item(item)) {
+            return Some(table);
+        }
+        if let Some(prototype) = prototype
+            && let Some(table) = self.rules.of(rule, family, &RuleOwner::Prototype(prototype.clone()))
+        {
+            return Some(table);
+        }
+        self.rules.of(rule, family, &RuleOwner::Standard)
+    }
+
+    /// The same directory with the rule tables a package carries, refusing one that names a record
+    /// the directory does not hold.
+    ///
+    /// A table is checked for its shape in [`RuleTable::new`]; this is the first point that holds a
+    /// table and the records it names together, so an item reference is checked here once instead of
+    /// at every lookup.
+    pub fn with_rules(mut self, tables: impl IntoIterator<Item = RuleTable>) -> Result<Self, CatalogError> {
+        let rules = RuleRegistry::new(tables)?;
+        for table in rules.iter() {
+            let id = table.id().to_string();
+            if let RuleOwner::Item(item) = table.owner()
+                && self.item(*item).is_none()
+            {
+                return Err(CatalogError::RuleUnknownOwner { table: id, item: *item });
+            }
+            for cell in table.cells() {
+                for (field, value) in cell.values() {
+                    if let RuleValue::Item(item) = value
+                        && self.item(*item).is_none()
+                    {
+                        return Err(CatalogError::RuleUnknownItem {
+                            table: id.clone(),
+                            field: field.to_string(),
+                            item: *item,
+                        });
+                    }
+                }
+            }
+        }
+        self.rules = rules;
+        Ok(self)
+    }
+
     /// The registry of the foreign systems an item's keys name.
     pub const fn systems(&self) -> &ExternalSystemRegistry {
         &self.systems
@@ -351,6 +420,10 @@ mod tests {
     use crate::money::{Currency, Money};
     use crate::price::Price;
     use crate::property::{Property, PropertyCode, PropertyType, PropertyValue};
+    use crate::rule::{
+        AxisDomain, AxisKey, AxisType, AxisValue, FieldType, RuleAxis, RuleCell, RuleFamily, RuleField, RuleOwner,
+        RuleTable, RuleTableParts, RuleValue,
+    };
     use crate::slug::Slug;
 
     fn id(package: u32, serial: u32) -> ItemId {
@@ -427,6 +500,71 @@ mod tests {
     fn declared_systems() -> ExternalSystemRegistry {
         ExternalSystemRegistry::new([crate::external::ExternalSystem::new(system("erp"), "ERP").expect("a row")])
             .expect("one system")
+    }
+
+    /// A table of one cell, answering the board it names (or `id(712, 34)` when it names none).
+    fn rule(id_text: &str, owner: RuleOwner, plate: Option<ItemId>) -> RuleTable {
+        let thickness = Length::from_micrometres(18_000);
+        let field = Slug::new("plate").expect("a slug");
+        RuleTable::new(RuleTableParts {
+            id: Slug::new(id_text).expect("a slug"),
+            label: format!("Table {id_text}"),
+            family: RuleFamily::Hardware,
+            rule: Slug::new("cup-hinge").expect("a slug"),
+            owner,
+            axes: vec![RuleAxis::of(
+                Slug::new("thickness").expect("a slug"),
+                AxisType::Length,
+                AxisDomain::Values(vec![AxisValue::Length(thickness)]),
+            )],
+            fields: vec![RuleField::new(field.clone(), FieldType::Item, true)],
+            cells: vec![RuleCell::new(
+                [AxisKey::point(AxisValue::Length(thickness))],
+                [(field, RuleValue::Item(plate.unwrap_or_else(|| id(712, 34))))],
+            )],
+        })
+        .expect("a complete table")
+    }
+
+    #[test]
+    fn a_rule_that_names_a_record_the_directory_lacks_is_refused() {
+        let refusal = directory([board(34, "White melamine", "white")])
+            .expect("a directory")
+            .with_rules([rule("orphan", RuleOwner::Standard, Some(id(712, 99)))])
+            .expect_err("no package carries 712-99");
+        let sentence = refusal.to_string();
+        assert!(sentence.contains("712-99") && sentence.contains("orphan"), "{sentence}");
+    }
+
+    #[test]
+    fn a_rule_belonging_to_a_record_the_directory_lacks_is_refused() {
+        let refusal = directory([board(34, "White melamine", "white")])
+            .expect("a directory")
+            .with_rules([rule("orphan", RuleOwner::Item(id(712, 99)), None)])
+            .expect_err("the owner is absent");
+        let sentence = refusal.to_string();
+        assert!(sentence.contains("belongs to item `712-99`"), "{sentence}");
+    }
+
+    #[test]
+    fn the_item_s_table_answers_before_the_prototype_s_and_the_standard_s() {
+        let owner = id(712, 34);
+        let prototype = Slug::new("wardrobe").expect("a slug");
+        let rule_name = Slug::new("cup-hinge").expect("a slug");
+        let directory = directory([board(34, "White melamine", "white")])
+            .expect("a directory")
+            .with_rules([
+                rule("standard", RuleOwner::Standard, None),
+                rule("prototype", RuleOwner::Prototype(prototype.clone()), None),
+                rule("item", RuleOwner::Item(owner), None),
+            ])
+            .expect("three owners, one rule");
+        let answer = |item: ItemId, prototype: Option<&Slug>| {
+            directory.rule_for(&rule_name, RuleFamily::Hardware, item, prototype).map(|table| table.id().to_string())
+        };
+        assert_eq!(answer(owner, Some(&prototype)).as_deref(), Some("item"), "the record's own table wins");
+        assert_eq!(answer(id(712, 35), Some(&prototype)).as_deref(), Some("prototype"), "then the prototype's");
+        assert_eq!(answer(id(712, 35), None).as_deref(), Some("standard"), "and the standard is the fallback");
     }
 
     #[test]
