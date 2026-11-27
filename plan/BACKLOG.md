@@ -297,6 +297,28 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Done
 
+- `[x]` **K6** the build names itself: version, commit and file format in one line
+  Why: Every development build calls itself `0.1.0`, and the first line of `z3l.log` says only
+   "Z3L starts", so a bug report cannot name the build that produced it while the product is
+   unreleased (the owner's question about versioning, 2026-11-27). The file carries
+   `schema_version` 38, which names the format and not the binary, and `z3l --help` has no
+   `--version` at all.
+  Shape: A build stamp of three numbers and one sentence: the workspace version, the commit
+   `git describe --always --dirty --abbrev=8` names at compile time, and
+   `Project::CURRENT_SCHEMA_VERSION`. `app/build.rs` asks git and emits `Z3L_COMMIT`, empty
+   when there is no repository or the answer is not printable, so a source tarball still
+   builds. One module `app/src/build_info.rs` owns the sentence (`Z3L 0.1.0 (5574772-dirty,
+   file format 38)`) through `ui::theme::PRODUCT_NAME`, so the name is not written twice (ADR
+   0135). The log's first line prints it, and `z3l -V | --version | version` prints the same
+   line and exits 0; USAGE gains the row.
+  Done: Tests: `describe` prints the commit when there is one and the sentence without it when
+   the field is empty; `line()` carries the workspace version and the current schema, so a bump
+   cannot strand it; `parse` reads `-V`, `--version` and the word `version`; USAGE names
+   `--version`. By hand: `z3l --version` prints the line, and the first line of `z3l.log` after
+   a launch carries the same one. No version is bumped and no release is cut: the stamp names a
+   build, not a release (ADR 0258), and the gate is green.
+  `files: app/build.rs,app/src/build_info.rs,app/src/cli.rs,app/src/main.rs,README.md,CHANGELOG.md` — `bf28762`
+
 - `[x]` **X142** the starter kinds and the new property rows are English in a Russian catalogue window
   Why: O22 shipped eight kinds and five property rows whose slugs the interface table does not
    know, so a workshop reading the window in Russian sees English words; X140 fixed the same

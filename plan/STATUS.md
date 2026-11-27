@@ -1,6 +1,6 @@
 # Status
 
-STATE: milestone=M7 phase=T task=- state=idle base=beb9565 updated=2026-11-27
+STATE: milestone=M7 phase=T task=- state=idle base=bf28762 updated=2026-11-27
 STREAMS: agent=J catalog=O prototypes=Q render=Y,L
 
 Read this file first; the two commands print the state and one task, `AGENTS.md` §1.1 orders a broken plan.
@@ -56,7 +56,7 @@ registries (O21), shipped by the starter package (O22), are built; a frame is on
 
 ## Next
 
-Nothing is scheduled: 14 open tasks wait in `## Next`.
+Nothing is scheduled: 19 open tasks wait in `## Next`.
 
 ## Index
 
