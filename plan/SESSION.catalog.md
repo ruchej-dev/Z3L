@@ -7,8 +7,8 @@ goal: the registry carries sets, units and folders, and a record carries its fol
 steps:
   [ ] starting the task
 
-now: the schema landed: sets, units, folders, the new value types and folder/unit on the envelope
+now: the schema landed and cargo xtask ci is green
 blocked: nothing
 run: cargo xtask ci
-resume: run cargo xtask ci, then commit O21
+resume: merge stream/catalog into dev from the primary, then close O21 with the merged hash
 ```
