@@ -45,6 +45,20 @@ been reproduced. Taking it moves the line into `## Now` at its place in the work
 name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
+- `[~]` **O21** the registry carries sets, units and folders, and a record carries its folder and its unit
+  Why: ADR 0255 composes a kind’s schema from property sets and files a record in a folder; the
+   catalogue has neither, and a kind repeats every row it shares with its neighbours. The
+   shop’s own numbers (density, texture, homogeneity) and its files (a picture) have no type
+   either.
+  Shape: `Set`, `Unit` and `Folder` registries beside `Kind`, `Property` and `Family`; a kind
+   cites sets and `accepts`/`required` expand once at load; `Bool`, `Number { unit }`, `Asset`,
+   an ordered `Enum` and the `Set` mode in `PropertyType` and `PropertyValue`; `folder` and
+   `unit` on the envelope; the schema bumped and the old loader deleted (ADR 0096).
+  Done: A kind citing two sets accepts their union and still refuses a missing required row; a
+   folder cycle, an unknown unit and a repeated set value are refusals naming the row; a length
+   typed at 18.5 mm round-trips as 18 500 µm; `cargo xtask ci` is green.
+  `files: crates/catalog/src/kind.rs,crates/catalog/src/property.rs,crates/catalog/src/wire.rs,crates/catalog/src/item.rs,crates/catalog/src/catalogue.rs`
+
 ## Bugs
 ## Next
 - `[ ]` **J12** the profile becomes skill cards, and a card becomes a recorded prototype
@@ -183,19 +197,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   field; a node whose record names no picture draws no section; `cargo xtask ui-rules`,
   `cargo xtask plan` and `cargo xtask ci` are green, and the `[ui]` debt entry is gone.
   `files: crates/ui/src/panel_card.rs,crates/ui/src/object_card.rs,crates/ui/src`
-- `[ ]` **O21** the registry carries sets, units and folders, and a record carries its folder and its unit
-  Why: ADR 0255 composes a kind’s schema from property sets and files a record in a folder; the
-   catalogue has neither, and a kind repeats every row it shares with its neighbours. The
-   shop’s own numbers (density, texture, homogeneity) and its files (a picture) have no type
-   either.
-  Shape: `Set`, `Unit` and `Folder` registries beside `Kind`, `Property` and `Family`; a kind
-   cites sets and `accepts`/`required` expand once at load; `Bool`, `Number { unit }`, `Asset`,
-   an ordered `Enum` and the `Set` mode in `PropertyType` and `PropertyValue`; `folder` and
-   `unit` on the envelope; the schema bumped and the old loader deleted (ADR 0096).
-  Done: A kind citing two sets accepts their union and still refuses a missing required row; a
-   folder cycle, an unknown unit and a repeated set value are refusals naming the row; a length
-   typed at 18.5 mm round-trips as 18 500 µm; `cargo xtask ci` is green.
-  `files: crates/catalog/src/kind.rs,crates/catalog/src/property.rs,crates/catalog/src/wire.rs,crates/catalog/src/item.rs,crates/catalog/src/catalogue.rs`
 - `[ ]` **O22** the starter package carries the shop’s sections, its standard sets and its units
   Why: The starter package ships two kinds; a workshop’s first run needs the sections the owner
    listed — materials, profiles and cutters, banding, components, assemblies — and the standard
