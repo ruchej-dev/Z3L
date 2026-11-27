@@ -213,6 +213,87 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   Done: A texture is found in the workshop’s package before the supplier’s; a changed file is a
    notice and not a silent swap; a `..` path is a load refusal.
   `files: crates/catalog/src/item.rs,crates/catalog/src/wire.rs,crates/catalog/src/source.rs`
+- `[ ]` **O26** the catalogue answers a query as an ordered list, and builds its index once per revision
+  Why: The window walks the catalogue inside the frame: catalogue.rs::tree collects every
+   record of every kind into a fresh Vec, lowercases every name for the filter and sorts the
+   result, every frame; a million rows is a million allocations a frame. The crate answers
+   items_of_kind and nothing paged, so no window can ask for the ten-thousandth row without
+   building all of them first.
+  Shape: Catalogue::new builds, once per revision, the orders the window reads: (kind, name,
+   id) and (folder, name, id), plus the counts per kind and per folder including Unfiled.
+   Catalogue::query takes Query { kind, folder, text, archived, sort } and answers Vec<ItemId>
+   in a stable order with the match count; the text match is case-insensitive containment over
+   the name, the slug, the article and the external keys. The functions are pure and
+   synchronous: the thread that runs them belongs to the shell (ADR 0257).
+  Done: A generated package of one million records answers a filtered query and an unfiltered
+   one in the index order, measured and recorded in docs/performance.md; a query allocates only
+   its answer; the counts agree with the same filter; cargo test -p catalog is green.
+  `files: crates/catalog/src/catalogue.rs,crates/catalog/src/view.rs,crates/catalog/src/item.rs,docs/performance.md`
+- `[ ]` **O27** the catalogue window is tabs over a navigator, a virtualized table and a card
+  Why: A million rows are navigated, not scrolled. The window today is a two-view switch over
+   one flat list of names drawn widget by widget, with no column, no sort and no count: the
+   person cannot tell how many rows matched, cannot order by thickness, and cannot reach a
+   record except by scrolling or by typing into one filter box.
+  Shape: Tabs (Library, Registries, Packages) in place of the switch, each a place that keeps
+   the filter, the open folder and the sort; the navigator of the tree with a count per branch
+   and the by-folder/by-kind switch; a table through egui_extras::TableBuilder with the columns
+   a record actually has and a sortable header, drawn from O26 query on a worker in the shell
+   that holds one answer and one pending; a filter bar (text, kind, folder, archived) and a
+   count line; the card stays the third column. The window view state is its own, never a
+   package (ADR 0257).
+  Done: A headless test over a hundred thousand records draws only the rows inside the
+   viewport, a keystroke and a sort go to the worker and leave the frame at its cost, a tab
+   switch keeps the filter and the open folder, the keyboard walks the list and Enter opens the
+   card, and cargo xtask ui-rules is green.
+  `files: crates/ui/src/catalogue.rs,app/src/catalogue_app.rs,crates/catalog/src/catalogue.rs`
+- `[ ]` **O28** a folder is authored in the window, and a record is filed by dragging it
+  Why: Subfolders are registry rows a workshop writes itself, and FolderWriter writes records
+   only: a folder exists today when a package file declares one, so a person cannot create a
+   subfolder, rename it, or move a record into it. A tree that can only be browsed is a browser
+   of somebody else folders.
+  Shape: FolderWriter grows the registry write: one atomic save of the package registry.json,
+   validated by the loader own rules before any file moves and with the manifest written last,
+   so one write is one revision. The navigator offers create, rename, move and delete under a
+   branch, and the table files the selected record into a branch by drag; deleting a folder
+   that still holds children or records is refused naming them; a read-only package refuses
+   with a sentence; an unfiled record stays listed under Unfiled.
+  Done: Tests in catalog (a registry round-trips, a delete with a child or a record left behind
+   is refused naming it, a read-only package writes nothing) and in ui (a record filed by drag,
+   a new subfolder is drawn at once); cargo xtask ui-rules and cargo xtask ci are green.
+  `files: crates/catalog/src/write.rs,crates/catalog/src/folder.rs,crates/ui/src/catalogue.rs`
+- `[ ]` **O29** many records are selected and edited as one write
+  Why: A workshop that imports a supplier range edits it in batches: a hundred decors take one
+   price, an obsoleted series is archived together, a whole range moves into its own folder.
+   The window edits one record per save (ADR 0158), so the same act is a hundred saves, a
+   hundred revisions and a hundred chances to stop halfway.
+  Shape: A selection in the table (click, shift-click for a range, ctrl-click to add, ctrl-A
+   over the current query result), a bar above the card that names the count and offers only
+   the fields every selected kind accepts, one write through FolderWriter::save_items with one
+   revision, the fields the kinds disagree on drawn as untouched, and one sentence naming what
+   was written. A destructive edit asks once and names what it changes; a refusal leaves the
+   folder exactly as it was.
+  Done: Tests in ui and catalog: a hundred records take one price and one revision, a field no
+   selected kind accepts is not offered, a value one selected kind refuses writes nothing, and
+   the count the bar names equals the rows it wrote.
+  `files: crates/ui/src/catalogue.rs,crates/catalog/src/write.rs`
+- `[ ]` **O30** a package states its own stamp, so a poll does not read a million files
+  Why: The revision is a hash over every file of the folder (source.rs::revision) and the
+   watcher polls it every 400 ms. One record per file is what makes a folder diffable and is
+   ADR 0158 decision, but at a million records the poll reads a million stamps every poll and a
+   save rewrites the whole hash. The load reads every record once and is right to; the poll
+   must not.
+  Shape: The writer writes the package own index file last: id, kind, name, slug, folder, unit
+   and archived per record, in the reader order, so the index is a projection of the record
+   files and never their replacement. The reader takes the revision from directory.json, the
+   manifest, the registry and the index of each package, reads the records when a package stamp
+   moves, and reads a package without an index the old way so a folder written by an older
+   build still opens. An index that names a record file which is not there is a readable
+   refusal naming both.
+  Done: Measured and recorded in docs/performance.md: a poll over a package of a million
+   records no longer reads its record files, and the load of that package is timed; a package
+   written by the old writer still loads; an index naming a missing record file is a refusal
+   naming both.
+  `files: crates/catalog/src/source.rs,crates/catalog/src/write.rs,crates/catalog/src/wire.rs,docs/performance.md`
 
 ## Done
 

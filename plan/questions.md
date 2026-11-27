@@ -77,3 +77,7 @@ this file only when a task touches the question.
   entry on the scene's factory numbers says a new scene must take `overlay_lap` from there. Decide
   whether the standards live in one file beside the workspace settings, or in a file a workshop
   edits by hand and the build reads (O2, J12, U124).
+- A catalogue of a million records: does the directory keep one file per record with a package
+  index beside them (O30's shape, and ADR 0158's diffable folder), or move to one table per
+  package once the load of a million records is measured? The index keeps the folder diffable and
+  the poll cheap; a table would make the load cheap too and the diff unreadable (ADR 0257).
