@@ -169,7 +169,8 @@ impl Standards {
         if probe.version != STANDARDS_VERSION {
             return Err(StandardsError::Version { found: probe.version, expected: STANDARDS_VERSION });
         }
-        let mut standards: Self = serde_json::from_str(text).map_err(|error| StandardsError::Json(error.to_string()))?;
+        let mut standards: Self =
+            serde_json::from_str(text).map_err(|error| StandardsError::Json(error.to_string()))?;
         standards.version = STANDARDS_VERSION;
         standards.profile.validate()?;
         Ok(standards)
@@ -234,7 +235,10 @@ mod tests {
     fn a_standards_file_round_trips_at_the_current_version() {
         let standards = Standards {
             version: STANDARDS_VERSION,
-            profile: WorkshopProfile { door_gap: Length::from_millimetres(3).expect("a gap"), ..WorkshopProfile::default() },
+            profile: WorkshopProfile {
+                door_gap: Length::from_millimetres(3).expect("a gap"),
+                ..WorkshopProfile::default()
+            },
         };
         let text = standards.to_json().expect("serialize");
         let read = Standards::read_json(&text).expect("read back");
@@ -245,12 +249,14 @@ mod tests {
     #[test]
     fn a_stale_standards_file_is_one_sentence_naming_both_versions() {
         let text = Standards::default().to_json().expect("serialize");
-        let text = text.replace(&format!("\"version\": {STANDARDS_VERSION}"), &format!("\"version\": {}", STANDARDS_VERSION + 1));
+        let text = text
+            .replace(&format!("\"version\": {STANDARDS_VERSION}"), &format!("\"version\": {}", STANDARDS_VERSION + 1));
         let error = Standards::read_json(&text).expect_err("a version this build does not read");
         assert_eq!(error, StandardsError::Version { found: STANDARDS_VERSION + 1, expected: STANDARDS_VERSION });
         let sentence = error.to_string();
         assert!(
-            sentence.contains(&(STANDARDS_VERSION + 1).to_string()) && sentence.contains(&STANDARDS_VERSION.to_string()),
+            sentence.contains(&(STANDARDS_VERSION + 1).to_string())
+                && sentence.contains(&STANDARDS_VERSION.to_string()),
             "the sentence names what it found and what it reads: {sentence}"
         );
     }
@@ -264,7 +270,8 @@ mod tests {
     #[test]
     fn a_number_outside_its_range_names_the_field_and_the_range() {
         let text = Standards::default().to_json().expect("serialize");
-        let text = text.replace(&format!("\"door_gap\": {}", 2_000), &format!("\"door_gap\": {}", MAX_GAP.micrometres() + 1));
+        let text =
+            text.replace(&format!("\"door_gap\": {}", 2_000), &format!("\"door_gap\": {}", MAX_GAP.micrometres() + 1));
         let error = Standards::read_json(&text).expect_err("a gap wider than the range");
         assert_eq!(
             error,
@@ -285,7 +292,8 @@ mod tests {
     #[test]
     fn a_short_sheet_side_is_refused_under_the_key_the_file_spells() {
         let text = Standards::default().to_json().expect("serialize");
-        let text = text.replace(&format!("\"width\": {}", 2_070_000), &format!("\"width\": {}", MIN_SHEET_SIDE.micrometres() - 1));
+        let text = text
+            .replace(&format!("\"width\": {}", 2_070_000), &format!("\"width\": {}", MIN_SHEET_SIDE.micrometres() - 1));
         let error = Standards::read_json(&text).expect_err("a sheet narrower than the range");
         assert!(matches!(error, StandardsError::OutOfRange { field: "sheet", .. }), "{error}");
     }

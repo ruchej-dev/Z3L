@@ -1201,6 +1201,29 @@ mod tests {
     }
 
     #[test]
+    fn a_standards_file_moves_the_resize_a_finding_suggests() {
+        // The file a workshop edits, as text (O2): a 3 mm shelf gap instead of the record's 2 mm.
+        let text = format!(r#"{{"version": {}, "profile": {{"shelf_gap": 3000}}}}"#, model::STANDARDS_VERSION);
+        let standards = model::Standards::read_json(&text).expect("a standards file this build reads");
+        let mut cabinet = Cabinet::clean();
+        cabinet.project.set_panel_nominal_size(cabinet.shelf, size(580, 538)).expect("a wider shelf");
+        let mut session = cabinet.session();
+        // The one line the shell owes the file (the rest of the shell is `Document::new`).
+        session.set_profile(standards.profile);
+        let finding = session
+            .inspect()
+            .into_iter()
+            .find(|finding| finding.code == Code::ShelfFit)
+            .expect("the shelf no longer fits");
+        let fix = finding.suggested_commands.first().expect("a resize is the fix");
+        assert_eq!(fix.command, "panel.resize");
+        assert_eq!(
+            fix.params["nominal_size"]["length"], 558_000,
+            "the resize the inspector suggests carries the workshop's own gap, not the record's"
+        );
+    }
+
+    #[test]
     fn a_loose_shelf_is_a_warning() {
         let mut cabinet = Cabinet::clean();
         cabinet.project.set_panel_nominal_size(cabinet.shelf, size(556, 538)).expect("a loose shelf");

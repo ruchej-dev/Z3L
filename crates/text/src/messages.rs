@@ -97,6 +97,14 @@ messages! {
         "The saved palette “{}” is unknown to this build; {} is in use.",
         "Сохранённая палитра «{}» неизвестна этой сборке; используется {}."
     ],
+    NoticeStandardsReadFailed = [
+        "Could not read the workshop standards ({}); the record's numbers are in use.",
+        "Не удалось прочитать стандарты мастерской ({}); используются числа из записи."
+    ],
+    NoticeStandardsUnusable = [
+        "Could not use the workshop standards ({}); the record's numbers are in use.",
+        "Не удалось применить стандарты мастерской ({}); используются числа из записи."
+    ],
 
     // ── Status bar ──────────────────────────────────────────────────────────
     LockedStatus = ["Locked · {}", "Заблокировано · {}"],
