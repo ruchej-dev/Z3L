@@ -196,6 +196,69 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   field; a node whose record names no picture draws no section; `cargo xtask ui-rules`,
   `cargo xtask plan` and `cargo xtask ci` are green, and the `[ui]` debt entry is gone.
   `files: crates/ui/src/panel_card.rs,crates/ui/src/object_card.rs,crates/ui/src`
+- `[ ]` **O20** the directory’s shape is decided: a kind composes sets, a record is filed, a unit is a row
+  Why: The four levels cannot be four types: thickness and decor are values, so a kind per
+   thickness is a table no consumer reads. The decision and the specification are written; the
+   code that carries them is O21 to O25.
+  Shape: ADR 0255 and 0256, and `docs/domain/nomenclature.md` §1, §3, §4.1, §4.2, §5.1–5.6,
+   §11, §12, §14, §16–§18; the decisions README rows are the primary’s, added with the merge.
+  Done: `cargo xtask docs` lists both records, the specification names every field and refusal
+   they add, and the code that follows is O21 to O25.
+  `files: docs/decisions/README.md,docs/domain/nomenclature.md`
+- `[ ]` **O21** the registry carries sets, units and folders, and a record carries its folder and its unit
+  Why: ADR 0255 composes a kind’s schema from property sets and files a record in a folder; the
+   catalogue has neither, and a kind repeats every row it shares with its neighbours. The
+   shop’s own numbers (density, texture, homogeneity) and its files (a picture) have no type
+   either.
+  Shape: `Set`, `Unit` and `Folder` registries beside `Kind`, `Property` and `Family`; a kind
+   cites sets and `accepts`/`required` expand once at load; `Bool`, `Number { unit }`, `Asset`,
+   an ordered `Enum` and the `Set` mode in `PropertyType` and `PropertyValue`; `folder` and
+   `unit` on the envelope; the schema bumped and the old loader deleted (ADR 0096).
+  Done: A kind citing two sets accepts their union and still refuses a missing required row; a
+   folder cycle, an unknown unit and a repeated set value are refusals naming the row; a length
+   typed at 18.5 mm round-trips as 18 500 µm; `cargo xtask ci` is green.
+  `files: crates/catalog/src/kind.rs,crates/catalog/src/property.rs,crates/catalog/src/wire.rs,crates/catalog/src/item.rs,crates/catalog/src/catalogue.rs`
+- `[ ]` **O22** the starter package carries the shop’s sections, its standard sets and its units
+  Why: The starter package ships two kinds; a workshop’s first run needs the sections the owner
+   listed — materials, profiles and cutters, banding, components, assemblies — and the standard
+   sets and unit rows they are written in.
+  Shape: `starter.rs` gains the folder tree, the standard sets (`sheet`, `sheet-material`,
+   `linear`, `banding`, `price`, `purchase`), the units and the kinds (chipboard, MDF, HDF,
+   glass, edge banding, profile, component, assembly) with their traits; every row is data a
+   consumer already asks for through a view.
+  Done: A default catalogue answers a board, a band and a profile through their views; the
+   folder tree lists the sections; a kind’s accepted rows come from its sets.
+  `files: crates/catalog/src/starter.rs,crates/catalog/src/view.rs`
+- `[ ]` **O23** the catalogue window files records in a tree and edits the registries
+  Why: The window groups items by kind and shows the registries read-only; ADR 0255 makes
+   folders a second way to look and the sets, units and folders rows a workshop authors itself.
+  Shape: A folder tree beside the kind grouping with a switch between them and an *Unfiled*
+   branch; the card’s fields from the kind’s sets with their defaults; an editable registry
+   view (kinds, sets, properties, units, folders) through `FolderWriter`; a read-only package
+   marked and refused.
+  Done: A record is filed, moved between folders and listed under *Unfiled*; a new kind with a
+   set is authored and a record created from it starts at the defaults; a save into a read-only
+   package is refused with a sentence; `cargo xtask ui-rules` is green.
+  `files: crates/ui/src/catalogue.rs,app/src/catalogue_app.rs,crates/catalog/src/write.rs`
+- `[ ]` **O24** a price and a stock count arrive from a named source, and a record may have several
+  Why: One decor is bought from two or three dealers at once, and `with_overlays` refuses the
+   second list while the record holds one price (ADR 0256).
+  Shape: A price flavour of the overlay beside stock; `quotes(id)` and `on_hand(id, source)`;
+   uniqueness narrowed to the source; the importer writing one overlay per batch; the card’s
+   *Where to buy* block; the preferred source from the workspace settings.
+  Done: Two overlays from different sources coexist on one record and two from one source are
+   refused naming both files; a price list import writes one overlay and moves the revision
+   once; the order package still reads the record’s own price.
+  `files: crates/catalog/src/overlay.rs,crates/catalog/src/catalogue.rs,crates/catalog/src/import.rs,crates/ui/src/catalogue.rs`
+- `[ ]` **O25** a record names the picture it wears as a file in its package
+  Why: Textures are open (§18.3): a decor’s picture is a file, and an absolute path would break
+   a package that a workshop copies.
+  Shape: `Asset { path, hash }` on a record, `assets/` in the package, reading through the
+   package chain — the workshop’s own packages first, the declaring one second — with a hash
+   mismatch reported as a version to accept and a path leaving the package refused.
+  Done: A texture is found in the workshop’s package before the supplier’s; a changed file is a
+   notice and not a silent swap; a `..` path is a load refusal.
+  `files: crates/catalog/src/item.rs,crates/catalog/src/wire.rs,crates/catalog/src/source.rs`
 
 ## Done
 
