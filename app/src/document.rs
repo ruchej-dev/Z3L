@@ -743,6 +743,15 @@ impl Document {
         Ok(document)
     }
 
+    /// Installs the workshop's numbers the shell read at start (O2).
+    ///
+    /// The profile is session state and never document data (ADR 0191), so every document the
+    /// window builds — the first, a new tab, a scene opened from disk — is measured by the shop
+    /// that opened it, and a scene written in another shop is measured by this one.
+    pub(crate) fn use_standards(&mut self, standards: &model::Standards) {
+        self.session.set_profile(standards.profile);
+    }
+
     /// Writes the scene and marks the document as saved.
     pub(crate) fn save(&mut self, path: &Path) -> Result<(), String> {
         SceneWriter::new(path, self.extra.clone()).with_settings(self.settings).write(self.session.project())?;
