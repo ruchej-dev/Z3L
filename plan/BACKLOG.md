@@ -196,15 +196,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   field; a node whose record names no picture draws no section; `cargo xtask ui-rules`,
   `cargo xtask plan` and `cargo xtask ci` are green, and the `[ui]` debt entry is gone.
   `files: crates/ui/src/panel_card.rs,crates/ui/src/object_card.rs,crates/ui/src`
-- `[ ]` **O20** the directory’s shape is decided: a kind composes sets, a record is filed, a unit is a row
-  Why: The four levels cannot be four types: thickness and decor are values, so a kind per
-   thickness is a table no consumer reads. The decision and the specification are written; the
-   code that carries them is O21 to O25.
-  Shape: ADR 0255 and 0256, and `docs/domain/nomenclature.md` §1, §3, §4.1, §4.2, §5.1–5.6,
-   §11, §12, §14, §16–§18; the decisions README rows are the primary’s, added with the merge.
-  Done: `cargo xtask docs` lists both records, the specification names every field and refusal
-   they add, and the code that follows is O21 to O25.
-  `files: docs/decisions/README.md,docs/domain/nomenclature.md`
 - `[ ]` **O21** the registry carries sets, units and folders, and a record carries its folder and its unit
   Why: ADR 0255 composes a kind’s schema from property sets and files a record in a folder; the
    catalogue has neither, and a kind repeats every row it shares with its neighbours. The
@@ -261,6 +252,16 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/catalog/src/item.rs,crates/catalog/src/wire.rs,crates/catalog/src/source.rs`
 
 ## Done
+
+- `[x]` **O20** the directory’s shape is decided: a kind composes sets, a record is filed, a unit is a row
+  Why: The four levels cannot be four types: thickness and decor are values, so a kind per
+   thickness is a table no consumer reads. The decision and the specification are written; the
+   code that carries them is O21 to O25.
+  Shape: ADR 0255 and 0256, and `docs/domain/nomenclature.md` §1, §3, §4.1, §4.2, §5.1–5.6,
+   §11, §12, §14, §16–§18; the decisions README rows are the primary’s, added with the merge.
+  Done: `cargo xtask docs` lists both records, the specification names every field and refusal
+   they add, and the code that follows is O21 to O25.
+  `files: docs/decisions/README.md,docs/domain/nomenclature.md` — `68d2533`
 
 - `[x]` **X140** the catalogue screen cannot leave its registry, and its starter rows are English in a Russian window
   Why: Two defects of the catalogue screen, reported by the owner after O19 landed. First, the
