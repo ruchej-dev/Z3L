@@ -199,6 +199,31 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Done
 
+- `[x]` **X140** the catalogue screen cannot leave its registry, and its starter rows are English in a Russian window
+  Why: Two defects of the catalogue screen, reported by the owner after O19 landed. First, the
+   screen cannot leave its registry: the two view selectors live inside `tree()`, which
+   `show()` calls only while the items view is up, so choosing *Registry* draws a body that has
+   no way back — the window is trapped until it is closed. Second, the words are not the
+   interface language: `Sheet material`, `Edge banding`, `Thickness` and `Decor` are the
+   starter package rows the crate ships, drawn verbatim by `kind.label()` and
+   `property.label()`, and the registry rows add English type names (`length 1…1000 mm`, `text
+   to 48`) from `type_name`. The screen therefore speaks Russian around two columns of English,
+   while a workshop that chose Russian reads the starter rows every day.
+  Shape: The selectors move out of the tree and into `show()`, above the left column, so the
+   two views share one switch and neither can hide the other; `tree()` and `registry()` keep
+   only their body. The starter rows get words in `crates/text`: the two kinds and the eight
+   properties are ours, so a table keyed by slug answers the interface language and any other
+   slug keeps the label its package wrote, because a supplier*'s vocabulary is the supplier*s
+   words and not ours. `type_name` takes the language and returns a `Message` with its range
+   (`length {}…{} mm`), so no English phrase is built in `ui` any more. The package*s own name
+   stays data.
+  Done: Tests: a headless frame clicks *Registry* and then *Items* and asserts the view came
+   back, and the two selectors are painted in both views; the starter kind and property labels
+   read «Листовой материал», «Кромка», «Толщина», «Декор» in Russian and the English pair in
+   English; a slug no table knows returns the label its package carried; a registry row names
+   its type in the interface language. `cargo xtask ci` is green.
+  `files: crates/ui/src/catalogue.rs,crates/text/src/messages.rs` — `c34a25d`
+
 - `[x]` **O19** the catalogue is called the catalogue, and its window speaks the workshop's language
   Why: The record set is named `directory` in the application, on the command line and in the
    message table, while the concept is the catalogue: the crate is `catalog`, and the prose of
