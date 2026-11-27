@@ -45,6 +45,41 @@ been reproduced. Taking it moves the line into `## Now` at its place in the work
 name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
+- `[~]` **O19** the catalogue is called the catalogue, and its window speaks the workshop's language
+  Why: The record set is named `directory` in the application, on the command line and in the
+   message table, while the concept is the catalogue: the crate is `catalog`, and the prose of
+   `docs/domain/nomenclature.md` §1, `plan/map.md` and every decision call it the catalogue.
+   The English word names a folder before it names a list of goods, and this tree already
+   spends it that way in 254 places (`Settings::directory_root`, `DIRECTORY_DIR`,
+   `directory_watch`, `config_dir`), so `DirectoryEditor` reads as a folder editor. The owner
+   ruled 2026-11-27: the surface is **Справочник номенклатуры** and the code word is
+   `catalogue`. The second window also never reads the language the workshop chose —
+   `ui::set_language` is called by the shell alone — so its body falls back to English and its
+   OS title is a `Lang::En` literal, which is why a workshop that picked Russian reads an
+   English window.
+  Shape: Two commits, one per kind of rename. The surface: the verb `catalogue` in
+   `app/src/cli.rs` (`z3l directory` leaves the usage, and before 1.0 no alias survives it, ADR
+   0096), `ui::CatalogueEditor` in `crates/ui/src/catalogue.rs`, `app/src/catalogue_app.rs` and
+   `catalogue_watch.rs`, the message keys `Directory*` to `Catalogue*` with «Справочник
+   номенклатуры» as the Russian title, the two rows of `plan/map.md` and the term in
+   `docs/domain/nomenclature.md` §1; ADR 0158 keeps its file name and gains a line saying which
+   word the surface uses now, because a decision is history. The domain type:
+   `catalog::Directory` to `Catalogue`, `DirectorySource` to `CatalogueSource`,
+   `default_directory` to `default_catalogue` and the two hundred mentions across thirty-six
+   files, compiler-driven, no behaviour; the filesystem sense of the word (`directory_root`,
+   `DIRECTORY_DIR`, `config_dir`, the `folder` argument) keeps it, because there the word is
+   right. The language: the window reads the settings file the shell already reads, through
+   `settings_store`, and calls `ui::set_language` before its first frame, so body and title
+   follow `Language::Russian`; the OS title stops being a literal.
+  Done: Tests: `z3l catalogue` parses to the window and `z3l directory` is a usage refusal; no
+   identifier naming the catalogue says `Directory` (the filesystem sense stays), and the crate
+   `catalog` keeps its name and its `use` lines; a headless test drives the window with
+   `Lang::Ru` and asserts the Russian toolbar label and the Russian title, and with `Lang::En`
+   the English pair; a test loads a settings file carrying `russian` and asserts the window
+   draws Russian on its first frame, from the store and not a literal; `cargo xtask ci` is
+   green.
+  `files: app/src/directory_app.rs,app/src/directory_watch.rs,app/src/cli.rs,crates/ui/src/directory.rs,crates/text/src/messages.rs,crates/catalog/src/lib.rs,plan/map.md,docs/domain/nomenclature.md`
+
 ## Bugs
 ## Next
 - `[ ]` **J12** the profile becomes skill cards, and a card becomes a recorded prototype
