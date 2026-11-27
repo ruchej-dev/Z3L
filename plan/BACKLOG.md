@@ -45,20 +45,6 @@ been reproduced. Taking it moves the line into `## Now` at its place in the work
 name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
-- `[~]` **O21** the registry carries sets, units and folders, and a record carries its folder and its unit
-  Why: ADR 0255 composes a kind’s schema from property sets and files a record in a folder; the
-   catalogue has neither, and a kind repeats every row it shares with its neighbours. The
-   shop’s own numbers (density, texture, homogeneity) and its files (a picture) have no type
-   either.
-  Shape: `Set`, `Unit` and `Folder` registries beside `Kind`, `Property` and `Family`; a kind
-   cites sets and `accepts`/`required` expand once at load; `Bool`, `Number { unit }`, `Asset`,
-   an ordered `Enum` and the `Set` mode in `PropertyType` and `PropertyValue`; `folder` and
-   `unit` on the envelope; the schema bumped and the old loader deleted (ADR 0096).
-  Done: A kind citing two sets accepts their union and still refuses a missing required row; a
-   folder cycle, an unknown unit and a repeated set value are refusals naming the row; a length
-   typed at 18.5 mm round-trips as 18 500 µm; `cargo xtask ci` is green.
-  `files: crates/catalog/src/kind.rs,crates/catalog/src/property.rs,crates/catalog/src/wire.rs,crates/catalog/src/item.rs,crates/catalog/src/catalogue.rs`
-
 ## Bugs
 ## Next
 - `[ ]` **J12** the profile becomes skill cards, and a card becomes a recorded prototype
@@ -240,6 +226,20 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/catalog/src/item.rs,crates/catalog/src/wire.rs,crates/catalog/src/source.rs`
 
 ## Done
+
+- `[x]` **O21** the registry carries sets, units and folders, and a record carries its folder and its unit
+  Why: ADR 0255 composes a kind’s schema from property sets and files a record in a folder; the
+   catalogue has neither, and a kind repeats every row it shares with its neighbours. The
+   shop’s own numbers (density, texture, homogeneity) and its files (a picture) have no type
+   either.
+  Shape: `Set`, `Unit` and `Folder` registries beside `Kind`, `Property` and `Family`; a kind
+   cites sets and `accepts`/`required` expand once at load; `Bool`, `Number { unit }`, `Asset`,
+   an ordered `Enum` and the `Set` mode in `PropertyType` and `PropertyValue`; `folder` and
+   `unit` on the envelope; the schema bumped and the old loader deleted (ADR 0096).
+  Done: A kind citing two sets accepts their union and still refuses a missing required row; a
+   folder cycle, an unknown unit and a repeated set value are refusals naming the row; a length
+   typed at 18.5 mm round-trips as 18 500 µm; `cargo xtask ci` is green.
+  `files: crates/catalog/src/kind.rs,crates/catalog/src/property.rs,crates/catalog/src/wire.rs,crates/catalog/src/item.rs,crates/catalog/src/catalogue.rs` — `9f9ec01`
 
 - `[x]` **G5** a body's profile carries holes, so the frame between two rings is a part
   Why: G4 refuses a face with a hole because a body carries one ring: `Constructive { path,
