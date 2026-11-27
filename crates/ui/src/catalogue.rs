@@ -855,11 +855,19 @@ fn describe(value: &PropertyValue) -> String {
 /// language; a slug no table knows keeps the label its package wrote, because a supplier's
 /// vocabulary is the supplier's own (X140).
 fn kind_label(slug: &str, label: &str, lang: Lang) -> String {
-    match slug {
-        "sheet-material" => Message::KindSheetMaterial.text(lang).to_owned(),
-        "edge-banding" => Message::KindEdgeBanding.text(lang).to_owned(),
-        _ => label.to_owned(),
-    }
+    let word = match slug {
+        "sheet-material" => Message::KindSheetMaterial,
+        "chipboard" => Message::KindChipboard,
+        "mdf" => Message::KindMdf,
+        "hdf" => Message::KindHdf,
+        "glass" => Message::KindGlass,
+        "edge-banding" => Message::KindEdgeBanding,
+        "profile" => Message::KindProfile,
+        "component" => Message::KindComponent,
+        "assembly" => Message::KindAssembly,
+        _ => return label.to_owned(),
+    };
+    word.text(lang).to_owned()
 }
 
 /// The word a property is drawn with, under the same rule as [`kind_label`].
@@ -867,12 +875,17 @@ fn property_label(slug: &str, label: &str, lang: Lang) -> String {
     let word = match slug {
         "thickness" => Message::PropertyThickness,
         "width" => Message::PropertyWidth,
+        "length" => Message::PropertyLength,
         "color" => Message::PropertyDecor,
         "sheet-length" => Message::PropertySheetLength,
         "sheet-width" => Message::PropertySheetWidth,
         "material" => Message::PropertyMadeOf,
         "group" => Message::PropertyStockGroup,
         "price" => Message::PropertyPrice,
+        "article" => Message::PropertyArticle,
+        "density" => Message::PropertyDensity,
+        "textured" => Message::PropertyTextured,
+        "emission" => Message::PropertyEmission,
         _ => return label.to_owned(),
     };
     word.text(lang).to_owned()
@@ -1229,7 +1242,17 @@ mod tests {
         assert_eq!(kind_label("sheet-material", "Sheet material", Lang::Ru), "Листовой материал");
         assert_eq!(kind_label("sheet-material", "Sheet material", Lang::En), "Sheet material");
         assert_eq!(kind_label("edge-banding", "Edge banding", Lang::Ru), "Кромка");
+        assert_eq!(kind_label("chipboard", "Chipboard", Lang::Ru), "ЛДСП");
+        assert_eq!(kind_label("hdf", "HDF", Lang::Ru), "ХДФ");
+        assert_eq!(kind_label("glass", "Glass", Lang::Ru), "Стекло");
+        assert_eq!(kind_label("profile", "Profile", Lang::Ru), "Профиль");
+        assert_eq!(kind_label("component", "Component", Lang::Ru), "Комплектующая");
+        assert_eq!(kind_label("assembly", "Assembly", Lang::Ru), "Сборка");
+        assert_eq!(kind_label("plug", "Plug", Lang::Ru), "Plug", "a supplier's own word stays as it was written");
         assert_eq!(property_label("thickness", "Thickness", Lang::Ru), "Толщина");
+        assert_eq!(property_label("length", "Length", Lang::Ru), "Длина");
+        assert_eq!(property_label("article", "Article", Lang::Ru), "Артикул");
+        assert_eq!(property_label("density", "Density", Lang::Ru), "Плотность");
         assert_eq!(property_label("color", "Decor", Lang::Ru), "Декор");
         assert_eq!(property_label("price", "Price", Lang::Ru), "Цена");
         let length =
