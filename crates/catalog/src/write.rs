@@ -219,9 +219,12 @@ impl FolderWriter {
         let properties = crate::property::PropertyRegistry::new(rows.properties)?;
         let families = crate::family::FamilyRegistry::new(rows.families)?;
         let systems = crate::external::ExternalSystemRegistry::new(rows.systems)?;
+        let sets = crate::set::SetRegistry::new(rows.sets)?;
+        let units = crate::unit::UnitRegistry::new(rows.units)?;
+        let folders = crate::folder::FolderRegistry::new(rows.folders)?;
         let saved = items
             .iter()
-            .map(|item| Ok((item, ItemWire::from_item(item, &kinds, &properties, &families)?)))
+            .map(|item| Ok((item, ItemWire::from_item(item, &kinds, &properties, &families, &folders, &units)?)))
             .collect::<Result<Vec<(&NomenclatureItem, ItemWire)>, CatalogError>>()?;
 
         // The candidate: every record this folder carries, the batch in place of its old selves.
@@ -234,12 +237,15 @@ impl FolderWriter {
                 replaced.push(path.clone());
                 continue;
             }
-            records.push(wire.to_item(&kinds, &properties, &families)?);
+            records.push(wire.to_item(&kinds, &properties, &families, &folders, &units)?);
         }
         records.extend(items.iter().cloned());
         // The cheapest gate there is: the directory the reader would build decides, so a save and a
         // reload cannot disagree about what a valid record is — for the whole batch, not per record.
-        Catalogue::new(records, kinds, properties, families, systems)?;
+        Catalogue::new(
+            records,
+            crate::catalogue::Registries { kinds, properties, families, systems, sets, units, folders },
+        )?;
 
         let mut paths = Vec::with_capacity(items.len());
         for (item, wire) in &saved {
@@ -604,6 +610,7 @@ mod tests {
                 label: "Sheet material".to_owned(),
                 accepts: vec![1, 2],
                 required: vec![1],
+                sets: Vec::new(),
                 traits: Vec::new(),
             }],
             properties: vec![
@@ -611,15 +618,20 @@ mod tests {
                     code: 1,
                     slug: "thickness".to_owned(),
                     label: "Thickness".to_owned(),
+                    mode: crate::property::PropertyMode::Single,
                     ty: PropertyTypeWire::Length { min_um: 1_000, max_um: 100_000 },
                 },
                 PropertyWire {
                     code: 2,
                     slug: "decor".to_owned(),
                     label: "Decor".to_owned(),
+                    mode: crate::property::PropertyMode::Single,
                     ty: PropertyTypeWire::Text { max_chars: 48 },
                 },
             ],
+            sets: Vec::new(),
+            units: Vec::new(),
+            folders: Vec::new(),
             families: Vec::new(),
             systems: Vec::new(),
         };
@@ -678,7 +690,7 @@ mod tests {
         .expect("write the connected list");
         write_json(&package.join(MANIFEST_FILE), &ManifestWire::new(1, "Starter")).expect("write the manifest");
         let registry = serde_json::json!({
-            "version": 1,
+            "version": 2,
             "kinds": [{
                 "code": 1, "slug": "sheet-material", "label": "Sheet material",
                 "accepts": [1, 2], "required": [1], "traits": ["sheet", "price-sheet"]

@@ -589,10 +589,10 @@ mod tests {
         };
         Catalogue::new(
             [record],
-            catalog::KindRegistry::new([kind]).expect("one kind"),
-            catalog::PropertyRegistry::default(),
-            catalog::FamilyRegistry::default(),
-            catalog::ExternalSystemRegistry::default(),
+            catalog::Registries {
+                kinds: catalog::KindRegistry::new([kind]).expect("one kind"),
+                ..catalog::Registries::default()
+            },
         )
         .expect("a directory")
     }

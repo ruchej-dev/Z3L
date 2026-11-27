@@ -231,7 +231,6 @@ mod tests {
 
     use super::*;
     use crate::external::{ExternalSystem, ExternalSystemRegistry};
-    use crate::family::FamilyRegistry;
     use crate::kind::{Kind, KindCode, KindRegistry, Trait};
     use crate::property::{Property, PropertyCode, PropertyRegistry, PropertyType};
     use crate::slug::Slug;
@@ -291,10 +290,12 @@ mod tests {
             .expect("one system");
         Catalogue::new(
             [board(1, 100), board(2, 200)],
-            KindRegistry::new([kind]).expect("one kind"),
-            properties,
-            FamilyRegistry::default(),
-            systems,
+            crate::catalogue::Registries {
+                kinds: KindRegistry::new([kind]).expect("one kind"),
+                properties,
+                systems,
+                ..crate::catalogue::Registries::default()
+            },
         )
         .expect("a directory")
     }

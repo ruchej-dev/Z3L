@@ -1,4 +1,4 @@
-{ "version": 1,
+{ "version": 2,
   "properties": [
     { "code": 1, "slug": "thickness", "label": "Thickness", "type": "length", "min_um": 1000, "max_um": 1000000 },
     { "code": 2, "slug": "width", "label": "Width", "type": "length", "min_um": 1000, "max_um": 1000000 },

@@ -191,6 +191,23 @@ fn days_in_month(year: i32, month: u8) -> Option<u8> {
     }
 }
 
+/// Whether a property carries one value or a list of them.
+///
+/// A list is how a record names several application areas or several materials it is compatible
+/// with: the values are of the row's own type, ordered and without repeats (`§5.1`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum PropertyMode {
+    /// One value, the ordinary shape.
+    #[default]
+    Single,
+    /// A list of values of the row's own type.
+    Set,
+}
+
+/// How many values one list may carry.
+pub const MAX_SET_VALUES: usize = 64;
+
 /// What a property's value is, and the range it must stay inside.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PropertyType {
@@ -201,11 +218,23 @@ pub enum PropertyType {
         /// The largest accepted length, inclusive.
         max: Length,
     },
+    /// An integer in the base of `unit` (§5.4): a density in grams per cubic metre, a ratio in
+    /// per-mille. The unit is named by its slug, which the loader resolves against the registry.
+    Number {
+        /// The unit row the value is measured in, by slug.
+        unit: Slug,
+        /// The smallest accepted value, inclusive.
+        min: i64,
+        /// The largest accepted value, inclusive.
+        max: i64,
+    },
     /// An unsigned count up to a maximum.
     Count {
         /// The largest accepted count, inclusive.
         max: u64,
     },
+    /// A flag: whether a decor is textured, whether a material is homogeneous.
+    Bool,
     /// Whole minor units of the catalogue's currency.
     Money,
     /// A text of at most `max_chars` characters.
@@ -213,23 +242,34 @@ pub enum PropertyType {
         /// The longest accepted text, in characters.
         max_chars: usize,
     },
-    /// One slug of a closed list the row carries.
-    Enum(BTreeSet<String>),
+    /// One slug of a closed list the row carries, in the shop's own order.
+    Enum(Vec<String>),
     /// Another item's id.
     Ref,
     /// A calendar date.
     Date,
     /// A colour, for display.
     Color,
+    /// A file the package carries: a relative path and a content hash (§5.5).
+    Asset,
 }
 
 impl PropertyType {
     /// Whether `value` is this type and inside its range; the reason when it is not.
+    ///
+    /// A list is not checked here: [`Property::check`] reads the row's mode and walks the elements,
+    /// because a list is a shape of the row and not of the type.
     pub fn check(&self, value: &PropertyValue) -> Result<(), String> {
         match (self, value) {
             (Self::Length { min, max }, PropertyValue::Length(length)) => {
                 if length < min || length > max {
                     return Err(format!("{length} is outside {min}…{max}"));
+                }
+                Ok(())
+            }
+            (Self::Number { unit, min, max }, PropertyValue::Number(number)) => {
+                if number < min || number > max {
+                    return Err(format!("{number} {unit} is outside {min}…{max} {unit}"));
                 }
                 Ok(())
             }
@@ -239,7 +279,10 @@ impl PropertyType {
                 }
                 Ok(())
             }
-            (Self::Money, PropertyValue::Money(_)) | (Self::Ref, PropertyValue::Ref(_)) => Ok(()),
+            (Self::Money, PropertyValue::Money(_))
+            | (Self::Ref, PropertyValue::Ref(_))
+            | (Self::Bool, PropertyValue::Bool(_))
+            | (Self::Asset, PropertyValue::Asset(_)) => Ok(()),
             (Self::Text { max_chars }, PropertyValue::Text(text)) => {
                 let length = text.chars().count();
                 if length > *max_chars {
@@ -252,16 +295,67 @@ impl PropertyType {
             }
             (Self::Enum(values), PropertyValue::Enum(chosen)) => {
                 if !values.contains(chosen) {
-                    return Err(format!(
-                        "`{chosen}` is not one of {}",
-                        values.iter().cloned().collect::<Vec<_>>().join(", ")
-                    ));
+                    return Err(format!("`{chosen}` is not one of {}", values.join(", ")));
                 }
                 Ok(())
             }
             (Self::Date, PropertyValue::Date(_)) | (Self::Color, PropertyValue::Color(_)) => Ok(()),
             _ => Err(format!("{} is not the value this property declares", value.type_name())),
         }
+    }
+}
+
+/// A third of a kilobyte of path is already a deep package; the limit keeps a file from naming one
+/// nobody typed.
+pub const MAX_ASSET_PATH_CHARS: usize = 512;
+
+/// A file inside a package: where it sits relative to the package's root, and the hash that versions
+/// it (`§5.5`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Asset {
+    /// The path, relative to the package's root.
+    path: String,
+    /// The content hash, which is the file's version.
+    hash: String,
+}
+
+impl Asset {
+    /// Builds an asset, refusing a path that is absolute, leaves the package or is empty.
+    ///
+    /// The catalogue never reads the file: whether the package carries it is the loader's question,
+    /// because the crate holds the rows and not the folder (`§14`).
+    pub fn new(path: impl Into<String>, hash: impl Into<String>) -> Result<Self, CatalogError> {
+        let path = path.into();
+        let hash = hash.into();
+        let leaves = path.starts_with('/')
+            || path.starts_with('\\')
+            || path.contains('\\')
+            || path.split('/').any(|segment| segment.is_empty() || segment == "." || segment == "..");
+        if path.is_empty() || leaves {
+            return Err(CatalogError::AssetPath { path });
+        }
+        if path.chars().count() > MAX_ASSET_PATH_CHARS {
+            return Err(CatalogError::TooLong {
+                text: path.clone(),
+                length: path.chars().count(),
+                limit: MAX_ASSET_PATH_CHARS,
+            });
+        }
+        if hash.trim().is_empty() {
+            return Err(CatalogError::Empty { row: "an asset hash" });
+        }
+        Ok(Self { path, hash })
+    }
+
+    /// The path, relative to the package's root.
+    pub fn path(&self) -> &str {
+        &self.path
+    }
+
+    /// The content hash, which is the file's version.
+    pub fn hash(&self) -> &str {
+        &self.hash
     }
 }
 
@@ -272,10 +366,11 @@ pub struct Property {
     slug: Slug,
     label: String,
     ty: PropertyType,
+    mode: PropertyMode,
 }
 
 impl Property {
-    /// Builds a row, refusing a closed list that is empty or repeats a value.
+    /// Builds a row that carries one value, refusing a closed list that is empty or repeats a value.
     pub fn new(
         code: PropertyCode,
         slug: Slug,
@@ -286,12 +381,27 @@ impl Property {
         if label.trim().is_empty() {
             return Err(CatalogError::Empty { row: "a property label" });
         }
-        if let PropertyType::Enum(values) = &ty
-            && values.is_empty()
-        {
-            return Err(CatalogError::EnumList { slug: slug.to_string() });
+        if let PropertyType::Enum(values) = &ty {
+            if values.is_empty() {
+                return Err(CatalogError::EnumList { slug: slug.to_string() });
+            }
+            let unique: BTreeSet<&String> = values.iter().collect();
+            if unique.len() != values.len() {
+                return Err(CatalogError::EnumList { slug: slug.to_string() });
+            }
         }
-        Ok(Self { code, slug, label, ty })
+        Ok(Self { code, slug, label, ty, mode: PropertyMode::Single })
+    }
+
+    /// The same row carrying a list of values (§5.1).
+    pub const fn repeated(mut self) -> Self {
+        self.mode = PropertyMode::Set;
+        self
+    }
+
+    /// Whether the row carries one value or a list.
+    pub const fn mode(&self) -> PropertyMode {
+        self.mode
     }
 
     /// The row's code.
@@ -313,6 +423,38 @@ impl Property {
     pub const fn ty(&self) -> &PropertyType {
         &self.ty
     }
+
+    /// Whether `value` is this row's shape and inside its range; the reason when it is not.
+    ///
+    /// The row's mode decides the shape: a list is walked element by element, and a single value
+    /// row refuses a list, so a package cannot store two shapes under one row.
+    pub fn check(&self, value: &PropertyValue) -> Result<(), String> {
+        match (self.mode, value) {
+            (PropertyMode::Single, PropertyValue::Set(_)) => {
+                Err(format!("`{}` carries one value, not a list", self.slug))
+            }
+            (PropertyMode::Set, PropertyValue::Set(values)) => {
+                if values.is_empty() {
+                    return Err(format!("`{}` carries a list with no values", self.slug));
+                }
+                if values.len() > MAX_SET_VALUES {
+                    return Err(format!("the list is {} long; the limit is {MAX_SET_VALUES}", values.len()));
+                }
+                for (index, element) in values.iter().enumerate() {
+                    if matches!(element, PropertyValue::Set(_)) {
+                        return Err("a list of lists is not a value".to_owned());
+                    }
+                    self.ty.check(element).map_err(|reason| format!("value {} of the list: {reason}", index + 1))?;
+                    if values[..index].contains(element) {
+                        return Err(format!("value {} of the list repeats one before it", index + 1));
+                    }
+                }
+                Ok(())
+            }
+            (PropertyMode::Set, _) => Err(format!("`{}` carries a list of values", self.slug)),
+            (PropertyMode::Single, value) => self.ty.check(value),
+        }
+    }
 }
 
 /// A value an item carries, stored typed so no reader interprets a string.
@@ -321,8 +463,12 @@ impl Property {
 pub enum PropertyValue {
     /// A length in micrometres.
     Length(Length),
+    /// An integer in the base of its property's unit.
+    Number(i64),
     /// An unsigned count.
     Count(u64),
+    /// A flag.
+    Bool(bool),
     /// A price: an amount with its currency and its provenance (`§11`).
     Money(Price),
     /// A text.
@@ -335,6 +481,10 @@ pub enum PropertyValue {
     Date(Date),
     /// A colour, for display.
     Color(Rgb),
+    /// A file the package carries (§5.5).
+    Asset(Asset),
+    /// A list of values of the property's own type (§5.1).
+    Set(Vec<PropertyValue>),
 }
 
 impl PropertyValue {
@@ -342,13 +492,17 @@ impl PropertyValue {
     pub const fn type_name(&self) -> &'static str {
         match self {
             Self::Length(_) => "a length",
+            Self::Number(_) => "a measured number",
             Self::Count(_) => "a count",
+            Self::Bool(_) => "a flag",
             Self::Money(_) => "a price",
             Self::Text(_) => "a text",
             Self::Enum(_) => "a listed value",
             Self::Ref(_) => "an item reference",
             Self::Date(_) => "a date",
             Self::Color(_) => "a colour",
+            Self::Asset(_) => "a file",
+            Self::Set(_) => "a list of values",
         }
     }
 }
@@ -445,7 +599,7 @@ mod tests {
 
     #[test]
     fn a_closed_list_refuses_a_word_outside_it() {
-        let values = BTreeSet::from(["veneer".to_owned(), "lacquer".to_owned()]);
+        let values = vec!["veneer".to_owned(), "lacquer".to_owned()];
         let ty = PropertyType::Enum(values);
         assert_eq!(ty.check(&PropertyValue::Enum("veneer".to_owned())), Ok(()));
         let reason = ty.check(&PropertyValue::Enum("paint".to_owned())).expect_err("not listed");

@@ -229,7 +229,6 @@ mod tests {
     use std::collections::BTreeMap;
 
     use super::*;
-    use crate::family::FamilyRegistry;
     use crate::kind::{Kind, KindCode};
     use crate::money::{Currency, Money};
     use crate::price::{Price, PriceSource, PriceUnit};
@@ -278,10 +277,11 @@ mod tests {
         let (properties, _) = registry();
         Catalogue::new(
             [item],
-            crate::kind::KindRegistry::new(kinds).expect("kinds"),
-            properties,
-            FamilyRegistry::default(),
-            crate::external::ExternalSystemRegistry::default(),
+            crate::catalogue::Registries {
+                kinds: crate::kind::KindRegistry::new(kinds).expect("kinds"),
+                properties,
+                ..crate::catalogue::Registries::default()
+            },
         )
         .expect("a directory")
     }

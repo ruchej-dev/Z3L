@@ -82,12 +82,18 @@ impl ExternalKey {
 pub struct NomenclatureItem {
     id: ItemId,
     kind: KindCode,
+    /// The folder the record is filed under, when a workshop filed it (`§4.2`).
+    #[serde(default)]
+    folder: Option<crate::folder::FolderCode>,
     name: String,
     slug: Slug,
     #[serde(default)]
     archived: bool,
     #[serde(default)]
     props: PropertySet,
+    /// The unit a stock count is read in, when the record names one (`§5.4`).
+    #[serde(default)]
+    unit: Option<crate::unit::UnitCode>,
     #[serde(default)]
     external: Vec<ExternalKey>,
     /// The family the record stands in for its kin in, when it belongs to one (`§6`).
@@ -129,15 +135,39 @@ impl NomenclatureItem {
         Ok(Self {
             id,
             kind,
+            folder: None,
             name,
             slug,
             archived: false,
             props,
+            unit: None,
             external: Vec::new(),
             family: None,
             rank: None,
             render_material: None,
         })
+    }
+
+    /// The folder the record is filed under, when a workshop filed it.
+    pub const fn folder(&self) -> Option<crate::folder::FolderCode> {
+        self.folder
+    }
+
+    /// The same record filed in `folder` (`§4.2`).
+    pub fn filed_in(mut self, folder: crate::folder::FolderCode) -> Self {
+        self.folder = Some(folder);
+        self
+    }
+
+    /// The unit the record's stock count is read in, when it names one.
+    pub const fn unit(&self) -> Option<crate::unit::UnitCode> {
+        self.unit
+    }
+
+    /// The same record measured in `unit` (`§5.4`).
+    pub fn measured_in(mut self, unit: crate::unit::UnitCode) -> Self {
+        self.unit = Some(unit);
+        self
     }
 
     /// The same record made of `material` of the render's library (`§7`).
@@ -260,11 +290,7 @@ impl NomenclatureItem {
                 return Err(CatalogError::PropertyNotAccepted { item: self.id, kind: self.kind, property: *code });
             }
             let value = self.props.get(code).ok_or(CatalogError::UnknownProperty { item: self.id, property: *code })?;
-            row.ty().check(value).map_err(|reason| CatalogError::Property {
-                item: self.id,
-                property: *code,
-                reason,
-            })?;
+            row.check(value).map_err(|reason| CatalogError::Property { item: self.id, property: *code, reason })?;
             if let crate::property::PropertyValue::Ref(target) = value
                 && directory.item(*target).is_none()
             {
@@ -289,6 +315,34 @@ impl NomenclatureItem {
             && directory.families().get(family).is_none()
         {
             return Err(CatalogError::UnknownFamily { code: family });
+        }
+        // Filing is data, so a folder no package declares is a row a card cannot draw: the record is
+        // refused here rather than listed under a branch that has no name (`§4.2`).
+        if let Some(folder) = self.folder
+            && directory.folders().get(folder).is_none()
+        {
+            return Err(CatalogError::UnknownItemFolder { item: self.id, folder });
+        }
+        // A unit says what a stock count is read in, and a price is computed from the kind's own
+        // trait: a length unit on a per-metre kind agrees, and a length unit on a per-sheet kind is
+        // two readings of one number (§5.4).
+        if let Some(unit) = self.unit {
+            let row = directory
+                .units()
+                .get(unit)
+                .ok_or(CatalogError::UnknownItemUnit { item: self.id, unit: unit.to_string() })?;
+            let agrees = match kind.price_unit() {
+                Some(crate::price::PriceUnit::Metre) => row.quantity() == crate::unit::Quantity::Length,
+                Some(_) => row.quantity() != crate::unit::Quantity::Length,
+                None => true,
+            };
+            if !agrees {
+                return Err(CatalogError::UnitPriceDisagreement {
+                    item: self.id,
+                    kind: self.kind,
+                    unit: row.slug().to_string(),
+                });
+            }
         }
         let mut systems: BTreeSet<&str> = BTreeSet::new();
         for key in &self.external {

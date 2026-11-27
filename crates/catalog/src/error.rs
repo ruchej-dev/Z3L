@@ -99,6 +99,142 @@ pub enum CatalogError {
         /// The property row's slug.
         slug: String,
     },
+    /// A unit whose scale is zero, so nothing converts to the base with it.
+    #[error("unit `{slug}` scales by zero, so no value reaches its quantity's base")]
+    UnitScale {
+        /// The unit row's slug.
+        slug: String,
+    },
+    /// A unit asking a field for more decimals than a field may show.
+    #[error("unit `{slug}` asks for {decimals} decimals; the limit is {limit}")]
+    TooManyDecimals {
+        /// The unit row's slug.
+        slug: String,
+        /// How many it asks for.
+        decimals: u8,
+        /// How many a field may show.
+        limit: u8,
+    },
+    /// A set that names no property.
+    #[error("set `{slug}` names no property; a set exists to name some")]
+    EmptySet {
+        /// The set row's slug.
+        slug: String,
+    },
+    /// A set naming one property twice.
+    #[error("set `{slug}` names property `{property}` twice; a set holds one entry per property")]
+    DuplicateSetProperty {
+        /// The set row's slug.
+        slug: String,
+        /// The property it names twice.
+        property: PropertyCode,
+    },
+    /// A kind citing a set no connected package declares.
+    #[error("kind `{kind}` cites set `{slug}`, which no connected package declares")]
+    UnknownSet {
+        /// The kind row.
+        kind: KindCode,
+        /// The set's slug, as the package wrote it.
+        slug: String,
+    },
+    /// A set entry naming a property no package declares.
+    #[error("set `{set}` names property `{property}`, which no connected package declares")]
+    UnknownSetProperty {
+        /// The set row.
+        set: crate::set::SetCode,
+        /// The property row.
+        property: PropertyCode,
+    },
+    /// A set default that does not fit its property row.
+    #[error("set `{set}`, property `{property}`: the default is refused because {reason}")]
+    SetDefault {
+        /// The set row.
+        set: crate::set::SetCode,
+        /// The property row.
+        property: PropertyCode,
+        /// What is wrong with the default, in the words the row supplies.
+        reason: String,
+    },
+    /// A folder whose parent no connected package declares.
+    #[error("folder `{folder}` sits under `{parent}`, which no connected package declares")]
+    UnknownFolderParent {
+        /// The folder row.
+        folder: crate::folder::FolderCode,
+        /// The parent it names.
+        parent: crate::folder::FolderCode,
+    },
+    /// A folder chain that returns to a folder it already held.
+    #[error("folder `{folder}` is its own ancestor; the folder tree has a cycle")]
+    FolderCycle {
+        /// The folder the walk started from.
+        folder: crate::folder::FolderCode,
+    },
+    /// A folder chain deeper than the tree allows.
+    #[error("folder `{folder}` sits deeper than {limit} levels; the folder tree is bounded")]
+    FolderTooDeep {
+        /// The folder the walk started from.
+        folder: crate::folder::FolderCode,
+        /// The limit it passed.
+        limit: u16,
+    },
+    /// A record filed in a folder no connected package declares.
+    #[error("item `{item}` is filed in folder `{folder}`, which no connected package declares")]
+    UnknownItemFolder {
+        /// The item.
+        item: ItemId,
+        /// The folder it names.
+        folder: crate::folder::FolderCode,
+    },
+    /// A record filed in a folder its file names by slug, which none declares.
+    #[error("item `{item}` is filed in folder `{slug}`, which no connected package declares")]
+    UnknownFolderSlug {
+        /// The item.
+        item: ItemId,
+        /// The slug its file wrote.
+        slug: String,
+    },
+    /// A record measured in a unit its file names by slug, which none declares.
+    #[error("item `{item}` is measured in `{slug}`, which no connected package declares")]
+    UnknownUnitSlug {
+        /// The item.
+        item: ItemId,
+        /// The slug its file wrote.
+        slug: String,
+    },
+    /// A property measured in a unit no connected package declares.
+    #[error("property `{property}` is measured in `{unit}`, which no connected package declares")]
+    UnknownUnit {
+        /// The property row.
+        property: PropertyCode,
+        /// The unit's slug.
+        unit: String,
+    },
+    /// A record naming a unit no connected package declares.
+    #[error("item `{item}` is measured in `{unit}`, which no connected package declares")]
+    UnknownItemUnit {
+        /// The item.
+        item: ItemId,
+        /// The unit's slug, as the package wrote it.
+        unit: String,
+    },
+    /// A record whose unit measures what its kind's price is not read in.
+    #[error(
+        "item `{item}` is measured in `{unit}`, and its kind `{kind}` is priced per metre: a length unit and a priced length go together"
+    )]
+    UnitPriceDisagreement {
+        /// The item.
+        item: ItemId,
+        /// The kind row.
+        kind: KindCode,
+        /// The unit's slug.
+        unit: String,
+    },
+    /// A file whose path is absolute, leaves its package or is empty.
+    #[error("`{path}` is not a path inside a package: write it relative to the package's root")]
+    AssetPath {
+        /// The path that was refused.
+        path: String,
+    },
     /// An item names a kind the connected packages do not declare.
     #[error("item `{item}` is of kind `{kind}`, which no connected package declares")]
     UnknownKind {

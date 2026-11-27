@@ -10,10 +10,36 @@ use model::ItemId;
 use crate::error::CatalogError;
 use crate::external::ExternalSystemRegistry;
 use crate::family::FamilyRegistry;
+use crate::folder::FolderRegistry;
 use crate::item::NomenclatureItem;
 use crate::kind::{KindCode, KindRegistry};
 use crate::overlay::{OnHand, StockOverlay};
-use crate::property::PropertyRegistry;
+use crate::property::{PropertyRegistry, PropertyType};
+use crate::set::SetRegistry;
+use crate::unit::UnitRegistry;
+
+/// Every registry the connected packages declare, as one value.
+///
+/// The bundle exists so a caller cannot build a directory with six of the seven tables and find out
+/// at the first refusal: `Default` is an empty directory, and a package's rows are added to it
+/// (`§13`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Registries {
+    /// What a record is: its traits and the schema its card shows.
+    pub kinds: KindRegistry,
+    /// Every attribute a record may carry.
+    pub properties: PropertyRegistry,
+    /// The grouping records stand in for each other in.
+    pub families: FamilyRegistry,
+    /// The systems a foreign key names.
+    pub systems: ExternalSystemRegistry,
+    /// The property sets a kind composes its schema from (`§4.1`).
+    pub sets: SetRegistry,
+    /// What a measured value is read in (`§5.4`).
+    pub units: UnitRegistry,
+    /// Where a workshop files a record (`§4.2`).
+    pub folders: FolderRegistry,
+}
 
 /// Everything the connected packages declare, indexed for the queries consumers use.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -23,6 +49,9 @@ pub struct Catalogue {
     properties: PropertyRegistry,
     families: FamilyRegistry,
     systems: ExternalSystemRegistry,
+    sets: SetRegistry,
+    units: UnitRegistry,
+    folders: FolderRegistry,
     by_kind: BTreeMap<KindCode, Vec<ItemId>>,
     by_slug: BTreeMap<KindCode, BTreeMap<String, ItemId>>,
     by_external: BTreeMap<(String, String), ItemId>,
@@ -35,17 +64,45 @@ pub struct Catalogue {
 impl Catalogue {
     /// Validates the rows and builds the indexes, refusing the first row that breaks a rule.
     ///
-    /// The order is the checklist of `§16`: an id claimed twice, then each item against the
-    /// registries, then a slug two items claim inside one kind. Every refusal names the row, because
-    /// a package arrives from a supplier and a person has to find the line.
+    /// The order is the checklist of `§16`: the sets name rows that exist, a property's unit exists,
+    /// a kind's schema is expanded from its sets, then each item against the registries, then a slug
+    /// two items claim inside one kind. Every refusal names the row, because a package arrives from a
+    /// supplier and a person has to find the line.
     pub fn new(
         items: impl IntoIterator<Item = NomenclatureItem>,
-        kinds: KindRegistry,
-        properties: PropertyRegistry,
-        families: FamilyRegistry,
-        systems: ExternalSystemRegistry,
+        registries: Registries,
     ) -> Result<Self, CatalogError> {
-        let mut directory = Self { kinds, properties, families, systems, ..Self::default() };
+        let Registries { properties, families, systems, sets, units, folders, .. } = registries.clone();
+        // A set names property rows the connected packages must declare, and a default it carries is
+        // a value of that row: a card that starts a record at a value the row refuses is a package
+        // mistake, not a person's.
+        for set in sets.iter() {
+            for entry in set.entries() {
+                let row = properties
+                    .get(entry.property())
+                    .ok_or(CatalogError::UnknownSetProperty { set: set.code(), property: entry.property() })?;
+                if let Some(default) = entry.default() {
+                    row.check(default).map_err(|reason| CatalogError::SetDefault {
+                        set: set.code(),
+                        property: entry.property(),
+                        reason,
+                    })?;
+                }
+            }
+        }
+        // A measured number names its unit by slug, and one no package declares is a value a reader
+        // cannot scale (`§5.4`).
+        for property in properties.iter() {
+            if let PropertyType::Number { unit, .. } = property.ty()
+                && units.by_slug(unit.as_str()).is_none()
+            {
+                return Err(CatalogError::UnknownUnit { property: property.code(), unit: unit.to_string() });
+            }
+        }
+        // A kind's schema is its own rows plus every cited set's, folded once here: no query walks a
+        // chain, and `accepts`/`required` keep answering the question a consumer asks (`§4.1`).
+        let kinds = registries.kinds.expanded(&sets)?;
+        let mut directory = Self { kinds, properties, families, systems, sets, units, folders, ..Self::default() };
         for item in items {
             let id = item.id();
             if directory.items.contains_key(&id) {
@@ -137,6 +194,21 @@ impl Catalogue {
     /// The family registry.
     pub const fn families(&self) -> &FamilyRegistry {
         &self.families
+    }
+
+    /// The property set registry.
+    pub const fn sets(&self) -> &SetRegistry {
+        &self.sets
+    }
+
+    /// The unit registry.
+    pub const fn units(&self) -> &UnitRegistry {
+        &self.units
+    }
+
+    /// The folder tree.
+    pub const fn folders(&self) -> &FolderRegistry {
+        &self.folders
     }
 
     /// The overlays whose counts the directory carries, in name order.
@@ -332,16 +404,19 @@ mod tests {
     ) -> Result<Catalogue, CatalogError> {
         Catalogue::new(
             items,
-            KindRegistry::new([kind()]).expect("one kind"),
-            PropertyRegistry::new([thickness()]).expect("one property"),
-            FamilyRegistry::new([Family::new(
-                FamilyCode::new(1).expect("a family code"),
-                Slug::new("oak").expect("a slug"),
-                "Oak",
-            )
-            .expect("a family")])
-            .expect("one family"),
-            systems,
+            Registries {
+                kinds: KindRegistry::new([kind()]).expect("one kind"),
+                properties: PropertyRegistry::new([thickness()]).expect("one property"),
+                families: FamilyRegistry::new([Family::new(
+                    FamilyCode::new(1).expect("a family code"),
+                    Slug::new("oak").expect("a slug"),
+                    "Oak",
+                )
+                .expect("a family")])
+                .expect("one family"),
+                systems,
+                ..Registries::default()
+            },
         )
     }
 
@@ -474,10 +549,11 @@ mod tests {
     ) -> Result<Catalogue, CatalogError> {
         Catalogue::new(
             items,
-            KindRegistry::new([kind]).expect("one kind"),
-            PropertyRegistry::new([price_row()]).expect("one property"),
-            FamilyRegistry::default(),
-            ExternalSystemRegistry::default(),
+            Registries {
+                kinds: KindRegistry::new([kind]).expect("one kind"),
+                properties: PropertyRegistry::new([price_row()]).expect("one property"),
+                ..Registries::default()
+            },
         )
     }
 
@@ -527,10 +603,12 @@ mod tests {
     fn a_family_orders_its_members_by_rank_and_then_by_id() {
         let directory = Catalogue::new(
             [ranked(35, Some(2)), ranked(34, None), ranked(36, Some(1))],
-            KindRegistry::new([kind()]).expect("one kind"),
-            PropertyRegistry::new([thickness()]).expect("one property"),
-            oak_family(None),
-            ExternalSystemRegistry::default(),
+            Registries {
+                kinds: KindRegistry::new([kind()]).expect("one kind"),
+                properties: PropertyRegistry::new([thickness()]).expect("one property"),
+                families: oak_family(None),
+                ..Registries::default()
+            },
         )
         .expect("a directory");
         let family = FamilyCode::new(1).expect("a family code");
@@ -544,10 +622,12 @@ mod tests {
     fn two_members_of_one_family_cannot_hold_one_rank() {
         let refusal = Catalogue::new(
             [ranked(34, Some(1)), ranked(35, Some(1))],
-            KindRegistry::new([kind()]).expect("one kind"),
-            PropertyRegistry::new([thickness()]).expect("one property"),
-            oak_family(None),
-            ExternalSystemRegistry::default(),
+            Registries {
+                kinds: KindRegistry::new([kind()]).expect("one kind"),
+                properties: PropertyRegistry::new([thickness()]).expect("one property"),
+                families: oak_family(None),
+                ..Registries::default()
+            },
         )
         .expect_err("a family ranks each member once");
         let sentence = refusal.to_string();
@@ -561,10 +641,12 @@ mod tests {
     fn a_family_read_against_a_record_of_another_family_is_refused() {
         let refusal = Catalogue::new(
             [ranked(34, Some(1))],
-            KindRegistry::new([kind()]).expect("one kind"),
-            PropertyRegistry::new([thickness()]).expect("one property"),
-            oak_family(Some(id(712, 99))),
-            ExternalSystemRegistry::default(),
+            Registries {
+                kinds: KindRegistry::new([kind()]).expect("one kind"),
+                properties: PropertyRegistry::new([thickness()]).expect("one property"),
+                families: oak_family(Some(id(712, 99))),
+                ..Registries::default()
+            },
         )
         .expect_err("712-99 is not an oak member");
         assert!(refusal.to_string().contains("712-99"), "{refusal}");
@@ -628,12 +710,260 @@ mod tests {
         .expect("an item");
         let refusal = Catalogue::new(
             [item],
-            KindRegistry::new([kind]).expect("one kind"),
-            PropertyRegistry::new([property]).expect("one property"),
-            FamilyRegistry::default(),
-            ExternalSystemRegistry::default(),
+            Registries {
+                kinds: KindRegistry::new([kind]).expect("one kind"),
+                properties: PropertyRegistry::new([property]).expect("one property"),
+                ..Registries::default()
+            },
         )
         .expect_err("712-41 is absent");
         assert!(refusal.to_string().contains("712-41"), "{refusal}");
+    }
+
+    fn set_code(value: u16) -> crate::set::SetCode {
+        crate::set::SetCode::new(value).expect("a set code")
+    }
+
+    fn entry(value: u16, required: bool) -> crate::set::SetEntry {
+        crate::set::SetEntry::new(PropertyCode::new(value).expect("a property code"), required)
+    }
+
+    fn density() -> Property {
+        Property::new(
+            PropertyCode::new(3).expect("a property code"),
+            Slug::new("density").expect("a slug"),
+            "Density",
+            PropertyType::Number { unit: Slug::new("kg-m3").expect("a slug"), min: 0, max: 2_000 },
+        )
+        .expect("a property")
+    }
+
+    fn density_unit() -> crate::unit::Unit {
+        crate::unit::Unit::new(
+            crate::unit::UnitCode::new(1).expect("a unit code"),
+            Slug::new("kg-m3").expect("a slug"),
+            "Kilogram per cubic metre",
+            crate::unit::Quantity::Density,
+            1,
+            0,
+        )
+        .expect("a unit")
+    }
+
+    fn decorated_row() -> Property {
+        Property::new(
+            PropertyCode::new(2).expect("a property code"),
+            Slug::new("decor").expect("a slug"),
+            "Decor",
+            PropertyType::Text { max_chars: 48 },
+        )
+        .expect("a property")
+    }
+
+    fn chipboard_kind() -> Kind {
+        Kind::new(
+            KindCode::new(1).expect("a kind code"),
+            Slug::new("chipboard").expect("a slug"),
+            "Chipboard",
+            [],
+            [],
+            [Trait::Sheet],
+        )
+        .expect("a kind")
+        .with_sets([Slug::new("sheet").expect("a slug"), Slug::new("board").expect("a slug")])
+    }
+
+    fn two_sets() -> crate::set::SetRegistry {
+        crate::set::SetRegistry::new([
+            crate::set::Set::new(set_code(1), Slug::new("sheet").expect("a slug"), "Sheet", [entry(1, true)])
+                .expect("a set"),
+            crate::set::Set::new(
+                set_code(2),
+                Slug::new("board").expect("a slug"),
+                "Board",
+                [entry(3, true), entry(2, false)],
+            )
+            .expect("a set"),
+        ])
+        .expect("two sets")
+    }
+
+    fn composed() -> Registries {
+        Registries {
+            kinds: KindRegistry::new([chipboard_kind()]).expect("one kind"),
+            properties: PropertyRegistry::new([thickness(), decorated_row(), density()]).expect("three rows"),
+            sets: two_sets(),
+            units: crate::unit::UnitRegistry::new([density_unit()]).expect("one unit"),
+            ..Registries::default()
+        }
+    }
+
+    #[test]
+    fn a_kind_composing_two_sets_accepts_their_union_and_still_requires_a_row() {
+        let directory = Catalogue::new([], composed()).expect("a directory");
+        let kind = directory.kinds().get(KindCode::new(1).expect("a kind code")).expect("the kind");
+        assert_eq!(kind.accepts().len(), 3, "its own rows plus every set's");
+        assert!(kind.required().contains(&PropertyCode::new(1).expect("a code")));
+        assert!(
+            kind.required().contains(&PropertyCode::new(3).expect("a code")),
+            "the second set's required row is required too"
+        );
+        assert!(!kind.required().contains(&PropertyCode::new(2).expect("a code")), "an optional row stays optional");
+
+        // The record carries the first set's required row and the optional one, and misses the second
+        // set's required row: the schema expansion is what refuses it.
+        let props = BTreeMap::from([
+            (PropertyCode::new(1).expect("a code"), PropertyValue::Length(Length::from_micrometres(18_000))),
+            (PropertyCode::new(2).expect("a code"), PropertyValue::Text("oak".to_owned())),
+        ]);
+        let board = NomenclatureItem::new(
+            id(712, 40),
+            KindCode::new(1).expect("a kind code"),
+            "Chipboard",
+            Slug::new("chipboard-18-oak").expect("a slug"),
+            props,
+        )
+        .expect("an item");
+        let refusal = Catalogue::new([board], composed()).expect_err("density is required by the second set");
+        assert!(
+            matches!(refusal, CatalogError::MissingProperty { property, .. } if property == PropertyCode::new(3).expect("a code")),
+            "{refusal}"
+        );
+    }
+
+    #[test]
+    fn a_kind_that_cites_a_set_no_package_declares_is_refused() {
+        let kind = Kind::new(
+            KindCode::new(1).expect("a kind code"),
+            Slug::new("chipboard").expect("a slug"),
+            "Chipboard",
+            [],
+            [],
+            [],
+        )
+        .expect("a kind")
+        .with_sets([Slug::new("lumber").expect("a slug")]);
+        let registries = Registries { kinds: KindRegistry::new([kind]).expect("one kind"), ..Registries::default() };
+        let refusal = Catalogue::new([], registries).expect_err("no such set");
+        assert!(matches!(refusal, CatalogError::UnknownSet { .. }), "{refusal}");
+        assert!(refusal.to_string().contains("lumber"), "{refusal}");
+    }
+
+    #[test]
+    fn a_set_names_a_property_the_packages_declare_and_a_default_its_row_accepts() {
+        let unknown = crate::set::SetRegistry::new([crate::set::Set::new(
+            set_code(1),
+            Slug::new("sheet").expect("a slug"),
+            "Sheet",
+            [entry(9, true)],
+        )
+        .expect("a set")])
+        .expect("one set");
+        let refusal = Catalogue::new([], Registries { sets: unknown, ..Registries::default() })
+            .expect_err("property 9 is not declared");
+        assert!(matches!(refusal, CatalogError::UnknownSetProperty { .. }), "{refusal}");
+
+        let wrong = crate::set::SetRegistry::new([crate::set::Set::new(
+            set_code(1),
+            Slug::new("sheet").expect("a slug"),
+            "Sheet",
+            [entry(1, true).defaulting(PropertyValue::Text("18".to_owned()))],
+        )
+        .expect("a set")])
+        .expect("one set");
+        let refusal = Catalogue::new(
+            [],
+            Registries {
+                properties: PropertyRegistry::new([thickness()]).expect("one row"),
+                sets: wrong,
+                ..Registries::default()
+            },
+        )
+        .expect_err("a text is not a thickness");
+        assert!(matches!(refusal, CatalogError::SetDefault { .. }), "{refusal}");
+    }
+
+    #[test]
+    fn a_measured_number_in_an_undeclared_unit_is_refused() {
+        let refusal = Catalogue::new(
+            [],
+            Registries { properties: PropertyRegistry::new([density()]).expect("one row"), ..Registries::default() },
+        )
+        .expect_err("kg-m3 is not declared");
+        assert!(matches!(refusal, CatalogError::UnknownUnit { .. }), "{refusal}");
+        assert!(refusal.to_string().contains("kg-m3"), "{refusal}");
+    }
+
+    #[test]
+    fn a_list_property_refuses_a_repeated_value_and_a_single_one_a_list() {
+        let applications = Property::new(
+            PropertyCode::new(1).expect("a property code"),
+            Slug::new("applications").expect("a slug"),
+            "Applications",
+            PropertyType::Enum(vec!["kitchen".to_owned(), "office".to_owned()]),
+        )
+        .expect("a row")
+        .repeated();
+        let kind = Kind::new(
+            KindCode::new(1).expect("a kind code"),
+            Slug::new("board").expect("a slug"),
+            "Board",
+            [PropertyCode::new(1).expect("a property code")],
+            [],
+            [],
+        )
+        .expect("a kind");
+        let registries = |row: Property| Registries {
+            kinds: KindRegistry::new([kind.clone()]).expect("one kind"),
+            properties: PropertyRegistry::new([row]).expect("one row"),
+            ..Registries::default()
+        };
+        let twice = PropertyValue::Set(vec![
+            PropertyValue::Enum("kitchen".to_owned()),
+            PropertyValue::Enum("kitchen".to_owned()),
+        ]);
+        let board = |value: PropertyValue| {
+            NomenclatureItem::new(
+                id(712, 41),
+                KindCode::new(1).expect("a kind code"),
+                "Board",
+                Slug::new("board-41").expect("a slug"),
+                BTreeMap::from([(PropertyCode::new(1).expect("a code"), value)]),
+            )
+            .expect("an item")
+        };
+        let refusal =
+            Catalogue::new([board(twice)], registries(applications)).expect_err("a list holds one of each value");
+        assert!(refusal.to_string().contains("repeats"), "{refusal}");
+
+        let single = Property::new(
+            PropertyCode::new(1).expect("a property code"),
+            Slug::new("applications").expect("a slug"),
+            "Applications",
+            PropertyType::Enum(vec!["kitchen".to_owned()]),
+        )
+        .expect("a row");
+        let refusal = Catalogue::new(
+            [board(PropertyValue::Set(vec![PropertyValue::Enum("kitchen".to_owned())]))],
+            registries(single),
+        )
+        .expect_err("a single-value row refuses a list");
+        assert!(refusal.to_string().contains("not a list"), "{refusal}");
+    }
+
+    #[test]
+    fn a_record_filed_in_a_folder_the_tree_lacks_is_refused() {
+        let folder = crate::folder::FolderCode::new(5).expect("a folder code");
+        let item = board(42, "Filed board", "filed-board").filed_in(folder);
+        let refusal = directory([item]).expect_err("the tree is empty");
+        assert!(matches!(refusal, CatalogError::UnknownItemFolder { .. }), "{refusal}");
+    }
+
+    #[test]
+    fn a_record_measured_in_a_unit_the_packages_lack_is_refused() {
+        let unit = crate::unit::UnitCode::new(5).expect("a unit code");
+        let item = board(43, "Measured board", "measured-board").measured_in(unit);
+        let refusal = directory([item]).expect_err("no unit is declared");
+        assert!(matches!(refusal, CatalogError::UnknownItemUnit { .. }), "{refusal}");
     }
 }

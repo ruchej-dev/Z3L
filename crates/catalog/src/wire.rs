@@ -18,13 +18,16 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::CatalogError;
 use crate::family::{Family, FamilyCode};
+use crate::folder::Folder;
 use crate::item::{ExternalKey, ExternalSystemId, NomenclatureItem};
 use crate::kind::{Kind, KindCode, Trait};
 use crate::property::{Date, Property, PropertyCode, PropertyType, PropertyValue};
+use crate::set::{Set, SetEntry};
 use crate::slug::Slug;
+use crate::unit::Unit;
 
 /// The registry schema this build writes and reads.
-pub const REGISTRY_VERSION: u32 = 1;
+pub const REGISTRY_VERSION: u32 = 2;
 /// The manifest schema this build writes and reads.
 pub const MANIFEST_VERSION: u32 = 1;
 /// The directory schema this build writes and reads.
@@ -77,6 +80,15 @@ pub struct RegistryWire {
     /// The properties the package declares.
     #[serde(default)]
     pub properties: Vec<PropertyWire>,
+    /// The property sets a kind composes its schema from (§4.1).
+    #[serde(default)]
+    pub sets: Vec<SetWire>,
+    /// The units a measured value is read in (§5.4).
+    #[serde(default)]
+    pub units: Vec<UnitWire>,
+    /// The folder tree a record is filed in (§4.2).
+    #[serde(default)]
+    pub folders: Vec<FolderWire>,
     /// The families the package declares.
     #[serde(default)]
     pub families: Vec<FamilyWire>,
@@ -101,6 +113,9 @@ pub struct KindWire {
     /// The properties it requires, by code.
     #[serde(default)]
     pub required: Vec<u16>,
+    /// The property sets its schema is composed from, by slug (§4.1).
+    #[serde(default)]
+    pub sets: Vec<String>,
     /// The traits it carries.
     #[serde(default)]
     pub traits: Vec<Trait>,
@@ -119,9 +134,74 @@ pub struct PropertyWire {
     pub slug: String,
     /// The property's name.
     pub label: String,
+    /// Whether it carries one value or a list (§5.1).
+    #[serde(default)]
+    pub mode: crate::property::PropertyMode,
     /// Its value type and range.
     #[serde(flatten)]
     pub ty: PropertyTypeWire,
+}
+
+/// One property set, in written form.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SetWire {
+    /// The set's code.
+    pub code: u16,
+    /// The set's slug, which a kind cites.
+    pub slug: String,
+    /// The set's name.
+    pub label: String,
+    /// The properties it names.
+    pub entries: Vec<SetEntryWire>,
+}
+
+/// One property a set names, in written form.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SetEntryWire {
+    /// The property row, by code.
+    pub property: u16,
+    /// Whether a record of a kind citing this set must carry it.
+    #[serde(default)]
+    pub required: bool,
+    /// The value a new record starts at, when the set names one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default: Option<PropertyValue>,
+}
+
+/// One unit, in written form.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UnitWire {
+    /// The unit's code.
+    pub code: u16,
+    /// The unit's slug, which a measured property names.
+    pub slug: String,
+    /// The unit's name.
+    pub label: String,
+    /// What it measures; the quantity's base integer is what a value stores.
+    pub quantity: crate::unit::Quantity,
+    /// What one of this unit multiplies by to reach the base.
+    pub scale: u32,
+    /// How many decimals a field shows.
+    #[serde(default)]
+    pub decimals: u8,
+}
+
+/// One folder, in written form.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FolderWire {
+    /// The folder's code.
+    pub code: u16,
+    /// The folder's slug.
+    pub slug: String,
+    /// The folder's name.
+    pub label: String,
+    /// The folder it sits under, by code; a root names none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<u16>,
 }
 
 /// A property's value type, in written form.
@@ -135,6 +215,19 @@ pub enum PropertyTypeWire {
         /// The largest accepted length.
         max_um: i64,
     },
+    /// An integer in the base of a unit, between two ends.
+    Number {
+        /// The unit's slug.
+        unit: String,
+        /// The smallest accepted value.
+        min: i64,
+        /// The largest accepted value.
+        max: i64,
+    },
+    /// A flag.
+    Bool,
+    /// A file the package carries.
+    Asset,
     /// An unsigned count up to a maximum.
     Count {
         /// The largest accepted count.
@@ -245,6 +338,12 @@ pub struct ItemWire {
     pub name: String,
     /// The record's slug inside its kind.
     pub slug: String,
+    /// The folder the record is filed under, by slug (§4.2).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
+    /// The unit the record's stock count is read in, by slug (§5.4).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unit: Option<String>,
     /// Whether the workshop retired it; it still resolves.
     #[serde(default)]
     pub archived: bool,
@@ -294,26 +393,82 @@ impl RegistryWire {
             .kinds
             .iter()
             .map(|kind| {
-                Kind::new(
+                let sets = kind.sets.iter().map(|slug| Slug::new(slug.clone())).collect::<Result<Vec<_>, _>>()?;
+                Ok(Kind::new(
                     KindCode::new(kind.code).ok_or(CatalogError::Empty { row: "a kind code" })?,
                     Slug::new(kind.slug.clone())?,
                     kind.label.clone(),
                     kind.accepts.iter().filter_map(|code| PropertyCode::new(*code)).collect::<Vec<_>>(),
                     kind.required.iter().filter_map(|code| PropertyCode::new(*code)).collect::<Vec<_>>(),
                     kind.traits.iter().copied(),
-                )
+                )?
+                .with_sets(sets))
             })
             .collect::<Result<Vec<_>, CatalogError>>()?;
         let properties = self
             .properties
             .iter()
             .map(|property| {
-                Property::new(
+                let row = Property::new(
                     PropertyCode::new(property.code).ok_or(CatalogError::Empty { row: "a property code" })?,
                     Slug::new(property.slug.clone())?,
                     property.label.clone(),
-                    property.ty.to_type(),
+                    property.ty.to_type()?,
+                )?;
+                Ok(if property.mode == crate::property::PropertyMode::Set { row.repeated() } else { row })
+            })
+            .collect::<Result<Vec<_>, CatalogError>>()?;
+        let sets = self
+            .sets
+            .iter()
+            .map(|set| {
+                Set::new(
+                    crate::set::SetCode::new(set.code).ok_or(CatalogError::Empty { row: "a set code" })?,
+                    Slug::new(set.slug.clone())?,
+                    set.label.clone(),
+                    set.entries
+                        .iter()
+                        .map(|entry| -> Result<SetEntry, CatalogError> {
+                            let property = PropertyCode::new(entry.property)
+                                .ok_or(CatalogError::Empty { row: "a property code" })?;
+                            Ok(match &entry.default {
+                                Some(value) => SetEntry::new(property, entry.required).defaulting(value.clone()),
+                                None => SetEntry::new(property, entry.required),
+                            })
+                        })
+                        .collect::<Result<Vec<_>, CatalogError>>()?,
                 )
+            })
+            .collect::<Result<Vec<_>, CatalogError>>()?;
+        let units = self
+            .units
+            .iter()
+            .map(|unit| {
+                Unit::new(
+                    crate::unit::UnitCode::new(unit.code).ok_or(CatalogError::Empty { row: "a unit code" })?,
+                    Slug::new(unit.slug.clone())?,
+                    unit.label.clone(),
+                    unit.quantity,
+                    unit.scale,
+                    unit.decimals,
+                )
+            })
+            .collect::<Result<Vec<_>, CatalogError>>()?;
+        let folders = self
+            .folders
+            .iter()
+            .map(|folder| {
+                let row = Folder::new(
+                    crate::folder::FolderCode::new(folder.code).ok_or(CatalogError::Empty { row: "a folder code" })?,
+                    Slug::new(folder.slug.clone())?,
+                    folder.label.clone(),
+                )?;
+                Ok(match folder.parent {
+                    Some(parent) => row.under(
+                        crate::folder::FolderCode::new(parent).ok_or(CatalogError::Empty { row: "a folder code" })?,
+                    ),
+                    None => row,
+                })
             })
             .collect::<Result<Vec<_>, CatalogError>>()?;
         let families = self
@@ -341,26 +496,31 @@ impl RegistryWire {
                 )
             })
             .collect::<Result<Vec<_>, CatalogError>>()?;
-        Ok(RegistryRows { kinds, properties, families, systems })
+        Ok(RegistryRows { kinds, properties, sets, units, folders, families, systems })
     }
 }
 
 impl PropertyTypeWire {
-    /// The runtime type, refusing a range that runs backwards.
-    pub fn to_type(&self) -> PropertyType {
-        match self {
+    /// The runtime type, refusing a measured number whose unit is not a slug.
+    pub fn to_type(&self) -> Result<PropertyType, CatalogError> {
+        Ok(match self {
             Self::Length { min_um, max_um } => PropertyType::Length {
                 min: units::Length::from_micrometres(*min_um),
                 max: units::Length::from_micrometres(*max_um),
             },
+            Self::Number { unit, min, max } => {
+                PropertyType::Number { unit: Slug::new(unit.clone())?, min: *min, max: *max }
+            }
             Self::Count { max } => PropertyType::Count { max: *max },
+            Self::Bool => PropertyType::Bool,
             Self::Money => PropertyType::Money,
             Self::Text { max_chars } => PropertyType::Text { max_chars: *max_chars },
-            Self::Enum { values } => PropertyType::Enum(values.iter().cloned().collect()),
+            Self::Enum { values } => PropertyType::Enum(values.clone()),
             Self::Ref => PropertyType::Ref,
             Self::Date => PropertyType::Date,
             Self::Color => PropertyType::Color,
-        }
+            Self::Asset => PropertyType::Asset,
+        })
     }
 }
 
@@ -376,6 +536,8 @@ impl ItemWire {
         kinds: &crate::kind::KindRegistry,
         properties: &crate::property::PropertyRegistry,
         families: &crate::family::FamilyRegistry,
+        folders: &crate::folder::FolderRegistry,
+        units: &crate::unit::UnitRegistry,
     ) -> Result<Self, CatalogError> {
         let kind = kinds.get(item.kind()).ok_or(CatalogError::UnknownKind { item: item.id(), kind: item.kind() })?;
         let mut props = BTreeMap::new();
@@ -391,11 +553,28 @@ impl ItemWire {
             }
             None => None,
         };
+        let folder = match item.folder() {
+            Some(code) => {
+                let row = folders.get(code).ok_or(CatalogError::UnknownItemFolder { item: item.id(), folder: code })?;
+                Some(row.slug().as_str().to_owned())
+            }
+            None => None,
+        };
+        let unit = match item.unit() {
+            Some(code) => {
+                let row =
+                    units.get(code).ok_or(CatalogError::UnknownItemUnit { item: item.id(), unit: code.to_string() })?;
+                Some(row.slug().as_str().to_owned())
+            }
+            None => None,
+        };
         Ok(Self {
             id: item.id(),
             kind: kind.slug().as_str().to_owned(),
             name: item.name().to_owned(),
             slug: item.slug().as_str().to_owned(),
+            folder,
+            unit,
             archived: item.is_archived(),
             props,
             external: item.external().to_vec(),
@@ -415,6 +594,8 @@ impl ItemWire {
         kinds: &crate::kind::KindRegistry,
         properties: &crate::property::PropertyRegistry,
         families: &crate::family::FamilyRegistry,
+        folders: &crate::folder::FolderRegistry,
+        units: &crate::unit::UnitRegistry,
     ) -> Result<NomenclatureItem, CatalogError> {
         let kind = kinds.by_slug(&self.kind).ok_or(CatalogError::UnknownKindSlug { slug: self.kind.clone() })?;
         let mut props = BTreeMap::new();
@@ -437,6 +618,16 @@ impl ItemWire {
         }
         for key in &self.external {
             item = item.with_external(key.clone())?;
+        }
+        if let Some(slug) = &self.folder {
+            let folder =
+                folders.by_slug(slug).ok_or(CatalogError::UnknownFolderSlug { item: self.id, slug: slug.clone() })?;
+            item = item.filed_in(folder.code());
+        }
+        if let Some(slug) = &self.unit {
+            let unit =
+                units.by_slug(slug).ok_or(CatalogError::UnknownUnitSlug { item: self.id, slug: slug.clone() })?;
+            item = item.measured_in(unit.code());
         }
         if let Some(slug) = &self.family {
             let family = families.by_slug(slug).ok_or(CatalogError::UnknownFamilySlug { slug: slug.clone() })?;
@@ -470,6 +661,12 @@ pub struct RegistryRows {
     pub kinds: Vec<Kind>,
     /// The properties it declares.
     pub properties: Vec<Property>,
+    /// The property sets it declares.
+    pub sets: Vec<Set>,
+    /// The units it declares.
+    pub units: Vec<Unit>,
+    /// The folders it declares.
+    pub folders: Vec<Folder>,
     /// The families it declares.
     pub families: Vec<Family>,
     /// The foreign systems its records' keys name.
@@ -490,6 +687,7 @@ mod tests {
             code: 1,
             slug: "thickness".to_owned(),
             label: "Thickness".to_owned(),
+            mode: crate::property::PropertyMode::Single,
             ty: PropertyTypeWire::Length { min_um: 1_000, max_um: 1_000_000 },
         };
         let json = serde_json::to_string(&row).expect("serialize");
@@ -501,11 +699,11 @@ mod tests {
 
     #[test]
     fn a_registry_carries_the_foreign_systems_its_records_name() {
-        let bare = r#"{"version":1,"kinds":[],"properties":[],"families":[]}"#;
+        let bare = r#"{"version":2,"kinds":[],"properties":[],"families":[]}"#;
         let rows = serde_json::from_str::<RegistryWire>(bare).expect("a registry with no systems still reads").rows();
         assert!(rows.expect("rows").systems.is_empty(), "the field is optional, so an older file loads");
 
-        let declared = r#"{"version":1,"kinds":[],"properties":[],"families":[],
+        let declared = r#"{"version":2,"kinds":[],"properties":[],"families":[],
             "systems":[{"id":"erp","label":"ERP"}]}"#;
         let rows = serde_json::from_str::<RegistryWire>(declared).expect("a registry").rows().expect("rows");
         let registry = crate::external::ExternalSystemRegistry::new(rows.systems).expect("one system");
@@ -547,6 +745,8 @@ mod tests {
             kind: "sheet-material".to_owned(),
             name: "White melamine".to_owned(),
             slug: "white".to_owned(),
+            folder: None,
+            unit: None,
             archived: false,
             props: BTreeMap::from([(
                 "thickness".to_owned(),
@@ -557,7 +757,15 @@ mod tests {
             rank: None,
             render_material: None,
         };
-        let item = wire.to_item(&kinds, &properties, &crate::family::FamilyRegistry::default()).expect("a record");
+        let item = wire
+            .to_item(
+                &kinds,
+                &properties,
+                &crate::family::FamilyRegistry::default(),
+                &Default::default(),
+                &Default::default(),
+            )
+            .expect("a record");
         assert_eq!(item.kind(), KindCode::new(1).expect("a code"));
         assert!(item.prop(PropertyCode::new(1).expect("a code")).is_some(), "the slug became its code");
     }
@@ -591,6 +799,8 @@ mod tests {
             kind: "sheet-material".to_owned(),
             name: "Oak veneered chipboard".to_owned(),
             slug: "oak".to_owned(),
+            folder: None,
+            unit: None,
             archived: false,
             props: BTreeMap::from([("price".to_owned(), PropertyValue::Money(price.clone()))]),
             external: Vec::new(),
@@ -601,9 +811,71 @@ mod tests {
         let json = serde_json::to_string(&wire).expect("serialize");
         assert!(json.contains("\"minor\":320000") && json.contains("supplier-egger"), "{json}");
         let back: ItemWire = serde_json::from_str(&json).expect("read back");
-        let item = back.to_item(&kinds, &properties, &crate::family::FamilyRegistry::default()).expect("a record");
+        let item = back
+            .to_item(
+                &kinds,
+                &properties,
+                &crate::family::FamilyRegistry::default(),
+                &Default::default(),
+                &Default::default(),
+            )
+            .expect("a record");
         let read = item.prop(PropertyCode::new(1).expect("a code")).expect("the price");
         assert_eq!(read, &PropertyValue::Money(price));
+    }
+
+    #[test]
+    fn a_record_names_its_folder_and_its_unit_by_slug() {
+        let folders = crate::folder::FolderRegistry::new([crate::folder::Folder::new(
+            crate::folder::FolderCode::new(1).expect("a folder code"),
+            Slug::new("sheets").expect("a slug"),
+            "Sheets",
+        )
+        .expect("a folder")])
+        .expect("one folder");
+        let units = crate::unit::UnitRegistry::new([crate::unit::Unit::new(
+            crate::unit::UnitCode::new(1).expect("a unit code"),
+            Slug::new("sheet").expect("a slug"),
+            "Sheet",
+            crate::unit::Quantity::Count,
+            1,
+            0,
+        )
+        .expect("a unit")])
+        .expect("one unit");
+        let kinds = crate::kind::KindRegistry::new([Kind::new(
+            KindCode::new(1).expect("a code"),
+            Slug::new("sheet-material").expect("a slug"),
+            "Sheet material",
+            [],
+            [],
+            [Trait::Sheet, Trait::PriceSheet],
+        )
+        .expect("a kind")])
+        .expect("one kind");
+        let properties = crate::property::PropertyRegistry::default();
+        let families = crate::family::FamilyRegistry::default();
+        let wire = ItemWire {
+            id: ItemId::new(712, 34).expect("an id"),
+            kind: "sheet-material".to_owned(),
+            name: "Oak board".to_owned(),
+            slug: "oak".to_owned(),
+            folder: Some("sheets".to_owned()),
+            unit: Some("sheet".to_owned()),
+            archived: false,
+            props: BTreeMap::new(),
+            external: Vec::new(),
+            family: None,
+            rank: None,
+            render_material: None,
+        };
+        let item = wire.to_item(&kinds, &properties, &families, &folders, &units).expect("a record");
+        assert_eq!(item.folder().map(|code| code.get()), Some(1));
+        assert_eq!(item.unit().map(|code| code.get()), Some(1), "a count unit fits a per-sheet price");
+        let written = ItemWire::from_item(&item, &kinds, &properties, &families, &folders, &units)
+            .expect("the record in writing");
+        assert_eq!(written.folder.as_deref(), Some("sheets"), "a file names the folder by its slug");
+        assert_eq!(written.unit.as_deref(), Some("sheet"), "a file names the unit by its slug");
     }
 
     #[test]
@@ -631,6 +903,8 @@ mod tests {
             kind: "sheet-material".to_owned(),
             name: "Oak board".to_owned(),
             slug: "oak".to_owned(),
+            folder: None,
+            unit: None,
             archived: false,
             props: BTreeMap::new(),
             external: Vec::new(),
@@ -639,17 +913,25 @@ mod tests {
             render_material: None,
         };
 
-        let item = record(Some("oak"), Some(2)).to_item(&kinds, &properties, &families).expect("a record");
+        let item = record(Some("oak"), Some(2))
+            .to_item(&kinds, &properties, &families, &Default::default(), &Default::default())
+            .expect("a record");
         assert_eq!(item.family().map(|code| code.get()), Some(1));
         assert_eq!(item.rank(), Some(2));
-        let written = ItemWire::from_item(&item, &kinds, &properties, &families).expect("a record in writing");
+        let written =
+            ItemWire::from_item(&item, &kinds, &properties, &families, &Default::default(), &Default::default())
+                .expect("a record in writing");
         assert_eq!(written.family.as_deref(), Some("oak"), "a file names the family by its slug");
         assert_eq!(written.rank, Some(2));
 
-        let refusal = record(Some("walnut"), Some(1)).to_item(&kinds, &properties, &families).expect_err("no family");
+        let refusal = record(Some("walnut"), Some(1))
+            .to_item(&kinds, &properties, &families, &Default::default(), &Default::default())
+            .expect_err("no family");
         assert!(refusal.to_string().contains("walnut"), "{refusal}");
 
-        let refusal = record(None, Some(1)).to_item(&kinds, &properties, &families).expect_err("a rank with none");
+        let refusal = record(None, Some(1))
+            .to_item(&kinds, &properties, &families, &Default::default(), &Default::default())
+            .expect_err("a rank with none");
         assert!(refusal.to_string().contains("names no family"), "{refusal}");
     }
 
@@ -671,6 +953,8 @@ mod tests {
             kind: "sheet-material".to_owned(),
             name: "White melamine".to_owned(),
             slug: "white".to_owned(),
+            folder: None,
+            unit: None,
             archived: false,
             props: BTreeMap::from([("colour".to_owned(), PropertyValue::Text("white".to_owned()))]),
             external: Vec::new(),
@@ -678,8 +962,15 @@ mod tests {
             rank: None,
             render_material: None,
         };
-        let refusal =
-            wire.to_item(&kinds, &properties, &crate::family::FamilyRegistry::default()).expect_err("no such kind");
+        let refusal = wire
+            .to_item(
+                &kinds,
+                &properties,
+                &crate::family::FamilyRegistry::default(),
+                &Default::default(),
+                &Default::default(),
+            )
+            .expect_err("no such kind");
         assert!(refusal.to_string().contains("sheet-material"), "{refusal}");
     }
 
@@ -701,10 +992,25 @@ mod tests {
         let wire = serde_json::from_str::<ItemWire>(file).expect("a record that names a material reads");
         assert_eq!(wire.render_material, MaterialRef::new(4));
 
-        let item = wire.to_item(&kinds, &properties, &crate::family::FamilyRegistry::default()).expect("a record");
+        let item = wire
+            .to_item(
+                &kinds,
+                &properties,
+                &crate::family::FamilyRegistry::default(),
+                &Default::default(),
+                &Default::default(),
+            )
+            .expect("a record");
         assert_eq!(item.render_material(), MaterialRef::new(4), "the envelope carries the reference");
-        let written = ItemWire::from_item(&item, &kinds, &properties, &crate::family::FamilyRegistry::default())
-            .expect("the record in writing");
+        let written = ItemWire::from_item(
+            &item,
+            &kinds,
+            &properties,
+            &crate::family::FamilyRegistry::default(),
+            &Default::default(),
+            &Default::default(),
+        )
+        .expect("the record in writing");
         let json = serde_json::to_string(&written).expect("serialize");
         assert!(json.contains("\"render_material\":4"), "{json}");
 
