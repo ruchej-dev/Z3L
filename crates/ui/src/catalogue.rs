@@ -379,6 +379,10 @@ impl CatalogueEditor {
         let body = (ui.available_height() - STATUS_HEIGHT).max(MIN_BODY);
         ui.horizontal_top(|ui| {
             ui.allocate_ui_with_layout(vec2(TREE_WIDTH, body), Layout::top_down(Align::Min), |ui| {
+                // The switch belongs to the window, not to one of the two bodies: a selector drawn
+                // by the view it leaves is a window with no way back (X140).
+                self.view_switch(ui, lang);
+                ui.separator();
                 egui::ScrollArea::vertical().id_salt("catalogue-tree").show(ui, |ui| match self.view {
                     View::Items => self.tree(ui, lang),
                     View::Registry => self.registry(ui, lang),
@@ -430,13 +434,16 @@ impl CatalogueEditor {
         });
     }
 
-    /// The left column: the item list, or the registries it is read through.
-    fn tree(&mut self, ui: &mut Ui, lang: Lang) {
+    /// The two views, and the only place that chooses between them.
+    fn view_switch(&mut self, ui: &mut Ui, lang: Lang) {
         ui.horizontal(|ui| {
             ui.selectable_value(&mut self.view, View::Items, Message::CatalogueItems.text(lang));
             ui.selectable_value(&mut self.view, View::Registry, Message::CatalogueRegistry.text(lang));
         });
-        ui.separator();
+    }
+
+    /// The left column: the items the packages carry.
+    fn tree(&mut self, ui: &mut Ui, lang: Lang) {
         ui.add(TextEdit::singleline(&mut self.filter).hint_text(Message::CatalogueFilter.text(lang)));
         let Some(catalogue) = self.catalogue.as_ref() else {
             ui.small(self.refusal.clone().unwrap_or_else(|| Message::CatalogueEmpty.text(lang).to_owned()));
@@ -455,7 +462,7 @@ impl CatalogueEditor {
                 continue;
             }
             ui.add_space(4.0);
-            ui.small(kind.label());
+            ui.small(kind_label(kind.slug().as_str(), kind.label(), lang));
             for (name, id, archived) in items {
                 let selected = self.draft.as_ref().is_some_and(|draft| draft.id == id);
                 let label = if archived { format!("{name}  ·") } else { name.to_owned() };
@@ -475,9 +482,13 @@ impl CatalogueEditor {
             ui.small(Message::CatalogueEmpty.text(lang));
             return;
         };
+        if catalogue.kinds().is_empty() {
+            ui.small(Message::CatalogueNoRegistry.text(lang));
+            return;
+        }
         for kind in catalogue.kinds().iter() {
             ui.add_space(4.0);
-            ui.strong(kind.label());
+            ui.strong(kind_label(kind.slug().as_str(), kind.label(), lang));
             ui.small(kind.slug().as_str());
             for code in kind.accepts() {
                 let Some(row) = catalogue.properties().get(*code) else { continue };
@@ -486,7 +497,8 @@ impl CatalogueEditor {
                 } else {
                     String::new()
                 };
-                ui.monospace(format!("{}  {}{required}", row.label(), type_name(row.ty())));
+                let name = property_label(row.slug().as_str(), row.label(), lang);
+                ui.monospace(format!("{name}  {}{required}", type_name(row.ty(), lang)));
             }
         }
     }
@@ -506,8 +518,11 @@ impl CatalogueEditor {
             return;
         };
 
-        let kinds: Vec<(KindCode, String)> =
-            catalogue.kinds().iter().map(|kind| (kind.code(), kind.label().to_owned())).collect();
+        let kinds: Vec<(KindCode, String)> = catalogue
+            .kinds()
+            .iter()
+            .map(|kind| (kind.code(), kind_label(kind.slug().as_str(), kind.label(), lang)))
+            .collect();
         ui.horizontal(|ui| {
             ui.small(Message::CatalogueIdentifier.text(lang));
             ui.monospace(format!("{}", draft.id));
@@ -526,7 +541,7 @@ impl CatalogueEditor {
             } else if let Some(kind) = catalogue.kinds().get(draft.kind) {
                 ui.separator();
                 ui.small(Message::CatalogueKind.text(lang));
-                ui.label(kind.label());
+                ui.label(kind_label(kind.slug().as_str(), kind.label(), lang));
             }
         });
 
@@ -828,18 +843,50 @@ fn describe(value: &PropertyValue) -> String {
 }
 
 /// The type of a registry row, in the words the registry view prints.
-fn type_name(ty: &PropertyType) -> String {
+/// The word a kind is drawn with.
+///
+/// The starter rows ship with this build, so their slugs are ours and answer the interface's
+/// language; a slug no table knows keeps the label its package wrote, because a supplier's
+/// vocabulary is the supplier's own (X140).
+fn kind_label(slug: &str, label: &str, lang: Lang) -> String {
+    match slug {
+        "sheet-material" => Message::KindSheetMaterial.text(lang).to_owned(),
+        "edge-banding" => Message::KindEdgeBanding.text(lang).to_owned(),
+        _ => label.to_owned(),
+    }
+}
+
+/// The word a property is drawn with, under the same rule as [`kind_label`].
+fn property_label(slug: &str, label: &str, lang: Lang) -> String {
+    let word = match slug {
+        "thickness" => Message::PropertyThickness,
+        "width" => Message::PropertyWidth,
+        "color" => Message::PropertyDecor,
+        "sheet-length" => Message::PropertySheetLength,
+        "sheet-width" => Message::PropertySheetWidth,
+        "material" => Message::PropertyMadeOf,
+        "group" => Message::PropertyStockGroup,
+        "price" => Message::PropertyPrice,
+        _ => return label.to_owned(),
+    };
+    word.text(lang).to_owned()
+}
+
+/// What a property's value is, in the interface's language, with the range it allows.
+fn type_name(ty: &PropertyType, lang: Lang) -> String {
     match ty {
         PropertyType::Length { min, max } => {
-            format!("length {}…{} mm", min.millimetres_f64(), max.millimetres_f64())
+            Message::TypeLength.with(lang, [min.millimetres_f64(), max.millimetres_f64()])
         }
-        PropertyType::Count { max } => format!("count to {max}"),
-        PropertyType::Money => "price".to_owned(),
-        PropertyType::Text { max_chars } => format!("text to {max_chars}"),
-        PropertyType::Enum(options) => format!("one of {}", options.iter().cloned().collect::<Vec<_>>().join(", ")),
-        PropertyType::Ref => "another item".to_owned(),
-        PropertyType::Date => "a date".to_owned(),
-        PropertyType::Color => "a colour".to_owned(),
+        PropertyType::Count { max } => Message::TypeCount.with(lang, [max]),
+        PropertyType::Money => Message::TypePrice.text(lang).to_owned(),
+        PropertyType::Text { max_chars } => Message::TypeText.with(lang, [max_chars]),
+        PropertyType::Enum(options) => {
+            Message::TypeOneOf.with(lang, [options.iter().cloned().collect::<Vec<_>>().join(", ")])
+        }
+        PropertyType::Ref => Message::TypeAnotherItem.text(lang).to_owned(),
+        PropertyType::Date => Message::TypeDate.text(lang).to_owned(),
+        PropertyType::Color => Message::TypeColour.text(lang).to_owned(),
     }
 }
 
@@ -1122,6 +1169,120 @@ mod tests {
         let drawn = texts(&output.shapes);
         output.drop_without_applying_deltas();
         drawn
+    }
+
+    #[test]
+    fn the_screen_comes_back_from_the_registry() {
+        // X140: the two view selectors were drawn by the items view alone, so choosing *Registry*
+        // left a window with no way back. Both views now carry the switch.
+        let root = folder("catalogue-registry-back");
+        let mut editor = CatalogueEditor::open(&root);
+        let context = egui::Context::default();
+        crate::set_language(&context, Lang::Ru);
+        let first = frame(&context, &mut editor, Vec::new());
+        assert!(words(&first).iter().any(|text| text == "Реестр"), "the switch is up: {:?}", words(&first));
+
+        click(&context, &mut editor, &first, "Реестр");
+        assert_eq!(editor.view, View::Registry, "the registry opened");
+        let registry = frame(&context, &mut editor, Vec::new());
+        assert!(
+            words(&registry).iter().any(|text| text == "Предметы"),
+            "and the way back is drawn: {:?}",
+            words(&registry)
+        );
+
+        click(&context, &mut editor, &registry, "Предметы");
+        assert_eq!(editor.view, View::Items, "the items came back");
+    }
+
+    #[test]
+    fn the_starter_rows_speak_the_interface_language() {
+        // X140: the rows this build ships are ours, so they answer the language the window speaks.
+        assert_eq!(kind_label("sheet-material", "Sheet material", Lang::Ru), "Листовой материал");
+        assert_eq!(kind_label("sheet-material", "Sheet material", Lang::En), "Sheet material");
+        assert_eq!(kind_label("edge-banding", "Edge banding", Lang::Ru), "Кромка");
+        assert_eq!(property_label("thickness", "Thickness", Lang::Ru), "Толщина");
+        assert_eq!(property_label("color", "Decor", Lang::Ru), "Декор");
+        assert_eq!(property_label("price", "Price", Lang::Ru), "Цена");
+        let length =
+            PropertyType::Length { min: Length::from_micrometres(1_000), max: Length::from_micrometres(40_000) };
+        assert_eq!(type_name(&length, Lang::Ru), "длина 1…40 мм");
+        assert_eq!(type_name(&length, Lang::En), "length 1…40 mm");
+        assert_eq!(type_name(&PropertyType::Money, Lang::Ru), "цена");
+    }
+
+    #[test]
+    fn a_package_keeps_the_words_it_wrote() {
+        // A supplier's own vocabulary is not ours to translate: a slug no table knows passes through.
+        assert_eq!(kind_label("hinge", "Scharnier", Lang::Ru), "Scharnier");
+        assert_eq!(property_label("bore", "Bohrung", Lang::Ru), "Bohrung");
+    }
+
+    /// One headless frame of the screen, as every text it painted and where it landed.
+    fn frame(
+        context: &egui::Context,
+        editor: &mut CatalogueEditor,
+        events: Vec<egui::Event>,
+    ) -> Vec<(String, egui::Rect)> {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 600.0))),
+            events,
+            ..Default::default()
+        };
+        let output = context.run_ui(input, |ui| editor.show(ui));
+        let drawn = placed(&output.shapes);
+        output.drop_without_applying_deltas();
+        drawn
+    }
+
+    /// The texts of one frame.
+    fn words(frame: &[(String, egui::Rect)]) -> Vec<String> {
+        frame.iter().map(|(text, _)| text.clone()).collect()
+    }
+
+    /// A pointer press and release on the text `word` of the frame `drawn`.
+    fn click(context: &egui::Context, editor: &mut CatalogueEditor, drawn: &[(String, egui::Rect)], word: &str) {
+        let at = drawn
+            .iter()
+            .find(|(text, _)| text == word)
+            .map(|(_, rect)| rect.center())
+            .unwrap_or_else(|| panic!("the frame painted no `{word}`"));
+        for pressed in [true, false] {
+            let events = vec![
+                egui::Event::PointerMoved(at),
+                egui::Event::PointerButton {
+                    pos: at,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::default(),
+                },
+            ];
+            let _ = frame(context, editor, events);
+        }
+    }
+
+    /// Every text one frame painted and where it landed.
+    fn placed(shapes: &[egui::epaint::ClippedShape]) -> Vec<(String, egui::Rect)> {
+        let mut found = Vec::new();
+        for shape in shapes {
+            place(&shape.shape, &mut found);
+        }
+        found
+    }
+
+    fn place(shape: &egui::epaint::Shape, out: &mut Vec<(String, egui::Rect)>) {
+        match shape {
+            egui::epaint::Shape::Text(text) => {
+                let rect = egui::Rect::from_min_size(text.pos, text.galley.size());
+                out.push((text.galley.text().to_owned(), rect));
+            }
+            egui::epaint::Shape::Vec(shapes) => {
+                for shape in shapes {
+                    place(shape, out);
+                }
+            }
+            _ => {}
+        }
     }
 
     /// Every text one frame painted, so a headless test can read the screen.
