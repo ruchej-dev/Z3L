@@ -21,6 +21,8 @@
 
 mod area_gizmo;
 mod box_gizmo;
+/// Which build is running: version, commit and file format, printed by the log and `--version` (K6).
+mod build_info;
 /// The workshop's directory, read again when another application changes it (O5).
 mod catalogue_app;
 mod catalogue_watch;
@@ -2095,7 +2097,9 @@ fn main() -> eframe::Result {
     if let Some(path) = logging::install() {
         log::info!(target: "z3l::shell", "log file {}", path.display());
     }
-    log::info!(target: "z3l::shell", "{} starts", theme::PRODUCT_NAME);
+    // The line names the build, not just the product: every development build calls itself `0.1.0`,
+    // so a bug report needs the commit and the format to say which one ran (K6).
+    log::info!(target: "z3l::shell", "{} starts", build_info::line());
     let args: Vec<String> = std::env::args().skip(1).collect();
     let command = match cli::parse(&args) {
         Ok(command) => command,

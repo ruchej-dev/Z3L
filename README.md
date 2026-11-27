@@ -42,6 +42,7 @@ z3l render scene.z3l --out plate.png [--size 1920x1080] [--samples 256] [--studi
 z3l query scene.z3l tree|box|bounds|parts|diagnostics|niche [--id <node>] [--at <x,y,z>]
 z3l guide | z3l commands        # the domain guide, the command list
 z3l mcp serve [scene.z3l]        # the tool server on stdin/stdout
+z3l --version                    # the build: version, commit and file format
 ```
 
 `z3l --help` prints the subcommands and their flags.
@@ -53,6 +54,12 @@ Linux, `%APPDATA%\z3l` on Windows, `~/Library/Application Support/z3l` on macOS)
 level comes from `Z3L_LOG`: `off`, `error`, `warn`, `info`, `debug` (the default) or `trace`. A carry
 logs the moved node, its world coordinate, the cursor, the delta the hand asked for and the delta the
 document allowed, so a defect report is the file and one sentence about the gesture.
+
+The first line of the log and `z3l --version` print the same sentence, `Z3L 0.1.0 (5574772, file
+format 38)`: the version the workspace carries, the commit the binary was compiled from — `-dirty`
+when the tree was not clean — and the scene file format it reads. Every development build calls
+itself `0.1.0` until a build is called a release, so the commit is what tells two of them apart, and
+the format is what tells whether a saved scene still opens.
 
 ## Where to read next
 

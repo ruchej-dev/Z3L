@@ -1,6 +1,6 @@
 //! The command line: `z3l export` writes an order package without a window, `z3l run` dispatches a
 //! recipe, `z3l query` answers a question about the scene, `z3l mcp serve` serves the tools over the
-//! standard streams, `z3l <scene>` opens one.
+//! standard streams, `z3l --version` names the build this is, `z3l <scene>` opens one.
 //!
 //! A package is useless if producing it needs a window and a person, so the subcommand is read and
 //! performed in [`main`](crate::main) before eframe creates a surface: a headless job over saved
@@ -38,6 +38,8 @@ use export::{DocumentMeta, ExportError, ExportOptions, OrderPackage, now_timesta
 use model::Id;
 use project::{SceneFile, SceneFileError};
 
+use crate::build_info;
+
 /// The exit code of a command that did its job.
 pub const EXIT_OK: i32 = 0;
 
@@ -53,6 +55,7 @@ usage: z3l                 open the editor
        z3l <scene.z3l>     open the editor on that scene
        z3l catalogue [<folder>]  open the catalogue application
        z3l --help          print this text
+       z3l --version       print the version, the commit and the file format this build reads
        z3l export <scene.z3l> --out <path> [--format bundle|single] [--no-timestamp]
                     [--price-max-age <days>]
        z3l render <scene.z3l> --out <path> [--size <w>x<h>] [--samples <n>] [--exposure <stops>]
@@ -168,6 +171,9 @@ pub enum Command {
     Catalogue(Option<PathBuf>),
     /// Print this text and exit.
     Help(&'static str),
+    /// Print the line this build names itself with and exit: the version, the commit it was compiled
+    /// from and the file format it reads (K6).
+    Version,
     /// Write an order package and exit.
     Export(ExportArgs),
     /// Draw the final image of a saved scene and exit.
@@ -376,6 +382,7 @@ pub fn parse(args: &[String]) -> Result<Command, CliError> {
     match args.first().map(String::as_str) {
         None => Ok(Command::Window),
         Some("-h" | "--help" | "help") => Ok(Command::Help(USAGE)),
+        Some("-V" | "--version" | "version") => Ok(Command::Version),
         Some("export") => export_args(&args[1..]),
         Some("guide") => guide_args(&args[1..]),
         Some("commands") => commands_args(&args[1..]),
@@ -781,6 +788,7 @@ pub fn run(command: &Command) -> Option<i32> {
         Command::Scene(_) => None,
         Command::Catalogue(_) => None,
         Command::Help(text) => Some(print_stdout(text)),
+        Command::Version => Some(print_stdout(&(build_info::line() + "\n"))),
         Command::Export(args) => Some(match export(args) {
             Ok(lines) => print_stdout(&(lines.join("\n") + "\n")),
             Err(error) => fail(&error, EXIT_FAILED),
@@ -1059,10 +1067,19 @@ mod tests {
             "--at",
             "--resources",
             "tree|box|bounds|parts|diagnostics|niche",
+            "--version",
         ] {
             assert!(USAGE.contains(flag), "the help names `{flag}`: {USAGE}");
         }
         assert_eq!(run(&Command::Window), None, "only the window command asks the caller to open one");
+    }
+
+    #[test]
+    fn the_build_names_itself_on_request() {
+        for flag in ["-V", "--version", "version"] {
+            assert_eq!(parse(&words(&[flag])).expect("the build names itself"), Command::Version, "`{flag}`");
+        }
+        assert_eq!(run(&Command::Version), Some(EXIT_OK), "naming the build is a command that did its job");
     }
 
     #[test]

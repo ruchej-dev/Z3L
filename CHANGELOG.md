@@ -19,3 +19,9 @@ it. A refactor, a test, a plan edit and a dependency nobody sees add no line, be
 already says what happened; history before this file is `git log --oneline`.
 
 ## Unreleased
+
+### Added
+
+- `z3l --version` and the first line of the log name the build that is running: the version, the
+  commit it was compiled from and the scene file format it reads, so a report says which build
+  produced it while every development build still calls itself `0.1.0` (K6).
