@@ -17,8 +17,10 @@ use crate::slug::Slug;
 
 /// The property naming a board's or a band's thickness.
 pub const THICKNESS_SLUG: &str = "thickness";
-/// The property naming an edge band's width.
+/// The property naming an edge band's width, and a profile's section width.
 pub const WIDTH_SLUG: &str = "width";
+/// The property naming the bar a profile is bought in.
+pub const LENGTH_SLUG: &str = "length";
 /// The property naming what a record looks like, as the decor's own name: `oak`, `white`.
 ///
 /// A text rather than a colour: a workshop reads its decor by name, and the scene's material arrives
@@ -69,6 +71,23 @@ pub struct BandingView {
     /// The width the band is cut from.
     pub width: Length,
     /// The band's own name for its decor, when the record says.
+    pub color: Option<String>,
+}
+
+/// A profile, seen the way a moulding or a bar is bought by the metre and cut.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProfileView {
+    /// The record.
+    pub id: ItemId,
+    /// The name a person reads.
+    pub name: String,
+    /// The bar's length.
+    pub length: Length,
+    /// The section's width.
+    pub width: Length,
+    /// The section's depth, when the record says it: a cornice has one, a plain bead need not.
+    pub thickness: Option<Length>,
+    /// The profile's own name for its decor, when the record says.
     pub color: Option<String>,
 }
 
@@ -126,6 +145,26 @@ impl Catalogue {
         })
     }
 
+    /// The profile with `id`, when the record is of a kind bought by length.
+    ///
+    /// A record that is not linear, or one whose kind declares no `length`, is not a profile: the
+    /// answer is `None` and the caller keeps its own fallback, exactly as an absent board does.
+    pub fn profile(&self, id: ItemId) -> Option<ProfileView> {
+        let item = self.item(id)?;
+        let kind = self.kinds().get(item.kind())?;
+        if !kind.has(Trait::Linear) {
+            return None;
+        }
+        Some(ProfileView {
+            id,
+            name: item.name().to_owned(),
+            length: self.length(item, LENGTH_SLUG)?,
+            width: self.length(item, WIDTH_SLUG)?,
+            thickness: self.length(item, THICKNESS_SLUG),
+            color: self.text(item, COLOR_SLUG).map(str::to_owned),
+        })
+    }
+
     /// The render material `id` is made of, when the record names one (`§7`).
     ///
     /// The one reader that asks nothing about the kind's traits: a board, an edge band and a handle
@@ -145,6 +184,11 @@ impl Catalogue {
     /// Every edge band the directory carries, in id order.
     pub fn bandings(&self) -> impl Iterator<Item = BandingView> + '_ {
         self.items().filter_map(move |item| self.banding(item.id()))
+    }
+
+    /// Every profile the directory carries, in id order.
+    pub fn profiles(&self) -> impl Iterator<Item = ProfileView> + '_ {
+        self.items().filter_map(move |item| self.profile(item.id()))
     }
 
     /// A length property of `item`, looked up by the row's slug and read only when it is a length.

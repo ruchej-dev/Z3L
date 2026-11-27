@@ -1,9 +1,11 @@
 //! The starter package: the rows a workspace opens with, written as data.
 //!
 //! A workspace with no directory cannot make a panel, and a package is what a directory is made of,
-//! so the first package is shipped in code the same way its file will be shipped later: two kinds,
-//! their property rows and the records a workshop starts from. Nothing here is a constant a consumer
-//! reads — the reader asks the [`Catalogue`] it builds, exactly as it will ask a package off disk.
+//! so the first package is shipped in code the same way its file will be shipped later: the kinds the
+//! shop's sections are grouped by, the standard sets their schemas are composed from, the units those
+//! numbers are read in, the folder tree a person files them under, and the records a workshop starts
+//! from. Nothing here is a constant a consumer reads — the reader asks the [`Catalogue`] it builds,
+//! exactly as it will ask a package off disk (ADR 0255).
 //!
 //! The board is stocked as a 2800 x 2070 mm sheet and priced by the sheet, because the order package
 //! writes both and an empty stock block would leave those columns untested (ADR 0120).
@@ -13,23 +15,38 @@ use std::collections::BTreeMap;
 use model::ItemId;
 use units::Length;
 
-use crate::catalogue::Catalogue;
+use crate::catalogue::{Catalogue, Registries};
 use crate::error::CatalogError;
+use crate::folder::{Folder, FolderCode, FolderRegistry};
 use crate::item::NomenclatureItem;
 use crate::kind::{Kind, KindCode, KindRegistry, Trait};
 use crate::money::{Currency, Money};
 use crate::price::Price;
 use crate::property::{Property, PropertyCode, PropertyRegistry, PropertyType, PropertyValue};
+use crate::set::{Set, SetCode, SetEntry, SetRegistry};
 use crate::slug::Slug;
-use crate::view::{COLOR_SLUG, SHEET_LENGTH_SLUG, SHEET_WIDTH_SLUG, THICKNESS_SLUG, WIDTH_SLUG};
+use crate::unit::{Quantity, Unit, UnitCode, UnitRegistry};
+use crate::view::{COLOR_SLUG, LENGTH_SLUG, SHEET_LENGTH_SLUG, SHEET_WIDTH_SLUG, THICKNESS_SLUG, WIDTH_SLUG};
 
 /// The package number the starter package owns.
 pub const STARTER_PACKAGE: u32 = 1;
 
-/// The kind code of a sheet material.
-pub const SHEET_KIND_CODE: u16 = 1;
+/// The kind code of a chipboard record.
+pub const CHIPBOARD_KIND_CODE: u16 = 1;
+/// The kind code of an MDF record.
+pub const MDF_KIND_CODE: u16 = 2;
+/// The kind code of an HDF record.
+pub const HDF_KIND_CODE: u16 = 3;
+/// The kind code of a glass record.
+pub const GLASS_KIND_CODE: u16 = 4;
 /// The kind code of an edge banding.
-pub const BANDING_KIND_CODE: u16 = 2;
+pub const BANDING_KIND_CODE: u16 = 5;
+/// The kind code of a profile bought by the metre.
+pub const PROFILE_KIND_CODE: u16 = 6;
+/// The kind code of a bought component.
+pub const COMPONENT_KIND_CODE: u16 = 7;
+/// The kind code of a shop-made assembly.
+pub const ASSEMBLY_KIND_CODE: u16 = 8;
 
 /// The property naming what a record is made of, in the workshop's words: `chipboard`, `abs`.
 pub const MATERIAL_SLUG: &str = "material";
@@ -45,38 +62,30 @@ pub const MIN_SIZE_MM: i64 = 1;
 /// One metre, the document's own ceiling for a board's thickness: the row is shared by every kind
 /// that carries it, so it holds the widest value a part may take rather than the common one.
 pub const MAX_SIZE_MM: i64 = 1_000;
-/// The largest sheet side a package may declare, in millimetres.
+/// The largest sheet side or bar length a package may declare, in millimetres.
 pub const MAX_SHEET_MM: i64 = 6_000;
 
-/// A board the package carries.
+/// One record the builder wrote, before the registries are read.
+///
+/// A row names its kind, its folder and its unit by row, because the package's registries are built
+/// after the rows are collected: a row is data, and the registry that resolves it is the reader's.
 #[derive(Clone, Debug)]
-struct BoardRow {
+struct Row {
     serial: u32,
+    kind: String,
+    folder: FolderCode,
+    unit: UnitCode,
+    prefix: &'static str,
     name: String,
-    material: String,
-    thickness: Length,
-    color: String,
-    sheet: Option<(Length, Length)>,
+    props: BTreeMap<PropertyCode, PropertyValue>,
     group: Option<String>,
     price: Option<Money>,
-}
-
-/// An edge band the package carries.
-#[derive(Clone, Debug)]
-struct BandRow {
-    serial: u32,
-    name: String,
-    material: String,
-    thickness: Length,
-    width: Length,
-    color: String,
 }
 
 /// A package built row by row, then read as one [`Catalogue`].
 #[derive(Clone, Debug, Default)]
 pub struct Starter {
-    boards: Vec<BoardRow>,
-    bands: Vec<BandRow>,
+    rows: Vec<Row>,
     currency: Option<Currency>,
 }
 
@@ -90,62 +99,122 @@ fn kind_code(value: u16) -> KindCode {
     KindCode::new(value).unwrap_or(KindCode::MIN)
 }
 
+fn folder_code(value: u16) -> FolderCode {
+    FolderCode::new(value).unwrap_or(FolderCode::MIN)
+}
+
+fn unit_code(value: u16) -> UnitCode {
+    UnitCode::new(value).unwrap_or(UnitCode::MIN)
+}
+
+fn set_code(value: u16) -> SetCode {
+    SetCode::new(value).unwrap_or(SetCode::MIN)
+}
+
+/// A length written in whole millimetres, which is the only unit a package of ours types.
+fn millimetres(value: i64) -> Length {
+    Length::from_micrometres(value.saturating_mul(1_000))
+}
+
+fn slug(text: &str) -> Result<Slug, CatalogError> {
+    Slug::new(text)
+}
+
 impl Starter {
-    /// The two kinds and their property rows, with no record yet.
+    /// The registries and no record yet.
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// Adds a board: the record a panel's material names.
-    pub fn board(
-        mut self,
-        serial: u32,
-        name: &str,
-        material: &str,
-        thickness: Length,
-        color: &str,
-        sheet: Option<(Length, Length)>,
-    ) -> Self {
-        self.boards.push(BoardRow {
+    /// Adds a sheet record of `kind`: the board, sheet or pane a panel's material names.
+    ///
+    /// The kind is a slug, because a sheet record's kind is the shop's word for what it is —
+    /// `chipboard`, `mdf`, `hdf`, `glass` — and a slug no package declares is a refusal when the
+    /// package is read, naming the row.
+    pub fn board(mut self, kind: &str, serial: u32, name: &str, material: &str, thickness: Length) -> Self {
+        let props = BTreeMap::from([
+            (code(THICKNESS), PropertyValue::Length(thickness)),
+            (code(MATERIAL), PropertyValue::Text(material.to_owned())),
+        ]);
+        self.rows.push(Row {
             serial,
+            kind: kind.to_owned(),
+            folder: folder_code(MATERIALS),
+            unit: unit_code(UNIT_SHEET),
+            prefix: "board",
             name: name.to_owned(),
-            material: material.to_owned(),
-            thickness,
-            color: color.to_owned(),
-            sheet,
+            props,
             group: None,
             price: None,
         });
         self
     }
 
-    /// Adds the stock group and the whole-sheet price to the last board added.
-    pub fn stocked(mut self, group: &str, price: Money) -> Self {
-        if let Some(board) = self.boards.last_mut() {
-            board.group = Some(group.to_owned());
-            board.price = Some(price);
+    /// Adds an edge band: the record a panel's band names.
+    pub fn banding(mut self, serial: u32, name: &str, material: &str, thickness: Length, width: Length) -> Self {
+        let props = BTreeMap::from([
+            (code(THICKNESS), PropertyValue::Length(thickness)),
+            (code(WIDTH), PropertyValue::Length(width)),
+            (code(MATERIAL), PropertyValue::Text(material.to_owned())),
+        ]);
+        self.rows.push(Row {
+            serial,
+            kind: "edge-banding".to_owned(),
+            folder: folder_code(BANDING_FOLDER),
+            unit: unit_code(UNIT_METRE),
+            prefix: "band",
+            name: name.to_owned(),
+            props,
+            group: None,
+            price: None,
+        });
+        self
+    }
+
+    /// Adds a profile: a moulding or a bar the shop buys by the metre and cuts.
+    pub fn profile(mut self, serial: u32, name: &str, length: Length, width: Length, thickness: Length) -> Self {
+        let props = BTreeMap::from([
+            (code(LENGTH), PropertyValue::Length(length)),
+            (code(WIDTH), PropertyValue::Length(width)),
+            (code(THICKNESS), PropertyValue::Length(thickness)),
+        ]);
+        self.rows.push(Row {
+            serial,
+            kind: "profile".to_owned(),
+            folder: folder_code(PROFILES),
+            unit: unit_code(UNIT_METRE),
+            prefix: "profile",
+            name: name.to_owned(),
+            props,
+            group: None,
+            price: None,
+        });
+        self
+    }
+
+    /// Gives the last record added its decor, in the workshop's own word: `oak`, `white`.
+    pub fn decor(mut self, color: &str) -> Self {
+        if let Some(row) = self.rows.last_mut() {
+            row.props.insert(code(COLOR), PropertyValue::Text(color.to_owned()));
         }
         self
     }
 
-    /// Adds an edge band: the record a panel's band names.
-    pub fn banding(
-        mut self,
-        serial: u32,
-        name: &str,
-        material: &str,
-        thickness: Length,
-        width: Length,
-        color: &str,
-    ) -> Self {
-        self.bands.push(BandRow {
-            serial,
-            name: name.to_owned(),
-            material: material.to_owned(),
-            thickness,
-            width,
-            color: color.to_owned(),
-        });
+    /// Gives the last record added the sheet it is bought in.
+    pub fn in_sheet(mut self, sheet: (Length, Length)) -> Self {
+        if let Some(row) = self.rows.last_mut() {
+            row.props.insert(code(SHEET_LENGTH), PropertyValue::Length(sheet.0));
+            row.props.insert(code(SHEET_WIDTH), PropertyValue::Length(sheet.1));
+        }
+        self
+    }
+
+    /// Puts the last record added into a stock group at a whole purchase-unit price.
+    pub fn stocked(mut self, group: &str, price: Money) -> Self {
+        if let Some(row) = self.rows.last_mut() {
+            row.group = Some(group.to_owned());
+            row.price = Some(price);
+        }
         self
     }
 
@@ -155,48 +224,41 @@ impl Starter {
         self
     }
 
-    /// Reads the rows as one directory, refusing a duplicate id or an out-of-range value.
+    /// Reads the rows as one directory, refusing a duplicate id, an unknown kind or an out-of-range
+    /// value.
     pub fn catalogue(self) -> Result<Catalogue, CatalogError> {
         let properties = properties()?;
-        let kinds = KindRegistry::new([sheet_kind()?, banding_kind()?])?;
-        let mut items = Vec::with_capacity(self.boards.len() + self.bands.len());
-        for board in &self.boards {
-            let mut props = BTreeMap::new();
-            props.insert(code(THICKNESS), PropertyValue::Length(board.thickness));
-            props.insert(code(COLOR), PropertyValue::Text(board.color.clone()));
-            props.insert(code(MATERIAL), PropertyValue::Text(board.material.clone()));
-            if let Some((length, width)) = board.sheet {
-                props.insert(code(SHEET_LENGTH), PropertyValue::Length(length));
-                props.insert(code(SHEET_WIDTH), PropertyValue::Length(width));
-            }
-            if let Some(group) = &board.group {
+        let sets = sets()?;
+        let units = units()?;
+        let folders = folders()?;
+        let kinds = kinds()?;
+        let mut items = Vec::with_capacity(self.rows.len());
+        for row in &self.rows {
+            let kind = kinds.by_slug(&row.kind).ok_or(CatalogError::UnknownKindSlug { slug: row.kind.clone() })?;
+            let mut props = row.props.clone();
+            if let Some(group) = &row.group {
                 props.insert(code(GROUP), PropertyValue::Text(group.clone()));
             }
             let id =
-                ItemId::new(STARTER_PACKAGE, board.serial).ok_or(CatalogError::Empty { row: "a board's serial" })?;
-            if let Some(price) = board.price {
+                ItemId::new(STARTER_PACKAGE, row.serial).ok_or(CatalogError::Empty { row: "a record's serial" })?;
+            if let Some(price) = row.price {
                 // A price is written in the currency its package names: an amount without one cannot
                 // be built at all (`§11`, ADR 0120), so the package refuses instead of guessing.
                 let currency = self.currency.clone().ok_or(CatalogError::PriceWithoutCurrency { item: id })?;
                 props.insert(code(PRICE), PropertyValue::Money(Price::typed(price, currency)));
             }
-            let slug = Slug::new(format!("board-{}", board.serial))?;
-            items.push(NomenclatureItem::new(id, kind_code(SHEET_KIND_CODE), board.name.clone(), slug, props)?);
+            let item = NomenclatureItem::new(
+                id,
+                kind.code(),
+                row.name.clone(),
+                slug(&format!("{}-{}", row.prefix, row.serial))?,
+                props,
+            )?
+            .filed_in(row.folder)
+            .measured_in(row.unit);
+            items.push(item);
         }
-        for band in &self.bands {
-            let mut props = BTreeMap::new();
-            props.insert(code(THICKNESS), PropertyValue::Length(band.thickness));
-            props.insert(code(WIDTH), PropertyValue::Length(band.width));
-            props.insert(code(COLOR), PropertyValue::Text(band.color.clone()));
-            props.insert(code(MATERIAL), PropertyValue::Text(band.material.clone()));
-            let id = ItemId::new(STARTER_PACKAGE, band.serial).ok_or(CatalogError::Empty { row: "a band's serial" })?;
-            let slug = Slug::new(format!("band-{}", band.serial))?;
-            items.push(NomenclatureItem::new(id, kind_code(BANDING_KIND_CODE), band.name.clone(), slug, props)?);
-        }
-        Catalogue::new(
-            items,
-            crate::catalogue::Registries { kinds, properties, ..crate::catalogue::Registries::default() },
-        )
+        Catalogue::new(items, Registries { kinds, properties, sets, units, folders, ..Registries::default() })
     }
 }
 
@@ -209,22 +271,40 @@ const SHEET_WIDTH: u16 = 5;
 const MATERIAL: u16 = 6;
 const GROUP: u16 = 7;
 const PRICE: u16 = 8;
+const LENGTH: u16 = 9;
 
-fn slug(text: &str) -> Result<Slug, CatalogError> {
-    Slug::new(text)
-}
+/// The set codes of the starter package.
+const SET_SHEET: u16 = 1;
+const SET_SHEET_MATERIAL: u16 = 2;
+const SET_BANDING: u16 = 3;
+const SET_LINEAR: u16 = 4;
+const SET_PRICE: u16 = 5;
+const SET_PURCHASE: u16 = 6;
+
+/// The unit codes of the starter package.
+const UNIT_MILLIMETRE: u16 = 1;
+const UNIT_METRE: u16 = 2;
+const UNIT_SHEET: u16 = 3;
+const UNIT_PIECE: u16 = 4;
+const UNIT_SET: u16 = 5;
+
+/// The folder codes of the starter package: the sections the owner listed.
+const MATERIALS: u16 = 1;
+const PROFILES: u16 = 2;
+const BANDING_FOLDER: u16 = 3;
+const COMPONENTS: u16 = 4;
+const ASSEMBLIES: u16 = 5;
 
 fn millimetre_range(max_mm: i64) -> PropertyType {
-    PropertyType::Length {
-        min: Length::from_micrometres(MIN_SIZE_MM.saturating_mul(1_000)),
-        max: Length::from_micrometres(max_mm.saturating_mul(1_000)),
-    }
+    PropertyType::Length { min: millimetres(MIN_SIZE_MM), max: millimetres(max_mm) }
 }
 
+/// The property rows every kind above draws its schema from.
 fn properties() -> Result<PropertyRegistry, CatalogError> {
     PropertyRegistry::new([
         Property::new(code(THICKNESS), slug(THICKNESS_SLUG)?, "Thickness", millimetre_range(MAX_SIZE_MM))?,
         Property::new(code(WIDTH), slug(WIDTH_SLUG)?, "Width", millimetre_range(MAX_SIZE_MM))?,
+        Property::new(code(LENGTH), slug(LENGTH_SLUG)?, "Length", millimetre_range(MAX_SHEET_MM))?,
         Property::new(code(COLOR), slug(COLOR_SLUG)?, "Decor", PropertyType::Text { max_chars: 48 })?,
         Property::new(code(SHEET_LENGTH), slug(SHEET_LENGTH_SLUG)?, "Sheet length", millimetre_range(MAX_SHEET_MM))?,
         Property::new(code(SHEET_WIDTH), slug(SHEET_WIDTH_SLUG)?, "Sheet width", millimetre_range(MAX_SHEET_MM))?,
@@ -234,48 +314,195 @@ fn properties() -> Result<PropertyRegistry, CatalogError> {
     ])
 }
 
-fn sheet_kind() -> Result<Kind, CatalogError> {
-    let accepted = [THICKNESS, COLOR, SHEET_LENGTH, SHEET_WIDTH, MATERIAL, GROUP, PRICE].map(code);
-    Kind::new(
-        kind_code(SHEET_KIND_CODE),
-        slug("sheet-material")?,
-        "Sheet material",
-        accepted,
-        [code(THICKNESS)],
-        [Trait::Sheet, Trait::Nestable, Trait::Shop, Trait::PriceSheet],
-    )
+/// The standard sets, so a kind's schema is composed instead of repeated (ADR 0255).
+///
+/// A default is a workshop's number a new record starts at, and the ones below are the shop's own:
+/// a 2800 x 2070 mm sheet, an 18 mm board, a 2 x 22 mm band, a 2780 mm bar. A workshop overrides them
+/// in its own package rather than in our code.
+fn sets() -> Result<SetRegistry, CatalogError> {
+    SetRegistry::new([
+        Set::new(
+            set_code(SET_SHEET),
+            slug("sheet")?,
+            "Sheet",
+            [
+                SetEntry::new(code(SHEET_LENGTH), false).defaulting(PropertyValue::Length(millimetres(2_800))),
+                SetEntry::new(code(SHEET_WIDTH), false).defaulting(PropertyValue::Length(millimetres(2_070))),
+            ],
+        )?,
+        Set::new(
+            set_code(SET_SHEET_MATERIAL),
+            slug("sheet-material")?,
+            "Sheet material",
+            [
+                SetEntry::new(code(THICKNESS), true),
+                SetEntry::new(code(MATERIAL), false),
+                SetEntry::new(code(COLOR), false),
+            ],
+        )?,
+        Set::new(
+            set_code(SET_BANDING),
+            slug("banding")?,
+            "Banding",
+            [
+                SetEntry::new(code(THICKNESS), true).defaulting(PropertyValue::Length(millimetres(2))),
+                SetEntry::new(code(WIDTH), true).defaulting(PropertyValue::Length(millimetres(22))),
+                SetEntry::new(code(MATERIAL), false),
+                SetEntry::new(code(COLOR), false),
+            ],
+        )?,
+        Set::new(
+            set_code(SET_LINEAR),
+            slug("linear")?,
+            "Linear",
+            [
+                SetEntry::new(code(LENGTH), true).defaulting(PropertyValue::Length(millimetres(2_780))),
+                SetEntry::new(code(WIDTH), true),
+                SetEntry::new(code(THICKNESS), false),
+                SetEntry::new(code(MATERIAL), false),
+                SetEntry::new(code(COLOR), false),
+            ],
+        )?,
+        Set::new(set_code(SET_PRICE), slug("price")?, "Price", [SetEntry::new(code(PRICE), false)])?,
+        Set::new(set_code(SET_PURCHASE), slug("purchase")?, "Purchase", [SetEntry::new(code(GROUP), false)])?,
+    ])
+}
+
+/// The units the package's records are read in.
+///
+/// A unit scales what a person reads and never what is stored (`AGENTS.md` §4.3), so `mm` and `m` are
+/// two readings of one length and a sheet, a piece and a set are three ways of counting.
+fn units() -> Result<UnitRegistry, CatalogError> {
+    UnitRegistry::new([
+        Unit::new(unit_code(UNIT_MILLIMETRE), slug("mm")?, "Millimetre", Quantity::Length, 1_000, 1)?,
+        Unit::new(unit_code(UNIT_METRE), slug("m")?, "Metre", Quantity::Length, 1_000_000, 2)?,
+        Unit::new(unit_code(UNIT_SHEET), slug("sheet")?, "Sheet", Quantity::Count, 1, 0)?,
+        Unit::new(unit_code(UNIT_PIECE), slug("piece")?, "Piece", Quantity::Count, 1, 0)?,
+        Unit::new(unit_code(UNIT_SET), slug("set")?, "Set", Quantity::Count, 1, 0)?,
+    ])
+}
+
+/// The sections a workshop files its records under: what it buys by the sheet, by the metre, what it
+/// mounts, and what it makes (`nomenclature.md` §4.2).
+fn folders() -> Result<FolderRegistry, CatalogError> {
+    FolderRegistry::new([
+        Folder::new(folder_code(MATERIALS), slug("materials")?, "Materials")?,
+        Folder::new(folder_code(PROFILES), slug("profiles")?, "Profiles and cutters")?,
+        Folder::new(folder_code(BANDING_FOLDER), slug("banding")?, "Banding")?,
+        Folder::new(folder_code(COMPONENTS), slug("components")?, "Components")?,
+        Folder::new(folder_code(ASSEMBLIES), slug("assemblies")?, "Assemblies")?,
+    ])
+}
+
+/// The kinds, each of which cites the sets its schema is composed from and declares no row of its own.
+fn kinds() -> Result<KindRegistry, CatalogError> {
+    KindRegistry::new([
+        sheet_kind(CHIPBOARD_KIND_CODE, "chipboard", "Chipboard")?,
+        sheet_kind(MDF_KIND_CODE, "mdf", "MDF")?,
+        sheet_kind(HDF_KIND_CODE, "hdf", "HDF")?,
+        sheet_kind(GLASS_KIND_CODE, "glass", "Glass")?,
+        banding_kind()?,
+        profile_kind()?,
+        component_kind()?,
+        assembly_kind()?,
+    ])
+}
+
+/// A sheet material: a board, a sheet or a pane, bought by the sheet and nested into one.
+///
+/// The four kinds below are four rows and not four levels: `chipboard`, `mdf`, `hdf` and `glass` carry
+/// the same schema because they cite the same sets, and a workshop adds a fifth kind by writing a row
+/// (ADR 0255).
+fn sheet_kind(code: u16, name: &str, label: &str) -> Result<Kind, CatalogError> {
+    let row = Kind::new(
+        kind_code(code),
+        slug(name)?,
+        label,
+        [],
+        [],
+        [Trait::Sheet, Trait::Nestable, Trait::Bought, Trait::PriceSheet],
+    )?;
+    Ok(row.with_sets([slug("sheet-material")?, slug("sheet")?, slug("price")?, slug("purchase")?]))
 }
 
 fn banding_kind() -> Result<Kind, CatalogError> {
-    let accepted = [THICKNESS, WIDTH, COLOR, MATERIAL, PRICE].map(code);
-    Kind::new(
+    let row = Kind::new(
         kind_code(BANDING_KIND_CODE),
         slug("edge-banding")?,
         "Edge banding",
-        accepted,
-        [code(THICKNESS), code(WIDTH)],
+        [],
+        [],
         [Trait::Banded, Trait::Bought, Trait::PriceMetre],
-    )
+    )?;
+    Ok(row.with_sets([slug("banding")?, slug("price")?, slug("purchase")?]))
+}
+
+fn profile_kind() -> Result<Kind, CatalogError> {
+    let row = Kind::new(
+        kind_code(PROFILE_KIND_CODE),
+        slug("profile")?,
+        "Profile",
+        [],
+        [],
+        [Trait::Linear, Trait::Bought, Trait::PriceMetre],
+    )?;
+    Ok(row.with_sets([slug("linear")?, slug("price")?, slug("purchase")?]))
+}
+
+fn component_kind() -> Result<Kind, CatalogError> {
+    let row = Kind::new(
+        kind_code(COMPONENT_KIND_CODE),
+        slug("component")?,
+        "Component",
+        [],
+        [],
+        [Trait::Piece, Trait::Bought, Trait::PricePiece],
+    )?;
+    Ok(row.with_sets([slug("price")?, slug("purchase")?]))
+}
+
+fn assembly_kind() -> Result<Kind, CatalogError> {
+    let row = Kind::new(
+        kind_code(ASSEMBLY_KIND_CODE),
+        slug("assembly")?,
+        "Assembly",
+        [],
+        [],
+        [Trait::Piece, Trait::Shop, Trait::PricePiece],
+    )?;
+    Ok(row.with_sets([slug("price")?, slug("purchase")?]))
 }
 
 /// The directory a workspace opens with: an oak and a white carcass board, the thin sheet a back is
-/// cut from, and the two edges.
+/// cut from, the two edges and the cornice a top is finished with.
 ///
 /// The 4 mm HDF row is not a convenience: an applied or a grooved back is a thin sheet and an inset
 /// one is a carcass board, so without the row the planes of two back types would have no material to
 /// read and would fall back to a number written in code (`docs/domain/prototypes.md` §16.4).
 pub fn default_catalogue() -> Result<Catalogue, CatalogError> {
-    let millimetres = |value: i64| Length::from_micrometres(value.saturating_mul(1_000));
-    let sheet = Some((millimetres(2_800), millimetres(2_070)));
+    let sheet = (millimetres(2_800), millimetres(2_070));
     Starter::new()
-        .board(1, "Oak veneered chipboard", "chipboard", millimetres(18), "oak", sheet)
+        .board("chipboard", 1, "Oak veneered chipboard", "chipboard", millimetres(18))
+        .decor("oak")
+        .in_sheet(sheet)
         .stocked("chipboard-18-oak", Money::from_minor(320_000))
-        .board(2, "White melamine chipboard", "chipboard", millimetres(18), "white", sheet)
+        .board("chipboard", 2, "White melamine chipboard", "chipboard", millimetres(18))
+        .decor("white")
+        .in_sheet(sheet)
         .stocked("chipboard-18-white", Money::from_minor(240_000))
-        .board(3, "HDF back sheet", "hdf", millimetres(4), "raw", sheet)
+        .board("hdf", 3, "HDF back sheet", "hdf", millimetres(4))
+        .decor("raw")
+        .in_sheet(sheet)
         .stocked("hdf-4", Money::from_minor(95_000))
-        .banding(101, "Oak ABS edge", "abs", millimetres(2), millimetres(22), "oak")
-        .banding(102, "White ABS edge", "abs", millimetres(2), millimetres(22), "white")
+        .banding(101, "Oak ABS edge", "abs", millimetres(2), millimetres(22))
+        .decor("oak")
+        .stocked("edge-oak", Money::from_minor(1_200))
+        .banding(102, "White ABS edge", "abs", millimetres(2), millimetres(22))
+        .decor("white")
+        .stocked("edge-white", Money::from_minor(900))
+        .profile(103, "Oak cornice", millimetres(2_780), millimetres(40), millimetres(20))
+        .decor("oak")
+        .stocked("cornice-oak", Money::from_minor(45_000))
         .currency(Currency::new("RUB", 100).ok())
         .catalogue()
 }
@@ -288,7 +515,7 @@ mod tests {
     use crate::price::{PriceSource, PriceUnit};
 
     #[test]
-    fn the_default_directory_answers_a_board_and_a_band() {
+    fn the_default_directory_answers_a_board_a_band_and_a_profile() {
         let directory = default_catalogue().expect("the starter package");
         let oak = ItemId::new(STARTER_PACKAGE, 1).expect("an item id");
         let board = directory.board(oak).expect("a board");
@@ -305,7 +532,98 @@ mod tests {
         let band = directory.banding(edge).expect("a band");
         assert_eq!((band.thickness, band.width), (Length::from_micrometres(2_000), Length::from_micrometres(22_000)));
         assert!(directory.board(edge).is_none(), "a band is not a board");
+
+        let cornice = ItemId::new(STARTER_PACKAGE, 103).expect("an item id");
+        let profile = directory.profile(cornice).expect("a profile");
+        assert_eq!(profile.name, "Oak cornice");
+        assert_eq!(profile.length, Length::from_micrometres(2_780_000));
+        assert_eq!(profile.width, Length::from_micrometres(40_000));
+        assert_eq!(profile.thickness, Some(Length::from_micrometres(20_000)));
+        assert_eq!(profile.color.as_deref(), Some("oak"));
+        assert!(directory.board(cornice).is_none(), "a profile is not a board");
+        assert_eq!(directory.profiles().count(), 1);
         assert_eq!(directory.currency().map(Currency::code), Some("RUB"));
+    }
+
+    #[test]
+    fn the_folder_tree_lists_the_sections_the_shop_looks_through() {
+        let directory = default_catalogue().expect("the starter package");
+        let labels: Vec<&str> = directory.folders().iter().map(Folder::label).collect();
+        assert_eq!(labels, ["Materials", "Profiles and cutters", "Banding", "Components", "Assemblies"]);
+        for folder in directory.folders().iter() {
+            assert_eq!(folder.parent(), None, "the sections are roots; a workshop files under them");
+        }
+        let board = ItemId::new(STARTER_PACKAGE, 1).expect("an item id");
+        let filed = directory.item(board).and_then(NomenclatureItem::folder).expect("a filed board");
+        assert_eq!(directory.folders().get(filed).map(Folder::label), Some("Materials"));
+    }
+
+    #[test]
+    fn a_kind_takes_its_schema_from_the_sets_it_cites() {
+        let directory = default_catalogue().expect("the starter package");
+        let chipboard = directory.kinds().by_slug("chipboard").expect("the chipboard kind");
+        assert_eq!(chipboard.sets().len(), 4, "the kind declares no row of its own, only the sets");
+        let from_sets: Vec<PropertyCode> = chipboard
+            .sets()
+            .iter()
+            .filter_map(|set| directory.sets().by_slug(set.as_str()))
+            .flat_map(|set| set.entries().iter().map(SetEntry::property))
+            .collect();
+        for property in &from_sets {
+            assert!(chipboard.accepts().contains(property), "a set's row is accepted by the kind");
+        }
+        assert_eq!(chipboard.accepts().len(), from_sets.len(), "and nothing else is");
+        assert_eq!(
+            chipboard.required().iter().copied().collect::<Vec<_>>(),
+            [code(THICKNESS)],
+            "a required row is required because its set says so"
+        );
+        assert!(
+            chipboard.accepts().contains(&code(SHEET_LENGTH)),
+            "a board bought cut to size carries no sheet, so the sheet's rows are offered and not demanded"
+        );
+        assert!(chipboard.has(Trait::Sheet) && chipboard.has(Trait::PriceSheet));
+    }
+
+    #[test]
+    fn the_standard_sets_start_a_record_at_the_workshop_s_numbers() {
+        let directory = default_catalogue().expect("the starter package");
+        let default = |set: &str, property: PropertyCode| {
+            directory
+                .sets()
+                .by_slug(set)
+                .and_then(|row| row.entries().iter().find(|entry| entry.property() == property))
+                .and_then(SetEntry::default)
+                .cloned()
+        };
+        assert_eq!(
+            default("sheet", code(SHEET_LENGTH)),
+            Some(PropertyValue::Length(Length::from_micrometres(2_800_000)))
+        );
+        assert_eq!(
+            default("sheet-material", code(THICKNESS)),
+            None,
+            "a board's thickness is the maker's line and not a number we guess"
+        );
+        assert_eq!(default("banding", code(THICKNESS)), Some(PropertyValue::Length(Length::from_micrometres(2_000))));
+        assert_eq!(default("linear", code(LENGTH)), Some(PropertyValue::Length(Length::from_micrometres(2_780_000))));
+    }
+
+    #[test]
+    fn every_record_is_measured_in_a_unit_its_kind_s_price_agrees_with() {
+        // The load refuses a length unit on a per-sheet kind, so a package that builds at all answers
+        // this; the test names the units the starter reads its own rows in.
+        let directory = default_catalogue().expect("the starter package");
+        let unit_of = |serial: u32| {
+            let id = ItemId::new(STARTER_PACKAGE, serial).expect("an item id");
+            directory
+                .item(id)
+                .and_then(NomenclatureItem::unit)
+                .and_then(|unit| directory.units().get(unit))
+                .map(|row| (row.slug().to_string(), row.quantity()))
+        };
+        assert_eq!(unit_of(1), Some(("sheet".to_owned(), Quantity::Count)));
+        assert_eq!(unit_of(103), Some(("m".to_owned(), Quantity::Length)));
     }
 
     #[test]
@@ -349,7 +667,8 @@ mod tests {
     fn a_priced_board_in_a_package_with_no_currency_is_refused() {
         // A price is an amount in a currency; an amount without one is not a price a reader can print.
         let refusal = Starter::new()
-            .board(7, "Oak board", "chipboard", Length::from_micrometres(18_000), "oak", None)
+            .board("chipboard", 7, "Oak board", "chipboard", Length::from_micrometres(18_000))
+            .decor("oak")
             .stocked("oak-18", Money::from_minor(320_000))
             .catalogue()
             .expect_err("no currency, no price");
@@ -360,16 +679,28 @@ mod tests {
     #[test]
     fn a_board_without_a_serial_is_refused() {
         let refusal = Starter::new()
-            .board(0, "No serial", "chipboard", Length::from_micrometres(18_000), "white", None)
+            .board("chipboard", 0, "No serial", "chipboard", Length::from_micrometres(18_000))
+            .decor("white")
             .catalogue()
             .expect_err("a record needs a serial");
         assert!(refusal.to_string().contains("serial"), "{refusal}");
     }
 
     #[test]
+    fn a_board_of_a_kind_no_package_declares_is_refused_with_the_slug_named() {
+        let refusal = Starter::new()
+            .board("plywood", 7, "Birch ply", "plywood", Length::from_micrometres(18_000))
+            .catalogue()
+            .expect_err("no such kind");
+        let sentence = refusal.to_string();
+        assert!(sentence.contains("plywood"), "{sentence}");
+    }
+
+    #[test]
     fn a_value_outside_the_declared_range_is_refused_with_the_record_named() {
         let refusal = Starter::new()
-            .board(7, "Fat board", "chipboard", Length::from_micrometres(5_000_000), "white", None)
+            .board("chipboard", 7, "Fat board", "chipboard", Length::from_micrometres(5_000_000))
+            .decor("white")
             .catalogue()
             .expect_err("5 m is not a board");
         let sentence = refusal.to_string();
