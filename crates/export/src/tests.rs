@@ -222,7 +222,8 @@ fn a_csv_copy_quotes_text_that_needs_it() {
 fn a_glass_material_makes_its_facade_read_as_glass() {
     let (project, _) = fixture();
     let catalog = catalog::Starter::new()
-        .board(1, "Glass", "glass", millimetres(18), "clear", None)
+        .board("glass", 1, "Glass", "glass", millimetres(18))
+        .decor("clear")
         .catalogue()
         .expect("a package whose board is glass");
     let package = OrderPackage::build(&project, &catalog, golden_options(&project)).expect("the package");
@@ -361,7 +362,8 @@ fn the_manifest_declares_the_rules_and_the_currency() {
 fn a_catalogue_without_stock_writes_no_sheet_row_and_no_currency() {
     let (project, _) = fixture();
     let catalog = catalog::Starter::new()
-        .board(1, "Chipboard", "chipboard", millimetres(18), "white", None)
+        .board("chipboard", 1, "Chipboard", "chipboard", millimetres(18))
+        .decor("white")
         .catalogue()
         .expect("a package with no stock block");
     let package = OrderPackage::build(&project, &catalog, golden_options(&project)).expect("the package");

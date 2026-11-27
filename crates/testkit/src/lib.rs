@@ -300,11 +300,14 @@ pub fn sample_narrow_panel_nominal_size() -> PanelNominalSize {
 #[allow(clippy::expect_used)]
 pub fn sample_catalog() -> Catalogue {
     let millimetres = |value: i64| Length::from_micrometres(value * 1_000);
-    let sheet = Some((millimetres(2_800), millimetres(2_070)));
+    let sheet = (millimetres(2_800), millimetres(2_070));
     Starter::new()
-        .board(1, "Chipboard", "chipboard", sample_panel_thickness(), "white", sheet)
+        .board("chipboard", 1, "Chipboard", "chipboard", sample_panel_thickness())
+        .decor("white")
+        .in_sheet(sheet)
         .stocked("chipboard-18", Money::from_minor(320_000))
-        .banding(101, "PVC edge", "pvc", millimetres(2), millimetres(22), "white")
+        .banding(101, "PVC edge", "pvc", millimetres(2), millimetres(22))
+        .decor("white")
         .currency(Currency::new("RUB", 100).ok())
         .catalogue()
         .expect("the sample package is valid")
@@ -314,8 +317,10 @@ pub fn sample_catalog() -> Catalogue {
 #[allow(clippy::expect_used)]
 pub fn sample_catalog_with(board: Length, band: Length, width: Length) -> Catalogue {
     Starter::new()
-        .board(1, "Thick board", "mdf", board, "white", None)
-        .banding(101, "Thick edge", "abs", band, width, "white")
+        .board("mdf", 1, "Thick board", "mdf", board)
+        .decor("white")
+        .banding(101, "Thick edge", "abs", band, width)
+        .decor("white")
         .currency(Currency::new("RUB", 100).ok())
         .catalogue()
         .expect("the fixture package is valid")
@@ -328,7 +333,8 @@ pub fn sample_catalog_with(board: Length, band: Length, width: Length) -> Catalo
 #[allow(clippy::expect_used)]
 pub fn sample_catalog_with_thickness(thickness: Length) -> Catalogue {
     Starter::new()
-        .board(1, "Thin board", "mdf", thickness, "white", None)
+        .board("mdf", 1, "Thin board", "mdf", thickness)
+        .decor("white")
         .currency(Currency::new("RUB", 100).ok())
         .catalogue()
         .expect("the fixture package is valid")
@@ -338,7 +344,8 @@ pub fn sample_catalog_with_thickness(thickness: Length) -> Catalogue {
 #[allow(clippy::expect_used)]
 pub fn sample_catalog_with_band(thickness: Length, width: Length) -> Catalogue {
     Starter::new()
-        .banding(101, "Thick edge", "abs", thickness, width, "white")
+        .banding(101, "Thick edge", "abs", thickness, width)
+        .decor("white")
         .currency(Currency::new("RUB", 100).ok())
         .catalogue()
         .expect("the fixture package is valid")
