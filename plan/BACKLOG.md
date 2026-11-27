@@ -121,19 +121,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   Done: An item inserts from a query with a preview, and a fastener line is drawn, cancelled
    and committed as one entry each.
   `files: crates/ui/src/inventory.rs,crates/ui/src/panel_card.rs,app/src/draw_gizmo.rs`
-- `[ ]` **G5** a body's profile carries holes, so the frame between two rings is a part
-  Why: G4 refuses a face with a hole because a body carries one ring: `Constructive { path,
-   features }` cannot store a profile with holes, although the kernel Profile and a panel core
-   already do. A maker who pulls the frame between two nested rings is told the area has a hole
-   and cannot become a part.
-  Shape: The profile becomes outer plus holes: the payload's wire form, its validation, the
-   extrusion compiler, the mesh and the golden file change together, with schema 30 and no
-   migration (ADR 0096). The area command stops refusing and hands the face's holes to the body
-   it creates.
-  Done: A test extrudes an annulus into one body whose profile carries the hole, the golden
-   file round-trips it, and `object.area.extrude` on the frame of two nested rings creates it;
-   `cargo xtask ci` is green.
-  `files: crates/model/src/object.rs,crates/param/src/constructive.rs,crates/engine/src/area_cmds.rs`
 - `[ ]` **O17** a leg and a hanging rail are bought records with a class, so a build that names them gets them cut and priced
   Why: The wardrobe's four legs and its hanging rail are geometry bodies because no furniture
    entity is a fitting: they are drawn, they are not cut from a sheet and they are not priced,
@@ -252,6 +239,20 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/catalog/src/item.rs,crates/catalog/src/wire.rs,crates/catalog/src/source.rs`
 
 ## Done
+
+- `[x]` **G5** a body's profile carries holes, so the frame between two rings is a part
+  Why: G4 refuses a face with a hole because a body carries one ring: `Constructive { path,
+   features }` cannot store a profile with holes, although the kernel Profile and a panel core
+   already do. A maker who pulls the frame between two nested rings is told the area has a hole
+   and cannot become a part.
+  Shape: The profile becomes outer plus holes: the payload's wire form, its validation, the
+   extrusion compiler, the mesh and the golden file change together, with schema 38 and no
+   migration (ADR 0096). The area command stops refusing and hands the face's holes to the body
+   it creates.
+  Done: A test extrudes an annulus into one body whose profile carries the hole, the golden
+   file round-trips it, and `object.area.extrude` on the frame of two nested rings creates it;
+   `cargo xtask ci` is green.
+  `files: crates/model/src/object.rs,crates/model/src/project/mod.rs,crates/param/src/constructive.rs,crates/param/src/profile.rs,crates/param/src/lib.rs,crates/mesh/src/lib.rs,crates/engine/src/area_cmds.rs,crates/ui/src/area.rs,crates/ui/src/editor/tests.rs,crates/text/src/messages.rs,crates/project/tests/scene_file.rs,crates/project/tests/make_golden.rs,crates/project/tests/golden/scene.z3l,app/src/frame_tests.rs,docs/domain/geometry.md,plan/map.md,plan/debt.md` — `81afba5`
 
 - `[x]` **O20** the directory’s shape is decided: a kind composes sets, a record is filed, a unit is a row
   Why: The four levels cannot be four types: thickness and decor are values, so a kind per

@@ -1,6 +1,6 @@
 # Status
 
-STATE: milestone=M7 phase=T task=- state=idle base=68d2533 updated=2026-11-27
+STATE: milestone=M7 phase=T task=- state=idle base=81afba5 updated=2026-11-27
 STREAMS: agent=J catalog=O prototypes=Q render=Y,L
 
 Read this file first; the two commands print the state and one task, `AGENTS.md` §1.1 orders a broken plan.
@@ -51,12 +51,12 @@ by the number the library hands out instead of describing it: a board, an edge b
 speak alike, the `Appearance` block the specification used to promise is gone, and a record whose
 material the library no longer carries still resolves, with the gap reported as a diagnostic beside
 it rather than as a refusal to load (O16, ADR 0244). The catalogue is called the catalogue in the code too: `z3l catalogue`,
-`ui::CatalogueEditor`, `catalog::Catalogue` (O19). The directory's shape is decided, not yet
-its code (O20, ADR 0255, ADR 0256).
+`ui::CatalogueEditor`, `catalog::Catalogue` (O19). The directory's shape is decided, not yet its
+code (O20, ADR 0255, ADR 0256), and a body's outline carries its holes, so a frame is one part (G5).
 
 ## Next
 
-Nothing is scheduled: 17 open tasks wait in `## Next`.
+Nothing is scheduled: 17 open tasks wait in `## Next`, and none of them is the app stream's
 
 ## Index
 
