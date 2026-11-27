@@ -22,12 +22,22 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Added
 
+- A workshop's fastener pattern and a supplier's hinge table are records a package carries, and the
+  catalogue checks them when it loads: a combination no row answers is a sentence naming the axis and
+  the value, two rows claiming one combination are refused, and the row that answers a rule is the
+  record's own, then its prototype's, then the workshop standard's. A System 32 row already answers a
+  side panel's thickness with the positions it drills (O11, ADR 0260).
+
 - `z3l --version` and the first line of the log name the build that is running: the version, the
   commit it was compiled from and the scene file format it reads, so a report says which build
   produced it while every development build still calls itself `0.1.0` (K6).
 
 ### Changed
 
+- A catalogue package's `manifest.json` moved to schema 2 so it can name the rule tables the package
+  carries. A `nomenclature/` written by an earlier build no longer loads: each package's
+  `manifest.json` names the schema it was written with, and setting it to `2` is the whole edit,
+  because a schema 1 manifest had no table to keep (O11, ADR 0096, ADR 0260).
 - The numbers a workshop builds by — the clearance around a shelf, the gap between fronts, the drop
   of a hanging rail and the sheet a part is cut from — live in `standards.json` beside the settings,
   which the first start writes with the commonest numbers so a shop can edit it; the inspector

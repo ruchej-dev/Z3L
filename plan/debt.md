@@ -600,3 +600,9 @@ module size, layer arrows and duplicated knowledge, `[plan]` the plan tool and i
   `app` stream" (`state-contract/src/cli/write.rs`, `own_task_refusal`). Writing the id first works,
   but nothing says the order matters, so a session reads the refusal as a rule and cannot keep its own
   note true. The fix is to parse the options and take `words.first()`, as `step` itself does (O21).
+
+- `[engine]` A placement rule answers a cell and nothing more: `RuleTable::apply` is a query, and no command
+  writes the hardware instances and the machining the answer causes, because the instance node (O13) and
+  the designed operations (O14) are not in the program. The panel card shows neither the table that
+  answered nor the positions it yields; both land with the instances, as one undo entry (ADR 0150,
+  ADR 0260).
