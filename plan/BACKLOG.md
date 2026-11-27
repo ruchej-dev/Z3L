@@ -216,6 +216,35 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Done
 
+- `[x]` **X142** the starter kinds and the new property rows are English in a Russian catalogue window
+  Why: O22 shipped eight kinds and five property rows whose slugs the interface table does not
+   know, so a workshop reading the window in Russian sees English words; X140 fixed the same
+   gap for the two rows that shipped then, and the table is the one place the shipped
+   vocabulary is translated.
+  Shape: The eight kind slugs and the five property slugs join `kind_label` and
+   `property_label` with a message pair each, and a slug no table knows keeps the label its
+   package wrote, because a supplier's vocabulary is the supplier's own. The test names one
+   slug per group.
+  Done: The shipped kinds and property rows read in the window's language, a supplier's own
+   word stays as written, and `cargo xtask ci` is green.
+  `files: crates/ui/src/catalogue.rs,crates/text/src/messages.rs` — `2312be0`
+
+- `[x]` **X141** a record carrying a row its kind takes from a set is refused when its package is read
+  Why: ADR 0255 composes a kind's schema from the sets it cites and `Catalogue::new` folds them
+   in, but `source::load` turns a record into an item against the kinds exactly as the file
+   wrote them: every row a set provides read as an unaccepted one, so a package that cites sets
+   (the starter package's own shape) could be written and never read back. Measured while
+   filling a workshop's catalogue: kind `assembly` accepting nothing, item `1-401` carrying
+   `article`, refused with "carries 10, which kind 8 does not accept".
+  Shape: The fold happens in `load` as well as in `Catalogue::new`:
+   `KindRegistry::new(..).expanded(&sets)` before the records are turned into items, because a
+   record becomes an item before the catalogue exists. A regression test writes a folder whose
+   kind cites a set and asserts the snapshot answers the record's row, so the read path is
+   covered and not only the in-memory one.
+  Done: A package whose kind cites a set loads with the record carrying a set-provided row, and
+   cargo xtask ci is green.
+  `files: crates/catalog/src/source.rs` — `1f94943`
+
 - `[x]` **O22** the starter package carries the shop’s sections, its standard sets and its units
   Why: The starter package ships two kinds; a workshop’s first run needs the sections the owner
    listed — materials, profiles and cutters, banding, components, assemblies — and the standard
