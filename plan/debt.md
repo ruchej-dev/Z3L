@@ -591,3 +591,10 @@ module size, layer arrows and duplicated knowledge, `[plan]` the plan tool and i
   workshop's own data on its disk rather than a name in our source. Renaming it is a format
   change the workshop has to make by hand, so it waits for the owner's word; until then the old
   word lives in `crates/catalog/src/source.rs` and `crates/catalog/src/write.rs` (`DIRECTORY_FILE`).
+
+- `[plan]` `task step` and `task note` refuse in a stream checkout when the id comes after a flag: the
+  ownership check reads `args.get(1)` before the options are parsed, so the documented `cargo xtask
+  task step --now <text> --resume <text>` (AGENTS.md §6.1) is refused as "task --now belongs to the
+  `app` stream" (`state-contract/src/cli/write.rs`, `own_task_refusal`). Writing the id first works,
+  but nothing says the order matters, so a session reads the refusal as a rule and cannot keep its own
+  note true. The fix is to parse the options and take `words.first()`, as `step` itself does (O21).
