@@ -71,3 +71,9 @@ this file only when a task touches the question.
   carries it and the door does not, so the inspector cannot tell a flush overlay door from an inset
   one and `door_gap` reads every front as an overlay. Confirm whether the mounting form belongs on
   the door (a reserved property or a class variant) before the rule stops guessing (J9).
+- The workshop's own numbers have no home. O2 asks for one versioned standards file (panel
+  thickness, shelf pitch, maximum span, drill distances, gaps) read through the atomic writer in
+  `app/src/settings_store.rs`, and J12 fills `model::WorkshopProfile` from the settings; the debt
+  entry on the scene's factory numbers says a new scene must take `overlay_lap` from there. Decide
+  whether the standards live in one file beside the workspace settings, or in a file a workshop
+  edits by hand and the build reads (O2, J12, U124).

@@ -45,6 +45,18 @@ been reproduced. Taking it moves the line into `## Now` at its place in the work
 name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
+- `[~]` **O22** the starter package carries the shop’s sections, its standard sets and its units
+  Why: The starter package ships two kinds; a workshop’s first run needs the sections the owner
+   listed — materials, profiles and cutters, banding, components, assemblies — and the standard
+   sets and unit rows they are written in.
+  Shape: `starter.rs` gains the folder tree, the standard sets (`sheet`, `sheet-material`,
+   `linear`, `banding`, `price`, `purchase`), the units and the kinds (chipboard, MDF, HDF,
+   glass, edge banding, profile, component, assembly) with their traits; every row is data a
+   consumer already asks for through a view.
+  Done: A default catalogue answers a board, a band and a profile through their views; the
+   folder tree lists the sections; a kind’s accepted rows come from its sets.
+  `files: crates/catalog/src/starter.rs,crates/catalog/src/view.rs`
+
 ## Bugs
 ## Next
 - `[ ]` **J12** the profile becomes skill cards, and a card becomes a recorded prototype
@@ -183,17 +195,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   field; a node whose record names no picture draws no section; `cargo xtask ui-rules`,
   `cargo xtask plan` and `cargo xtask ci` are green, and the `[ui]` debt entry is gone.
   `files: crates/ui/src/panel_card.rs,crates/ui/src/object_card.rs,crates/ui/src`
-- `[ ]` **O22** the starter package carries the shop’s sections, its standard sets and its units
-  Why: The starter package ships two kinds; a workshop’s first run needs the sections the owner
-   listed — materials, profiles and cutters, banding, components, assemblies — and the standard
-   sets and unit rows they are written in.
-  Shape: `starter.rs` gains the folder tree, the standard sets (`sheet`, `sheet-material`,
-   `linear`, `banding`, `price`, `purchase`), the units and the kinds (chipboard, MDF, HDF,
-   glass, edge banding, profile, component, assembly) with their traits; every row is data a
-   consumer already asks for through a view.
-  Done: A default catalogue answers a board, a band and a profile through their views; the
-   folder tree lists the sections; a kind’s accepted rows come from its sets.
-  `files: crates/catalog/src/starter.rs,crates/catalog/src/view.rs`
 - `[ ]` **O23** the catalogue window files records in a tree and edits the registries
   Why: The window groups items by kind and shows the registries read-only; ADR 0255 makes
    folders a second way to look and the sets, units and folders rows a workshop authors itself.
