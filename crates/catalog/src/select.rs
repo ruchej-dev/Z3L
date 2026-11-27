@@ -285,7 +285,6 @@ mod tests {
 
     use std::collections::BTreeMap;
 
-    use crate::external::ExternalSystemRegistry;
     use crate::family::{Family, FamilyCode, FamilyRegistry};
     use crate::kind::{Kind, KindRegistry};
     use crate::property::{Property, PropertyCode, PropertyRegistry, PropertyType};
@@ -385,10 +384,7 @@ mod tests {
                 record(201, 2, "White plug", 2, Some(5)),
                 record(202, 2, "Oak plug, far", 1, Some(30)),
             ],
-            kinds,
-            properties,
-            families,
-            ExternalSystemRegistry::default(),
+            crate::catalogue::Registries { kinds, properties, families, ..crate::catalogue::Registries::default() },
         )
         .expect("a directory")
     }

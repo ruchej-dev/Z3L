@@ -146,8 +146,8 @@ mod tests {
 
     use catalog::PropertyValue as CatalogueValue;
     use catalog::{
-        ExternalSystemRegistry, Family, FamilyCode, FamilyRegistry, Kind, KindCode, KindRegistry, NomenclatureItem,
-        Property as Row, PropertyCode, PropertyRegistry, PropertyType, Slug, Trait,
+        Family, FamilyCode, FamilyRegistry, Kind, KindCode, KindRegistry, NomenclatureItem, Property as Row,
+        PropertyCode, PropertyRegistry, PropertyType, Slug, Trait,
     };
     use model::EdgeBanding;
     use testkit::{millimetres, sample_edge_material_id, sample_material_id, sample_panel_thickness, sample_project};
@@ -211,10 +211,7 @@ mod tests {
                 oak_plug,
                 record(201, 2, "White plug", 2, Some(1)),
             ],
-            kinds,
-            rows,
-            families,
-            ExternalSystemRegistry::default(),
+            catalog::Registries { kinds, properties: rows, families, ..catalog::Registries::default() },
         )
         .expect("a directory")
     }

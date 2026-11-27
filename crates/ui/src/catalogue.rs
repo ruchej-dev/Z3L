@@ -681,7 +681,8 @@ impl ValueDraft {
             }
             PropertyType::Text { .. } => Self::Text(String::new()),
             PropertyType::Enum(options) => Self::Choice(options.iter().next().cloned().unwrap_or_default()),
-            PropertyType::Ref | PropertyType::Date | PropertyType::Color => {
+            PropertyType::Number { min, .. } => Self::Number(*min as f64),
+            PropertyType::Ref | PropertyType::Date | PropertyType::Color | PropertyType::Bool | PropertyType::Asset => {
                 Self::Kept(PropertyValue::Text(String::new()))
             }
         }
@@ -697,6 +698,7 @@ impl ValueDraft {
             }
             (PropertyType::Text { .. }, PropertyValue::Text(text)) => Self::Text(text.clone()),
             (PropertyType::Enum(_), PropertyValue::Enum(slug)) => Self::Choice(slug.clone()),
+            (PropertyType::Number { .. }, PropertyValue::Number(number)) => Self::Number(*number as f64),
             _ => Self::Kept(value.clone()),
         }
     }
@@ -836,6 +838,10 @@ fn describe(value: &PropertyValue) -> String {
         PropertyValue::Money(price) => format!("{price}"),
         PropertyValue::Text(text) => text.clone(),
         PropertyValue::Enum(slug) => slug.clone(),
+        PropertyValue::Number(number) => format!("{number}"),
+        PropertyValue::Bool(flag) => format!("{flag}"),
+        PropertyValue::Asset(asset) => format!("{} · {}", asset.path(), asset.hash()),
+        PropertyValue::Set(values) => values.iter().map(describe).collect::<Vec<_>>().join(", "),
         PropertyValue::Ref(id) => format!("{id}"),
         PropertyValue::Date(date) => format!("{date:?}"),
         PropertyValue::Color(rgb) => format!("{} {} {}", rgb.red, rgb.green, rgb.blue),
@@ -881,12 +887,15 @@ fn type_name(ty: &PropertyType, lang: Lang) -> String {
         PropertyType::Count { max } => Message::TypeCount.with(lang, [max]),
         PropertyType::Money => Message::TypePrice.text(lang).to_owned(),
         PropertyType::Text { max_chars } => Message::TypeText.with(lang, [max_chars]),
-        PropertyType::Enum(options) => {
-            Message::TypeOneOf.with(lang, [options.iter().cloned().collect::<Vec<_>>().join(", ")])
-        }
+        PropertyType::Enum(options) => Message::TypeOneOf.with(lang, [options.join(", ")]),
         PropertyType::Ref => Message::TypeAnotherItem.text(lang).to_owned(),
         PropertyType::Date => Message::TypeDate.text(lang).to_owned(),
         PropertyType::Color => Message::TypeColour.text(lang).to_owned(),
+        PropertyType::Number { unit, min, max } => {
+            Message::TypeNumber.with(lang, [min.to_string(), max.to_string(), unit.to_string()])
+        }
+        PropertyType::Bool => Message::TypeFlag.text(lang).to_owned(),
+        PropertyType::Asset => Message::TypeFile.text(lang).to_owned(),
     }
 }
 
@@ -930,6 +939,7 @@ mod tests {
                 label: "Sheet material".to_owned(),
                 accepts: vec![1, 2],
                 required: vec![1],
+                sets: Vec::new(),
                 traits: Vec::new(),
             }],
             properties: vec![
@@ -937,15 +947,20 @@ mod tests {
                     code: 1,
                     slug: "thickness".to_owned(),
                     label: "Thickness".to_owned(),
+                    mode: catalog::PropertyMode::Single,
                     ty: PropertyTypeWire::Length { min_um: 1_000, max_um: 40_000 },
                 },
                 PropertyWire {
                     code: 2,
                     slug: "decor".to_owned(),
                     label: "Decor".to_owned(),
+                    mode: catalog::PropertyMode::Single,
                     ty: PropertyTypeWire::Text { max_chars: 48 },
                 },
             ],
+            sets: Vec::new(),
+            units: Vec::new(),
+            folders: Vec::new(),
             families: Vec::new(),
             systems: Vec::new(),
         };
@@ -1000,7 +1015,7 @@ mod tests {
         std::fs::write(
             package.join("registry.json"),
             json!({
-                "version": 1,
+                "version": REGISTRY_VERSION,
                 "kinds": [{
                     "code": 1, "slug": "sheet-material", "label": "Sheet material",
                     "accepts": [1, 2], "required": [1], "traits": ["sheet", "price-sheet"]
@@ -1099,6 +1114,19 @@ mod tests {
         assert!(refusal.contains("no price was written"), "{refusal}");
         assert_eq!(FolderSource::at(&root).revision().expect("a stamp"), before, "nothing was written");
         assert!(editor.status().is_some_and(|status| status.contains("A-9")), "{:?} is the status", editor.status());
+    }
+
+    #[test]
+    fn a_length_typed_in_millimetres_is_stored_as_micrometres() {
+        let ty =
+            PropertyType::Length { min: Length::from_micrometres(1_000), max: Length::from_micrometres(1_000_000) };
+        let stored = PropertyValue::Length(Length::from_micrometres(18_500));
+        let Some(ValueDraft::Number(millimetres)) = Some(ValueDraft::of(&ty, &stored)) else {
+            panic!("a length is edited as a millimetre number");
+        };
+        assert!((millimetres - 18.5).abs() < 1e-9, "the card reads the file's micrometres as millimetres");
+        let back = ValueDraft::Number(18.5).to_value(&ty).expect("a length inside the range");
+        assert_eq!(back, stored, "and writes them back as the integer the file keeps");
     }
 
     #[test]

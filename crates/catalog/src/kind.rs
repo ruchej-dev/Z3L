@@ -123,6 +123,7 @@ pub struct Kind {
     accepts: BTreeSet<PropertyCode>,
     required: BTreeSet<PropertyCode>,
     traits: BTreeSet<Trait>,
+    sets: Vec<Slug>,
 }
 
 impl Kind {
@@ -144,13 +145,45 @@ impl Kind {
         if let Some(property) = required.difference(&accepts).next().copied() {
             return Err(CatalogError::RequiredNotAccepted { kind: code, property });
         }
-        let row = Self { code, slug, label, accepts, required, traits: traits.into_iter().collect() };
+        let row = Self { code, slug, label, accepts, required, traits: traits.into_iter().collect(), sets: Vec::new() };
         // One kind buys in one unit: a second price trait would leave a price's unit to the order the
         // traits were written in, which is a coin toss in a file a person edits.
         if PriceUnit::count_of(&row) > 1 {
             return Err(CatalogError::PriceUnits { kind: code });
         }
         Ok(row)
+    }
+
+    /// The same kind citing the property sets whose rows its schema is composed of (`§4.1`).
+    ///
+    /// The sets are named by slug, because a package built before its neighbour's rows cannot resolve
+    /// one, and the loader folds them in after every package is merged. A slug cited twice is one
+    /// citation, so the list keeps the first mention and drops the second.
+    pub fn with_sets(mut self, sets: impl IntoIterator<Item = Slug>) -> Self {
+        for set in sets {
+            if !self.sets.contains(&set) {
+                self.sets.push(set);
+            }
+        }
+        self
+    }
+
+    /// The same row with the given schema, which is what a loading registry folds a set into.
+    pub(crate) fn expanded_with(&self, accepts: BTreeSet<PropertyCode>, required: BTreeSet<PropertyCode>) -> Self {
+        Self {
+            code: self.code,
+            slug: self.slug.clone(),
+            label: self.label.clone(),
+            accepts,
+            required,
+            traits: self.traits.clone(),
+            sets: self.sets.clone(),
+        }
+    }
+
+    /// The property sets the kind composes its schema from, in the order the package wrote them.
+    pub fn sets(&self) -> &[Slug] {
+        &self.sets
     }
 
     /// The row's code.
@@ -236,6 +269,29 @@ impl KindRegistry {
     /// How many kinds the directory declares.
     pub fn len(&self) -> usize {
         self.rows.len()
+    }
+
+    /// The same rows with every cited set folded into its schema, once, after the packages are merged
+    /// (`§4.1`). A set no connected package declares is refused naming the kind and the set.
+    pub fn expanded(&self, sets: &crate::set::SetRegistry) -> Result<Self, CatalogError> {
+        let mut rows = Vec::with_capacity(self.rows.len());
+        for kind in self.rows.values() {
+            let mut accepts = kind.accepts().clone();
+            let mut required = kind.required().clone();
+            for slug in kind.sets() {
+                let set = sets
+                    .by_slug(slug.as_str())
+                    .ok_or(CatalogError::UnknownSet { kind: kind.code(), slug: slug.to_string() })?;
+                for entry in set.entries() {
+                    accepts.insert(entry.property());
+                    if entry.is_required() {
+                        required.insert(entry.property());
+                    }
+                }
+            }
+            rows.push(kind.expanded_with(accepts, required));
+        }
+        Self::new(rows)
     }
 
     /// Whether no package declares a kind.

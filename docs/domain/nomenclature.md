@@ -244,8 +244,9 @@ A unit is one registry row: `code`, `slug`, `label`, `quantity`, `scale`, `decim
   reach it, so a unit is a presentation and never a second storage;
 - `decimals` is what a field shows, and it never narrows what the file holds;
 - a record's `unit` (§3) names what its stock count and its price are read in, and it must agree with
-  its kind's `PriceUnit` trait; a disagreement is a load refusal naming both. The trait says how code
-  computes (per sheet, per metre, per piece, per set), the unit says how a person reads it.
+  its kind's `PriceUnit` trait; a disagreement is a load refusal naming both. A length unit goes with
+  a per-metre price, and a count, area, mass or volume unit goes with a per-sheet, per-piece or
+  per-set one. The trait says how code computes, the unit says how a person reads it.
 
 ### 5.5. Assets
 

@@ -15,8 +15,6 @@ use units::Length;
 
 use crate::catalogue::Catalogue;
 use crate::error::CatalogError;
-use crate::external::ExternalSystemRegistry;
-use crate::family::FamilyRegistry;
 use crate::item::NomenclatureItem;
 use crate::kind::{Kind, KindCode, KindRegistry, Trait};
 use crate::money::{Currency, Money};
@@ -195,7 +193,10 @@ impl Starter {
             let slug = Slug::new(format!("band-{}", band.serial))?;
             items.push(NomenclatureItem::new(id, kind_code(BANDING_KIND_CODE), band.name.clone(), slug, props)?);
         }
-        Catalogue::new(items, kinds, properties, FamilyRegistry::default(), ExternalSystemRegistry::default())
+        Catalogue::new(
+            items,
+            crate::catalogue::Registries { kinds, properties, ..crate::catalogue::Registries::default() },
+        )
     }
 }
 

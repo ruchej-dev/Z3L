@@ -308,6 +308,9 @@ impl CatalogueSource for FolderSource {
 pub(crate) fn load(root: &Path, packages: &[String]) -> Result<Catalogue, LoadError> {
     let mut kinds = Vec::new();
     let mut properties = Vec::new();
+    let mut sets = Vec::new();
+    let mut units = Vec::new();
+    let mut folders = Vec::new();
     let mut families = Vec::new();
     let mut systems = Vec::new();
     let mut items = Vec::new();
@@ -363,6 +366,15 @@ pub(crate) fn load(root: &Path, packages: &[String]) -> Result<Catalogue, LoadEr
         }
         for row in package_properties {
             properties.push(Loaded { package: package.clone(), path: registry_path.clone(), value: row });
+        }
+        for row in rows.sets {
+            sets.push(Loaded { package: package.clone(), path: registry_path.clone(), value: row });
+        }
+        for row in rows.units {
+            units.push(Loaded { package: package.clone(), path: registry_path.clone(), value: row });
+        }
+        for row in rows.folders {
+            folders.push(Loaded { package: package.clone(), path: registry_path.clone(), value: row });
         }
         for row in package_families {
             families.push(Loaded { package: package.clone(), path: registry_path.clone(), value: row });
@@ -442,6 +454,15 @@ pub(crate) fn load(root: &Path, packages: &[String]) -> Result<Catalogue, LoadEr
     let families = FamilyRegistry::new(families.iter().map(|row| row.value.clone())).map_err(|error| {
         LoadError::File { package: String::new(), path: PathBuf::from(REGISTRY_FILE), reason: error.to_string() }
     })?;
+    let sets = crate::set::SetRegistry::new(sets.iter().map(|row| row.value.clone())).map_err(|error| {
+        LoadError::File { package: String::new(), path: PathBuf::from(REGISTRY_FILE), reason: error.to_string() }
+    })?;
+    let units = crate::unit::UnitRegistry::new(units.iter().map(|row| row.value.clone())).map_err(|error| {
+        LoadError::File { package: String::new(), path: PathBuf::from(REGISTRY_FILE), reason: error.to_string() }
+    })?;
+    let folders = crate::folder::FolderRegistry::new(folders.iter().map(|row| row.value.clone())).map_err(|error| {
+        LoadError::File { package: String::new(), path: PathBuf::from(REGISTRY_FILE), reason: error.to_string() }
+    })?;
     let systems =
         crate::external::ExternalSystemRegistry::new(systems.iter().map(|row| row.value.clone())).map_err(|error| {
             LoadError::File { package: String::new(), path: PathBuf::from(REGISTRY_FILE), reason: error.to_string() }
@@ -449,14 +470,16 @@ pub(crate) fn load(root: &Path, packages: &[String]) -> Result<Catalogue, LoadEr
 
     let mut records = Vec::with_capacity(items.len());
     for item in &items {
-        let record = item.value.to_item(&kinds, &properties, &families).map_err(|error| LoadError::File {
-            package: item.package.clone(),
-            path: item.path.clone(),
-            reason: error.to_string(),
+        let record = item.value.to_item(&kinds, &properties, &families, &folders, &units).map_err(|error| {
+            LoadError::File { package: item.package.clone(), path: item.path.clone(), reason: error.to_string() }
         })?;
         records.push(record);
     }
-    let directory = Catalogue::new(records, kinds, properties, families, systems).map_err(|error| {
+    let directory = Catalogue::new(
+        records,
+        crate::catalogue::Registries { kinds, properties, families, systems, sets, units, folders },
+    )
+    .map_err(|error| {
         let (package, path) = attributes(&items, &error);
         LoadError::File { package, path, reason: error.to_string() }
     })?;
@@ -628,7 +651,7 @@ mod tests {
         fs::write(
             package.join(REGISTRY_FILE),
             serde_json::json!({
-                "version": 1,
+                "version": 2,
                 "properties": [
                     { "code": 1, "slug": "thickness", "label": "Thickness", "type": "length", "min_um": 1000, "max_um": 1000000 },
                     { "code": 2, "slug": "width", "label": "Width", "type": "length", "min_um": 1000, "max_um": 1000000 },
@@ -865,7 +888,7 @@ mod tests {
         let package = starter_folder(&temp.0);
         fs::write(
             package.join(REGISTRY_FILE),
-            serde_json::json!({ "version": 1, "kinds": [{ "code": 1, "slug": "sheet-material" }] }).to_string(),
+            serde_json::json!({ "version": 2, "kinds": [{ "code": 1, "slug": "sheet-material" }] }).to_string(),
         )
         .expect("write the registry");
         let refusal = FolderSource::at(&temp.0).snapshot().expect_err("a kind without a label");
@@ -895,7 +918,7 @@ mod tests {
         manifest.package_version = package_version;
         fs::write(package.join(MANIFEST_FILE), serde_json::to_string(&manifest).expect("serialize"))
             .expect("write the manifest");
-        fs::write(package.join(REGISTRY_FILE), serde_json::json!({ "version": 1 }).to_string())
+        fs::write(package.join(REGISTRY_FILE), serde_json::json!({ "version": 2 }).to_string())
             .expect("write the registry");
         package
     }

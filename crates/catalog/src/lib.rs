@@ -31,6 +31,7 @@ mod catalogue;
 mod error;
 mod external;
 mod family;
+mod folder;
 mod import;
 mod item;
 mod kind;
@@ -39,28 +40,36 @@ mod overlay;
 mod price;
 mod property;
 mod select;
+mod set;
 mod slug;
 mod source;
 mod starter;
+mod unit;
 mod view;
 mod wire;
 mod write;
 
-pub use catalogue::Catalogue;
+pub use catalogue::{Catalogue, Registries};
 pub use error::CatalogError;
 pub use external::{ExternalSystem, ExternalSystemRegistry};
 pub use family::{Family, FamilyCode, FamilyRegistry};
+pub use folder::{Folder, FolderCode, FolderRegistry, MAX_FOLDER_DEPTH};
 pub use import::{Applied, PRICE_LIST_HEADER, PriceBatch};
 pub use item::{ExternalKey, ExternalSystemId, MAX_EXTERNAL_KEYS, MAX_ITEM_NAME_CHARS, NomenclatureItem};
 pub use kind::{Kind, KindCode, KindRegistry, Trait};
 pub use money::{Currency, CurrencyError, Money};
 pub use overlay::{OnHand, StockOverlay};
 pub use price::{Freshness, Price, PriceSource, PriceUnit, PriceView};
-pub use property::{Date, Property, PropertyCode, PropertyRegistry, PropertyType, PropertyValue, Rgb};
+pub use property::{
+    Asset, Date, MAX_ASSET_PATH_CHARS, MAX_SET_VALUES, Property, PropertyCode, PropertyMode, PropertyRegistry,
+    PropertyType, PropertyValue, Rgb,
+};
 pub use select::{DEFAULT_SLUG, Selection, Slot, SlotId, Step};
+pub use set::{MAX_SET_ENTRIES, Set, SetCode, SetEntry, SetRegistry};
 pub use slug::{MAX_SLUG_CHARS, Slug};
 pub use source::{CatalogueSource, FolderSource, LoadError, Revision};
 pub use starter::{GROUP_SLUG, MATERIAL_SLUG, PRICE_SLUG, Starter, default_catalogue};
+pub use unit::{MAX_DECIMALS, Quantity, Unit, UnitCode, UnitRegistry};
 pub use view::{
     BandingView, BoardView, COLOR_SLUG, SHEET_LENGTH_SLUG, SHEET_WIDTH_SLUG, SheetView, StockView, THICKNESS_SLUG,
     WIDTH_SLUG,
