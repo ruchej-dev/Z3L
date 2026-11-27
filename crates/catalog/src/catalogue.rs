@@ -1,6 +1,6 @@
 //! The loaded directory: every registry row and every item, validated as one value.
 //!
-//! A reader holds one `Directory` of one revision and the shell swaps it whole (`§13`): there is no
+//! A reader holds one `Catalogue` of one revision and the shell swaps it whole (`§13`): there is no
 //! half-loaded directory, and a package that fails validation leaves the previous value in place.
 
 use std::collections::BTreeMap;
@@ -17,7 +17,7 @@ use crate::property::PropertyRegistry;
 
 /// Everything the connected packages declare, indexed for the queries consumers use.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Directory {
+pub struct Catalogue {
     items: BTreeMap<ItemId, NomenclatureItem>,
     kinds: KindRegistry,
     properties: PropertyRegistry,
@@ -32,7 +32,7 @@ pub struct Directory {
     pub(crate) currency: Option<crate::money::Currency>,
 }
 
-impl Directory {
+impl Catalogue {
     /// Validates the rows and builds the indexes, refusing the first row that breaks a rule.
     ///
     /// The order is the checklist of `§16`: an id claimed twice, then each item against the
@@ -322,15 +322,15 @@ mod tests {
         .expect("an item")
     }
 
-    fn directory(items: impl IntoIterator<Item = NomenclatureItem>) -> Result<Directory, CatalogError> {
+    fn directory(items: impl IntoIterator<Item = NomenclatureItem>) -> Result<Catalogue, CatalogError> {
         directory_with(items, ExternalSystemRegistry::default())
     }
 
     fn directory_with(
         items: impl IntoIterator<Item = NomenclatureItem>,
         systems: ExternalSystemRegistry,
-    ) -> Result<Directory, CatalogError> {
-        Directory::new(
+    ) -> Result<Catalogue, CatalogError> {
+        Catalogue::new(
             items,
             KindRegistry::new([kind()]).expect("one kind"),
             PropertyRegistry::new([thickness()]).expect("one property"),
@@ -471,8 +471,8 @@ mod tests {
     fn priced_directory(
         items: impl IntoIterator<Item = NomenclatureItem>,
         kind: Kind,
-    ) -> Result<Directory, CatalogError> {
-        Directory::new(
+    ) -> Result<Catalogue, CatalogError> {
+        Catalogue::new(
             items,
             KindRegistry::new([kind]).expect("one kind"),
             PropertyRegistry::new([price_row()]).expect("one property"),
@@ -525,7 +525,7 @@ mod tests {
 
     #[test]
     fn a_family_orders_its_members_by_rank_and_then_by_id() {
-        let directory = Directory::new(
+        let directory = Catalogue::new(
             [ranked(35, Some(2)), ranked(34, None), ranked(36, Some(1))],
             KindRegistry::new([kind()]).expect("one kind"),
             PropertyRegistry::new([thickness()]).expect("one property"),
@@ -542,7 +542,7 @@ mod tests {
 
     #[test]
     fn two_members_of_one_family_cannot_hold_one_rank() {
-        let refusal = Directory::new(
+        let refusal = Catalogue::new(
             [ranked(34, Some(1)), ranked(35, Some(1))],
             KindRegistry::new([kind()]).expect("one kind"),
             PropertyRegistry::new([thickness()]).expect("one property"),
@@ -559,7 +559,7 @@ mod tests {
 
     #[test]
     fn a_family_read_against_a_record_of_another_family_is_refused() {
-        let refusal = Directory::new(
+        let refusal = Catalogue::new(
             [ranked(34, Some(1))],
             KindRegistry::new([kind()]).expect("one kind"),
             PropertyRegistry::new([thickness()]).expect("one property"),
@@ -626,7 +626,7 @@ mod tests {
             BTreeMap::from([(PropertyCode::new(2).expect("a property code"), PropertyValue::Ref(id(712, 41)))]),
         )
         .expect("an item");
-        let refusal = Directory::new(
+        let refusal = Catalogue::new(
             [item],
             KindRegistry::new([kind]).expect("one kind"),
             PropertyRegistry::new([property]).expect("one property"),

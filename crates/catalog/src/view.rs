@@ -8,7 +8,7 @@
 use model::{ItemId, MaterialRef};
 use units::Length;
 
-use crate::directory::Directory;
+use crate::catalogue::Catalogue;
 use crate::item::NomenclatureItem;
 use crate::kind::Trait;
 use crate::price::PriceView;
@@ -85,7 +85,7 @@ pub struct StockView {
     pub price: Option<PriceView>,
 }
 
-impl Directory {
+impl Catalogue {
     /// The board with `id`, when the record is of a kind that is bought as a sheet.
     ///
     /// A record that is not a sheet, or one whose kind declares no `thickness`, is not a board: the
@@ -274,9 +274,9 @@ mod tests {
             .expect("an item")
     }
 
-    fn directory(item: NomenclatureItem, kinds: impl IntoIterator<Item = Kind>) -> Directory {
+    fn directory(item: NomenclatureItem, kinds: impl IntoIterator<Item = Kind>) -> Catalogue {
         let (properties, _) = registry();
-        Directory::new(
+        Catalogue::new(
             [item],
             crate::kind::KindRegistry::new(kinds).expect("kinds"),
             properties,

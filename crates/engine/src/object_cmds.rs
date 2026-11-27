@@ -79,7 +79,7 @@ fn object_primitive_create_enabled(session: &Session, params: &Value) -> bool {
 
 fn object_primitive_create_run(
     project: &mut Project,
-    _catalog: &catalog::Directory,
+    _catalog: &catalog::Catalogue,
     params: &Value,
     _contact: &dyn Contact,
 ) -> Result<CommandOutcome, CommandError> {
@@ -117,7 +117,7 @@ fn object_primitive_replace_enabled(session: &Session, params: &Value) -> bool {
 
 fn object_primitive_replace_run(
     project: &mut Project,
-    _catalog: &catalog::Directory,
+    _catalog: &catalog::Catalogue,
     params: &Value,
     _contact: &dyn Contact,
 ) -> Result<CommandOutcome, CommandError> {
@@ -173,7 +173,7 @@ fn object_extrude_create_enabled(session: &Session, params: &Value) -> bool {
 
 fn object_extrude_create_run(
     project: &mut Project,
-    _catalog: &catalog::Directory,
+    _catalog: &catalog::Catalogue,
     params: &Value,
     _contact: &dyn Contact,
 ) -> Result<CommandOutcome, CommandError> {
@@ -276,7 +276,7 @@ fn object_cuboid_create_enabled(session: &Session, params: &Value) -> bool {
 
 fn object_cuboid_create_run(
     project: &mut Project,
-    _catalog: &catalog::Directory,
+    _catalog: &catalog::Catalogue,
     params: &Value,
     _contact: &dyn Contact,
 ) -> Result<CommandOutcome, CommandError> {
@@ -341,7 +341,7 @@ fn object_contour_replace_enabled(session: &Session, params: &Value) -> bool {
 
 fn object_contour_replace_run(
     project: &mut Project,
-    _catalog: &catalog::Directory,
+    _catalog: &catalog::Catalogue,
     params: &Value,
     _contact: &dyn Contact,
 ) -> Result<CommandOutcome, CommandError> {
@@ -404,7 +404,7 @@ fn object_path_extrude_enabled(session: &Session, params: &Value) -> bool {
 
 fn object_path_extrude_run(
     project: &mut Project,
-    _catalog: &catalog::Directory,
+    _catalog: &catalog::Catalogue,
     params: &Value,
     _contact: &dyn Contact,
 ) -> Result<CommandOutcome, CommandError> {
@@ -492,7 +492,7 @@ fn object_extrude_height_set_enabled(session: &Session, params: &Value) -> bool 
 
 fn object_extrude_height_set_run(
     project: &mut Project,
-    _catalog: &catalog::Directory,
+    _catalog: &catalog::Catalogue,
     params: &Value,
     _contact: &dyn Contact,
 ) -> Result<CommandOutcome, CommandError> {
@@ -603,7 +603,7 @@ fn cutter_shape(project: &Project, params: ObjectBooleanSet) -> Result<BooleanTo
 
 fn object_boolean_set_run(
     project: &mut Project,
-    _catalog: &catalog::Directory,
+    _catalog: &catalog::Catalogue,
     params: &Value,
     _contact: &dyn Contact,
 ) -> Result<CommandOutcome, CommandError> {
@@ -653,7 +653,7 @@ fn object_tool_set_enabled(session: &Session, params: &Value) -> bool {
 
 fn object_tool_set_run(
     project: &mut Project,
-    _catalog: &catalog::Directory,
+    _catalog: &catalog::Catalogue,
     params: &Value,
     _contact: &dyn Contact,
 ) -> Result<CommandOutcome, CommandError> {
@@ -702,7 +702,7 @@ fn object_boolean_remove_enabled(session: &Session, params: &Value) -> bool {
 
 fn object_boolean_remove_run(
     project: &mut Project,
-    _catalog: &catalog::Directory,
+    _catalog: &catalog::Catalogue,
     params: &Value,
     _contact: &dyn Contact,
 ) -> Result<CommandOutcome, CommandError> {
@@ -749,7 +749,7 @@ fn object_path_create_enabled(session: &Session, params: &Value) -> bool {
 
 fn object_path_create_run(
     project: &mut Project,
-    _catalog: &catalog::Directory,
+    _catalog: &catalog::Catalogue,
     params: &Value,
     _contact: &dyn Contact,
 ) -> Result<CommandOutcome, CommandError> {
@@ -794,7 +794,7 @@ fn object_path_replace_enabled(session: &Session, params: &Value) -> bool {
 
 fn object_path_replace_run(
     project: &mut Project,
-    _catalog: &catalog::Directory,
+    _catalog: &catalog::Catalogue,
     params: &Value,
     _contact: &dyn Contact,
 ) -> Result<CommandOutcome, CommandError> {
@@ -839,7 +839,7 @@ fn object_collapse_enabled(session: &Session, params: &Value) -> bool {
 
 fn object_collapse_run(
     project: &mut Project,
-    _catalog: &catalog::Directory,
+    _catalog: &catalog::Catalogue,
     params: &Value,
     _contact: &dyn Contact,
 ) -> Result<CommandOutcome, CommandError> {

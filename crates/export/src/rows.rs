@@ -7,7 +7,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use catalog::{Directory, StockView};
+use catalog::{Catalogue, StockView};
 use geom::DVec3;
 use model::{
     ClassCode, Contour, ContourSegment, CutoutDepth, CutoutShape, Extent, FaceSide, Fill, Id, ItemId, Level,
@@ -26,7 +26,7 @@ use crate::manifest::{ROTATION_SCALE, RULES};
 use crate::table::{Cell, Tables};
 
 /// Builds every table of one package, ordered by its key.
-pub fn build(project: &Project, catalog: &Directory, aging: PriceAging) -> Result<Tables, ExportError> {
+pub fn build(project: &Project, catalog: &Catalogue, aging: PriceAging) -> Result<Tables, ExportError> {
     let mut context = Context { aging, ..Context::default() };
     for product in project.products() {
         context.products.insert(product.get(), ProductAgg::default());
@@ -142,7 +142,7 @@ struct PanelFacts<'a> {
 /// Walks the children of one container, in tree order.
 fn walk(
     project: &Project,
-    catalog: &Directory,
+    catalog: &Catalogue,
     context: &mut Context,
     children: &[Node],
     parent: Id,
@@ -174,7 +174,7 @@ fn walk(
 }
 
 /// Builds the part, banding, contour, machining and facade rows of one panel.
-fn panel_rows(project: &Project, catalog: &Directory, context: &mut Context, panel: &Panel) -> Result<(), ExportError> {
+fn panel_rows(project: &Project, catalog: &Catalogue, context: &mut Context, panel: &Panel) -> Result<(), ExportError> {
     let facts = panel_facts(panel, catalog)?;
     let product = project.product_of(panel.id());
     let product_id = product.map_or(0, Id::get);
@@ -261,7 +261,7 @@ fn panel_rows(project: &Project, catalog: &Directory, context: &mut Context, pan
 }
 
 /// Resolves a panel once: thickness, geometry, nominal segments and every banding strip.
-fn panel_facts<'a>(panel: &'a Panel, catalog: &Directory) -> Result<PanelFacts<'a>, ExportError> {
+fn panel_facts<'a>(panel: &'a Panel, catalog: &Catalogue) -> Result<PanelFacts<'a>, ExportError> {
     let thickness = panel
         .material()
         .and_then(|material| catalog.board(material))
@@ -323,7 +323,7 @@ fn panel_class(panel: &Panel) -> ClassCode {
 }
 
 /// The catalogue profile of a banding material, or the record's fallback.
-fn edge_profile(catalog: &Directory, material: ItemId, fallback: Length, fallback_width: Length) -> (Length, Length) {
+fn edge_profile(catalog: &Catalogue, material: ItemId, fallback: Length, fallback_width: Length) -> (Length, Length) {
     catalog.banding(material).map_or((fallback, fallback_width), |material| (material.thickness, material.width))
 }
 
@@ -652,7 +652,7 @@ fn property_json(value: &PropertyValue) -> Value {
 /// Records a material row the order uses, once.
 fn note_material(
     context: &mut Context,
-    catalog: &Directory,
+    catalog: &Catalogue,
     material: ItemId,
     fallback_thickness: Length,
     fallback_width: Length,

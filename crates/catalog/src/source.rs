@@ -2,7 +2,7 @@
 //!
 //! The port is what the shell and the tests hold; the folder is the first implementation
 //! (`docs/domain/nomenclature.md` §14). A reader takes one snapshot and never writes, and a snapshot
-//! is a whole `Directory` or an error — there is no half-loaded directory, because the editor runs
+//! is a whole `Catalogue` or an error — there is no half-loaded directory, because the editor runs
 //! on the previous one until a new one validates (§13).
 //!
 //! ```text
@@ -25,12 +25,12 @@ use std::time::UNIX_EPOCH;
 
 use serde::Deserialize;
 
-use crate::directory::Directory;
+use crate::catalogue::Catalogue;
 use crate::family::FamilyRegistry;
 use crate::kind::KindRegistry;
 use crate::property::PropertyRegistry;
 use crate::wire::{
-    DIRECTORY_VERSION, MANIFEST_VERSION, ManifestWire, OVERLAY_VERSION, OverlayWire, REGISTRY_VERSION, RegistryWire,
+    CATALOGUE_VERSION, MANIFEST_VERSION, ManifestWire, OVERLAY_VERSION, OverlayWire, REGISTRY_VERSION, RegistryWire,
 };
 
 /// The name of the file that lists the connected packages.
@@ -178,11 +178,11 @@ impl Revision {
 /// directory or accidentally depend on a package. The two halves are separate on purpose: a
 /// revision costs one stat of each file, a snapshot parses and validates all of them, so the shell
 /// polls the first far more often than it reads the second (`§13`).
-pub trait DirectorySource {
+pub trait CatalogueSource {
     /// Reads the directory as one validated snapshot.
-    fn snapshot(&self) -> Result<Directory, LoadError>;
+    fn snapshot(&self) -> Result<Catalogue, LoadError>;
 
-    /// The stamp of the files [`DirectorySource::snapshot`] would read, without reading them.
+    /// The stamp of the files [`CatalogueSource::snapshot`] would read, without reading them.
     ///
     /// A file that is not there is part of the stamp too: a folder that gained its first package
     /// and one that lost one both move it, and a reader that cannot tell `NotFound` from a file it
@@ -193,7 +193,7 @@ pub trait DirectorySource {
 /// The names of the packages a directory lists, in the order they load.
 #[derive(Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct DirectoryWire {
+pub(crate) struct CatalogueWire {
     pub(crate) version: u32,
     #[serde(default)]
     pub(crate) packages: Vec<String>,
@@ -243,7 +243,7 @@ impl FolderSource {
         connected(&self.root)
     }
     /// The connected packages, and the schema of the file that lists them.
-    pub(crate) fn listing(&self) -> Result<DirectoryWire, LoadError> {
+    pub(crate) fn listing(&self) -> Result<CatalogueWire, LoadError> {
         read_listing(&self.root)
     }
 }
@@ -283,7 +283,7 @@ impl FolderSource {
     }
 }
 
-impl DirectorySource for FolderSource {
+impl CatalogueSource for FolderSource {
     fn revision(&self) -> Result<Revision, LoadError> {
         let mut hasher = DefaultHasher::new();
         for path in self.watched()? {
@@ -295,7 +295,7 @@ impl DirectorySource for FolderSource {
         Ok(Revision(hasher.finish()))
     }
 
-    fn snapshot(&self) -> Result<Directory, LoadError> {
+    fn snapshot(&self) -> Result<Catalogue, LoadError> {
         load(&self.root, &self.packages()?)
     }
 }
@@ -305,7 +305,7 @@ impl DirectorySource for FolderSource {
 /// [`FolderSource::snapshot`] passes the names `directory.json` lists; the writer passes the list it
 /// is about to write, so a connect, a disconnect and an import meet the loader's own refusals before
 /// a file is touched (`§12`).
-pub(crate) fn load(root: &Path, packages: &[String]) -> Result<Directory, LoadError> {
+pub(crate) fn load(root: &Path, packages: &[String]) -> Result<Catalogue, LoadError> {
     let mut kinds = Vec::new();
     let mut properties = Vec::new();
     let mut families = Vec::new();
@@ -456,7 +456,7 @@ pub(crate) fn load(root: &Path, packages: &[String]) -> Result<Directory, LoadEr
         })?;
         records.push(record);
     }
-    let directory = Directory::new(records, kinds, properties, families, systems).map_err(|error| {
+    let directory = Catalogue::new(records, kinds, properties, families, systems).map_err(|error| {
         let (package, path) = attributes(&items, &error);
         LoadError::File { package, path, reason: error.to_string() }
     })?;
@@ -485,25 +485,25 @@ fn connected(root: &Path) -> Result<Vec<String>, LoadError> {
 ///
 /// A missing file is an empty list at the current schema rather than a refusal: a workspace that has
 /// never connected a package has nothing to read (`§13`).
-fn read_listing(root: &Path) -> Result<DirectoryWire, LoadError> {
+fn read_listing(root: &Path) -> Result<CatalogueWire, LoadError> {
     let path = root.join(DIRECTORY_FILE);
-    let empty = DirectoryWire { version: DIRECTORY_VERSION, packages: Vec::new() };
+    let empty = CatalogueWire { version: CATALOGUE_VERSION, packages: Vec::new() };
     let text = match fs::read_to_string(&path) {
         Ok(text) => text,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(empty),
         Err(error) => return Err(LoadError::Read { path, reason: error.to_string() }),
     };
-    let wire: DirectoryWire = serde_json::from_str(&text).map_err(|error| LoadError::File {
+    let wire: CatalogueWire = serde_json::from_str(&text).map_err(|error| LoadError::File {
         package: DIRECTORY_FILE.to_owned(),
         path: path.clone(),
         reason: error.to_string(),
     })?;
-    if wire.version != DIRECTORY_VERSION {
+    if wire.version != CATALOGUE_VERSION {
         return Err(LoadError::Version {
             package: DIRECTORY_FILE.to_owned(),
             path,
             found: wire.version,
-            expected: DIRECTORY_VERSION,
+            expected: CATALOGUE_VERSION,
         });
     }
     Ok(wire)
@@ -902,8 +902,8 @@ mod tests {
 
     /// Lists `names` as connected, in that order.
     fn connect(root: &Path, names: &[&str]) {
-        let wire = DirectoryWire {
-            version: DIRECTORY_VERSION,
+        let wire = CatalogueWire {
+            version: CATALOGUE_VERSION,
             packages: names.iter().map(|name| (*name).to_owned()).collect(),
         };
         fs::write(root.join(DIRECTORY_FILE), serde_json::to_string(&wire).expect("serialize"))

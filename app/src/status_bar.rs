@@ -19,7 +19,7 @@
 //! Changes when: what the bar reports changes — not when a tool gains a gesture or a control, which
 //! belongs to the tool's own module or to the surface that now owns it.
 
-use catalog::Directory;
+use catalog::Catalogue;
 use eframe::egui;
 use model::{Geometry, Id, Node, Project};
 use scene::Projection;
@@ -112,7 +112,7 @@ impl StatusSummary {
     /// no tree walk, no geometry solve and no second look at the document. The warning is the
     /// cheapest one to know — the editor's lock flag and a catalogue lookup; an outline that does not
     /// resolve needs the panel's geometry, which the inspector already computes.
-    fn of(project: &Project, directory: &Directory, selection: &[Id], locked: Option<Id>, lang: Lang) -> Self {
+    fn of(project: &Project, directory: &Catalogue, selection: &[Id], locked: Option<Id>, lang: Lang) -> Self {
         if selection.is_empty() {
             return Self::default();
         }
@@ -200,7 +200,7 @@ impl StatusSummary {
 /// Every check is a flag or a catalogue lookup, so the frame path stays free of derived geometry.
 /// A missing edge material or an unresolved outline is a panel diagnostic: it needs the resolved
 /// panel, which the inspector computes for its own section and the bar does not repeat per frame.
-fn warning_of(directory: &Directory, node: &Node, locked: Option<Id>, lang: Lang) -> Option<StatusWarning> {
+fn warning_of(directory: &Catalogue, node: &Node, locked: Option<Id>, lang: Lang) -> Option<StatusWarning> {
     if locked == Some(node.id()) {
         return Some(StatusWarning {
             text: Message::LockedStatus.with(lang, [node.name()]),
@@ -663,7 +663,7 @@ impl Document {
                 (edit.element(), count)
             }),
             navigation,
-            summary: StatusSummary::of(project, self.session.directory(), selection, locked, lang),
+            summary: StatusSummary::of(project, self.session.catalogue(), selection, locked, lang),
             projection: self.projection(),
             rebuilding,
         }
@@ -883,7 +883,7 @@ mod tests {
     fn the_summary_reads_only_the_resolved_selection() {
         let session = banded_session();
         let front = Id::new(2).expect("id");
-        let summary = StatusSummary::of(session.project(), session.directory(), &[front], None, Lang::En);
+        let summary = StatusSummary::of(session.project(), session.catalogue(), &[front], None, Lang::En);
         let line = summary.line(Lang::En).expect("a selected panel has context");
         assert_eq!(summary.count, 1);
         assert_eq!(summary.name.as_deref(), Some("Front"));
@@ -903,7 +903,7 @@ mod tests {
     fn a_multi_selection_reports_its_count_and_nothing_more() {
         let session = banded_session();
         let selection = [Id::new(2).expect("id"), Id::new(4).expect("id")];
-        let summary = StatusSummary::of(session.project(), session.directory(), &selection, None, Lang::En);
+        let summary = StatusSummary::of(session.project(), session.catalogue(), &selection, None, Lang::En);
         assert_eq!(summary.count, 2);
         assert_eq!(summary.line(Lang::En).as_deref(), Some("Selected: 2"));
         assert!(summary.name.is_none(), "no single name describes two nodes");
@@ -912,7 +912,7 @@ mod tests {
     #[test]
     fn an_empty_selection_has_no_context() {
         let session = banded_session();
-        let summary = StatusSummary::of(session.project(), session.directory(), &[], None, Lang::En);
+        let summary = StatusSummary::of(session.project(), session.catalogue(), &[], None, Lang::En);
         assert_eq!(summary, StatusSummary::default());
         assert_eq!(summary.line(Lang::En), None);
     }
@@ -921,13 +921,13 @@ mod tests {
     fn the_summary_warns_about_a_lock_before_a_missing_material() {
         let session = banded_session();
         let front = Id::new(2).expect("id");
-        let locked = StatusSummary::of(session.project(), session.directory(), &[front], Some(front), Lang::En);
+        let locked = StatusSummary::of(session.project(), session.catalogue(), &[front], Some(front), Lang::En);
         let warning = locked.warning.expect("a locked node warns");
         assert_eq!(warning.text, "Locked · Front");
         assert!(warning.hint.is_some(), "the chip says what unlocks it");
 
         let shelf = Id::new(4).expect("id");
-        let plain = StatusSummary::of(session.project(), session.directory(), &[shelf], None, Lang::En);
+        let plain = StatusSummary::of(session.project(), session.catalogue(), &[shelf], None, Lang::En);
         assert_eq!(plain.warning.expect("a panel without a material warns").text, "No panel material is assigned.");
 
         // The sample project's panels carry no catalogue material either, and an unlocked node with

@@ -6339,11 +6339,11 @@ fn a_board_changed_in_the_directory_reaches_the_open_scene() {
 
     // Another application writes the workshop's folder while the window is open.
     let folder =
-        harness.path.parent().expect("the settings file has a folder").join(crate::directory_watch::DIRECTORY_DIR);
+        harness.path.parent().expect("the settings file has a folder").join(crate::catalogue_watch::CATALOGUE_DIR);
     crate::test_support::write_sample_folder(&folder, testkit::millimetres(25), "Graphite oak");
     let board = testkit::sample_material_id();
     let reloaded = harness
-        .until(|app| app.tabs.active().session.directory().board(board).is_some_and(|row| row.name == "Graphite oak"));
+        .until(|app| app.tabs.active().session.catalogue().board(board).is_some_and(|row| row.name == "Graphite oak"));
     assert!(reloaded, "the window reads the new rows without a restart");
 
     harness.settle();

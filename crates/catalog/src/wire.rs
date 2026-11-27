@@ -28,7 +28,7 @@ pub const REGISTRY_VERSION: u32 = 1;
 /// The manifest schema this build writes and reads.
 pub const MANIFEST_VERSION: u32 = 1;
 /// The directory schema this build writes and reads.
-pub const DIRECTORY_VERSION: u32 = 1;
+pub const CATALOGUE_VERSION: u32 = 1;
 
 /// A package's manifest: who it is and what it calls itself.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

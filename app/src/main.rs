@@ -21,14 +21,14 @@
 
 mod area_gizmo;
 mod box_gizmo;
+/// The workshop's directory, read again when another application changes it (O5).
+mod catalogue_app;
+mod catalogue_watch;
 /// The assistant panel: the conversation the turn appends to, and the person's two modes (J7).
 mod chat;
 /// The command line: `z3l export` runs before the window exists (K3).
 mod cli;
 mod contour_gizmo;
-/// The workshop's directory, read again when another application changes it (O5).
-mod directory_app;
-mod directory_watch;
 mod document;
 mod draw_gizmo;
 mod extrude_gizmo;
@@ -281,7 +281,7 @@ enum Gesture {
 /// test's workspace is read exactly as a workshop's is.
 struct Watching {
     /// The packages a shop connects, and the rows a panel is cut from.
-    directory: directory_watch::Watch,
+    catalogue: catalogue_watch::Watch,
     /// The materials a facade is drawn with, and the pictures beside them (Y8).
     materials: materials_watch::Watch,
 }
@@ -403,14 +403,14 @@ impl App {
         settings_store: SettingsStore,
         loaded: crate::settings_store::Loaded,
     ) -> Result<Self, String> {
-        let root = settings_store.directory_root();
-        let start = directory_watch::open(root.as_deref());
-        let directory_watch = directory_watch::Watch::start(root, start.revision);
+        let root = settings_store.catalogue_root();
+        let start = catalogue_watch::open(root.as_deref());
+        let catalogue_watch = catalogue_watch::Watch::start(root, start.revision);
         let store = settings_store.materials();
         let materials = materials_watch::open(store.as_ref());
         let materials_watch = materials_watch::Watch::start(store, materials.revision);
-        let session = empty_session_with(start.directory)?.with_materials(materials.library);
-        let watching = Watching { directory: directory_watch, materials: materials_watch };
+        let session = empty_session_with(start.catalogue)?.with_materials(materials.library);
+        let watching = Watching { catalogue: catalogue_watch, materials: materials_watch };
         let mut app = Self::build(ctx, render_state, settings_store, loaded, session, watching)?;
         app.apply_channel(ctx);
         if let Some(refusal) = start.refusal {
@@ -460,13 +460,13 @@ impl App {
         // A test drives the same worker the window drives, over the folder beside its own settings
         // file. The stamp is taken now, so the folder the test wrote before it built the shell is
         // the state the shell starts from and only a later write is a reload (O5).
-        let root = settings_store.directory_root();
-        let directory = directory_watch::Watch::start(root.clone(), directory_watch::open(root.as_deref()).revision);
+        let root = settings_store.catalogue_root();
+        let directory = catalogue_watch::Watch::start(root.clone(), catalogue_watch::open(root.as_deref()).revision);
         // The library beside the test's own settings file, watched the same way the window watches
         // the workshop's: a test that replaces a picture drives the same reload path (Y8).
         let store = settings_store.materials();
         let materials = materials_watch::Watch::start(store.clone(), materials_watch::open(store.as_ref()).revision);
-        Self::build(ctx, render_state, settings_store, loaded, session, Watching { directory, materials })
+        Self::build(ctx, render_state, settings_store, loaded, session, Watching { catalogue: directory, materials })
     }
 
     /// Composes the shell around one document, one workspace and, when the window has one, its GPU.
@@ -754,15 +754,15 @@ impl App {
     /// a directory update is not an edit, and a scene that was dirty before it is dirty after it
     /// (`docs/domain/nomenclature.md` §13). A revision that could not be read keeps the rows in use
     /// and says why in the status bar.
-    fn take_directory(&mut self) {
-        while let Some(reload) = self.watching.directory.take() {
+    fn take_catalogue(&mut self) {
+        while let Some(reload) = self.watching.catalogue.take() {
             match reload {
-                directory_watch::Reload::Loaded(directory) => {
+                catalogue_watch::Reload::Loaded(directory) => {
                     for (_, document) in self.tabs.iter_mut() {
-                        document.set_directory(Arc::clone(&directory));
+                        document.set_catalogue(Arc::clone(&directory));
                     }
                 }
-                directory_watch::Reload::Refused(refusal) => {
+                catalogue_watch::Reload::Refused(refusal) => {
                     log::warn!("the workshop directory could not be read; the rows in use stay: {refusal}");
                     self.failed(refusal);
                 }
@@ -951,7 +951,7 @@ impl App {
             self.tabs.activate(id);
             return Ok(());
         }
-        let catalog = self.tabs.active().session.directory_shared();
+        let catalog = self.tabs.active().session.catalogue_shared();
         // A tab opened beside another one opens on the same shared snapshots: the directory the
         // window holds and the materials every tab is drawn with (Y8, Y7).
         let library = self.tabs.active().session.materials_shared();
@@ -965,7 +965,7 @@ impl App {
     /// Opens an empty *Untitled* scene in a new tab.
     fn new_tab(&mut self) -> Result<(), String> {
         let library = self.tabs.active().session.materials_shared();
-        let session = empty_session_with(self.tabs.active().session.directory_shared())?.with_materials(library);
+        let session = empty_session_with(self.tabs.active().session.catalogue_shared())?.with_materials(library);
         let settings = &self.settings;
         let shell = &self.shell;
         let pictures = self.settings_store.materials();
@@ -1075,7 +1075,7 @@ impl App {
 
     /// Replaces the last tab with an empty *Untitled* scene.
     fn empty_tab(&mut self, id: TabId) {
-        let directory = self.tabs.active().session.directory_shared();
+        let directory = self.tabs.active().session.catalogue_shared();
         let library = self.tabs.active().session.materials_shared();
         let pictures = self.settings_store.materials();
         let built = empty_session_with(directory).and_then(|session| {
@@ -1891,7 +1891,7 @@ impl App {
         // A directory another application finished writing is swapped in here, at the frame
         // boundary, before anything this frame derives from it: the tree, the cards, the meshes and
         // the diagnostics all read the one snapshot, and the undo history never sees it (O5).
-        self.take_directory();
+        self.take_catalogue();
         self.take_materials();
         // The file manager answers on its own schedule, so its path is taken at the same boundary
         // and becomes the open or the save the gesture would have been (ADR 0182).
@@ -2105,7 +2105,7 @@ fn main() -> eframe::Result {
         Some(code) => exit_with(code),
         None => match command {
             cli::Command::Scene(path) => run_window(Some(path)),
-            cli::Command::Directory(folder) => directory_app::run(folder),
+            cli::Command::Catalogue(folder) => catalogue_app::run(folder),
             _ => run_window(None),
         },
     }

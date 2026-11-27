@@ -180,7 +180,7 @@ impl Editor {
     /// The material every created panel takes: the catalogue's first panel material.
     fn panel_material(session: &Session) -> Result<ItemId, String> {
         session
-            .directory()
+            .catalogue()
             .boards()
             .collect::<Vec<_>>()
             .first()

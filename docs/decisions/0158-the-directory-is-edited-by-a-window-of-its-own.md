@@ -50,6 +50,11 @@ Three facts decided the shape.
 
 ## Consequences
 
+- **The screen is called the catalogue, and so is the word in the code** (O19). The window was
+  filed as a *directory*, which English reads as a folder before it reads as a list of goods — and the
+  same word already names a folder in this tree. The verb is `z3l catalogue`, the editor is
+  `ui::CatalogueEditor`, the application is `app/src/catalogue_app.rs`, and the domain type follows as
+  `catalog::Catalogue`. This file keeps its name: a decision is history.
 - A maker edits a board, saves, and the editor re-cuts the panels that name it at the next frame
   boundary, with the undo history intact. The editor never learns the folder's path: it holds one
   snapshot and one stamp.

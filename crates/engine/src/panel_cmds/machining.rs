@@ -13,7 +13,7 @@
 //! It does not do: compute the machining effects or the outline they cut — `param`
 //! owns that.
 
-use catalog::Directory;
+use catalog::Catalogue;
 use geom::Contact;
 use model::{Id, MachiningAnchor, MachiningId, MachiningKind, MachiningParams, Project};
 use schemars::JsonSchema;
@@ -68,7 +68,7 @@ fn machining_add_enabled(session: &Session, params: &Value) -> bool {
 
 fn machining_add_run(
     project: &mut Project,
-    _catalog: &Directory,
+    _catalog: &Catalogue,
     params: &Value,
     _contact: &dyn Contact,
 ) -> Result<CommandOutcome, CommandError> {
@@ -129,7 +129,7 @@ fn machining_update_enabled(session: &Session, params: &Value) -> bool {
 
 fn machining_update_run(
     project: &mut Project,
-    _catalog: &Directory,
+    _catalog: &Catalogue,
     params: &Value,
     _contact: &dyn Contact,
 ) -> Result<CommandOutcome, CommandError> {
@@ -179,7 +179,7 @@ fn machining_remove_enabled(session: &Session, params: &Value) -> bool {
 
 fn machining_remove_run(
     project: &mut Project,
-    _catalog: &Directory,
+    _catalog: &Catalogue,
     params: &Value,
     _contact: &dyn Contact,
 ) -> Result<CommandOutcome, CommandError> {
@@ -234,7 +234,7 @@ fn machining_move_enabled(session: &Session, params: &Value) -> bool {
 
 fn machining_move_run(
     project: &mut Project,
-    _catalog: &Directory,
+    _catalog: &Catalogue,
     params: &Value,
     _contact: &dyn Contact,
 ) -> Result<CommandOutcome, CommandError> {

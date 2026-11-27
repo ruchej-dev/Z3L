@@ -23,7 +23,7 @@
 
 use std::cmp::Ordering;
 
-use catalog::Directory;
+use catalog::Catalogue;
 use geom::{Contact, DVec2, DVec3, Region};
 use model::{
     ClassCode, EdgeRef, Envelope, Id, Nesting, Node, Opening, Operation, PanelNominalSize, PanelOutline, Placement,
@@ -195,7 +195,7 @@ impl Finding {
 /// rather than guessed at.
 pub fn inspect(
     project: &Project,
-    directory: &Directory,
+    directory: &Catalogue,
     profile: &WorkshopProfile,
     contact: &dyn Contact,
 ) -> Vec<Finding> {
@@ -980,7 +980,7 @@ fn resize_along(project: &Project, product: Id, id: Id, target: f64) -> Vec<Sugg
 /// grain is document data this rule reads it and drops the turn the grain forbids.
 fn sheet_fit(
     project: &Project,
-    directory: &Directory,
+    directory: &Catalogue,
     parts: &[Id],
     profile: &WorkshopProfile,
     out: &mut Vec<Finding>,

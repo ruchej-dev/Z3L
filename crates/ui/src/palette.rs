@@ -475,7 +475,7 @@ fn params_for(id: &str, session: &Session, context: &PaletteContext, lang: Lang)
         }
         PANEL_CREATE_ID => {
             let material = session
-                .directory()
+                .catalogue()
                 .boards()
                 .next()
                 .ok_or_else(|| Message::PaletteAddPanelMaterial.text(lang).to_owned())?

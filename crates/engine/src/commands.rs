@@ -1,6 +1,6 @@
 //! Command metadata, the static registry and dispatch errors.
 
-use catalog::Directory;
+use catalog::Catalogue;
 use geom::Contact;
 use model::{FillRefusal, Id, ItemId, Level, MachiningId, Project, ProjectError, Resting};
 use schemars::JsonSchema;
@@ -95,7 +95,7 @@ pub struct CommandSpec {
     label: Message,
     schema: ParamsSchema,
     enabled_fn: fn(&Session, &Value) -> bool,
-    run_fn: fn(&mut Project, &Directory, &Value, &dyn Contact) -> Result<CommandOutcome, CommandError>,
+    run_fn: fn(&mut Project, &Catalogue, &Value, &dyn Contact) -> Result<CommandOutcome, CommandError>,
     creation: Option<Creation>,
 }
 
@@ -109,7 +109,7 @@ impl CommandSpec {
         id: &'static str,
         label: Message,
         enabled_fn: fn(&Session, &Value) -> bool,
-        run_fn: fn(&mut Project, &Directory, &Value, &dyn Contact) -> Result<CommandOutcome, CommandError>,
+        run_fn: fn(&mut Project, &Catalogue, &Value, &dyn Contact) -> Result<CommandOutcome, CommandError>,
     ) -> Self {
         Self { id, label, schema: params_schema::<P>, enabled_fn, run_fn, creation: None }
     }
@@ -185,7 +185,7 @@ impl CommandSpec {
     pub(crate) fn run(
         self,
         project: &mut Project,
-        catalog: &Directory,
+        catalog: &Catalogue,
         params: &Value,
         contact: &dyn Contact,
     ) -> Result<CommandOutcome, CommandError> {

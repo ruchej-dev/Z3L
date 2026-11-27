@@ -41,7 +41,7 @@ impl Editor {
         view: toolbars::RibbonView,
     ) -> Result<toolbars::RibbonOutcome, String> {
         self.retain_creation_parent(session.project());
-        let has_panel_material = !session.directory().boards().collect::<Vec<_>>().is_empty();
+        let has_panel_material = !session.catalogue().boards().collect::<Vec<_>>().is_empty();
         let selected = self.selection.primary();
         let selected_path = selected.and_then(|id| session.project().object_path(id).ok()).map(Path::is_closed);
         let selected_ring = selected.is_some_and(|id| engine::is_contour_operand(session.project(), id));

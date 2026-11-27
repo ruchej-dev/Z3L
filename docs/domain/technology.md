@@ -13,7 +13,7 @@ the body is drawn undrilled.
 
 Related documents:
 
-- [Nomenclature directory](nomenclature.md) — items, kinds, part documents and instances.
+- [Nomenclature catalogue](nomenclature.md) — items, kinds, part documents and instances.
 - [Panels and edge banding](panels.md) — the panel and its machining list.
 - [Scene document](document.md) — the file a machining record lives in.
 - [Order package](order-export.md) — the frozen copy that carries the resulting programs.
@@ -29,7 +29,7 @@ Related decisions: [0045](../decisions/0045-machining-is-an-ordered-list-of-anch
 | | Where it comes from | Where it lives | Rebuilt when |
 |---|---|---|---|
 | **Authored** | a person draws it on the panel: a cutout, a groove, a contour milling | the document, the panel's machining list | the panel or the record changes |
-| **Derived** | hardware: a hinge's cup bore, a runner's screw holes, a shelf pin | nowhere; computed on demand and cached | the panel, the instance placements or the directory revision change |
+| **Derived** | hardware: a hinge's cup bore, a runner's screw holes, a shelf pin | nowhere; computed on demand and cached | the panel, the instance placements or the catalogue revision change |
 
 The split is the reason a panel has no drilling parameter: a hole belongs to the thing that makes
 it, and a panel that stored its own holes would disagree with the hardware the moment a hinge model
@@ -66,7 +66,7 @@ The rule:
    through mark, and the id of the object that caused it;
 4. the hole list is ordered by panel-local coordinates, so two builds produce the same output and a
    report diff is readable;
-5. the result is cached by `(panel revision, ordered instance placements, directory revision)` —
+5. the result is cached by `(panel revision, ordered instance placements, catalogue revision)` —
    a frame never computes it, and an untouched cabinet never recomputes it.
 
 A crossing that is degenerate — tangent, grazing the face, a diameter larger than the panel — is a
@@ -88,7 +88,7 @@ change the shape?*
 | groove, kerf | width, depth | selected at post-processing from the park |
 | drilled hole | diameter, depth (from the drilling object) | selected at post-processing |
 
-- A stored cutter that is no longer in the directory is a diagnostic that names the tool; the last
+- A stored cutter that is no longer in the catalogue is a diagnostic that names the tool; the last
   resolved offset is the fallback, so the panel still draws and the report says what it lost.
 - A groove whose width no tool in the park can cut is a **refusal with the width in the sentence**;
   the program never widens or narrows a cut to fit a tool.
@@ -133,7 +133,7 @@ granted, one shared evaluator serves prototypes, selection and rules rather than
 
 One derived hole list per panel, computed once per revision: the report counts holes, the drawing
 places them, the program orders them. They cannot disagree, because they read one value. The order
-package is the frozen copy: it names the directory revision, the part hashes and the tool each
+package is the frozen copy: it names the catalogue revision, the part hashes and the tool each
 operation used, and it does not move after it is written (ADR 0120).
 
 ## 8. Open questions
@@ -163,5 +163,5 @@ operation used, and it does not move after it is written (ADR 0120).
   thickness outside the table's axes is a refusal naming the axis;
 - a hinge table answers with the plate the supplier's table names, and an uncovered overlay is a
   refusal; the card names the table and its package;
-- a cutter that leaves the directory yields a diagnostic on its panels and keeps the last offsets;
-- the directory revision changes and the hole list of an untouched panel is not recomputed.
+- a cutter that leaves the catalogue yields a diagnostic on its panels and keeps the last offsets;
+- the catalogue revision changes and the hole list of an untouched panel is not recomputed.

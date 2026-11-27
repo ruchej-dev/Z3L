@@ -21,7 +21,7 @@ use std::fmt;
 
 use model::ItemId;
 
-use crate::directory::Directory;
+use crate::catalogue::Catalogue;
 use crate::error::CatalogError;
 use crate::item::NomenclatureItem;
 use crate::kind::{KindCode, Trait};
@@ -166,7 +166,7 @@ impl Selection {
     }
 }
 
-impl Directory {
+impl Catalogue {
     /// Resolves the record that fills `slot` for `anchor`, walking the six steps of §10.
     ///
     /// `choice` is the person's explicit pick for this anchor and slot, read by the caller from the
@@ -246,7 +246,7 @@ impl Directory {
 }
 
 /// Whether `item` may fill `slot`: its kind, the slot's traits and its own archive flag.
-fn fits(item: &NomenclatureItem, slot: &Slot, directory: &Directory) -> bool {
+fn fits(item: &NomenclatureItem, slot: &Slot, directory: &Catalogue) -> bool {
     let Some(kind) = directory.kinds().get(item.kind()) else {
         return false;
     };
@@ -258,7 +258,7 @@ fn fits(item: &NomenclatureItem, slot: &Slot, directory: &Directory) -> bool {
 /// Distance is measured in ranks, so a family whose sample sits at rank 2 answers rank 3 before rank 9.
 /// A family with no sample is read by rank alone, and an unranked member comes last: the package said
 /// nothing about where it stands.
-fn nearest_rank(directory: &Directory, members: Vec<&NomenclatureItem>) -> Option<ItemId> {
+fn nearest_rank(directory: &Catalogue, members: Vec<&NomenclatureItem>) -> Option<ItemId> {
     let sample = members
         .first()
         .and_then(|item| item.family())
@@ -337,7 +337,7 @@ mod tests {
     /// `oak` (code 1) is read against its plug at rank 4 and holds a corpus, a near plug at rank 4 and a
     /// far one at rank 30; `white` (code 2) holds a corpus and one plug; `walnut` (code 3) holds a corpus
     /// and no plug at all, and optionally names the record that stands in for it.
-    fn directory(fallback: Option<u32>) -> Directory {
+    fn directory(fallback: Option<u32>) -> Catalogue {
         let properties = PropertyRegistry::new([
             Property::new(
                 code(1),
@@ -376,7 +376,7 @@ mod tests {
             }
             row
         };
-        Directory::new(
+        Catalogue::new(
             [
                 corpus(100, "Oak corpus", 1),
                 corpus(101, "White corpus", 2),

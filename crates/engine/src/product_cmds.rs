@@ -7,7 +7,7 @@
 //! a frame and opening it are one act for every door (ADR 0100). `product.envelope.set` edits the box
 //! and never a child size: the content bounds of the parts are derived when asked and never stored.
 
-use catalog::Directory;
+use catalog::Catalogue;
 use geom::Contact;
 use model::{ClassCode, Envelope, Id, Placement, Project};
 use schemars::JsonSchema;
@@ -78,7 +78,7 @@ fn product_create_enabled(session: &Session, params: &Value) -> bool {
 
 fn product_create_run(
     project: &mut Project,
-    _catalog: &Directory,
+    _catalog: &Catalogue,
     params: &Value,
     _contact: &dyn Contact,
 ) -> Result<CommandOutcome, CommandError> {
@@ -122,7 +122,7 @@ fn product_envelope_set_enabled(session: &Session, params: &Value) -> bool {
 
 fn product_envelope_set_run(
     project: &mut Project,
-    _catalog: &Directory,
+    _catalog: &Catalogue,
     params: &Value,
     _contact: &dyn Contact,
 ) -> Result<CommandOutcome, CommandError> {

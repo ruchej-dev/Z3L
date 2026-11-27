@@ -6,7 +6,7 @@ use std::fmt;
 use model::{ItemId, MaterialRef};
 use serde::{Deserialize, Serialize};
 
-use crate::directory::Directory;
+use crate::catalogue::Catalogue;
 use crate::error::CatalogError;
 use crate::kind::KindCode;
 use crate::property::{PropertyCode, PropertySet};
@@ -248,7 +248,7 @@ impl NomenclatureItem {
     /// A package's reader hands every row through this: an unknown kind, an unknown property, a
     /// missing required property, a property the kind does not accept, a value outside its range and
     /// a repeated foreign system are each refused with the row named.
-    pub fn check(&self, directory: &Directory) -> Result<(), CatalogError> {
+    pub fn check(&self, directory: &Catalogue) -> Result<(), CatalogError> {
         let kind =
             directory.kinds().get(self.kind).ok_or(CatalogError::UnknownKind { item: self.id, kind: self.kind })?;
         for code in self.props.keys() {

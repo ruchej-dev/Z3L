@@ -361,7 +361,7 @@ pub fn empty_session() -> Result<Session, String> {
 /// A new tab takes the snapshot the workspace is on instead of reading the folder again: the folder
 /// is watched off the frame path, and a second read here would give the tab rows the window has
 /// already replaced.
-pub fn empty_session_with(directory: impl Into<std::sync::Arc<catalog::Directory>>) -> Result<Session, String> {
+pub fn empty_session_with(directory: impl Into<std::sync::Arc<catalog::Catalogue>>) -> Result<Session, String> {
     let root = Container::new(id(1)?, "Scene", Placement::IDENTITY, Vec::new());
     let project = Project::new(root).map_err(describe)?;
     Ok(Session::with_directory(project, directory).with_contact(contact_engine()))
@@ -381,21 +381,21 @@ pub fn contact_engine() -> Arc<dyn geom::Contact> {
 /// The shell reads `nomenclature/` beside `settings.json`, so a workshop's directory replaces the
 /// starter rows without a rebuild, and a failure is reported rather than swallowed: the editor keeps
 /// working on the starter package and says which file was refused (`docs/domain/nomenclature.md`
-/// §13). A caller that watches the folder — the window — reads it through `directory_watch`
+/// §13). A caller that watches the folder — the window — reads it through `catalogue_watch`
 /// instead and keeps the refusal for the status bar; this one is the command line's and the
 /// fixtures' way in.
-pub fn default_catalog() -> Result<catalog::Directory, String> {
+pub fn default_catalog() -> Result<catalog::Catalogue, String> {
     // A test never reads the machine's folder: one `nomenclature/` beside `settings.json` would change
     // what a fixture builds, so the starter rows are the only directory a test opens.
     if cfg!(test) {
-        return catalog::default_directory().map_err(describe);
+        return catalog::default_catalogue().map_err(describe);
     }
-    let root = crate::settings_store::config_dir().map(|folder| folder.join(crate::directory_watch::DIRECTORY_DIR));
-    let start = crate::directory_watch::open(root.as_deref());
+    let root = crate::settings_store::config_dir().map(|folder| folder.join(crate::catalogue_watch::CATALOGUE_DIR));
+    let start = crate::catalogue_watch::open(root.as_deref());
     if let Some(refusal) = &start.refusal {
         log::warn!("the workshop directory could not be read; the starter rows are in use: {refusal}");
     }
-    Ok(start.directory)
+    Ok(start.catalogue)
 }
 
 /// Evaluates a constructive object into world-space drawables and product envelopes.
@@ -1008,7 +1008,7 @@ mod tests {
         // The two back constructions are two rows and not two numbers in code: an applied or grooved
         // back is cut from the 4 mm sheet, an inset one from the 18 mm carcass board, and both panels
         // store the same fallback — so the resolved planes come from the catalogue alone.
-        let directory = catalog::default_directory().expect("the starter package");
+        let directory = catalog::default_catalogue().expect("the starter package");
         let root = Container::new(id(1).expect("id"), "Root", Placement::IDENTITY, Vec::new());
         let mut project = Project::new(root).expect("project");
         let root = project.root().id();
@@ -1326,7 +1326,7 @@ mod tests {
     #[test]
     fn the_demo_materials_resolve_from_the_catalogue() {
         let session = demo_session().expect("the demo session");
-        let catalog = session.directory();
+        let catalog = session.catalogue();
         let mut panel_materials = Vec::new();
         let mut panels = Vec::new();
         panels_in(session.project().root().children(), &mut panels);
@@ -1383,7 +1383,7 @@ mod tests {
         let before = evaluate(&mut cache, &mut kernel, &session, &ViewFlags::default(), None).expect("the frame");
         assert_eq!(top_of(&before, changed), 18.0, "the fixture board is 18 mm");
 
-        session.set_directory(std::sync::Arc::new(testkit::sample_catalog_with_thickness(
+        session.set_catalogue(std::sync::Arc::new(testkit::sample_catalog_with_thickness(
             millimetres(25).expect("25 mm"),
         )));
         let after = evaluate(&mut cache, &mut kernel, &session, &ViewFlags::default(), None).expect("the frame");
@@ -1404,7 +1404,7 @@ mod tests {
         assert!(session.project().root().children().is_empty(), "a new document has no object");
         assert!(!session.is_dirty(), "opening a document is not an edit");
         assert!(
-            !session.directory().boards().collect::<Vec<_>>().is_empty(),
+            !session.catalogue().boards().collect::<Vec<_>>().is_empty(),
             "the default materials stay: a panel needs one to be created"
         );
     }

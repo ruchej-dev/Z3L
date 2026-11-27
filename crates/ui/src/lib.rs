@@ -18,13 +18,13 @@
 mod area;
 mod box_tool;
 mod camera_card;
+mod catalogue;
 mod class_picker;
 mod command;
 mod container_card;
 mod contour_edit;
 mod contour_grips;
 mod coords;
-mod directory;
 pub mod display;
 mod distance;
 mod draw;
@@ -68,9 +68,9 @@ mod void;
 
 pub use area::{Area, AreaRefusal};
 pub use box_tool::{BoxBase, BoxDraft, BoxDraftError, MIN_BOX_HEIGHT_MM};
+pub use catalogue::CatalogueEditor;
 pub use contour_edit::{ContourDraft, ContourEdit, ContourTarget};
 pub use contour_grips::{ContourGrip, GripNumber, GripValue};
-pub use directory::DirectoryEditor;
 pub use distance::{DistanceFields, DistanceOutcome, DistanceRefusal, Distances, FieldPlacement, Side};
 pub use draw::{DrawDraft, DrawDraftError, DrawIntent, DrawTool, DrawnNode};
 pub use draw_fields::{PointRow, PointState, Reference, SketchAngle, XEnd, field_row, sketch_angle};

@@ -166,7 +166,7 @@ the shop's own system behind its API ([0031](../decisions/0031-external-resource
 | Artefact | Owner | Form | Today | At a factory | Changes |
 |---|---|---|---|---|---|
 | Class registry | the product | Rust table, compiled in | `crates/model/src/class.rs` | same; a private group would need it as a loaded resource (`furntypes.md` §9, open) | with a release |
-| Workshop standards | the workshop | versioned JSON, validated on load, domain units | proposed beside the workspace settings (`app/src/settings_store.rs` uses the OS config directory) | the shop's resource system behind an API, read-through cache | often, no build |
+| Workshop standards | the workshop | versioned JSON, validated on load, domain units | proposed beside the workspace settings (`app/src/settings_store.rs` uses the OS config catalogue) | the shop's resource system behind an API, read-through cache | often, no build |
 | Prototype library | the workshop | versioned JSON per prototype, closed step vocabulary | — | a folder in the workspace, or the resource system behind an API | constantly, no build |
 | The document `.z3l` | the job | materialised geometry + `prototype.id/version/parameters` | — | — | never holds the knowledge |
 
@@ -608,7 +608,7 @@ A task can be filed when all five hold:
 3. the open questions that change its shape are answered, not guessed;
 4. the plan is free: `state=idle`, no `[~]` task, no other session's `SESSION.md`;
 5. the task fits one session, its `Done:` is checkable without a window, and every `files:` path
-   exists (a directory when the task creates a file).
+   exists (a catalogue when the task creates a file).
 
 ### 18.2 Ready, blocked, or waiting for code
 
