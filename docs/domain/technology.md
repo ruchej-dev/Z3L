@@ -11,6 +11,13 @@ own material and the evaluation cache keys the result by the panel, its placemen
 document and the instance that places it — is not in the program yet, so no scene drills a panel, and
 the body is drawn undrilled.
 
+The placement rules are tables already: a package carries them as `rules/<id>.json`, its manifest
+names every one, and the directory checks completeness and overlap when it loads — a gap is a refusal
+naming the axis and the value (`crates/catalog/src/rule.rs`, ADR 0260). A table answers by its axes'
+values, the item → prototype → standard chain names which table answered, and a fastener pattern
+yields its positions from the panel's own span. What an answer *does* — the instances and the
+machining it causes, as one undo entry — waits for the part document (§3) and the operations (§8.5).
+
 Related documents:
 
 - [Nomenclature catalogue](nomenclature.md) — items, kinds, part documents and instances.
@@ -107,14 +114,16 @@ Two families, because they are two different things a workshop knows:
 
 Both are `RuleTable` records:
 
-- **axes**: a property (or a derived measure such as panel thickness), with a kind — a value, a
-  range, or a step;
-- **cells**: a key per axis and a result: a length, a slug, an `ItemId`, or a set of positions;
+- **axes**: a property (or a derived measure such as panel thickness), held as a closed list of
+  values, a grid whose ends are on it, or a continuous range a cell spans half-open;
+- **cells**: a key per axis and the values the table's own `result` declares — a length, a number, a
+  count, a slug of a declared list, an `ItemId`, or a set of positions;
 - **validation on load**: a table that leaves a combination uncovered is refused naming the axis and
   the value; two cells claiming one combination are refused too; a cell whose result is an unknown
   slug or an absent item is refused;
-- **precedence**: the item's own table, then the prototype's, then the workshop standard's — and the
-  card shows which table answered and from which package;
+- **precedence**: the item's own table, then the prototype's, then the workshop standard's, matched
+  on the rule a table answers — and the card shows which table answered (the package's name is the
+  loader's, because the directory keeps no package names);
 - **one result, one command**: applying a table produces the hardware instances and the machining it
   causes as one undo entry, with the reason visible in the panel card.
 
@@ -160,8 +169,8 @@ operation used, and it does not move after it is written (ADR 0120).
 - the same hinge on two doors shares one resolved part and one mesh — waits for the instance node;
 - a hole list is stable and ordered across two builds, and an untouched panel is not derived again;
 - a fastener pattern on a side panel produces the expected positions for system 32, and a panel
-  thickness outside the table's axes is a refusal naming the axis;
+  thickness outside the table's axes is a refusal naming the axis (`rule.rs`, `starter.rs`);
 - a hinge table answers with the plate the supplier's table names, and an uncovered overlay is a
-  refusal; the card names the table and its package;
+  refusal naming the axis and the value (`rule.rs`); the card that names the table is O23's;
 - a cutter that leaves the catalogue yields a diagnostic on its panels and keeps the last offsets;
 - the catalogue revision changes and the hole list of an untouched panel is not recomputed.

@@ -15,6 +15,7 @@ use std::collections::BTreeMap;
 
 use model::{ItemId, MaterialRef};
 use serde::{Deserialize, Serialize};
+use units::Length;
 
 use crate::error::CatalogError;
 use crate::family::{Family, FamilyCode};
@@ -22,6 +23,10 @@ use crate::folder::Folder;
 use crate::item::{ExternalKey, ExternalSystemId, NomenclatureItem};
 use crate::kind::{Kind, KindCode, Trait};
 use crate::property::{Date, Property, PropertyCode, PropertyType, PropertyValue};
+use crate::rule::{
+    AxisDomain, AxisKey, AxisType, AxisValue, FieldType, Pattern, PatternCount, RuleAxis, RuleCell, RuleFamily,
+    RuleField, RuleOwner, RuleTable, RuleTableParts, RuleValue,
+};
 use crate::set::{Set, SetEntry};
 use crate::slug::Slug;
 use crate::unit::Unit;
@@ -29,7 +34,11 @@ use crate::unit::Unit;
 /// The registry schema this build writes and reads.
 pub const REGISTRY_VERSION: u32 = 2;
 /// The manifest schema this build writes and reads.
-pub const MANIFEST_VERSION: u32 = 1;
+///
+/// Schema 2 adds the rule tables a package carries to the manifest (`§12`): a table is named by the
+/// package that owns it, and a table a reader finds in `rules/` and the manifest does not list is a
+/// mistake in the package rather than a row to ignore.
+pub const MANIFEST_VERSION: u32 = 2;
 /// The directory schema this build writes and reads.
 pub const CATALOGUE_VERSION: u32 = 1;
 
@@ -53,6 +62,9 @@ pub struct ManifestWire {
     /// instead of resolving a record through a row that changed under it (`§12`, `§16`).
     #[serde(default)]
     pub requires: Vec<RequiresWire>,
+    /// The rule tables the package carries, by the id each one's file is named after (`§12`).
+    #[serde(default)]
+    pub rules: Vec<String>,
 }
 
 /// One package this one depends on, in written form.
@@ -301,6 +313,389 @@ impl OverlayWire {
     }
 }
 
+/// The schema of a rule table file: one version per layout, refused when it is not this build's.
+pub const RULE_VERSION: u32 = 1;
+
+/// A placement rule as a package writes it (`docs/domain/technology.md` §5).
+///
+/// A table is a closed lookup and nothing more: typed axes, one answer per cell, no expression. The
+/// loader checks completeness and overlap once, so a consumer never asks whether a combination is
+/// answered.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RuleTableWire {
+    /// The schema of this file.
+    pub version: u32,
+    /// The table's id: its file name and its identity in the directory.
+    pub id: String,
+    /// The rule it answers. The item's, the prototype's and the standard's tables of one rule form a
+    /// chain, and the first owner that has one answers.
+    pub rule: String,
+    /// The name a person reads.
+    pub label: String,
+    /// Which family of rule it is.
+    pub family: RuleFamily,
+    /// Who owns it.
+    pub owner: RuleOwnerWire,
+    /// What a cell keys on, in the order a cell writes its keys.
+    pub axes: Vec<RuleAxisWire>,
+    /// What a cell answers.
+    pub result: Vec<RuleFieldWire>,
+    /// The answers themselves.
+    #[serde(default)]
+    pub cells: Vec<RuleCellWire>,
+}
+
+/// Who a table belongs to, in written form.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
+pub enum RuleOwnerWire {
+    /// The workshop's own pattern, the fallback of the chain.
+    Standard,
+    /// The record the table belongs to.
+    Item {
+        /// The record's id.
+        id: ItemId,
+    },
+    /// A prototype, by the slug the library will carry.
+    Prototype {
+        /// The slug.
+        slug: String,
+    },
+}
+
+/// One axis of a table, in written form.
+///
+/// A value is written the way a property value is: a length in micrometres, an integer in the base of
+/// its quantity, or a slug, as the axis's `type` says (`§5.4`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
+pub enum RuleAxisWire {
+    /// A closed list of values.
+    Values {
+        /// The quantity's slug.
+        key: String,
+        /// What the values are read as.
+        #[serde(rename = "type")]
+        ty: AxisType,
+        /// The values, in any order: the table sorts them.
+        values: Vec<AxisValueWire>,
+    },
+    /// A grid whose ends are both on it.
+    Steps {
+        /// The quantity's slug.
+        key: String,
+        /// What the numbers are read as.
+        #[serde(rename = "type")]
+        ty: AxisType,
+        /// The first position, in the type's base integer.
+        min: i64,
+        /// The last position, on the grid.
+        max: i64,
+        /// The distance between two positions.
+        step: i64,
+    },
+    /// A continuous interval, `min..max`.
+    Range {
+        /// The quantity's slug.
+        key: String,
+        /// What the numbers are read as.
+        #[serde(rename = "type")]
+        ty: AxisType,
+        /// The first value, included.
+        min: i64,
+        /// The end, not included.
+        max: i64,
+    },
+}
+
+/// One axis value, in written form: a number or a word.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum AxisValueWire {
+    /// A length in micrometres or an integer, as the axis's type says.
+    Number(i64),
+    /// One slug of a closed list.
+    Slug(String),
+}
+
+/// One result field, in written form.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RuleFieldWire {
+    /// The field's slug.
+    pub key: String,
+    /// What kind of value it carries.
+    #[serde(rename = "type")]
+    pub ty: FieldType,
+    /// Whether every cell has to answer it.
+    #[serde(default)]
+    pub required: bool,
+    /// The closed list a slug field answers.
+    #[serde(default)]
+    pub values: Vec<String>,
+}
+
+/// One cell, in written form.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RuleCellWire {
+    /// One key per axis, in the table's axis order.
+    pub keys: Vec<AxisKeyWire>,
+    /// The answers, by result field.
+    #[serde(default)]
+    pub result: BTreeMap<String, RuleValueWire>,
+}
+
+/// One key of a cell: a value or a span of them.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum AxisKeyWire {
+    /// One value.
+    Point(AxisValueWire),
+    /// A span: inclusive on a list or a grid, half-open on a range.
+    Span(RuleSpanWire),
+}
+
+/// A span of axis values, in written form.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RuleSpanWire {
+    /// The first value.
+    pub from: AxisValueWire,
+    /// The last value, or the first one outside the span on a range.
+    pub to: AxisValueWire,
+}
+
+/// One answer of a cell, in written form.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum RuleValueWire {
+    /// A length in micrometres, an integer or a count, as the field's type says.
+    Number(i64),
+    /// A slug or a record id, as the field's type says.
+    Text(String),
+    /// A set of positions.
+    Positions(PatternWire),
+}
+
+/// A fastener pattern, in written form.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PatternWire {
+    /// The distance between two positions, in micrometres.
+    pub pitch: i64,
+    /// The distance from the edge to the first position, in micrometres.
+    pub setback: i64,
+    /// The least distance the last position keeps from the far edge, in micrometres.
+    #[serde(default)]
+    pub min_corner: i64,
+    /// How many positions the row has.
+    pub count: PatternCountWire,
+}
+
+/// How many positions a pattern yields, in written form.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
+pub enum PatternCountWire {
+    /// A count the table names.
+    Fixed {
+        /// How many.
+        count: u32,
+    },
+    /// As many as fit between the setback and the far edge.
+    Fit,
+}
+
+impl RuleTableWire {
+    /// The table, with its axes, its results and its cells read as typed values.
+    ///
+    /// The shape is checked by [`RuleTable::new`]; this only turns the written form into the typed
+    /// one, refusing a value the axis or the result cannot read.
+    pub fn to_table(&self) -> Result<RuleTable, CatalogError> {
+        let table = self.id.clone();
+        let fields = self.result.iter().map(RuleFieldWire::to_field).collect::<Result<Vec<_>, _>>()?;
+        let mut axes = Vec::with_capacity(self.axes.len());
+        for axis in &self.axes {
+            axes.push(axis.to_axis(&table)?);
+        }
+        let mut cells = Vec::with_capacity(self.cells.len());
+        for (number, cell) in self.cells.iter().enumerate() {
+            let cell_number = number.saturating_add(1);
+            if cell.keys.len() != axes.len() {
+                return Err(CatalogError::RuleKeyCount {
+                    table,
+                    cell: cell_number,
+                    keys: cell.keys.len(),
+                    axes: axes.len(),
+                });
+            }
+            let mut keys = Vec::with_capacity(cell.keys.len());
+            for (axis, key) in axes.iter().zip(&cell.keys) {
+                keys.push(key.to_key(axis, &table)?);
+            }
+            let mut values = BTreeMap::new();
+            for (key, value) in &cell.result {
+                let Some(field) = fields.iter().find(|field| field.key().as_str() == key) else {
+                    return Err(CatalogError::RuleUnknownField { table, cell: cell_number, field: key.clone() });
+                };
+                values.insert(field.key().clone(), value.to_value(field, &table)?);
+            }
+            cells.push(RuleCell::new(keys, values));
+        }
+        RuleTable::new(RuleTableParts {
+            id: Slug::new(self.id.clone())?,
+            label: self.label.clone(),
+            family: self.family,
+            rule: Slug::new(self.rule.clone())?,
+            owner: self.owner.to_owner()?,
+            axes,
+            fields,
+            cells,
+        })
+    }
+}
+
+impl RuleOwnerWire {
+    /// The owner, with a prototype's slug checked.
+    fn to_owner(&self) -> Result<RuleOwner, CatalogError> {
+        Ok(match self {
+            Self::Standard => RuleOwner::Standard,
+            Self::Item { id } => RuleOwner::Item(*id),
+            Self::Prototype { slug } => RuleOwner::Prototype(Slug::new(slug.clone())?),
+        })
+    }
+}
+
+impl RuleAxisWire {
+    /// The axis, with its values read as the type they declare.
+    fn to_axis(&self, table: &str) -> Result<RuleAxis, CatalogError> {
+        let (key, ty, domain) = match self {
+            Self::Values { key, ty, values } => {
+                let read = values.iter().map(|value| value.to_value(*ty, table, key)).collect::<Result<Vec<_>, _>>()?;
+                (key, *ty, AxisDomain::Values(read))
+            }
+            Self::Steps { key, ty, min, max, step } => {
+                (key, *ty, AxisDomain::Steps { min: *min, max: *max, step: *step })
+            }
+            Self::Range { key, ty, min, max } => (key, *ty, AxisDomain::Range { min: *min, max: *max }),
+        };
+        Ok(RuleAxis::of(Slug::new(key.clone())?, ty, domain))
+    }
+}
+
+impl AxisValueWire {
+    /// The value, read as the axis's or the closure's type.
+    fn to_value(&self, ty: AxisType, table: &str, axis: &str) -> Result<AxisValue, CatalogError> {
+        let refused =
+            |reason: String| CatalogError::RuleAxis { table: table.to_owned(), axis: axis.to_owned(), reason };
+        match (ty, self) {
+            (AxisType::Length, Self::Number(number)) => Ok(AxisValue::Length(Length::from_micrometres(*number))),
+            (AxisType::Number, Self::Number(number)) => Ok(AxisValue::Number(*number)),
+            (AxisType::Slug, Self::Slug(text)) => {
+                Slug::new(text.clone()).map(AxisValue::Slug).map_err(|error| refused(error.to_string()))
+            }
+            (ty, value) => Err(refused(format!(
+                "the axis is read as {} and the value `{}` is {}",
+                ty.name(),
+                value.text(),
+                value.kind()
+            ))),
+        }
+    }
+
+    /// The value in the words a refusal uses.
+    fn text(&self) -> String {
+        match self {
+            Self::Number(number) => number.to_string(),
+            Self::Slug(text) => text.clone(),
+        }
+    }
+
+    /// What the written value is, for a refusal that got the type wrong.
+    const fn kind(&self) -> &'static str {
+        match self {
+            Self::Number(_) => "a number",
+            Self::Slug(_) => "a word",
+        }
+    }
+}
+
+impl AxisKeyWire {
+    /// The key, with its values read on the axis it keys.
+    fn to_key(&self, axis: &RuleAxis, table: &str) -> Result<AxisKey, CatalogError> {
+        let name = axis.key().as_str();
+        match self {
+            Self::Point(value) => Ok(AxisKey::point(value.to_value(axis.ty(), table, name)?)),
+            Self::Span(span) => Ok(AxisKey::span(
+                span.from.to_value(axis.ty(), table, name)?,
+                span.to.to_value(axis.ty(), table, name)?,
+            )),
+        }
+    }
+}
+
+impl RuleFieldWire {
+    /// The result field, with its closed list read as slugs.
+    fn to_field(&self) -> Result<RuleField, CatalogError> {
+        let mut field = RuleField::new(Slug::new(self.key.clone())?, self.ty, self.required);
+        let mut values = Vec::with_capacity(self.values.len());
+        for value in &self.values {
+            values.push(Slug::new(value.clone())?);
+        }
+        field = field.with_values(values);
+        Ok(field)
+    }
+}
+
+impl RuleValueWire {
+    /// The value, read as the result's type.
+    fn to_value(&self, field: &RuleField, table: &str) -> Result<RuleValue, CatalogError> {
+        let field_key = field.key().to_string();
+        let refused =
+            |reason: String| CatalogError::RuleValue { table: table.to_owned(), field: field_key.clone(), reason };
+        match (field.ty(), self) {
+            (FieldType::Length, Self::Number(number)) => Ok(RuleValue::Length(Length::from_micrometres(*number))),
+            (FieldType::Number, Self::Number(number)) => Ok(RuleValue::Number(*number)),
+            (FieldType::Count, Self::Number(number)) => u64::try_from(*number)
+                .map(RuleValue::Count)
+                .map_err(|_| refused("a count cannot be negative".to_owned())),
+            (FieldType::Slug, Self::Text(text)) => {
+                Slug::new(text.clone()).map(RuleValue::Slug).map_err(|error| refused(error.to_string()))
+            }
+            (FieldType::Item, Self::Text(text)) => {
+                ItemId::try_from(text.clone()).map(RuleValue::Item).map_err(|error| refused(error.to_string()))
+            }
+            (FieldType::Positions, Self::Positions(pattern)) => Ok(RuleValue::Positions(pattern.to_pattern())),
+            (ty, value) => Err(refused(format!("the cell writes {} and the result is {}", value.kind(), ty.name()))),
+        }
+    }
+
+    /// What the written value is, for a refusal that got the type wrong.
+    const fn kind(&self) -> &'static str {
+        match self {
+            Self::Number(_) => "a number",
+            Self::Text(_) => "a word",
+            Self::Positions(_) => "a set of positions",
+        }
+    }
+}
+
+impl PatternWire {
+    /// The pattern, with its lengths read as micrometres.
+    fn to_pattern(&self) -> Pattern {
+        Pattern::new(
+            Length::from_micrometres(self.pitch),
+            Length::from_micrometres(self.setback),
+            Length::from_micrometres(self.min_corner),
+            match self.count {
+                PatternCountWire::Fixed { count } => PatternCount::Fixed(count),
+                PatternCountWire::Fit => PatternCount::Fit,
+            },
+        )
+    }
+}
+
 /// One foreign system, in written form.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -370,7 +765,14 @@ pub struct ItemWire {
 impl ManifestWire {
     /// The manifest of a package with `id` and `name`.
     pub fn new(id: u32, name: &str) -> Self {
-        Self { version: MANIFEST_VERSION, id, name: name.to_owned(), package_version: 1, requires: Vec::new() }
+        Self {
+            version: MANIFEST_VERSION,
+            id,
+            name: name.to_owned(),
+            package_version: 1,
+            requires: Vec::new(),
+            rules: Vec::new(),
+        }
     }
 }
 

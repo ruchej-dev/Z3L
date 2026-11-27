@@ -423,4 +423,244 @@ pub enum CatalogError {
         /// The date as it was written.
         text: String,
     },
+    /// A rule table id is claimed twice.
+    #[error("rule table `{id}` is declared twice; a table has one id")]
+    DuplicateRule {
+        /// The id both tables wrote.
+        id: String,
+    },
+    /// Two tables answer one rule for one owner, so the chain cannot pick.
+    #[error("two rule tables answer `{rule}` for {owner}; one rule has one table per owner")]
+    RuleOwnerClaimed {
+        /// The rule both tables answer.
+        rule: String,
+        /// The owner they share, in the words a person reads.
+        owner: String,
+    },
+    /// A rule table declares no axis.
+    #[error("rule table `{table}` declares no axis; a table is a lookup over at least one quantity")]
+    RuleAxes {
+        /// The table.
+        table: String,
+    },
+    /// A rule table declares more axes than a lookup may have.
+    #[error("rule table `{table}` declares {count} axes; the limit is {limit}")]
+    RuleTooManyAxes {
+        /// The table.
+        table: String,
+        /// How many axes it declared.
+        count: usize,
+        /// The limit.
+        limit: usize,
+    },
+    /// Two axes of one table share a key.
+    #[error("rule table `{table}` names axis `{axis}` twice; a table has one row per quantity")]
+    RuleDuplicateAxis {
+        /// The table.
+        table: String,
+        /// The key both axes wrote.
+        axis: String,
+    },
+    /// An axis whose declared domain cannot be read.
+    #[error("rule table `{table}`, axis `{axis}`: {reason}")]
+    RuleAxis {
+        /// The table.
+        table: String,
+        /// The axis.
+        axis: String,
+        /// What is wrong with it, in one sentence.
+        reason: String,
+    },
+    /// A rule table declares no result field.
+    #[error("rule table `{table}` declares no result; a cell has to answer something")]
+    RuleFields {
+        /// The table.
+        table: String,
+    },
+    /// A rule table declares more result fields than a cell may carry.
+    #[error("rule table `{table}` declares {count} results; the limit is {limit}")]
+    RuleTooManyFields {
+        /// The table.
+        table: String,
+        /// How many results it declared.
+        count: usize,
+        /// The limit.
+        limit: usize,
+    },
+    /// Two result fields of one table share a key.
+    #[error("rule table `{table}` names result `{field}` twice; a cell answers one value per result")]
+    RuleDuplicateField {
+        /// The table.
+        table: String,
+        /// The key both fields wrote.
+        field: String,
+    },
+    /// A result field's declaration contradicts its own type.
+    #[error("rule table `{table}`, result `{field}`: {reason}")]
+    RuleField {
+        /// The table.
+        table: String,
+        /// The result field.
+        field: String,
+        /// What is wrong with it, in one sentence.
+        reason: String,
+    },
+    /// A rule table declares no cell.
+    #[error("rule table `{table}` declares no cell; a lookup needs one answer per combination")]
+    RuleCells {
+        /// The table.
+        table: String,
+    },
+    /// A rule table declares more cells than a lookup may hold.
+    #[error("rule table `{table}` declares {count} cells; the limit is {limit}")]
+    RuleTooManyCells {
+        /// The table.
+        table: String,
+        /// How many cells it declared.
+        count: usize,
+        /// The limit.
+        limit: usize,
+    },
+    /// A cell's key list does not match the table's axes.
+    #[error("rule table `{table}`, cell {cell}: it names {keys} keys for {axes} axes")]
+    RuleKeyCount {
+        /// The table.
+        table: String,
+        /// The cell's number in the file, one-based.
+        cell: usize,
+        /// How many keys it names.
+        keys: usize,
+        /// How many axes the table declares.
+        axes: usize,
+    },
+    /// A cell key names a value its axis does not hold.
+    #[error("rule table `{table}`, axis `{axis}`: `{value}` is not one of its values")]
+    RuleKeyOutside {
+        /// The table.
+        table: String,
+        /// The axis.
+        axis: String,
+        /// The value the cell wrote.
+        value: String,
+    },
+    /// A cell key covers no value at all.
+    #[error("rule table `{table}`, axis `{axis}`: a span has to cover at least one value")]
+    RuleKeyEmpty {
+        /// The table.
+        table: String,
+        /// The axis.
+        axis: String,
+    },
+    /// A combination no cell answers.
+    #[error(
+        "rule table `{table}` leaves {axis} = {value} uncovered; every combination of its axes has to be in one cell"
+    )]
+    RuleUncovered {
+        /// The table.
+        table: String,
+        /// The axis the gap starts on.
+        axis: String,
+        /// The value nothing answers.
+        value: String,
+    },
+    /// Two cells claim one combination.
+    #[error("rule table `{table}`: two cells claim {axis} = {value}; one combination has one answer")]
+    RuleOverlap {
+        /// The table.
+        table: String,
+        /// The axis the overlap starts on.
+        axis: String,
+        /// The value both cells claim.
+        value: String,
+    },
+    /// A cell names a result the table does not declare.
+    #[error("rule table `{table}`, cell {cell}: `{field}` is not one of its results")]
+    RuleUnknownField {
+        /// The table.
+        table: String,
+        /// The cell's number in the file, one-based.
+        cell: usize,
+        /// The result key the cell wrote.
+        field: String,
+    },
+    /// A cell omits a result its table requires.
+    #[error("rule table `{table}`, cell {cell}: it does not answer `{field}`, which the table requires")]
+    RuleMissingField {
+        /// The table.
+        table: String,
+        /// The cell's number in the file, one-based.
+        cell: usize,
+        /// The result it omits.
+        field: String,
+    },
+    /// A cell's value is not of its result's type.
+    #[error("rule table `{table}`, result `{field}`: {reason}")]
+    RuleValue {
+        /// The table.
+        table: String,
+        /// The result field.
+        field: String,
+        /// Why the value cannot be one, in one sentence.
+        reason: String,
+    },
+    /// A cell names a record the connected packages do not carry.
+    #[error("rule table `{table}`, result `{field}`: item `{item}` is not one of the connected packages' records")]
+    RuleUnknownItem {
+        /// The table.
+        table: String,
+        /// The result field.
+        field: String,
+        /// The record it names.
+        item: ItemId,
+    },
+    /// A rule table belongs to a record the connected packages do not carry.
+    #[error("rule table `{table}` belongs to item `{item}`, which is not one of the connected packages' records")]
+    RuleUnknownOwner {
+        /// The table.
+        table: String,
+        /// The record it belongs to.
+        item: ItemId,
+    },
+    /// A slug result is outside the closed list its field declares.
+    #[error("rule table `{table}`, result `{field}`: `{slug}` is not one of its values")]
+    RuleUnknownSlug {
+        /// The table.
+        table: String,
+        /// The result field.
+        field: String,
+        /// The slug the cell wrote.
+        slug: String,
+    },
+    /// An application names an axis the table does not have.
+    #[error("rule table `{table}` has no axis `{axis}`")]
+    RuleNoAxis {
+        /// The table.
+        table: String,
+        /// The axis it was asked about.
+        axis: String,
+    },
+    /// An application leaves an axis without a value.
+    #[error("rule table `{table}` needs a value for axis `{axis}`")]
+    RuleAxisMissing {
+        /// The table.
+        table: String,
+        /// The axis it was not given.
+        axis: String,
+    },
+    /// An application's value is outside its axis.
+    #[error("rule table `{table}`, axis `{axis}`: `{value}` is not one of its values")]
+    RuleOutside {
+        /// The table.
+        table: String,
+        /// The axis.
+        axis: String,
+        /// The value it was given.
+        value: String,
+    },
+    /// An application's combination no cell answers.
+    #[error("rule table `{table}` answers nothing for the combination it was asked")]
+    RuleUnanswered {
+        /// The table.
+        table: String,
+    },
 }
