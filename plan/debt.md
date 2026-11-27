@@ -572,3 +572,9 @@ module size, layer arrows and duplicated knowledge, `[plan]` the plan tool and i
   nothing visible to move it against. The entry is `Api` until the card lands, and Y17 is that card; Y15's note
   (`plan/notes/Y15.md`) records the model, the command and the one shared coordinate function it
   would draw, and the card arrives with U129 (Y15, Y17).
+
+- `[types]` A workshop's catalogue still keeps its connected-package list in `directory.json`:
+  O19 renamed the word everywhere the code says it, and this file was left because it is a
+  workshop's own data on its disk rather than a name in our source. Renaming it is a format
+  change the workshop has to make by hand, so it waits for the owner's word; until then the old
+  word lives in `crates/catalog/src/source.rs` and `crates/catalog/src/write.rs` (`DIRECTORY_FILE`).
