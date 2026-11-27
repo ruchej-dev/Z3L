@@ -45,6 +45,14 @@ been reproduced. Taking it moves the line into `## Now` at its place in the work
 name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
+- `[~]` **O11** placement rules are typed tables
+  Why: System 32 and a supplier's hinge table are data a workshop owns, not code we write.
+  Shape: RuleTable with typed axes and cells, completeness and overlap checked on load,
+   precedence item then prototype then standard, one command and one undo entry.
+  Done: A 32-panel yields the expected positions, and an uncovered overlay or door thickness is
+   refused with the axis named.
+  `files: crates/catalog/src/catalogue.rs,crates/engine/src/panel_cmds/panel.rs,crates/ui/src/panel_card.rs`
+
 ## Bugs
 ## Next
 - `[ ]` **J12** the profile becomes skill cards, and a card becomes a recorded prototype
@@ -80,13 +88,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   Done: A test round-trips a node carrying all three keys, a wrong type is a readable error,
    and a missing prototype library changes nothing in the load.
   `files: crates/model/src/properties.rs,crates/model/src/project/query.rs`
-- `[ ]` **O11** placement rules are typed tables
-  Why: System 32 and a supplier's hinge table are data a workshop owns, not code we write.
-  Shape: RuleTable with typed axes and cells, completeness and overlap checked on load,
-   precedence item then prototype then standard, one command and one undo entry.
-  Done: A 32-panel yields the expected positions, and an uncovered overlay or door thickness is
-   refused with the axis named.
-  `files: crates/catalog/src/catalogue.rs,crates/engine/src/panel_cmds/panel.rs,crates/ui/src/panel_card.rs`
 - `[ ]` **O12** a contour names its cutter, a groove does not
   Why: A contour milled with a 2 mm cutter has 2 mm corners, so the document must name the
    tool; a groove only needs its width.
