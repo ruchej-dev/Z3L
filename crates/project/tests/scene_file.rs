@@ -122,6 +122,17 @@ fn the_golden_file_carries_every_node_kind() {
     let constructive = top.geometry().as_constructive().expect("a constructive payload");
     assert_eq!(constructive.contour().expect("the ring").segments().len(), 4);
     assert_eq!(constructive.height(), Some(Length::from_millimetres(18).expect("height")));
+    assert!(constructive.holes().is_empty(), "a plain extrusion writes no hole and reads none back");
+
+    let frame = document.object(id(14)).expect("the frame loads");
+    let outline = frame.geometry().as_constructive().expect("a constructive payload");
+    assert_eq!(outline.holes().len(), 1, "the outline of a frame keeps its opening");
+    assert_eq!(
+        outline.holes().first().expect("one hole").to_contour().expect("a ring").segments().len(),
+        4,
+        "the hole is a ring of its own, written and read as one"
+    );
+    assert!((outline.profile_region().expect("a region").area() - 70_400.0).abs() < 1.0e-6, "the frame's material");
 
     let sketch = document.object(id(4)).expect("the drawn path loads");
     let path = sketch.geometry().as_path().expect("a path payload");

@@ -1240,10 +1240,6 @@ messages! {
     ExtrudeMethodWhole = ["The whole drawing", "Весь контур"],
     ExtrudeMethodArea = ["An area under the pointer", "Область под указателем"],
     AreaOutside = ["Point at an area of the drawing", "Укажите область на контуре"],
-    AreaHole = [
-        "The area under the pointer has a hole, and a body carries one ring yet",
-        "Область под курсором имеет отверстие, а тело пока несёт один контур"
-    ],
     AreaBodyName = ["{} area", "{} — область"],
     PrimitiveDrawBase = ["{}: draw its base on the work plane", "{}: начертите основание на рабочей плоскости"],
     PrimitiveDrawRound = ["{}: draw the round it is built around", "{}: начертите окружность, вокруг которой он строится"],

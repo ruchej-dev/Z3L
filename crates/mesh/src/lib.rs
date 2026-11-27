@@ -76,7 +76,17 @@ pub fn tessellate_panel(kernel: &dyn SolidKernel, body: BodyId, options: &TessOp
 ///
 /// This is the one definition of the mesh a feature history produces: the viewport draws it and
 /// `object.collapse` bakes it, so a collapsed object keeps exactly the shape the user saw.
+///
+/// A body whose outline carries a hole has no analytic mesh, exactly as a body with a step has
+/// none: the caps are two rings of the same face, and answering with the outer one would bake a
+/// solid block in place of the frame on screen (G5).
 pub fn evaluate_constructive(constructive: &Constructive) -> Result<Mesh, MeshError> {
+    if !constructive.holes().is_empty() {
+        return Err(KernelError::Unsupported(
+            "a body whose outline carries a hole is built by the geometry kernel, not from its outline",
+        )
+        .into());
+    }
     Ok(build_constructive_mesh(constructive)?)
 }
 
@@ -507,7 +517,7 @@ fn constructive_mesh_with(
     kernel: &mut dyn SolidKernel,
     options: &TessOptions,
 ) -> Result<MeshData, MeshError> {
-    if body.features().len() == 1 {
+    if body.features().len() == 1 && body.holes().is_empty() {
         return object_mesh(&build_constructive_mesh(body)?);
     }
     let handle = param::evaluate_constructive_body(kernel, body)?;
@@ -1792,6 +1802,42 @@ mod tests {
         // A 50 x 50 square is taken through the slab: 100 x 100 x 18 less 50 x 50 x 18.
         let volume = mesh_volume(geometry.body().expect("a body"));
         assert!((volume - 135_000.0).abs() < 1.0, "volume was {volume}, expected 135000");
+    }
+
+    #[test]
+    fn a_body_whose_outline_has_a_hole_draws_the_frame_and_never_the_block() {
+        use model::{Constructive, Container, Path, Project};
+
+        // A 100 x 100 frame with a 40 x 40 opening, one extrusion and no step: the shape a maker
+        // pulls out of a drawing of two nested rings (G5).
+        let body = Constructive::extrude_profile(
+            Path::rectangle([Length::ZERO, Length::ZERO], [millimetres(100), millimetres(100)]).expect("a frame"),
+            vec![
+                Path::rectangle([millimetres(30), millimetres(30)], [millimetres(70), millimetres(70)])
+                    .expect("a hole"),
+            ],
+            millimetres(18),
+        )
+        .expect("a frame");
+        let root = Container::new(
+            Id::new(1).expect("id"),
+            "Root",
+            Placement::IDENTITY,
+            vec![Object::new(id(3), "Frame", Placement::IDENTITY, model::Geometry::Constructive(body.clone())).into()],
+        );
+        let project = Project::new(root).expect("a project");
+
+        let mut cache = EvaluationCache::new();
+        cache.start();
+        let geometry = evaluate_bodies(&mut cache, &project, id(3));
+        cache.finish();
+        let volume = mesh_volume(geometry.body().expect("the frame draws"));
+        assert!((volume - 151_200.0).abs() < 1.0, "the frame's material, opening taken out: {volume}");
+
+        // A collapse bakes through the analytic backend, which has no cap with a hole: it says so
+        // in words instead of baking the block the outline encloses.
+        let error = evaluate_constructive(&body).expect_err("no analytic cap for a hole");
+        assert!(error.to_string().contains("hole"), "the sentence names the hole: {error}");
     }
 
     #[test]

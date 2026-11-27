@@ -444,12 +444,25 @@ module size, layer arrows and duplicated knowledge, `[plan]` the plan tool and i
   a buffer a line can test against.
 
 - `[object]` `object.collapse` builds a body through the analytic backend, which answers exactly one
-  extrusion; a body with a boolean step is refused with `UnsupportedConstructive`, so a maker who
+  extrusion; a body with a boolean step, or an outline with a hole, is refused with
+  `UnsupportedConstructive` (the hole names the kernel in its own sentence, G5), so a maker who
   wants the cut baked as a mesh cannot have it until the command path can reach the geometry kernel.
   The command signature carries the project, the directory, the params and the contact adapter, and
   an evaluation service beside the contact one is the seam that closes it: one factory installed by
   the shell, one ADR, and the same seam serves the CLI, which has no kernel today either (W1,
   ADR 0197).
+
+- `[object]` A contour edit on a body whose outline carries a hole rewrites the outer ring and leaves
+  the holes where they were (`Constructive::set_path`), so a ring pulled smaller than the opening
+  leaves a hole outside the material: the profile's area turns negative and the kernel answers with
+  nothing rather than a sentence. Either the edit moves the holes with the ring it shrinks — a hole
+  that stops fitting is dropped or scaled with it — or the command refuses the edit while a hole
+  would fall outside, naming the ring (G5).
+
+- `[ui]` The object card's measure line names the segments of a body's outer ring and says nothing
+  about the holes the outline carries, so a frame pulled out of a drawing reads as an ordinary ring
+  (G5). The line wants one more part — the hole count, beside the segment count — with its message
+  in both languages.
 
 - `[plan]` `cargo xtask task note` lifts the body's first line into the heading `# <ID> — …` and
   keeps that line in the body, so a note that names its subject in its first line shows the sentence

@@ -2966,8 +2966,9 @@ fn the_extrude_cell_arms_the_area_pull_on_a_drawing() {
     assert_eq!(session.project().revision(), revision, "the hover writes nothing");
 
     assert!(editor.area_measure(session.project(), [millimetres(5), millimetres(5)]));
-    assert_eq!(editor.area_refusal(), Some(text::Message::AreaHole), "the frame's area has a hole");
-    assert!(editor.area_pick().is_none() || editor.area().region().is_none());
+    assert_eq!(editor.area_refusal(), None, "the frame's area is pullable now");
+    assert!(editor.area().region().is_some_and(|frame| frame.holes().len() == 1), "the frame carries its hole");
+    assert_eq!(editor.area_pick(), Some((drawing, [millimetres(5), millimetres(5)])));
 
     // Another tool takes the pointer and drops the measured face with it.
     editor.arm_void();

@@ -2,9 +2,9 @@
   "format": "furniture.scene",
   "format_version": 1,
   "document": {
-    "schema_version": 37,
+    "schema_version": 38,
     "revision": 13,
-    "next_id": 16,
+    "next_id": 17,
     "root": {
       "id": 1,
       "name": "Root",
@@ -69,7 +69,7 @@
             ],
             "machining": [
               {
-                "id": 14,
+                "id": 15,
                 "anchor": {
                   "kind": "face",
                   "side": "A"
@@ -330,6 +330,153 @@
                       ]
                     }
                   }
+                }
+              ]
+            }
+          }
+        },
+        {
+          "object": {
+            "id": 14,
+            "name": "Frame",
+            "placement": {
+              "translation": [
+                0.0,
+                0.0,
+                0.0
+              ],
+              "rotation": [
+                0.0,
+                0.0,
+                0.0,
+                1.0
+              ]
+            },
+            "pivot_local": [
+              0,
+              0,
+              0
+            ],
+            "properties": {},
+            "tool": false,
+            "geometry": {
+              "kind": "constructive",
+              "path": {
+                "segments": [
+                  {
+                    "kind": "line",
+                    "id": 1,
+                    "start": [
+                      60000,
+                      60000
+                    ],
+                    "end": [
+                      480000,
+                      60000
+                    ]
+                  },
+                  {
+                    "kind": "line",
+                    "id": 2,
+                    "start": [
+                      480000,
+                      60000
+                    ],
+                    "end": [
+                      480000,
+                      280000
+                    ]
+                  },
+                  {
+                    "kind": "line",
+                    "id": 3,
+                    "start": [
+                      480000,
+                      280000
+                    ],
+                    "end": [
+                      60000,
+                      280000
+                    ]
+                  },
+                  {
+                    "kind": "line",
+                    "id": 4,
+                    "start": [
+                      60000,
+                      280000
+                    ],
+                    "end": [
+                      60000,
+                      60000
+                    ]
+                  }
+                ],
+                "next_segment_id": 5,
+                "closed": true,
+                "shape": "rectangle"
+              },
+              "holes": [
+                {
+                  "segments": [
+                    {
+                      "kind": "line",
+                      "id": 1,
+                      "start": [
+                        160000,
+                        120000
+                      ],
+                      "end": [
+                        380000,
+                        120000
+                      ]
+                    },
+                    {
+                      "kind": "line",
+                      "id": 2,
+                      "start": [
+                        380000,
+                        120000
+                      ],
+                      "end": [
+                        380000,
+                        220000
+                      ]
+                    },
+                    {
+                      "kind": "line",
+                      "id": 3,
+                      "start": [
+                        380000,
+                        220000
+                      ],
+                      "end": [
+                        160000,
+                        220000
+                      ]
+                    },
+                    {
+                      "kind": "line",
+                      "id": 4,
+                      "start": [
+                        160000,
+                        220000
+                      ],
+                      "end": [
+                        160000,
+                        120000
+                      ]
+                    }
+                  ],
+                  "next_segment_id": 5,
+                  "closed": true,
+                  "shape": "rectangle"
+                }
+              ],
+              "features": [
+                {
+                  "kind": "extrude",
+                  "height": 18000
                 }
               ]
             }
@@ -828,7 +975,7 @@
         },
         {
           "container": {
-            "id": 15,
+            "id": 16,
             "name": "Corner cabinet",
             "placement": {
               "translation": [

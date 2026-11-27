@@ -343,10 +343,19 @@ mod tests {
         )));
     }
 
+    /// A stored document built from a test's own JSON, at the schema this build writes.
+    ///
+    /// A fixture that named a number would be a second place the schema is written, and a bump
+    /// would edit a test that has nothing to do with the change (ADR 0096).
+    fn project_of(mut value: serde_json::Value) -> Project {
+        value["schema_version"] = serde_json::json!(Project::CURRENT_SCHEMA_VERSION);
+        serde_json::from_value(value).expect("project loads")
+    }
+
     #[test]
     fn a_broken_banding_is_a_diagnostic_not_a_load_error() {
         let broken = r#"{
-            "schema_version": 37,
+            "schema_version": 0,
             "revision": 0,
             "next_id": 20,
             "root": {
@@ -371,7 +380,7 @@ mod tests {
                 }}]
             }
         }"#;
-        let project: Project = serde_json::from_str(broken).expect("broken project loads");
+        let project = project_of(serde_json::from_str(broken).expect("the fixture is JSON"));
         assert!(project.validate().is_ok());
         let diagnostics = diagnose_panel(&project, &sample_catalog(), panel_id());
         assert!(diagnostics.contains(&PanelDiagnostic::InvalidOutline));
@@ -380,7 +389,7 @@ mod tests {
     #[test]
     fn machining_outside_the_core_is_a_diagnostic() {
         let broken = r#"{
-            "schema_version": 37,
+            "schema_version": 0,
             "revision": 0,
             "next_id": 20,
             "root": {
@@ -407,7 +416,7 @@ mod tests {
                 }}]
             }
         }"#;
-        let project: Project = serde_json::from_str(broken).expect("broken project loads");
+        let project = project_of(serde_json::from_str(broken).expect("the fixture is JSON"));
         assert!(project.validate().is_ok());
         let diagnostics = diagnose_panel(&project, &sample_catalog(), panel_id());
         assert!(
@@ -419,7 +428,7 @@ mod tests {
 
     fn project_with_through_cutout(x: i64, y: i64, width: i64, height: i64) -> Project {
         let value = serde_json::json!({
-            "schema_version": 37,
+            "schema_version": Project::CURRENT_SCHEMA_VERSION,
             "revision": 0,
             "next_id": 20,
             "root": {
@@ -464,7 +473,7 @@ mod tests {
 
     fn project_with_contour_cutout(points: &[[i64; 2]], depth: serde_json::Value) -> Project {
         let value = serde_json::json!({
-            "schema_version": 37,
+            "schema_version": Project::CURRENT_SCHEMA_VERSION,
             "revision": 0,
             "next_id": 20,
             "root": {

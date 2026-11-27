@@ -22,6 +22,12 @@ pub const MAX_OBJECT_FEATURES: usize = 32;
 /// Largest number of rings in one contour set.
 pub const MAX_CONTOURS: usize = 64;
 
+/// Largest number of holes one body's outline may carry.
+///
+/// An outline comes from the area of a drawing, and a drawing holds at most [`MAX_CONTOURS`] rings,
+/// so a body carries at most that many holes and no legal pull is refused by this bound.
+pub const MAX_PROFILE_HOLES: usize = MAX_CONTOURS;
+
 /// Serialized form of [`Extrude`]; validation happens in its `TryFrom` implementation.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -228,6 +234,8 @@ enum FeatureWire {
 struct ConstructiveWire {
     path: Path,
     #[serde(default)]
+    holes: Vec<Path>,
+    #[serde(default)]
     features: Vec<FeatureWire>,
 }
 
@@ -238,21 +246,29 @@ struct ConstructiveWire {
 /// extrusion owns its path: the body stores the chain the user drew, not a second copy of the ring
 /// it encloses, so editing the drawing edits the body ([ADR 0074]).
 ///
+/// The outline is one outer ring plus the holes its material leaves: a frame pulled out of a
+/// drawing of two nested rings is one body with one hole, not two bodies and not a subtraction cut
+/// into it, so changing the height changes the whole profile and the body keeps matching the area
+/// it came from (ADR 0206). A body without holes writes no `holes` key, so every body drawn before
+/// this field existed is written and read exactly as it was.
+///
 /// [ADR 0037]: ../docs/decisions/0037-a-geometry-object-is-a-mesh-or-a-feature-history.md
 /// [ADR 0074]: ../docs/decisions/0074-an-extrusion-owns-the-path-it-grew-from.md
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(try_from = "ConstructiveWire")]
 pub struct Constructive {
     path: Path,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    holes: Vec<Path>,
     features: Vec<Feature>,
 }
 
 impl Constructive {
-    /// Validates the path and the feature list and stores them.
+    /// Validates the outline and the feature list and stores them.
     ///
-    /// The first feature must be an extrusion, so the path must be a closed ring the document
-    /// accepts; an open chain is refused before the document changes.
-    pub fn new(path: Path, features: Vec<Feature>) -> Result<Self, ConstructiveError> {
+    /// The first feature must be an extrusion, so the outer ring and every hole must be closed
+    /// rings the document accepts; an open chain is refused before the document changes.
+    pub fn new(path: Path, holes: Vec<Path>, features: Vec<Feature>) -> Result<Self, ConstructiveError> {
         if features.is_empty() || features.len() > MAX_OBJECT_FEATURES {
             return Err(ConstructiveError::FeatureCount { count: features.len(), max: MAX_OBJECT_FEATURES });
         }
@@ -266,20 +282,31 @@ impl Constructive {
             return Err(ConstructiveError::OpenPath);
         }
         path.to_contour()?;
-        Ok(Self { path, features })
+        validate_holes(&holes)?;
+        Ok(Self { path, holes, features })
     }
 
-    /// Creates an object with a single extrusion of `path`.
+    /// Creates an object with a single extrusion of `path`, which keeps no hole.
     pub fn extrude(path: Path, height: Length) -> Result<Self, ConstructiveError> {
-        Self::new(path, vec![Feature::Extrude(Extrude::new(height)?)])
+        Self::new(path, Vec::new(), vec![Feature::Extrude(Extrude::new(height)?)])
     }
 
-    /// The path the body grew from.
+    /// Creates an object with a single extrusion of the outline `path` and `holes` leave.
+    pub fn extrude_profile(path: Path, holes: Vec<Path>, height: Length) -> Result<Self, ConstructiveError> {
+        Self::new(path, holes, vec![Feature::Extrude(Extrude::new(height)?)])
+    }
+
+    /// The outer ring the body grew from.
     pub const fn path(&self) -> &Path {
         &self.path
     }
 
-    /// Replaces the path, keeping every feature.
+    /// The holes of the body's outline, in the order they were stored.
+    pub fn holes(&self) -> &[Path] {
+        &self.holes
+    }
+
+    /// Replaces the outer ring, keeping the holes and every feature.
     pub fn set_path(&mut self, path: Path) -> Result<(), ConstructiveError> {
         if !path.is_closed() {
             return Err(ConstructiveError::OpenPath);
@@ -287,6 +314,26 @@ impl Constructive {
         path.to_contour()?;
         self.path = path;
         Ok(())
+    }
+
+    /// Replaces the holes, keeping the outer ring and every feature.
+    pub fn set_holes(&mut self, holes: Vec<Path>) -> Result<(), ConstructiveError> {
+        validate_holes(&holes)?;
+        self.holes = holes;
+        Ok(())
+    }
+
+    /// The material the body's outline encloses: the outer ring with its holes, in millimetres.
+    ///
+    /// The rings stay exact, so the kernel profile is sampled from this one region and the mesh and
+    /// the solid can never disagree about where the hole is.
+    pub fn profile_region(&self) -> Result<Region, ConstructiveError> {
+        let outer = self.path.to_contour()?.to_geometry()?;
+        let mut holes = Vec::with_capacity(self.holes.len());
+        for hole in &self.holes {
+            holes.push(hole.to_contour()?.to_geometry()?);
+        }
+        Ok(Region::new(outer, holes)?)
     }
 
     /// The ordered features, at least one.
@@ -374,7 +421,7 @@ impl TryFrom<ConstructiveWire> for Constructive {
                 FeatureWire::Boolean { op, tool } => Feature::Boolean(Boolean::new(op, BooleanTool::try_from(tool)?)),
             });
         }
-        Self::new(wire.path, features)
+        Self::new(wire.path, wire.holes, features)
     }
 }
 
@@ -608,6 +655,31 @@ pub enum ConstructiveError {
     /// A boolean step's stored shape is invalid.
     #[error(transparent)]
     Boolean(#[from] BooleanError),
+    /// The outline carries more holes than a body may have.
+    #[error("a body's outline carries at most {max} holes, got {count}")]
+    HoleCount {
+        /// The supplied hole count.
+        count: usize,
+        /// The accepted maximum.
+        max: usize,
+    },
+    /// One hole is an open chain, which encloses no material to leave out.
+    #[error("hole {index} of a body's outline is an open chain")]
+    OpenHole {
+        /// Position of the rejected hole.
+        index: usize,
+    },
+    /// One hole is not a ring the document accepts.
+    #[error("hole {index} of a body's outline is not a valid ring: {error}")]
+    Hole {
+        /// Position of the rejected hole.
+        index: usize,
+        /// The ring rule the hole broke.
+        error: PathError,
+    },
+    /// The outline as a whole, or one ring of it, is not a region the geometry layer accepts.
+    #[error("a body's outline is not a region: {0}")]
+    Region(#[from] RegionError),
     /// The feature index is outside the history, or names the extrusion at zero.
     #[error("feature {index} is outside a history of {count} features")]
     FeatureIndex {
@@ -628,6 +700,21 @@ fn feature_depth(features: &[Feature]) -> usize {
         }
     }
     depth
+}
+
+/// Every hole of an outline is a closed ring the document accepts, and there are at most
+/// [`MAX_PROFILE_HOLES`] of them.
+fn validate_holes(holes: &[Path]) -> Result<(), ConstructiveError> {
+    if holes.len() > MAX_PROFILE_HOLES {
+        return Err(ConstructiveError::HoleCount { count: holes.len(), max: MAX_PROFILE_HOLES });
+    }
+    for (index, hole) in holes.iter().enumerate() {
+        if !hole.is_closed() {
+            return Err(ConstructiveError::OpenHole { index });
+        }
+        hole.to_contour().map_err(|error| ConstructiveError::Hole { index, error })?;
+    }
+    Ok(())
 }
 
 /// The geometry payload of an object node.
@@ -1612,6 +1699,69 @@ mod tests {
         let missing = serde_json::json!({ "features": [{ "kind": "extrude", "height": 18_000 }] });
         let error = serde_json::from_value::<Constructive>(missing).expect_err("a body without a path is refused");
         assert!(error.to_string().contains("missing field `path`"), "error was {error}");
+    }
+
+    /// A rectangular ring from `(x0, y0)` to `(x1, y1)` in millimetres.
+    fn ring(x0: i64, y0: i64, x1: i64, y1: i64) -> Path {
+        Path::rectangle([millimetres(x0), millimetres(y0)], [millimetres(x1), millimetres(y1)])
+            .expect("a rectangle ring")
+    }
+
+    #[test]
+    fn a_body_whose_outline_has_a_hole_round_trips_and_keeps_the_opening() {
+        let body = Constructive::extrude_profile(ring(0, 0, 100, 50), vec![ring(20, 10, 60, 30)], millimetres(18))
+            .expect("a frame");
+        assert_eq!(body.holes().len(), 1, "the opening is stored as a hole of the outline");
+        let region = body.profile_region().expect("the outline is a region");
+        assert_eq!(region.holes().len(), 1);
+        assert!((region.area() - 4_200.0).abs() < 1.0e-6, "the material is the frame, not the block");
+
+        let text = serde_json::to_string(&body).expect("serialize");
+        assert!(text.contains("\"holes\""), "a hole is written: {text}");
+        let decoded: Constructive = serde_json::from_str(&text).expect("the outline loads back");
+        assert_eq!(decoded, body, "the hole keeps its ring and its segment ids");
+    }
+
+    #[test]
+    fn a_plain_body_writes_no_holes_key_and_reads_one_back_as_empty() {
+        let body = Constructive::extrude(ring(0, 0, 10, 10), millimetres(18)).expect("a block");
+        let text = serde_json::to_string(&body).expect("serialize");
+        assert!(!text.contains("holes"), "a body without a hole carries no key: {text}");
+        let without = serde_json::json!({ "path": serde_json::to_value(body.path()).expect("path"), "features": [] });
+        assert!(serde_json::from_value::<Constructive>(without).is_err(), "an empty history is still refused");
+    }
+
+    #[test]
+    fn a_hole_that_is_open_or_too_many_holes_are_refused() {
+        let outer = ring(0, 0, 100, 50);
+        let open = Path::polyline(vec![[millimetres(20), millimetres(10)], [millimetres(60), millimetres(30)]], false)
+            .expect("an open chain");
+        let height = millimetres(18);
+        assert_eq!(
+            Constructive::extrude_profile(outer.clone(), vec![open], height),
+            Err(ConstructiveError::OpenHole { index: 0 }),
+            "an open hole encloses nothing to leave out"
+        );
+
+        let many = vec![ring(1, 1, 2, 2); MAX_PROFILE_HOLES + 1];
+        assert_eq!(
+            Constructive::extrude_profile(outer, many, height),
+            Err(ConstructiveError::HoleCount { count: MAX_PROFILE_HOLES + 1, max: MAX_PROFILE_HOLES })
+        );
+    }
+
+    #[test]
+    fn a_hole_is_replaced_as_a_whole_and_a_bad_one_leaves_the_old_one() {
+        let mut body = Constructive::extrude_profile(ring(0, 0, 100, 50), vec![ring(20, 10, 60, 30)], millimetres(18))
+            .expect("a frame");
+        body.set_holes(vec![ring(30, 15, 50, 25)]).expect("a smaller opening");
+        assert_eq!(body.holes().len(), 1);
+        assert!((body.profile_region().expect("a region").area() - 4_800.0).abs() < 1.0e-6);
+
+        let too_many = vec![ring(1, 1, 2, 2); MAX_PROFILE_HOLES + 1];
+        assert!(body.set_holes(too_many).is_err(), "a refused hole list leaves the stored one");
+        assert_eq!(body.holes().len(), 1);
+        assert!((body.profile_region().expect("a region").area() - 4_800.0).abs() < 1.0e-6);
     }
 
     #[test]

@@ -7162,6 +7162,53 @@ fn the_area_pull_creates_the_face_under_the_pointer_in_one_undo_step() {
 }
 
 #[test]
+fn the_frame_between_two_nested_rings_pulls_into_one_body_carrying_the_hole() {
+    // The frame is material, not the outline of an opening: pointing at it pulls the frame, and the
+    // opening is the body's hole, so dragging the body taller keeps the opening open (G5, ADR 0206).
+    let (mut harness, drawing) =
+        drawing_session("frame-area-hole", vec![frame_ring(0, 0, 100, 50), frame_ring(20, 10, 60, 30)]);
+    harness.settle();
+    let pointer = {
+        let document = harness.app.tabs.active_mut();
+        document.editor.select_node(Some(drawing));
+        document.editor.arm_area_pull(drawing);
+        let rect = document.scene_rect().expect("a drawn frame gives the scene a rectangle");
+        gizmo_math::screen_point(document.camera(), rect, geom::DVec3::new(5.0, 5.0, 0.0))
+            .expect("the frame is on screen")
+    };
+
+    harness.hover(pointer);
+    let frame = harness.app.tabs.active().editor.area().region().cloned().expect("the pointer rests on the frame");
+    assert_eq!(frame.holes().len(), 1, "the opening is the face's hole");
+    assert!((frame.area() - 4_200.0).abs() < 1e-3, "the frame's material, got {}", frame.area());
+    assert!(
+        harness.drawn.iter().any(|text| text.contains("Pull an area")),
+        "the status bar offers the pull instead of a refusal"
+    );
+
+    harness.press_at(pointer, egui::PointerButton::Primary);
+    harness.release_at(pointer, egui::PointerButton::Primary);
+    harness.settle();
+
+    let document = harness.app.tabs.active();
+    let created = document.editor.selected_node().expect("the new body is selected");
+    let body = document
+        .session
+        .project()
+        .object(created)
+        .and_then(|object| object.geometry().as_constructive())
+        .expect("the click created a body");
+    assert_eq!(
+        body.contour().expect("a ring").bounds_micrometres(),
+        ([0, 0], [100_000, 50_000]),
+        "the body's outline is the outer ring of the frame"
+    );
+    assert_eq!(body.holes().len(), 1, "the opening travels with the body as its hole");
+    assert!(document.extrude_gizmo.is_active(), "the pull arrow took the body");
+    assert!(document.last_error.is_none(), "the preview drew the frame: {:?}", document.last_error);
+}
+
+#[test]
 fn escaping_the_area_pull_takes_the_body_back_and_leaves_no_entry() {
     let (mut harness, drawing) = drawing_session("frame-area-cancel", vec![frame_ring(0, 0, 100, 50)]);
     harness.settle();

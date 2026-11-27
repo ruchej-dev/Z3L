@@ -88,8 +88,12 @@ mod tests {
         let root = project.root().id();
         let path = Path::rectangle([millimetres(20), millimetres(10)], [millimetres(120), millimetres(60)])
             .expect("a rectangle");
-        let body = Constructive::new(path, vec![Feature::Extrude(Extrude::new(millimetres(height)).expect("height"))])
-            .expect("a constructive body");
+        let body = Constructive::new(
+            path,
+            Vec::new(),
+            vec![Feature::Extrude(Extrude::new(millimetres(height)).expect("height"))],
+        )
+        .expect("a constructive body");
         let id =
             project.add_object(root, "Body", Placement::IDENTITY, Geometry::Constructive(body.clone())).expect("body");
         (id, body)

@@ -84,6 +84,9 @@ pub enum ParamError {
     /// The path of a constructive object is not a ring.
     #[error("a constructive path is not a ring: {0}")]
     ConstructivePath(#[from] model::PathError),
+    /// The outline of a constructive object is not a valid one.
+    #[error("a constructive outline is invalid: {0}")]
+    ConstructiveOutline(#[from] model::ConstructiveError),
     /// The derived mesh of a primitive shape is not a mesh the document accepts.
     #[error("invalid primitive mesh: {0}")]
     Mesh(#[from] model::MeshError),

@@ -65,6 +65,13 @@ fn scene() -> SceneFile {
     )
     .expect("a closed ring");
     let constructive = Constructive::extrude(closed.clone(), millimetres(18)).expect("an extrusion");
+    // A body whose outline carries a hole: the frame between two nested rings is one body, so the
+    // golden carries the `holes` key and the round trip keeps the opening open (G5).
+    let framing = Path::rectangle([millimetres(60), millimetres(60)], [millimetres(480), millimetres(280)])
+        .expect("an outer ring");
+    let opening = Path::rectangle([millimetres(160), millimetres(120)], [millimetres(380), millimetres(220)])
+        .expect("a hole ring");
+    let frame = Constructive::extrude_profile(framing, vec![opening], millimetres(18)).expect("a frame");
     let cutter_ring = Path::rectangle([millimetres(200), millimetres(100)], [millimetres(80), millimetres(80)])
         .expect("a cutting ring");
     let cutter = Constructive::extrude(cutter_ring, millimetres(40)).expect("a cutting body");
@@ -85,6 +92,9 @@ fn scene() -> SceneFile {
         vec![
             shelf.into(),
             Object::new(id(3), "Top", Placement::IDENTITY, Geometry::Constructive(constructive.clone())).into(),
+            // A body whose outline carries a hole stands beside a plain extrusion, so the golden
+            // writes the `holes` key on one node and none on the other (G5).
+            Object::new(id(14), "Frame", Placement::IDENTITY, Geometry::Constructive(frame)).into(),
             // A body that is the tool of a boolean step: the step names it and the golden carries the
             // reference, so a file written by this build is a file the next build loads.
             Object::new(id(11), "Cutter", Placement::IDENTITY, Geometry::Constructive(cutter)).into(),

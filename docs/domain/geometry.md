@@ -74,11 +74,24 @@ primitive is described in section 5.
 ## 4. Constructive payload
 
 - `path`: the closed drawing the body grew from, with its segment ids and its optional shape tag.
+- `holes`: the closed rings the body's material leaves open, in the order they were stored. A body
+  without a hole writes no key at all, so every body drawn before this field existed is written and
+  read exactly as it was; a hole is a ring the document accepts, judged by the same rules as the
+  outer one, and one outline carries at most `MAX_PROFILE_HOLES` of them.
 - `features`: an ordered list. The first feature is `Extrude`.
-- `Extrude { height }` extrudes the body's own path in its local XY plane along `+Z` from `z = 0` by
-  `height`. The path is stored once, at the body; the ring the extrusion sweeps is derived on read
-  (`Constructive::contour`). A body that has a second extrusion feature repeats the same path with
-  its own height.
+- `Extrude { height }` extrudes the body's own outline in its local XY plane along `+Z` from `z = 0`
+  by `height`. The path is stored once, at the body; the ring the extrusion sweeps is derived on read
+  (`Constructive::contour`), and the outline as a whole — the outer ring with its holes, in
+  millimetres — is `Constructive::profile_region`. A body that has a second extrusion feature
+  repeats the same outline with its own height.
+- An outline with a hole is **one body**, never the frame plus a subtraction step and never two
+  bodies: a step's tool is frozen at the height it was applied, so the hole would stop matching the
+  outline the moment the body was pulled taller (G5, [0206](../decisions/0206-a-hole-stays-inside-one-body.md)).
+  `object.area.extrude` hands the area under the pointer over as it stands there, holes included.
+- The analytic mesh backend answers exactly one extrusion **without holes**: two caps and one quad
+  per edge cannot bound a face with a hole, so a body whose outline carries one is evaluated by the
+  geometry kernel, exactly as a body with a boolean step is, and `object.collapse` refuses it with a
+  sentence rather than baking the block its outer ring encloses (the `[object]` debt entry).
 - The constructor requires a closed path that passes `Path::to_contour`; an open chain is refused
   before the document changes. Extruding a path object converts that node into the body in place and
   keeps its id, name, placement, pivot_local and properties, so the drawing is not left behind as a
