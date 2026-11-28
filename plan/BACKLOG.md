@@ -45,20 +45,6 @@ been reproduced. Taking it moves the line into `## Now` at its place in the work
 name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
-- `[~]` **X143** Escape leaves the panel tool at once, and its menu offers Finish
-  Why: The Panel cell's tool keeps the maker in the mode: its distance plates take the keyboard
-   on hover, so the first Escape only returns a direction to the pointer and the mode stays
-   armed — with a hand that moves, the Escape never lands at all. The fill's context menu
-   offers the class, the build, the spread and the mounting but no way out of the tool.
-  Shape: An Escape with the fill armed leaves it in one press and drops the preview numbers
-   with it, while the move gesture keeps the release-first order of ADR 0103; one NodeAction
-   row and one Message add «Закончить» to the fill's menu, and the shell resets the ghost and
-   the plates.
-  Done: One Escape with the Panel tool armed leaves it and writes nothing; the menu's Finish
-   row does the same; a typed gap of a carried piece still returns to the pointer first; a
-   RawInput test drives the key and the row; cargo xtask ci is green.
-  `files: app/src/document.rs,crates/ui/src/node_actions.rs,crates/ui/src/editor/cards.rs,crates/text/src/messages.rs`
-
 - `[~]` **O12** a contour names its cutter, a groove does not
   Why: A contour milled with a 2 mm cutter has 2 mm corners, so the document must name the
    tool; a groove only needs its width.
@@ -294,6 +280,20 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/catalog/src/source.rs,crates/catalog/src/write.rs,crates/catalog/src/wire.rs,docs/performance.md`
 
 ## Done
+
+- `[x]` **X143** Escape leaves the panel tool at once, and its menu offers Finish
+  Why: The Panel cell's tool keeps the maker in the mode: its distance plates take the keyboard
+   on hover, so the first Escape only returns a direction to the pointer and the mode stays
+   armed — with a hand that moves, the Escape never lands at all. The fill's context menu
+   offers the class, the build, the spread and the mounting but no way out of the tool.
+  Shape: An Escape with the fill armed leaves it in one press and drops the preview numbers
+   with it, while the move gesture keeps the release-first order of ADR 0103; one NodeAction
+   row and one Message add «Закончить» to the fill's menu, and the shell resets the ghost and
+   the plates.
+  Done: One Escape with the Panel tool armed leaves it and writes nothing; the menu's Finish
+   row does the same; a typed gap of a carried piece still returns to the pointer first; a
+   RawInput test drives the key and the row; cargo xtask ci is green.
+  `files: app/src/document.rs,crates/ui/src/node_actions.rs,crates/ui/src/editor/cards.rs,crates/text/src/messages.rs` — `6553f8b`
 
 - `[x]` **O11** placement rules are typed tables
   Why: System 32 and a supplier's hinge table are data a workshop owns, not code we write.
