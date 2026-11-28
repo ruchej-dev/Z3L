@@ -34,6 +34,9 @@ use serde_json::Value;
 use thiserror::Error;
 use units::Length;
 
+mod part;
+pub use part::{PartError, check_part, parse_part, read_part};
+
 /// The value of the envelope's `format` field.
 ///
 /// It names a contract rather than a brand: the only job of this string is to reject a foreign JSON
