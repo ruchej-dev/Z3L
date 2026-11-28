@@ -32,7 +32,23 @@ already says what happened; history before this file is `git log --oneline`.
   commit it was compiled from and the scene file format it reads, so a report says which build
   produced it while every development build still calls itself `0.1.0` (K6).
 
+- A panel can be milled along its outline: the cutter chosen from the workshop's park shapes the part
+  and leaves its own radius at every corner, so the same document reaches a second machine without
+  its geometry changing (O12).
+
+- A groove says who cuts it: the panel card answers, before anything is sent to the shop, whether one
+  pass of a blade whose kerf is the slot's width will do, how many passes of which bit otherwise, and
+  which width no tool in the park can cut at all (O12).
+
+- A panel whose cutter left the workshop's park — or whose pass would stop short of the outline and
+  cut the outer band free — says so on its card, and the body keeps the numbers the maker wrote
+  instead of a guessed radius or a quietly narrowed cut (O12).
+
 ### Changed
+
+- A scene file written by an earlier build no longer opens: a milling is a pass through the board, so
+  the record stores the cutter and the offset and no depth. The file carries schema 39, and the
+  recipes that ship with the program were re-saved (O12, ADR 0096).
 
 - A catalogue package's `manifest.json` moved to schema 2 so it can name the rule tables the package
   carries. A `nomenclature/` written by an earlier build no longer loads: each package's

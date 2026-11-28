@@ -45,16 +45,6 @@ been reproduced. Taking it moves the line into `## Now` at its place in the work
 name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
-- `[~]` **O12** a contour names its cutter, a groove does not
-  Why: A contour milled with a 2 mm cutter has 2 mm corners, so the document must name the
-   tool; a groove only needs its width.
-  Shape: Milling stores a cutter ItemId, depth and offset; a groove stores width and depth;
-   tools are items and the park is its own package; a missing cutter is a diagnostic with the
-   last offsets.
-  Done: A milling record round-trips with its cutter and a cutter outside the park is a
-   diagnostic, never a narrowed cut.
-  `files: crates/model/src/panel/machining.rs,crates/catalog/src/property.rs,crates/kernel/src/lib.rs`
-
 ## Bugs
 ## Next
 - `[ ]` **J12** the profile becomes skill cards, and a card becomes a recorded prototype
@@ -280,6 +270,16 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/catalog/src/source.rs,crates/catalog/src/write.rs,crates/catalog/src/wire.rs,docs/performance.md`
 
 ## Done
+
+- `[x]` **O12** a contour names its cutter, a groove does not
+  Why: A contour milled with a 2 mm cutter has 2 mm corners, so the document must name the
+   tool; a groove only needs its width.
+  Shape: Milling stores a cutter ItemId, depth and offset; a groove stores width and depth;
+   tools are items and the park is its own package; a missing cutter is a diagnostic with the
+   last offsets.
+  Done: A milling record round-trips with its cutter and a cutter outside the park is a
+   diagnostic, never a narrowed cut.
+  `files: crates/model/src/panel/machining.rs,crates/catalog/src/view.rs,crates/catalog/src/starter.rs,crates/engine/src/diagnostics.rs,crates/engine/src/session.rs,crates/param/src/machining.rs,crates/ui/src/machining,crates/mesh/src/lib.rs,crates/export/src/rows.rs,crates/text/src/messages.rs` — `0007e21`
 
 - `[x]` **X143** Escape leaves the panel tool at once, and its menu offers Finish
   Why: The Panel cell's tool keeps the maker in the mode: its distance plates take the keyboard

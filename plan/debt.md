@@ -606,3 +606,12 @@ module size, layer arrows and duplicated knowledge, `[plan]` the plan tool and i
   the designed operations (O14) are not in the program. The panel card shows neither the table that
   answered nor the positions it yields; both land with the instances, as one undo entry (ADR 0150,
   ADR 0260).
+
+- `[panel]` A milling is a through pass, because a band that stops at a depth leaves material on both
+  sides of it and the kernel cannot subtract a tool with a hole: measured on a 700 x 500 x 18 board
+  with a 6 mm bit, the ring extrudes correctly and `TruckKernel::boolean(Difference, …)` answers
+  `Internal("boolean: This shell is not oriented and closed")` (O12). So a rebate along the edge — a
+  shaped cutter's pass at a depth — has no record: `Milling` keeps the cutter and the offset and no
+  depth. It waits for one of two shapes: a ring tool in `kernel-truck` (`and(target, not(ring))` is
+  where it fails), or a ribbon of hole-free tools cut between the two insets. The card and the order
+  package carry the through pass only, and the cutting parameters stay in the park.
