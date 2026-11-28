@@ -190,6 +190,7 @@ impl Editor {
         self.contour_edit = None;
         self.box_draft = None;
         self.fill = None;
+        self.insert = None;
         self.measure = None;
         self.points = None;
         self.drawing = Some(DrawDraft::with_sides(tool, sides));

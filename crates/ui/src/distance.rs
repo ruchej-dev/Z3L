@@ -616,8 +616,15 @@ impl DistanceFields {
             // shared field, so the third field of U125 costs no second plate.
             rows.push(row);
         }
-        let mut view =
-            ToolView { title, choices: Vec::new(), rows, toggle: None, commit: ToolCommit::Gesture, note: None };
+        let mut view = ToolView {
+            title,
+            choices: Vec::new(),
+            records: None,
+            rows,
+            toggle: None,
+            commit: ToolCommit::Gesture,
+            note: None,
+        };
         let (reported, rect) =
             crate::tool_card::show(ui, viewport, anchor, &mut view, request.map(Side::param), opacity);
         let mut outcome = self.end(ui, state, reported, escape, enter);

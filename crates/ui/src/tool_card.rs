@@ -32,7 +32,7 @@
 
 use core::ops::RangeInclusive;
 
-use egui::{Align2, CornerRadius, Id, Margin, Order, Pos2, Rect, RichText, Sense, Stroke, Ui};
+use egui::{Align2, ComboBox, CornerRadius, Id, Margin, Order, Pos2, Rect, RichText, Sense, Stroke, Ui};
 
 use crate::icons;
 use crate::scrub::Scrub;
@@ -141,6 +141,22 @@ pub struct ToolPick {
     pub option: usize,
 }
 
+/// One row of a card that picks a record of the directory (O14).
+///
+/// A catalogue row is not a choice of named options: the directory holds as many records as the
+/// workshop bought, so the row is one field with a list behind it, and the words are the record's own
+/// name. The card shows the record in force — or the id it lost, when the directory no longer carries
+/// it — so the choice stays readable after the directory moves (ADR 0149).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ToolRecordRow {
+    /// The row's name, drawn before the field.
+    pub label: Message,
+    /// The records the directory offers, in its own order, with the words it names them by.
+    pub options: Vec<(model::ItemId, String)>,
+    /// The record in force, or `None` until the tool holds one.
+    pub chosen: Option<model::ItemId>,
+}
+
 /// What both surfaces draw: the tool's name, its numbers and how its commit is offered.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ToolView {
@@ -148,6 +164,11 @@ pub struct ToolView {
     pub title: Option<Message>,
     /// The choices the tool asks before its numbers, in the order it declares them.
     pub choices: Vec<ToolChoice>,
+    /// The record the tool places, when it places one (O14).
+    ///
+    /// An insertion names a catalogue record before its click, so the row is the tool's own question
+    /// and not a field of the document: what the click writes is the instance, never the choice.
+    pub records: Option<ToolRecordRow>,
     /// The numbers, in the order the tool declares them.
     pub rows: Vec<ToolRow>,
     /// The tool's one two-state method, drawn beside its name, when it offers one.
@@ -197,6 +218,7 @@ impl ToolView {
     pub fn height(title: Message, value: f64, range: RangeInclusive<f64>, decimals: usize) -> Self {
         Self {
             title: Some(title),
+            records: None,
             choices: Vec::new(),
             rows: vec![ToolRow::height(value, range, decimals)],
             toggle: None,
@@ -211,7 +233,7 @@ impl ToolView {
     /// the only decisions left are to accept it or to drop it, and both sit on the row that names
     /// the tool.
     pub fn actions(title: Option<Message>, commit: ToolCommit) -> Self {
-        Self { title, choices: Vec::new(), rows: Vec::new(), toggle: None, commit, note: None }
+        Self { title, choices: Vec::new(), records: None, rows: Vec::new(), toggle: None, commit, note: None }
     }
 
     /// The same card with a line of context under its name, in the person's language.
@@ -232,6 +254,7 @@ impl ToolView {
     pub fn lettered_height(symbol: &'static str, value: f64, range: RangeInclusive<f64>, decimals: usize) -> Self {
         Self {
             title: None,
+            records: None,
             choices: Vec::new(),
             rows: vec![lettered(ToolParam::Height, symbol, value, range, decimals)],
             toggle: None,
@@ -252,17 +275,31 @@ impl ToolView {
             // starts at the bottom rather than at the smallest positive length.
             rows.push(lettered(ToolParam::TopRadius, "R", top, 0.0..=*range.end(), decimals));
         }
-        Self { title: None, choices: Vec::new(), rows, toggle: None, commit: ToolCommit::Keys, note: None }
+        Self {
+            title: None,
+            choices: Vec::new(),
+            records: None,
+            rows,
+            toggle: None,
+            commit: ToolCommit::Keys,
+            note: None,
+        }
     }
 
     /// Whether the surface draws anything at all.
     pub fn is_empty(&self) -> bool {
-        self.rows.is_empty() && self.choices.is_empty()
+        self.rows.is_empty() && self.choices.is_empty() && self.records.is_none()
     }
 
     /// The same card with the choices its tool asks before its numbers.
     pub fn with_choices(mut self, choices: Vec<ToolChoice>) -> Self {
         self.choices = choices;
+        self
+    }
+
+    /// The same card with the record the tool places, drawn above its numbers (O14).
+    pub fn with_records(mut self, records: ToolRecordRow) -> Self {
+        self.records = Some(records);
         self
     }
 }
@@ -304,6 +341,8 @@ pub struct ToolOutcome {
     pub toggle: bool,
     /// The option a choice row picked this frame, if any.
     pub pick: Option<ToolPick>,
+    /// The record a record row picked this frame, when the row reported one.
+    pub record: Option<model::ItemId>,
 }
 
 impl ToolOutcome {
@@ -415,6 +454,24 @@ pub fn section(ui: &mut Ui, view: &mut ToolView, focus: Option<ToolParam>) -> To
 fn body(ui: &mut Ui, view: &mut ToolView, focus: Option<ToolParam>) -> ToolOutcome {
     let lang = language(ui.ctx());
     let mut outcome = ToolOutcome::default();
+    // The record the tool places stands above everything: it says what the click will put in the
+    // scene, and the choices and numbers that follow say how (O14).
+    if let Some(records) = &view.records {
+        ui.horizontal(|ui| {
+            ui.label(records.label.text(lang));
+            let selected = records
+                .chosen
+                .and_then(|id| records.options.iter().find(|(option, _)| *option == id))
+                .map_or_else(|| Message::InsertNoRecord.text(lang).to_owned(), |(_, name)| name.clone());
+            ComboBox::from_id_salt("tool_card_records").selected_text(selected).show_ui(ui, |ui| {
+                for (id, name) in &records.options {
+                    if ui.selectable_label(false, name).clicked() {
+                        outcome.record = Some(*id);
+                    }
+                }
+            });
+        });
+    }
     // The choices stand above the numbers: they say what the tool will make, and the numbers say
     // where. A card of choices alone draws them and nothing else.
     for (row, choice) in view.choices.iter().enumerate() {
@@ -426,7 +483,7 @@ fn body(ui: &mut Ui, view: &mut ToolView, focus: Option<ToolParam>) -> ToolOutco
             }
         });
     }
-    let choices_only = view.rows.is_empty() && !view.choices.is_empty();
+    let choices_only = view.rows.is_empty() && (!view.choices.is_empty() || view.records.is_some());
     if choices_only {
         // A card of choices alone still offers its commit when the tool has one: the by-points
         // ring's finish sits under its class row (U126). A tool that commits on its own click draws
@@ -827,6 +884,34 @@ mod tests {
     }
 
     #[test]
+    fn a_record_row_names_the_records_and_reports_the_one_pressed() {
+        // O14: an insertion asks the directory for a record before its click, so the card carries one
+        // field with the list behind it. The chosen record is the words it is on; a press answers the
+        // record's own id, which is what the caller arms the tool with.
+        let leg = model::ItemId::new(1, 2).expect("a record");
+        let rail = model::ItemId::new(1, 3).expect("a record");
+        let row = ToolRecordRow {
+            label: Message::FieldRecord,
+            options: vec![(leg, "Leg 60".to_owned()), (rail, "Rail 25".to_owned())],
+            chosen: Some(leg),
+        };
+        let view = ToolView::actions(Some(Message::CmdInsertRecord), ToolCommit::Gesture).with_records(row);
+        let (outcome, _, texts) = run_view(view.clone(), Vec::new(), Pos2::new(200.0, 200.0), 1.0);
+        assert_eq!(outcome.record, None, "drawing presses nothing");
+        assert!(texts.iter().any(|text| text == "Record"), "the row names itself: {texts:?}");
+        assert!(texts.iter().any(|text| text == "Leg 60"), "and shows the record in force: {texts:?}");
+
+        // The row alone is a card: it draws without a number and asks for no commit of its own.
+        assert_eq!(outcome.action, None, "the click on the scene is the commit, not a button");
+        assert!(
+            !ToolView::actions(None, ToolCommit::Gesture)
+                .with_records(ToolRecordRow { label: Message::FieldRecord, options: Vec::new(), chosen: None })
+                .is_empty(),
+            "a card with a record row is not empty"
+        );
+    }
+
+    #[test]
     fn a_card_at_rest_asks_for_nothing() {
         let (outcome, rect, texts) = run(Vec::new(), Pos2::new(200.0, 200.0), 1.0);
         assert_eq!(outcome, ToolOutcome::default(), "drawing the card applies nothing");
@@ -862,6 +947,7 @@ mod tests {
         let ctx = egui::Context::default();
         crate::set_language(&ctx, crate::Lang::En);
         let mut tool = ToolView {
+            records: None,
             choices: Vec::new(),
             title: Some(Message::ContourEdit),
             rows: Vec::new(),
@@ -981,6 +1067,7 @@ mod tests {
         let ctx = egui::Context::default();
         crate::set_language(&ctx, crate::Lang::En);
         let mut tool = ToolView {
+            records: None,
             choices: Vec::new(),
             title: None,
             commit: ToolCommit::Gesture,

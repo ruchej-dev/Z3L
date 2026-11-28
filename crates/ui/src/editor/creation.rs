@@ -229,6 +229,7 @@ impl Editor {
         self.contour_edit = None;
         self.drawing = None;
         self.fill = None;
+        self.insert = None;
         self.measure = None;
         self.points = None;
         // The niche is a measurement of a mode that no longer owns the pointer, so the value goes

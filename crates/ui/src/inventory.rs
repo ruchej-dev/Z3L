@@ -989,9 +989,9 @@ pub const ROWS: &[Row] = &[
     },
     // Inserting is the door a catalogue record reaches the scene by (O14): one node that names the
     // record and stores nothing the record owns, so a change to the item reaches every door at once
-    // (ADR 0149). The gesture that offers it — the drawer of available items and the preview it is
-    // placed from — is O14's second half, so until that lands a command line or the assistant is the
-    // only door that reaches this id (ADR 0117, ADR 0264).
+    // (ADR 0149). The container's own menu arms the tool and the card that opens with it offers the
+    // records, so this command has no button of its own — the click on the scene writes it, exactly
+    // as `panel.fill` is written by the click of the empty-space tool (N37).
     Row {
         id: "catalogue.insert",
         label: Message::CmdInsertRecord,

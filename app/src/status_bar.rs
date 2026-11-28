@@ -52,6 +52,8 @@ struct StatusInfo {
     measure: Option<(MeasureStage, Option<Length>)>,
     /// The armed niche: the cell's three sides, or the reason the pointer names none.
     void: Option<Result<[Length; 3], VoidRefusal>>,
+    /// The armed insertion: the record it would place, or `None` while the card has chosen none (O14).
+    insert: Option<Option<String>>,
     /// The row an evenly fill is laying: how many boards the second click would make (U125).
     row: Option<usize>,
     /// The armed area pull: what the next click takes, or the reason the pointer names no pullable area.
@@ -328,6 +330,16 @@ fn status_command_ui(ui: &mut egui::Ui, info: &StatusInfo, center: f32) {
         // The niche is a read with no step and no button: the left zone says what to point at and
         // the centre zone names the space, so the two never compete for the row (ADR 0118).
         hint(ui, Message::VoidHint.text(lang), center);
+        return;
+    }
+    if let Some(record) = &info.insert {
+        // The insertion is one step: the record is chosen on the card and the click hangs it, so the
+        // left zone names the record in hand — or says the card still waits for one (O14).
+        ui.label(match record {
+            Some(name) => Message::InsertStatus.with(lang, [name.as_str()]),
+            None => Message::InsertNothingToPlace.text(lang).to_owned(),
+        });
+        hint(ui, Message::InsertRecordHint.text(lang), center);
         return;
     }
     if let Some(mode) = info.navigation {
@@ -648,6 +660,16 @@ impl Document {
             void: self.editor.void_armed().then(|| {
                 self.editor.void().size().ok_or_else(|| self.editor.void().refusal().unwrap_or(VoidRefusal::Outside))
             }),
+            // The record in hand, named the way the directory names it; an id the directory lost
+            // reads as the id, because that is the only word left for it (ADR 0149).
+            insert: self.editor.insert_arm().map(|arm| {
+                arm.item.map(|item| {
+                    self.session
+                        .catalogue()
+                        .item(item)
+                        .map_or_else(|| item.to_string(), |record| record.name().to_owned())
+                })
+            }),
             // The row's count is the model's answer, not a second measurement: the bar names what the
             // second click would make (U125).
             row: self.fill_gizmo.row().and_then(|row| row.plan.as_ref().ok()).map(|plan| plan.count),
@@ -694,6 +716,7 @@ mod tests {
             preview_error: None,
             measure: None,
             void: None,
+            insert: None,
             row: None,
             area: None,
             holding: false,

@@ -3130,3 +3130,36 @@ fn the_by_points_cell_arms_its_two_methods_and_a_second_press_drops_the_tool() {
         .expect("the methods swap");
     assert_eq!(editor.points().map(crate::PointsDraft::method), Some(crate::PanelPoints::Three));
 }
+
+#[test]
+fn the_insertion_arm_holds_one_record_and_leaves_every_other_tool() {
+    // O14: the arm is view state — it names the record the next click places and writes nothing. A
+    // second arming keeps the record, a second tool ends the arm, and dropping it costs no undo.
+    let mut editor = Editor::new();
+    editor.start_drawing_with(DrawTool::Line, 3);
+    assert!(editor.drawing().is_some(), "a draft is running");
+
+    editor.arm_insertion();
+    assert!(editor.drawing().is_none(), "the insertion leaves every other pointer mode");
+    assert_eq!(editor.insert_arm().map(|arm| arm.item), Some(None), "an arm holds no record yet");
+
+    let item = model::ItemId::new(2, 7).expect("a record");
+    editor.set_insert_item(item);
+    assert_eq!(editor.insert_arm().map(|arm| arm.item), Some(Some(item)), "the card chooses the record");
+
+    editor.arm_insertion();
+    assert_eq!(editor.insert_arm().map(|arm| arm.item), Some(Some(item)), "a second arm keeps the record");
+
+    editor.cancel_insertion();
+    assert!(editor.insert_arm().is_none(), "Escape's own path drops the arm");
+    assert!(editor.selected_nodes().is_empty(), "and touches no selection");
+}
+
+#[test]
+fn a_second_tool_ends_the_insertion_arm() {
+    let mut editor = Editor::new();
+    editor.arm_insertion();
+    assert!(editor.insert_arm().is_some());
+    editor.start_drawing_with(DrawTool::Line, 3);
+    assert!(editor.insert_arm().is_none(), "one pointer mode at a time");
+}

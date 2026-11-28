@@ -177,6 +177,12 @@ impl Editor {
             NodeAction::AddChild { parent } => {
                 self.arm_creation(session.project(), parent);
             }
+            NodeAction::ArmInsert { parent } => {
+                // The container is armed first, so the instance lands inside the node the menu was
+                // opened on; the record follows from the tool card the arm opens (O14).
+                self.arm_creation(session.project(), parent);
+                self.arm_insertion();
+            }
             NodeAction::OpenProduct { node } => {
                 self.open_product(session, node);
             }
