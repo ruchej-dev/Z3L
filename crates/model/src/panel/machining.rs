@@ -11,8 +11,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::{
-    Contour, ContourSegmentId, EdgeId, FaceSide, Length, MachiningId, Panel, PanelGeometry, PanelRect, ProjectError,
-    panel::geometry::DEFAULT_CUTOUT_RECT,
+    Contour, ContourSegmentId, EdgeId, FaceSide, ItemId, Length, MachiningId, Panel, PanelGeometry, PanelRect,
+    ProjectError, panel::geometry::DEFAULT_CUTOUT_RECT,
 };
 
 /// One machining operation owned by a panel.
@@ -53,6 +53,7 @@ impl Machining {
     pub fn cutout(&self) -> Option<&Cutout> {
         match &self.params {
             MachiningParams::Cutout(cutout) => Some(cutout),
+            MachiningParams::Groove(_) | MachiningParams::Milling(_) => None,
         }
     }
 
@@ -60,6 +61,23 @@ impl Machining {
     pub(crate) fn cutout_mut(&mut self) -> Option<&mut Cutout> {
         match &mut self.params {
             MachiningParams::Cutout(cutout) => Some(cutout),
+            MachiningParams::Groove(_) | MachiningParams::Milling(_) => None,
+        }
+    }
+
+    /// The groove parameters, when this record is a groove.
+    pub fn groove(&self) -> Option<&Groove> {
+        match &self.params {
+            MachiningParams::Groove(groove) => Some(groove),
+            MachiningParams::Cutout(_) | MachiningParams::Milling(_) => None,
+        }
+    }
+
+    /// The milling parameters, when this record is a milling.
+    pub fn milling(&self) -> Option<&Milling> {
+        match &self.params {
+            MachiningParams::Milling(milling) => Some(milling),
+            MachiningParams::Cutout(_) | MachiningParams::Groove(_) => None,
         }
     }
 }
@@ -150,6 +168,10 @@ impl std::fmt::Display for EdgeRef {
 pub enum MachiningParams {
     /// A volume removed from the panel.
     Cutout(Cutout),
+    /// A slot cut into one end of the panel, along an outline edge.
+    Groove(Groove),
+    /// A cutter following the panel's outline, removing a band of material.
+    Milling(Milling),
 }
 
 impl MachiningParams {
@@ -157,6 +179,8 @@ impl MachiningParams {
     pub const fn kind(&self) -> MachiningKind {
         match self {
             Self::Cutout(_) => MachiningKind::Cutout,
+            Self::Groove(_) => MachiningKind::Groove,
+            Self::Milling(_) => MachiningKind::Milling,
         }
     }
 
@@ -174,16 +198,22 @@ impl MachiningParams {
 pub enum MachiningKind {
     /// A volume removed through or into a face.
     Cutout,
+    /// A slot cut into one end of the panel, along an outline edge.
+    Groove,
+    /// A cutter following the panel's outline, removing a band of material.
+    Milling,
 }
 
 impl MachiningKind {
     /// Every kind this build understands, in the order the add menu lists them.
-    pub const ALL: &'static [MachiningKind] = &[Self::Cutout];
+    pub const ALL: &'static [MachiningKind] = &[Self::Cutout, Self::Groove, Self::Milling];
 
     /// The stable name of the kind; it is also the tag the file writes.
     pub const fn id(self) -> &'static str {
         match self {
             Self::Cutout => "cutout",
+            Self::Groove => "groove",
+            Self::Milling => "milling",
         }
     }
 
@@ -191,6 +221,8 @@ impl MachiningKind {
     pub const fn label(self) -> &'static str {
         match self {
             Self::Cutout => "Cutout",
+            Self::Groove => "Groove",
+            Self::Milling => "Milling",
         }
     }
 
@@ -198,6 +230,8 @@ impl MachiningKind {
     pub const fn descriptor(self) -> &'static MachiningDescriptor {
         match self {
             Self::Cutout => &CUTOUT_DESCRIPTOR,
+            Self::Groove => &GROOVE_DESCRIPTOR,
+            Self::Milling => &MILLING_DESCRIPTOR,
         }
     }
 }
@@ -207,6 +241,10 @@ impl MachiningKind {
 pub enum MachiningCategory {
     /// A volume removed from the panel.
     Cut,
+    /// A slot cut into the panel's material.
+    Slot,
+    /// A pass along an outline with a cutter.
+    Mill,
 }
 
 impl MachiningCategory {
@@ -214,6 +252,8 @@ impl MachiningCategory {
     pub const fn label(self) -> &'static str {
         match self {
             Self::Cut => "Cut",
+            Self::Slot => "Slot",
+            Self::Mill => "Mill",
         }
     }
 }
@@ -245,6 +285,12 @@ pub struct MachiningCapabilities {
 impl MachiningCapabilities {
     /// A face operation that cuts through the panel or to a blind depth.
     pub const FACE_CUT: Self = Self { face: true, edge: false, through: true, blind: true };
+
+    /// An operation along one outline edge that stops at a depth.
+    pub const EDGE_SLOT: Self = Self { face: false, edge: true, through: false, blind: true };
+
+    /// An operation from one large face that removes the full thickness.
+    pub const FACE_THROUGH: Self = Self { face: true, edge: false, through: true, blind: false };
 
     /// Whether the kind accepts this anchor.
     pub const fn accepts_anchor(self, anchor: MachiningAnchor) -> bool {
@@ -344,10 +390,28 @@ const CUTOUT_DESCRIPTOR: MachiningDescriptor = MachiningDescriptor::new(
     default_cutout,
 );
 
+/// The groove row of the descriptor table.
+const GROOVE_DESCRIPTOR: MachiningDescriptor = MachiningDescriptor::new(
+    MachiningKind::Groove,
+    MachiningCategory::Slot,
+    MachiningStage::Post,
+    MachiningCapabilities::EDGE_SLOT,
+    default_groove,
+);
+
+/// The milling row of the descriptor table.
+const MILLING_DESCRIPTOR: MachiningDescriptor = MachiningDescriptor::new(
+    MachiningKind::Milling,
+    MachiningCategory::Mill,
+    MachiningStage::Shape,
+    MachiningCapabilities::FACE_THROUGH,
+    default_milling,
+);
+
 /// Every machining kind this build understands, in add-menu order.
 ///
 /// The table and [`MachiningKind::ALL`] name the same kinds; a unit test keeps them in step.
-pub const MACHINING_DESCRIPTORS: &[MachiningDescriptor] = &[CUTOUT_DESCRIPTOR];
+pub const MACHINING_DESCRIPTORS: &[MachiningDescriptor] = &[CUTOUT_DESCRIPTOR, GROOVE_DESCRIPTOR, MILLING_DESCRIPTOR];
 
 /// The starting parameters of a new cutout: a through cutout in the panel's zero corner.
 ///
@@ -356,6 +420,30 @@ pub const MACHINING_DESCRIPTORS: &[MachiningDescriptor] = &[CUTOUT_DESCRIPTOR];
 /// built.
 fn default_cutout() -> MachiningParams {
     MachiningParams::Cutout(Cutout::new(CutoutShape::Rectangle(DEFAULT_CUTOUT_RECT), CutoutDepth::Through))
+}
+
+/// The starting numbers of a new groove: the 4 mm kerf a 4 mm back sheet sits in, 8 mm deep.
+///
+/// The offset is where the slot sits across the thickness, and seven millimetres from face B is
+/// about the middle of an 18 mm board. The value is a placeholder: the add command measures it
+/// against the panel it lands on and refuses a board that cannot hold it.
+fn default_groove() -> MachiningParams {
+    MachiningParams::Groove(Groove::new(
+        Length::from_micrometres(4_000),
+        Length::from_micrometres(8_000),
+        Length::from_micrometres(7_000),
+        GrooveSpan::Through,
+    ))
+}
+
+/// The starting numbers of a new milling: the pass runs on the outline with the first record.
+///
+/// The catalogue may not carry that record: a milling whose cutter has left the park is a diagnostic
+/// that names it, never a guess at the radius, and the card's picker replaces the number with a real
+/// cutter before anything is cut. A zero offset is the pass that shapes the edge itself; an offset
+/// inside the outline is a pass that cuts a band out of the face.
+fn default_milling() -> MachiningParams {
+    MachiningParams::Milling(Milling::new(ItemId::FIRST, Length::ZERO))
 }
 
 /// A cutout in a panel.
@@ -436,6 +524,99 @@ pub enum CutoutDepth {
         /// Depth measured from the entry face.
         depth: Length,
     },
+}
+
+/// A slot cut into one end of the panel, along one outline edge.
+///
+/// The workshop's «паз»: the 4 mm kerf a back sheet sits in is the commonest operation on a cabinet's
+/// side, and it opens at the end face, so it follows an edge rather than a face. The width is
+/// measured across the panel's thickness, the depth inwards from the end, and the offset from face
+/// B. No cutter is stored: a slot is cut by a blade whose kerf is that width or by a router in
+/// passes, and the park chooses between them, so the same document reaches a second machine without
+/// its geometry changing (`docs/domain/technology.md` §4).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Groove {
+    width: Length,
+    depth: Length,
+    offset: Length,
+    span: GrooveSpan,
+}
+
+impl Groove {
+    /// Creates groove parameters; the caller has already measured them against the panel.
+    pub const fn new(width: Length, depth: Length, offset: Length, span: GrooveSpan) -> Self {
+        Self { width, depth, offset, span }
+    }
+
+    /// The slot's width, measured across the panel's thickness.
+    pub const fn width(self) -> Length {
+        self.width
+    }
+
+    /// How far the slot reaches in from the end face.
+    pub const fn depth(self) -> Length {
+        self.depth
+    }
+
+    /// How far the slot's near side sits from face B.
+    pub const fn offset(self) -> Length {
+        self.offset
+    }
+
+    /// How much of the edge the slot runs along.
+    pub const fn span(self) -> GrooveSpan {
+        self.span
+    }
+}
+
+/// How much of an edge a groove runs along.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum GrooveSpan {
+    /// From the edge's start to its end.
+    Through,
+    /// From the edge's start for `length`; the rest of the end stands.
+    Bounded {
+        /// How far the slot runs.
+        length: Length,
+    },
+}
+
+/// A cutter following the panel's outline, removing the band it sweeps through the whole thickness.
+///
+/// The one operation that names its tool, because the cutter's radius *is* the radius the part's
+/// corners come back with: a 2 mm cutter leaves 2 mm at every corner of the shape it makes. The
+/// record keeps the offset the tool's axis runs at from the outline; the radius comes from the
+/// catalogue, and a cutter that has left it is a diagnostic, never a guessed size.
+///
+/// The pass is through the panel, which is what a workshop asks of a cutter on a contour: the part is
+/// shaped out of the board and the band it removes goes to waste. A pass that stops at a depth — a
+/// rebate along the edge — would remove a band that leaves a ring of material on both sides of it,
+/// which this kernel cannot subtract yet, so the record stores no depth and a shallower pass is a
+/// later kind (`plan/debt.md` `[panel]`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Milling {
+    cutter: ItemId,
+    offset: Length,
+}
+
+impl Milling {
+    /// Creates milling parameters; the caller has already checked its numbers.
+    pub const fn new(cutter: ItemId, offset: Length) -> Self {
+        Self { cutter, offset }
+    }
+
+    /// The catalogue record of the cutter, whose radius the cut is made with.
+    pub const fn cutter(self) -> ItemId {
+        self.cutter
+    }
+
+    /// How far inside the outline the cutter's axis runs.
+    pub const fn offset(self) -> Length {
+        self.offset
+    }
 }
 
 /// Why the through cutouts of a panel do not leave a usable core.
@@ -576,13 +757,57 @@ mod tests {
         let params = MachiningKind::Cutout.descriptor().default_params();
         assert_eq!(params.kind(), MachiningKind::Cutout);
         assert!(params.descriptor().capabilities().accepts_anchor(MachiningAnchor::face(FaceSide::A)));
-        let MachiningParams::Cutout(cutout) = &params;
+        let MachiningParams::Cutout(cutout) = &params else { panic!("a new cutout is a cutout") };
         assert_eq!(cutout.depth(), CutoutDepth::Through);
         let CutoutShape::Rectangle(rect) = cutout.shape() else {
             panic!("a new cutout starts as a rectangle");
         };
         assert!(rect.width().is_positive() && rect.height().is_positive());
         assert!(params.descriptor().capabilities().accepts_depth(cutout.depth()));
+    }
+
+    #[test]
+    fn a_groove_round_trips_with_its_numbers() {
+        let params = MachiningParams::Groove(Groove::new(
+            millimetres(4),
+            millimetres(8),
+            millimetres(7),
+            GrooveSpan::Bounded { length: millimetres(300) },
+        ));
+        let text = serde_json::to_string(&params).expect("serialize a groove");
+        assert!(text.contains("\"kind\":\"groove\""), "{text}");
+        let decoded: MachiningParams = serde_json::from_str(&text).expect("deserialize a groove");
+        assert_eq!(decoded, params);
+        let MachiningParams::Groove(groove) = decoded else { panic!("a groove decodes as a groove") };
+        assert_eq!(groove.width(), millimetres(4));
+        assert_eq!(groove.depth(), millimetres(8));
+        assert_eq!(groove.offset(), millimetres(7));
+        assert_eq!(groove.span(), GrooveSpan::Bounded { length: millimetres(300) });
+    }
+
+    #[test]
+    fn a_milling_round_trips_with_its_cutter() {
+        let cutter = ItemId::new(2, 7).expect("a cutter");
+        let params = MachiningParams::Milling(Milling::new(cutter, millimetres(1)));
+        let text = serde_json::to_string(&params).expect("serialize a milling");
+        assert!(text.contains("\"kind\":\"milling\""), "{text}");
+        assert!(text.contains("\"cutter\""), "the tool is written: {text}");
+        assert!(!text.contains("\"depth\""), "a milling is a through pass: {text}");
+        let decoded: MachiningParams = serde_json::from_str(&text).expect("deserialize a milling");
+        assert_eq!(decoded, params);
+        let MachiningParams::Milling(milling) = decoded else { panic!("a milling decodes as a milling") };
+        assert_eq!(milling.cutter(), cutter);
+        assert_eq!(milling.offset(), millimetres(1));
+    }
+
+    #[test]
+    fn the_groove_and_the_milling_take_their_own_anchors() {
+        let groove = MachiningKind::Groove.descriptor().capabilities();
+        assert!(groove.edge() && !groove.face(), "a groove opens at an end");
+        assert!(!groove.through() && groove.blind(), "a groove stops inside the material");
+        let milling = MachiningKind::Milling.descriptor().capabilities();
+        assert!(milling.face() && !milling.edge(), "a milling enters through a face");
+        assert!(milling.through() && !milling.blind(), "a milling cuts the part out, so it is through");
     }
 
     #[test]

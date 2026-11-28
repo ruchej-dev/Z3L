@@ -412,17 +412,17 @@ impl PanelCard {
         });
         ui.separator();
         section(ui, "panel.machining", Message::SectionMachining.text(lang), true, |ui| {
-            if let Some(machining) = self.machining.show(
-                ui,
+            let context = crate::machining::CardContext {
                 panel_id,
                 panel,
                 thickness,
-                &diagnostics,
+                diagnostics: &diagnostics,
+                catalogue: session.catalogue(),
                 contour_target,
                 single_selection,
                 rules,
-                &mut machining_actions,
-            ) {
+            };
+            if let Some(machining) = self.machining.show(ui, &context, &mut machining_actions) {
                 contour_request = PanelAction::StartCutoutContour { panel: panel_id, machining };
             }
         });
@@ -1072,6 +1072,13 @@ pub(crate) fn diagnostic_message(diagnostic: &PanelDiagnostic, lang: crate::Lang
         PanelDiagnostic::BlindDepthNotLessThanThickness { machining, depth, thickness } => Cow::Owned(
             Message::DiagBlindDepth.with(lang, [machining.to_string(), depth.to_string(), thickness.to_string()]),
         ),
+        PanelDiagnostic::MissingCutter { machining, cutter, offset } => Cow::Owned(
+            Message::DiagCutterMissing.with(lang, [machining.to_string(), cutter.to_string(), offset.to_string()]),
+        ),
+        PanelDiagnostic::MillingMissesOutline { machining, offset, radius } => Cow::Owned(
+            Message::DiagMillingMissesOutline
+                .with(lang, [machining.to_string(), offset.to_string(), radius.to_string()]),
+        ),
     }
 }
 
@@ -1396,6 +1403,24 @@ mod tests {
                 thickness: Length::from_millimetres(18).expect("thickness"),
             }),
             "Machining 9 blind depth 20 mm is not less than thickness 18 mm."
+        );
+        assert_eq!(
+            diagnostic_message_en(&PanelDiagnostic::MissingCutter {
+                machining: MachiningId::new(9).expect("id"),
+                cutter: ItemId::new(1, 202).expect("cutter"),
+                offset: Length::from_millimetres(6).expect("offset"),
+            }),
+            "Machining 9 names cutter 1-202, which the catalogue no longer carries; \
+             the 6 mm offset it was to run at is not cut."
+        );
+        assert_eq!(
+            diagnostic_message_en(&PanelDiagnostic::MillingMissesOutline {
+                machining: MachiningId::new(9).expect("id"),
+                offset: Length::from_millimetres(6).expect("offset"),
+                radius: Length::from_millimetres(3).expect("radius"),
+            }),
+            "Machining 9 runs 6 mm inside the outline, further than the cutter reaches (3 mm), \
+             so the band outside it would come free."
         );
     }
 

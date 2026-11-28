@@ -14,6 +14,7 @@ use param::EdgeBandProfile;
 use serde::Serialize;
 use serde_json::Value;
 use thiserror::Error;
+use units::Length;
 
 use crate::batch::{self, BatchEffect, BatchOptions, BatchReport, BatchStep};
 use crate::commands::{CommandError, CommandOutcome, CommandRegistry};
@@ -456,6 +457,16 @@ impl Session {
     /// Resolves a banding profile for either an edge or a corner owner.
     pub fn band_spec_profile(&self, spec: &BandingSpec) -> EdgeBandProfile {
         EdgeBandProfile::new(resolve::spec_thickness(spec, &self.catalogue), resolve::spec_width(spec, &self.catalogue))
+    }
+
+    /// The radius a milling's cutter cuts with, when the catalogue still carries it.
+    ///
+    /// The document stores the cutter's record and never its size: the radius is the catalogue's
+    /// answer, so a tool that leaves the park leaves the record readable and the panel's diagnostic
+    /// names what is missing (`docs/domain/technology.md` §4). A record that is not a router bit — a
+    /// blade, a dowel — answers `None`, because only a bit's radius is a shape on the panel.
+    pub fn cutter_radius(&self, cutter: ItemId) -> Option<Length> {
+        self.catalogue.tool(cutter)?.radius()
     }
 
     /// Resolves the derived issues of one panel against the session catalogue.
@@ -915,6 +926,30 @@ mod tests {
 
     fn sample_session() -> Session {
         Session::with_directory(sample_project(), sample_catalog())
+    }
+
+    /// A session whose catalogue is a park: one 6 mm bit and one 4 mm kerf blade.
+    fn park_session() -> Session {
+        let millimetres = |value: i64| Length::from_millimetres(value).expect("a length");
+        let directory = catalog::Starter::new()
+            .router(201, "6 mm straight bit", millimetres(6), millimetres(18))
+            .saw(202, "4 mm kerf blade", millimetres(4), millimetres(30))
+            .currency(catalog::Currency::new("RUB", 100).ok())
+            .catalogue()
+            .expect("a park");
+        Session::with_directory(sample_project(), directory)
+    }
+
+    #[test]
+    fn a_cutter_is_a_radius_the_catalogue_answers_and_a_blade_answers_none() {
+        let session = park_session();
+        let millimetres = |value: i64| Length::from_millimetres(value).expect("a length");
+        let bit = ItemId::new(1, 201).expect("a cutter id");
+        assert_eq!(session.cutter_radius(bit), Some(millimetres(3)), "a 6 mm bit leaves a 3 mm corner");
+        let blade = ItemId::new(1, 202).expect("a blade id");
+        assert_eq!(session.cutter_radius(blade), None, "a blade follows no outline");
+        let absent = ItemId::new(1, 999).expect("an absent record");
+        assert_eq!(session.cutter_radius(absent), None, "a record the park does not carry answers nothing");
     }
 
     /// The sample scene with one product open, so a furniture command has somewhere to build.

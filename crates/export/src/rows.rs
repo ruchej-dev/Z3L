@@ -10,8 +10,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use catalog::{Catalogue, StockView};
 use geom::DVec3;
 use model::{
-    ClassCode, Contour, ContourSegment, CutoutDepth, CutoutShape, Extent, FaceSide, Fill, Id, ItemId, Level,
-    MachiningParams, Measure, Mount, Nesting, Node, Opening, Panel, PanelGeometry, PanelNominalSize, Placement,
+    ClassCode, Contour, ContourSegment, CutoutDepth, CutoutShape, Extent, FaceSide, Fill, GrooveSpan, Id, ItemId,
+    Level, MachiningParams, Measure, Mount, Nesting, Node, Opening, Panel, PanelGeometry, PanelNominalSize, Placement,
     Project, PropertyValue, SYSTEM_CLASS, SYSTEM_COMPONENT, SYSTEM_PROTOTYPE_ID, SYSTEM_PROTOTYPE_PARAMETERS,
     SYSTEM_PROTOTYPE_VERSION, Supply,
 };
@@ -530,7 +530,9 @@ fn contour_row(id: Id, seq: usize, segment: geom::Segment) -> Vec<Cell> {
 
 /// The operation, position, depth and JSON parameters of one machining record.
 fn machining_facts(params: &MachiningParams) -> Result<(&'static str, i64, i64, i64, Value), ExportError> {
-    let MachiningParams::Cutout(cutout) = params;
+    let MachiningParams::Cutout(cutout) = params else {
+        return other_machining_facts(params);
+    };
     let (x_um, y_um, shape) = match cutout.shape() {
         CutoutShape::Rectangle(rect) => (
             rect.x().micrometres(),
@@ -552,6 +554,41 @@ fn machining_facts(params: &MachiningParams) -> Result<(&'static str, i64, i64, 
         object.insert("depth".to_owned(), depth);
     }
     Ok((params.kind().id(), x_um, y_um, depth_um, shape))
+}
+
+/// The operation, position, depth and JSON parameters of a machining record that is not a cutout.
+///
+/// A groove and a milling are one row each: the order package names the operation, where it starts in
+/// the panel's frame and how deep it goes, and carries the rest of the numbers in JSON, so a
+/// program writer reads one table and not a structure.
+fn other_machining_facts(params: &MachiningParams) -> Result<(&'static str, i64, i64, i64, Value), ExportError> {
+    match params {
+        // A cutout is answered by `machining_facts` itself, which keeps its own row shape.
+        MachiningParams::Cutout(_) => Ok((params.kind().id(), 0, 0, 0, Value::Null)),
+        MachiningParams::Groove(groove) => {
+            let span = match groove.span() {
+                GrooveSpan::Through => json!("through"),
+                GrooveSpan::Bounded { length } => json!({ "bounded_um": length.micrometres() }),
+            };
+            let facts = json!({
+                "width_um": groove.width().micrometres(),
+                "offset_um": groove.offset().micrometres(),
+                "span": span,
+            });
+            Ok((params.kind().id(), 0, 0, groove.depth().micrometres(), facts))
+        }
+        MachiningParams::Milling(milling) => {
+            let facts = json!({
+                "cutter": {
+                    "package": milling.cutter().package(),
+                    "serial": milling.cutter().serial(),
+                },
+                "offset_um": milling.offset().micrometres(),
+            });
+            // A milling is a through pass, and a through cut writes a zero depth (order-export §…).
+            Ok((params.kind().id(), 0, 0, 0, facts))
+        }
+    }
 }
 
 /// The segments of a contour cutout, as the operation-specific JSON parameters.

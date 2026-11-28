@@ -30,7 +30,10 @@ use crate::rule::{
 use crate::set::{Set, SetCode, SetEntry, SetRegistry};
 use crate::slug::Slug;
 use crate::unit::{Quantity, Unit, UnitCode, UnitRegistry};
-use crate::view::{COLOR_SLUG, LENGTH_SLUG, SHEET_LENGTH_SLUG, SHEET_WIDTH_SLUG, THICKNESS_SLUG, WIDTH_SLUG};
+use crate::view::{
+    COLOR_SLUG, CUTTING_LENGTH_SLUG, DIAMETER_SLUG, KERF_SLUG, LENGTH_SLUG, SHEET_LENGTH_SLUG, SHEET_WIDTH_SLUG,
+    THICKNESS_SLUG, WIDTH_SLUG,
+};
 
 /// The package number the starter package owns.
 pub const STARTER_PACKAGE: u32 = 1;
@@ -51,6 +54,10 @@ pub const PROFILE_KIND_CODE: u16 = 6;
 pub const COMPONENT_KIND_CODE: u16 = 7;
 /// The kind code of a shop-made assembly.
 pub const ASSEMBLY_KIND_CODE: u16 = 8;
+/// The kind code of a saw blade.
+pub const SAW_KIND_CODE: u16 = 9;
+/// The kind code of a router bit.
+pub const ROUTER_KIND_CODE: u16 = 10;
 
 /// The property naming what a record is made of, in the workshop's words: `chipboard`, `abs`.
 pub const MATERIAL_SLUG: &str = "material";
@@ -196,6 +203,49 @@ impl Starter {
         self
     }
 
+    /// Adds a saw blade: the tool a kerf is cut with, its kerf being the slot's width.
+    ///
+    /// A blade enters the panel from an end, so the park offers it for an open slot and never for a
+    /// pass along an outline (`docs/domain/technology.md` §4).
+    pub fn saw(mut self, serial: u32, name: &str, kerf: Length, cutting_length: Length) -> Self {
+        let props = BTreeMap::from([
+            (code(KERF), PropertyValue::Length(kerf)),
+            (code(CUTTING_LENGTH), PropertyValue::Length(cutting_length)),
+        ]);
+        self.rows.push(Row {
+            serial,
+            kind: "saw-blade".to_owned(),
+            folder: folder_code(PROFILES),
+            unit: unit_code(UNIT_PIECE),
+            prefix: "blade",
+            name: name.to_owned(),
+            props,
+            group: None,
+            price: None,
+        });
+        self
+    }
+
+    /// Adds a router bit: the tool a bounded slot or an outline pass is cut with.
+    pub fn router(mut self, serial: u32, name: &str, diameter: Length, cutting_length: Length) -> Self {
+        let props = BTreeMap::from([
+            (code(DIAMETER), PropertyValue::Length(diameter)),
+            (code(CUTTING_LENGTH), PropertyValue::Length(cutting_length)),
+        ]);
+        self.rows.push(Row {
+            serial,
+            kind: "router-bit".to_owned(),
+            folder: folder_code(PROFILES),
+            unit: unit_code(UNIT_PIECE),
+            prefix: "bit",
+            name: name.to_owned(),
+            props,
+            group: None,
+            price: None,
+        });
+        self
+    }
+
     /// Gives the last record added its decor, in the workshop's own word: `oak`, `white`.
     pub fn decor(mut self, color: &str) -> Self {
         if let Some(row) = self.rows.last_mut() {
@@ -276,6 +326,9 @@ const MATERIAL: u16 = 6;
 const GROUP: u16 = 7;
 const PRICE: u16 = 8;
 const LENGTH: u16 = 9;
+const KERF: u16 = 10;
+const DIAMETER: u16 = 11;
+const CUTTING_LENGTH: u16 = 12;
 
 /// The set codes of the starter package.
 const SET_SHEET: u16 = 1;
@@ -284,6 +337,8 @@ const SET_BANDING: u16 = 3;
 const SET_LINEAR: u16 = 4;
 const SET_PRICE: u16 = 5;
 const SET_PURCHASE: u16 = 6;
+const SET_BLADE: u16 = 7;
+const SET_BIT: u16 = 8;
 
 /// The unit codes of the starter package.
 const UNIT_MILLIMETRE: u16 = 1;
@@ -315,6 +370,14 @@ fn properties() -> Result<PropertyRegistry, CatalogError> {
         Property::new(code(MATERIAL), slug(MATERIAL_SLUG)?, "Made of", PropertyType::Text { max_chars: 48 })?,
         Property::new(code(GROUP), slug(GROUP_SLUG)?, "Stock group", PropertyType::Text { max_chars: 64 })?,
         Property::new(code(PRICE), slug(PRICE_SLUG)?, "Price", PropertyType::Money)?,
+        Property::new(code(KERF), slug(KERF_SLUG)?, "Kerf", millimetre_range(MAX_SIZE_MM))?,
+        Property::new(code(DIAMETER), slug(DIAMETER_SLUG)?, "Diameter", millimetre_range(MAX_SIZE_MM))?,
+        Property::new(
+            code(CUTTING_LENGTH),
+            slug(CUTTING_LENGTH_SLUG)?,
+            "Cutting length",
+            millimetre_range(MAX_SIZE_MM),
+        )?,
     ])
 }
 
@@ -369,6 +432,18 @@ fn sets() -> Result<SetRegistry, CatalogError> {
         )?,
         Set::new(set_code(SET_PRICE), slug("price")?, "Price", [SetEntry::new(code(PRICE), false)])?,
         Set::new(set_code(SET_PURCHASE), slug("purchase")?, "Purchase", [SetEntry::new(code(GROUP), false)])?,
+        Set::new(
+            set_code(SET_BLADE),
+            slug("blade")?,
+            "Blade",
+            [SetEntry::new(code(KERF), true), SetEntry::new(code(CUTTING_LENGTH), false)],
+        )?,
+        Set::new(
+            set_code(SET_BIT),
+            slug("bit")?,
+            "Bit",
+            [SetEntry::new(code(DIAMETER), true), SetEntry::new(code(CUTTING_LENGTH), false)],
+        )?,
     ])
 }
 
@@ -409,6 +484,8 @@ fn kinds() -> Result<KindRegistry, CatalogError> {
         profile_kind()?,
         component_kind()?,
         assembly_kind()?,
+        saw_kind()?,
+        router_kind()?,
     ])
 }
 
@@ -477,6 +554,36 @@ fn assembly_kind() -> Result<Kind, CatalogError> {
     Ok(row.with_sets([slug("price")?, slug("purchase")?]))
 }
 
+/// A saw blade: a tool whose kerf is the width of the slot it cuts.
+///
+/// The class is a trait and the kerf is its own property, so a blade is never asked the diameter a
+/// bit cuts with and a reader can tell the two apart by what the kind is (`docs/domain/technology.md`
+/// §4).
+fn saw_kind() -> Result<Kind, CatalogError> {
+    let row = Kind::new(
+        kind_code(SAW_KIND_CODE),
+        slug("saw-blade")?,
+        "Saw blade",
+        [],
+        [],
+        [Trait::Saw, Trait::Piece, Trait::Bought, Trait::PricePiece],
+    )?;
+    Ok(row.with_sets([slug("blade")?, slug("price")?, slug("purchase")?]))
+}
+
+/// A router bit: a tool that plunges into a face, its diameter the narrowest slot it cuts.
+fn router_kind() -> Result<Kind, CatalogError> {
+    let row = Kind::new(
+        kind_code(ROUTER_KIND_CODE),
+        slug("router-bit")?,
+        "Router bit",
+        [],
+        [],
+        [Trait::Router, Trait::Piece, Trait::Bought, Trait::PricePiece],
+    )?;
+    Ok(row.with_sets([slug("bit")?, slug("price")?, slug("purchase")?]))
+}
+
 /// The directory a workspace opens with: an oak and a white carcass board, the thin sheet a back is
 /// cut from, the two edges and the cornice a top is finished with.
 ///
@@ -507,6 +614,9 @@ pub fn default_catalogue() -> Result<Catalogue, CatalogError> {
         .profile(103, "Oak cornice", millimetres(2_780), millimetres(40), millimetres(20))
         .decor("oak")
         .stocked("cornice-oak", Money::from_minor(45_000))
+        .saw(201, "4 mm kerf blade", millimetres(4), millimetres(30))
+        .router(202, "6 mm straight bit", millimetres(6), millimetres(18))
+        .router(203, "3 mm straight bit", millimetres(3), millimetres(12))
         .currency(Currency::new("RUB", 100).ok())
         .catalogue()
         .and_then(|directory| directory.with_rules(default_rules()?))
@@ -717,6 +827,31 @@ mod tests {
         assert!(
             directory.bandings().all(|band| band.thickness != thin.thickness),
             "a back sheet is not banded: the sheet kind carries no banded trait"
+        );
+    }
+
+    #[test]
+    fn the_default_directory_carries_the_park_a_kerf_is_cut_with() {
+        // The 4 mm HDF back sits in a sawn kerf, so the shop's park must answer that width with one
+        // pass, and a width no blade cuts with a bit's passes; the document stores neither.
+        let directory = default_catalogue().expect("the starter package");
+        let blade = ItemId::new(STARTER_PACKAGE, 201).expect("an item id");
+        let tool = directory.tool(blade).expect("the blade");
+        assert_eq!(tool.class, crate::view::ToolClass::Saw);
+        assert_eq!(tool.kerf, Some(Length::from_micrometres(4_000)));
+        assert_eq!(tool.cutting_length, Some(Length::from_micrometres(30_000)));
+        assert_eq!(
+            directory.groove_cut(Length::from_micrometres(4_000)),
+            Some(crate::view::GrooveCut::Saw { tool: blade }),
+            "the park's own blade is the one sawn pass of a back-sheet kerf"
+        );
+
+        assert_eq!(directory.tools().count(), 3, "one blade and the two straight bits");
+        let bit = ItemId::new(STARTER_PACKAGE, 202).expect("an item id");
+        assert_eq!(directory.tool(bit).expect("the 6 mm bit").radius(), Some(Length::from_micrometres(3_000)));
+        assert!(
+            directory.board(blade).is_none() && directory.profile(blade).is_none(),
+            "a tool is neither a board nor a profile, although it sits in the cutters' folder"
         );
     }
 

@@ -73,12 +73,12 @@ pub use object::{
 };
 pub use panel::{
     BakedOutline, BandingSpec, ContourPath, CoreViolation, CornerBanding, Cutout, CutoutDepth, CutoutShape,
-    DerivedHoles, Drilling, EdgeBanding, EdgeRef, EntryFace, FaceSide, Hole, HoleDiagnostic, HoleError,
-    MACHINING_DESCRIPTORS, Machining, MachiningAnchor, MachiningCapabilities, MachiningCategory, MachiningDescriptor,
-    MachiningKind, MachiningParams, MachiningStage, Panel, PanelContourError, PanelDimensionError, PanelError,
-    PanelGeometry, PanelGeometryError, PanelNominalSize, PanelOutline, PanelRect, PanelRectError, PointsBoard,
-    PointsError, PointsPlane, PointsRing, RING_TOLERANCE_MM, RectCorner, RectEdge, RingBanding, SegmentSource,
-    board_from_three, classify_outline, derive_holes, ring_from_points, role_of_plane,
+    DerivedHoles, Drilling, EdgeBanding, EdgeRef, EntryFace, FaceSide, Groove, GrooveSpan, Hole, HoleDiagnostic,
+    HoleError, MACHINING_DESCRIPTORS, Machining, MachiningAnchor, MachiningCapabilities, MachiningCategory,
+    MachiningDescriptor, MachiningKind, MachiningParams, MachiningStage, Milling, Panel, PanelContourError,
+    PanelDimensionError, PanelError, PanelGeometry, PanelGeometryError, PanelNominalSize, PanelOutline, PanelRect,
+    PanelRectError, PointsBoard, PointsError, PointsPlane, PointsRing, RING_TOLERANCE_MM, RectCorner, RectEdge,
+    RingBanding, SegmentSource, board_from_three, classify_outline, derive_holes, ring_from_points, role_of_plane,
 };
 pub use panel_features::{
     BevelError, CornerFeature, CornerFeatureKind, EdgeBevel, EdgeBow, MAX_BEVEL_ANGLE, MAX_TRIM, PanelTrims, TrimError,

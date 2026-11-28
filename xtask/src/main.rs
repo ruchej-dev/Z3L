@@ -1,6 +1,6 @@
 //! Z3L workspace tasks.
 //!
-//! Usage: `cargo xtask <layers|ui-rules|skills|plan|status|task|next|dashboard|ci>`
+//! Usage: `cargo xtask <layers|ui-rules|skills|plan|status|task|next|dashboard|ci|k3>`
 //!
 //! The crate rules below are the source of truth for architectural layering.
 //! They mirror `PROJECT.md`; a new crate must be registered in both places in
@@ -23,6 +23,7 @@ use std::process::{Command, Stdio};
 use state_contract::{Command as PlanCommand, Config, Global};
 
 mod inventory;
+mod k3;
 mod skills;
 mod ui_rules;
 
@@ -440,6 +441,12 @@ static HOST: &[PlanCommand] = &[
         usage: "ci",
         summary: "run the whole gate: fmt, clippy, tests, layers, ui-rules, plan, docs, skills",
         run: |global, config, _| run_ci(global, config),
+    },
+    PlanCommand {
+        name: "k3",
+        usage: "k3 <words…> | k3 --titles [word] | k3 --page <title>",
+        summary: "search K3-Mebel's documentation, the prior art of our domain, from a corpus outside the tree",
+        run: |global, _, args| k3::run(global, args),
     },
 ];
 

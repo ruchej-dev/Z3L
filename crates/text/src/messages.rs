@@ -336,7 +336,22 @@ messages! {
         "Класс не допускает эту обработку."
     ],
     MachiningCutout = ["Cutout", "Вырез"],
+    MachiningGroove = ["Groove", "Паз"],
+    MachiningMilling = ["Milling", "Фрезеровка"],
     MachiningCategoryCut = ["Cut", "Вырезание"],
+    MachiningCategorySlot = ["Slot", "Пазы"],
+    GrooveFromFaceB = ["From face B", "От пласти Б"],
+    GrooveWholeEdge = ["Whole edge", "Весь торец"],
+    GroovePartEdge = ["Part of the edge", "Часть торца"],
+    FieldCutter = ["Cutter", "Фреза"],
+    CutterWithSize = ["{} · ⌀{}", "{} · ⌀{}"],
+    CutterMissing = ["Cutter {} is not in the park", "Фрезы {} нет в парке"],
+    GrooveCutBy = ["Cut by", "Режется"],
+    GroovePassOne = ["{} pass", "{} проход"],
+    GroovePassFew = ["{} passes", "{} прохода"],
+    GroovePassMany = ["{} passes", "{} проходов"],
+    GrooveNoTool = ["no blade or bit cuts {}", "ни диск, ни фреза не режут {}"],
+    MachiningCategoryMill = ["Mill", "Фрезеровка"],
     ShowHideOperation = ["Show or hide this operation", "Показать или скрыть операцию"],
     MoveEarlier = ["Move earlier", "Переместить раньше"],
     MoveLater = ["Move later", "Переместить позже"],
@@ -570,6 +585,14 @@ messages! {
     DiagBlindDepth = [
         "Machining {} blind depth {} is not less than thickness {}.",
         "Глубина {} обработки {} не меньше толщины {}."
+    ],
+    DiagMillingMissesOutline = [
+        "Machining {} runs {} inside the outline, further than the cutter reaches ({}), so the band outside it would come free.",
+        "Обработка {} идёт на {} внутрь контура, дальше вылета фрезы ({}), поэтому наружная полоса отделится."
+    ],
+    DiagCutterMissing = [
+        "Machining {} names cutter {}, which the catalogue no longer carries; the {} offset it was to run at is not cut.",
+        "В обработке {} указана фреза {}, которой нет в каталоге; смещение {} не фрезеруется."
     ],
     SegmentWithArc = ["Segment {} (arc)", "Сегмент {} (дуга)"],
     SegmentWith = ["Segment {}", "Сегмент {}"],

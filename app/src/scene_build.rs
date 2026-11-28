@@ -766,7 +766,11 @@ impl<'a> Evaluation<'a> {
         // The drilling objects that reach a panel come from the hardware instances that drill it;
         // until the instance node lands, a panel is drawn and reported undrilled (task O13).
         let band_profile = |spec: &model::BandingSpec| session.band_spec_profile(spec);
-        let request = PanelEval::new(panel, &geometry, world, &[], &band_profile);
+        // A milling's cutter radius is the catalogue's answer, exactly as a band's cross-section is
+        // (technology §4): the record names the tool, the park says how wide it cuts, and a tool that
+        // left the park leaves the body alone rather than guessing a radius.
+        let cutter = |cutter: model::ItemId| session.cutter_radius(cutter);
+        let request = PanelEval::new(panel, &geometry, world, &[], &band_profile, &cutter);
         let evaluated = self.cache.panel(revision, &request, self.kernel, &self.options).map_err(describe)?;
         let transform = DMat4::from_rotation_translation(world.rotation(), world.translation());
         let placeholder = PANEL_COLORS[self.palette_index % PANEL_COLORS.len()];

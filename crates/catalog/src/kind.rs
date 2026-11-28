@@ -84,11 +84,15 @@ pub enum Trait {
     PriceSet,
     /// The item may carry a part document that instantiates other items.
     Expandable,
+    /// A blade: it cuts a slot of its own kerf and enters the panel from an end.
+    Saw,
+    /// A bit that plunges into a face and follows an outline or a bound is the cut's own radius.
+    Router,
 }
 
 impl Trait {
     /// Every trait, in the order a card lists them.
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 15] = [
         Self::Sheet,
         Self::Linear,
         Self::Piece,
@@ -102,6 +106,8 @@ impl Trait {
         Self::PricePiece,
         Self::PriceSet,
         Self::Expandable,
+        Self::Saw,
+        Self::Router,
     ];
 
     /// Whether the item is bought as a sheet, which is what a panel's material needs.

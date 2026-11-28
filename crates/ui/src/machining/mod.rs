@@ -10,6 +10,8 @@
 //! card, kept in a set of open ids here; it is never written to the document.
 
 mod cutout;
+mod groove;
+mod milling;
 
 use std::collections::HashSet;
 
@@ -53,51 +55,58 @@ pub(crate) struct MachiningSection {
     open: HashSet<MachiningId>,
 }
 
+/// What the section draws this frame: the panel, its resolved numbers and the directory behind them.
+///
+/// The context exists so one record's body takes one argument instead of five: the anchor control,
+/// the kind's own section and its diagnostics all read the same value, and a kind that needs the
+/// catalogue — a milling's cutter, a groove's park answer — asks it here rather than through a sixth
+/// parameter.
+pub(crate) struct CardContext<'a> {
+    /// The document id of the panel being edited.
+    pub(crate) panel_id: Id,
+    /// The panel being edited.
+    pub(crate) panel: &'a Panel,
+    /// Its resolved thickness, which bounds every depth field.
+    pub(crate) thickness: Length,
+    /// Its derived issues, bound to the records they name.
+    pub(crate) diagnostics: &'a [PanelDiagnostic],
+    /// The directory a cutter and a slot's park answer come from.
+    pub(crate) catalogue: &'a catalog::Catalogue,
+    /// The live contour edit, when this panel owns it.
+    pub(crate) contour_target: Option<ContourTarget>,
+    /// Whether one selected panel owns the contour mode.
+    pub(crate) single_selection: bool,
+    /// What the panel's class admits.
+    pub(crate) rules: NodeRules,
+}
+
 impl MachiningSection {
     /// Draws the section and collects the edits the user made.
     ///
-    /// `contour_target` names the live contour edit, so this section can show a cutout ring as
-    /// editing, busy or ready; `single_selection` mirrors the editor rule that one selected panel
-    /// owns the mode. Returns the record whose *Edit contour* was pressed.
-    #[allow(clippy::too_many_arguments)]
+    /// The context names the live contour edit, so this section can show a cutout ring as editing,
+    /// busy or ready, and carries the directory the body sections read. Returns the record whose
+    /// *Edit contour* was pressed.
     pub(crate) fn show(
         &mut self,
         ui: &mut Ui,
-        panel_id: Id,
-        panel: &Panel,
-        thickness: Length,
-        diagnostics: &[PanelDiagnostic],
-        contour_target: Option<ContourTarget>,
-        single_selection: bool,
-        rules: NodeRules,
+        context: &CardContext<'_>,
         actions: &mut Vec<MachiningAction>,
     ) -> Option<MachiningId> {
-        self.retain_existing(panel);
+        self.retain_existing(context.panel);
 
-        if panel.machining().is_empty() {
+        if context.panel.machining().is_empty() {
             ui.label(Message::NoMachining.text(crate::language(ui.ctx())));
         }
-        let count = panel.machining().len();
+        let count = context.panel.machining().len();
         let mut contour_request = None;
-        for (index, record) in panel.machining().iter().enumerate() {
-            if self.show_record(
-                ui,
-                panel_id,
-                record,
-                index,
-                count,
-                thickness,
-                diagnostics,
-                contour_target,
-                single_selection,
-                actions,
-            ) {
+        for (index, record) in context.panel.machining().iter().enumerate() {
+            if self.show_record(ui, record, index, count, context, actions) {
                 contour_request = Some(record.id());
             }
         }
 
         ui.add_space(4.0);
-        self.show_add_menu(ui, panel_id, panel, rules, actions);
+        self.show_add_menu(ui, context.panel_id, context.panel, context.rules, actions);
         contour_request
     }
 
@@ -149,22 +158,17 @@ impl MachiningSection {
     /// Draws one operation row: chrome, then the body its kind contributes.
     ///
     /// Returns whether the user pressed *Edit contour* on this record.
-    #[allow(clippy::too_many_arguments)]
     fn show_record(
         &mut self,
         ui: &mut Ui,
-        panel_id: Id,
         record: &Machining,
         index: usize,
         count: usize,
-        thickness: Length,
-        diagnostics: &[PanelDiagnostic],
-        contour_target: Option<ContourTarget>,
-        single_selection: bool,
+        context: &CardContext<'_>,
         actions: &mut Vec<MachiningAction>,
     ) -> bool {
         let id = record.id();
-        let messages = bound_messages(diagnostics, id, crate::language(ui.ctx()));
+        let messages = bound_messages(context.diagnostics, id, crate::language(ui.ctx()));
         let mut open = self.open.contains(&id);
 
         ui.horizontal(|ui| {
@@ -184,24 +188,23 @@ impl MachiningSection {
                 .on_hover_text(Message::MoveEarlier.text(crate::language(ui.ctx())))
                 .clicked()
             {
-                actions.push(MachiningAction::Move { panel: panel_id, machining: id, index: index - 1 });
+                actions.push(MachiningAction::Move { panel: context.panel_id, machining: id, index: index - 1 });
             }
             if ui
                 .add_enabled(index + 1 < count, egui::Button::new("↓").small())
                 .on_hover_text(Message::MoveLater.text(crate::language(ui.ctx())))
                 .clicked()
             {
-                actions.push(MachiningAction::Move { panel: panel_id, machining: id, index: index + 1 });
+                actions.push(MachiningAction::Move { panel: context.panel_id, machining: id, index: index + 1 });
             }
             if ui.small_button("−").on_hover_text(Message::RemoveOperation.text(crate::language(ui.ctx()))).clicked()
             {
-                actions.push(MachiningAction::Remove { panel: panel_id, machining: id });
+                actions.push(MachiningAction::Remove { panel: context.panel_id, machining: id });
             }
         });
 
         if open {
-            let contour_request =
-                Self::show_body(ui, panel_id, record, thickness, &messages, contour_target, single_selection, actions);
+            let contour_request = Self::show_body(ui, record, context, &messages, actions);
             self.open.insert(id);
             contour_request
         } else {
@@ -213,15 +216,11 @@ impl MachiningSection {
     /// Draws the expanded body: the shared anchor control, the kind section and its diagnostics.
     ///
     /// Returns whether the user pressed *Edit contour*.
-    #[allow(clippy::too_many_arguments)]
     fn show_body(
         ui: &mut Ui,
-        panel_id: Id,
         record: &Machining,
-        thickness: Length,
+        context: &CardContext<'_>,
         messages: &[String],
-        contour_target: Option<ContourTarget>,
-        single_selection: bool,
         actions: &mut Vec<MachiningAction>,
     ) -> bool {
         let capabilities = record.params().descriptor().capabilities();
@@ -231,16 +230,16 @@ impl MachiningSection {
         let mut contour_request = false;
 
         ui.indent(("machining_body", record.id().get()), |ui| {
-            if let Some(edited) = anchor_editor(ui, panel_id, record.id(), anchor, capabilities) {
+            if let Some(edited) = anchor_editor(ui, context.panel_id, record.id(), anchor, capabilities) {
                 anchor = edited;
                 changed = true;
             }
             let entry = ContourEntry::of(
-                contour_target,
-                ContourTarget::Cutout { panel: panel_id, machining: record.id() },
-                single_selection,
+                context.contour_target,
+                ContourTarget::Cutout { panel: context.panel_id, machining: record.id() },
+                context.single_selection,
             );
-            let body = kind_body(ui, panel_id, record, thickness, entry);
+            let body = kind_body(ui, record, context, entry);
             if let Some(edited) = body.params {
                 params = edited;
                 changed = true;
@@ -252,7 +251,7 @@ impl MachiningSection {
         });
 
         if changed {
-            actions.push(MachiningAction::Update { panel: panel_id, machining: record.id(), anchor, params });
+            actions.push(MachiningAction::Update { panel: context.panel_id, machining: record.id(), anchor, params });
         }
         contour_request
     }
@@ -308,6 +307,8 @@ fn operation_title(record: &Machining, lang: Lang) -> String {
 fn machining_kind_label(kind: MachiningKind) -> Message {
     match kind {
         MachiningKind::Cutout => Message::MachiningCutout,
+        MachiningKind::Groove => Message::MachiningGroove,
+        MachiningKind::Milling => Message::MachiningMilling,
     }
 }
 
@@ -315,6 +316,8 @@ fn machining_kind_label(kind: MachiningKind) -> Message {
 fn machining_category_label(category: MachiningCategory) -> Message {
     match category {
         MachiningCategory::Cut => Message::MachiningCategoryCut,
+        MachiningCategory::Slot => Message::MachiningCategorySlot,
+        MachiningCategory::Mill => Message::MachiningCategoryMill,
     }
 }
 
@@ -336,7 +339,9 @@ fn anchor_label(anchor: MachiningAnchor, lang: Lang) -> String {
 pub(crate) fn diagnostic_machining(diagnostic: &PanelDiagnostic) -> Option<MachiningId> {
     match diagnostic {
         PanelDiagnostic::MachiningOutsideCore { machining }
-        | PanelDiagnostic::BlindDepthNotLessThanThickness { machining, .. } => Some(*machining),
+        | PanelDiagnostic::BlindDepthNotLessThanThickness { machining, .. }
+        | PanelDiagnostic::MissingCutter { machining, .. }
+        | PanelDiagnostic::MillingMissesOutline { machining, .. } => Some(*machining),
         _ => None,
     }
 }
@@ -447,11 +452,19 @@ struct BodyEdit {
 }
 
 /// Draws the body one operation kind contributes.
-fn kind_body(ui: &mut Ui, panel_id: Id, record: &Machining, thickness: Length, entry: ContourEntry) -> BodyEdit {
+fn kind_body(ui: &mut Ui, record: &Machining, context: &CardContext<'_>, entry: ContourEntry) -> BodyEdit {
     match record.params() {
         MachiningParams::Cutout(cutout) => {
-            let edited = cutout::show(ui, panel_id, record.id(), cutout, thickness, entry);
+            let edited = cutout::show(ui, context.panel_id, record.id(), cutout, context.thickness, entry);
             BodyEdit { params: edited.params.map(MachiningParams::Cutout), edit_contour: edited.edit_contour }
+        }
+        MachiningParams::Groove(params) => {
+            let edited = groove::show(ui, context.panel_id, record.id(), params, context.thickness, context.catalogue);
+            BodyEdit { params: edited.params.map(MachiningParams::Groove), edit_contour: false }
+        }
+        MachiningParams::Milling(params) => {
+            let edited = milling::show(ui, context.panel_id, record.id(), params, context.catalogue);
+            BodyEdit { params: edited.params.map(MachiningParams::Milling), edit_contour: false }
         }
     }
 }
@@ -490,6 +503,104 @@ mod tests {
             .expect("an add reports its record")
     }
 
+    /// Every text the frame painted.
+    fn painted_text(shapes: &[egui::epaint::ClippedShape]) -> Vec<String> {
+        fn walk(shape: &egui::Shape, out: &mut Vec<String>) {
+            match shape {
+                egui::Shape::Text(text) => out.push(text.galley.text().to_owned()),
+                egui::Shape::Vec(shapes) => {
+                    for shape in shapes {
+                        walk(shape, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut out = Vec::new();
+        for clipped in shapes {
+            walk(&clipped.shape, &mut out);
+        }
+        out
+    }
+
+    /// One frame of the section with every text it painted, on a session whose park is `park`.
+    fn frame_with_park(session: &Session, section: &mut MachiningSection) -> Vec<String> {
+        let panel = session.project().panel(panel_id()).expect("panel");
+        let diagnostics = session.panel_diagnostics(panel_id());
+        let thickness = session
+            .panel_geometry(panel_id())
+            .map_or_else(|_| panel.last_known_thickness(), |geometry| geometry.thickness());
+        let context = crate::machining::CardContext {
+            panel_id: panel_id(),
+            panel,
+            thickness,
+            diagnostics: &diagnostics,
+            catalogue: session.catalogue(),
+            contour_target: None,
+            single_selection: true,
+            rules: NodeRules::of(session.project(), panel_id()),
+        };
+        let mut actions = Vec::new();
+        let egui = egui::Context::default();
+        let output = egui.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, 480.0))),
+                ..Default::default()
+            },
+            |ui| {
+                section.show(ui, &context, &mut actions);
+            },
+        );
+        let texts = painted_text(&output.shapes);
+        output.drop_without_applying_deltas();
+        texts
+    }
+
+    /// A session whose catalogue is the starter park: the 4 mm blade and the two straight bits.
+    fn park_session(extra: MachiningParams, anchor: MachiningAnchor) -> (Session, MachiningSection) {
+        let directory = catalog::default_catalogue().expect("the starter package");
+        let mut session = Session::with_directory(sample_project(), directory);
+        let mut section = MachiningSection::default();
+        let id = section
+            .run_action(&mut session, &MachiningAction::Add { panel: panel_id(), anchor, params: extra })
+            .expect("add machining")
+            .expect("an add reports its record");
+        section.open.insert(id);
+        (session, section)
+    }
+
+    #[test]
+    fn a_milling_names_the_cutter_it_carries_and_the_size_it_cuts() {
+        let cutter = model::ItemId::new(1, 202).expect("the 6 mm bit");
+        let milling = model::Milling::new(cutter, mm(3));
+        let (session, mut section) =
+            park_session(MachiningParams::Milling(milling), MachiningAnchor::face(FaceSide::A));
+        let texts = frame_with_park(&session, &mut section);
+        assert!(
+            texts.iter().any(|text| text == "6 mm straight bit · ⌀6 mm"),
+            "the picker shows the cutter's name and diameter: {texts:?}"
+        );
+    }
+
+    #[test]
+    fn a_groove_says_what_the_park_does_with_its_width() {
+        let groove = |width: i64| model::Groove::new(mm(width), mm(8), mm(7), model::GrooveSpan::Through);
+        let edge = EdgeRef::Rect { edge: EdgeId::new(1).expect("edge") };
+        let (session, mut section) = park_session(MachiningParams::Groove(groove(4)), MachiningAnchor::edge(edge));
+        let texts = frame_with_park(&session, &mut section);
+        assert!(texts.iter().any(|text| text == "Cut by"), "the park answer is labelled: {texts:?}");
+        assert!(texts.iter().any(|text| text == "1 pass"), "a 4 mm kerf is one sawn pass: {texts:?}");
+        assert!(texts.iter().any(|text| text == "4 mm kerf blade"), "and names the blade: {texts:?}");
+
+        // A width no blade and no bit reaches is the refusal, with the width in the sentence.
+        let (session, mut section) = park_session(MachiningParams::Groove(groove(2)), MachiningAnchor::edge(edge));
+        let texts = frame_with_park(&session, &mut section);
+        assert!(
+            texts.iter().any(|text| text == "no blade or bit cuts 2 mm"),
+            "the park refuses the width it cannot cut: {texts:?}"
+        );
+    }
+
     /// Draws one frame of the section on the sample panel.
     fn frame(session: &Session, section: &mut MachiningSection) -> Vec<MachiningAction> {
         let panel = session.project().panel(panel_id()).expect("panel");
@@ -499,15 +610,24 @@ mod tests {
             .map_or_else(|_| panel.last_known_thickness(), |geometry| geometry.thickness());
         let mut actions = Vec::new();
         let mut request = None;
-        let context = egui::Context::default();
-        let mut output = context.run_ui(
+        let context = crate::machining::CardContext {
+            panel_id: panel_id(),
+            panel,
+            thickness,
+            diagnostics: &diagnostics,
+            catalogue: session.catalogue(),
+            contour_target: None,
+            single_selection: true,
+            rules: NodeRules::of(session.project(), panel_id()),
+        };
+        let egui = egui::Context::default();
+        let mut output = egui.run_ui(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, 480.0))),
                 ..Default::default()
             },
             |ui| {
-                let rules = NodeRules::of(session.project(), panel_id());
-                request = section.show(ui, panel_id(), panel, thickness, &diagnostics, None, true, rules, &mut actions);
+                request = section.show(ui, &context, &mut actions);
             },
         );
         output.textures_delta.clear();
@@ -534,14 +654,27 @@ mod tests {
         use model::ClassCode;
 
         let free = NodeRules::of_code(ClassCode::UNCLASSIFIED);
-        assert_eq!(admitted_groups(free).iter().map(|(_, kinds)| kinds.len()).sum::<usize>(), MachiningKind::ALL.len());
+        let listed: Vec<MachiningKind> = admitted_groups(free).into_iter().flat_map(|(_, kinds)| kinds).collect();
+        assert_eq!(listed, MachiningKind::ALL, "an unclassified panel is offered every kind");
 
+        // Each class is offered exactly the kinds its own operation set admits. Every kind used to
+        // map to the cutout operation, so one class answered for all of them; a groove is a slot and
+        // a milling is contour work, so the menu follows each kind's own operation.
+        for code in ["20.01", "20.02"] {
+            let code: ClassCode = code.parse().expect("a registered class");
+            let rules = NodeRules::of_code(code);
+            let listed: Vec<MachiningKind> = admitted_groups(rules).into_iter().flat_map(|(_, kinds)| kinds).collect();
+            let expected: Vec<MachiningKind> =
+                MachiningKind::ALL.iter().copied().filter(|kind| rules.admits(operation_of(*kind))).collect();
+            assert_eq!(listed, expected, "class {code}");
+        }
+
+        // A plinth admits no cutout; whether it admits a slot or a contour pass is its own row in the
+        // class registry, and the loop above keeps the menu and the registry in step either way.
         let plinth: ClassCode = "20.02".parse().expect("the plinth code");
-        assert!(admitted_groups(NodeRules::of_code(plinth)).is_empty(), "a plinth admits no cutout");
-
-        let worktop: ClassCode = "20.01".parse().expect("the worktop code");
-        let groups = admitted_groups(NodeRules::of_code(worktop));
-        assert_eq!(groups.iter().flat_map(|(_, kinds)| kinds).copied().collect::<Vec<_>>(), MachiningKind::ALL);
+        let listed: Vec<MachiningKind> =
+            admitted_groups(NodeRules::of_code(plinth)).into_iter().flat_map(|(_, kinds)| kinds).collect();
+        assert!(!listed.contains(&MachiningKind::Cutout), "a plinth admits no cutout: {listed:?}");
     }
 
     #[test]

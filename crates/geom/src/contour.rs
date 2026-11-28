@@ -70,6 +70,8 @@ pub enum ContourError {
     },
     /// An inward offset would consume an arc.
     CollapsedRadius,
+    /// An offset would consume the ring: a moved vertex sits nearer the contour than the distance.
+    Collapsed,
     /// A sampling tolerance is not positive and finite.
     InvalidTolerance,
     /// Sampling would produce more than [`MAX_SAMPLE_POINTS`] points.
@@ -100,6 +102,9 @@ impl fmt::Display for ContourError {
                 write!(formatter, "joint {index} is sharp; only a tangent-continuous path can be offset")
             }
             Self::CollapsedRadius => formatter.write_str("an offset would consume an arc radius"),
+            Self::Collapsed => {
+                formatter.write_str("the offset distance leaves no material: the moved ring crosses the original")
+            }
             Self::InvalidTolerance => formatter.write_str("a sampling tolerance must be positive and finite"),
             Self::TooManyPoints => formatter.write_str("sampling would produce too many points"),
             Self::Degenerate => formatter.write_str("a closed contour must bound a non-zero area"),
@@ -108,6 +113,91 @@ impl fmt::Display for ContourError {
 }
 
 impl std::error::Error for ContourError {}
+
+/// How one joint of a rounded offset is resolved.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum OffsetJoin {
+    /// The path ends here; the moved segment keeps the endpoint the offset gave it.
+    Free,
+    /// The moved segments already meet where the offset put them.
+    Meet,
+    /// The moved segments overlap, so both are trimmed back to the point their curves cross.
+    Mitre {
+        /// The joint the two trimmed segments share.
+        point: DVec2,
+    },
+    /// The moved segments pull apart, so an arc of the offset distance spans the gap.
+    Round {
+        /// The arc, centred on the joint the two source segments share.
+        arc: Arc,
+    },
+}
+
+/// How far `point` is from the nearest point of `segment`, in millimetres.
+///
+/// The support's nearest point is used when it falls inside the segment; otherwise the nearer
+/// endpoint is, which is the nearest point of a line past its end or of an arc past its sweep.
+fn distance_to_segment(point: DVec2, segment: Segment) -> f64 {
+    /// How near a point must be to the segment's own curve to count as lying on it.
+    const ON_SEGMENT: f64 = 1.0e-6;
+    let Some(nearest) = segment.nearest_on_support(point) else {
+        return (point - segment.start()).length();
+    };
+    if segment.contains_point(nearest, ON_SEGMENT) {
+        (point - nearest).length()
+    } else {
+        (point - segment.start()).length().min((point - segment.end()).length())
+    }
+}
+
+/// How the moved copies of two consecutive segments meet at their joint.
+///
+/// The two cases are told apart by where the curves cross against the direction of travel: an
+/// intersection the first segment reaches before its end and the second one after its start means
+/// both give material back to meet (a mitre); an intersection past the first end and before the
+/// second start means they are running apart, and the tool's radius covers the gap.
+fn join_of(current: Segment, next: Segment, joint: DVec2) -> Result<OffsetJoin, ContourError> {
+    let end = current.end();
+    let start = next.start();
+    if (start - end).length() <= JOIN_TOLERANCE {
+        return Ok(OffsetJoin::Meet);
+    }
+    let mut crossing = None;
+    let mut nearest = f64::INFINITY;
+    for candidate in current.intersections_with(next).into_iter().flatten() {
+        let along_current = (candidate - end).dot(current.tangent_at_end());
+        let along_next = (candidate - start).dot(next.tangent_at_start());
+        if along_current > -JOIN_TOLERANCE || along_next < JOIN_TOLERANCE {
+            continue;
+        }
+        let distance = (candidate - joint).length();
+        if distance < nearest {
+            nearest = distance;
+            crossing = Some(candidate);
+        }
+    }
+    if let Some(point) = crossing {
+        return Ok(OffsetJoin::Mitre { point });
+    }
+    let radius = (end - joint).length();
+    if !radius.is_finite() || radius <= EPSILON {
+        return Err(ContourError::CollapsedRadius);
+    }
+    let start_angle = (end - joint).y.atan2((end - joint).x);
+    let end_angle = (start - joint).y.atan2((start - joint).x);
+    let mut sweep = end_angle - start_angle;
+    while sweep > PI {
+        sweep -= 2.0 * PI;
+    }
+    while sweep <= -PI {
+        sweep += 2.0 * PI;
+    }
+    // The shorter way round: the gap at a joint is one sector, never the rest of the circle.
+    if sweep == 0.0 {
+        return Err(ContourError::CollapsedRadius);
+    }
+    Ok(OffsetJoin::Round { arc: Arc::new(joint, radius, start_angle, sweep)? })
+}
 
 /// A directed chain of lines and arcs.
 ///
@@ -300,6 +390,98 @@ impl Contour {
         Self::new(segments, self.closed)
     }
 
+    /// The same path moved to the left by `distance`, with every joint resolved at that distance.
+    ///
+    /// [`Contour::offset`] needs a tangent-continuous path, because a sharp joint has no single
+    /// offset point. This one takes the two cases apart the way a cutter does: where the moved
+    /// segments overlap they are trimmed to the point their curves cross, so a convex corner of the
+    /// material stays sharp; where they pull apart, an arc of the offset distance joins them, which
+    /// is the radius a tool of that size leaves in a concave corner. Milling an outline with a
+    /// cutter of radius `d` is therefore this contour at `d` — the notches of the outline come back
+    /// rounded by `d`, and its corners do not move.
+    ///
+    /// A closed ring keeps its direction of travel: a distance that turns the ring inside out is a
+    /// refusal, never a small nonsense ring. An open path keeps its two ends in place.
+    pub fn offset_rounded(&self, distance: f64) -> Result<Self, ContourError> {
+        if !distance.is_finite() {
+            return Err(ContourError::InvalidInput("offset distance must be finite"));
+        }
+        if distance == 0.0 {
+            return Ok(self.clone());
+        }
+        let offsets = self.segments.iter().map(|segment| segment.offset(distance)).collect::<Result<Vec<_>, _>>()?;
+        let count = offsets.len();
+        let mut joins = Vec::with_capacity(count);
+        for (index, current) in offsets.iter().enumerate() {
+            let next = index + 1;
+            let next_index = if next < count {
+                Some(next)
+            } else if self.closed {
+                Some(0)
+            } else {
+                None
+            };
+            let Some(next_index) = next_index else {
+                joins.push(OffsetJoin::Free);
+                continue;
+            };
+            let joint = self.segments[index].end();
+            joins.push(join_of(*current, offsets[next_index], joint)?);
+        }
+        // A mitre moves one endpoint of each of the two segments, so the trims are gathered before
+        // any segment is rebuilt: an arc's endpoint is derived from its centre and angles, and
+        // trimming it twice would move what the first trim set.
+        let mut starts: Vec<DVec2> = offsets.iter().map(|segment| segment.start()).collect();
+        let mut ends: Vec<DVec2> = offsets.iter().map(|segment| segment.end()).collect();
+        for (index, join) in joins.iter().enumerate() {
+            let OffsetJoin::Mitre { point } = join else {
+                continue;
+            };
+            if let Some(end) = ends.get_mut(index) {
+                *end = *point;
+            }
+            let next = if index + 1 < count { index + 1 } else { 0 };
+            if let Some(start) = starts.get_mut(next) {
+                *start = *point;
+            }
+        }
+        let mut segments = Vec::with_capacity(count + 8);
+        for (index, offset) in offsets.iter().enumerate() {
+            let segment = if starts.get(index) == Some(&offset.start()) && ends.get(index) == Some(&offset.end()) {
+                *offset
+            } else {
+                offset.trimmed(starts[index], ends[index])?
+            };
+            segments.push(segment);
+            if let OffsetJoin::Round { arc } = joins[index] {
+                segments.push(Segment::Arc(arc));
+            }
+        }
+        let inset = Self::new(segments, self.closed)?;
+        if self.closed {
+            self.check_off_contour(&inset, distance.abs())?;
+        }
+        Ok(inset)
+    }
+
+    /// Refuses an offset whose moved ring is nearer the source than the distance asked for.
+    ///
+    /// Each vertex of an offset sits exactly `distance` from the contour it came from, so a vertex
+    /// that is nearer means the ring was moved past another of its own sides and no material is left
+    /// there. This is what catches a 4 mm inset of a 6 mm board: the moved square is still a square,
+    /// and only the distance says it is not material any more.
+    fn check_off_contour(&self, inset: &Self, distance: f64) -> Result<(), ContourError> {
+        let limit = distance - JOIN_TOLERANCE;
+        for point in inset.segments.iter().flat_map(|segment| [segment.start(), segment.end()]) {
+            for segment in &self.segments {
+                if distance_to_segment(point, *segment) < limit {
+                    return Err(ContourError::Collapsed);
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// The same ring placed by a rigid flat transform: a turn about the origin, an optional mirror
     /// in `x`, and a move.
     ///
@@ -488,6 +670,81 @@ mod tests {
             Segment::Arc(Arc::new(point(radius, radius), radius, PI, PI * 0.5).expect("bottom-left")),
         ];
         Contour::new(segments, true).expect("rounded rectangle")
+    }
+
+    fn rectangle(width: f64, height: f64) -> Contour {
+        Contour::new(
+            vec![
+                Segment::Line(Line::new(point(0.0, 0.0), point(width, 0.0)).expect("bottom")),
+                Segment::Line(Line::new(point(width, 0.0), point(width, height)).expect("right")),
+                Segment::Line(Line::new(point(width, height), point(0.0, height)).expect("top")),
+                Segment::Line(Line::new(point(0.0, height), point(0.0, 0.0)).expect("left")),
+            ],
+            true,
+        )
+        .expect("a rectangle")
+    }
+
+    /// An L: 300 x 100 at the bottom left, then 700 x 500, so `(300, 100)` turns right.
+    fn stepped_panel() -> Contour {
+        Contour::new(
+            vec![
+                Segment::Line(Line::new(point(0.0, 0.0), point(300.0, 0.0)).expect("bottom")),
+                Segment::Line(Line::new(point(300.0, 0.0), point(300.0, 100.0)).expect("riser")),
+                Segment::Line(Line::new(point(300.0, 100.0), point(700.0, 100.0)).expect("step")),
+                Segment::Line(Line::new(point(700.0, 100.0), point(700.0, 500.0)).expect("right")),
+                Segment::Line(Line::new(point(700.0, 500.0), point(0.0, 500.0)).expect("top")),
+                Segment::Line(Line::new(point(0.0, 500.0), point(0.0, 0.0)).expect("left")),
+            ],
+            true,
+        )
+        .expect("a stepped panel")
+    }
+
+    #[test]
+    fn an_inset_rectangle_keeps_its_corners_sharp() {
+        let inset = rectangle(700.0, 500.0).offset_rounded(2.0).expect("an inset rectangle");
+        assert_eq!(inset.segments().len(), 4, "a convex corner is a mitre, so no arc is inserted");
+        assert!(inset.segments().iter().all(|segment| matches!(segment, Segment::Line(_))));
+        let (min, max) = inset.bounds().expect("bounds");
+        assert_eq!((min.x, min.y, max.x, max.y), (2.0, 2.0, 698.0, 498.0));
+        let area = inset.signed_area().expect("a closed ring");
+        assert!((area - 696.0 * 496.0).abs() < 1.0e-6, "area was {area}");
+    }
+
+    #[test]
+    fn an_inset_rounds_a_notch_by_the_offset_distance() {
+        // The cutter cannot enter the corner at (300, 100), so the material keeps a radius of 2
+        // there: six lines and one arc, and the arc is centred on the corner it could not reach.
+        let inset = stepped_panel().offset_rounded(2.0).expect("an inset stepped panel");
+        assert_eq!(inset.segments().len(), 7, "six lines and one arc");
+        let arcs: Vec<Arc> = inset
+            .segments()
+            .iter()
+            .filter_map(|segment| match segment {
+                Segment::Arc(arc) => Some(*arc),
+                Segment::Line(_) => None,
+            })
+            .collect();
+        assert_eq!(arcs.len(), 1, "only the concave corner is rounded");
+        assert!((arcs[0].radius() - 2.0).abs() < 1.0e-9, "radius was {}", arcs[0].radius());
+        assert!((arcs[0].center() - point(300.0, 100.0)).length() < 1.0e-9, "the arc is not at the notch");
+        let area = inset.signed_area().expect("a closed ring");
+        // The panel is 300 * 100 plus 700 * 400; an inset by 2 loses 2 * perimeter and wins one
+        // quarter-disc the cutter could not reach.
+        // The moved ring before the arc is the 696 x 496 rectangle less the moved notch, which is
+        // 305218; the quarter disc the cutter could not reach takes the segment between its chord
+        // and its arc, π - 2, away again.
+        let expected = 305_218.0 - (PI - 2.0);
+        assert!((area - expected).abs() < 1.0e-6, "area was {area}, expected {expected}");
+    }
+
+    #[test]
+    fn an_inset_that_consumes_the_ring_is_a_refusal() {
+        assert!(
+            matches!(rectangle(6.0, 6.0).offset_rounded(4.0), Err(ContourError::Collapsed)),
+            "a 6 mm board cannot lose 4 mm a side"
+        );
     }
 
     #[test]

@@ -28,12 +28,13 @@ use std::sync::Arc;
 use geom::{Aabb, DVec3, MeshData, triangulate_face};
 use kernel::{BodyId, KernelError, SolidKernel, TessOptions};
 use model::{
-    BandingSpec, Constructive, CornerBanding, DerivedHoles, Drilling, EdgeBanding, EdgeBevel, HoleError, Id, Machining,
-    Mesh, Object, Panel, PanelGeometry, PanelNominalSize, PanelOutline, PanelTrims, Path, Placement, Primitive,
-    Revision, RingBanding, SegmentSource, derive_holes,
+    BandingSpec, Constructive, CornerBanding, DerivedHoles, Drilling, EdgeBanding, EdgeBevel, HoleError, Id, ItemId,
+    Machining, Mesh, Object, Panel, PanelGeometry, PanelNominalSize, PanelOutline, PanelTrims, Path, Placement,
+    Primitive, Revision, RingBanding, SegmentSource, derive_holes,
 };
 use param::{EdgeBandProfile, ParamError, build_constructive_mesh, build_panel_parts_with};
 use thiserror::Error;
+use units::Length;
 
 /// The viewport's chord tolerance when a stored path becomes a line chain, in millimetres.
 ///
@@ -443,12 +444,18 @@ struct PanelInputs {
     bevels: Vec<EdgeBevel>,
     thickness: units::Length,
     profiles: Vec<(BandingSpec, EdgeBandProfile)>,
+    cutters: Vec<(ItemId, Option<Length>)>,
 }
 
 impl PanelInputs {
-    /// Captures the derivation inputs of a panel, resolving every band profile through the same
-    /// closure the evaluation uses.
-    fn capture(panel: &Panel, geometry: &PanelGeometry, profile: &dyn Fn(&BandingSpec) -> EdgeBandProfile) -> Self {
+    /// Captures the derivation inputs of a panel, resolving every band profile and every milling's
+    /// cutter radius through the same closures the evaluation uses.
+    fn capture(
+        panel: &Panel,
+        geometry: &PanelGeometry,
+        profile: &dyn Fn(&BandingSpec) -> EdgeBandProfile,
+        cutter: &dyn Fn(ItemId) -> Option<Length>,
+    ) -> Self {
         let profiles = panel
             .edge_banding()
             .iter()
@@ -457,6 +464,14 @@ impl PanelInputs {
             .chain(panel.ring_banding().iter().map(|band| band.spec()))
             .map(|spec| (spec, profile(&spec)))
             .collect();
+        // A milling names its cutter and the radius the part is trimmed by comes from the catalogue,
+        // so a park whose bit changed its diameter rebuilds the panel without the panel changing.
+        let mut cutters: Vec<(ItemId, Option<Length>)> = Vec::new();
+        for milling in panel.machining().iter().filter_map(|record| record.milling()) {
+            if !cutters.iter().any(|(cutter, _)| *cutter == milling.cutter()) {
+                cutters.push((milling.cutter(), cutter(milling.cutter())));
+            }
+        }
         Self {
             outline: panel.outline().clone(),
             nominal_size: panel.nominal_size(),
@@ -469,6 +484,7 @@ impl PanelInputs {
             bevels: panel.bevels().to_vec(),
             thickness: geometry.thickness(),
             profiles,
+            cutters,
         }
     }
 
@@ -478,6 +494,7 @@ impl PanelInputs {
         panel: &Panel,
         geometry: &PanelGeometry,
         profile: &dyn Fn(&BandingSpec) -> EdgeBandProfile,
+        cutter: &dyn Fn(ItemId) -> Option<Length>,
     ) -> bool {
         self.outline == *panel.outline()
             && self.nominal_size == panel.nominal_size()
@@ -490,6 +507,7 @@ impl PanelInputs {
             && self.bevels.as_slice() == panel.bevels()
             && self.thickness == geometry.thickness()
             && self.profiles.iter().all(|(spec, known)| profile(spec) == *known)
+            && self.cutters.iter().all(|(wanted, radius)| cutter(*wanted) == *radius)
     }
 }
 
@@ -539,18 +557,23 @@ pub struct PanelEval<'a> {
     placement: Placement,
     drillings: &'a [Drilling],
     profile: &'a dyn Fn(&BandingSpec) -> EdgeBandProfile,
+    cutter: &'a dyn Fn(ItemId) -> Option<Length>,
 }
 
 impl<'a> PanelEval<'a> {
     /// Builds one request from a resolved panel.
+    ///
+    /// `profile` resolves a band's cross-section and `cutter` resolves a milling's cutter radius;
+    /// both come from the session catalogue, because the mesh never reads one.
     pub const fn new(
         panel: &'a Panel,
         geometry: &'a PanelGeometry,
         placement: Placement,
         drillings: &'a [Drilling],
         profile: &'a dyn Fn(&BandingSpec) -> EdgeBandProfile,
+        cutter: &'a dyn Fn(ItemId) -> Option<Length>,
     ) -> Self {
-        Self { panel, geometry, placement, drillings, profile }
+        Self { panel, geometry, placement, drillings, profile, cutter }
     }
 }
 
@@ -725,7 +748,7 @@ impl EvaluationCache {
 
         if let Some(entry) = self.nodes.get_mut(&id)
             && let Payload::Panel(inputs) = &entry.payload
-            && inputs.matches(panel, geometry, request.profile)
+            && inputs.matches(panel, geometry, request.profile, request.cutter)
         {
             entry.pass = pass;
             if let Some(holes) = holes {
@@ -740,8 +763,8 @@ impl EvaluationCache {
             Some(holes) => holes,
             None => self.nodes.get(&id).map(|entry| entry.holes.clone()).unwrap_or_default(),
         };
-        let inputs = PanelInputs::capture(panel, geometry, request.profile);
-        let parts = build_panel_parts_with(kernel, panel, geometry, request.profile)?;
+        let inputs = PanelInputs::capture(panel, geometry, request.profile, request.cutter);
+        let parts = build_panel_parts_with(kernel, panel, geometry, request.profile, request.cutter)?;
         let body = tessellate_panel(&*kernel, parts.body(), options)?;
         let body_bounds = body.local_bounds();
         let body_edges: Arc<[u32]> = mesh_edges(&body).into();
@@ -1401,7 +1424,7 @@ mod tests {
         let panel = Panel::new(Id::new(1).expect("id"), "Panel", size, None, millimetres(18), Placement::IDENTITY)
             .expect("valid panel");
         let geometry = panel.geometry_with_fallbacks().expect("resolved geometry");
-        let body = build_panel(&mut kernel, &panel, &geometry).expect("panel body");
+        let body = build_panel(&mut kernel, &panel, &geometry, &no_cutter).expect("panel body");
         let mesh = tessellate_panel(&kernel, body, &TessOptions::default()).expect("panel mesh");
 
         assert!(mesh.triangle_count() >= 12, "triangles: {}", mesh.triangle_count());
@@ -1425,9 +1448,14 @@ mod tests {
         EdgeBandProfile::from_spec(spec)
     }
 
+    /// No cutter is resolved: the mesh tests carry no milling.
+    fn no_cutter(_cutter: ItemId) -> Option<Length> {
+        None
+    }
+
     /// A request for one panel at the world origin, with no drilling object reaching it.
     fn plain<'a>(panel: &'a Panel, geometry: &'a PanelGeometry) -> PanelEval<'a> {
-        PanelEval::new(panel, geometry, Placement::IDENTITY, &[], &panel_profile)
+        PanelEval::new(panel, geometry, Placement::IDENTITY, &[], &panel_profile, &no_cutter)
     }
 
     fn band(material: u64, thickness: i64, width: i64) -> EdgeBanding {
@@ -1439,6 +1467,79 @@ mod tests {
             millimetres(width),
         )
         .expect("band")
+    }
+
+    #[test]
+    fn a_panel_is_rebuilt_when_the_park_changes_the_cutter_it_is_trimmed_by() {
+        // The document stores the cutter, not its radius, so the cache must remember the radius it
+        // derived with: a workshop that edits the bit's diameter changes the part without touching it.
+        let mut kernel = TruckKernel::new();
+        let mut cache = EvaluationCache::new();
+        let root = model::Container::new(Id::new(1).expect("id"), "Root", Placement::IDENTITY, Vec::new());
+        let mut project = model::Project::new(root).expect("project");
+        let root_id = project.root().id();
+        let cutter = ItemId::new(1, 202).expect("a cutter");
+        let panel_id = project
+            .add_panel(
+                root_id,
+                "Front",
+                PanelNominalSize::new(millimetres(700), millimetres(500)).expect("size"),
+                None,
+                millimetres(18),
+                Placement::IDENTITY,
+            )
+            .expect("panel");
+        project
+            .add_machining(
+                panel_id,
+                model::MachiningAnchor::face(model::FaceSide::A),
+                model::MachiningParams::Milling(model::Milling::new(cutter, Length::ZERO)),
+            )
+            .expect("a milling");
+        let panel = project.panel(panel_id).expect("panel").clone();
+        let geometry = panel.geometry_with_fallbacks().expect("geometry");
+
+        let three = |id: ItemId| (id == cutter).then(|| millimetres(3));
+        let six = |id: ItemId| (id == cutter).then(|| millimetres(6));
+        cache.start();
+        cache
+            .panel(
+                Revision::ZERO,
+                &PanelEval::new(&panel, &geometry, Placement::IDENTITY, &[], &panel_profile, &three),
+                &mut kernel,
+                &TessOptions::default(),
+            )
+            .expect("panel");
+        cache.finish();
+        assert_eq!(cache.built_at(panel.id()), Some(Revision::ZERO));
+
+        // The same document against the same radius is reused.
+        let later = Revision::ZERO.checked_next().expect("revision");
+        cache.start();
+        cache
+            .panel(
+                later,
+                &PanelEval::new(&panel, &geometry, Placement::IDENTITY, &[], &panel_profile, &three),
+                &mut kernel,
+                &TessOptions::default(),
+            )
+            .expect("panel");
+        cache.finish();
+        assert_eq!(cache.built_at(panel.id()), Some(Revision::ZERO), "an unchanged park rebuilds nothing");
+
+        // A 6 mm bit trims six millimetres off every side instead of three, so the panel is rebuilt.
+        let wider = later.checked_next().expect("revision");
+        cache.start();
+        cache
+            .panel(
+                wider,
+                &PanelEval::new(&panel, &geometry, Placement::IDENTITY, &[], &panel_profile, &six),
+                &mut kernel,
+                &TessOptions::default(),
+            )
+            .expect("panel");
+        cache.finish();
+        assert_eq!(cache.built_at(panel.id()), Some(wider), "a wider cutter rebuilds the panel");
     }
 
     #[test]
@@ -1496,7 +1597,7 @@ mod tests {
         let first = cache
             .panel(
                 Revision::ZERO,
-                &PanelEval::new(&panel, &geometry, placement, &first_drillings, &panel_profile),
+                &PanelEval::new(&panel, &geometry, placement, &first_drillings, &panel_profile, &no_cutter),
                 &mut kernel,
                 &TessOptions::default(),
             )
@@ -1515,7 +1616,7 @@ mod tests {
         let second = cache
             .panel(
                 second_revision,
-                &PanelEval::new(&panel, &geometry, placement, &first_drillings, &panel_profile),
+                &PanelEval::new(&panel, &geometry, placement, &first_drillings, &panel_profile, &no_cutter),
                 &mut kernel,
                 &TessOptions::default(),
             )
@@ -1534,7 +1635,7 @@ mod tests {
         let third = cache
             .panel(
                 third_revision,
-                &PanelEval::new(&panel, &geometry, placement, &moved_drillings, &panel_profile),
+                &PanelEval::new(&panel, &geometry, placement, &moved_drillings, &panel_profile, &no_cutter),
                 &mut kernel,
                 &TessOptions::default(),
             )
