@@ -45,6 +45,40 @@ been reproduced. Taking it moves the line into `## Now` at its place in the work
 name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
+- `[ ]` **W2** every boolean operation applies to a mesh body, and an imported body becomes the application's own welded mesh
+  Why: Owner's rule, 2026-11-28: booleans are forbidden over a panel and allowed over a
+   primitive and a mesh alike — an imported body is the application's own mesh, not a foreign
+   attachment. Today `is_solid_body` (`crates/engine/src/object_cmds.rs`) and `is_body`
+   (`crates/ui/src/editor/boolean.rs`) accept only `Constructive` and `Primitive`, so pressing
+   Subtract on an imported hinge writes nothing, and a hinge picked as the cutter silently
+   leaves the arm. The kernel port can build a body only by extruding a `Profile`, so no mesh
+   can enter a boolean at all; and an STL writes every corner once per facet, so its shell is
+   not closed even before the kernel sees it, which is why the vertices have to be welded under
+   a declared tolerance (ADR 0197, ADR 0208, ADR 0264).
+  Shape: A mesh is a body in the kernel and in the document, so every boolean operation applies
+   to it; a panel is not a body and never joins the arm. Four parts land together because none
+   of them is useful alone. (1) The reader welds: vertices that agree inside one declared
+   tolerance are one vertex, so a facet soup whose corners disagree by micrometres becomes the
+   closed shell the kernel needs, and the number of joined vertices is reported rather than
+   assumed. (2) The kernel port gains a body from a mesh (`Kernel::body_from_mesh(&Mesh,
+   &Frame)`), and `kernel-truck` builds the shell from the triangles: a shell that is still
+   open after the weld is a typed refusal naming the count of open edges, never an empty body
+   the frame draws as nothing. (3) A mesh body carries its own history of steps beside the
+   asset it names, so `object.boolean.set` appends to a mesh exactly as it appends to a
+   constructive body and the result is one object in one undo entry; the step's frozen tool may
+   be a mesh, a primitive or a drawn body, so all three kinds cut and are cut. (4) The
+   document's and the interface's own body test accepts `Geometry::Mesh`, and the arm's
+   sentence names meshes beside constructive bodies — a panel is refused in words instead of a
+   cell that appears to work.
+  Done: A supplier's hinge STL imports as one welded mesh body and a difference with a drawn
+   body cuts it, as one undo entry; union and intersection of two meshes each leave one body; a
+   mesh is a cutter for a drawn body and for another mesh, and a drawn body is a cutter for a
+   mesh; a soup whose corners disagree by 2 µm welds into the closed shell the kernel takes,
+   and one whose shell stays open is a refusal naming the count of open edges; a panel is
+   refused in words and the same sentence names a body and a mesh; undo takes one operation off
+   at a time on a mesh, exactly as on a constructive body; `cargo xtask ci` is green.
+  `files: crates/kernel/src/lib.rs,crates/kernel-truck/src,crates/model/src/object.rs,crates/param/src/constructive.rs,crates/engine/src/object_cmds.rs,crates/import/src`
+
 ## Bugs
 ## Next
 - `[ ]` **J12** the profile becomes skill cards, and a card becomes a recorded prototype
