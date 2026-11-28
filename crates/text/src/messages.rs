@@ -1759,6 +1759,7 @@ messages! {
     CmdDuplicate = ["Duplicate", "Дублировать"],
     CmdGroup = ["Group", "Сгруппировать"],
     CmdUngroup = ["Ungroup", "Разгруппировать"],
+    CmdDetach = ["Detach from the catalogue", "Отделить от каталога"],
     CmdPlace = ["Place", "Разместить"],
     CmdPlaceAtWorldZero = ["Place at world zero", "На начало мира"],
     CmdPlaceSelection = ["Place selection", "Разместить выделение"],

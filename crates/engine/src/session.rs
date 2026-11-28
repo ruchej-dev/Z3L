@@ -875,6 +875,10 @@ impl Session {
     /// (ADR 0100, X112).
     fn run(&mut self, id: &str, params: &Value) -> Result<(CommandOutcome, Project), CommandError> {
         let spec = CommandRegistry::new().get(id).ok_or_else(|| CommandError::UnknownCommand { id: id.to_owned() })?;
+        // A command that reads what the instances resolved to must find the answer fresh from any
+        // door — the window resolves before a frame, a batch and the command line before a step —
+        // and the stamp makes this one comparison when nothing moved (O13).
+        self.resolve_instances();
         let mut working = self.project.clone();
         let deps = crate::commands::Deps {
             catalogue: &self.catalogue,

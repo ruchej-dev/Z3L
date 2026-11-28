@@ -9,6 +9,7 @@ use text::Message;
 use thiserror::Error;
 
 use crate::area_cmds;
+use crate::catalogue_cmds;
 use crate::class_rules::ClassRefusal;
 use crate::contour_cmds;
 use crate::mesh_cmds;
@@ -332,6 +333,7 @@ static COMMANDS: &[CommandSpec] = &[
     scene_cmds::CAMERA_PROJECTION_SET,
     scene_cmds::CAMERA_LENS_SET,
     scene_cmds::LIGHT_PARAMS_SET,
+    catalogue_cmds::DETACH,
 ];
 
 /// A lookup table for the compiled command specs.
@@ -371,6 +373,14 @@ pub enum CommandError {
         command: &'static str,
         /// A human-readable parse or validation message.
         message: String,
+    },
+    /// The instance's part document is not resolved, so there is nothing to copy.
+    #[error("`{command}` cannot detach node {node}: its record or its part document is not there")]
+    Unresolved {
+        /// The stable command id.
+        command: &'static str,
+        /// The instance that names a record the session could not resolve.
+        node: Id,
     },
     /// The document rejected the change.
     #[error(transparent)]
@@ -704,7 +714,7 @@ mod tests {
         // assistant all take one undo entry per assignment (U129, ADR 0245).
         let slot = registry.get("node.material.set").expect("node.material.set is registered");
         assert_eq!(slot.label().text(Lang::En), "Assign material");
-        assert_eq!(registry.specs().len(), 72);
+        assert_eq!(registry.specs().len(), 73);
     }
 
     #[test]

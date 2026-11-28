@@ -20,8 +20,8 @@ use crate::CommandRegistry;
 /// says whether the answer is a product frame with panels or a solid body.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Family {
-    /// The product frame, the assemblies and the parts born inside it: `product.*`, `assembly.*`
-    /// and `panel.*`.
+    /// The product frame, the assemblies and the parts born inside it: `product.*`, `assembly.*`,
+    /// `panel.*` and `catalogue.*` — a hinge placed in a carcass belongs to the piece.
     Furniture,
     /// Free solid bodies: `object.*` (primitives, extrusions, paths, booleans), `contour.*`, `area.*`
     /// and `mesh.*`.
@@ -70,7 +70,7 @@ impl Family {
     /// The family an area name belongs to.
     fn of_area(area: &str) -> Option<Self> {
         match area {
-            "panel" | "product" | "assembly" => Some(Self::Furniture),
+            "panel" | "product" | "assembly" | "catalogue" => Some(Self::Furniture),
             "object" | "contour" | "area" | "mesh" => Some(Self::Geometry),
             "node" => Some(Self::Tree),
             "scene" | "camera" | "light" => Some(Self::Scene),
