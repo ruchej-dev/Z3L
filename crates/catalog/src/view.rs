@@ -1,16 +1,17 @@
 //! Narrow typed views: what a consumer asks the directory, so it never matches a kind code.
 //!
-//! A panel's material is a *board*, an edge band is a *banding*: the consumer says so, the directory
-//! answers from the kind's traits and its reserved property slugs (`docs/domain/nomenclature.md`
-//! §15). The slugs below are the one vocabulary the directory and its readers share; a kind declares
-//! them like any other property, so a workshop's own sheet kind answers the same query.
+//! A panel's material is a *board*, an edge band is a *banding*, a machining tool is a *tool*: the
+//! consumer says so, the directory answers from the kind's traits and its reserved property slugs
+//! (`docs/domain/nomenclature.md` §15). The slugs below are the one vocabulary the directory and its
+//! readers share; a kind declares them like any other property, so a workshop's own sheet kind
+//! answers the same query.
 
 use model::{ItemId, MaterialRef};
 use units::Length;
 
 use crate::catalogue::Catalogue;
 use crate::item::NomenclatureItem;
-use crate::kind::Trait;
+use crate::kind::{Kind, Trait};
 use crate::price::PriceView;
 use crate::property::{PropertyType, PropertyValue};
 use crate::slug::Slug;
@@ -21,6 +22,12 @@ pub const THICKNESS_SLUG: &str = "thickness";
 pub const WIDTH_SLUG: &str = "width";
 /// The property naming the bar a profile is bought in.
 pub const LENGTH_SLUG: &str = "length";
+/// The property naming the width of material a blade removes.
+pub const KERF_SLUG: &str = "kerf";
+/// The property naming the diameter a bit cuts with.
+pub const DIAMETER_SLUG: &str = "diameter";
+/// The property naming how deep a tool reaches in one pass.
+pub const CUTTING_LENGTH_SLUG: &str = "cutting-length";
 /// The property naming what a record looks like, as the decor's own name: `oak`, `white`.
 ///
 /// A text rather than a colour: a workshop reads its decor by name, and the scene's material arrives
@@ -102,6 +109,107 @@ pub struct StockView {
     pub group: Option<String>,
     /// The price of one sheet, with the unit the kind buys in, when the record carries one.
     pub price: Option<PriceView>,
+}
+
+/// What a tool does to the material, which is what tells a blade from a bit.
+///
+/// The class is a trait of the kind and not a property, because it decides behaviour: a blade's kerf
+/// *is* the slot's width and a bit's diameter *is* the narrowest slot it can cut, so a reader that
+/// asked every tool for a diameter would let a blade answer a router's question
+/// (`docs/domain/technology.md` §4).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ToolClass {
+    /// A blade: one pass of its own kerf, in from an end.
+    Saw,
+    /// A bit that plunges and follows an outline or a bound; its diameter is the cut's own radius.
+    Router,
+}
+
+impl ToolClass {
+    /// Every class, in the order the card lists them.
+    pub const ALL: [Self; 2] = [Self::Saw, Self::Router];
+
+    /// The trait that declares this class on a kind.
+    pub const fn as_trait(self) -> Trait {
+        match self {
+            Self::Saw => Trait::Saw,
+            Self::Router => Trait::Router,
+        }
+    }
+
+    /// The class a kind's traits name, when they name exactly one.
+    ///
+    /// A kind that names two classes says nothing a reader can act on, so it is not a tool: the
+    /// answer is `None` rather than a guess at which of the two the workshop meant.
+    pub fn of(kind: &Kind) -> Option<Self> {
+        let mut named = Self::ALL.iter().copied().filter(|class| kind.has(class.as_trait()));
+        let class = named.next()?;
+        named.next().is_none().then_some(class)
+    }
+}
+
+/// A cutter, a blade or a bit, seen the way a machining operation and the workshop's park need it.
+///
+/// The size fields are the two ways a tool states its cut and only its own class answers with one: a
+/// saw's `kerf`, a router's `diameter`. Both are optional in the record, so a tool whose size a
+/// package has not filled in still resolves as itself and the operation that needs the number says
+/// what it is missing.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ToolView {
+    /// The record.
+    pub id: ItemId,
+    /// The name a person reads.
+    pub name: String,
+    /// What the tool does to the material.
+    pub class: ToolClass,
+    /// The width of material a blade removes, when the record is a saw's.
+    pub kerf: Option<Length>,
+    /// The diameter of the cut a bit makes, when the record is a router's.
+    pub diameter: Option<Length>,
+    /// How deep the tool reaches in one pass, when the record says.
+    pub cutting_length: Option<Length>,
+}
+
+impl ToolView {
+    /// The width of the cut this tool makes in one pass: a blade's kerf or a bit's diameter.
+    pub fn cut_width(&self) -> Option<Length> {
+        match self.class {
+            ToolClass::Saw => self.kerf,
+            ToolClass::Router => self.diameter,
+        }
+    }
+
+    /// The radius this tool cuts around the axis it follows, when it is one that follows an outline.
+    ///
+    /// Only a router's radius is a shape on the panel — a milling's corner radius *is* that number —
+    /// so a blade answers `None` here even when a diameter is written on its record.
+    pub fn radius(&self) -> Option<Length> {
+        if self.class != ToolClass::Router {
+            return None;
+        }
+        Some(Length::from_micrometres(self.diameter?.micrometres() / 2))
+    }
+}
+
+/// How the workshop's park cuts a slot of one width.
+///
+/// The tool is chosen at the machine, never stored in the document (`docs/domain/technology.md`
+/// §4), so this is the answer a card shows and a post-processor reads: one pass of a blade whose
+/// kerf is exactly the width, or overlapping passes of a bit that is narrower.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GrooveCut {
+    /// One pass with a blade whose kerf is exactly the slot's width.
+    Saw {
+        /// The blade the park would mount.
+        tool: ItemId,
+    },
+    /// `passes` overlapping passes with the widest bit that fits.
+    Router {
+        /// The bit the park would mount.
+        tool: ItemId,
+        /// How many passes the bit needs to clear the whole width.
+        passes: u32,
+    },
 }
 
 impl Catalogue {
@@ -189,6 +297,57 @@ impl Catalogue {
     /// Every profile the directory carries, in id order.
     pub fn profiles(&self) -> impl Iterator<Item = ProfileView> + '_ {
         self.items().filter_map(move |item| self.profile(item.id()))
+    }
+
+    /// The tool with `id`, when the record is of a kind whose traits name a tool class.
+    ///
+    /// A record that is not a tool — a sheet, a fastener, a dowel that happens to carry a diameter —
+    /// is not one, and the answer is `None`: the class is a trait of the kind, not a property a value
+    /// could imitate (`docs/domain/technology.md` §4).
+    pub fn tool(&self, id: ItemId) -> Option<ToolView> {
+        let item = self.item(id)?;
+        let kind = self.kinds().get(item.kind())?;
+        let class = ToolClass::of(kind)?;
+        Some(ToolView {
+            id,
+            name: item.name().to_owned(),
+            class,
+            kerf: self.length(item, KERF_SLUG),
+            diameter: self.length(item, DIAMETER_SLUG),
+            cutting_length: self.length(item, CUTTING_LENGTH_SLUG),
+        })
+    }
+
+    /// Every tool the park carries, in id order.
+    pub fn tools(&self) -> impl Iterator<Item = ToolView> + '_ {
+        self.items().filter_map(move |item| self.tool(item.id()))
+    }
+
+    /// How the park cuts a slot `width` wide, or `None` when nothing in it can.
+    ///
+    /// One fixed order and no negotiation (`docs/domain/technology.md` §4): a blade whose kerf is
+    /// exactly the width, one pass; otherwise the widest bit that fits, in `ceil(width / diameter)`
+    /// overlapping passes, because the widest bit clears the slot in the fewest passes. A cut is
+    /// never widened to a blade's kerf and never narrowed to a bit's diameter, so a width the park
+    /// cannot reach answers `None` and the card says the width.
+    pub fn groove_cut(&self, width: Length) -> Option<GrooveCut> {
+        let micros = width.micrometres();
+        if micros <= 0 {
+            return None;
+        }
+        let tools: Vec<ToolView> = self.tools().collect();
+        if let Some(saw) = tools.iter().find(|tool| tool.kerf.is_some_and(|kerf| kerf == width)) {
+            return Some(GrooveCut::Saw { tool: saw.id });
+        }
+        let bit = tools
+            .iter()
+            .filter(|tool| tool.class == ToolClass::Router)
+            .filter_map(|tool| tool.diameter.map(|diameter| (tool.id, diameter.micrometres())))
+            .filter(|(_, diameter)| *diameter > 0 && *diameter <= micros)
+            .min_by_key(|(id, diameter)| (std::cmp::Reverse(*diameter), *id))?;
+        let passes = micros.saturating_add(bit.1 - 1) / bit.1;
+        let passes = passes.clamp(1, i64::from(u32::MAX)) as u32;
+        Some(GrooveCut::Router { tool: bit.0, passes })
     }
 
     /// A length property of `item`, looked up by the row's slug and read only when it is a length.
@@ -328,6 +487,157 @@ mod tests {
             },
         )
         .expect("a directory")
+    }
+
+    // The tool rows carry the three slugs a cutter states its size with, on codes of their own.
+    const KERF: u16 = 10;
+    const DIAMETER: u16 = 11;
+    const CUTTING_LENGTH: u16 = 12;
+
+    fn tool_registry() -> PropertyRegistry {
+        let range = |min: i64, max: i64| PropertyType::Length {
+            min: Length::from_micrometres(min * 1_000),
+            max: Length::from_micrometres(max * 1_000),
+        };
+        PropertyRegistry::new([
+            Property::new(code(KERF), slug(KERF_SLUG), "Kerf", range(1, 100)).expect("a row"),
+            Property::new(code(DIAMETER), slug(DIAMETER_SLUG), "Diameter", range(1, 100)).expect("a row"),
+            Property::new(code(CUTTING_LENGTH), slug(CUTTING_LENGTH_SLUG), "Cutting length", range(1, 100))
+                .expect("a row"),
+        ])
+        .expect("three rows")
+    }
+
+    /// A kind that accepts the three tool rows and carries `traits`.
+    fn tool_kind(kind: u16, label: &str, traits: impl IntoIterator<Item = Trait>) -> Kind {
+        Kind::new(
+            KindCode::new(kind).expect("a kind code"),
+            slug(&format!("tool-{kind}")),
+            label,
+            [code(KERF), code(DIAMETER), code(CUTTING_LENGTH)],
+            [],
+            traits,
+        )
+        .expect("a kind")
+    }
+
+    fn millimetres(value: i64) -> Length {
+        Length::from_micrometres(value * 1_000)
+    }
+
+    fn tool(id: u32, kind: u16, name: &str, props: BTreeMap<PropertyCode, PropertyValue>) -> NomenclatureItem {
+        NomenclatureItem::new(
+            ItemId::new(7, id).expect("an item id"),
+            KindCode::new(kind).expect("a kind code"),
+            name,
+            slug(&format!("tool-{id}")),
+            props,
+        )
+        .expect("an item")
+    }
+
+    fn park(items: impl IntoIterator<Item = NomenclatureItem>, kinds: impl IntoIterator<Item = Kind>) -> Catalogue {
+        Catalogue::new(
+            items,
+            crate::catalogue::Registries {
+                kinds: crate::kind::KindRegistry::new(kinds).expect("kinds"),
+                properties: tool_registry(),
+                ..crate::catalogue::Registries::default()
+            },
+        )
+        .expect("a park")
+    }
+
+    /// A park with the blade and the two bits the starter package ships.
+    fn starter_park() -> Catalogue {
+        let blade = tool(
+            1,
+            9,
+            "4 mm kerf blade",
+            BTreeMap::from([
+                (code(KERF), PropertyValue::Length(millimetres(4))),
+                (code(CUTTING_LENGTH), PropertyValue::Length(millimetres(30))),
+            ]),
+        );
+        let bit = |id: u32, name: &str, diameter: i64| {
+            tool(
+                id,
+                10,
+                name,
+                BTreeMap::from([
+                    (code(DIAMETER), PropertyValue::Length(millimetres(diameter))),
+                    (code(CUTTING_LENGTH), PropertyValue::Length(millimetres(18))),
+                ]),
+            )
+        };
+        park(
+            [blade, bit(2, "6 mm straight bit", 6), bit(3, "3 mm straight bit", 3)],
+            [
+                tool_kind(9, "Saw blade", [Trait::Saw, Trait::Piece]),
+                tool_kind(10, "Router bit", [Trait::Router, Trait::Piece]),
+            ],
+        )
+    }
+
+    #[test]
+    fn a_blade_answers_its_kerf_and_a_bit_its_diameter_and_radius() {
+        let park = starter_park();
+        let blade = park.tool(ItemId::new(7, 1).expect("an id")).expect("the blade");
+        assert_eq!(blade.class, ToolClass::Saw);
+        assert_eq!(blade.kerf, Some(millimetres(4)));
+        assert_eq!(blade.diameter, None, "a blade is not asked for a diameter");
+        assert_eq!(blade.cut_width(), Some(millimetres(4)));
+        assert_eq!(blade.cutting_length, Some(millimetres(30)));
+        assert_eq!(blade.radius(), None, "a blade cannot follow an outline, so it has no radius");
+
+        let bit = park.tool(ItemId::new(7, 2).expect("an id")).expect("the 6 mm bit");
+        assert_eq!(bit.class, ToolClass::Router);
+        assert_eq!(bit.diameter, Some(millimetres(6)));
+        assert_eq!(bit.kerf, None);
+        assert_eq!(bit.cut_width(), Some(millimetres(6)));
+        assert_eq!(bit.radius(), Some(millimetres(3)), "a 6 mm bit leaves a 3 mm corner");
+        assert_eq!(park.tools().count(), 3);
+    }
+
+    #[test]
+    fn a_record_whose_kind_names_no_tool_class_is_not_a_tool() {
+        // A dowel carries a diameter and is bought by the piece; without a class trait nothing about
+        // it says its diameter is a cut, so it is not a tool and cannot answer a router's question.
+        let dowel =
+            tool(1, 20, "6 mm dowel", BTreeMap::from([(code(DIAMETER), PropertyValue::Length(millimetres(6)))]));
+        let dowels = park([dowel], [tool_kind(20, "Dowel", [Trait::Piece, Trait::Bought])]);
+        assert!(dowels.tool(ItemId::new(7, 1).expect("an id")).is_none());
+        assert_eq!(dowels.tools().count(), 0);
+
+        // A kind that claims two classes says nothing a reader can act on.
+        let ambiguous = ItemId::new(7, 2).expect("an id");
+        let both = park(
+            [tool(2, 21, "Ambiguous", BTreeMap::from([(code(DIAMETER), PropertyValue::Length(millimetres(6)))]))],
+            [tool_kind(21, "Ambiguous", [Trait::Saw, Trait::Router])],
+        );
+        assert!(both.tool(ambiguous).is_none(), "two classes name no class");
+    }
+
+    #[test]
+    fn the_park_cuts_a_slot_with_a_matching_blade_or_the_widest_bit_that_fits() {
+        let park = starter_park();
+        let blade = ItemId::new(7, 1).expect("an id");
+        let six = ItemId::new(7, 2).expect("an id");
+        let three = ItemId::new(7, 3).expect("an id");
+        assert_eq!(park.groove_cut(millimetres(4)), Some(GrooveCut::Saw { tool: blade }), "a kerf is one sawn pass");
+        assert_eq!(
+            park.groove_cut(millimetres(5)),
+            Some(GrooveCut::Router { tool: three, passes: 2 }),
+            "a 5 mm slot is two passes of the bit that fits"
+        );
+        assert_eq!(park.groove_cut(millimetres(6)), Some(GrooveCut::Router { tool: six, passes: 1 }));
+        assert_eq!(park.groove_cut(millimetres(3)), Some(GrooveCut::Router { tool: three, passes: 1 }));
+        assert_eq!(
+            park.groove_cut(millimetres(2)),
+            None,
+            "no blade and no bit cuts 2 mm, and a wider kerf is never cut instead"
+        );
+        assert_eq!(park.groove_cut(Length::ZERO), None, "a slot of no width is not a slot");
     }
 
     #[test]

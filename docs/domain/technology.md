@@ -99,6 +99,12 @@ change the shape?*
   resolved offset is the fallback, so the panel still draws and the report says what it lost.
 - A groove whose width no tool in the park can cut is a **refusal with the width in the sentence**;
   the program never widens or narrows a cut to fit a tool.
+- The **class is a trait of the kind**, not a property: `Saw` and `Router`, so a blade is asked for its
+  kerf and a bit for its diameter and neither can answer the other's question. The directory answers
+  `tool(id)` with the class, the size, the cutting length, the width one pass clears and the radius a
+  bit cuts with, and `groove_cut(width)` with the park's own choice — a blade whose kerf is exactly
+  the width in one pass, else the widest bit that fits in `ceil(width / diameter)` passes
+  (`crates/catalog/src/view.rs`).
 - Cutting parameters — feed, speed, coolant, entry point, order of operations — belong to the park
   package and never to the document: the same panel goes to a second machine without its geometry
   changing.

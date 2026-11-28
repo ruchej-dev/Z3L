@@ -93,8 +93,8 @@ Rules:
 - a record's properties are complete at its own id: a set's default is copied when the record is made
   (§4.1) and never resolved on read, so a later edit cannot change what a panel is made of;
 - `article` is a reserved property slug — the maker's own code, searched and matched by an importer —
-  and not a field; the reserved slugs are `thickness`, `width`, `color`, `sheet-length`, `sheet-width`,
-  `group`, `article` and `price`;
+  and not a field; the reserved slugs are `thickness`, `width`, `length`, `color`, `sheet-length`,
+  `sheet-width`, `kerf`, `diameter`, `cutting-length`, `group`, `article` and `price`;
 - an item's kind never changes under the same id; a record that becomes a different thing is a new item
   and the old one is archived;
 - a document that references an absent item keeps working from its fallback (§9.3), and the card
@@ -121,6 +121,8 @@ repeated here for the catalogue):
 | `Supply::Shop` | the workshop makes it from bought stock |
 | `PriceUnit::{Sheet, Metre, Piece, Set}` | what one price buys |
 | `Expandable` | the item may carry a part document that instantiates other items |
+| `Saw` | a blade: it enters the panel from an end and its kerf is the width of the slot it cuts |
+| `Router` | a bit that plunges and follows an outline; its diameter is the narrowest slot it cuts |
 
 The starter kinds, grouped the way the workshop speaks, are rows and not code:
 
@@ -565,7 +567,12 @@ nomenclature/
 - `by_external(system, key) -> Option<&Item>`;
 - `family(code)`, `family_members(family) -> [ItemRef]` ordered by rank;
 - `board(id) -> Option<BoardView>`, `banding(id) -> Option<BandingView>`, `tool(id) -> Option<ToolView>`
-  — narrow typed views that check the kind's traits, so a consumer never matches a kind code;
+  — narrow typed views that check the kind's traits, so a consumer never matches a kind code; a tool
+  view answers its class (`Saw`, `Router`), its own size (a kerf or a diameter), its cutting length,
+  the width one pass clears and the radius a bit cuts with;
+- `groove_cut(width) -> Option<GrooveCut>` — how the park cuts a slot of that width: one pass of a
+  blade whose kerf is exactly the width, or the fewest passes of the widest bit that fits
+  ([Processing and rules](technology.md) §4); `None` is the refusal, and the width is the sentence;
 - `material(id) -> Option<MaterialRef>` — the render material the record names (§7), asked of every
   kind the same way; whether the library still carries that number is the consumer's question,
   because the catalogue never holds the library;
