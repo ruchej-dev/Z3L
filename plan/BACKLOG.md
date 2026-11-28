@@ -301,7 +301,9 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    written by the old writer still loads; an index naming a missing record file is a refusal
    naming both.
   `files: crates/catalog/src/source.rs,crates/catalog/src/write.rs,crates/catalog/src/wire.rs,docs/performance.md`
-- `[ ]` **U130** a mesh answers its own places, so a maker snaps to its nodes and edges
+## Done
+
+- `[x]` **U130** a mesh answers its own places, so a maker snaps to its nodes and edges
   Why: Owner's report, 2026-11-28, on an imported supplier's hinge: a maker cannot catch a
    mesh's own nodes — «Добавить задачу создать привязку к узлам. сейчас этого нет и я не могу
    привязаться к узлам сетки». `Project::snap_marks` files `Geometry::Mesh` as its bound box
@@ -330,9 +332,7 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    not timed); a 100 000-vertex mesh answers the visible corners of one frame inside the frame
    budget and still lands on a vertex; the ruler and the by-points board both land on a mesh
    vertex in a frame test; `cargo xtask ci` is green.
-  `files: crates/model/src/project/snap.rs,crates/model/src/mesh.rs,app/src/scene_snap.rs,app/src/frame_tests.rs`
-
-## Done
+  `files: crates/model/src/project/snap.rs,crates/model/src/mesh.rs,app/src/scene_snap.rs,app/src/frame_tests.rs` — `1c2ac8d`
 
 - `[x]` **H1** an imported 3D model becomes a mesh asset, so a hardware model is authored once
   Why: A supplier ships a hinge as a triangle mesh, and nothing in the tree can bring one into

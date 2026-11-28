@@ -1,6 +1,6 @@
 # Status
 
-STATE: milestone=M7 phase=T task=W2 state=idle base=34824ab updated=2026-11-28
+STATE: milestone=M7 phase=T task=W2 state=idle base=1c2ac8d updated=2026-11-28
 STREAMS: agent=J catalog=O prototypes=Q render=Y,L
 
 Read this file first; the two commands print the state and one task, `AGENTS.md` §1.1 orders a broken plan.
@@ -52,8 +52,8 @@ its width and the park answers which blade or bit cuts it (O12).
 
 ## Next
 
-W2 is next: every boolean operation applies to a mesh body, and an imported body becomes the
-application's own welded mesh
+W2 makes every boolean operation apply to a mesh body, and an imported body becomes the
+application's own welded mesh.
 
 ## Index
 
