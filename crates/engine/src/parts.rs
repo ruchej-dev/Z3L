@@ -587,7 +587,7 @@ mod tests {
     }
 
     #[test]
-    fn a_answer_is_held_until_the_document_or_the_directory_moves() {
+    fn an_answer_is_held_until_the_document_or_the_directory_moves() {
         let hinge = ItemId::new(2, 7).expect("an item");
         let catalog = catalogue_with(&[(hinge, "parts/hinge.z3l")]);
         let map = Arc::new(
