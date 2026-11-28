@@ -1,11 +1,13 @@
-//! Commands that create and measure an instance of a catalogue item.
+//! Commands that create, measure and detach an instance of a catalogue item.
 //!
 //! An instance is a node like any other in the document's own sense — it has a parent, a placement,
 //! a pivot and properties — and unlike the other leaves its contents are the item's. What a command
 //! here writes is therefore only what this document owns: the reference, the placement, and the box
 //! a resolve measured, which is the fallback a scene without its directory still draws.
 
-use crate::tree::{find_container_mut, find_node_mut};
+use crate::tree::{
+    assign_new_container_ids, count_container_nodes, find_container_mut, find_node_mut, remap_references,
+};
 use crate::*;
 
 impl Project {
@@ -53,6 +55,55 @@ impl Project {
             return Err(ProjectError::NodeNotFound { id });
         };
         instance.set_last_known_bounds(bounds);
+        self.revision = next_revision;
+        Ok(next_revision)
+    }
+
+    /// Turns an instance into ordinary nodes: the record's contents become this document's.
+    ///
+    /// The node keeps its id, name, placement, pivot and properties and becomes an ordinary group;
+    /// the part document's root is copied into it with fresh ids, so the copy is the scene's and the
+    /// link is gone — a later change to the item no longer reaches this node (ADR 0149,
+    /// `docs/domain/document.md` §2.3). The default is always the instance, and a copy is this
+    /// deliberate act.
+    ///
+    /// Every id in the copy comes from this document's counter: a part document has its own id space,
+    /// and its node, machining and property-reference ids would otherwise name the scene's nodes.
+    /// The part's root is kept as one container rather than flattened into the instance, so nothing
+    /// of either document is dropped — its name, class, envelope and properties included.
+    pub fn detach_instance(&mut self, id: Id, contents: &Project) -> Result<Revision, ProjectError> {
+        let Some(instance) = self.instance(id) else {
+            return Err(ProjectError::NotAnInstance { id });
+        };
+        let instance = instance.clone();
+        let next_revision = self.next_revision()?;
+        let parent_id = self.parent_of(id).ok_or(ProjectError::NodeNotFound { id })?;
+
+        let mut root = contents.root().clone();
+        let count = count_container_nodes(&root);
+        let ids = self.allocate_ids(count)?;
+        let mut map = std::collections::BTreeMap::new();
+        assign_new_container_ids(&mut root, &mut ids.into_iter(), &mut map)?;
+        root.properties_mut().remap_references(&map);
+        for child in root.children_mut() {
+            remap_references(child, &map);
+        }
+
+        let mut group = Container::new(id, instance.name(), instance.placement(), vec![Node::Container(root)]);
+        group.set_pivot(instance.pivot_local());
+        // The instance's own properties travel with it, and a reference among them follows the copy:
+        // the node a prototype names is the same thing under a new number.
+        let mut properties = instance.properties().clone();
+        properties.remap_references(&map);
+        *group.properties_mut() = properties;
+
+        let Some((_depth, children)) = find_container_mut(&mut self.root, parent_id, 1) else {
+            return Err(ProjectError::ContainerNotFound { id: parent_id });
+        };
+        let Some(slot) = children.iter_mut().find(|child| child.id() == id) else {
+            return Err(ProjectError::NodeNotFound { id });
+        };
+        *slot = Node::Container(group);
         self.revision = next_revision;
         Ok(next_revision)
     }
@@ -124,6 +175,116 @@ mod tests {
 
         project.set_instance_bounds(id, None).expect("clear the box");
         assert_eq!(project.instance(id).expect("instance").last_known_bounds(), None);
+    }
+
+    /// A part document: one root holding a milled board, and a property that names the board.
+    ///
+    /// It is the smallest document whose copy needs three different ids: the nodes, the machining
+    /// record and the reference inside a property bag.
+    fn part_document() -> (Project, Id) {
+        let panel = Panel::new(
+            Id::new(2).expect("id"),
+            "Body",
+            PanelNominalSize::new(millimetres(35), millimetres(60)).expect("a size"),
+            None,
+            millimetres(18),
+            Placement::IDENTITY,
+        )
+        .expect("a panel");
+        let panel_id = panel.id();
+        let root = Container::new(Id::new(1).expect("id"), "Hinge 35", Placement::IDENTITY, vec![panel.into()]);
+        let mut document = Project::new(root).expect("a part document");
+        document
+            .add_machining(
+                panel_id,
+                MachiningAnchor::face(FaceSide::A),
+                MachiningParams::Cutout(Cutout::new(
+                    CutoutShape::Rectangle(
+                        PanelRect::new(millimetres(10), millimetres(10), millimetres(5), millimetres(5))
+                            .expect("a cutout inside the board"),
+                    ),
+                    CutoutDepth::Blind { depth: millimetres(8) },
+                )),
+            )
+            .expect("a cutout");
+        document
+            .set_property(panel_id, "body.part", PropertyValue::reference(Id::new(1).expect("the root")))
+            .expect("a reference to the root");
+        (document, panel_id)
+    }
+
+    #[test]
+    fn detaching_keeps_the_node_and_copies_the_record_into_the_document() {
+        let (contents, part_panel) = part_document();
+        let mut project = sample_project();
+        let root = project.root().id();
+        let item = ItemId::new(2, 7).expect("an item id");
+        let at = Placement::new(geom::DVec3::new(100.0, 0.0, 200.0), geom::DQuat::IDENTITY).expect("a placement");
+        let hinge = project.add_instance(root, "Left hinge", item, at, None).expect("an instance");
+        let pivot = PivotLocal::new(millimetres(5), Length::ZERO, Length::ZERO);
+        project.set_node_pivot(hinge, pivot).expect("a pivot");
+        project
+            .set_property(hinge, "fastener.length", PropertyValue::Length { value: millimetres(16) })
+            .expect("a property");
+
+        // The part's own ids, which the copy must not carry into the scene.
+        let part_ids: Vec<u64> = contents
+            .query(&NodeQuery::any())
+            .into_iter()
+            .map(Id::get)
+            .chain(contents.panel(part_panel).expect("the board").machining().iter().map(|record| record.id().get()))
+            .collect();
+        let next_before = project.next_id().get();
+
+        project.detach_instance(hinge, &contents).expect("detach the hinge");
+
+        let group = project.container(hinge).expect("the instance is an ordinary group");
+        assert_eq!(group.name(), "Left hinge", "the node keeps the name the person gave it");
+        assert_eq!(group.placement(), at, "and the place it stands");
+        assert_eq!(group.pivot_local(), pivot, "and the point it is grabbed at");
+        assert!(group.properties().get("fastener.length").is_some(), "and what the person typed on it");
+        assert!(!project.is_instance(hinge), "the link is gone, which is what detaching means");
+
+        let [child] = group.children() else {
+            panic!("the record's root is one child");
+        };
+        let part_root = child.as_container().expect("the record's root is a container");
+        assert_eq!(part_root.name(), "Hinge 35", "the record's own name is kept too");
+        assert_eq!(part_root.children().len(), 1);
+
+        // Every id of the copy comes from this document's own counter, so a part number can never
+        // name a scene node.
+        let board = part_root.children().first().and_then(|child| project.panel(child.id())).expect("the board");
+        assert!(part_ids.contains(&part_panel.get()), "the fixture's board keeps its own number");
+        assert!(board.id().get() >= next_before, "the board is copied under a fresh id");
+        let machining = board.machining().first().expect("the cutout came with the board");
+        assert!(machining.id().get() >= next_before, "the machining record has a fresh id");
+        assert!(part_root.id().get() >= next_before, "and so does the record's root");
+        let PropertyValue::Reference { id } = board.properties().get("body.part").expect("the reference") else {
+            panic!("a reference stays a reference");
+        };
+        assert_eq!(*id, part_root.id(), "a reference inside the copy names the copy's own node");
+
+        // The document is still one valid scene: the copy's ids are unique and the tree round-trips.
+        let text = serde_json::to_string(&project).expect("serialize");
+        let decoded: Project = serde_json::from_str(&text).expect("the copy validates");
+        assert_eq!(decoded, project);
+    }
+
+    #[test]
+    fn detaching_a_node_that_is_not_an_instance_consumes_nothing() {
+        let (contents, _) = part_document();
+        let mut project = sample_project();
+        let shelf = Id::new(2).expect("the sample shelf");
+        let before = (project.next_id(), project.revision());
+
+        let refused = project.detach_instance(shelf, &contents);
+        assert!(matches!(refused, Err(ProjectError::NotAnInstance { id }) if id == shelf));
+        let missing = Id::new(99).expect("an id");
+        assert!(
+            matches!(project.detach_instance(missing, &contents), Err(ProjectError::NotAnInstance { id }) if id == missing)
+        );
+        assert_eq!((project.next_id(), project.revision()), before, "a refusal writes no id and moves no revision");
     }
 
     #[test]

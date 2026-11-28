@@ -207,6 +207,18 @@ impl Node {
         }
     }
 
+    /// The typed properties of the node for mutation inside the crate.
+    pub(crate) fn properties_mut(&mut self) -> &mut Properties {
+        match self {
+            Self::Container(container) => container.properties_mut(),
+            Self::Panel(panel) => panel.properties_mut(),
+            Self::Object(object) => object.properties_mut(),
+            Self::Camera(camera) => camera.properties_mut(),
+            Self::Light(light) => light.properties_mut(),
+            Self::Instance(instance) => instance.properties_mut(),
+        }
+    }
+
     pub(crate) fn set_name(&mut self, name: String) {
         match self {
             Self::Container(container) => container.set_name(name),

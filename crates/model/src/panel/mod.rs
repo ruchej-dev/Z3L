@@ -345,6 +345,15 @@ impl Panel {
         &self.properties
     }
 
+    /// The typed properties for mutation inside the crate.
+    ///
+    /// A copy of a subtree rewrites the document references inside its bags, which is the one place a
+    /// property is changed without the validated setter: the value was valid where it came from
+    /// (`Properties::remap_references`).
+    pub(crate) fn properties_mut(&mut self) -> &mut Properties {
+        &mut self.properties
+    }
+
     /// Stores one validated property.
     pub fn set_property(&mut self, key: &str, value: PropertyValue) -> Result<(), PropertyError> {
         self.properties.insert(key, value).map(|_| ())
@@ -410,6 +419,15 @@ impl Panel {
     /// Replaces the stable id when a subtree is copied.
     pub(crate) fn set_node_id(&mut self, id: Id) {
         self.id = id;
+    }
+
+    /// Gives the machining records the ids a copy of this panel was allocated.
+    ///
+    /// The list and the ids are the same length; the caller allocates one id per record.
+    pub(crate) fn reassign_machining_ids(&mut self, ids: &[Id]) {
+        for (machining, id) in self.machining.iter_mut().zip(ids) {
+            machining.set_id(MachiningId::from_id(*id));
+        }
     }
 
     /// Appends a machining record; the caller has already validated it.

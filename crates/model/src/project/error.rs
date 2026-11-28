@@ -76,6 +76,12 @@ pub enum ProjectError {
         /// The missing panel id.
         id: Id,
     },
+    /// Detaching was asked of a node that is not an instance of a catalogue item.
+    #[error("node {id} is not an instance of a catalogue item, so it has no record to detach")]
+    NotAnInstance {
+        /// The node that carries no catalogue link.
+        id: Id,
+    },
     /// The requested node is not in the tree, or it is the root container.
     #[error("node {id} not found below the root")]
     NodeNotFound {

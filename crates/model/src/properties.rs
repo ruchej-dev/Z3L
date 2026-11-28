@@ -236,6 +236,27 @@ impl Properties {
     pub fn iter(&self) -> impl Iterator<Item = (&str, &PropertyValue)> {
         self.0.iter().map(|(key, value)| (key.as_str(), value))
     }
+
+    /// The stored entries for mutation inside the crate.
+    pub(crate) fn iter_mut(&mut self) -> impl Iterator<Item = (&str, &mut PropertyValue)> {
+        self.0.iter_mut().map(|(key, value)| (key.as_str(), value))
+    }
+
+    /// Points every document reference at the id its node was copied to.
+    ///
+    /// A copied subtree is the same graph under new numbers, so a reference that named a node of the
+    /// copy names the new node: the prototype a group carries, the part a groove points at. A
+    /// reference that names nothing in the map is left alone — it may belong to the document the copy
+    /// was made from, and a dangling number is a validator's finding, not a silent rewrite.
+    pub(crate) fn remap_references(&mut self, map: &std::collections::BTreeMap<Id, Id>) {
+        for (_key, value) in self.iter_mut() {
+            if let PropertyValue::Reference { id } = value
+                && let Some(new) = map.get(id)
+            {
+                *id = *new;
+            }
+        }
+    }
 }
 
 /// Why a property key or value is not valid for the document.

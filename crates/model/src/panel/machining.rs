@@ -39,6 +39,14 @@ impl Machining {
         self.id
     }
 
+    /// Points the record at the id its panel was copied to.
+    ///
+    /// Machining ids share the document id space and are scanned for uniqueness with node ids, so a
+    /// copy of a panel takes fresh ones (`tree::assign_new_ids`).
+    pub(crate) fn set_id(&mut self, id: MachiningId) {
+        self.id = id;
+    }
+
     /// The face or edge this operation is anchored to.
     pub const fn anchor(&self) -> MachiningAnchor {
         self.anchor
