@@ -45,6 +45,16 @@ been reproduced. Taking it moves the line into `## Now` at its place in the work
 name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
+- `[~]` **O12** a contour names its cutter, a groove does not
+  Why: A contour milled with a 2 mm cutter has 2 mm corners, so the document must name the
+   tool; a groove only needs its width.
+  Shape: Milling stores a cutter ItemId, depth and offset; a groove stores width and depth;
+   tools are items and the park is its own package; a missing cutter is a diagnostic with the
+   last offsets.
+  Done: A milling record round-trips with its cutter and a cutter outside the park is a
+   diagnostic, never a narrowed cut.
+  `files: crates/model/src/panel/machining.rs,crates/catalog/src/property.rs,crates/kernel/src/lib.rs`
+
 ## Bugs
 ## Next
 - `[ ]` **J12** the profile becomes skill cards, and a card becomes a recorded prototype
@@ -80,15 +90,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   Done: A test round-trips a node carrying all three keys, a wrong type is a readable error,
    and a missing prototype library changes nothing in the load.
   `files: crates/model/src/properties.rs,crates/model/src/project/query.rs`
-- `[ ]` **O12** a contour names its cutter, a groove does not
-  Why: A contour milled with a 2 mm cutter has 2 mm corners, so the document must name the
-   tool; a groove only needs its width.
-  Shape: Milling stores a cutter ItemId, depth and offset; a groove stores width and depth;
-   tools are items and the park is its own package; a missing cutter is a diagnostic with the
-   last offsets.
-  Done: A milling record round-trips with its cutter and a cutter outside the park is a
-   diagnostic, never a narrowed cut.
-  `files: crates/model/src/panel/machining.rs,crates/catalog/src/property.rs,crates/kernel/src/lib.rs`
 - `[ ]` **O13** a part document is authored once and instantiated everywhere
   Why: A door must pick up an edited hinge, and a copy frozen at insertion cannot.
   Shape: A part-document contract checked on load, an instance node resolved with the cycle,
