@@ -45,6 +45,19 @@ been reproduced. Taking it moves the line into `## Now` at its place in the work
 name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
+- `[ ]` **H1** an imported 3D model becomes a mesh asset, so a hardware model is authored once
+  Why: A supplier ships a hinge as a triangle mesh, and nothing in the tree can bring one into
+   a document, so no part document can carry a real hinge (ADR 0149, ADR 0208).
+  Shape: A new `crates/import` beside `export` reads STL (ascii and binary) and glTF (`.glb`)
+   into `model::Mesh`; units and the up axis are normalised once at import; the result is
+   stored as a content-addressed asset in the scene container (K7); one object node per
+   imported mesh, one undo entry, and a hostile or missing file is a sentence in the status
+   bar. A `PickMode::Model` joins the shell's one file-dialog owner.
+  Done: A supplier STL of a hinge imports into a part document as one object, the asset is
+   stored once by its hash, and a binary and an ascii STL of the same model import to the same
+   mesh.
+  `files: crates/model/src/mesh.rs,crates/project/src/lib.rs,crates/engine/src/object_cmds.rs,app/src/file_picker.rs`
+
 ## Bugs
 ## Next
 - `[ ]` **J12** the profile becomes skill cards, and a card becomes a recorded prototype
@@ -260,7 +273,9 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    written by the old writer still loads; an index naming a missing record file is a refusal
    naming both.
   `files: crates/catalog/src/source.rs,crates/catalog/src/write.rs,crates/catalog/src/wire.rs,docs/performance.md`
-- `[ ]` **K7** a scene is one container file, and a mesh asset lives inside it
+## Done
+
+- `[x]` **K7** a scene is one container file, and a mesh asset lives inside it
   Why: Hundreds of scenes in one folder: a loose asset beside a loose scene cannot say which
    scene owns it, and a person who copies one file loses the mesh. The owner's rule is one file
    for a scene, a folder for a package.
@@ -273,21 +288,7 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   Done: A scene that carries a mesh saves and reopens as one file, two nodes with one mesh
    store it once, and a truncated or foreign container is a readable refusal with the previous
    file intact.
-  `files: crates/project/src/lib.rs,crates/model/src/mesh.rs,crates/project/tests/scene_file.rs,crates/project/tests/golden`
-- `[ ]` **H1** an imported 3D model becomes a mesh asset, so a hardware model is authored once
-  Why: A supplier ships a hinge as a triangle mesh, and nothing in the tree can bring one into
-   a document, so no part document can carry a real hinge (ADR 0149, ADR 0208).
-  Shape: A new `crates/import` beside `export` reads STL (ascii and binary) and glTF (`.glb`)
-   into `model::Mesh`; units and the up axis are normalised once at import; the result is
-   stored as a content-addressed asset in the scene container (K7); one object node per
-   imported mesh, one undo entry, and a hostile or missing file is a sentence in the status
-   bar. A `PickMode::Model` joins the shell's one file-dialog owner.
-  Done: A supplier STL of a hinge imports into a part document as one object, the asset is
-   stored once by its hash, and a binary and an ascii STL of the same model import to the same
-   mesh.
-  `files: crates/model/src/mesh.rs,crates/project/src/lib.rs,crates/engine/src/object_cmds.rs,app/src/file_picker.rs`
-
-## Done
+  `files: crates/project/src/lib.rs,crates/model/src/mesh.rs,crates/project/tests/scene_file.rs,crates/project/tests/golden` — `bddd025`
 
 - `[x]` **O13** a part document is authored once and instantiated everywhere
   Why: A door must pick up an edited hinge, and a copy frozen at insertion cannot.

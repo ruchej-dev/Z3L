@@ -1,6 +1,6 @@
 # Status
 
-STATE: milestone=M7 phase=T task=- state=idle base=887ac3a updated=2026-11-28
+STATE: milestone=M7 phase=T task=H1 state=idle base=bddd025 updated=2026-11-28
 STREAMS: agent=J catalog=O prototypes=Q render=Y,L
 
 Read this file first; the two commands print the state and one task, `AGENTS.md` §1.1 orders a broken plan.
@@ -52,7 +52,7 @@ its width and the park answers which blade or bit cuts it (O12).
 
 ## Next
 
-Nothing is scheduled: 16 open tasks wait in `## Next`.
+H1 is next: an imported 3D model becomes a mesh asset, so a hardware model is authored once
 
 ## Index
 
