@@ -7,8 +7,8 @@ goal: a contour names its cutter, a groove does not
 steps:
   [ ] measuring what O12 must write: the record kinds, the park and the diagnostic
 
-now: the owner's answers to the three questions in plan/notes/O12.md
+now: the groove and the milling records in `model`, the rounded inset in `geom`
 blocked: nothing
 run: cargo xtask task O12
-resume: read plan/notes/O12.md, then the arm each answer unblocks
+resume: plan/notes/O12.md, then crates/model/src/panel/machining.rs
 ```
