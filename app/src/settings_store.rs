@@ -18,6 +18,7 @@
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use text::{Lang, Message};
 use ui::settings::Settings;
@@ -119,6 +120,18 @@ impl SettingsStore {
     /// file hands it a scratch directory too, instead of reaching into the developer's own.
     pub(crate) fn catalogue_root(&self) -> Option<PathBuf> {
         self.path().and_then(Path::parent).map(|folder| folder.join(crate::catalogue_watch::CATALOGUE_DIR))
+    }
+
+    /// The reader that opens the part documents the directory's records carry (O13).
+    ///
+    /// `engine` resolves an instance through a port and never opens a file; this hands it the folder
+    /// the catalogue is read from, and a workspace with no folder behind it keeps answering that
+    /// every part document is missing.
+    pub(crate) fn parts(&self) -> Option<Arc<dyn engine::PartSource>> {
+        self.catalogue_root().map(|root| {
+            let source: Arc<dyn engine::PartSource> = Arc::new(crate::part_source::PackageParts::at(root));
+            source
+        })
     }
 
     /// Reads the settings, or returns defaults with the reason they were used.

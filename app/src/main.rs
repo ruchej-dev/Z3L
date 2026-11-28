@@ -52,6 +52,8 @@ mod model_list;
 mod open_frame;
 /// The on-screen display: the diagnostic block in the free corner (U106).
 mod osd;
+/// Reading a record's part document out of the package folder (O13).
+mod part_source;
 mod points_gizmo;
 mod preview;
 mod render_place;
@@ -526,6 +528,7 @@ impl App {
             plan_mode(session),
             PreservedSections::new(),
             settings_store.materials(),
+            settings_store.parts(),
         )?;
         Ok(Self {
             tabs: Tabs::new(document),
@@ -984,13 +987,15 @@ impl App {
             self.tabs.activate(id);
             return Ok(());
         }
-        let catalog = self.tabs.active().session.catalogue_shared();
         // A tab opened beside another one opens on the same shared snapshots: the directory the
         // window holds and the materials every tab is drawn with (Y8, Y7).
-        let library = self.tabs.active().session.materials_shared();
-        let pictures = self.settings_store.materials();
-        let mut document =
-            Document::open(self.render_state.as_ref(), &self.settings, &self.shell, path, catalog, library, pictures)?;
+        let workspace = crate::document::Workspace {
+            directory: self.tabs.active().session.catalogue_shared(),
+            library: self.tabs.active().session.materials_shared(),
+            pictures: self.settings_store.materials(),
+            parts: self.settings_store.parts(),
+        };
+        let mut document = Document::open(self.render_state.as_ref(), &self.settings, &self.shell, path, workspace)?;
         document.use_standards(&self.standards);
         self.tabs.add(document);
         Ok(())
@@ -1005,8 +1010,15 @@ impl App {
         let settings = &self.settings;
         let shell = &self.shell;
         let pictures = self.settings_store.materials();
-        let document =
-            Document::new(self.render_state.as_ref(), settings, shell, session, PreservedSections::new(), pictures)?;
+        let document = Document::new(
+            self.render_state.as_ref(),
+            settings,
+            shell,
+            session,
+            PreservedSections::new(),
+            pictures,
+            self.settings_store.parts(),
+        )?;
         self.tabs.add(document);
         Ok(())
     }
@@ -1122,6 +1134,7 @@ impl App {
                 plan_mode(session.with_materials(library).with_profile(self.standards.profile)),
                 PreservedSections::new(),
                 pictures,
+                self.settings_store.parts(),
             )
         });
         match built {
