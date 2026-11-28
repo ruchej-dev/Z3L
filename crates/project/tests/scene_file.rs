@@ -13,8 +13,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use model::{
-    Container as TreeContainer, CutoutDepth, EdgeBevel, EdgeId, EdgeRef, Id, LightKind, NodeQuery, Placement, Project,
-    StructuralKind,
+    Container as TreeContainer, CutoutDepth, EdgeBevel, EdgeId, EdgeRef, Id, ItemId, LightKind, NodeQuery, Placement,
+    Project, StructuralKind,
 };
 use project::{
     Container, DEFAULT_OVERLAY_LAP, FORMAT, FORMAT_VERSION, MAX_SCENE_BYTES, SceneFile, SceneFileError, SceneSettings,
@@ -131,13 +131,17 @@ fn the_golden_file_carries_every_node_kind() {
     let document = scene.document();
 
     let panel = document.panel(id(2)).expect("the shelf loads");
-    assert_eq!(panel.machining().len(), 1, "the shelf carries one machining record");
+    assert_eq!(panel.machining().len(), 2, "the shelf carries a cutout and a fastener row");
     let cutout = panel.machining().first().and_then(|record| record.cutout()).expect("the shelf's cutout");
     assert_eq!(
         cutout.depth(),
         CutoutDepth::Blind { depth: Length::from_millimetres(8).expect("a depth") },
         "the golden keeps a blind cutout, which the split rule never touches"
     );
+    // A fastener row is the one record that places hardware and cuts nothing: it rides in the same
+    // list, so a reader that knows only cuts still names the kind before it skips it.
+    let row = panel.machining().get(1).and_then(|record| record.fastening()).expect("the shelf's fastener row");
+    assert_eq!(row.fastener(), ItemId::new(21, 3).expect("the golden's fastener"));
     assert_eq!(panel.edge_banding().len(), 1, "the shelf carries one banding strip");
     assert_eq!(panel.bevels().len(), 1, "the shelf carries one end bevel");
     assert_eq!(
