@@ -1,6 +1,6 @@
 # Status
 
-STATE: milestone=M7 phase=T task=H1 state=doing base=18c06fd updated=2026-11-28
+STATE: milestone=M7 phase=T task=- state=idle base=34824ab updated=2026-11-28
 STREAMS: agent=J catalog=O prototypes=Q render=Y,L
 
 Read this file first; the two commands print the state and one task, `AGENTS.md` §1.1 orders a broken plan.
@@ -52,7 +52,9 @@ its width and the park answers which blade or bit cuts it (O12).
 
 ## Next
 
-H1 is next: an imported 3D model becomes a mesh asset, so a hardware model is authored once
+Nothing is scheduled in the app stream: its `## Now` is empty and the work order now holds only
+other streams' tasks — J12 (the agent stream) is the head of `## Next`. The next app task is taken
+from `plan/BACKLOG.md` with `cargo xtask task take <ID>` before it starts.
 
 ## Index
 
