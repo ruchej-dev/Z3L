@@ -170,6 +170,9 @@ impl StatusSummary {
             }
             Node::Camera(_) => summary.kind = Some(Message::ToolCamera.text(lang).to_owned()),
             Node::Light(_) => summary.kind = Some(Message::ToolLight.text(lang).to_owned()),
+            // An instance is a bought record: the row says what it is and the catalogue window is
+            // where its own numbers live (ADR 0149).
+            Node::Instance(_) => summary.kind = Some(Message::TreeBadgeInstance.text(lang).to_owned()),
         }
         summary
     }

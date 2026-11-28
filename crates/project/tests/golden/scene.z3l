@@ -2,9 +2,9 @@
   "format": "furniture.scene",
   "format_version": 1,
   "document": {
-    "schema_version": 39,
+    "schema_version": 40,
     "revision": 13,
-    "next_id": 17,
+    "next_id": 18,
     "root": {
       "id": 1,
       "name": "Root",
@@ -69,7 +69,7 @@
             ],
             "machining": [
               {
-                "id": 15,
+                "id": 16,
                 "anchor": {
                   "kind": "face",
                   "side": "A"
@@ -974,8 +974,46 @@
           }
         },
         {
+          "instance": {
+            "id": 15,
+            "name": "Hinge",
+            "placement": {
+              "translation": [
+                0.0,
+                0.0,
+                0.0
+              ],
+              "rotation": [
+                0.0,
+                0.0,
+                0.0,
+                1.0
+              ]
+            },
+            "pivot_local": [
+              0,
+              0,
+              0
+            ],
+            "properties": {},
+            "item": "2-7",
+            "last_known_bounds": {
+              "min": [
+                0,
+                0,
+                0
+              ],
+              "max": [
+                35000,
+                60000,
+                18000
+              ]
+            }
+          }
+        },
+        {
           "container": {
-            "id": 16,
+            "id": 17,
             "name": "Corner cabinet",
             "placement": {
               "translation": [

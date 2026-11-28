@@ -40,6 +40,7 @@ mod item;
 mod kind;
 mod money;
 mod overlay;
+mod part;
 mod price;
 mod property;
 mod rule;
@@ -63,6 +64,7 @@ pub use item::{ExternalKey, ExternalSystemId, MAX_EXTERNAL_KEYS, MAX_ITEM_NAME_C
 pub use kind::{Kind, KindCode, KindRegistry, Trait};
 pub use money::{Currency, CurrencyError, Money};
 pub use overlay::{OnHand, StockOverlay};
+pub use part::{ContentHash, MAX_HASH_CHARS, MAX_PART_PATH_CHARS, MIN_HASH_CHARS, PartError, PartPath, PartRef};
 pub use price::{Freshness, Price, PriceSource, PriceUnit, PriceView};
 pub use property::{
     Asset, Date, MAX_ASSET_PATH_CHARS, MAX_SET_VALUES, Property, PropertyCode, PropertyMode, PropertyRegistry,

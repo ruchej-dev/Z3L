@@ -170,6 +170,21 @@ pub(crate) fn panel_bounds(children: &[Node], parent: Placement, depth: u32) -> 
                     include(max);
                 }
             }
+            Node::Instance(instance) => {
+                // A placeholder of the box the instance was measured at: the parts inside it belong
+                // to the catalogue and are not nodes here, and a scene without its record still has
+                // to be seen where it was (`docs/domain/document.md` §5.4).
+                if let Some(bounds) = instance.last_known_bounds() {
+                    let (min, max) = (bounds.min_mm(), bounds.max_mm());
+                    for x in [min[0], max[0]] {
+                        for y in [min[1], max[1]] {
+                            for z in [min[2], max[2]] {
+                                include(relative.transform_point(DVec3::new(x, y, z)));
+                            }
+                        }
+                    }
+                }
+            }
             Node::Camera(_) | Node::Light(_) => {}
         }
     }
@@ -220,14 +235,14 @@ pub(crate) fn object_bounds_mm(geometry: &Geometry) -> Option<(DVec3, DVec3)> {
 
 pub(crate) fn node_height(node: &Node) -> u32 {
     match node {
-        Node::Panel(_) | Node::Object(_) | Node::Camera(_) | Node::Light(_) => 1,
+        Node::Panel(_) | Node::Object(_) | Node::Camera(_) | Node::Light(_) | Node::Instance(_) => 1,
         Node::Container(container) => container.children().iter().map(node_height).max().unwrap_or(0).saturating_add(1),
     }
 }
 
 pub(crate) fn count_nodes(node: &Node) -> u64 {
     match node {
-        Node::Panel(_) | Node::Object(_) | Node::Camera(_) | Node::Light(_) => 1,
+        Node::Panel(_) | Node::Object(_) | Node::Camera(_) | Node::Light(_) | Node::Instance(_) => 1,
         Node::Container(container) => {
             1u64.saturating_add(container.children().iter().map(count_nodes).fold(0, u64::saturating_add))
         }
@@ -260,6 +275,7 @@ pub(crate) fn assign_new_ids(node: &mut Node, ids: &mut impl Iterator<Item = Id>
         Node::Object(object) => object.set_node_id(id),
         Node::Camera(camera) => camera.set_node_id(id),
         Node::Light(light) => light.set_node_id(id),
+        Node::Instance(instance) => instance.set_node_id(id),
         Node::Container(container) => {
             container.set_node_id(id);
             for child in container.children_mut() {

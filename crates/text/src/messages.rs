@@ -809,6 +809,8 @@ messages! {
     TreeBadgeComponent = ["component", "компонент"],
     TreeBadgeCamera = ["camera", "камера"],
     TreeBadgeLight = ["light", "свет"],
+    /// The row of a node that places a catalogue record (ADR 0149).
+    TreeBadgeInstance = ["instance", "экземпляр"],
     TreeBadgeMesh = ["mesh", "сетка"],
     TreeBadgeContour = ["contour", "контур"],
     TreeBadgePath = ["path", "путь"],

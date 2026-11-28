@@ -277,6 +277,7 @@ fn show_node(
         Node::Object(object) => show_object(ui, rows, object, selection, flags, actions),
         Node::Camera(_) => show_leaf(ui, rows, node, Message::TreeBadgeCamera, selection, flags, actions),
         Node::Light(_) => show_leaf(ui, rows, node, Message::TreeBadgeLight, selection, flags, actions),
+        Node::Instance(_) => show_leaf(ui, rows, node, Message::TreeBadgeInstance, selection, flags, actions),
     }
 }
 
@@ -500,7 +501,7 @@ fn first_panel_in(children: &[Node]) -> Option<Id> {
                     return Some(id);
                 }
             }
-            Node::Object(_) | Node::Camera(_) | Node::Light(_) => {}
+            Node::Object(_) | Node::Camera(_) | Node::Light(_) | Node::Instance(_) => {}
         }
     }
     None

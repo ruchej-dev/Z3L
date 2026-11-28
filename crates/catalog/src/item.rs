@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use crate::catalogue::Catalogue;
 use crate::error::CatalogError;
 use crate::kind::KindCode;
+use crate::part::PartRef;
 use crate::property::{PropertyCode, PropertySet};
 use crate::slug::Slug;
 
@@ -113,6 +114,14 @@ pub struct NomenclatureItem {
     /// abs — and the render's is the picture the surface wears; the two words must not become one.
     #[serde(default)]
     render_material: Option<MaterialRef>,
+    /// The part document the record carries: a scene file inside its package, the hash it was linked
+    /// against and the box it was measured at (`§8`, ADR 0149).
+    ///
+    /// A reference, never the geometry: the file is the package's, the reader is whoever holds the
+    /// folder, and the record only says which version it was linked to. A hinge whose cup bore moved
+    /// is a *notice* and a re-link, not a silent new version.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    part: Option<PartRef>,
 }
 
 impl NomenclatureItem {
@@ -145,6 +154,7 @@ impl NomenclatureItem {
             family: None,
             rank: None,
             render_material: None,
+            part: None,
         })
     }
 
@@ -182,6 +192,20 @@ impl NomenclatureItem {
     /// that number is not this crate's question, because the library is the render's (ADR 0244).
     pub const fn render_material(&self) -> Option<MaterialRef> {
         self.render_material
+    }
+
+    /// The same record carrying a part document (`§8`).
+    ///
+    /// The caller has already checked the path and the hash when it built the [`PartRef`]; nothing
+    /// here reads the file, because a snapshot holds no files.
+    pub fn with_part(mut self, part: PartRef) -> Self {
+        self.part = Some(part);
+        self
+    }
+
+    /// The part document the record carries, when it carries one.
+    pub const fn part(&self) -> Option<&PartRef> {
+        self.part.as_ref()
     }
 
     /// The same item marked out of production: it still resolves, and every card says so.

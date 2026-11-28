@@ -72,6 +72,16 @@ impl Project {
         self.node(id)?.as_light()
     }
 
+    /// Whether `id` names an instance of a catalogue item.
+    pub fn is_instance(&self, id: Id) -> bool {
+        self.instance(id).is_some()
+    }
+
+    /// Finds an instance of a catalogue item anywhere in the tree.
+    pub fn instance(&self, id: Id) -> Option<&Instance> {
+        self.node(id)?.as_instance()
+    }
+
     /// The camera the scene is rendered from, or `None` for the built-in camera.
     pub const fn active_camera(&self) -> Option<Id> {
         self.active_camera
@@ -221,12 +231,13 @@ impl Project {
                     Node::Panel(panel) => ids.push(panel.id()),
                     Node::Object(object) => ids.push(object.id()),
                     Node::Container(container) => collect(container.children(), ids, depth.saturating_add(1)),
+                    Node::Instance(instance) => ids.push(instance.id()),
                     Node::Camera(_) | Node::Light(_) => {}
                 }
             }
         }
 
-        if self.panel(id).is_some() || self.object(id).is_some() {
+        if self.panel(id).is_some() || self.object(id).is_some() || self.instance(id).is_some() {
             return Some(vec![id]);
         }
         let container = self.container(id)?;
@@ -271,6 +282,7 @@ impl Project {
             Node::Object(object) => Some(object.pivot_local()),
             Node::Camera(camera) => Some(camera.pivot_local()),
             Node::Light(light) => Some(light.pivot_local()),
+            Node::Instance(instance) => Some(instance.pivot_local()),
         }
     }
 
@@ -307,6 +319,11 @@ impl Project {
         if let Some(object) = self.object(id) {
             return object_bounds_mm(object.geometry());
         }
+        if let Some(instance) = self.instance(id) {
+            let bounds = instance.last_known_bounds()?;
+            let point = |values: [f64; 3]| DVec3::new(values[0], values[1], values[2]);
+            return Some((point(bounds.min_mm()), point(bounds.max_mm())));
+        }
         let (_, container) = find_container(&self.root, id, 0)?;
         panel_bounds(container.children(), Placement::IDENTITY, 0)
     }
@@ -330,6 +347,7 @@ impl Project {
             Node::Object(object) => Some(object.properties()),
             Node::Camera(camera) => Some(camera.properties()),
             Node::Light(light) => Some(light.properties()),
+            Node::Instance(instance) => Some(instance.properties()),
         }
     }
 
@@ -460,7 +478,7 @@ impl Project {
                         collect(container.children(), found, depth.saturating_add(1));
                         None
                     }
-                    Node::Camera(_) | Node::Light(_) => None,
+                    Node::Camera(_) | Node::Light(_) | Node::Instance(_) => None,
                 };
                 if let Some((id, Some(material), name)) = named {
                     found.entry(material).or_default().push((id, name));
@@ -527,6 +545,11 @@ impl Project {
                     Node::Light(light) => {
                         if matches(light.properties(), StructuralKind::Light, query) {
                             ids.push(light.id());
+                        }
+                    }
+                    Node::Instance(instance) => {
+                        if matches(instance.properties(), StructuralKind::Instance, query) {
+                            ids.push(instance.id());
                         }
                     }
                 }

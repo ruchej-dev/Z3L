@@ -308,6 +308,9 @@ fn parts_of(project: &Project, product: Id) -> Vec<Id> {
                     }
                 }
             }
+            // An instance is one part of the product and not its parts: what is inside it belongs
+            // to the catalogue record and arrives with the resolve (O13).
+            Node::Instance(instance) => out.push(instance.id()),
             Node::Camera(_) | Node::Light(_) => {}
         }
     }

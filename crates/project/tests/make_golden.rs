@@ -16,9 +16,9 @@ use std::collections::BTreeMap;
 use std::fs;
 
 use model::{
-    CameraLens, CameraNode, CameraProjection, ClassCode, Constructive, Container, CornerFeatureKind, CutoutDepth,
-    CutoutShape, EdgeBanding, EdgeBevel, EdgeId, EdgeRef, Envelope, FaceSide, Footprint, Geometry, Id, ItemId,
-    LightNode, LightSize, LightSpec, MaterialRef, Object, Panel, PanelNominalSize, PanelRect, Path, Placement,
+    Bounds, CameraLens, CameraNode, CameraProjection, ClassCode, Constructive, Container, CornerFeatureKind,
+    CutoutDepth, CutoutShape, EdgeBanding, EdgeBevel, EdgeId, EdgeRef, Envelope, FaceSide, Footprint, Geometry, Id,
+    ItemId, LightNode, LightSize, LightSpec, MaterialRef, Object, Panel, PanelNominalSize, PanelRect, Path, Placement,
     Primitive, Project,
 };
 use project::SceneFile;
@@ -131,6 +131,17 @@ fn scene() -> SceneFile {
             .expect("a window")
             .into(),
             drawer.into(),
+            // An instance of a catalogue record stores the record and the box it was measured at and
+            // nothing the record owns: the golden carries the reference and the fallback, and the
+            // parts inside it stay in the item's part document (ADR 0149).
+            model::Instance::new(
+                id(15),
+                "Hinge",
+                ItemId::new(2, 7).expect("a record"),
+                Placement::IDENTITY,
+                Some(Bounds::of_micrometres([0, 0, 0], [35_000, 60_000, 18_000]).expect("the recorded box")),
+            )
+            .into(),
         ],
     );
     let mut project = Project::new(root).expect("the scene is valid");

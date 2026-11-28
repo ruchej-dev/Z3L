@@ -714,8 +714,36 @@ impl<'a> Evaluation<'a> {
             }
             Node::Panel(panel) => self.collect_panel(panel, parent)?,
             Node::Object(object) => self.collect_object(object, parent)?,
+            Node::Instance(instance) => self.collect_instance(instance, parent)?,
             Node::Camera(_) | Node::Light(_) => Bounds::empty(),
         })
+    }
+
+    /// Reserves the box an instance was measured at.
+    ///
+    /// The parts inside it belong to the catalogue record and arrive with the resolve (O13); until
+    /// then the node contributes the box the record was measured at, so *Frame all*, a piece's own
+    /// box and the move gizmo all see where the thing stands instead of nothing at all.
+    fn collect_instance(&mut self, instance: &model::Instance, parent: Placement) -> Result<Bounds, String> {
+        let world = Placement::compose(parent, instance.placement()).map_err(describe)?;
+        let mut bounds = Bounds::empty();
+        if let Some(recorded) = instance.last_known_bounds() {
+            let (min, max) = (recorded.min_mm(), recorded.max_mm());
+            let transform = DMat4::from_rotation_translation(world.rotation(), world.translation());
+            if let Some(local) = Aabb::of_points([
+                DVec3::new(min[0], min[1], min[2]),
+                DVec3::new(max[0], min[1], min[2]),
+                DVec3::new(min[0], max[1], min[2]),
+                DVec3::new(max[0], max[1], min[2]),
+                DVec3::new(min[0], min[1], max[2]),
+                DVec3::new(max[0], min[1], max[2]),
+                DVec3::new(min[0], max[1], max[2]),
+                DVec3::new(max[0], max[1], max[2]),
+            ]) {
+                bounds.include_aabb(local, transform);
+            }
+        }
+        Ok(bounds)
     }
 
     /// Records one product's authored box as a scene item and returns the subtree bounds with it.
@@ -1002,7 +1030,7 @@ mod tests {
             match child {
                 Node::Panel(panel) => panels.push(panel),
                 Node::Container(container) => panels_in(container.children(), panels),
-                Node::Object(_) | Node::Camera(_) | Node::Light(_) => {}
+                Node::Object(_) | Node::Camera(_) | Node::Light(_) | Node::Instance(_) => {}
             }
         }
     }
