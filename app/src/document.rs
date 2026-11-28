@@ -2704,15 +2704,15 @@ impl Document {
             input,
             sight,
         );
-        let Some(ghost) = self.insert_gizmo.ghost() else {
-            return;
-        };
         // A click with no record chosen is the card's own question, not a refusal from the engine:
         // the person picks a record and clicks again, and nothing is written meanwhile.
         if arm.item.is_none() && response.clicked() {
             self.last_error = Some(ui::Message::InsertNothingToPlace.text(ui::language(ui.ctx())).to_owned());
             return;
         }
+        let Some(ghost) = self.insert_gizmo.ghost() else {
+            return;
+        };
         if !clicked {
             return;
         }

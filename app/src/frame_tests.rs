@@ -9501,3 +9501,41 @@ fn an_armed_record_places_one_instance_where_the_click_lands_and_keeps_the_tool(
     harness.settle();
     assert!(harness.app.tabs.active().editor.insert_arm().is_none(), "Escape leaves the insertion");
 }
+
+#[test]
+fn a_click_with_no_record_chosen_says_so_and_writes_nothing() {
+    // O14: the tool is armed before the card has a record — the arm is what opens the card — so the
+    // first click has nothing to place. It says so in words instead of writing a node or a revision.
+    let mut harness = Harness::new("frame-insert-no-record");
+    harness.settle();
+    let pointer = {
+        let document = harness.app.tabs.active_mut();
+        let rect = document.scene_rect().expect("the scene has a rectangle");
+        document.editor.arm_insertion();
+        assert!(document.editor.insert_arm().is_some_and(|arm| arm.item.is_none()), "the arm holds no record");
+        rect.center()
+    };
+    let before = harness.revision();
+    harness.hover(pointer);
+    harness.settle();
+    harness.press_at(pointer, egui::PointerButton::Primary);
+    harness.release_at(pointer, egui::PointerButton::Primary);
+    harness.settle();
+
+    let document = harness.app.tabs.active();
+    assert_eq!(harness.revision(), before, "an empty arm writes nothing");
+    assert!(document.insert_gizmo.ghost().is_none(), "and draws no ghost");
+    let instances = document
+        .session
+        .project()
+        .root()
+        .children()
+        .iter()
+        .filter(|child| document.session.project().is_instance(child.id()));
+    assert_eq!(instances.count(), 0, "no instance appeared");
+    assert_eq!(
+        document.last_error.as_deref(),
+        Some(Message::InsertNothingToPlace.text(Lang::En)),
+        "the click says what it waits for instead of refusing quietly"
+    );
+}
