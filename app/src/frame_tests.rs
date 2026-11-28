@@ -9356,3 +9356,95 @@ fn a_stale_standards_file_is_a_sentence_in_the_status_bar_and_the_record_numbers
 fn recolorless(drawn: &[String]) -> Vec<String> {
     drawn.iter().map(|line| line.split_whitespace().collect::<Vec<_>>().join(" ")).collect()
 }
+
+/// The ASCII spelling of one triangle 40 x 30 mm, the way a supplier's program writes it.
+const HINGE_STL: &str = "solid hinge
+  facet normal 0 0 1
+    outer loop
+      vertex 0 0 0
+      vertex 40 0 0
+      vertex 40 30 0
+    endloop
+  endfacet
+endsolid hinge
+";
+
+#[test]
+fn a_supplier_model_lands_in_the_scene_as_one_object_and_one_undo_entry() {
+    // H1: the File menu asks the system file manager for a model, the shell reads it, and the scene
+    // in front gains the objects the file holds. The whole import is one entry, so a person who
+    // imported the wrong hinge presses Ctrl+Z once and the scene is what it was.
+    let mut harness = Harness::new("frame-import-model");
+    harness.settle();
+    let directory = testkit::scratch_dir("frame-import-model-file");
+    let model = directory.join("hinge.stl");
+    std::fs::write(&model, HINGE_STL).expect("the fixture is written");
+    let before = harness.app.tabs.active().session.project().root().children().len();
+    let revision = harness.revision();
+
+    let ctx = harness.ctx.clone();
+    let order = Order { mode: PickMode::Model, folder: Some(directory.clone()), name: None, lang: Lang::En };
+    harness.app.handle_file_action(FileAction::Pick(order), &ctx);
+    assert!(harness.app.picker.answer(Some(model.clone())), "the person chose the file");
+    harness.settle();
+
+    let document = harness.app.tabs.active();
+    assert!(document.last_error.is_none(), "a good model imports: {:?}", document.last_error);
+    assert_eq!(harness.revision().get(), revision.get() + 1, "one import, one revision");
+    let project = document.session.project();
+    let children = project.root().children();
+    assert_eq!(children.len(), before + 1, "one file, one object");
+    let node = children.last().and_then(model::Node::as_object).expect("the imported object is last");
+    assert_eq!(node.name(), "hinge", "the object is named by the file when the file names nothing else");
+    let mesh = node.geometry().as_mesh().expect("the object is a baked mesh");
+    assert_eq!(mesh.faces().len(), 1);
+    let first = mesh.positions().first().copied().expect("a vertex");
+    assert_eq!(first.map(Length::micrometres), [0, 0, 0]);
+    assert_eq!(harness.selected(), vec![node.id()], "the object that was imported is what the card acts on");
+
+    // The scene is one container file and the mesh is one asset inside it, named by its own digest:
+    // the hinge is written once, and opening the file again gives the object its surface back (K7,
+    // K8). A hinge in twenty doors would still be one entry.
+    let scene = directory.join("hinge.z3l");
+    harness.app.handle_file_action(FileAction::Save(scene.clone()), &harness.ctx.clone());
+    harness.settle();
+    assert!(scene.is_file(), "the scene is on disk");
+    let reopened = project::SceneFile::read(&scene).expect("the file this build wrote");
+    let saved = reopened.document();
+    let hinge = saved
+        .root()
+        .children()
+        .iter()
+        .filter_map(model::Node::as_object)
+        .find(|object| object.name() == "hinge")
+        .expect("the imported object survives the file");
+    assert_eq!(hinge.geometry().as_mesh().expect("and its mesh").faces().len(), 1);
+
+    harness.app.tabs.active_mut().undo();
+    harness.settle();
+    let children = harness.app.tabs.active().session.project().root().children().len();
+    assert_eq!(children, before, "one press takes the whole import back");
+}
+
+#[test]
+fn a_model_that_is_not_a_model_is_a_sentence_in_the_status_bar_and_writes_nothing() {
+    // The other half of H1: a file with the right name and the wrong insides is refused in words,
+    // and the scene it was aimed at is exactly what it was.
+    let mut harness = Harness::new("frame-import-broken");
+    harness.settle();
+    let directory = testkit::scratch_dir("frame-import-broken-file");
+    let model = directory.join("hinge.stl");
+    std::fs::write(&model, b"solid hinge\n  facet normal 0 0 1\n    outer loop\n      vertex 0 0\n")
+        .expect("the fixture is written");
+    let revision = harness.revision();
+
+    let ctx = harness.ctx.clone();
+    let order = Order { mode: PickMode::Model, folder: Some(directory.clone()), name: None, lang: Lang::En };
+    harness.app.handle_file_action(FileAction::Pick(order), &ctx);
+    assert!(harness.app.picker.answer(Some(model)));
+    harness.settle();
+
+    let document = harness.app.tabs.active();
+    assert!(document.last_error.is_some(), "a broken model is a sentence");
+    assert_eq!(harness.revision(), revision, "and writes no document");
+}

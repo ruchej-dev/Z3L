@@ -794,6 +794,58 @@ impl Document {
         Some(SceneWriter::new(path, self.extra.clone()).with_settings(self.settings))
     }
 
+    /// Imports a supplier's model into this scene as mesh objects, in one undo entry.
+    ///
+    /// The file is read and parsed before the document is touched, so a model the reader refuses
+    /// leaves the scene exactly as it was; what it holds then lands as one object per mesh, inside
+    /// the container a creation tool would use, and the whole import is one edit scope — a glTF of
+    /// three parts is one undo step, not three ([ADR 0003] for the units, [ADR 0263] for the asset).
+    ///
+    /// The object is named by the file when the file names it and by the file's own name otherwise,
+    /// which is what a person reads in the tree; the mesh keeps the file's own coordinates, because
+    /// the origin a model has is the one its author chose.
+    ///
+    /// [ADR 0003]: ../docs/decisions/0003-length-is-integer-micrometres.md
+    /// [ADR 0263]: ../docs/decisions/0263-a-mesh-is-an-asset-the-scene-names.md
+    pub(crate) fn import_model(&mut self, path: &Path) -> Result<usize, String> {
+        let bytes = std::fs::read(path).map_err(|error| format!("{}: {error}", path.display()))?;
+        let imported = import::read(&bytes).map_err(|error| error.to_string())?;
+        let parent = self.editor.creation_target(self.session.project());
+        // The file's own name, without its extension, is what an unnamed mesh is called in the tree.
+        let fallback = path.file_stem().map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_default();
+        let scope = self.session.edit_scope();
+        let mut created = Vec::new();
+        for mesh in imported.meshes() {
+            let name = mesh
+                .name()
+                .map(str::to_owned)
+                .filter(|name| !name.trim().is_empty())
+                .unwrap_or_else(|| fallback.clone());
+            let name = if name.trim().is_empty() { "Imported model".to_owned() } else { name };
+            let params = engine::ObjectMeshCreate {
+                parent,
+                name,
+                positions: mesh.mesh().positions().to_vec(),
+                faces: mesh.mesh().faces().to_vec(),
+                placement: Placement::IDENTITY,
+            };
+            let params = serde_json::to_value(params).map_err(|error| error.to_string())?;
+            let outcome = self
+                .session
+                .dispatch_in(scope, engine::OBJECT_MESH_CREATE_ID, &params)
+                .map_err(|error| error.to_string())?;
+            if let Some(id) = outcome.created_id() {
+                created.push(id);
+            }
+        }
+        // The scope closes with the whole import in it, and the objects it made are what the person
+        // is looking at: a selected object is what the card, the gizmos and the next gesture act on.
+        self.session.end_edit();
+        self.editor.select_nodes(created.clone());
+        self.refresh()?;
+        Ok(created.len())
+    }
+
     /// Marks the document as saved, which is what a file that holds it means.
     ///
     /// The path does not move: a save a caller asked for goes to the file the scene already came

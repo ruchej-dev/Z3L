@@ -196,6 +196,7 @@ dependencies = [
  "export",
  "final",
  "geom",
+ "import",
  "kernel",
  "kernel-truck",
  "log",

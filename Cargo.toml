@@ -25,6 +25,7 @@ param = { path = "crates/param" }
 mesh = { path = "crates/mesh" }
 project = { path = "crates/project" }
 export = { path = "crates/export" }
+import = { path = "crates/import" }
 final = { path = "crates/final" }
 scene = { path = "crates/scene" }
 render = { path = "crates/render" }

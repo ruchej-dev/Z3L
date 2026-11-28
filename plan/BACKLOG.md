@@ -45,7 +45,7 @@ been reproduced. Taking it moves the line into `## Now` at its place in the work
 name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
-- `[ ]` **H1** an imported 3D model becomes a mesh asset, so a hardware model is authored once
+- `[~]` **H1** an imported 3D model becomes a mesh asset, so a hardware model is authored once
   Why: A supplier ships a hinge as a triangle mesh, and nothing in the tree can bring one into
    a document, so no part document can carry a real hinge (ADR 0149, ADR 0208).
   Shape: A new `crates/import` beside `export` reads STL (ascii and binary) and glTF (`.glb`)

@@ -22,6 +22,12 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Added
 
+- A supplier's 3D model — an STL, ASCII or binary, or a binary glTF — imports into the scene in front
+  as a mesh object: *File › Import model…* asks for the file and the hinge appears at its real size,
+  stored once in the scene however many objects carry it, and the whole import is one undo entry. A
+  file that is not a model, or one that would sit outside the document's range, is a sentence in the
+  status bar instead of a change (H1, ADR 0264).
+
 - A catalogue record can carry a part document, and every object that places it draws that
   document's contents: a hinge appears inside each door, the hinge is one object to select, move and
   delete, and editing the record reaches every door that places it without a rebuild of the scene. A

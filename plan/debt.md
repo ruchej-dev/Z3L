@@ -645,3 +645,12 @@ module size, layer arrows and duplicated knowledge, `[plan]` the plan tool and i
   envelope, or bounds derived from the resolved contents — and the placeholder tone the frame
   already uses (`INSTANCE_PLACEHOLDER_COLOR`, `app/src/scene_build.rs`) is the only precedent (O13,
   ADR 0149).
+
+- `[ui]` `object.mesh.create` declares `Place::Api` although a person reaches it from the File menu's
+  *Import model…* row: the inventory's closed list of places (`crates/ui/src/inventory.rs`,
+  ADR 0117) has no row for a shell file operation — *Open* and *Save as* are shell actions with no
+  row either — so the import declares the API rather than a place the table does not have. The
+  capability itself is reachable and finished: the row asks the system file manager for a model, the
+  answer becomes one object per mesh in one undo entry, and the entry is one undo press. What lands
+  it: a decision that adds the shell's file menu to `Place`, or an insertion gesture that offers a
+  model the way O14 offers a catalogue record (H1, ADR 0264).

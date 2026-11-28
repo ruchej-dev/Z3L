@@ -322,6 +322,7 @@ static COMMANDS: &[CommandSpec] = &[
     object_cmds::OBJECT_BOOLEAN_SET,
     object_cmds::OBJECT_BOOLEAN_REMOVE,
     object_cmds::OBJECT_COLLAPSE,
+    object_cmds::OBJECT_MESH_CREATE,
     area_cmds::OBJECT_AREA_EXTRUDE,
     contour_cmds::CONTOUR_UNION,
     contour_cmds::CONTOUR_SUBTRACT,
@@ -714,7 +715,11 @@ mod tests {
         // assistant all take one undo entry per assignment (U129, ADR 0245).
         let slot = registry.get("node.material.set").expect("node.material.set is registered");
         assert_eq!(slot.label().text(Lang::En), "Assign material");
-        assert_eq!(registry.specs().len(), 73);
+        // An imported model becomes a mesh object of its own: the payload is the file's triangles,
+        // which the shell bakes once and one command stores (H1).
+        let mesh = registry.get("object.mesh.create").expect("object.mesh.create is registered");
+        assert_eq!(mesh.label().text(Lang::En), "Create mesh object");
+        assert_eq!(registry.specs().len(), 74);
     }
 
     #[test]

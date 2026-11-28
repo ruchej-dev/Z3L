@@ -867,6 +867,9 @@ impl App {
         self.tabs.activate(asking);
         let action = match order.mode {
             PickMode::Open => FileAction::Open(path),
+            // A supplier's model joins the scene in front of the person rather than opening a tab:
+            // an import is an edit of this document, and undo takes it back like any other.
+            PickMode::Model => FileAction::Import(path),
             // The dialog filters by the scene extension but does not append it, so a name typed
             // without one becomes a file the next *Open* can see.
             PickMode::Save => FileAction::Save(scene_file(path)),
@@ -940,12 +943,17 @@ impl App {
         self.tabs.active_mut().last_error = None;
         let recorded = match &action {
             FileAction::Open(path) | FileAction::Save(path) => Some(path.clone()),
-            FileAction::New | FileAction::Pick(_) | FileAction::Close | FileAction::Quit => None,
+            FileAction::New | FileAction::Pick(_) | FileAction::Import(_) | FileAction::Close | FileAction::Quit => {
+                None
+            }
         };
         let result = match action {
             FileAction::New => self.new_tab(),
             FileAction::Open(path) => self.open_tab(&path),
             FileAction::Save(path) => self.tabs.active_mut().save(&path),
+            // The import is an edit of the scene in front, so it is the active tab's and one undo
+            // entry; a file the reader refuses is a sentence in the status bar.
+            FileAction::Import(path) => self.tabs.active_mut().import_model(&path).map(|_| ()),
             // The file manager is asked, not waited for: the window keeps drawing and the answer
             // lands at the next frame boundary (ADR 0182).
             FileAction::Pick(order) => match self.picker.start(ctx, order) {

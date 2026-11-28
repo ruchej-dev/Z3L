@@ -11,8 +11,8 @@
 
 use mesh::{evaluate_constructive, evaluate_primitive};
 use model::{
-    Boolean, BooleanOp, BooleanTool, Constructive, Contour, FrameAnchor, Geometry, Id, Path, Placement, Primitive,
-    PrimitiveShape, Project, ProjectError, ToolBody, rebase_origin_at,
+    Boolean, BooleanOp, BooleanTool, Constructive, Contour, FrameAnchor, Geometry, Id, Mesh, MeshAsset, Path,
+    Placement, Primitive, PrimitiveShape, Project, ProjectError, ToolBody, rebase_origin_at,
 };
 use param::validate_extrusion_contour;
 use schemars::JsonSchema;
@@ -848,6 +848,93 @@ fn object_collapse_run(
     };
     project.collapse_object(params.object, mesh)?;
     Ok(CommandOutcome::changed())
+}
+
+/// Stable id of the imported mesh creation command.
+pub const OBJECT_MESH_CREATE_ID: &str = "object.mesh.create";
+
+/// User-facing label of the imported mesh creation command.
+pub const OBJECT_MESH_CREATE_LABEL: Message = Message::CmdCreateMesh;
+
+/// Parameters for `object.mesh.create`.
+///
+/// The payload is the mesh itself — its vertices and its polygons — and not a path: a document owns
+/// its geometry, so a scene copied to another machine still holds the hinge it was built with
+/// ([ADR 0262]). A reader of a supplier's file bakes it into this shape once
+/// (`import::read`), and the command stores it as the one asset every node that names it shares
+/// ([ADR 0263]).
+///
+/// The vertices are already in the object's local frame — an STL's own coordinates, or a glTF's
+/// turned to Z-up and to the document's micrometres — so the placement is the node's, exactly as it
+/// is for a primitive whose own origin is its local zero ([ADR 0082]).
+///
+/// [ADR 0082]: ../docs/decisions/0082-the-local-zero-is-the-creation-anchor.md
+/// [ADR 0262]: ../docs/decisions/0262-a-scene-is-one-container-file.md
+/// [ADR 0263]: ../docs/decisions/0263-a-mesh-is-an-asset-the-scene-names.md
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ObjectMeshCreate {
+    /// Id of the container that receives the new object.
+    pub parent: Id,
+    /// User-visible name; it must contain a non-whitespace character.
+    pub name: String,
+    /// The vertices, in the object's own frame.
+    pub positions: Vec<[Length; 3]>,
+    /// The polygons, as indices into `positions`, three or more to a face.
+    pub faces: Vec<Vec<u32>>,
+    /// Placement relative to the parent container.
+    pub placement: Placement,
+}
+
+/// The `object.mesh.create` command.
+pub(crate) const OBJECT_MESH_CREATE: CommandSpec = CommandSpec::new::<ObjectMeshCreate>(
+    OBJECT_MESH_CREATE_ID,
+    OBJECT_MESH_CREATE_LABEL,
+    object_mesh_create_enabled,
+    object_mesh_create_run,
+);
+
+/// Whether every vertex of a payload stands where the document can hold it.
+fn vertices_in_range(positions: &[[Length; 3]]) -> bool {
+    let max = model::MAX_CONTOUR_COORDINATE.micrometres();
+    positions.iter().flatten().all(|coordinate| coordinate.micrometres().abs() <= max)
+}
+
+fn object_mesh_create_enabled(session: &Session, params: &Value) -> bool {
+    let Ok(params) = parse::<ObjectMeshCreate>(params, OBJECT_MESH_CREATE_ID) else {
+        return false;
+    };
+    !params.name.trim().is_empty()
+        && !params.positions.is_empty()
+        && !params.faces.is_empty()
+        && params.positions.len() <= model::MAX_MESH_VERTICES
+        && params.faces.len() <= model::MAX_MESH_FACES
+        && vertices_in_range(&params.positions)
+        && session.project().is_container(params.parent)
+}
+
+fn object_mesh_create_run(
+    project: &mut Project,
+    _deps: &Deps<'_>,
+    params: &Value,
+) -> Result<CommandOutcome, CommandError> {
+    let params = parse::<ObjectMeshCreate>(params, OBJECT_MESH_CREATE_ID)?;
+    validate_name(&params.name, OBJECT_MESH_CREATE_ID)?;
+    if !vertices_in_range(&params.positions) {
+        return Err(CommandError::InvalidParams {
+            command: OBJECT_MESH_CREATE_ID,
+            message: format!(
+                "every vertex must stand within {} micrometres",
+                model::MAX_CONTOUR_COORDINATE.micrometres()
+            ),
+        });
+    }
+    // The mesh's own rules are the document's: one vertex and one face at least, a bounded number of
+    // both, no face that repeats a vertex and no index outside the vertices.
+    let mesh = Mesh::new(params.positions, params.faces)
+        .map_err(|error| CommandError::InvalidParams { command: OBJECT_MESH_CREATE_ID, message: error.to_string() })?;
+    let id = project.add_object(params.parent, params.name, params.placement, Geometry::Mesh(MeshAsset::new(mesh)))?;
+    Ok(CommandOutcome::created(id))
 }
 
 #[cfg(test)]
@@ -2038,5 +2125,76 @@ mod tests {
 
         assert_eq!(session.project().revision().get(), 1, "the sphere's own revision is the only one");
         assert!(session.project().object_path(sphere).is_err(), "a primitive object stores no drawing");
+    }
+    /// Two triangles of a hinge as a reader hands them over: a 40 x 30 mm plate, in micrometres.
+    fn hinge_params(session: &Session, name: &str) -> Value {
+        serde_json::to_value(ObjectMeshCreate {
+            parent: session.project().root().id(),
+            name: name.to_owned(),
+            positions: vec![
+                [Length::ZERO, Length::ZERO, Length::ZERO],
+                [millimetres(40), Length::ZERO, Length::ZERO],
+                [millimetres(40), millimetres(30), Length::ZERO],
+                [Length::ZERO, millimetres(30), Length::ZERO],
+            ],
+            faces: vec![vec![0, 1, 2], vec![0, 2, 3]],
+            placement: Placement::IDENTITY,
+        })
+        .expect("params serialize")
+    }
+
+    #[test]
+    fn an_imported_mesh_becomes_one_object_and_two_nodes_share_one_asset() {
+        // The clause the task turns on: a supplier's hinge is one object in the document, and the
+        // second door that carries it holds the same payload rather than a second copy (K8).
+        let mut session = Session::with_directory(sample_project(), sample_catalog());
+        let params = hinge_params(&session, "Hinge");
+        let revision = session.project().revision();
+        let id = session
+            .dispatch(OBJECT_MESH_CREATE_ID, &params)
+            .expect("the mesh is stored")
+            .created_id()
+            .expect("the command created an object");
+        assert_eq!(session.project().revision().get(), revision.get() + 1, "one command, one revision");
+        let object = session.project().object(id).expect("the object is in the document");
+        assert_eq!(object.name(), "Hinge");
+        let mesh = object.geometry().as_mesh().expect("the payload is a mesh");
+        assert_eq!(mesh.faces().len(), 2, "both triangles are stored");
+        let asset = object.geometry().as_mesh_asset().expect("an asset");
+        assert_eq!(asset.hash(), model::AssetHash::of_mesh(mesh), "the asset is named by its own bytes");
+
+        let second = session
+            .dispatch(OBJECT_MESH_CREATE_ID, &hinge_params(&session, "Hinge again"))
+            .expect("the same mesh under another name")
+            .created_id()
+            .expect("the second object");
+        let first_asset =
+            session.project().object(id).and_then(|object| object.geometry().as_mesh_asset()).expect("an asset");
+        let second_asset =
+            session.project().object(second).and_then(|object| object.geometry().as_mesh_asset()).expect("an asset");
+        assert_eq!(first_asset.hash(), second_asset.hash(), "one payload, two nodes");
+
+        session.undo().expect("undo the second object");
+        assert!(session.project().object(second).is_none());
+        assert!(session.project().object(id).is_some(), "the first object stays");
+    }
+
+    #[test]
+    fn a_mesh_the_document_cannot_hold_is_refused_in_words() {
+        let mut session = Session::with_directory(sample_project(), sample_catalog());
+        // A face that repeats a vertex is the document's own refusal, said by its own sentence.
+        let mut params = hinge_params(&session, "Broken");
+        params["faces"] = serde_json::json!([[0, 0, 1]]);
+        let refusal = session.dispatch(OBJECT_MESH_CREATE_ID, &params).expect_err("a folded face is not a mesh");
+        assert!(refusal.to_string().contains("repeats vertex"), "{refusal}");
+        // A coordinate past the document's range is refused before the mesh is built, and neither
+        // refusal writes a node or moves the revision.
+        let revision = session.project().revision();
+        let children = session.project().root().children().len();
+        let mut params = hinge_params(&session, "Far");
+        params["positions"][0] = serde_json::json!([2_000_000_000i64, 0, 0]);
+        assert!(session.dispatch(OBJECT_MESH_CREATE_ID, &params).is_err(), "two kilometres is not a hinge");
+        assert_eq!(session.project().revision(), revision, "a refusal writes nothing");
+        assert_eq!(session.project().root().children().len(), children, "and creates no node");
     }
 }

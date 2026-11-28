@@ -878,6 +878,17 @@ pub const ROWS: &[Row] = &[
         applies: Applies::Context(ActsOn::Object),
         icon: None,
     },
+    // A mesh is made by importing a supplier's file, and the import is the shell's: the File menu's
+    // row asks the system file manager for it and the answer becomes this command (H1). The closed
+    // list of places has no row for a file operation — *Open* and *Save as* are shell actions too —
+    // so the capability declares `Api` and `plan/debt.md` carries the gap.
+    Row {
+        id: "object.mesh.create",
+        label: Message::CmdCreateMesh,
+        places: &[Place::Api],
+        applies: Applies::Always,
+        icon: None,
+    },
     Row {
         id: "mesh.vertices.move",
         label: Message::CmdMoveVertices,
