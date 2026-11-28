@@ -987,6 +987,18 @@ pub const ROWS: &[Row] = &[
         applies: Applies::Always,
         icon: Some(crate::icons::view::DECOR_GRID),
     },
+    // Inserting is the door a catalogue record reaches the scene by (O14): one node that names the
+    // record and stores nothing the record owns, so a change to the item reaches every door at once
+    // (ADR 0149). The gesture that offers it — the drawer of available items and the preview it is
+    // placed from — is O14's second half, so until that lands a command line or the assistant is the
+    // only door that reaches this id (ADR 0117, ADR 0264).
+    Row {
+        id: "catalogue.insert",
+        label: Message::CmdInsertRecord,
+        places: &[Place::Api],
+        applies: Applies::Always,
+        icon: None,
+    },
     // Detaching is the deliberate copy of one instance into the document (O13). Its gesture is
     // designed with insertion (O14), because a person can place an instance only from there; until
     // then a command line or the assistant is the door that reaches this id (ADR 0117, ADR 0149).

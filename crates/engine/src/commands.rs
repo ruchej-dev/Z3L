@@ -334,6 +334,7 @@ static COMMANDS: &[CommandSpec] = &[
     scene_cmds::CAMERA_PROJECTION_SET,
     scene_cmds::CAMERA_LENS_SET,
     scene_cmds::LIGHT_PARAMS_SET,
+    catalogue_cmds::INSERT,
     catalogue_cmds::DETACH,
 ];
 
@@ -427,6 +428,12 @@ pub enum CommandError {
     UnknownMaterial {
         /// The missing material id.
         material: ItemId,
+    },
+    /// The catalogue does not contain the record a command was handed.
+    #[error("unknown catalogue record {item}")]
+    UnknownRecord {
+        /// The missing record id.
+        item: ItemId,
     },
     /// The placement would put a part inside one that stays behind.
     #[error("`{command}`: `{moved}` would come to rest inside `{standing}`")]
@@ -719,7 +726,11 @@ mod tests {
         // which the shell bakes once and one command stores (H1).
         let mesh = registry.get("object.mesh.create").expect("object.mesh.create is registered");
         assert_eq!(mesh.label().text(Lang::En), "Create mesh object");
-        assert_eq!(registry.specs().len(), 74);
+        // A record becomes a node of its own: the insert names the record and the place, and the
+        // node stores the reference rather than a copy (O14, ADR 0149).
+        let insert = registry.get("catalogue.insert").expect("catalogue.insert is registered");
+        assert_eq!(insert.label().text(Lang::En), "Insert from the catalogue");
+        assert_eq!(registry.specs().len(), 75);
     }
 
     #[test]

@@ -1763,6 +1763,7 @@ messages! {
     CmdGroup = ["Group", "Сгруппировать"],
     CmdUngroup = ["Ungroup", "Разгруппировать"],
     CmdDetach = ["Detach from the catalogue", "Отделить от каталога"],
+    CmdInsertRecord = ["Insert from the catalogue", "Вставить из каталога"],
     CmdPlace = ["Place", "Разместить"],
     CmdPlaceAtWorldZero = ["Place at world zero", "На начало мира"],
     CmdPlaceSelection = ["Place selection", "Разместить выделение"],
