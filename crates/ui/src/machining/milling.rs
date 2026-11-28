@@ -9,7 +9,6 @@ use catalog::{Catalogue, ToolClass, ToolView};
 use egui::{ComboBox, Ui};
 use model::{Id, ItemId, MachiningId, Milling};
 use text::Message;
-use units::Length;
 
 use crate::panel_card::{millimetre_field, positive_length};
 
@@ -26,13 +25,10 @@ pub(crate) fn show(
     panel_id: Id,
     machining: MachiningId,
     milling: &Milling,
-    thickness: Length,
     catalogue: &Catalogue,
 ) -> MillingEdit {
     let lang = crate::language(ui.ctx());
-    let limit = thickness.millimetres_f64().max(0.1);
     let mut cutter = milling.cutter();
-    let mut depth = milling.depth();
     let mut offset = milling.offset();
     let mut committed = false;
     ui.horizontal(|ui| {
@@ -41,13 +37,14 @@ pub(crate) fn show(
             cutter = chosen;
             committed = true;
         }
-        ui.label(Message::FieldDepth.text(lang));
-        if let Some(value) = millimetre_field(ui, depth, 0.1..=limit).0.and_then(positive_length) {
-            depth = value;
-            committed = true;
-        }
         ui.label(Message::ToolOffset.text(lang));
-        if let Some(value) = millimetre_field(ui, offset, 0.0..=10_000.0).0.and_then(positive_length) {
+        // The pass reaches the outline only while its axis stays within the cutter's own radius, so
+        // that radius is where the field ends: a larger offset would cut the outer band free.
+        let limit = catalogue
+            .tool(cutter)
+            .and_then(|tool| tool.radius())
+            .map_or(10_000.0, |radius| radius.millimetres_f64().max(0.1));
+        if let Some(value) = millimetre_field(ui, offset, 0.0..=limit).0.and_then(positive_length) {
             offset = value;
             committed = true;
         }
@@ -55,7 +52,7 @@ pub(crate) fn show(
     if !committed {
         return MillingEdit::default();
     }
-    let params = Milling::new(cutter, depth, offset);
+    let params = Milling::new(cutter, offset);
     MillingEdit { params: (params != *milling).then_some(params) }
 }
 

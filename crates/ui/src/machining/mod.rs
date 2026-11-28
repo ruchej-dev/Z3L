@@ -340,7 +340,8 @@ pub(crate) fn diagnostic_machining(diagnostic: &PanelDiagnostic) -> Option<Machi
     match diagnostic {
         PanelDiagnostic::MachiningOutsideCore { machining }
         | PanelDiagnostic::BlindDepthNotLessThanThickness { machining, .. }
-        | PanelDiagnostic::MissingCutter { machining, .. } => Some(*machining),
+        | PanelDiagnostic::MissingCutter { machining, .. }
+        | PanelDiagnostic::MillingMissesOutline { machining, .. } => Some(*machining),
         _ => None,
     }
 }
@@ -462,7 +463,7 @@ fn kind_body(ui: &mut Ui, record: &Machining, context: &CardContext<'_>, entry: 
             BodyEdit { params: edited.params.map(MachiningParams::Groove), edit_contour: false }
         }
         MachiningParams::Milling(params) => {
-            let edited = milling::show(ui, context.panel_id, record.id(), params, context.thickness, context.catalogue);
+            let edited = milling::show(ui, context.panel_id, record.id(), params, context.catalogue);
             BodyEdit { params: edited.params.map(MachiningParams::Milling), edit_contour: false }
         }
     }
@@ -571,7 +572,7 @@ mod tests {
     #[test]
     fn a_milling_names_the_cutter_it_carries_and_the_size_it_cuts() {
         let cutter = model::ItemId::new(1, 202).expect("the 6 mm bit");
-        let milling = model::Milling::new(cutter, mm(2), mm(3));
+        let milling = model::Milling::new(cutter, mm(3));
         let (session, mut section) =
             park_session(MachiningParams::Milling(milling), MachiningAnchor::face(FaceSide::A));
         let texts = frame_with_park(&session, &mut section);

@@ -959,15 +959,12 @@ fn validate_groove_geometry(
     Ok(())
 }
 
-/// Checks a milling's depth and offset against the panel it follows.
+/// Checks a milling's offset against the panel it follows.
 ///
 /// The cutter's radius is not here: it comes from the catalogue, and a record whose cutter has left
-/// the park is a diagnostic that names it, never a guessed size.
-fn validate_milling_geometry(panel: Id, geometry: &PanelGeometry, milling: &Milling) -> Result<(), ProjectError> {
-    let thickness = geometry.thickness();
-    if !milling.depth().is_positive() || milling.depth() >= thickness {
-        return Err(ProjectError::MillingDepthInvalid { panel, depth: milling.depth(), thickness });
-    }
+/// the park — or whose offset runs further inside the outline than its own radius — is a diagnostic
+/// that names it, never a guessed size or a quietly narrowed pass.
+fn validate_milling_geometry(panel: Id, _geometry: &PanelGeometry, milling: &Milling) -> Result<(), ProjectError> {
     if milling.offset().is_negative() {
         return Err(ProjectError::MillingOffsetInvalid { panel, offset: milling.offset() });
     }
@@ -1220,23 +1217,21 @@ mod tests {
     }
 
     #[test]
-    fn a_milling_names_its_cutter_and_stops_short_of_the_far_face() {
+    fn a_milling_names_its_cutter_and_runs_on_the_outline() {
         let (mut project, panel) = panel_to_machine();
         let cutter = ItemId::new(3, 1).expect("a cutter");
-        let params = MachiningParams::Milling(Milling::new(cutter, millimetres(2), millimetres(1)));
+        let params = MachiningParams::Milling(Milling::new(cutter, millimetres(1)));
         let record = project.add_machining(panel, MachiningAnchor::face(FaceSide::A), params).expect("a milling");
         let (_, stored) = project.panel(panel).expect("panel").machining_at(record).expect("the record");
-        assert_eq!(stored.milling().expect("a milling").cutter(), cutter);
+        let milling = stored.milling().expect("a milling");
+        assert_eq!((milling.cutter(), milling.offset()), (cutter, millimetres(1)));
 
-        let too_deep = MachiningParams::Milling(Milling::new(cutter, millimetres(18), millimetres(1)));
+        // A negative offset would put the axis outside the board, which is not a pass at all.
+        let outside = MachiningParams::Milling(Milling::new(cutter, Length::from_micrometres(-1)));
         let error = project
-            .add_machining(panel, MachiningAnchor::face(FaceSide::A), too_deep)
-            .expect_err("the pass runs through the whole board");
-        assert!(
-            matches!(error, ProjectError::MillingDepthInvalid { thickness, .. }
-            if thickness == millimetres(18)),
-            "{error:?}"
-        );
+            .add_machining(panel, MachiningAnchor::face(FaceSide::A), outside)
+            .expect_err("the axis runs outside the outline");
+        assert!(matches!(error, ProjectError::MillingOffsetInvalid { .. }), "{error:?}");
     }
 
     #[test]

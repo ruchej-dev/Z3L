@@ -585,7 +585,8 @@ fn other_machining_facts(params: &MachiningParams) -> Result<(&'static str, i64,
                 },
                 "offset_um": milling.offset().micrometres(),
             });
-            Ok((params.kind().id(), 0, 0, milling.depth().micrometres(), facts))
+            // A milling is a through pass, and a through cut writes a zero depth (order-export §…).
+            Ok((params.kind().id(), 0, 0, 0, facts))
         }
     }
 }

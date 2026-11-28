@@ -51,7 +51,7 @@ parameters and an ordered place in the list. The kinds the plan adds:
 |---|---|---|
 | `Cutout` | region, depth mode | exists |
 | `Groove` | anchor, width, depth, path | the width is the slot, the tool is chosen later (§4) |
-| `Milling` | the panel's contour, `ItemId` of the cutter, depth, offset | the tool is stored, because its radius is the corner radius (§4) |
+| `Milling` | the panel's contour, `ItemId` of the cutter, offset | the tool is stored, because its radius is the corner radius (§4); the pass is through the board |
 | `Bore` | anchor, diameter, depth | only for a hole no hardware causes; a shelf pin placed by hand. Its shape is an open question (§8) |
 
 Every kind declares its capabilities — which anchor it accepts, whether it cuts through or stops at a
@@ -91,7 +91,7 @@ change the shape?*
 
 | Operation | Document stores | Tool |
 |---|---|---|
-| contour milling | the cutter's `ItemId`, depth, offset | **stored**: the radius is the corner radius and the offset |
+| contour milling | the cutter's `ItemId`, offset | **stored**: the radius is the corner radius and the offset |
 | groove, kerf | width, depth | selected at post-processing from the park |
 | drilled hole | diameter, depth (from the drilling object) | selected at post-processing |
 
@@ -99,6 +99,12 @@ change the shape?*
   resolved offset is the fallback, so the panel still draws and the report says what it lost.
 - A groove whose width no tool in the park can cut is a **refusal with the width in the sentence**;
   the program never widens or narrows a cut to fit a tool.
+- A **contour milling is a through pass**: the part is the outline inset by the offset plus the
+  cutter's radius, so its corners come back with that radius and the band it removes goes to waste.
+  The offset must not exceed the radius — a band that stops short of the outline would be cut free as
+  a loose ring — and that is a diagnostic, never a moved cutter. A pass that stops at a depth (a
+  rebate along the edge) waits for a kernel that can subtract a band with material on both sides of
+  it (`plan/debt.md` `[panel]`).
 - The **class is a trait of the kind**, not a property: `Saw` and `Router`, so a blade is asked for its
   kerf and a bit for its diameter and neither can answer the other's question. The directory answers
   `tool(id)` with the class, the size, the cutting length, the width one pass clears and the radius a

@@ -67,6 +67,19 @@ pub enum PanelDiagnostic {
         /// The resolved panel thickness.
         thickness: Length,
     },
+    /// A milling's axis runs further inside the outline than its cutter reaches.
+    ///
+    /// The band the pass takes stops short of the outline, so everything outside it would be cut free
+    /// as a ring of its own. The record keeps its numbers and the panel still draws; the cutter is
+    /// never moved to cover the gap and the pass is never narrowed to hide it.
+    MillingMissesOutline {
+        /// The machining record that runs too far in.
+        machining: MachiningId,
+        /// The offset its axis runs at.
+        offset: Length,
+        /// The radius its cutter reaches, which the offset exceeds.
+        radius: Length,
+    },
     /// A milling names a cutter the catalogue no longer carries.
     ///
     /// The record keeps its numbers and the panel still draws; the cut it describes is the one thing
@@ -139,14 +152,22 @@ pub fn diagnose_panel(project: &Project, catalog: &Catalogue, panel_id: Id) -> V
         // A milling is the one operation whose tool the document stores, because the cutter's radius
         // *is* the radius the cut comes back with. A tool that left the park is a diagnostic that
         // names it and keeps the record's own numbers (`docs/domain/technology.md` §4).
-        if let Some(milling) = machining.milling()
-            && catalog.tool(milling.cutter()).and_then(|tool| tool.radius()).is_none()
-        {
-            diagnostics.push(PanelDiagnostic::MissingCutter {
-                machining: machining.id(),
-                cutter: milling.cutter(),
-                offset: milling.offset(),
-            });
+        if let Some(milling) = machining.milling() {
+            match catalog.tool(milling.cutter()).and_then(|tool| tool.radius()) {
+                None => diagnostics.push(PanelDiagnostic::MissingCutter {
+                    machining: machining.id(),
+                    cutter: milling.cutter(),
+                    offset: milling.offset(),
+                }),
+                Some(radius) if milling.offset() > radius => {
+                    diagnostics.push(PanelDiagnostic::MillingMissesOutline {
+                        machining: machining.id(),
+                        offset: milling.offset(),
+                        radius,
+                    });
+                }
+                Some(_) => {}
+            }
         }
         let Some(cutout) = machining.cutout() else {
             continue;
@@ -235,14 +256,10 @@ mod tests {
         Id::new(2).expect("id")
     }
 
-    /// A 700 x 500 x 18 mm panel with one milling record naming `cutter` at a 6 mm offset.
+    /// A 700 x 500 x 18 mm panel with one milling record naming `cutter` at a 3 mm offset.
     fn panel_with_milling(cutter: ItemId) -> (Project, MachiningId) {
         let mut project = sample_project();
-        let milling = Milling::new(
-            cutter,
-            Length::from_millimetres(2).expect("depth"),
-            Length::from_millimetres(6).expect("offset"),
-        );
+        let milling = Milling::new(cutter, Length::from_millimetres(3).expect("offset"));
         let id = project
             .add_machining(panel_id(), MachiningAnchor::face(FaceSide::A), MachiningParams::Milling(milling))
             .expect("a milling on face A");
@@ -260,6 +277,34 @@ mod tests {
     }
 
     #[test]
+    fn a_milling_that_runs_deeper_than_its_cutter_reaches_is_a_diagnostic() {
+        let cutter = ItemId::new(1, 202).expect("cutter id");
+        let (project, machining) = panel_with_milling(cutter);
+        // The park carries a 6 mm bit, so a 3 mm offset sits exactly on its radius — the pass reaches
+        // the outline — and 4 mm runs past it.
+        assert_eq!(diagnose_panel(&project, &park(), panel_id()), vec![PanelDiagnostic::NoMaterial]);
+
+        let mut project = project;
+        project
+            .update_machining(
+                panel_id(),
+                machining,
+                MachiningAnchor::face(FaceSide::A),
+                MachiningParams::Milling(Milling::new(cutter, Length::from_millimetres(4).expect("offset"))),
+            )
+            .expect("a milling at 4 mm");
+        let diagnostics = diagnose_panel(&project, &park(), panel_id());
+        assert!(
+            diagnostics.contains(&PanelDiagnostic::MillingMissesOutline {
+                machining,
+                offset: Length::from_millimetres(4).expect("offset"),
+                radius: Length::from_millimetres(3).expect("radius"),
+            }),
+            "a pass the cutter cannot reach is named: {diagnostics:?}"
+        );
+    }
+
+    #[test]
     fn a_milling_whose_cutter_left_the_park_names_the_tool_and_keeps_its_numbers() {
         let cutter = ItemId::new(1, 202).expect("cutter id");
         let (project, machining) = panel_with_milling(cutter);
@@ -268,7 +313,7 @@ mod tests {
             absent.contains(&PanelDiagnostic::MissingCutter {
                 machining,
                 cutter,
-                offset: Length::from_millimetres(6).expect("offset"),
+                offset: Length::from_millimetres(3).expect("offset"),
             }),
             "a catalogue with no tools answers that the cutter is gone: {absent:?}"
         );

@@ -2,7 +2,7 @@
   "format": "furniture.scene",
   "format_version": 1,
   "document": {
-    "schema_version": 38,
+    "schema_version": 39,
     "revision": 13,
     "next_id": 17,
     "root": {

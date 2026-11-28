@@ -1075,6 +1075,10 @@ pub(crate) fn diagnostic_message(diagnostic: &PanelDiagnostic, lang: crate::Lang
         PanelDiagnostic::MissingCutter { machining, cutter, offset } => Cow::Owned(
             Message::DiagCutterMissing.with(lang, [machining.to_string(), cutter.to_string(), offset.to_string()]),
         ),
+        PanelDiagnostic::MillingMissesOutline { machining, offset, radius } => Cow::Owned(
+            Message::DiagMillingMissesOutline
+                .with(lang, [machining.to_string(), offset.to_string(), radius.to_string()]),
+        ),
     }
 }
 
@@ -1408,6 +1412,15 @@ mod tests {
             }),
             "Machining 9 names cutter 1-202, which the catalogue no longer carries; \
              the 6 mm offset it was to run at is not cut."
+        );
+        assert_eq!(
+            diagnostic_message_en(&PanelDiagnostic::MillingMissesOutline {
+                machining: MachiningId::new(9).expect("id"),
+                offset: Length::from_millimetres(6).expect("offset"),
+                radius: Length::from_millimetres(3).expect("radius"),
+            }),
+            "Machining 9 runs 6 mm inside the outline, further than the cutter reaches (3 mm), \
+             so the band outside it would come free."
         );
     }
 

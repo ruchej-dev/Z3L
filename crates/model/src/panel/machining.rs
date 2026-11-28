@@ -289,8 +289,8 @@ impl MachiningCapabilities {
     /// An operation along one outline edge that stops at a depth.
     pub const EDGE_SLOT: Self = Self { face: false, edge: true, through: false, blind: true };
 
-    /// An operation from one large face that stops at a depth.
-    pub const FACE_PASS: Self = Self { face: true, edge: false, through: false, blind: true };
+    /// An operation from one large face that removes the full thickness.
+    pub const FACE_THROUGH: Self = Self { face: true, edge: false, through: true, blind: false };
 
     /// Whether the kind accepts this anchor.
     pub const fn accepts_anchor(self, anchor: MachiningAnchor) -> bool {
@@ -403,8 +403,8 @@ const GROOVE_DESCRIPTOR: MachiningDescriptor = MachiningDescriptor::new(
 const MILLING_DESCRIPTOR: MachiningDescriptor = MachiningDescriptor::new(
     MachiningKind::Milling,
     MachiningCategory::Mill,
-    MachiningStage::Post,
-    MachiningCapabilities::FACE_PASS,
+    MachiningStage::Shape,
+    MachiningCapabilities::FACE_THROUGH,
     default_milling,
 );
 
@@ -436,14 +436,14 @@ fn default_groove() -> MachiningParams {
     ))
 }
 
-/// The starting numbers of a new milling: a two-millimetre pass with the first catalogue record.
+/// The starting numbers of a new milling: the pass runs on the outline with the first record.
 ///
 /// The catalogue may not carry that record: a milling whose cutter has left the park is a diagnostic
 /// that names it, never a guess at the radius, and the card's picker replaces the number with a real
-/// cutter before anything is cut.
+/// cutter before anything is cut. A zero offset is the pass that shapes the edge itself; an offset
+/// inside the outline is a pass that cuts a band out of the face.
 fn default_milling() -> MachiningParams {
-    let cutter = ItemId::FIRST;
-    MachiningParams::Milling(Milling::new(cutter, Length::from_micrometres(2_000), Length::ZERO))
+    MachiningParams::Milling(Milling::new(ItemId::FIRST, Length::ZERO))
 }
 
 /// A cutout in a panel.
@@ -583,34 +583,34 @@ pub enum GrooveSpan {
     },
 }
 
-/// A cutter following the panel's outline, removing a band of material.
+/// A cutter following the panel's outline, removing the band it sweeps through the whole thickness.
 ///
-/// The one operation that names its tool, because the cutter's radius *is* the radius the outline
-/// comes back with: a 2 mm cutter leaves 2 mm at every notch of the shape it makes. The record keeps
-/// the depth the pass stops at and the offset the tool's axis runs at from the outline; the radius
-/// comes from the catalogue, and a cutter that has left it is a diagnostic, never a guessed size.
+/// The one operation that names its tool, because the cutter's radius *is* the radius the part's
+/// corners come back with: a 2 mm cutter leaves 2 mm at every corner of the shape it makes. The
+/// record keeps the offset the tool's axis runs at from the outline; the radius comes from the
+/// catalogue, and a cutter that has left it is a diagnostic, never a guessed size.
+///
+/// The pass is through the panel, which is what a workshop asks of a cutter on a contour: the part is
+/// shaped out of the board and the band it removes goes to waste. A pass that stops at a depth — a
+/// rebate along the edge — would remove a band that leaves a ring of material on both sides of it,
+/// which this kernel cannot subtract yet, so the record stores no depth and a shallower pass is a
+/// later kind (`plan/debt.md` `[panel]`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Milling {
     cutter: ItemId,
-    depth: Length,
     offset: Length,
 }
 
 impl Milling {
     /// Creates milling parameters; the caller has already checked its numbers.
-    pub const fn new(cutter: ItemId, depth: Length, offset: Length) -> Self {
-        Self { cutter, depth, offset }
+    pub const fn new(cutter: ItemId, offset: Length) -> Self {
+        Self { cutter, offset }
     }
 
     /// The catalogue record of the cutter, whose radius the cut is made with.
     pub const fn cutter(self) -> ItemId {
         self.cutter
-    }
-
-    /// How deep the pass stops below the entry face.
-    pub const fn depth(self) -> Length {
-        self.depth
     }
 
     /// How far inside the outline the cutter's axis runs.
@@ -788,15 +788,16 @@ mod tests {
     #[test]
     fn a_milling_round_trips_with_its_cutter() {
         let cutter = ItemId::new(2, 7).expect("a cutter");
-        let params = MachiningParams::Milling(Milling::new(cutter, millimetres(2), millimetres(1)));
+        let params = MachiningParams::Milling(Milling::new(cutter, millimetres(1)));
         let text = serde_json::to_string(&params).expect("serialize a milling");
         assert!(text.contains("\"kind\":\"milling\""), "{text}");
         assert!(text.contains("\"cutter\""), "the tool is written: {text}");
+        assert!(!text.contains("\"depth\""), "a milling is a through pass: {text}");
         let decoded: MachiningParams = serde_json::from_str(&text).expect("deserialize a milling");
         assert_eq!(decoded, params);
         let MachiningParams::Milling(milling) = decoded else { panic!("a milling decodes as a milling") };
         assert_eq!(milling.cutter(), cutter);
-        assert_eq!(milling.depth(), millimetres(2));
+        assert_eq!(milling.offset(), millimetres(1));
     }
 
     #[test]
@@ -806,7 +807,7 @@ mod tests {
         assert!(!groove.through() && groove.blind(), "a groove stops inside the material");
         let milling = MachiningKind::Milling.descriptor().capabilities();
         assert!(milling.face() && !milling.edge(), "a milling enters through a face");
-        assert!(!milling.through() && milling.blind(), "a milling stops at a depth");
+        assert!(milling.through() && !milling.blind(), "a milling cuts the part out, so it is through");
     }
 
     #[test]

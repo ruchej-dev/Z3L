@@ -366,6 +366,11 @@ fn issue(diagnostic: &PanelDiagnostic) -> Value {
             insert(&mut value, "offset_um", Value::from(offset.micrometres()));
             Some(machining.to_string())
         }
+        PanelDiagnostic::MillingMissesOutline { machining, offset, radius } => {
+            insert(&mut value, "offset_um", Value::from(offset.micrometres()));
+            insert(&mut value, "radius_um", Value::from(radius.micrometres()));
+            Some(machining.to_string())
+        }
     };
     if let Some(named) = named {
         insert(&mut value, "ref", Value::from(named));
@@ -392,6 +397,7 @@ const fn diagnostic_code(diagnostic: &PanelDiagnostic) -> &'static str {
         PanelDiagnostic::CoreDisconnected => "core_disconnected",
         PanelDiagnostic::BlindDepthNotLessThanThickness { .. } => "blind_depth_not_less_than_thickness",
         PanelDiagnostic::MissingCutter { .. } => "missing_cutter",
+        PanelDiagnostic::MillingMissesOutline { .. } => "milling_misses_outline",
     }
 }
 

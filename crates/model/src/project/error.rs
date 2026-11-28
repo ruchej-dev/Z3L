@@ -538,16 +538,6 @@ pub enum ProjectError {
         /// The length of the edge the slot follows.
         available: Length,
     },
-    /// A milling depth is zero, negative or not shallower than the panel.
-    #[error("milling depth {depth} on panel {panel} must be positive and less than thickness {thickness}")]
-    MillingDepthInvalid {
-        /// The panel that owns the milling.
-        panel: Id,
-        /// The rejected depth.
-        depth: Length,
-        /// The current panel thickness.
-        thickness: Length,
-    },
     /// A milling offset is negative, so the cutter's axis would run outside the outline.
     #[error("milling on panel {panel} runs at offset {offset}, which is outside the outline")]
     MillingOffsetInvalid {

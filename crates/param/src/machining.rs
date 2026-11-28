@@ -17,7 +17,7 @@ use units::Length;
 
 use crate::profile;
 use crate::solid::{PlanBuilder, PlanStep, SolidPlan};
-use crate::{CutterRadius, ParamError, build_cutout_tool, build_groove_tool, build_milling_tool};
+use crate::{CutterRadius, ParamError, build_cutout_tool, build_groove_tool, build_milling_cut};
 
 /// One effect an operation has on the panel body.
 ///
@@ -98,16 +98,18 @@ impl<'a> CompileMachining<'a> {
                 vec![OpEffect::Subtract(build_groove_tool(self.panel, self.geometry, groove, edge)?)]
             }
             MachiningParams::Milling(milling) => {
-                let entry = machining
+                machining
                     .anchor()
                     .as_face()
                     .ok_or(ParamError::MachiningAnchorUnsupported { machining: machining.id() })?;
                 // A cutter the directory no longer carries leaves the record out of the body: the
                 // panel's diagnostic names it, and the numbers stay in the document (technology §4).
+                // The same silence answers a pass whose axis runs further inside the outline than its
+                // own radius: cutting it would free the band outside it, so the diagnostic says so.
                 match (self.cutter)(milling.cutter()) {
-                    Some(radius) => {
-                        vec![OpEffect::Subtract(build_milling_tool(self.geometry, milling, radius, entry)?)]
-                    }
+                    Some(radius) => build_milling_cut(self.geometry, milling, radius)?
+                        .map(|band| vec![OpEffect::CutRegion(band)])
+                        .unwrap_or_default(),
                     None => Vec::new(),
                 }
             }

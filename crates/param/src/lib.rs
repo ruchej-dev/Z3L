@@ -865,57 +865,35 @@ pub(crate) fn build_groove_tool(
     extrusion_plan(profile, frame, span + over + far_over)
 }
 
-/// The body of one milling: the band its cutter sweeps along the panel's outline.
+/// The band one milling takes out of the panel, as the material the core loses.
 ///
-/// The cutter's axis runs `offset` inside the outline, so the material it takes is everything within
-/// its radius of that path — the band between the outline inset by `offset - radius` and the one
-/// inset by `offset + radius`. A negative inner bound means the tool reaches past the outline and
-/// the band starts at the outline itself. The inset is [`geom::Contour::offset_rounded`], which is
-/// what makes a notch come back with the cutter's radius.
-pub(crate) fn build_milling_tool(
+/// The cutter's axis runs `offset` inside the outline, so it sweeps everything within its radius of
+/// that path: the band between the outline inset by `offset - radius` and the one inset by
+/// `offset + radius`. The pass is through the panel, so the part that is left is the outline inset by
+/// `offset + radius` — cut the whole width of the band, and the outer sliver comes free with it.
+///
+/// The inset is [`geom::Contour::offset_rounded`], which is what makes a notch come back with the
+/// cutter's radius. Two records answer with no cut at all, and the panel's diagnostics name each:
+/// a cutter whose axis runs further inside the outline than its own radius, because the band outside
+/// it would be a loose ring, and an inset the outline cannot hold.
+pub(crate) fn build_milling_cut(
     geometry: &PanelGeometry,
     milling: &Milling,
-    cutter: Length,
-    entry: FaceSide,
-) -> Result<SolidPlan, ParamError> {
-    let thickness = geometry.thickness().millimetres_f64();
-    let depth = milling.depth().millimetres_f64();
+    radius: Length,
+) -> Result<Option<Region>, ParamError> {
     let offset = milling.offset().millimetres_f64();
-    let radius = cutter.millimetres_f64();
-    if !(depth > 0.0 && offset >= 0.0 && radius > 0.0) || depth >= thickness {
-        return Err(ParamError::MillingNotBuildable { cutter: milling.cutter() });
+    let radius = radius.millimetres_f64();
+    if !(offset >= 0.0 && radius > 0.0) || offset - radius > 0.0 {
+        return Ok(None);
     }
     let core = geometry.core_region();
-    let inner = offset - radius;
-    let far = offset + radius;
-    let outer_ring = if inner > 0.0 {
-        Some(
-            core.outer()
-                .offset_rounded(inner)
-                .map_err(|_| ParamError::MillingNotBuildable { cutter: milling.cutter() })?,
-        )
-    } else {
-        None
-    };
-    let outer_bound = match outer_ring {
-        Some(contour) => Region::new(contour, Vec::new())?,
-        None => core.clone(),
-    };
-    let inner_bound = match core.outer().offset_rounded(far) {
-        Ok(contour) => vec![Region::new(contour, Vec::new())?],
-        // A cutter whose reach covers the whole core leaves the outline itself as the far bound.
-        Err(_) => Vec::new(),
-    };
-    let mut bands = geom::subtract_regions(std::slice::from_ref(&outer_bound), &inner_bound)?;
-    let Some(band) = bands.pop() else {
-        return Err(ParamError::MillingNotBuildable { cutter: milling.cutter() });
-    };
-    let profile = profile::profile_of_region(&band)?;
-    let (z, height) = match entry {
-        FaceSide::A => (thickness - depth, depth + TOOL_OVERSHOOT_MM),
-        FaceSide::B => (-TOOL_OVERSHOOT_MM, depth + TOOL_OVERSHOOT_MM),
-    };
-    extrusion_plan(profile, Frame { origin: DVec3::new(0.0, 0.0, z), ..Frame::WORLD }, height)
+    let inner = core
+        .outer()
+        .offset_rounded(offset + radius)
+        .map_err(|_| ParamError::MillingNotBuildable { cutter: milling.cutter() })?;
+    let inner = Region::new(inner, Vec::new())?;
+    let mut bands = geom::subtract_regions(std::slice::from_ref(core), std::slice::from_ref(&inner))?;
+    Ok(bands.pop())
 }
 
 #[cfg(test)]
@@ -927,8 +905,8 @@ mod tests {
     use kernel_truck::TruckKernel;
     use model::{
         Constructive, Container, Contour, CornerBanding, CornerFeature, CornerFeatureKind, EdgeBanding, EdgeBow,
-        EdgeId, Groove, GrooveSpan, Id, ItemId, MachiningAnchor, MachiningParams, Mesh, PanelNominalSize, PanelRect,
-        Placement, Project, RectCorner, RectEdge, RingBanding,
+        EdgeId, Groove, GrooveSpan, Id, ItemId, MachiningAnchor, MachiningParams, Mesh, Milling, PanelNominalSize,
+        PanelRect, Placement, Project, RectCorner, RectEdge, RingBanding,
     };
     use testkit::millimetres;
     use units::Length;
@@ -1006,6 +984,47 @@ mod tests {
         let mut kernel = TruckKernel::new();
         let body = crate::solid::evaluate(&plan.solid().expect("solid plan"), &mut kernel).expect("body");
         kernel.measure(body).expect("measure").volume
+    }
+
+    #[test]
+    fn a_milling_cuts_the_part_out_of_the_board_with_the_cutter_s_radius_at_every_corner() {
+        // The pass goes through 18 mm of board with a 6 mm bit whose axis runs on the outline, so the
+        // part is the outline inset by the bit's radius at every side and corner: no boolean, the core
+        // itself is the smaller rectangle.
+        let cutter = ItemId::new(1, 202).expect("a cutter");
+        let edge = |offset: i64| Milling::new(cutter, millimetres(offset));
+        let radius = |id: ItemId| (id == cutter).then(|| millimetres(3));
+        let plan = |offset: i64| {
+            let panel = panel_with(MachiningAnchor::face(FaceSide::A), MachiningParams::Milling(edge(offset)));
+            let geometry = panel.geometry_with_fallbacks().expect("geometry");
+            PanelPlan::of_panel(&panel, &geometry, &radius).expect("panel plan")
+        };
+
+        let on_the_outline = plan(0);
+        assert!(on_the_outline.steps().is_empty(), "a through pass is not a boolean step");
+        let expected = (700.0 - 6.0) * (500.0 - 6.0) * 18.0;
+        let measured = plan_volume(&on_the_outline);
+        assert!((measured - expected).abs() < 1.0, "volume was {measured}, expected {expected}");
+
+        // A 3 mm offset puts the axis on its own radius from the outline, so the band reaches from the
+        // edge to 6 mm in and the part is inset by the whole six.
+        let expected = (700.0 - 12.0) * (500.0 - 12.0) * 18.0;
+        let measured = plan_volume(&plan(3));
+        assert!((measured - expected).abs() < 1.0, "volume was {measured}, expected {expected}");
+    }
+
+    #[test]
+    fn a_milling_that_does_not_reach_the_outline_cuts_nothing() {
+        // An axis 6 mm in with a 3 mm bit leaves a 3 mm rim outside the band, which the pass would cut
+        // free: the record keeps its numbers, the panel is the plain board, and the diagnostic says so.
+        let cutter = ItemId::new(1, 202).expect("a cutter");
+        let milling = Milling::new(cutter, millimetres(6));
+        let panel = panel_with(MachiningAnchor::face(FaceSide::A), MachiningParams::Milling(milling));
+        let geometry = panel.geometry_with_fallbacks().expect("geometry");
+        let radius = |id: ItemId| (id == cutter).then(|| millimetres(3));
+        let plan = PanelPlan::of_panel(&panel, &geometry, &radius).expect("panel plan");
+        assert!(plan.steps().is_empty() && plan.core_region() == geometry.core_region());
+        assert!((plan_volume(&plan) - 6_300_000.0).abs() < 1.0);
     }
 
     #[test]
