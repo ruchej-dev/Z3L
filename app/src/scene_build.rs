@@ -6,12 +6,12 @@
 
 use std::sync::Arc;
 
-use engine::Session;
-use geom::{Aabb, DMat4, DVec2, DVec3};
+use engine::{InstanceState, Resolve, Session};
+use geom::{Aabb, DMat4, DVec2, DVec3, MeshData};
 use kernel::TessOptions;
 use kernel_truck::TruckKernel;
 use materials::{Library, Material, MaterialId, Store};
-use mesh::{EvaluationCache, PanelEval};
+use mesh::{CacheOwner, EvaluationCache, PanelEval};
 #[cfg(test)]
 use model::LightSpec;
 use model::{
@@ -21,7 +21,7 @@ use model::{
 // The demonstration fixture is the only caller of these: a test build evaluates the same document
 // a maker builds, and nothing else in the shell creates cutouts, bands or a named panel size.
 #[cfg(test)]
-use geom::{DQuat, MeshData};
+use geom::DQuat;
 #[cfg(test)]
 use model::ItemId;
 #[cfg(test)]
@@ -44,6 +44,12 @@ pub(crate) const PANEL_COLORS: [[f32; 4]; 3] =
 
 /// A common debug colour for every band on a panel.
 pub(crate) const EDGE_BAND_COLOR: [f32; 4] = [0.18, 0.20, 0.24, 1.0];
+
+/// The tone a node that could not resolve its contents is drawn in.
+///
+/// The same neutral grey the panel palette ends on, so a placeholder reads as "something stands here
+/// and the program does not know what" rather than as a piece of a material (`document.md` §5.4).
+pub(crate) const INSTANCE_PLACEHOLDER_COLOR: [f32; 4] = PANEL_COLORS[2];
 
 /// The colour and surface one record of the render's material library names.
 ///
@@ -622,6 +628,70 @@ pub fn previewed_world(project: &Project, id: Id, previewed: &[(Id, Placement)])
         .or_else(|| project.world_placement(id))
 }
 
+/// Adds the box a node that cannot resolve its contents is drawn by.
+///
+/// The placeholder is a real (if plain) solid in the neutral tone the viewport already uses, so the
+/// node stands where it stood, casts its shadow and answers a pick like any other body. It is derived
+/// from the box the node keeps and never stored: the document holds the number, the box is drawn from
+/// it (`docs/domain/document.md` §5.4).
+fn include_instance_box(
+    frame: &mut SceneFrame,
+    bounds: &mut Bounds,
+    id: Id,
+    recorded: model::Bounds,
+    world: Placement,
+) {
+    let (min, max) = (recorded.min_mm(), recorded.max_mm());
+    let low = DVec3::new(min[0], min[1], min[2]);
+    let high = DVec3::new(max[0], max[1], max[2]);
+    let Some(local) = Aabb::of_points([low, high]) else {
+        return;
+    };
+    let transform = DMat4::from_rotation_translation(world.rotation(), world.translation());
+    bounds.include_aabb(local, transform);
+    let mesh = Arc::new(box_mesh(low, high));
+    frame.push(Drawable::with_box(id, mesh, transform, INSTANCE_PLACEHOLDER_COLOR, Some(local)));
+}
+
+/// The twelve triangles of an axis-aligned box between two corners, with outward normals.
+///
+/// The placeholder needs a body and not a piece of art: one flat tone, one box, no edges. The faces
+/// are wound from the face normal so the shading of a placeholder agrees with every other body.
+fn box_mesh(min: DVec3, max: DVec3) -> MeshData {
+    let mut positions = Vec::with_capacity(24);
+    let mut normals = Vec::with_capacity(24);
+    let mut indices = Vec::with_capacity(36);
+    let (lo, hi) = (min.to_array(), max.to_array());
+    for axis in 0..3usize {
+        // The tangent pair is the cyclic pair, so `u × v` is the axis and the quad's winding follows.
+        let (u, v) = ((axis + 1) % 3, (axis + 2) % 3);
+        for positive in [false, true] {
+            let base = indices.len() as u32;
+            let mut normal = [0.0f64; 3];
+            normal[axis] = if positive { 1.0 } else { -1.0 };
+            let mut point = |along_u: bool, along_v: bool| {
+                let mut position = lo;
+                position[axis] = if positive { hi[axis] } else { lo[axis] };
+                if along_u {
+                    position[u] = hi[u];
+                }
+                if along_v {
+                    position[v] = hi[v];
+                }
+                positions.push(position.map(|value| value as f32));
+                normals.push(normal.map(|value| value as f32));
+            };
+            // Counter-clockwise seen from outside: the near corner, then the `+u` one, then both.
+            point(false, false);
+            point(!positive, false);
+            point(!positive, true);
+            point(false, true);
+            indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+        }
+    }
+    MeshData { positions, normals, indices }
+}
+
 /// Adds one solid drawable to a subtree's bounds from the local box the mesh cache measured.
 ///
 /// The box is the eight corners of the cached local box turned once, so this costs nothing per
@@ -638,6 +708,11 @@ struct Evaluation<'a> {
     cache: &'a mut EvaluationCache,
     kernel: &'a mut TruckKernel,
     session: &'a Session,
+    /// What the session last resolved its instances to: a part document or the reason there is none.
+    ///
+    /// Derived data the session holds, so a frame draws the hinge a record carries without opening
+    /// a file (ADR 0149, `docs/domain/document.md` §4 step 13).
+    resolve: &'a Resolve,
     /// The session's hidden set: a hidden node and its whole subtree are skipped.
     flags: &'a ViewFlags,
     /// The one open product, whose envelope takes the active ink, or `None` while none is open.
@@ -667,6 +742,7 @@ impl<'a> Evaluation<'a> {
             cache,
             kernel,
             session,
+            resolve: session.instances(),
             flags,
             open_product,
             options: TessOptions::default(),
@@ -719,29 +795,106 @@ impl<'a> Evaluation<'a> {
         })
     }
 
-    /// Reserves the box an instance was measured at.
+    /// Draws an instance's contents, or the box it was last measured at.
     ///
-    /// The parts inside it belong to the catalogue record and arrive with the resolve (O13); until
-    /// then the node contributes the box the record was measured at, so *Frame all*, a piece's own
-    /// box and the move gizmo all see where the thing stands instead of nothing at all.
+    /// A resolved instance is one object for picking, the selection and the gizmos: every drawable
+    /// inside it carries the instance's own id, so a person selects the hinge and never one of its
+    /// screws (ADR 0149). The contents are derived and never copied, so an edited part document
+    /// reaches every node that places it without a rebuild of the scene.
+    ///
+    /// A node whose record or file is absent draws the box it was last measured at, in the neutral
+    /// tone the viewport already uses: it stays visible and selectable where it stood, and the card
+    /// says what is missing (`docs/domain/document.md` §5.4).
     fn collect_instance(&mut self, instance: &model::Instance, parent: Placement) -> Result<Bounds, String> {
         let world = Placement::compose(parent, instance.placement()).map_err(describe)?;
         let mut bounds = Bounds::empty();
-        if let Some(recorded) = instance.last_known_bounds() {
-            let (min, max) = (recorded.min_mm(), recorded.max_mm());
-            let transform = DMat4::from_rotation_translation(world.rotation(), world.translation());
-            if let Some(local) = Aabb::of_points([
-                DVec3::new(min[0], min[1], min[2]),
-                DVec3::new(max[0], min[1], min[2]),
-                DVec3::new(min[0], max[1], min[2]),
-                DVec3::new(max[0], max[1], min[2]),
-                DVec3::new(min[0], min[1], max[2]),
-                DVec3::new(max[0], min[1], max[2]),
-                DVec3::new(min[0], max[1], max[2]),
-                DVec3::new(max[0], max[1], max[2]),
-            ]) {
-                bounds.include_aabb(local, transform);
+        let resolved = match self.resolve.state(instance.id()) {
+            Some(InstanceState::Resolved { document, .. }) => Some(Arc::clone(document)),
+            _ => None,
+        };
+        if let Some(document) = resolved {
+            let owner = CacheOwner::Part(instance.item());
+            let children = document.root().children();
+            bounds.include_bounds(self.collect_part(&document, owner, instance.id(), children, world, 1));
+        }
+        if bounds.is_empty()
+            && let Some(recorded) = instance.last_known_bounds()
+        {
+            include_instance_box(&mut self.frame, &mut bounds, instance.id(), recorded, world);
+        }
+        Ok(bounds)
+    }
+
+    /// Draws one part document's nodes into the frame, under the instance that placed it.
+    ///
+    /// The nodes belong to the record, so their ids are not the scene's: `pick` is the instance's own
+    /// id and every drawable carries it. The walk is bounded by the resolver's depth limit, so a
+    /// hostile package that nests past it draws nothing more instead of recursing (`AGENTS.md` §4.4).
+    fn collect_part(
+        &mut self,
+        document: &Project,
+        owner: CacheOwner,
+        pick: Id,
+        children: &[Node],
+        parent: Placement,
+        depth: u32,
+    ) -> Bounds {
+        let mut bounds = Bounds::empty();
+        if depth > engine::MAX_PART_DEPTH as u32 {
+            return bounds;
+        }
+        for child in children {
+            let built = match child {
+                Node::Container(container) => match Placement::compose(parent, container.placement()) {
+                    Ok(world) => Ok(self.collect_part(
+                        document,
+                        owner,
+                        pick,
+                        container.children(),
+                        world,
+                        depth.saturating_add(1),
+                    )),
+                    Err(error) => Err(describe(error)),
+                },
+                Node::Panel(panel) => self.collect_panel_in(owner, document, panel, parent, pick),
+                Node::Object(object) => self.collect_object_in(owner, document, object, parent, pick),
+                Node::Instance(instance) => self.collect_nested_instance(instance, pick, parent, depth),
+                Node::Camera(_) | Node::Light(_) => Ok(Bounds::empty()),
+            };
+            match built {
+                Ok(child_bounds) => bounds.include_bounds(child_bounds),
+                // A part node the kernel refuses is reported on the instance: the rest of the scene
+                // draws, and the sentence names the record's own node rather than an id no selection
+                // can reach.
+                Err(message) => self.failures.push(SceneFailure { id: pick, message }),
             }
+        }
+        bounds
+    }
+
+    /// Draws a part document's own nested instance: a hinge that brings its screws (ADR 0149).
+    ///
+    /// A nested instance names an item of its own, and the walk resolved its document while it was
+    /// checking the enclosing one, so the contents are already in hand. It draws under the same
+    /// pick id: the whole instance is one object to a person.
+    fn collect_nested_instance(
+        &mut self,
+        instance: &model::Instance,
+        pick: Id,
+        parent: Placement,
+        depth: u32,
+    ) -> Result<Bounds, String> {
+        let world = Placement::compose(parent, instance.placement()).map_err(describe)?;
+        let mut bounds = Bounds::empty();
+        if let Some(document) = self.resolve.document_of(instance.item()).cloned() {
+            let owner = CacheOwner::Part(instance.item());
+            let children = document.root().children();
+            bounds.include_bounds(self.collect_part(&document, owner, pick, children, world, depth.saturating_add(1)));
+        }
+        if bounds.is_empty()
+            && let Some(recorded) = instance.last_known_bounds()
+        {
+            include_instance_box(&mut self.frame, &mut bounds, pick, recorded, world);
         }
         Ok(bounds)
     }
@@ -787,19 +940,35 @@ impl<'a> Evaluation<'a> {
     }
 
     fn collect_panel(&mut self, panel: &Panel, parent: Placement) -> Result<Bounds, String> {
-        let world = Placement::compose(parent, panel.placement()).map_err(describe)?;
+        self.collect_panel_in(CacheOwner::Scene, self.session.project(), panel, parent, panel.id())
+    }
+
+    /// Draws one panel of `document` under `pick`, the id a person selects.
+    ///
+    /// The scene's own panels are one case of this: a part document's board is evaluated through the
+    /// same request and the same cache, keyed by the record it belongs to rather than by its own
+    /// number, which two part documents may share (ADR 0149, O13).
+    fn collect_panel_in(
+        &mut self,
+        owner: CacheOwner,
+        document: &Project,
+        panel: &Panel,
+        parent: Placement,
+        pick: Id,
+    ) -> Result<Bounds, String> {
         let session = self.session;
-        let geometry = session.panel_geometry(panel.id()).map_err(describe)?;
-        let revision = session.project().revision();
+        let world = Placement::compose(parent, panel.placement()).map_err(describe)?;
+        let geometry = session.panel_geometry_of(document, panel.id()).map_err(describe)?;
+        let revision = document.revision();
         // The drilling objects that reach a panel come from the hardware instances that drill it;
-        // until the instance node lands, a panel is drawn and reported undrilled (task O13).
+        // the resolver answers them, and the panel is drawn undrilled until they are wired in (O13).
         let band_profile = |spec: &model::BandingSpec| session.band_spec_profile(spec);
         // A milling's cutter radius is the catalogue's answer, exactly as a band's cross-section is
         // (technology §4): the record names the tool, the park says how wide it cuts, and a tool that
         // left the park leaves the body alone rather than guessing a radius.
         let cutter = |cutter: model::ItemId| session.cutter_radius(cutter);
         let request = PanelEval::new(panel, &geometry, world, &[], &band_profile, &cutter);
-        let evaluated = self.cache.panel(revision, &request, self.kernel, &self.options).map_err(describe)?;
+        let evaluated = self.cache.panel_of(owner, revision, &request, self.kernel, &self.options).map_err(describe)?;
         let transform = DMat4::from_rotation_translation(world.rotation(), world.translation());
         let placeholder = PANEL_COLORS[self.palette_index % PANEL_COLORS.len()];
         self.palette_index = self.palette_index.saturating_add(1);
@@ -816,7 +985,7 @@ impl<'a> Evaluation<'a> {
         let mut bounds = Bounds::empty();
         if let Some(body) = evaluated.body() {
             include_body(&mut bounds, evaluated.body_bounds(), transform);
-            let drawable = Drawable::with_box(panel.id(), Arc::clone(body), transform, color, evaluated.body_bounds())
+            let drawable = Drawable::with_box(pick, Arc::clone(body), transform, color, evaluated.body_bounds())
                 .with_surface(surface);
             let drawable = faced(drawable, decor.as_ref(), mapping);
             self.frame.push(with_cached_edges(drawable, evaluated.body_edges(), evaluated.body_all_edges()));
@@ -824,8 +993,8 @@ impl<'a> Evaluation<'a> {
         for (index, mesh) in evaluated.bands().iter().enumerate() {
             let band_bounds = evaluated.band_bounds().get(index).copied().flatten();
             include_body(&mut bounds, band_bounds, transform);
-            let drawable = Drawable::with_box(panel.id(), Arc::clone(mesh), transform, band_color, band_bounds)
-                .with_surface(surface);
+            let drawable =
+                Drawable::with_box(pick, Arc::clone(mesh), transform, band_color, band_bounds).with_surface(surface);
             let drawable = faced(drawable, decor.as_ref(), mapping);
             self.frame.push(with_cached_edges(
                 drawable,
@@ -843,15 +1012,35 @@ impl<'a> Evaluation<'a> {
     /// object keeps the shape the viewport showed. A body with a boolean step is built by the kernel
     /// from the shapes the steps froze, so the derivation reads nothing outside the body.
     fn collect_object(&mut self, object: &model::Object, parent: Placement) -> Result<Bounds, String> {
+        self.collect_object_in(CacheOwner::Scene, self.session.project(), object, parent, object.id())
+    }
+
+    /// Draws one geometry object of `document` under `pick`.
+    ///
+    /// A part document's object is drawn exactly as a scene object is, except that a previewed
+    /// geometry belongs to the scene: a command previewing a node writes nothing into a part
+    /// document, so the object's stored geometry is always the one to draw.
+    fn collect_object_in(
+        &mut self,
+        owner: CacheOwner,
+        document: &Project,
+        object: &model::Object,
+        parent: Placement,
+        pick: Id,
+    ) -> Result<Bounds, String> {
+        let session = self.session;
         let world = Placement::compose(parent, object.placement()).map_err(describe)?;
-        let revision = self.session.project().revision();
+        let revision = document.revision();
         // A previewing operation hands the viewport the geometry the node would have, so the frame
         // draws the result the command bar is about to commit instead of the stored one.
-        let geometry =
-            self.session.drawn_geometry(object.id()).ok_or_else(|| format!("{}: no geometry", object.name()))?;
+        let geometry = if std::ptr::eq(document, session.project()) {
+            session.drawn_geometry(object.id()).unwrap_or_else(|| object.geometry())
+        } else {
+            object.geometry()
+        };
         let evaluated = self
             .cache
-            .object_with(revision, object.id(), geometry, self.kernel, &self.options)
+            .object_with_in(owner, revision, object.id(), geometry, self.kernel, &self.options)
             .map_err(|error| format!("{}: {error}", object.name()))?;
         let transform = DMat4::from_rotation_translation(world.rotation(), world.translation());
         let mut bounds = Bounds::empty();
@@ -863,7 +1052,7 @@ impl<'a> Evaluation<'a> {
                 for point in points.iter() {
                     bounds.include_point(transform.transform_point3(*point));
                 }
-                self.frame.push_polyline(Polyline::in_ink(object.id(), Arc::clone(points), transform));
+                self.frame.push_polyline(Polyline::in_ink(pick, Arc::clone(points), transform));
             }
             return Ok(bounds);
         }
@@ -873,7 +1062,7 @@ impl<'a> Evaluation<'a> {
             let color = paint.map_or(OBJECT_COLOR, |paint| paint.color);
             let surface = paint.map_or(Surface::MATTE, |paint| paint.surface);
             let decor = self.materials.decor_of(object.render_material());
-            let drawable = Drawable::with_box(object.id(), Arc::clone(mesh), transform, color, evaluated.body_bounds())
+            let drawable = Drawable::with_box(pick, Arc::clone(mesh), transform, color, evaluated.body_bounds())
                 .with_surface(surface);
             let drawable = faced(drawable, decor.as_ref(), object.decor());
             self.frame.push(with_cached_edges(drawable, evaluated.body_edges(), evaluated.body_all_edges()));
@@ -1024,6 +1213,162 @@ mod tests {
     use super::*;
     use model::{ClassCode, ContourSegment, Geometry, Path, Revision};
     use testkit::{sample_catalog, sample_project};
+
+    /// A reader over a map of part documents, so a test draws a hinge without a package folder.
+    #[derive(Debug, Default)]
+    struct PartMap {
+        documents: std::collections::BTreeMap<model::ItemId, engine::PartRead>,
+    }
+
+    impl engine::PartSource for PartMap {
+        fn read(&self, item: model::ItemId, _part: &catalog::PartRef) -> engine::PartRead {
+            self.documents.get(&item).cloned().unwrap_or(engine::PartRead::Missing)
+        }
+    }
+
+    /// A part document holding one board `width` millimetres wide, in the part's own frame.
+    fn hinge_part(width: i64) -> Project {
+        let size = model::PanelNominalSize::new(
+            units::Length::from_millimetres(width).expect("a width"),
+            units::Length::from_millimetres(60).expect("a height"),
+        )
+        .expect("a size");
+        let panel = Panel::new(
+            id(2).expect("id"),
+            "Body",
+            size,
+            None,
+            units::Length::from_millimetres(18).expect("18 mm"),
+            Placement::IDENTITY,
+        )
+        .expect("a panel");
+        let root = Container::new(id(1).expect("id"), "Hinge", Placement::IDENTITY, vec![panel.into()]);
+        Project::new(root).expect("a part document")
+    }
+
+    /// A directory whose one record carries the part document at `path`, linked to `version`.
+    fn directory_with_part(item: model::ItemId, path: &str, version: &[u8]) -> catalog::Catalogue {
+        let kind = catalog::Kind::new(
+            catalog::KindCode::new(1).expect("a kind code"),
+            catalog::Slug::new("hinge").expect("a slug"),
+            "Hinge",
+            [],
+            [],
+            [],
+        )
+        .expect("a kind");
+        let kinds = catalog::KindRegistry::new([kind]).expect("one kind");
+        let record = catalog::NomenclatureItem::new(
+            item,
+            catalog::KindCode::new(1).expect("a kind code"),
+            "Hinge 35",
+            catalog::Slug::new("hinge-35").expect("a slug"),
+            Default::default(),
+        )
+        .expect("a record")
+        .with_part(catalog::PartRef::new(
+            catalog::PartPath::new(path).expect("a part path"),
+            catalog::ContentHash::of_bytes(version),
+            None,
+        ));
+        catalog::Catalogue::new([record], catalog::Registries { kinds, ..catalog::Registries::default() })
+            .expect("a directory")
+    }
+
+    /// A reader answering one part document for `item` at `version`.
+    fn source_with(item: model::ItemId, document: Project, version: &[u8]) -> Arc<dyn engine::PartSource> {
+        let mut map = PartMap::default();
+        map.documents.insert(
+            item,
+            engine::PartRead::Document { document: Box::new(document), hash: catalog::ContentHash::of_bytes(version) },
+        );
+        Arc::new(map)
+    }
+
+    /// The drawables a node's instance drew, by the id a person selects.
+    fn drawn_for(frame: &SceneFrame, pick: Id) -> Vec<&Drawable> {
+        frame.drawables().iter().filter(|drawable| drawable.id == pick).collect()
+    }
+
+    #[test]
+    fn a_hinge_is_drawn_inside_every_door_that_places_it_and_picks_as_the_door() {
+        let item = model::ItemId::new(2, 7).expect("an item");
+        let version = b"hinge v1";
+        let directory = directory_with_part(item, "parts/hinge.z3l", version);
+        let mut project = sample_project();
+        let root = project.root().id();
+        let left = project
+            .add_instance(
+                root,
+                "Left hinge",
+                item,
+                Placement::new(DVec3::new(0.0, 0.0, 100.0), DQuat::IDENTITY).expect("placement"),
+                None,
+            )
+            .expect("an instance");
+        let right = project
+            .add_instance(
+                root,
+                "Right hinge",
+                item,
+                Placement::new(DVec3::new(500.0, 0.0, 100.0), DQuat::IDENTITY).expect("placement"),
+                None,
+            )
+            .expect("an instance");
+        let mut session =
+            Session::with_directory(project, directory).with_parts(source_with(item, hinge_part(35), version));
+        session.resolve_instances();
+
+        let mut kernel = TruckKernel::new();
+        let mut cache = EvaluationCache::new();
+        let evaluated = evaluate(&mut cache, &mut kernel, &session, &ViewFlags::default(), None).expect("the scene");
+        for (door, x) in [(left, 0.0), (right, 500.0)] {
+            let drawn = drawn_for(&evaluated.frame, door);
+            assert_eq!(drawn.len(), 1, "the hinge's one board is drawn inside the door");
+            let at = drawn[0].world_transform.transform_point3(DVec3::ZERO);
+            assert!((at.x - x).abs() < 1.0e-6, "the board stands where its door's instance places it: {at:?}");
+            let local = drawn[0].mesh.local_bounds().expect("a board has a box");
+            assert!((local.max().x - 35.0).abs() < 1.0e-6, "it is the record's board: {local:?}");
+        }
+
+        // The workshop edits the hinge: a wider body reaches both doors, and the scene was not
+        // rebuilt from a saved copy to see it.
+        session.set_parts(source_with(item, hinge_part(60), version));
+        session.resolve_instances();
+        let evaluated =
+            evaluate(&mut cache, &mut kernel, &session, &ViewFlags::default(), None).expect("the scene again");
+        for door in [left, right] {
+            let drawn = drawn_for(&evaluated.frame, door);
+            let local = drawn[0].mesh.local_bounds().expect("a board has a box");
+            assert!((local.max().x - 60.0).abs() < 1.0e-6, "the edited hinge is drawn in both doors: {local:?}");
+        }
+    }
+
+    #[test]
+    fn an_instance_that_cannot_resolve_draws_the_box_it_was_measured_at() {
+        let item = model::ItemId::new(2, 7).expect("an item");
+        // The record is there and its file is not: the scene keeps the node and draws the box.
+        let directory = directory_with_part(item, "parts/lost.z3l", b"lost");
+        let mut project = sample_project();
+        let root = project.root().id();
+        let measured = model::Bounds::of_micrometres([0, 0, 0], [35_000, 60_000, 18_000]).expect("a box");
+        let lost =
+            project.add_instance(root, "Lost hinge", item, Placement::IDENTITY, Some(measured)).expect("an instance");
+        let mut session = Session::with_directory(project, directory);
+        session.resolve_instances();
+        assert!(
+            session.instances().state(lost).is_some_and(|state| !matches!(state, InstanceState::Resolved { .. })),
+            "the file is gone, which the resolver says"
+        );
+
+        let mut kernel = TruckKernel::new();
+        let mut cache = EvaluationCache::new();
+        let evaluated = evaluate(&mut cache, &mut kernel, &session, &ViewFlags::default(), None).expect("the scene");
+        let drawn = drawn_for(&evaluated.frame, lost);
+        assert_eq!(drawn.len(), 1, "a placeholder is one body a person can select");
+        let local = drawn[0].mesh.local_bounds().expect("the placeholder has a box");
+        assert!((local.max().x - 35.0).abs() < 1.0e-6 && (local.max().z - 18.0).abs() < 1.0e-6, "{local:?}");
+    }
 
     fn panels_in<'a>(children: &'a [Node], panels: &mut Vec<&'a Panel>) {
         for child in children {
