@@ -2147,6 +2147,7 @@ name = "import"
 version = "0.1.0"
 dependencies = [
  "geom",
+ "kernel",
  "model",
  "serde",
  "serde_json",

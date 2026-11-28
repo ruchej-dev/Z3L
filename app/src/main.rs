@@ -1739,6 +1739,14 @@ impl App {
                 document.set_snaps(choice);
             }
         }
+        // The weld tolerance is read when a file is imported, so it reaches every tab at once and
+        // nothing already in a document moves.
+        if self.settings.files != before.files {
+            let weld = self.settings.files.weld();
+            for (_, document) in self.tabs.iter_mut() {
+                document.set_weld(weld);
+            }
+        }
     }
 
     /// Writes the snap choice a tab switched into the workspace settings, and into every other tab.

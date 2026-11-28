@@ -1378,6 +1378,17 @@ messages! {
     SectionAppearance = ["Appearance", "Оформление"],
     SectionViewport = ["Viewport", "Область просмотра"],
     SectionPanels = ["Panels", "Панели"],
+    SectionFiles = ["File import", "Импорт файлов"],
+    WeldTolerance = ["Weld tolerance", "Допуск сварки"],
+    WeldToleranceHint = [
+        "Corners of an imported model that lie this close to one another become one corner. A supplier's exporter rounds each facet on its own, so a file's shell can stay open by a few micrometres; the weld closes it before the body enters the document.",
+        "Углы импортированной модели, которые лежат друг от друга не дальше этого, становятся одним углом. Экспортёр поставщика округляет каждую грань отдельно, поэтому оболочка файла может остаться разомкнутой на несколько микрометров; сварка закрывает её до того, как тело попадёт в документ."
+    ],
+    FilesHint = [
+        "The tolerance is the workshop's answer, not the document's: a scene opened in another shop is read by that shop's number. Zero welds only the corners the file spelled identically.",
+        "Допуск — ответ мастерской, а не документа: сцену, открытую в другой мастерской, читают её числом. Ноль сваривает только углы, записанные в файле одинаково."
+    ],
+    ResetFiles = ["Reset file import", "Сбросить импорт файлов"],
     SectionShortcuts = ["Shortcuts", "Горячие клавиши"],
     SectionAssistant = ["Assistant", "Ассистент"],
     AttachChannel = ["Let a local agent reach this window", "Разрешить локальному агенту доступ к окну"],

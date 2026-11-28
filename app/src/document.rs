@@ -585,6 +585,12 @@ pub(crate) struct Document {
     /// How a snap reads a corner above the drawing plane: the workspace's mode, live here for the
     /// same reason the kinds are (U119).
     snap_mode: model::SnapMode,
+    /// How far apart two corners of an imported model may be and still be one corner.
+    ///
+    /// The workshop's number, not the document's: the reader is handed it when a file is imported and
+    /// the scene carries none of it, so two shops read one supplier's file by their own tolerance
+    /// (W2, ADR 0264).
+    weld: units::Length,
     /// Whether the kinds or the mode changed since the shell last wrote the workspace settings.
     snaps_changed: bool,
     /// This tab's assistant: the conversation, the backend that answers it and the turn in flight.
@@ -736,6 +742,7 @@ impl Document {
             snaps: settings.snaps.kinds(),
             snap_mode: settings.snaps.mode,
             snaps_changed: false,
+            weld: settings.files.weld(),
             chat: Chat::new(),
         })
     }
@@ -809,7 +816,17 @@ impl Document {
     /// [ADR 0263]: ../docs/decisions/0263-a-mesh-is-an-asset-the-scene-names.md
     pub(crate) fn import_model(&mut self, path: &Path) -> Result<usize, String> {
         let bytes = std::fs::read(path).map_err(|error| format!("{}: {error}", path.display()))?;
-        let imported = import::read(&bytes).map_err(|error| error.to_string())?;
+        // The tolerance is the workspace's, and the reader is the one place it reaches the file.
+        let options = import::ImportOptions::new(self.weld);
+        let imported = import::read_with(&bytes, &options).map_err(|error| error.to_string())?;
+        if imported.welded() > 0 {
+            log::info!(
+                "{}: the weld joined {} corners at {} µm",
+                path.display(),
+                imported.welded(),
+                self.weld.micrometres()
+            );
+        }
         let parent = self.editor.creation_target(self.session.project());
         // The file's own name, without its extension, is what an unnamed mesh is called in the tree.
         let fallback = path.file_stem().map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_default();
@@ -1200,6 +1217,11 @@ impl Document {
         self.snaps = choice.kinds;
         self.snap_mode = choice.mode;
         self.snaps_changed = false;
+    }
+
+    /// Installs the workspace's import tolerance: a settings section that changed under this tab.
+    pub(crate) fn set_weld(&mut self, weld: units::Length) {
+        self.weld = weld;
     }
 
     /// Removes nodes in one `node.delete.many`, so the whole batch is one undo entry.

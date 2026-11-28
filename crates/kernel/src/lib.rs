@@ -229,9 +229,15 @@ impl MeshBody {
                 }
             }
         }
-        if let Some(((low, high), _)) = edges.iter().find(|(_, seen)| **seen != 0) {
+        // A shell is closed when every undirected edge pairs up, so the edges that did not are the
+        // count a person needs: one open edge is a facet the file left out, a few hundred is a
+        // surface with a boundary, and the number says which of the two a supplier's file is.
+        let open = edges.values().filter(|seen| **seen != 0).count();
+        if open > 0 {
+            let (low, high) =
+                edges.iter().find(|(_, seen)| **seen != 0).map(|((low, high), _)| (*low, *high)).unwrap_or((0, 0));
             return Err(KernelError::InvalidInput(format!(
-                "a mesh body is open: the edge between vertex {low} and vertex {high} has no second triangle"
+                "a mesh body is open: {open} edges have no second triangle, the first between vertex {low} and vertex {high}"
             )));
         }
         Ok(MeshBody { positions, triangles })
@@ -385,6 +391,23 @@ mod tests {
         assert!(MeshBody::new(positions.clone(), degenerate).is_err(), "a degenerate triangle");
 
         assert!(MeshBody::new(positions, triangles).is_ok(), "the same tetrahedron still builds");
+    }
+
+    #[test]
+    fn an_open_shell_names_the_count_of_its_open_edges() {
+        // A supplier's file that is a surface and not a solid is one sentence, and the number is
+        // what tells a face the file left out from a model that is a plate: one square of two
+        // triangles keeps its four boundary edges, so the refusal says four.
+        let positions = vec![
+            DVec3::new(5.0, 5.0, 0.0),
+            DVec3::ZERO,
+            DVec3::new(10.0, 0.0, 0.0),
+            DVec3::new(10.0, 10.0, 0.0),
+            DVec3::new(0.0, 10.0, 0.0),
+        ];
+        let error = MeshBody::new(positions, vec![[0, 1, 2], [0, 2, 3], [0, 3, 4], [0, 4, 1]])
+            .expect_err("a sheet is not a solid");
+        assert!(error.to_string().contains("4 edges have no second triangle"), "{error}");
     }
 
     #[test]

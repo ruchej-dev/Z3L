@@ -35,8 +35,45 @@ mod error;
 mod glb;
 mod scale;
 mod stl;
+mod weld;
 
 pub use error::ImportError;
+pub use weld::Welded;
+
+/// The tolerance a workspace welds an imported body's corners with, in micrometres.
+///
+/// One micrometre is the document's own resolution: a corner the file put out by less than that is
+/// the same corner at the size a panel is built to, and joining it costs nothing. A shop whose
+/// supplier's exporter rounds harder raises the number; a shop that wants the file exactly as
+/// written sets it to zero.
+pub const DEFAULT_WELD: units::Length = units::Length::from_micrometres(1);
+
+/// How a reader treats the corners of the file it is given.
+///
+/// The one number here is the workspace's, not the document's: how far out a supplier's file may be
+/// is a property of the shop that buys from them, so it never reaches the scene file (ADR 0264).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ImportOptions {
+    weld: units::Length,
+}
+
+impl ImportOptions {
+    /// Options that weld corners `weld` micrometres apart or closer.
+    pub const fn new(weld: units::Length) -> Self {
+        Self { weld }
+    }
+
+    /// The tolerance this reader welds with.
+    pub const fn weld(self) -> units::Length {
+        self.weld
+    }
+}
+
+impl Default for ImportOptions {
+    fn default() -> Self {
+        Self { weld: DEFAULT_WELD }
+    }
+}
 
 /// The largest model this build reads, so a hostile or mistaken file cannot fill memory.
 ///
@@ -88,6 +125,11 @@ impl Imported {
         &self.meshes
     }
 
+    /// How many corners the weld joined across the whole file.
+    pub fn welded(&self) -> usize {
+        self.meshes.iter().map(|mesh| mesh.welded().joined()).sum()
+    }
+
     /// The meshes, taken out.
     pub fn into_meshes(self) -> Vec<ImportedMesh> {
         self.meshes
@@ -112,11 +154,22 @@ impl Imported {
 pub struct ImportedMesh {
     name: Option<String>,
     mesh: Mesh,
+    welded: Welded,
 }
 
 impl ImportedMesh {
     pub(crate) fn new(name: Option<String>, mesh: Mesh) -> Self {
-        Self { name, mesh }
+        Self { name, mesh, welded: Welded::default() }
+    }
+
+    /// A mesh the reader welded, with what the weld joined.
+    pub(crate) fn with_weld(name: Option<String>, mesh: Mesh, welded: Welded) -> Self {
+        Self { name, mesh, welded }
+    }
+
+    /// The name and the payload, taken out.
+    pub(crate) fn into_parts(self) -> (Option<String>, Mesh) {
+        (self.name, self.mesh)
     }
 
     /// The name the file gave this mesh, when it gave one.
@@ -127,6 +180,11 @@ impl ImportedMesh {
     /// The baked payload, in the document's micrometres and its Z-up frame.
     pub fn mesh(&self) -> &Mesh {
         &self.mesh
+    }
+
+    /// What the weld joined in this mesh's corners.
+    pub const fn welded(&self) -> Welded {
+        self.welded
     }
 
     /// The payload, taken out.
@@ -141,6 +199,11 @@ impl ImportedMesh {
 /// still reads the file they meant. Every limit is checked before memory is asked for, and the
 /// answer is refused — never truncated — when the file asks for more than the document holds.
 pub fn read(bytes: &[u8]) -> Result<Imported, ImportError> {
+    read_with(bytes, &ImportOptions::default())
+}
+
+/// Reads a model file as the workspace's options say, welding its corners.
+pub fn read_with(bytes: &[u8], options: &ImportOptions) -> Result<Imported, ImportError> {
     if bytes.len() > MAX_MODEL_BYTES {
         return Err(ImportError::TooLarge { bytes: bytes.len(), max: MAX_MODEL_BYTES });
     }
@@ -155,7 +218,15 @@ pub fn read(bytes: &[u8]) -> Result<Imported, ImportError> {
     if meshes.len() > MAX_IMPORTED_MESHES {
         return Err(ImportError::TooManyMeshes { count: meshes.len(), max: MAX_IMPORTED_MESHES });
     }
-    Ok(Imported { meshes })
+    // The weld is the reader's last act, so it answers for both formats at one place and the mesh
+    // the shell stores is the closed surface a boolean can take (ADR 0264).
+    let mut welded = Vec::with_capacity(meshes.len());
+    for mesh in meshes {
+        let (name, payload) = mesh.into_parts();
+        let (payload, joined) = weld::weld(payload, options.weld())?;
+        welded.push(ImportedMesh::with_weld(name, payload, joined));
+    }
+    Ok(Imported { meshes: welded })
 }
 
 #[cfg(test)]
