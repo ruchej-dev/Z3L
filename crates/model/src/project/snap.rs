@@ -691,6 +691,15 @@ impl Project {
                     }
                     self.collect_snap_scene(inner, scene, depth.saturating_add(1), sight);
                 }
+                // An instance snaps by the box it was measured at: the parts inside it are the
+                // item's and arrive with the resolve (O13).
+                Node::Instance(instance) => {
+                    if let Some(bounds) = instance.last_known_bounds() {
+                        let (min, max) = (bounds.min_mm(), bounds.max_mm());
+                        let (min, max) = (DVec3::new(min[0], min[1], min[2]), DVec3::new(max[0], max[1], max[2]));
+                        scene.boxed(instance.id(), min, max, world);
+                    }
+                }
                 Node::Camera(_) | Node::Light(_) => {}
             }
         }

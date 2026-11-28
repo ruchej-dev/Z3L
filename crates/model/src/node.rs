@@ -5,7 +5,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::{CameraNode, Container, Id, LightNode, Object, Panel, Placement, Properties};
+use crate::{CameraNode, Container, Id, Instance, LightNode, Object, Panel, Placement, Properties};
 
 /// A child of a container.
 ///
@@ -23,6 +23,8 @@ pub enum Node {
     Camera(CameraNode),
     /// An authored light.
     Light(LightNode),
+    /// An instance of a catalogue item: contents derived, placement owned (ADR 0149).
+    Instance(Instance),
 }
 
 impl From<Container> for Node {
@@ -55,6 +57,12 @@ impl From<LightNode> for Node {
     }
 }
 
+impl From<Instance> for Node {
+    fn from(instance: Instance) -> Self {
+        Self::Instance(instance)
+    }
+}
+
 impl Node {
     /// The stable node id, shared by every node kind.
     pub const fn id(&self) -> Id {
@@ -64,6 +72,7 @@ impl Node {
             Self::Object(object) => object.id(),
             Self::Camera(camera) => camera.id(),
             Self::Light(light) => light.id(),
+            Self::Instance(instance) => instance.id(),
         }
     }
 
@@ -75,6 +84,7 @@ impl Node {
             Self::Object(object) => object.name(),
             Self::Camera(camera) => camera.name(),
             Self::Light(light) => light.name(),
+            Self::Instance(instance) => instance.name(),
         }
     }
 
@@ -86,6 +96,7 @@ impl Node {
             Self::Object(object) => object.placement(),
             Self::Camera(camera) => camera.placement(),
             Self::Light(light) => light.placement(),
+            Self::Instance(instance) => instance.placement(),
         }
     }
 
@@ -93,14 +104,14 @@ impl Node {
     pub fn children(&self) -> Option<&[Node]> {
         match self {
             Self::Container(container) => Some(container.children()),
-            Self::Panel(_) | Self::Object(_) | Self::Camera(_) | Self::Light(_) => None,
+            Self::Panel(_) | Self::Object(_) | Self::Camera(_) | Self::Light(_) | Self::Instance(_) => None,
         }
     }
 
     pub(crate) fn children_mut(&mut self) -> Option<&mut Vec<Node>> {
         match self {
             Self::Container(container) => Some(container.children_mut()),
-            Self::Panel(_) | Self::Object(_) | Self::Camera(_) | Self::Light(_) => None,
+            Self::Panel(_) | Self::Object(_) | Self::Camera(_) | Self::Light(_) | Self::Instance(_) => None,
         }
     }
 
@@ -108,7 +119,7 @@ impl Node {
     pub const fn as_container(&self) -> Option<&Container> {
         match self {
             Self::Container(container) => Some(container),
-            Self::Panel(_) | Self::Object(_) | Self::Camera(_) | Self::Light(_) => None,
+            Self::Panel(_) | Self::Object(_) | Self::Camera(_) | Self::Light(_) | Self::Instance(_) => None,
         }
     }
 
@@ -116,7 +127,7 @@ impl Node {
     pub const fn as_panel(&self) -> Option<&Panel> {
         match self {
             Self::Panel(panel) => Some(panel),
-            Self::Container(_) | Self::Object(_) | Self::Camera(_) | Self::Light(_) => None,
+            Self::Container(_) | Self::Object(_) | Self::Camera(_) | Self::Light(_) | Self::Instance(_) => None,
         }
     }
 
@@ -124,7 +135,7 @@ impl Node {
     pub const fn as_object(&self) -> Option<&Object> {
         match self {
             Self::Object(object) => Some(object),
-            Self::Container(_) | Self::Panel(_) | Self::Camera(_) | Self::Light(_) => None,
+            Self::Container(_) | Self::Panel(_) | Self::Camera(_) | Self::Light(_) | Self::Instance(_) => None,
         }
     }
 
@@ -132,7 +143,7 @@ impl Node {
     pub const fn as_object_mut(&mut self) -> Option<&mut Object> {
         match self {
             Self::Object(object) => Some(object),
-            Self::Container(_) | Self::Panel(_) | Self::Camera(_) | Self::Light(_) => None,
+            Self::Container(_) | Self::Panel(_) | Self::Camera(_) | Self::Light(_) | Self::Instance(_) => None,
         }
     }
 
@@ -140,7 +151,7 @@ impl Node {
     pub const fn as_camera(&self) -> Option<&CameraNode> {
         match self {
             Self::Camera(camera) => Some(camera),
-            Self::Container(_) | Self::Panel(_) | Self::Object(_) | Self::Light(_) => None,
+            Self::Container(_) | Self::Panel(_) | Self::Object(_) | Self::Light(_) | Self::Instance(_) => None,
         }
     }
 
@@ -148,7 +159,7 @@ impl Node {
     pub const fn as_camera_mut(&mut self) -> Option<&mut CameraNode> {
         match self {
             Self::Camera(camera) => Some(camera),
-            Self::Container(_) | Self::Panel(_) | Self::Object(_) | Self::Light(_) => None,
+            Self::Container(_) | Self::Panel(_) | Self::Object(_) | Self::Light(_) | Self::Instance(_) => None,
         }
     }
 
@@ -156,7 +167,7 @@ impl Node {
     pub const fn as_light_mut(&mut self) -> Option<&mut LightNode> {
         match self {
             Self::Light(light) => Some(light),
-            Self::Container(_) | Self::Panel(_) | Self::Object(_) | Self::Camera(_) => None,
+            Self::Container(_) | Self::Panel(_) | Self::Object(_) | Self::Camera(_) | Self::Instance(_) => None,
         }
     }
 
@@ -164,7 +175,23 @@ impl Node {
     pub const fn as_light(&self) -> Option<&LightNode> {
         match self {
             Self::Light(light) => Some(light),
-            Self::Container(_) | Self::Panel(_) | Self::Object(_) | Self::Camera(_) => None,
+            Self::Container(_) | Self::Panel(_) | Self::Object(_) | Self::Camera(_) | Self::Instance(_) => None,
+        }
+    }
+
+    /// The catalogue instance, or `None` for another node kind.
+    pub const fn as_instance(&self) -> Option<&Instance> {
+        match self {
+            Self::Instance(instance) => Some(instance),
+            Self::Container(_) | Self::Panel(_) | Self::Object(_) | Self::Camera(_) | Self::Light(_) => None,
+        }
+    }
+
+    /// The catalogue instance for mutation, or `None` for another node kind.
+    pub const fn as_instance_mut(&mut self) -> Option<&mut Instance> {
+        match self {
+            Self::Instance(instance) => Some(instance),
+            Self::Container(_) | Self::Panel(_) | Self::Object(_) | Self::Camera(_) | Self::Light(_) => None,
         }
     }
 
@@ -176,6 +203,7 @@ impl Node {
             Self::Object(object) => object.properties(),
             Self::Camera(camera) => camera.properties(),
             Self::Light(light) => light.properties(),
+            Self::Instance(instance) => instance.properties(),
         }
     }
 
@@ -186,6 +214,7 @@ impl Node {
             Self::Object(object) => object.set_name(name),
             Self::Camera(camera) => camera.set_name(name),
             Self::Light(light) => light.set_name(name),
+            Self::Instance(instance) => instance.set_name(name),
         }
     }
 
@@ -196,6 +225,7 @@ impl Node {
             Self::Object(object) => object.set_placement(placement),
             Self::Camera(camera) => camera.set_placement(placement),
             Self::Light(light) => light.set_placement(placement),
+            Self::Instance(instance) => instance.set_placement(placement),
         }
     }
 }

@@ -697,7 +697,10 @@ impl Project {
                     }
                 }
                 Node::Container(inner) => self.body_boxes(inner, targets, boxes, depth.saturating_add(1)),
-                Node::Camera(_) | Node::Light(_) => {}
+                // The instance's own box is the fallback it was measured at, and the parts inside
+                // it are the item's: the drag moves the node and the resolve redraws it, so it
+                // neither blocks nor is blocked here (`plan/debt.md`, O13).
+                Node::Camera(_) | Node::Light(_) | Node::Instance(_) => {}
             }
         }
     }

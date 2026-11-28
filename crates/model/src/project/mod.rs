@@ -15,6 +15,7 @@ mod error;
 pub(crate) mod fill;
 #[cfg(test)]
 mod frame_contract;
+mod instance_cmds;
 mod move_query;
 mod niche;
 mod node_cmds;
@@ -69,7 +70,7 @@ impl Project {
     /// A file with any other number is refused with one readable sentence, older and newer alike:
     /// before the first release the format has no past, so there is no migration and no alias for a
     /// field an earlier layout used (ADR 0096). Bumping this number is the whole procedure.
-    pub const CURRENT_SCHEMA_VERSION: u32 = 39;
+    pub const CURRENT_SCHEMA_VERSION: u32 = 40;
 
     /// Maximum nesting depth of containers, including the root at depth one.
     pub const MAX_ASSEMBLY_DEPTH: u32 = 64;
@@ -273,6 +274,12 @@ fn scan_tree(root: &Container) -> Result<u64, ProjectError> {
                         return Err(ProjectError::DuplicateId(light.id()));
                     }
                     max_id = max_id.max(light.id().get());
+                }
+                Node::Instance(instance) => {
+                    if !seen.insert(instance.id().get()) {
+                        return Err(ProjectError::DuplicateId(instance.id()));
+                    }
+                    max_id = max_id.max(instance.id().get());
                 }
             }
         }

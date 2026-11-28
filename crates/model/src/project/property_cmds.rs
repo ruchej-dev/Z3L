@@ -47,6 +47,7 @@ impl Project {
                 Node::Object(object) => object.set_property(&change.key, change.value.clone())?,
                 Node::Camera(camera) => camera.set_property(&change.key, change.value.clone())?,
                 Node::Light(light) => light.set_property(&change.key, change.value.clone())?,
+                Node::Instance(instance) => instance.set_property(&change.key, change.value.clone())?,
             }
         }
         self.revision = next_revision;
@@ -71,6 +72,7 @@ impl Project {
             Node::Object(object) => object.clear_property(key),
             Node::Camera(camera) => camera.clear_property(key),
             Node::Light(light) => light.clear_property(key),
+            Node::Instance(instance) => instance.clear_property(key),
         };
         if !removed {
             return Err(ProjectError::PropertyNotFound { node: id, key: key.to_owned() });
