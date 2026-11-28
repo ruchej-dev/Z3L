@@ -107,7 +107,7 @@ superseded, never rewritten — add a new record and mark the old one `Supersede
 | [0100](0100-a-frame-is-created-opened-and-drawn.md) | A frame is created, opened and drawn: the lifecycle | Accepted; amends 0097 and 0098 |
 | [0101](0101-a-frame-and-a-box-are-one-tool.md) | A frame and a box are one tool: draw the base, pull the height | Accepted; retires the cube primitive |
 | [0102](0102-a-furniture-entity-is-a-surface.md) | A furniture entity is a surface; a frame is a shell | Accepted; amends the probe and collision clauses of 0099 and 0097 |
-| [0103](0103-one-probe-serves-the-niche-the-distances-and-the-move.md) | One probe serves the niche, the distances and the move | Accepted; refines 0099 and 0102 |
+| [0103](0103-one-probe-serves-the-niche-the-distances-and-the-move.md) | One probe serves the niche, the distances and the move | Accepted; refines 0099 and 0102; the creation tools' Escape order refined by 0261 |
 | [0104](0104-a-ghost-of-a-missing-node-is-shell-paint.md) | A ghost of a missing node is shell paint, not the overlay | Accepted; narrows 0093 |
 | [0105](0105-a-panel-stance-is-the-flat-frame-turned.md) | A panel stance is the flat frame turned, never mirrored | Accepted |
 | [0106](0106-a-niche-is-a-convex-cell-of-wall-planes.md) | A niche is a convex cell of wall planes | Accepted; refines 0099 and 0103; coverage clause superseded by 0109 |
@@ -284,3 +284,4 @@ The code and `AGENTS.md` stay the authority for rules; a record keeps the reason
 | [0258](0258-the-changelog-is-written-with-the-change.md) | The changelog is written with the change, by the one checkout that writes shared files | Accepted; adds `AGENTS.md` §6.3 and `CHANGELOG.md` |
 | [0259](0259-a-workshops-numbers-are-a-versioned-file-beside-the-settings.md) | A workshop's numbers are a versioned file beside the settings, and a number outside its range is refused | Accepted; adds `model::Standards` and `StandardsStore`, and settles the open question O2 carried |
 | [0260](0260-a-placement-rule-is-a-closed-table-with-declared-results.md) | A placement rule is a closed table with declared results, checked when its package loads | Accepted; settles the shape ADR 0150 left open, and adds rule tables to the manifest |
+| [0261](0261-escape-is-the-tools-key-until-a-number-was-typed.md) | Escape is the tool's key until a number was typed, and the panel tool offers Finish | Accepted; refines 0103 |

@@ -238,6 +238,9 @@ impl Editor {
             // in the editor, and the class or the build re-arms the tool so the ghost, the pair the
             // class fills and the part the click makes all follow one value (U123, U128).
             NodeAction::Fill(pick) => self.apply_fill_pick(session, pick, lang)?,
+            // The menu's way out of the armed fill is the key's own: the arm and the ghost it drew
+            // are view state, so leaving writes no field, no revision and no undo entry (X143).
+            NodeAction::FinishFill => self.cancel_fill(),
             // View state with no document behind it, so it leaves no revision and no undo entry:
             // the shell writes the mode after the menus have drawn.
             NodeAction::Mode(mode) => self.mode_request = Some(mode),

@@ -140,6 +140,12 @@ pub enum NodeAction {
     /// The choice is the operation's, not the document's: it lives in the editor's build, so the
     /// entry writes no field, no revision and no undo entry.
     Fill(FillPick),
+    /// Leaves the fill the window has armed (X143).
+    ///
+    /// The menu's second way out of the mode: the class, the build, the spread and the mounting
+    /// choose what the next click makes, and this row ends the tool the way Escape does, writing
+    /// nothing. The choice is view state, so no field, no revision and no undo entry.
+    FinishFill,
     /// Arms one of the window's four transform gestures.
     ///
     /// The mode is the window's view state and not the document's, so the entry names it and the
@@ -468,6 +474,18 @@ fn fill_entries(build: PanelBuild) -> Vec<Entry> {
             });
         }
     }
+    // The last row is the way out of the mode, in its own section: a maker who is done with the
+    // niche should not have to find the cell that armed it, and a right click is where the
+    // operation's own choices already live (X143).
+    entries.push(Entry {
+        id: None,
+        label: Message::FillFinish,
+        action: NodeAction::FinishFill,
+        enabled: true,
+        reason: None,
+        section: true,
+        mark: Mark::None,
+    });
     entries
 }
 
@@ -774,14 +792,22 @@ mod tests {
                 Message::FillMethodFit,
                 Message::FillMethodShape,
                 Message::FillSpreadEven,
+                Message::FillFinish,
             ],
-            "a post's menu: the three classes, the two builds, the spread"
+            "a post's menu: the three classes, the two builds, the spread and the way out"
         );
         assert!(entries.iter().all(|entry| entry.id.is_none()), "no row of the operation names a command");
         assert!(
             entries.iter().all(|entry| entry.section
-                == (entry.label == Message::FillMethodFit || entry.label == Message::FillSpreadEven)),
-            "the classes open the menu, the build and the spread each open a section"
+                == (entry.label == Message::FillMethodFit
+                    || entry.label == Message::FillSpreadEven
+                    || entry.label == Message::FillFinish)),
+            "the classes open the menu, the build, the spread and the way out each open a section"
+        );
+        assert_eq!(
+            entries.last().map(|entry| entry.action.clone()),
+            Some(NodeAction::FinishFill),
+            "the way out is the menu's last row"
         );
     }
 

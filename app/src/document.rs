@@ -4621,8 +4621,14 @@ impl Document {
             return;
         };
         let lang = ui::language(ui.ctx());
+        let filling = self.editor.fill_arm().is_some();
         if let Err(error) = self.editor.apply_node_action(&mut self.session, action, lang) {
             self.last_error = Some(error);
+        }
+        // The menu can end the fill (X143): its ghost, its plates and the keyboard they took go
+        // with the arm on this press, so nothing of the mode outlives the row that closed it.
+        if filling && self.editor.fill_arm().is_none() {
+            self.reset_fill(ui.ctx());
         }
         ui.ctx().request_repaint();
     }
@@ -5181,10 +5187,16 @@ impl Document {
             && !self.rotate_gizmo.is_dragging()
             && !self.vertex_gizmo.is_dragging()
             && !ui.ctx().text_edit_focused()
-            // The exact-distance field owns Escape while it is active: the key returns that
-            // direction to the pointer, and the armed tool stays armed (ADR 0103).
-            && !self.distances.as_ref().is_some_and(Distances::is_active)
-            && !self.distance_fields.owns_the_keyboard(ui.ctx())
+            // The exact-distance field owns Escape only while it holds a number the maker typed:
+            // the key returns that direction to the pointer and the armed tool stays armed
+            // (ADR 0103). A plate that merely took the keyboard from the pointer is not a promise,
+            // so the panel tool leaves on the first press and drops the preview numbers with it —
+            // two presses, one of them swallowed again whenever the hand moved, was a mode the
+            // maker could not get out of (X143).
+            && !self
+                .distances
+                .as_ref()
+                .is_some_and(|measured| measured.is_active() && measured.has_number())
         {
             if modals {
                 // The modal owns Escape for this frame and closes itself.

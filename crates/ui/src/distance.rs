@@ -433,13 +433,19 @@ impl Distances {
         Ok(self.low)
     }
 
+    /// Whether the maker typed a number into this measurement, so Escape gives it back first.
+    ///
+    /// A pin is a typed distance and a lock is Enter on one; the pointer sets neither. Escape is the
+    /// field's only while one of them stands, and the tool's otherwise: a plate that merely has the
+    /// keyboard is not a promise, and a mode that made the maker press the key twice to leave it is
+    /// the defect this answers (ADR 0103, X143).
+    pub fn has_number(&self) -> bool {
+        self.pins.iter().any(Option::is_some) || self.locks.iter().any(|locked| *locked)
+    }
+
     /// The low face coordinate a gesture must use, or `None` while the pointer drives it.
     pub fn pinned_low(&self) -> Option<f64> {
-        if self.pins.iter().any(Option::is_some) || self.locks.iter().any(|locked| *locked) {
-            Some(self.low)
-        } else {
-            None
-        }
+        self.has_number().then_some(self.low)
     }
 
     /// The near face the maker pinned or locked with the low field, if that is where the number went.
@@ -564,8 +570,8 @@ impl DistanceFields {
 
     /// Whether one of the overlay's fields holds the keyboard right now.
     ///
-    /// The shell asks before it lets Escape reach the tool: a focused field owns that key first,
-    /// whether the field measures a gap or the count of a row (U125).
+    /// A plate that took the keyboard is not by itself what Escape acts on: the key belongs to the
+    /// tool until the measurement holds a number the maker typed (ADR 0261).
     pub fn owns_the_keyboard(&self, ctx: &egui::Context) -> bool {
         self.focused_id.is_some_and(|id| ctx.memory(|memory| memory.has_focus(id)))
     }

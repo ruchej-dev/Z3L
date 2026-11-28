@@ -1080,6 +1080,7 @@ messages! {
     FillMethodFit = ["Rectangle", "Прямоугольник"],
     FillMethodShape = ["Niche shape", "По форме ниши"],
     FillSpreadEven = ["Evenly", "Равномерно"],
+    FillFinish = ["Finish", "Закончить"],
     PanelMethodFillNiche = ["Fill in the niche", "Заполнить нишу"],
     PanelMethodRectangle = ["Rectangle", "Прямоугольник"],
     PanelPointsThree = ["Three points", "Три точки"],
