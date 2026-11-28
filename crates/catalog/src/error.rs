@@ -15,6 +15,9 @@ use crate::slug::MAX_SLUG_CHARS;
 /// (`docs/domain/nomenclature.md` §16).
 #[derive(Clone, Debug, PartialEq, Eq, Error)]
 pub enum CatalogError {
+    /// A part reference that is not a file inside its package (`§8`).
+    #[error(transparent)]
+    Part(Box<crate::part::PartError>),
     /// A row with an empty name, label or slug.
     #[error("`{row}` is empty; a row that names itself must have one")]
     Empty {

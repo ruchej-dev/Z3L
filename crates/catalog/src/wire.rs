@@ -760,6 +760,10 @@ pub struct ItemWire {
     /// (`chipboard`, `abs`), this one is the picture the surface wears.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub render_material: Option<MaterialRef>,
+    /// The part document the record carries: its path inside the package, the hash it was linked
+    /// against and the box it was measured at (`§8`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub part: Option<crate::part::PartRef>,
 }
 
 impl ManifestWire {
@@ -983,6 +987,7 @@ impl ItemWire {
             family,
             rank: item.rank(),
             render_material: item.render_material(),
+            part: item.part().cloned(),
         })
     }
 
@@ -1039,6 +1044,9 @@ impl ItemWire {
         }
         if let Some(material) = self.render_material {
             item = item.with_render_material(material);
+        }
+        if let Some(part) = &self.part {
+            item = item.with_part(part.clone());
         }
         Ok(item)
     }
@@ -1158,6 +1166,7 @@ mod tests {
             family: None,
             rank: None,
             render_material: None,
+            part: None,
         };
         let item = wire
             .to_item(
@@ -1209,6 +1218,7 @@ mod tests {
             family: None,
             rank: None,
             render_material: None,
+            part: None,
         };
         let json = serde_json::to_string(&wire).expect("serialize");
         assert!(json.contains("\"minor\":320000") && json.contains("supplier-egger"), "{json}");
@@ -1270,6 +1280,7 @@ mod tests {
             family: None,
             rank: None,
             render_material: None,
+            part: None,
         };
         let item = wire.to_item(&kinds, &properties, &families, &folders, &units).expect("a record");
         assert_eq!(item.folder().map(|code| code.get()), Some(1));
@@ -1313,6 +1324,7 @@ mod tests {
             family: family.map(str::to_owned),
             rank,
             render_material: None,
+            part: None,
         };
 
         let item = record(Some("oak"), Some(2))
@@ -1363,6 +1375,7 @@ mod tests {
             family: None,
             rank: None,
             render_material: None,
+            part: None,
         };
         let refusal = wire
             .to_item(
@@ -1426,5 +1439,50 @@ mod tests {
         let file = r#"{"id":"712-34","kind":"sheet-material","name":"Oak","slug":"oak",
             "render_material":0}"#;
         assert!(serde_json::from_str::<ItemWire>(file).is_err(), "zero names no material: ids start at 1");
+    }
+
+    #[test]
+    fn a_record_carries_its_part_document_by_path_and_hash() {
+        let kinds = crate::kind::KindRegistry::new([Kind::new(
+            KindCode::new(1).expect("a code"),
+            Slug::new("hinge").expect("a slug"),
+            "Hinge",
+            [],
+            [],
+            [],
+        )
+        .expect("a kind")])
+        .expect("one kind");
+        let properties = crate::property::PropertyRegistry::default();
+        let families = crate::family::FamilyRegistry::default();
+        let folders = crate::folder::FolderRegistry::default();
+        let units = crate::unit::UnitRegistry::default();
+        let part = crate::part::PartRef::new(
+            crate::part::PartPath::new("parts/hinge-35.z3l").expect("a path"),
+            crate::part::ContentHash::new("9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08")
+                .expect("a digest"),
+            Some(model::Bounds::of_micrometres([0, 0, 0], [35_000, 60_000, 18_000]).expect("a box")),
+        );
+        let record = NomenclatureItem::new(
+            ItemId::new(2, 7).expect("an id"),
+            KindCode::new(1).expect("a code"),
+            "Hinge 35",
+            Slug::new("hinge-35").expect("a slug"),
+            Default::default(),
+        )
+        .expect("a record")
+        .with_part(part.clone());
+        let written = ItemWire::from_item(&record, &kinds, &properties, &families, &folders, &units)
+            .expect("the record in writing");
+        assert_eq!(written.part.as_ref(), Some(&part), "the file names the part and the version it was linked to");
+        let read = written.to_item(&kinds, &properties, &families, &folders, &units).expect("the record back");
+        assert_eq!(read.part(), Some(&part));
+
+        // A path out of the package and a digest in another spelling are refused where the file is
+        // read, never turned into a reference that points somewhere else.
+        let outside = r#"{"id":"2-7","kind":"hinge","name":"Hinge","slug":"hinge-35","props":{},
+            "part":{"path":"../shared/hinge.z3l","hash":"9f86d081884c7d65"}}"#;
+        let refused: Result<ItemWire, _> = serde_json::from_str(outside);
+        assert!(refused.is_err(), "a path outside the package is a readable refusal");
     }
 }
