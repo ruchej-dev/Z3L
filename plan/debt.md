@@ -654,3 +654,12 @@ module size, layer arrows and duplicated knowledge, `[plan]` the plan tool and i
   answer becomes one object per mesh in one undo entry, and the entry is one undo press. What lands
   it: a decision that adds the shell's file menu to `Place`, or an insertion gesture that offers a
   model the way O14 offers a catalogue record (H1, ADR 0264).
+
+- `[mesh]` A baked body whose places pass `MAX_SNAP_PLACES` (twenty thousand, a constant in
+  `crates/model/src/mesh.rs`) answers only the triangles whose winding faces the eye and keeps the box
+  it was baked with beside them, so the box's eight corners still stand in the air around a curved or
+  slanted body, and a supplier's file whose facets are wound inward — a flipped normal, which an STL
+  may carry — answers nothing of its own material and only that box. The budget is not a workspace
+  setting, because a settings row, its store and its reset are a task of their own, and
+  `Project::snap_marks` expands a body inside the budget into one `SceneMark` per place on every ask,
+  which a vertex drag pays per frame while the pointer path does not expand at all (U130, ADR 0265).

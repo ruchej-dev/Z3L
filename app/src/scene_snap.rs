@@ -15,6 +15,10 @@
 //! A point that is not a representable micrometre value is no point at all, so a broken camera or a
 //! hostile document answers `None` instead of a number.
 //!
+//! A baked body past the snap budget answers only the places the eye can see and keeps its box beside
+//! them, and [`ScenePoint::coarse`] carries that fact to the readout that says so: a place the program
+//! did not offer must not go missing without a word (U130).
+//!
 //! Changes when: the resolver's order, its snap target or what counts as a place changes.
 
 use eframe::egui::{Pos2, Rect};
@@ -53,6 +57,9 @@ pub(crate) struct ScenePoint {
     pub(crate) kind: Option<SnapKind>,
     /// Whether the axis lock moved it onto an axis through the tool's first point.
     pub(crate) locked: bool,
+    /// Whether a body under the pointer has more places than a snap answers in full, so only the
+    /// ones the eye can see were offered (U130).
+    pub(crate) coarse: bool,
 }
 
 /// The point the pointer names this frame, or `None` when it names no place.
@@ -66,13 +73,13 @@ pub(crate) fn resolve(project: &Project, aim: Aim, snap: SceneSnap<'_>) -> Optio
         plane_snap.and_then(|hit| face_under(project, snap.contact, hit.ray.origin(), hit.ray.direction(), snap.sight))
     };
     let Some(plane_snap) = plane_snap else {
-        return face.and_then(|point| place(point, camera, rect, Some(SnapKind::Face), false));
+        return face.and_then(|point| place(point, camera, rect, Some(SnapKind::Face), false, false));
     };
     let anchor = snap.first.map(world_point);
     let kinds = if snap.ignore_snaps { SnapKinds::none() } else { snap.kinds };
     let locked = snap.axis_lock && anchor.is_some();
     let answer = project.snap(plane_snap.request(kinds, SnapTarget::Free, anchor, &[], locked, face), snap.sight)?;
-    place(answer.point, camera, rect, answer.kind, answer.locked)
+    place(answer.point, camera, rect, answer.kind, answer.locked, answer.coarse)
 }
 
 /// The first surface the ray really meets, stepping past the near face of a product's reserved box.
@@ -93,11 +100,18 @@ fn face_under(
 }
 
 /// One world point in document units and on screen, or nothing when it is not representable.
-fn place(world: DVec3, camera: Camera, rect: Rect, kind: Option<SnapKind>, locked: bool) -> Option<ScenePoint> {
+fn place(
+    world: DVec3,
+    camera: Camera,
+    rect: Rect,
+    kind: Option<SnapKind>,
+    locked: bool,
+    coarse: bool,
+) -> Option<ScenePoint> {
     let point =
         [length_from_millimetres(world.x)?, length_from_millimetres(world.y)?, length_from_millimetres(world.z)?];
     let screen = screen_point(camera, rect, world)?;
-    Some(ScenePoint { point, screen, kind, locked })
+    Some(ScenePoint { point, screen, kind, locked, coarse })
 }
 
 /// A stored point back in world millimetres, the boundary the geometry works in.

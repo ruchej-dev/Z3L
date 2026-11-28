@@ -103,6 +103,11 @@ impl PointsGizmo {
         self.hover.and_then(|hover| hover.kind)
     }
 
+    /// Whether the capture came from a body past the budget, which answered only what the eye sees.
+    pub(crate) fn snap_coarse(&self) -> bool {
+        self.hover.is_some_and(|hover| hover.coarse)
+    }
+
     /// The point the next click would name, for a test that asks where the snap answered.
     #[cfg(test)]
     pub(crate) fn hover_point(&self) -> Option<[Length; 3]> {

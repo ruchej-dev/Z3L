@@ -122,6 +122,16 @@ per-drawable transform in a storage buffer is the fix, and it is filed as `[perf
 ray reaches it; the cost is a small multiple of the object count rather than of the triangles. The
 test asserts a 20 ms ceiling at 5 000 objects and measures 0.6–0.8 ms.
 
+**The snap resolver — one walk of a baked body's triangles per frame.** A baked mesh answers the
+places its own triangles describe, derived once per asset and shared by every node that carries it,
+so a hinge in twenty doors costs one derivation and no vertex read per frame (U130). A body past the
+budget of `MAX_SNAP_PLACES` (twenty thousand places) is filtered by the pointer's ray in one pass over
+its triangles, in its own frame and before any of its points is carried into the world: a 100 000-
+vertex body located a corner in **4.7 ms** (dev profile, best of five,
+`a_hundred_thousand_vertex_body_answers_a_corner_of_one_frame`), asserted under a 20 ms ceiling. A
+body inside the budget is cheaper still, because its places were derived once and its triangles are
+ranked without the facing test.
+
 **The chrome — the largest per-frame number and the least optimised part of the frame.** At 5 000
 nodes a frame that changes nothing costs 9.5 ms; at 500 it is 1.7 ms. That is 1.9 µs per tree row,
 which is the scene tree drawing a row per node without virtualisation. A cabinet of a few hundred

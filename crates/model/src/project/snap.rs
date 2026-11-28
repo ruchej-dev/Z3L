@@ -32,12 +32,21 @@
 //! A payload answers its own places and not the box around it: a panel offers its box, a swept
 //! rectangle the box that body *is*, a swept circle its two rims and the two ends of its axis, a ball
 //! its middle, its poles and its equator quadrants, a cone its rims, its ends and its apex, and a
-//! baked mesh the box it was baked with (U120).
+//! baked mesh its own corners, the middle of every edge of every triangle and the middle of every
+//! triangle, so an imported body answers where its material really stands and not the corners of a
+//! box drawn around it (U120, U130).
+//!
+//! A mesh is the one payload whose places are not read from parameters, because it has none left:
+//! they are derived from its own triangles once per asset ([`MeshPlaces`]) and re-framed per node, so
+//! two doors that carry one hinge answer the same corners without reading a vertex twice. A body that
+//! offers more places than the budget is *coarse*: the pointer then takes the triangles its ray can
+//! see and the body keeps its box beside them (U130).
 //!
 //! Changes when: a snap kind appears or its priority changes, a document shape gains a corner, a
 //! centre or an edge the pointer should see, or a snap mode appears.
 
 use std::f64::consts::{FRAC_PI_2, TAU};
+use std::sync::Arc;
 
 use geom::{DVec2, DVec3};
 use schemars::JsonSchema;
@@ -47,7 +56,8 @@ use units::Length;
 use super::sight::Sight;
 use crate::tree::object_bounds_mm;
 use crate::{
-    Constructive, Container, Contour, ContourSegment, Geometry, Id, Node, Placement, Primitive, PrimitiveShape, Project,
+    Constructive, Container, Contour, ContourSegment, Geometry, Id, MeshPlaces, Node, Placement, Primitive,
+    PrimitiveShape, Project,
 };
 
 /// The step of the sketch plane's grid, in millimetres.
@@ -504,6 +514,30 @@ pub struct SnapAnswer {
     pub kind: Option<SnapKind>,
     /// Whether the axis lock moved the point onto a plane axis through the anchor.
     pub locked: bool,
+    /// Whether a baked body under the pointer has more places than a snap answers in full, so this
+    /// frame offered only the ones the eye can see. The shell says so in the status bar rather than
+    /// letting a corner the maker aimed at go missing quietly (U130).
+    pub coarse: bool,
+    /// The place of a baked mesh this answer names, when the capture came from one.
+    ///
+    /// It is the mesh's own vertex or triangle, so a command that names the place later — the board
+    /// drawn by points, a cutter, a vertex edit — reads a place of the document and never an index
+    /// into a list the resolver happened to rebuild (U130).
+    pub place: Option<MeshPlace>,
+}
+
+/// One place of a baked mesh, named the way the mesh itself names it.
+///
+/// A mesh has two kinds of place: a vertex, which it numbers once, and a place on a triangle, which
+/// its own fan triangulation numbers. The numbers are the mesh's — the asset's — and not the
+/// resolver's, so the same answer names the same place in every frame (U130).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MeshPlace {
+    /// A vertex, by its index in the mesh's own vertex list.
+    Vertex(u32),
+    /// A place on one of the mesh's triangles — its middle, the middle of one of its edges, or a
+    /// point of one of those edges — by the triangle's index.
+    Triangle(u32),
 }
 
 /// One point of the scene a snap may capture, and why.
@@ -527,7 +561,9 @@ impl Project {
     /// out, and the nesting limit bounds a malformed tree. Only geometry nodes answer — a camera and
     /// a light have no corners a maker points at.
     pub fn snap_marks(&self, sight: Sight<'_>) -> Vec<SceneMark> {
-        self.snap_scene(sight).marks
+        let mut scene = self.snap_scene(sight);
+        scene.expand_meshes();
+        scene.marks
     }
 
     /// The snapped point the pointer's ray asks for, or `None` when the ray misses its plane.
@@ -547,7 +583,13 @@ impl Project {
         if request.kinds.axis
             && let Some(point) = plane_axis(plane, plane.local(free), tolerance)
         {
-            return Some(SnapAnswer { point: plane.world(point), kind: Some(SnapKind::Axis), locked: false });
+            return Some(SnapAnswer {
+                point: plane.world(point),
+                kind: Some(SnapKind::Axis),
+                locked: false,
+                coarse: false,
+                place: None,
+            });
         }
         let mut point = plane.local(free);
         let mut locked = false;
@@ -570,7 +612,7 @@ impl Project {
                 }
             }
         }
-        Some(SnapAnswer { point: plane.world(point), kind, locked })
+        Some(SnapAnswer { point: plane.world(point), kind, locked, coarse: false, place: None })
     }
 
     /// The first kind, in priority order, that has a candidate near the pointer.
@@ -591,6 +633,9 @@ impl Project {
             || kinds.tangent
             || kinds.edge;
         let scene = if wants_scene { self.snap_scene(sight) } else { Scene::default() };
+        // A baked body's places are the ones the pointer's ray can reach, so they are collected once
+        // for all four kinds a mesh offers rather than once per kind (U130).
+        let seen = if wants_scene { scene.seen(request, reach) } else { Seen::default() };
         let plane = request.plane;
         // A candidate the target refuses is not a place this tool may take, so it is dropped before
         // the kind ranks its candidates: the next corner of the same kind is still a corner, and a
@@ -602,43 +647,56 @@ impl Project {
             if !kinds.enabled(kind) {
                 continue;
             }
-            let point = match kind {
+            let answer = match kind {
                 SnapKind::Vertex => nearest_point_to_ray(
                     request
                         .ends
                         .iter()
                         .copied()
-                        .chain(scene.marks.iter().filter(|mark| mark.kind == kind).map(|mark| mark.point)),
+                        .chain(scene.marks.iter().filter(|mark| mark.kind == kind).map(|mark| mark.point))
+                        .chain(seen.points(kind)),
                     &accept,
                     request.ray_origin,
                     request.ray_direction,
                     reach,
-                ),
-                SnapKind::Intersection => intersection(plane, &scene.lines, pointer, tolerance),
+                )
+                .map(|point| (point, seen.place(kind, point))),
+                SnapKind::Intersection => {
+                    intersection(plane, &scene.lines, pointer, tolerance).map(|point| (point, None))
+                }
                 SnapKind::Midpoint | SnapKind::Centre => nearest_point_to_ray(
-                    scene.marks.iter().filter(|mark| mark.kind == kind).map(|mark| mark.point),
+                    scene.marks.iter().filter(|mark| mark.kind == kind).map(|mark| mark.point).chain(seen.points(kind)),
                     &accept,
                     request.ray_origin,
                     request.ray_direction,
                     reach,
-                ),
-                SnapKind::Perpendicular => {
-                    anchor.and_then(|anchor| perpendicular(plane, &scene.lines, anchor, pointer, tolerance))
+                )
+                .map(|point| (point, seen.place(kind, point))),
+                SnapKind::Perpendicular => anchor
+                    .and_then(|anchor| perpendicular(plane, &scene.lines, anchor, pointer, tolerance))
+                    .map(|p| (p, None)),
+                SnapKind::Tangent => {
+                    anchor.and_then(|anchor| tangent(plane, &scene.arcs, anchor, pointer, tolerance)).map(|p| (p, None))
                 }
-                SnapKind::Tangent => anchor.and_then(|anchor| tangent(plane, &scene.arcs, anchor, pointer, tolerance)),
                 SnapKind::Edge => {
-                    nearest_on_lines(&scene.lines, &accept, request.ray_origin, request.ray_direction, reach).or_else(
-                        || nearest_on_arcs(&scene.arcs, &accept, request.ray_origin, request.ray_direction, reach),
-                    )
+                    let drawn = scene.lines.iter().map(|line| (*line, None));
+                    let baked = seen.edges.iter().map(|(line, place)| (*line, Some(*place)));
+                    nearest_on_segments(drawn.chain(baked), &accept, request.ray_origin, request.ray_direction, reach)
+                        .or_else(|| {
+                            nearest_on_arcs(&scene.arcs, &accept, request.ray_origin, request.ray_direction, reach)
+                                .map(|point| (point, None))
+                        })
                 }
-                SnapKind::Face => request.face.filter(|face| face.is_finite() && accept(*face)),
+                SnapKind::Face => {
+                    request.face.filter(|face| face.is_finite() && accept(*face)).map(|face| (face, None))
+                }
                 SnapKind::Axis | SnapKind::Grid => None,
             };
-            if let Some(point) = point
-                .filter(|point| visible(*point, request, tolerance))
-                .and_then(|point| request.target.answer(plane, point))
+            if let Some((point, place)) = answer
+                .filter(|(point, _)| visible(*point, request, tolerance))
+                .and_then(|(point, place)| request.target.answer(plane, point).map(|point| (point, place)))
             {
-                return Some(SnapAnswer { point, kind: Some(kind), locked: false });
+                return Some(SnapAnswer { point, kind: Some(kind), locked: false, coarse: seen.trimmed, place });
             }
         }
         None
@@ -712,6 +770,55 @@ struct Scene {
     marks: Vec<SceneMark>,
     lines: Vec<[DVec3; 2]>,
     arcs: Vec<SceneArc>,
+    /// The baked bodies, in their nodes' own frames: their places are derived once per asset and
+    /// re-framed for every node that carries it (U130).
+    meshes: Vec<SceneMesh>,
+}
+
+/// A baked body's own places, in the node's frame.
+struct SceneMesh {
+    /// The node the places belong to.
+    id: Id,
+    /// The node's world frame.
+    world: Placement,
+    /// The asset's places, derived once for every node that carries it.
+    places: Arc<MeshPlaces>,
+    /// Whether the body offers more places than a pointer answers in full.
+    coarse: bool,
+}
+
+/// The places of the scene's baked bodies that one pointer's ray can reach, in the world.
+///
+/// One walk of the triangles answers all four kinds a mesh offers, so a body of a hundred thousand
+/// vertices costs one pass of a frame and not four (U130).
+#[derive(Default)]
+struct Seen {
+    /// The corners, edge middles and triangle middles the ray reaches.
+    places: Vec<MeshCandidate>,
+    /// The triangle edges the ray reaches, with the place of the triangle each belongs to.
+    edges: Vec<([DVec3; 2], MeshPlace)>,
+    /// Whether a body past the budget stood under the pointer, so the places it did not offer were
+    /// the ones the eye cannot see.
+    trimmed: bool,
+}
+
+/// One place of a baked body the pointer's ray reaches, in the world.
+struct MeshCandidate {
+    /// What kind of place it is: a corner, the middle of an edge, or the middle of a face.
+    kind: SnapKind,
+    /// The point in world millimetres.
+    point: DVec3,
+    /// The place of the mesh it names.
+    place: MeshPlace,
+}
+
+/// The pointer's ray in one body's own frame.
+///
+/// A placement is rigid, so a distance measured in the body's frame is the distance the pointer
+/// measures, and a body past the budget is filtered without carrying a triangle into the world.
+struct LocalRay {
+    origin: DVec3,
+    direction: DVec3,
 }
 
 /// One arc of the scene, sampled into the world.
@@ -732,6 +839,103 @@ impl Scene {
         if point.is_finite() {
             self.marks.push(SceneMark { id, point, kind });
         }
+    }
+
+    /// Files the places of every baked body inside the budget as marks.
+    ///
+    /// The mark queries — the object move, a vertex drag — read a mesh's corners the way they read a
+    /// panel's. A body past the budget keeps the box it was filed with and answers nothing more here:
+    /// its places are the ones the eye sees, and a mark query has no eye (U130).
+    fn expand_meshes(&mut self) {
+        let mut extra = Vec::new();
+        for mesh in &self.meshes {
+            if mesh.coarse {
+                continue;
+            }
+            for corner in mesh.places.corners() {
+                let point = mesh.world.transform_point(*corner);
+                if point.is_finite() {
+                    extra.push(SceneMark { id: mesh.id, point, kind: SnapKind::Vertex });
+                }
+            }
+            for [first, second, third] in mesh.places.triangles().iter().copied() {
+                let corner = |index: u32| mesh.places.corners().get(index as usize).copied();
+                let (Some(a), Some(b), Some(c)) = (corner(first), corner(second), corner(third)) else {
+                    continue;
+                };
+                for (kind, point) in [
+                    (SnapKind::Midpoint, (a + b) * 0.5),
+                    (SnapKind::Midpoint, (b + c) * 0.5),
+                    (SnapKind::Midpoint, (c + a) * 0.5),
+                    (SnapKind::Centre, (a + b + c) / 3.0),
+                ] {
+                    let point = mesh.world.transform_point(point);
+                    if point.is_finite() {
+                        extra.push(SceneMark { id: mesh.id, point, kind });
+                    }
+                }
+            }
+        }
+        self.marks.append(&mut extra);
+    }
+
+    /// Every place of the scene's baked bodies that the pointer's ray can reach, in the world.
+    ///
+    /// The reach is measured in each body's own frame, and a triangle is ruled out by its middle and
+    /// its own radius before any of its places is carried into the world. A body past the budget
+    /// answers only the triangles whose own winding faces the eye, which is the facing the frame's
+    /// picking keeps in front of the material (U130).
+    fn seen(&self, request: &SnapRequest<'_>, reach: Reach) -> Seen {
+        let mut seen = Seen::default();
+        for mesh in &self.meshes {
+            let Some(local) = LocalRay::new(mesh.world, request.ray_origin, request.ray_direction) else {
+                continue;
+            };
+            for (index, triangle) in mesh.places.triangles().iter().enumerate() {
+                let [first, second, third] = *triangle;
+                let corner = |vertex: u32| mesh.places.corners().get(vertex as usize).copied();
+                let (Some(a), Some(b), Some(c)) = (corner(first), corner(second), corner(third)) else {
+                    continue;
+                };
+                let middle = (a + b + c) / 3.0;
+                if local.near(middle, reach, mesh.places.radius(index)).is_none() {
+                    continue;
+                }
+                if mesh.coarse {
+                    // The body is under the pointer: report that it answered only what the eye sees.
+                    seen.trimmed = true;
+                    if !local.faces_eye(a, b, c) {
+                        continue;
+                    }
+                }
+                let Ok(index) = u32::try_from(index) else {
+                    continue;
+                };
+                let place = MeshPlace::Triangle(index);
+                let mut file = |kind: SnapKind, point: DVec3, place: MeshPlace| {
+                    if local.near(point, reach, 0.0).is_some() {
+                        seen.places.push(MeshCandidate { kind, point: mesh.world.transform_point(point), place });
+                    }
+                };
+                file(SnapKind::Vertex, a, MeshPlace::Vertex(first));
+                file(SnapKind::Vertex, b, MeshPlace::Vertex(second));
+                file(SnapKind::Vertex, c, MeshPlace::Vertex(third));
+                file(SnapKind::Midpoint, (a + b) * 0.5, place);
+                file(SnapKind::Midpoint, (b + c) * 0.5, place);
+                file(SnapKind::Midpoint, (c + a) * 0.5, place);
+                file(SnapKind::Centre, middle, place);
+                for (start, end) in [(a, b), (b, c), (c, a)] {
+                    // An edge's own middle is the point the reach is measured at, so half the edge is
+                    // the margin that keeps a point of it from being lost (U130).
+                    let half = (end - start).length() * 0.5;
+                    if local.near((start + end) * 0.5, reach, half).is_some() {
+                        let line = [mesh.world.transform_point(start), mesh.world.transform_point(end)];
+                        seen.edges.push((line, place));
+                    }
+                }
+            }
+        }
+        seen
     }
 
     /// Files one straight edge and its two ends.
@@ -844,15 +1048,21 @@ impl Scene {
     ///
     /// The bound box is no longer the answer for every geometry: a box that stands around a round
     /// body offers eight corners in the air and neither the body's rim nor its axis (U120). A baked
-    /// mesh is the one payload with no parameters left, so its box is the shape it *is*; every other
-    /// payload files the places its numbers name.
+    /// mesh is the one payload with no parameters left, so its places are its own triangles: its
+    /// corners, the middle of every triangle edge and the middle of every triangle (U130).
     fn object(&mut self, id: Id, geometry: &Geometry, world: Placement) {
         let bounds = object_bounds_mm(geometry);
         match geometry {
-            Geometry::Mesh(_) => {
-                if let Some((min, max)) = bounds {
+            Geometry::Mesh(asset) => {
+                let places = asset.places();
+                let coarse = places.is_coarse();
+                // A body past the budget answers the places the eye sees and keeps the box it was
+                // baked with beside them, so its extremes are still a place a pointer can name
+                // (U130).
+                if coarse && let Some((min, max)) = bounds {
                     self.boxed(id, min, max, world);
                 }
+                self.meshes.push(SceneMesh { id, world, places, coarse });
             }
             Geometry::Path(path) => self.segments(id, path.segments(), world, 0.0),
             Geometry::Contours(contours) => {
@@ -960,6 +1170,55 @@ impl Scene {
             points.push(at(turn));
         }
         self.arcs.push(SceneArc { centre, normal, radius, points });
+    }
+}
+
+impl Seen {
+    /// The places of one kind, in the world: the candidates a kind ranks against the pointer.
+    fn points(&self, kind: SnapKind) -> impl Iterator<Item = DVec3> + '_ {
+        self.places.iter().filter(move |candidate| candidate.kind == kind).map(|candidate| candidate.point)
+    }
+
+    /// The place a baked body's answer names, when the answer is one of its points.
+    fn place(&self, kind: SnapKind, point: DVec3) -> Option<MeshPlace> {
+        self.places
+            .iter()
+            .find(|candidate| candidate.kind == kind && candidate.point == point)
+            .map(|candidate| candidate.place)
+    }
+}
+
+impl LocalRay {
+    /// The ray in `world`'s own frame, or `None` when the placement does not invert.
+    fn new(world: Placement, origin: DVec3, direction: DVec3) -> Option<Self> {
+        let inverse = world.inverse().ok()?;
+        let direction = inverse.transform_vector(direction).try_normalize()?;
+        Some(Self { origin: inverse.transform_point(origin), direction })
+    }
+
+    /// Whether the triangle faces the eye: the winding of a closed body points out of its material,
+    /// so a triangle the eye can see has its own normal against the ray.
+    fn faces_eye(&self, a: DVec3, b: DVec3, c: DVec3) -> bool {
+        let normal = (b - a).cross(c - a);
+        normal.is_finite() && normal.dot(self.direction) < 0.0
+    }
+
+    /// How far `point` stands along the ray, or `None` when it is outside the pointer's reach.
+    ///
+    /// `margin` widens the reach for a point that stands for a larger figure — a triangle's middle
+    /// stands for the triangle, an edge's middle for the edge (U130). The comparison is made on
+    /// squared lengths because a frame of a hundred thousand vertices pays for every root it takes.
+    fn near(&self, point: DVec3, reach: Reach, margin: f64) -> Option<f64> {
+        if !point.is_finite() {
+            return None;
+        }
+        let offset = point - self.origin;
+        let along = offset.dot(self.direction);
+        let squared =
+            if along <= 0.0 { offset.length_squared() } else { (offset - self.direction * along).length_squared() };
+        let margin = if margin.is_finite() { margin.max(0.0) } else { 0.0 };
+        let allowed = reach.at(along) + margin;
+        (squared <= allowed * allowed).then_some(along)
     }
 }
 
@@ -1265,17 +1524,18 @@ fn nearest_point_to_ray(
     best.map(|(_, _, point)| point)
 }
 
-/// The point of the nearest straight edge to a ray, inside the tolerance, among those `accept` takes.
-fn nearest_on_lines(
-    lines: &[[DVec3; 2]],
+/// The point of the nearest straight edge to a ray, inside the tolerance, among those `accept` takes,
+/// with what the edge carries: the place of a baked body it belongs to, or nothing for a drawn one.
+fn nearest_on_segments<T: Copy>(
+    segments: impl Iterator<Item = ([DVec3; 2], T)>,
     accept: &dyn Fn(DVec3) -> bool,
     origin: DVec3,
     direction: DVec3,
     reach: Reach,
-) -> Option<DVec3> {
+) -> Option<(DVec3, T)> {
     let direction = direction.try_normalize()?;
-    let mut best: Option<(f64, f64, DVec3)> = None;
-    for [start, end] in lines.iter().copied() {
+    let mut best: Option<(f64, f64, DVec3, T)> = None;
+    for ([start, end], carried) in segments {
         let Some((distance, point)) = ray_to_segment(origin, direction, start, end) else {
             continue;
         };
@@ -1286,13 +1546,13 @@ fn nearest_on_lines(
         if distance > reach.at(along) {
             continue;
         }
-        if best.is_none_or(|(nearest, nearest_along, _)| {
+        if best.is_none_or(|(nearest, nearest_along, _, _)| {
             distance < nearest - TIE || (distance <= nearest + TIE && along < nearest_along)
         }) {
-            best = Some((distance, along, point));
+            best = Some((distance, along, point, carried));
         }
     }
-    best.map(|(_, _, point)| point)
+    best.map(|(_, _, point, carried)| (point, carried))
 }
 
 /// The point of the nearest arc's chain to a ray, inside the tolerance, among those `accept` takes.
@@ -1378,7 +1638,7 @@ mod tests {
     use super::*;
     use crate::fixtures::millimetres;
     use crate::testing::open_path;
-    use crate::{Container, Geometry, Panel, PanelNominalSize, Path};
+    use crate::{Container, Geometry, Mesh, Panel, PanelNominalSize, Path};
 
     fn id(value: u64) -> Id {
         Id::new(value).expect("non-zero id")
@@ -1476,6 +1736,41 @@ mod tests {
             }
         }
         points.len()
+    }
+
+    /// One triangle of a baked mesh: (0, 0), (100, 0) and (0, 100) at z = 0, so the box around it has
+    /// a corner at (100, 100) that no material stands in.
+    fn triangle_mesh() -> Mesh {
+        Mesh::new(
+            vec![
+                [millimetres(0), millimetres(0), millimetres(0)],
+                [millimetres(100), millimetres(0), millimetres(0)],
+                [millimetres(0), millimetres(100), millimetres(0)],
+            ],
+            vec![vec![0, 1, 2]],
+        )
+        .expect("a triangle")
+    }
+
+    /// A flat plate of `columns` x `rows` ten-millimetre squares on the world XY, wound so its faces
+    /// point up.
+    fn plate(columns: usize, rows: usize) -> Mesh {
+        let stride = columns.saturating_add(1);
+        let mut positions = Vec::with_capacity(stride.saturating_mul(rows.saturating_add(1)));
+        for row in 0..=rows {
+            for column in 0..=columns {
+                positions.push([millimetres(column as i64 * 10), millimetres(row as i64 * 10), millimetres(0)]);
+            }
+        }
+        let mut faces = Vec::with_capacity(columns.saturating_mul(rows).saturating_mul(2));
+        for row in 0..rows {
+            for column in 0..columns {
+                let at = |row: usize, column: usize| (row * stride + column) as u32;
+                faces.push(vec![at(row, column), at(row, column + 1), at(row + 1, column + 1)]);
+                faces.push(vec![at(row, column), at(row + 1, column + 1), at(row + 1, column)]);
+            }
+        }
+        Mesh::new(positions, faces).expect("a plate")
     }
 
     #[test]
@@ -1872,6 +2167,159 @@ mod tests {
             !marks.iter().any(|mark| close(mark.point, DVec3::new(0.0, 50.0, 0.0))),
             "a corner of the box around a diagonal line is empty air"
         );
+    }
+
+    #[test]
+    fn a_mesh_answers_its_own_corners_and_never_the_corner_of_its_box() {
+        // U130: an imported body's places are its own triangles. The box around this triangle has a
+        // corner at (100, 100) that no material stands in, and the owner's report was exactly that
+        // the pointer could catch nothing else.
+        let project = body_of(Geometry::mesh(triangle_mesh()));
+        let corner = snapped(&project, request(down(1.0, 99.0), only(SnapKind::Vertex)));
+        assert_eq!(corner.kind, Some(SnapKind::Vertex), "a corner of the material");
+        assert!(close(corner.point, DVec3::new(0.0, 100.0, 0.0)), "{:?}", corner.point);
+        assert_eq!(corner.place, Some(MeshPlace::Vertex(2)), "the mesh's own vertex");
+        assert!(!corner.coarse, "a body inside the budget offers every place, and says nothing");
+
+        let air = snapped(&project, request(down(99.0, 99.0), scene_kinds()));
+        assert_eq!(air.kind, None, "the corner of the box names nothing: {:?}", air.point);
+        let marks = project.snap_marks(Sight::none());
+        assert_eq!(marks.len(), 7, "three corners, three edge middles and one middle");
+        assert!(
+            !marks.iter().any(|mark| close(mark.point, DVec3::new(100.0, 100.0, 0.0))),
+            "no mark stands where the box's corner is"
+        );
+        for mark in &marks {
+            assert!(
+                mark.point.x + mark.point.y <= 100.0 + 1.0e-6 && mark.point.z.abs() <= 1.0e-6,
+                "{:?} stands off the triangle",
+                mark.point
+            );
+        }
+    }
+
+    /// A cube written the way a supplier's STL writes one: every corner once per facet, so no two
+    /// facets share a vertex and the payload is a soup rather than a welded shell.
+    fn stl_cube() -> Mesh {
+        let cube = Mesh::cuboid([millimetres(-100); 3], [millimetres(100); 3]).expect("a cube");
+        let mut positions = Vec::new();
+        let mut faces = Vec::new();
+        for face in cube.faces() {
+            let Some(&first) = face.first() else {
+                continue;
+            };
+            let rest = face.get(1..).expect("a face of three corners at least");
+            for pair in rest.windows(2) {
+                let (Some(&left), Some(&right)) = (pair.first(), pair.get(1)) else {
+                    continue;
+                };
+                let mut triangle = [0u32; 3];
+                for (slot, index) in triangle.iter_mut().zip([first, left, right]) {
+                    let corner = cube.positions().get(index as usize).copied().expect("a corner of the cube");
+                    *slot = u32::try_from(positions.len()).expect("a small soup");
+                    positions.push(corner);
+                }
+                faces.push(triangle.to_vec());
+            }
+        }
+        Mesh::new(positions, faces).expect("a cube written as a soup")
+    }
+
+    #[test]
+    fn an_imported_soup_answers_its_corners_and_the_middle_of_its_edges() {
+        // U130: an STL writes every corner once per facet, and the pointer still catches the corner
+        // of the part — one place, however many times the file names it — and the middle of an edge
+        // of the material.
+        let project = body_of(Geometry::mesh(stl_cube()));
+        let corner = snapped(&project, request(down(99.0, 101.0), only(SnapKind::Vertex)));
+        assert_eq!(corner.kind, Some(SnapKind::Vertex), "a corner of the imported part");
+        assert!(close(corner.point, DVec3::new(100.0, 100.0, 100.0)), "{:?}", corner.point);
+        assert!(corner.place.is_some(), "and it names the vertex of the mesh it came from");
+
+        let midpoint = snapped(&project, request(down(100.0, 100.0), only(SnapKind::Midpoint)));
+        assert_eq!(midpoint.kind, Some(SnapKind::Midpoint), "the middle of an edge of the part");
+        assert!(close(midpoint.point, DVec3::new(100.0, 100.0, 0.0)), "{:?}", midpoint.point);
+        assert!(matches!(midpoint.place, Some(MeshPlace::Triangle(_))), "{:?}", midpoint.place);
+    }
+
+    #[test]
+    fn a_mesh_answers_the_middle_of_its_edge_and_of_its_face() {
+        let project = body_of(Geometry::mesh(triangle_mesh()));
+        let midpoint = snapped(&project, request(down(49.0, 1.0), only(SnapKind::Midpoint)));
+        assert_eq!(midpoint.kind, Some(SnapKind::Midpoint));
+        assert!(close(midpoint.point, DVec3::new(50.0, 0.0, 0.0)), "{:?}", midpoint.point);
+        assert_eq!(midpoint.place, Some(MeshPlace::Triangle(0)), "the triangle it belongs to");
+
+        let centre = snapped(&project, request(down(34.0, 34.0), only(SnapKind::Centre)));
+        assert_eq!(centre.kind, Some(SnapKind::Centre), "the middle of a triangle, not of a box");
+        assert!((centre.point - DVec3::new(100.0 / 3.0, 100.0 / 3.0, 0.0)).length() < 0.5, "{:?}", centre.point);
+        assert_eq!(centre.place, Some(MeshPlace::Triangle(0)));
+
+        let edge = snapped(&project, request(down(52.0, 47.0), only(SnapKind::Edge)));
+        assert_eq!(edge.kind, Some(SnapKind::Edge), "a point of the hypotenuse");
+        assert_eq!(edge.place, Some(MeshPlace::Triangle(0)), "the edge belongs to the mesh's own triangle");
+    }
+
+    #[test]
+    fn two_nodes_that_carry_one_mesh_derive_its_places_once() {
+        // U130: a hinge in two doors is one asset, and its places are derived once for the session —
+        // counted, not timed. The copy of a node shares the asset, so it shares the memo.
+        let mut project = body_of(Geometry::mesh(triangle_mesh()));
+        let original = project.root().children().first().map(Node::id).expect("the body");
+        let copy = project.duplicate_node(original).expect("a copy");
+        let _ = project.snap(request(down(1.0, 99.0), scene_kinds()), Sight::none());
+        let _ = project.snap(request(down(99.0, 1.0), scene_kinds()), Sight::none());
+        let left = project.object(original).and_then(|object| object.geometry().as_mesh_asset()).expect("the hinge");
+        let right = project.object(copy).and_then(|object| object.geometry().as_mesh_asset()).expect("the copy");
+        assert!(left.shares_places_with(right), "a copy of the node shares the asset's memo");
+        assert_eq!(left.place_derivations(), 1, "one hinge, one derivation");
+        assert_eq!(right.place_derivations(), 1, "and both doors read the one memo");
+    }
+
+    #[test]
+    fn a_body_past_the_budget_answers_the_triangles_the_eye_sees() {
+        // A plate of 70 x 70 squares offers 44 000 places, past the workspace's budget: it answers
+        // the triangles the eye sees and keeps the box it was baked with beside them (U130).
+        let project = body_of(Geometry::mesh(plate(70, 70)));
+        let marks = project.snap_marks(Sight::none());
+        let count = |kind| marks.iter().filter(|mark| mark.kind == kind).count();
+        assert_eq!(count(SnapKind::Vertex), 8, "the box's eight corners");
+        assert_eq!(count(SnapKind::Midpoint), 12, "the middle of each of its edges");
+        assert_eq!(count(SnapKind::Centre), 6, "the middle of each of its six faces");
+
+        let seen = snapped(&project, request(down(10.0, 10.0), only(SnapKind::Vertex)));
+        assert_eq!(seen.kind, Some(SnapKind::Vertex), "a corner of the material");
+        assert!(close(seen.point, DVec3::new(10.0, 10.0, 0.0)), "{:?}", seen.point);
+        assert_eq!(seen.place, Some(MeshPlace::Vertex(72)), "the mesh's own vertex");
+        assert!(seen.coarse, "the shell is told the body answered only what the eye sees");
+
+        // Looking up at the same corner: the plate's faces point up, so from below its triangles face
+        // away from the eye and no corner of them is a place the pointer can see.
+        let below = request((DVec3::new(10.0, 10.0, -500.0), DVec3::Z), only(SnapKind::Vertex));
+        let away = snapped(&project, below);
+        assert_eq!(away.kind, None, "the far side of the material is not offered: {:?}", away.point);
+    }
+
+    #[test]
+    fn a_hundred_thousand_vertex_body_answers_a_corner_of_one_frame() {
+        // U130: a body past the budget is filtered by the pointer's ray in one walk of its triangles,
+        // so a scanned body's own corner is still a place a maker points at inside one frame.
+        let project = body_of(Geometry::mesh(plate(316, 315)));
+        let pointer = down(10.0, 10.0);
+        // The first ask derives the places — one read of a hundred thousand vertices — and every
+        // frame after it is the walk the budget pays for.
+        let first = snapped(&project, request(pointer, only(SnapKind::Vertex)));
+        assert_eq!(first.kind, Some(SnapKind::Vertex));
+        assert_eq!(first.place, Some(MeshPlace::Vertex(318)));
+        let mut best = std::time::Duration::MAX;
+        for _ in 0..5 {
+            let started = std::time::Instant::now();
+            let answer = snapped(&project, request(pointer, only(SnapKind::Vertex)));
+            best = best.min(started.elapsed());
+            assert_eq!(answer.kind, Some(SnapKind::Vertex), "the vertex is still found");
+        }
+        println!("one frame of a 100 000-vertex body: {best:?}");
+        assert!(best < std::time::Duration::from_millis(20), "a 100 000-vertex body answers a frame in {best:?}");
     }
 
     #[test]

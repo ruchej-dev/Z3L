@@ -85,6 +85,14 @@ impl MeasureGizmo {
         self.hover.and_then(|hover| hover.kind)
     }
 
+    /// Whether the capture came from a body past the budget, which answered only what the eye sees.
+    ///
+    /// The bar says so beside the capture: a place the program did not offer must not go missing
+    /// without a word (U130).
+    pub(crate) fn snap_coarse(&self) -> bool {
+        self.hover.is_some_and(|hover| hover.coarse)
+    }
+
     /// Applies the pointer to the armed ruler and reports whether the click changed the measurement.
     ///
     /// The pointer is resolved whether or not a click lands, so the value follows the hand before

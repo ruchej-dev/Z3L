@@ -22,6 +22,12 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Added
 
+- A snap catches an imported body's own corners, edge middles and face middles, so a hinge can be
+  lined up with a shelf by the places its material really stands at instead of by the corners of a
+  box drawn around it. A body with more places than a snap answers in full offers the ones the eye
+  can see, keeps its box beside them, and the status bar says so rather than letting a place it did
+  not offer go missing quietly (U130, ADR 0265).
+
 - A supplier's 3D model — an STL, ASCII or binary, or a binary glTF — imports into the scene in front
   as a mesh object: *File › Import model…* asks for the file and the hinge appears at its real size,
   stored once in the scene however many objects carry it, and the whole import is one undo entry. A

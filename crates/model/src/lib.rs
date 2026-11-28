@@ -69,7 +69,9 @@ pub use frame::{Anchored, FrameAnchor, FrameError, Rebased, rebase_origin_at};
 pub use ids::{ContourSegmentId, EdgeId, Id, ItemId, ItemIdError, MachiningId, MaterialRef, Revision, VertexId};
 pub use instance::{Bounds, BoundsError, Instance, MAX_BOUNDS_COORDINATE};
 pub use light::{LightError, LightKind, LightNode, LightSize, LightSpec};
-pub use mesh::{MAX_FACE_VERTICES, MAX_MESH_FACES, MAX_MESH_VERTICES, Mesh, MeshAsset, MeshError};
+pub use mesh::{
+    MAX_FACE_VERTICES, MAX_MESH_FACES, MAX_MESH_VERTICES, MAX_SNAP_PLACES, Mesh, MeshAsset, MeshError, MeshPlaces,
+};
 pub use node::Node;
 pub use object::{
     AreaError, Boolean, BooleanError, BooleanOp, BooleanTool, Constructive, ConstructiveError, Contours, ContoursError,

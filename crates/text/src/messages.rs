@@ -1527,6 +1527,11 @@ messages! {
         "Сетка плоскости чертежа с шагом 10 мм."
     ],
     SnapCaptured = ["Snap: {}", "Привязка: {}"],
+    SnapCoarseCaptured = ["Snap: {} (visible places only)", "Привязка: {} (только видимые места)"],
+    SnapCoarseHint = [
+        "This body has more places than a snap answers in full: only the corners, edges and middles the eye can see capture, and the box it was baked with stands beside them.",
+        "В этом теле больше мест, чем привязка перебирает целиком: захватываются только видимые глазу углы, рёбра и середины, а рядом с ними остаётся коробка, в которую тело было запечено."
+    ],
     SnapTolerance = ["Tolerance", "Допуск"],
     SnapToleranceHint = [
         "How near a surface has to be to capture the drag, in millimetres; the piece lands flush on it, because the tolerance is where the snap fires.",

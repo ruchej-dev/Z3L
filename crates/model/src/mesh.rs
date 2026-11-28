@@ -5,10 +5,16 @@
 //! The renderer and the geometry kernel consume this value; the document stores it once, as the
 //! asset a mesh object names by its digest ([`MeshAsset`]), so two nodes that carry one mesh hold
 //! one payload and a save writes it once.
+//!
+//! The places a pointer may snap to are a function of the payload and nothing else, so they are
+//! derived from the mesh's own triangles and kept beside it, once per asset ([`MeshPlaces`],
+//! ADR 0265).
 
 use std::collections::HashSet;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, OnceLock};
 
+use geom::DVec3;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use units::Length;
@@ -23,6 +29,14 @@ pub const MAX_MESH_FACES: usize = 1_000_000;
 
 /// Largest accepted number of vertices in one polygon face.
 pub const MAX_FACE_VERTICES: usize = 1_024;
+
+/// Most places one baked mesh offers a pointer before only the ones the eye sees are answered.
+///
+/// A place is a corner of the mesh, the middle of a triangle's edge, or the middle of a triangle:
+/// four per triangle plus one per vertex ([`MeshPlaces::len`]). A supplier's hinge of a few thousand
+/// triangles stays inside it; a scanned or finely tessellated body does not, and the pointer then
+/// answers the triangles its ray reaches instead of walking a million points every frame (U130).
+pub const MAX_SNAP_PLACES: usize = 20_000;
 
 /// A rejected mesh.
 #[derive(Clone, Debug, Error, PartialEq, Eq)]
@@ -155,13 +169,45 @@ const ASSET_VERSION: u8 = 1;
 pub struct MeshAsset {
     hash: AssetHash,
     mesh: Arc<Mesh>,
+    /// The places a pointer may capture, derived on the first ask and shared with every clone of
+    /// this asset, so two doors that carry one hinge derive them once per session (U130).
+    places: Arc<PlacesMemo>,
 }
 
 impl MeshAsset {
     /// Names the mesh by its own bytes.
     pub fn new(mesh: Mesh) -> Self {
         let hash = AssetHash::of_mesh(&mesh);
-        Self { hash, mesh: Arc::new(mesh) }
+        Self { hash, mesh: Arc::new(mesh), places: Arc::new(PlacesMemo::default()) }
+    }
+
+    /// The places this mesh offers a snap, in its own frame and in millimetres.
+    ///
+    /// Derived from the mesh's own triangles on the first ask and kept beside the payload, which is
+    /// what makes two nodes that carry one asset answer the same corners without reading a vertex
+    /// twice: the derivation is a function of the mesh, and the mesh is named by its digest, so a
+    /// moved node re-frames the same set and an edited one builds a new asset with a new name.
+    pub fn places(&self) -> Arc<MeshPlaces> {
+        self.places
+            .places
+            .get_or_init(|| {
+                self.places.derivations.fetch_add(1, Ordering::Relaxed);
+                Arc::new(MeshPlaces::of(&self.mesh))
+            })
+            .clone()
+    }
+
+    /// How many times this asset's places were derived: one, however many nodes asked.
+    pub fn place_derivations(&self) -> u32 {
+        self.places.derivations.load(Ordering::Relaxed)
+    }
+
+    /// Whether the two assets share one derivation of their places.
+    ///
+    /// A clone of an asset — the copy of a node, an undo snapshot — shares the memo, so the two
+    /// doors that carry one hinge derive its places once between them (U130).
+    pub fn shares_places_with(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.places, &other.places)
     }
 
     /// The asset's name.
@@ -216,6 +262,110 @@ impl Serialize for MeshAsset {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         MeshAssetWire { asset: self.hash, positions: self.mesh.positions().to_vec(), faces: self.mesh.faces().to_vec() }
             .serialize(serializer)
+    }
+}
+
+/// The memo a mesh's places are derived into, once per asset and shared by every clone of it.
+#[derive(Debug, Default)]
+struct PlacesMemo {
+    /// The places, once something has asked for them.
+    places: OnceLock<Arc<MeshPlaces>>,
+    /// How many times they were derived: the count the cache's own test reads (U130).
+    derivations: AtomicU32,
+}
+
+/// The places a baked mesh offers a snap, in its own frame and in millimetres.
+///
+/// The mesh's own vertices and its own triangles: a corner is a vertex of the mesh, the middle of an
+/// edge and the middle of a face are places on one of its triangles, and both keep the mesh's own
+/// indices, so an answer names a place of the document and never an index into a list this
+/// derivation happened to build (U130). A body that answers more places than [`MAX_SNAP_PLACES`] is
+/// *coarse*: the pointer then takes the triangles its ray can see rather than every one (ADR 0265).
+#[derive(Clone, Debug, PartialEq)]
+pub struct MeshPlaces {
+    /// The mesh's vertex positions, in its own order, in millimetres.
+    corners: Vec<DVec3>,
+    /// The mesh's triangles: three indices of [`MeshPlaces::corners`], in the order of the mesh's
+    /// faces and of a fan inside each face.
+    triangles: Vec<[u32; 3]>,
+    /// How far each triangle stands from its own middle, in millimetres: the radius a pointer far
+    /// from a triangle's middle uses to rule the whole triangle out (U130).
+    radii: Vec<f64>,
+}
+
+impl MeshPlaces {
+    /// Derives a mesh's places from its vertices and its own fan triangulation.
+    ///
+    /// A face of more than three corners is fanned from its first vertex: the places a pointer names
+    /// are points of the surface, and a fan puts every one of them on the material the face covers.
+    /// A polygon larger than a triangle also gains the middle of its fan's diagonal as an edge, which
+    /// is a place on the same surface and never a place beside it.
+    pub fn of(mesh: &Mesh) -> Self {
+        let corners: Vec<DVec3> = mesh
+            .positions()
+            .iter()
+            .map(|position| {
+                DVec3::new(position[0].millimetres_f64(), position[1].millimetres_f64(), position[2].millimetres_f64())
+            })
+            .collect();
+        let mut triangles = Vec::new();
+        for face in mesh.faces() {
+            let Some(&first) = face.first() else {
+                continue;
+            };
+            let Some(rest) = face.get(1..) else {
+                continue;
+            };
+            for pair in rest.windows(2) {
+                let (Some(&left), Some(&right)) = (pair.first(), pair.get(1)) else {
+                    continue;
+                };
+                triangles.push([first, left, right]);
+            }
+        }
+        let radii = triangles
+            .iter()
+            .map(|[first, second, third]| {
+                let corner = |index: u32| corners.get(index as usize).copied();
+                let (Some(a), Some(b), Some(c)) = (corner(*first), corner(*second), corner(*third)) else {
+                    return 0.0;
+                };
+                let middle = (a + b + c) / 3.0;
+                let radius = (a - middle).length().max((b - middle).length()).max((c - middle).length());
+                if radius.is_finite() { radius } else { 0.0 }
+            })
+            .collect();
+        Self { corners, triangles, radii }
+    }
+
+    /// The mesh's own vertex positions, in its own order, in millimetres.
+    pub fn corners(&self) -> &[DVec3] {
+        &self.corners
+    }
+
+    /// The mesh's own triangles, as indices of [`MeshPlaces::corners`].
+    pub fn triangles(&self) -> &[[u32; 3]] {
+        &self.triangles
+    }
+
+    /// How far triangle `index` stands from its own middle, in millimetres.
+    pub fn radius(&self, index: usize) -> f64 {
+        self.radii.get(index).copied().unwrap_or(0.0)
+    }
+
+    /// How many places the mesh offers a pointer: a corner, four places of every triangle.
+    pub fn len(&self) -> usize {
+        self.corners.len().saturating_add(self.triangles.len().saturating_mul(4))
+    }
+
+    /// Whether the mesh offers no place at all, which only a hostile asset can ask for.
+    pub fn is_empty(&self) -> bool {
+        self.corners.is_empty()
+    }
+
+    /// Whether the mesh offers more places than a pointer answers in full.
+    pub fn is_coarse(&self) -> bool {
+        self.len() > MAX_SNAP_PLACES
     }
 }
 

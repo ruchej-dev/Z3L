@@ -62,6 +62,9 @@ struct StatusInfo {
     grid: bool,
     /// What captured the pointer in the last frame, when a snapping tool owns it (U116).
     snap: Option<model::SnapKind>,
+    /// Whether the capture came from a body past the snap budget, which answered only what the eye
+    /// sees (U130).
+    snap_coarse: bool,
     mesh: Option<(MeshElement, usize)>,
     /// The navigation mode armed in the floating cluster, if any.
     navigation: Option<NavigationMode>,
@@ -571,7 +574,12 @@ fn status_right_ui(ui: &mut egui::Ui, info: &StatusInfo) {
     let lang = ui::language(ui.ctx());
     // The readout names the kind while a snap holds the pointer and the grid's own step while none
     // does: a capture nobody can name is a jump nobody can explain (U115, U116).
+    // A capture that came from a body past the budget says so in the same readout: the places the
+    // program did not offer are the ones the maker must know it did not offer (U130).
     let (snap_line, snap_ink) = match info.snap {
+        Some(kind) if info.snap_coarse => {
+            (Message::SnapCoarseCaptured.with(lang, [ui::snap::word(kind).text(lang)]), theme::text(ui))
+        }
         Some(kind) => (Message::SnapCaptured.with(lang, [ui::snap::word(kind).text(lang)]), theme::text(ui)),
         None => (
             Message::SnapTenMillimetres.text(lang).to_owned(),
@@ -579,6 +587,7 @@ fn status_right_ui(ui: &mut egui::Ui, info: &StatusInfo) {
         ),
     };
     ui.label(egui::RichText::new(snap_line).color(snap_ink)).on_hover_text(match info.snap {
+        Some(_) if info.snap_coarse => Message::SnapCoarseHint.text(lang),
         Some(kind) => ui::snap::hint(kind).text(lang),
         None => Message::ShortcutGrid.text(lang),
     });
@@ -658,6 +667,7 @@ impl Document {
                 .snap_kind()
                 .or_else(|| self.measure_gizmo.snap_kind())
                 .or_else(|| self.points_gizmo.snap_kind()),
+            snap_coarse: self.measure_gizmo.snap_coarse() || self.points_gizmo.snap_coarse(),
             mesh: self.editor.mesh_edit().map(|edit| {
                 let count = match edit.element() {
                     MeshElement::Vertex => edit.vertices().len(),
@@ -699,6 +709,7 @@ mod tests {
             holding: false,
             grid: true,
             snap: None,
+            snap_coarse: false,
             mesh: None,
             navigation: None,
             summary: StatusSummary::default(),
@@ -1034,6 +1045,20 @@ mod tests {
             !texts.iter().any(|text| text.contains("Snap 10 mm")),
             "and it does not name the step as well: {texts:?}"
         );
+    }
+
+    #[test]
+    fn the_snap_readout_says_when_a_body_answered_only_what_the_eye_sees() {
+        // U130: a body past the budget offers the places the eye can see and keeps its box beside
+        // them, and the readout says which of the two the capture came from instead of going silent.
+        let ctx = context(Lang::En);
+        let info = StatusInfo { snap: Some(model::SnapKind::Vertex), snap_coarse: true, ..idle_status() };
+        let (output, _) = row_frame(&ctx, &info, 1024.0);
+        let texts = drawn_text(&output.shapes);
+        output.drop_without_applying_deltas();
+        let expected = Message::SnapCoarseCaptured.with(Lang::En, ["Corner"]);
+        assert!(texts.contains(&expected), "the readout says so: {texts:?}");
+        assert!(!texts.iter().any(|text| text == "Snap: Corner"), "and not as a plain capture: {texts:?}");
     }
 
     #[test]

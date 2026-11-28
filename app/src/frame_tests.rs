@@ -4951,6 +4951,103 @@ fn the_ruler_answers_the_candidate_the_eye_sees_in_either_snap_mode() {
     assert_eq!(answers[0], answers[1], "one point in both modes: the ruler has no plane to drop a foot onto");
 }
 
+/// A scene holding one baked body — a 200 mm cube at the world origin — and nothing else.
+///
+/// A supplier's model lands in the scene as a baked mesh (H1), and the body's own corners are what
+/// U130 made a place a pointer can catch: the box around a body is not.
+fn baked_body_session() -> (engine::Session, Id) {
+    let mm = testkit::millimetres;
+    let root = model::Container::new(Id::new(1).expect("a root id"), "Root", model::Placement::IDENTITY, Vec::new());
+    let mut project = model::Project::new(root).expect("an empty project");
+    let root = project.root().id();
+    let cube = model::Mesh::cuboid([mm(-100), mm(-100), mm(-100)], [mm(100), mm(100), mm(100)]).expect("a cube");
+    let body =
+        project.add_object(root, "Hinge", model::Placement::IDENTITY, model::Geometry::mesh(cube)).expect("a hinge");
+    (engine::Session::with_directory(project, testkit::sample_catalog()), body)
+}
+
+/// The screen point of a baked body's own vertex, and that vertex in world micrometres.
+///
+/// The vertex nearest the eye is taken, because a ruler's capture must not be a corner hidden behind
+/// the body: the test aims at the corner the person would point at.
+fn baked_body_vertex(harness: &Harness, node: Id) -> (egui::Pos2, [Length; 3]) {
+    let document = harness.app.tabs.active();
+    let project = document.session.project();
+    let object = project.object(node).expect("the body");
+    let mesh = object.geometry().as_mesh().expect("a baked mesh");
+    let world = project.world_placement(node).expect("the body has a world frame");
+    let eye = document.camera().eye();
+    let corner = mesh
+        .positions()
+        .iter()
+        .map(|position| {
+            world.transform_point(geom::DVec3::new(
+                position[0].millimetres_f64(),
+                position[1].millimetres_f64(),
+                position[2].millimetres_f64(),
+            ))
+        })
+        .min_by(|left, right| (*left - eye).length().total_cmp(&(*right - eye).length()))
+        .expect("a mesh has a vertex");
+    let rect = document.scene_rect().expect("a settled frame gives the scene a rectangle");
+    let at = gizmo_math::screen_point(document.camera(), rect, corner).expect("the corner is on screen");
+    let point = [corner.x, corner.y, corner.z].map(|value| Length::from_micrometres((value * 1_000.0).round() as i64));
+    (at, point)
+}
+
+#[test]
+fn the_ruler_lands_on_a_vertex_of_a_baked_body() {
+    // U130: an imported body answers its own corners, so the ruler's click names the corner of the
+    // part and not the work plane behind it or a corner of the box around it.
+    let (session, body) = baked_body_session();
+    let mut harness = Harness::with_session("frame-mesh-ruler", session);
+    harness.settle();
+    harness.app.tabs.active_mut().frame_all();
+    harness.settle();
+    let (at, corner) = baked_body_vertex(&harness, body);
+
+    harness.press(egui::Key::M, egui::Modifiers::NONE);
+    harness.hover(at);
+    let hover = harness.app.tabs.active().measure_gizmo.hover().expect("the pointer resolves a point");
+    assert_eq!(hover.kind, Some(SnapKind::Vertex), "the corner captures the pointer");
+    assert_eq!(hover.point, corner, "the point stored is the corner of the material");
+    assert!(!hover.coarse, "a body inside the budget offers every place and says nothing");
+
+    let revision = harness.revision();
+    harness.click(at, egui::PointerButton::Primary);
+    let document = harness.app.tabs.active();
+    let first = document.editor.measure().and_then(ui::Measure::first).expect("the click places the point");
+    assert_eq!(first, corner, "the ruler measured from the corner of the body");
+    assert_eq!(harness.revision(), revision, "measuring writes nothing");
+}
+
+#[test]
+fn the_by_points_board_lands_on_a_vertex_of_a_baked_body() {
+    // U130: the board drawn by points names the same places the ruler does — a baked body's own
+    // corner — so a board can be started from the corner of an imported part.
+    let (session, body) = baked_body_session();
+    let mut harness = Harness::with_session("frame-mesh-points", session);
+    harness.settle();
+    harness.app.tabs.active_mut().frame_all();
+    harness.settle();
+    {
+        let document = harness.app.tabs.active_mut();
+        let kinds = document.snaps();
+        document.set_snaps(crate::document::SnapChoice { kinds, mode: model::SnapMode::Space });
+        document.editor.start_points(ui::PanelPoints::Three);
+    }
+    harness.settle();
+    let (at, corner) = baked_body_vertex(&harness, body);
+
+    harness.run(vec![egui::Event::PointerMoved(at)]);
+    let document = harness.app.tabs.active();
+    let point = document.points_gizmo.hover_point().expect("the pointer names a place");
+    assert_eq!(point, corner, "the board starts from the corner of the material");
+    assert_eq!(document.points_gizmo.snap_kind(), Some(SnapKind::Vertex), "a corner, not the plane's grid");
+    let marker = document.points_gizmo.hover_screen().expect("the marker draws where the click lands");
+    assert!((marker - at).length() < 0.5, "the marker stands on the corner: {marker:?} against {at:?}");
+}
+
 #[test]
 fn the_ruler_measures_the_board_inside_a_product_not_its_reserved_box() {
     // The reserved box is a probe surface (ADR 0103) and the first thing the ray meets from
