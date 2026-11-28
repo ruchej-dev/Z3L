@@ -35,6 +35,14 @@ replaces it.
 
 Answering the next step has its own procedure (§1.1); it never re-derives the state from the code.
 
+**Prior art is one command.** K3-Mebel is the program whose behaviour our domain follows, and its
+documentation answers what the tree cannot: what a groove is in a workshop, which operation stores a
+tool, what an end treatment's numbers mean. `cargo xtask k3 <words…>` searches that documentation,
+`k3 --titles [word]` lists its pages and `k3 --page <title>` prints one. The corpus lives **outside**
+this repository (`K3_WIKI_PATH`, or a `k3Wiki` folder within a few levels of the checkout), and §4.6
+still rules: study the behaviour and the look, cite the page in `plan/notes/<ID>.md`, and never copy
+its text or assets into the tree.
+
 **Writing the plan is a command too.** The agent changes `plan/BACKLOG.md`, `plan/STATUS.md`,
 `plan/SESSION.md` and `plan/notes/<ID>.md` with `cargo xtask task add|start|set|step|note|close|
 reopen|take|defer|unstart|drop|phase` and `cargo xtask state set`, never with a text edit. The commands splice only the lines
