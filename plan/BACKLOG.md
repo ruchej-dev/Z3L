@@ -275,6 +275,31 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/catalog/src/source.rs,crates/catalog/src/write.rs,crates/catalog/src/wire.rs,docs/performance.md`
 ## Done
 
+- `[x]` **K8** a mesh is an asset the scene owns, and the document holds its hash
+  Why: The owner's rule, 2026-11-28: an object imported from any format is stored as an asset,
+   and the document holds the hash to it. K7 made the file name the hash, but the document
+   still carries the mesh itself: Geometry::Mesh(Mesh) is inline in memory and the assets are
+   derived when the scene is saved. H1 builds on this, and a scene that places one imported
+   hinge in twenty doors would hold twenty copies of its mesh in memory and only dedupe them on
+   disk.
+  Shape: `model::AssetHash` is the SHA-256 of a mesh's own payload bytes in lowercase
+   hexadecimal, and `Mesh::asset_bytes` is that payload: the model's magic, a version, the two
+   counts, then positions as little-endian `i64` micrometres and faces as `u32` indices, read
+   back with the mesh's own limits before any allocation. `MeshAsset` is the payload once,
+   shared — a name and an `Arc<Mesh>` — and `Geometry::Mesh` holds one, so twenty nodes that
+   carry one hinge hold one hinge and equality is the name. A `Project` value serializes the
+   name beside the payload so a `serde` round trip is one value; the scene writer drops the
+   payload, writes each named asset once as `assets/<digest>`, and the loader decodes each
+   entry and lets the document verify that the name is the digest of what it received. An edit
+   is copy on write (`Geometry::set_mesh`, `move_mesh_vertices`), so a shared mesh never
+   changes under another node, and undo snapshots clone the `Arc`s rather than the payloads.
+  Done: Tests: adding one mesh to two nodes yields one asset and two references; a vertex edit
+   moves one node to a new hash and leaves the other's asset byte-for-byte the same, in one
+   undo entry; a scene saves and reopens with its assets; a reference the container does not
+   carry and asset bytes that do not hash to their name are readable refusals; the golden
+   carries its mesh as an asset entry and no positions in scene.json; cargo xtask ci is green.
+  `files: crates/model/src,crates/mesh/src/lib.rs,crates/project/src/lib.rs,crates/engine/src/mesh_cmds.rs,crates/ui/src/mesh_edit.rs,app/src` — `18c06fd`
+
 - `[x]` **K7** a scene is one container file, and a mesh asset lives inside it
   Why: Hundreds of scenes in one folder: a loose asset beside a loose scene cannot say which
    scene owns it, and a person who copies one file loses the mesh. The owner's rule is one file
