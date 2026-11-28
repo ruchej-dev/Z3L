@@ -7,7 +7,6 @@
 //!
 //! [ADR 0037]: ../docs/decisions/0037-a-geometry-object-is-a-mesh-or-a-feature-history.md
 
-use geom::Contact;
 use model::{Id, Project};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -15,7 +14,7 @@ use serde_json::Value;
 use units::Length;
 
 use crate::class_rules::{Dimension, NodeRules};
-use crate::commands::{CommandError, CommandOutcome, CommandSpec};
+use crate::commands::{CommandError, CommandOutcome, CommandSpec, Deps};
 use crate::session::Session;
 use text::Message;
 
@@ -64,9 +63,8 @@ fn mesh_vertices_move_enabled(session: &Session, params: &Value) -> bool {
 
 fn mesh_vertices_move_run(
     project: &mut Project,
-    _catalog: &catalog::Catalogue,
+    _deps: &Deps<'_>,
     params: &Value,
-    _contact: &dyn Contact,
 ) -> Result<CommandOutcome, CommandError> {
     let params = parse::<MeshVerticesMove>(params)?;
     if params.moves.is_empty() {

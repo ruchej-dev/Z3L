@@ -83,6 +83,21 @@ impl Creation {
 /// costs nothing to a command dispatch or a frame (ADR 0185).
 type ParamsSchema = fn() -> Value;
 
+/// What a command may read besides the document it writes.
+///
+/// The directory, the instances the session resolved and the contact adapter are session state, not
+/// document data, and a command reaches them through one value rather than three parameters: the
+/// resolve is what `catalogue.detach` copies into the document, and a command that needs none of them
+/// still names the same context (ADR 0149).
+pub struct Deps<'a> {
+    /// The catalogue snapshot the session holds.
+    pub catalogue: &'a Catalogue,
+    /// What the session resolved its instances to, empty until a resolve ran.
+    pub instances: &'a crate::parts::Resolve,
+    /// The session's contact adapter.
+    pub contact: &'a dyn Contact,
+}
+
 /// Metadata and implementation of one document command.
 ///
 /// The id is lowercase `<area>.<verb>` and stable forever. The label is a [`Message`], so the
@@ -95,7 +110,7 @@ pub struct CommandSpec {
     label: Message,
     schema: ParamsSchema,
     enabled_fn: fn(&Session, &Value) -> bool,
-    run_fn: fn(&mut Project, &Catalogue, &Value, &dyn Contact) -> Result<CommandOutcome, CommandError>,
+    run_fn: fn(&mut Project, &Deps<'_>, &Value) -> Result<CommandOutcome, CommandError>,
     creation: Option<Creation>,
 }
 
@@ -109,7 +124,7 @@ impl CommandSpec {
         id: &'static str,
         label: Message,
         enabled_fn: fn(&Session, &Value) -> bool,
-        run_fn: fn(&mut Project, &Catalogue, &Value, &dyn Contact) -> Result<CommandOutcome, CommandError>,
+        run_fn: fn(&mut Project, &Deps<'_>, &Value) -> Result<CommandOutcome, CommandError>,
     ) -> Self {
         Self { id, label, schema: params_schema::<P>, enabled_fn, run_fn, creation: None }
     }
@@ -179,17 +194,17 @@ impl CommandSpec {
 
     /// Runs the command on a working copy of the document.
     ///
-    /// `contact` is the session's contact adapter: the placement guard measures a body by its own
-    /// surface through it, and the drag's rule is handed the same one, so a release never refuses a
-    /// place the preview showed (ADR 0166, ADR 0179).
+    /// `deps` is what the session knows besides the document: the directory, the contact adapter —
+    /// the placement guard measures a body by its own surface through it, and the drag's rule is
+    /// handed the same one, so a release never refuses a place the preview showed (ADR 0166,
+    /// ADR 0179) — and the instances it resolved.
     pub(crate) fn run(
         self,
         project: &mut Project,
-        catalog: &Catalogue,
+        deps: &Deps<'_>,
         params: &Value,
-        contact: &dyn Contact,
     ) -> Result<CommandOutcome, CommandError> {
-        (self.run_fn)(project, catalog, params, contact)
+        (self.run_fn)(project, deps, params)
     }
 }
 

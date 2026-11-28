@@ -876,7 +876,12 @@ impl Session {
     fn run(&mut self, id: &str, params: &Value) -> Result<(CommandOutcome, Project), CommandError> {
         let spec = CommandRegistry::new().get(id).ok_or_else(|| CommandError::UnknownCommand { id: id.to_owned() })?;
         let mut working = self.project.clone();
-        let outcome = spec.run(&mut working, &self.catalogue, params, &*self.contact)?;
+        let deps = crate::commands::Deps {
+            catalogue: &self.catalogue,
+            instances: self.instances.answer(),
+            contact: &*self.contact,
+        };
+        let outcome = spec.run(&mut working, &deps, params)?;
         let previous = std::mem::replace(&mut self.project, working);
         self.follow_created_product(&outcome);
         Ok((outcome, previous))

@@ -15,7 +15,7 @@
 //! step's tool is frozen at the height it was applied, so the hole would stop matching the area the
 //! moment the body was pulled taller (ADR 0206, G5).
 
-use geom::{Contact, DVec2};
+use geom::DVec2;
 use model::{AreaError, Constructive, ConstructiveError, Geometry, Id, Path, PathError, Placement, Project};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -24,7 +24,7 @@ use text::Message;
 use thiserror::Error;
 use units::Length;
 
-use crate::commands::{CommandError, CommandOutcome, CommandSpec};
+use crate::commands::{CommandError, CommandOutcome, CommandSpec, Deps};
 use crate::node_cmds::{parse, validate_name};
 use crate::object_cmds::valid_extrusion_height;
 use crate::session::Session;
@@ -72,9 +72,8 @@ fn object_area_extrude_enabled(session: &Session, params: &Value) -> bool {
 
 fn object_area_extrude_run(
     project: &mut Project,
-    _catalog: &catalog::Catalogue,
+    _deps: &Deps<'_>,
     params: &Value,
-    _contact: &dyn Contact,
 ) -> Result<CommandOutcome, CommandError> {
     let params = parse::<ObjectAreaExtrude>(params, OBJECT_AREA_EXTRUDE_ID)?;
     validate_name(&params.name, OBJECT_AREA_EXTRUDE_ID)?;

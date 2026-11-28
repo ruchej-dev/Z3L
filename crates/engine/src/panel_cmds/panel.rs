@@ -28,7 +28,7 @@ use serde_json::Value;
 use units::{Degrees, Length};
 
 use crate::class_rules::{Dimension, NodeRules, allow_creation};
-use crate::commands::{CommandError, CommandOutcome, CommandSpec, Creation};
+use crate::commands::{CommandError, CommandOutcome, CommandSpec, Creation, Deps};
 use crate::session::Session;
 use text::Message;
 
@@ -211,15 +211,11 @@ fn contour_create_enabled(session: &Session, params: &Value) -> bool {
         && session.project().validate_panel_contour(params.parent, params.source).is_ok()
 }
 
-fn contour_create_run(
-    project: &mut Project,
-    catalog: &Catalogue,
-    params: &Value,
-    _contact: &dyn Contact,
-) -> Result<CommandOutcome, CommandError> {
+fn contour_create_run(project: &mut Project, deps: &Deps<'_>, params: &Value) -> Result<CommandOutcome, CommandError> {
     let params = PanelContourCreate::parse(params)?;
     params.validate_name()?;
-    let material = catalog.board(params.material).ok_or(CommandError::UnknownMaterial { material: params.material })?;
+    let material =
+        deps.catalogue.board(params.material).ok_or(CommandError::UnknownMaterial { material: params.material })?;
     let contour = project.object_contour(params.source)?.clone();
     let placement = over_source_placement(project, &params)?;
     let id = project.add_panel_contour(
@@ -284,12 +280,7 @@ fn bevel_set_enabled(session: &Session, params: &Value) -> bool {
         && session.project().validate_panel_bevel(params.panel, bevel).is_ok()
 }
 
-fn bevel_set_run(
-    project: &mut Project,
-    _catalog: &Catalogue,
-    params: &Value,
-    _contact: &dyn Contact,
-) -> Result<CommandOutcome, CommandError> {
+fn bevel_set_run(project: &mut Project, _deps: &Deps<'_>, params: &Value) -> Result<CommandOutcome, CommandError> {
     let params = PanelBevelSet::parse(params)?;
     let bevel = params.bevel()?;
     class_allows_contour(project, params.panel, BEVEL_SET_ID)?;
@@ -331,12 +322,7 @@ fn bevel_clear_enabled(session: &Session, params: &Value) -> bool {
     session.project().panel(params.panel).is_some_and(|panel| panel.bevel_at(params.source).is_some())
 }
 
-fn bevel_clear_run(
-    project: &mut Project,
-    _catalog: &Catalogue,
-    params: &Value,
-    _contact: &dyn Contact,
-) -> Result<CommandOutcome, CommandError> {
+fn bevel_clear_run(project: &mut Project, _deps: &Deps<'_>, params: &Value) -> Result<CommandOutcome, CommandError> {
     let params = PanelBevelClear::parse(params)?;
     project.clear_panel_bevel(params.panel, params.source)?;
     Ok(CommandOutcome::changed())
@@ -383,12 +369,7 @@ fn trim_set_enabled(session: &Session, params: &Value) -> bool {
     session.project().validate_panel_trim(params.panel, params.edge, params.trim).is_ok()
 }
 
-fn trim_set_run(
-    project: &mut Project,
-    _catalog: &Catalogue,
-    params: &Value,
-    _contact: &dyn Contact,
-) -> Result<CommandOutcome, CommandError> {
+fn trim_set_run(project: &mut Project, _deps: &Deps<'_>, params: &Value) -> Result<CommandOutcome, CommandError> {
     let params = PanelTrimSet::parse(params)?;
     project.set_panel_trim(params.panel, params.edge, params.trim)?;
     Ok(CommandOutcome::changed())
@@ -451,12 +432,7 @@ fn outline_set_enabled(session: &Session, params: &Value) -> bool {
         && session.project().validate_panel_outline(params.panel, &params.contour).is_ok()
 }
 
-fn outline_set_run(
-    project: &mut Project,
-    _catalog: &Catalogue,
-    params: &Value,
-    _contact: &dyn Contact,
-) -> Result<CommandOutcome, CommandError> {
+fn outline_set_run(project: &mut Project, _deps: &Deps<'_>, params: &Value) -> Result<CommandOutcome, CommandError> {
     let params = PanelOutlineSet::parse(params)?;
     class_allows_contour(project, params.panel, OUTLINE_SET_ID)?;
     project.set_panel_outline(params.panel, params.contour)?;
@@ -506,9 +482,8 @@ fn outline_contour_enabled(session: &Session, params: &Value) -> bool {
 
 fn outline_contour_run(
     project: &mut Project,
-    _catalog: &Catalogue,
+    _deps: &Deps<'_>,
     params: &Value,
-    _contact: &dyn Contact,
 ) -> Result<CommandOutcome, CommandError> {
     let params = PanelOutlineToContour::parse(params)?;
     class_allows_contour(project, params.panel, OUTLINE_CONTOUR_ID)?;
@@ -609,25 +584,15 @@ fn create_standard_enabled(session: &Session, params: &Value) -> bool {
 }
 
 /// Creates one typed panel.
-fn create_standard_run(
-    project: &mut Project,
-    catalog: &Catalogue,
-    params: &Value,
-    _contact: &dyn Contact,
-) -> Result<CommandOutcome, CommandError> {
+fn create_standard_run(project: &mut Project, deps: &Deps<'_>, params: &Value) -> Result<CommandOutcome, CommandError> {
     let create = PanelCreateStandard::parse(params)?.into_create()?;
-    let id = create_panel(project, catalog, create)?;
+    let id = create_panel(project, deps.catalogue, create)?;
     Ok(CommandOutcome::created(id))
 }
 
-fn create_run(
-    project: &mut Project,
-    catalog: &Catalogue,
-    params: &Value,
-    _contact: &dyn Contact,
-) -> Result<CommandOutcome, CommandError> {
+fn create_run(project: &mut Project, deps: &Deps<'_>, params: &Value) -> Result<CommandOutcome, CommandError> {
     let params = PanelCreate::parse(params)?;
-    let id = create_panel(project, catalog, params)?;
+    let id = create_panel(project, deps.catalogue, params)?;
     Ok(CommandOutcome::created(id))
 }
 
@@ -760,15 +725,10 @@ fn build_set_enabled(session: &Session, params: &Value) -> bool {
     build_plan(session.project(), params, session.contact()).is_ok()
 }
 
-fn build_set_run(
-    project: &mut Project,
-    _catalog: &Catalogue,
-    params: &Value,
-    contact: &dyn Contact,
-) -> Result<CommandOutcome, CommandError> {
+fn build_set_run(project: &mut Project, deps: &Deps<'_>, params: &Value) -> Result<CommandOutcome, CommandError> {
     let params = PanelBuildSet::parse(params)?;
     let before = project.revision();
-    let (placement, nominal_size, outline, bevels, trims) = build_plan(project, params, contact)?;
+    let (placement, nominal_size, outline, bevels, trims) = build_plan(project, params, deps.contact)?;
     // The part keeps its id, its name, its material and its class: the plan moves it into the section
     // it fills and cuts it the way the other build reads that section (U123).
     project.set_node_placement(params.panel, placement)?;
@@ -893,12 +853,7 @@ fn rename_enabled(session: &Session, params: &Value) -> bool {
     params.validate_name().is_ok() && session.project().panel(params.panel).is_some()
 }
 
-fn rename_run(
-    project: &mut Project,
-    _catalog: &Catalogue,
-    params: &Value,
-    _contact: &dyn Contact,
-) -> Result<CommandOutcome, CommandError> {
+fn rename_run(project: &mut Project, _deps: &Deps<'_>, params: &Value) -> Result<CommandOutcome, CommandError> {
     let params = PanelRename::parse(params)?;
     params.validate_name()?;
     project.rename_panel(params.panel, params.name)?;
@@ -940,12 +895,7 @@ fn resize_enabled(session: &Session, params: &Value) -> bool {
         && session.project().validate_panel_resize(params.panel, params.nominal_size).is_ok()
 }
 
-fn resize_run(
-    project: &mut Project,
-    _catalog: &Catalogue,
-    params: &Value,
-    _contact: &dyn Contact,
-) -> Result<CommandOutcome, CommandError> {
+fn resize_run(project: &mut Project, _deps: &Deps<'_>, params: &Value) -> Result<CommandOutcome, CommandError> {
     let params = PanelResize::parse(params)?;
     class_allows_resize(project, params.panel, params.nominal_size)?;
     project.set_panel_nominal_size(params.panel, params.nominal_size)?;
@@ -1017,14 +967,10 @@ fn material_set_enabled(session: &Session, params: &Value) -> bool {
     session.project().panel(params.panel).is_some_and(|panel| panel.geometry(material.thickness).is_ok())
 }
 
-fn material_set_run(
-    project: &mut Project,
-    catalog: &Catalogue,
-    params: &Value,
-    _contact: &dyn Contact,
-) -> Result<CommandOutcome, CommandError> {
+fn material_set_run(project: &mut Project, deps: &Deps<'_>, params: &Value) -> Result<CommandOutcome, CommandError> {
     let params = PanelMaterialSet::parse(params)?;
-    let material = catalog.board(params.material).ok_or(CommandError::UnknownMaterial { material: params.material })?;
+    let material =
+        deps.catalogue.board(params.material).ok_or(CommandError::UnknownMaterial { material: params.material })?;
     project.set_panel_material(params.panel, params.material, material.thickness)?;
     Ok(CommandOutcome::changed())
 }

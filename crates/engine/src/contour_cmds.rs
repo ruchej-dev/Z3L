@@ -18,7 +18,7 @@
 
 use std::collections::BTreeSet;
 
-use geom::{Contact, Contour as GeometryContour, DVec2, DVec3, Region, RegionError};
+use geom::{Contour as GeometryContour, DVec2, DVec3, Region, RegionError};
 use model::{ContourSegment, Contours, Geometry, Id, Path, Placement, PlacementError, Project, ProjectError};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -26,7 +26,7 @@ use serde_json::Value;
 use text::Message;
 use thiserror::Error;
 
-use crate::commands::{CommandError, CommandOutcome, CommandSpec};
+use crate::commands::{CommandError, CommandOutcome, CommandSpec, Deps};
 use crate::node_cmds::{parse, validate_name};
 use crate::session::Session;
 
@@ -378,30 +378,15 @@ fn intersect_enabled(session: &Session, params: &Value) -> bool {
     operands_ready(session, params, CONTOUR_INTERSECT_ID)
 }
 
-fn union_run(
-    project: &mut Project,
-    _catalog: &catalog::Catalogue,
-    params: &Value,
-    _contact: &dyn Contact,
-) -> Result<CommandOutcome, CommandError> {
+fn union_run(project: &mut Project, _deps: &Deps<'_>, params: &Value) -> Result<CommandOutcome, CommandError> {
     run(project, params, ContourOp::Union)
 }
 
-fn subtract_run(
-    project: &mut Project,
-    _catalog: &catalog::Catalogue,
-    params: &Value,
-    _contact: &dyn Contact,
-) -> Result<CommandOutcome, CommandError> {
+fn subtract_run(project: &mut Project, _deps: &Deps<'_>, params: &Value) -> Result<CommandOutcome, CommandError> {
     run(project, params, ContourOp::Subtract)
 }
 
-fn intersect_run(
-    project: &mut Project,
-    _catalog: &catalog::Catalogue,
-    params: &Value,
-    _contact: &dyn Contact,
-) -> Result<CommandOutcome, CommandError> {
+fn intersect_run(project: &mut Project, _deps: &Deps<'_>, params: &Value) -> Result<CommandOutcome, CommandError> {
     run(project, params, ContourOp::Intersect)
 }
 

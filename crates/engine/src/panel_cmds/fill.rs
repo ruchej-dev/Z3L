@@ -20,8 +20,7 @@
 //!
 //! Changes when: the fill gains a class trait, a refusal or a third reading of the section.
 
-use catalog::Catalogue;
-use geom::{Contact, DVec3};
+use geom::DVec3;
 use model::{ClassCode, Fill, FillMode, FillMount, FillRequest, Id, Level, Project, Sight};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -33,7 +32,7 @@ use super::PanelCreate;
 use super::panel::PanelBuildSet;
 use super::panel::create_panel;
 use crate::class_rules::allow_creation;
-use crate::commands::{CommandError, CommandOutcome, CommandSpec, Creation};
+use crate::commands::{CommandError, CommandOutcome, CommandSpec, Creation, Deps};
 use crate::session::Session;
 
 /// Stable id of the niche-filling command.
@@ -109,20 +108,15 @@ fn fill_enabled(session: &Session, params: &Value) -> bool {
         && session.catalogue().boards().next().is_some()
 }
 
-fn fill_run(
-    project: &mut Project,
-    catalog: &Catalogue,
-    params: &Value,
-    contact: &dyn Contact,
-) -> Result<CommandOutcome, CommandError> {
+fn fill_run(project: &mut Project, deps: &Deps<'_>, params: &Value) -> Result<CommandOutcome, CommandError> {
     let params = PanelFill::parse(params)?;
     let fill = params.fill()?;
-    let board = catalog.boards().next().ok_or(CommandError::NoMaterial { command: FILL_ID })?;
+    let board = deps.catalogue.boards().next().ok_or(CommandError::NoMaterial { command: FILL_ID })?;
     let point = DVec3::from_array(params.at);
     // One measurement, the query's own: a program has nothing switched off, so it reads every face
     // in the way (ADR 0175, ADR 0226).
     let niche = project
-        .niche(point, Sight::none(), Some(contact))
+        .niche(point, Sight::none(), Some(deps.contact))
         .map_err(|refusal| CommandError::NoNiche { message: crate::read::no_niche_sentence(params.at, refusal) })?;
     let request = FillRequest::new(point, fill, params.mode, board.thickness, params.free).with_mount(params.mount);
     let plan = project
@@ -141,7 +135,7 @@ fn fill_run(
         bevels: plan.bevels,
         trims: plan.trims,
     };
-    let id = create_panel(project, catalog, create)?;
+    let id = create_panel(project, deps.catalogue, create)?;
     Ok(CommandOutcome::created(id))
 }
 
