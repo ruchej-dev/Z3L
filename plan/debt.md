@@ -615,3 +615,33 @@ module size, layer arrows and duplicated knowledge, `[plan]` the plan tool and i
   depth. It waits for one of two shapes: a ring tool in `kernel-truck` (`and(target, not(ring))` is
   where it fails), or a ribbon of hole-free tools cut between the two insets. The card and the order
   package carry the through pass only, and the cutting parameters stay in the park.
+
+- `[ui]` `catalogue.detach` is reachable only through the API: `Place::Api` is its only place
+  (`crates/ui/src/inventory.rs`), because a person can reach an instance only from an insertion
+  gesture and that gesture is not in the program yet. The command itself is finished — the object
+  keeps its name, place, pivot, properties and machining, the record's contents become the scene's
+  nodes under this document's fresh ids, and one undo entry brings the link back — so only its place
+  is missing: insertion arms a record, previews it and commits the node, and the same context offers
+  the detach with the warning the owner asked for (O13, O14, ADR 0117, ADR 0149).
+
+- `[panel]` A resolved hinge drills nothing: `PanelEval` and `derive_holes` take a panel's drillings
+  (`crates/mesh/src/lib.rs`) and no caller builds one from a part document, because
+  `Drilling::source` names the instance node and the part's own node has to travel beside it, and an
+  object inside a part document becomes a drilling only when a class row says so. That row is the
+  owner's decision (`docs/domain/classes.md`), and the wiring is the resolve handing its drillings
+  to the panel evaluation beside the instance's placement (O13, O10, ADR 0149).
+
+- `[ui]` An instance that cannot resolve says nothing: a missing item, a missing file, a hash that
+  moved, a cycle, the depth and the budget all leave `InstanceState` (`crates/engine/src/parts.rs`)
+  filled while the viewport draws the recorded box, with no sentence and no instance card — the six
+  states are read by the frame and by nothing a person can see. What lands it: the card names the
+  record the instance places, the state it resolved to and the act the state allows, the way a panel
+  card names its own diagnostics (O13, ADR 0149).
+
+- `[render]` An instance's own envelope is never drawn: the frame draws the record's contents and
+  nothing for the instance itself, so an instance whose part document carries nothing drawable has
+  no body of its own to see, pick or measure, although `inspect`, the order package and the tree
+  count it as one object. No decision fixes the shape yet — the recorded box drawn as the instance's
+  envelope, or bounds derived from the resolved contents — and the placeholder tone the frame
+  already uses (`INSTANCE_PLACEHOLDER_COLOR`, `app/src/scene_build.rs`) is the only precedent (O13,
+  ADR 0149).

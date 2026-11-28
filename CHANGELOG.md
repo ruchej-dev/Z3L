@@ -22,6 +22,17 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Added
 
+- A catalogue record can carry a part document, and every object that places it draws that
+  document's contents: a hinge appears inside each door, the hinge is one object to select, move and
+  delete, and editing the record reaches every door that places it without a rebuild of the scene. A
+  record whose file is gone or whose hash moved since the link is drawn as the plain box it was last
+  measured at, so the project still opens and the thing still stands where it stood (O13, ADR 0149).
+
+- A placed record can be detached into nodes the document owns, as one undo entry: the object keeps
+  its name, place, pivot, properties and machining, the record's contents become the scene's own,
+  and a later change to the catalogue no longer reaches that copy. A command reaches it today; the
+  gesture arrives with insertion (O13, ADR 0149).
+
 - A workshop's fastener pattern and a supplier's hinge table are records a package carries, and the
   catalogue checks them when it loads: a combination no row answers is a sentence naming the axis and
   the value, two rows claiming one combination are refused, and the row that answers a rule is the
@@ -45,6 +56,9 @@ already says what happened; history before this file is `git log --oneline`.
   instead of a guessed radius or a quietly narrowed cut (O12).
 
 ### Changed
+
+- A scene file written by an earlier build no longer opens: a node can place a catalogue record, so
+  the file carries schema 40 (O13, ADR 0096).
 
 - A scene file written by an earlier build no longer opens: a milling is a pass through the board, so
   the record stores the cutter and the offset and no depth. The file carries schema 39, and the

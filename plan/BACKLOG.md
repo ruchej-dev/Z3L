@@ -45,15 +45,6 @@ been reproduced. Taking it moves the line into `## Now` at its place in the work
 name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
-- `[~]` **O13** a part document is authored once and instantiated everywhere
-  Why: A door must pick up an edited hinge, and a copy frozen at insertion cannot.
-  Shape: A part-document contract checked on load, an instance node resolved with the cycle,
-   depth and budget guards, catalogue.detach, a placeholder from the recorded bounds, STL
-   import into an empty document.
-  Done: A changed hinge reaches two doors without a rebuild, a cycle is refused with its chain,
-   and detach turns an instance into nodes in one undo entry.
-  `files: crates/model/src/node.rs,crates/model/src/tree.rs,crates/project/src/lib.rs,crates/engine/src/scene_cmds.rs`
-
 ## Bugs
 ## Next
 - `[ ]` **J12** the profile becomes skill cards, and a card becomes a recorded prototype
@@ -297,6 +288,15 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/model/src/mesh.rs,crates/project/src/lib.rs,crates/engine/src/object_cmds.rs,app/src/file_picker.rs`
 
 ## Done
+
+- `[x]` **O13** a part document is authored once and instantiated everywhere
+  Why: A door must pick up an edited hinge, and a copy frozen at insertion cannot.
+  Shape: A part-document contract checked on load, an instance node resolved with the cycle,
+   depth and budget guards, catalogue.detach, a placeholder from the recorded bounds, STL
+   import into an empty document.
+  Done: A changed hinge reaches two doors without a rebuild, a cycle is refused with its chain,
+   and detach turns an instance into nodes in one undo entry.
+  `files: crates/model/src/node.rs,crates/model/src/tree.rs,crates/project/src/lib.rs,crates/engine/src/scene_cmds.rs` — `dbe87bb`
 
 - `[x]` **O12** a contour names its cutter, a groove does not
   Why: A contour milled with a 2 mm cutter has 2 mm corners, so the document must name the
