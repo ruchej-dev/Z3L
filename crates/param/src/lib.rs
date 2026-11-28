@@ -927,7 +927,8 @@ mod tests {
     use kernel_truck::TruckKernel;
     use model::{
         Constructive, Container, Contour, CornerBanding, CornerFeature, CornerFeatureKind, EdgeBanding, EdgeBow,
-        EdgeId, Id, ItemId, Mesh, PanelNominalSize, PanelRect, Placement, Project, RectCorner, RectEdge, RingBanding,
+        EdgeId, Groove, GrooveSpan, Id, ItemId, MachiningAnchor, MachiningParams, Mesh, PanelNominalSize, PanelRect,
+        Placement, Project, RectCorner, RectEdge, RingBanding,
     };
     use testkit::millimetres;
     use units::Length;
@@ -987,6 +988,52 @@ mod tests {
     fn sample_panel() -> Panel {
         Panel::new(Id::new(1).expect("id"), "Panel", panel_size(), None, millimetres(18), Placement::IDENTITY)
             .expect("valid panel")
+    }
+
+    /// The sample panel with one machining record anchored as the caller says.
+    fn panel_with(anchor: MachiningAnchor, params: MachiningParams) -> Panel {
+        let root = Container::new(Id::new(1).expect("id"), "Root", Placement::IDENTITY, Vec::new());
+        let mut project = Project::new(root).expect("valid project");
+        let panel_id = project
+            .add_panel(project.root().id(), "Panel", panel_size(), None, millimetres(18), Placement::IDENTITY)
+            .expect("add panel");
+        project.add_machining(panel_id, anchor, params).expect("add machining");
+        project.panel(panel_id).expect("panel").clone()
+    }
+
+    /// The body volume of a panel plan, measured by the truck kernel.
+    fn plan_volume(plan: &PanelPlan) -> f64 {
+        let mut kernel = TruckKernel::new();
+        let body = crate::solid::evaluate(&plan.solid().expect("solid plan"), &mut kernel).expect("body");
+        kernel.measure(body).expect("measure").volume
+    }
+
+    #[test]
+    fn a_groove_cuts_a_slot_in_the_end_and_overshoots_the_open_face() {
+        // The 4 mm kerf of a back panel, 8 mm in from the bottom end, along the whole 700 mm edge, on
+        // a board whose slot sits 7 mm above face B: the tool is the slot and nothing more.
+        let groove = Groove::new(millimetres(4), millimetres(8), millimetres(7), GrooveSpan::Through);
+        let edge = EdgeRef::Rect { edge: RectEdge::Bottom.id() };
+        let panel = panel_with(MachiningAnchor::edge(edge), MachiningParams::Groove(groove));
+        let geometry = panel.geometry_with_fallbacks().expect("geometry");
+        let plan = PanelPlan::of_panel(&panel, &geometry, NO_CUTTERS).expect("panel plan");
+        let expected = 6_300_000.0 - 700.0 * 8.0 * 4.0;
+        let measured = plan_volume(&plan);
+        assert!((measured - expected).abs() < 1.0, "volume was {measured}, expected {expected}");
+
+        // A bounded run stops where it says: the rest of the end stands.
+        let bounded = Groove::new(
+            millimetres(4),
+            millimetres(8),
+            millimetres(7),
+            GrooveSpan::Bounded { length: millimetres(100) },
+        );
+        let panel = panel_with(MachiningAnchor::edge(edge), MachiningParams::Groove(bounded));
+        let geometry = panel.geometry_with_fallbacks().expect("geometry");
+        let plan = PanelPlan::of_panel(&panel, &geometry, NO_CUTTERS).expect("panel plan");
+        let expected = 6_300_000.0 - 100.0 * 8.0 * 4.0;
+        let measured = plan_volume(&plan);
+        assert!((measured - expected).abs() < 1.0, "volume was {measured}, expected {expected}");
     }
 
     /// The L-shaped ring shared by the contour-panel tests.

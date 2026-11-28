@@ -5,12 +5,14 @@
 //! and how much of the edge it runs along, and reports the four numbers as one replacement, so the
 //! command measures the whole slot against the panel before the document changes.
 
+use catalog::{Catalogue, GrooveCut};
 use egui::{ComboBox, Ui};
 use model::{Groove, GrooveSpan, Id, MachiningId};
 use text::Message;
 use units::Length;
 
 use crate::panel_card::{millimetre_field, positive_length};
+use crate::theme;
 
 /// What the groove section wants after one frame.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -44,6 +46,37 @@ impl SpanMode {
     }
 }
 
+/// Draws what the park does with this slot: a blade's one pass, a bit's passes, or no tool at all.
+///
+/// The document stores no tool for a slot, so the answer is derived from the width and the park every
+/// time the card is drawn — a park that gained a suitable blade changes the sentence without the
+/// document changing (`docs/domain/technology.md` §4).
+fn show_park(ui: &mut Ui, width: Length, catalogue: &Catalogue) {
+    let lang = crate::language(ui.ctx());
+    ui.horizontal(|ui| {
+        ui.label(Message::GrooveCutBy.text(lang));
+        match catalogue.groove_cut(width) {
+            Some(GrooveCut::Saw { tool }) => park_answer(ui, 1, tool, catalogue, lang),
+            Some(GrooveCut::Router { tool, passes }) => {
+                park_answer(ui, usize::try_from(passes).unwrap_or(usize::MAX), tool, catalogue, lang);
+            }
+            None => {
+                ui.colored_label(theme::warn(ui), Message::GrooveNoTool.with(lang, [width.to_string()]));
+            }
+        }
+    });
+}
+
+/// One answer: how many passes, and the tool they are made with.
+fn park_answer(ui: &mut Ui, passes: usize, tool: model::ItemId, catalogue: &Catalogue, lang: crate::Lang) {
+    let counted = Message::counted(passes, Message::GroovePassOne, Message::GroovePassFew, Message::GroovePassMany);
+    ui.label(counted.text(lang));
+    match catalogue.tool(tool) {
+        Some(view) => ui.label(view.name),
+        None => ui.label(Message::CutterMissing.with(lang, [tool.to_string()])),
+    };
+}
+
 /// Draws the groove body and reports edited parameters.
 pub(crate) fn show(
     ui: &mut Ui,
@@ -51,6 +84,7 @@ pub(crate) fn show(
     machining: MachiningId,
     groove: &Groove,
     thickness: Length,
+    catalogue: &Catalogue,
 ) -> GrooveEdit {
     let lang = crate::language(ui.ctx());
     let limit = thickness.millimetres_f64().max(0.1);
@@ -102,6 +136,7 @@ pub(crate) fn show(
             }
         }
     });
+    show_park(ui, groove.width(), catalogue);
     if !committed {
         return GrooveEdit::default();
     }

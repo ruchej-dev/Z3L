@@ -412,17 +412,17 @@ impl PanelCard {
         });
         ui.separator();
         section(ui, "panel.machining", Message::SectionMachining.text(lang), true, |ui| {
-            if let Some(machining) = self.machining.show(
-                ui,
+            let context = crate::machining::CardContext {
                 panel_id,
                 panel,
                 thickness,
-                &diagnostics,
+                diagnostics: &diagnostics,
+                catalogue: session.catalogue(),
                 contour_target,
                 single_selection,
                 rules,
-                &mut machining_actions,
-            ) {
+            };
+            if let Some(machining) = self.machining.show(ui, &context, &mut machining_actions) {
                 contour_request = PanelAction::StartCutoutContour { panel: panel_id, machining };
             }
         });
