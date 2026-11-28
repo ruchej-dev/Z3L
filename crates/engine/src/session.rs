@@ -21,6 +21,7 @@ use crate::commands::{CommandError, CommandOutcome, CommandRegistry};
 use crate::diagnostics::{PanelDiagnostic, RecordMaterialGap, diagnose_panel, record_material_gaps};
 use crate::no_contact::NoContact;
 use crate::panel_cmds::{CREATE_ID as PANEL_CREATE_ID, PanelCreate};
+use crate::parts::{InstanceResolve, PartSource, Resolve};
 use crate::preview::Preview;
 use crate::read::{self, Query, QueryError};
 use crate::resolve;
@@ -151,6 +152,11 @@ pub struct Session {
     next_scope: u64,
     /// The overlay a previewing operation fills; see [`Preview`].
     preview: Preview,
+    /// What this session resolved its catalogue instances to, and the reader behind them.
+    ///
+    /// Derived data, like a panel's thickness: a resolve runs again when the document's revision or
+    /// the directory moved, and every frame reads the answer without opening a file (ADR 0149, O13).
+    instances: InstanceResolve,
     /// The contact adapter every command and every drag of this session measures a body with.
     ///
     /// The shell installs the real one once ([`Session::with_contact`]); a session that never had it
@@ -233,6 +239,7 @@ impl Session {
             edit: None,
             next_scope: 0,
             preview: Preview::new(),
+            instances: InstanceResolve::default(),
             contact: Arc::new(NoContact),
             profile: WorkshopProfile::default(),
             active_product: None,
@@ -252,6 +259,36 @@ impl Session {
     /// The contact adapter this session measures a body with.
     pub fn contact(&self) -> &dyn Contact {
         &*self.contact
+    }
+
+    /// The same session reading the workshop's part documents through `source`.
+    ///
+    /// The reader is the shell's: `engine` never opens a file, and a test hands over a map (ADR 0149,
+    /// `plan/notes/O13.md`). A session built without one answers that every part document is missing,
+    /// so its instances draw placeholders.
+    pub fn with_parts(mut self, source: Arc<dyn PartSource>) -> Self {
+        self.instances.set_source(source);
+        self
+    }
+
+    /// Installs the part reader on a session that already exists.
+    pub fn set_parts(&mut self, source: Arc<dyn PartSource>) {
+        self.instances.set_source(source);
+    }
+
+    /// Resolves every instance now if the document or the directory moved, and answers what they
+    /// resolved to.
+    ///
+    /// The shell calls this once per rebuild, before it evaluates a frame; a command that copies an
+    /// instance's contents calls it too. The walk is cached, so an untouched scene costs one
+    /// comparison and no read (`docs/domain/document.md` §4 step 13).
+    pub fn resolve_instances(&mut self) -> &Resolve {
+        self.instances.resolve(&self.project, &self.catalogue, self.directory_version)
+    }
+
+    /// What the last resolve answered, without resolving anything.
+    pub fn instances(&self) -> &Resolve {
+        self.instances.answer()
     }
 
     /// The workshop's numbers the inspector reads, as the workspace settings will seed them.
@@ -444,6 +481,15 @@ impl Session {
     /// truth.
     pub fn panel_geometry(&self, panel_id: Id) -> Result<PanelGeometry, ProjectError> {
         resolve::panel_geometry(&self.project, &self.catalogue, panel_id)
+    }
+
+    /// Resolves one panel's geometry inside `document`, which may be a part document.
+    ///
+    /// A part document's panel is not a node of the scene, so the scene's own `panel_geometry` cannot
+    /// answer it: the frame draws the contents of a resolved instance through this door, with the
+    /// document the resolver read (O13).
+    pub fn panel_geometry_of(&self, document: &Project, panel_id: Id) -> Result<PanelGeometry, ProjectError> {
+        resolve::panel_geometry(document, &self.catalogue, panel_id)
     }
 
     /// Resolves a banding profile against the session catalogue.
@@ -779,6 +825,7 @@ impl Session {
             next_scope: self.next_scope,
             profile: WorkshopProfile::default(),
             preview: Preview::new(),
+            instances: InstanceResolve::with_source(self.instances.source_shared()),
             contact: Arc::clone(&self.contact),
             active_product: self.active_product,
             agent: self.agent,
