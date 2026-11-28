@@ -1,10 +1,12 @@
 //! Machining operations on a panel and the core trace that decides whether they are legal.
 //!
 //! A panel owns one ordered list of [`Machining`] records. Each record has a stable id, an anchor
-//! that says which face or edge it acts on, and tagged parameters that say what it does. The
-//! document stores the operation, never the removed solid. A through cutout may not empty or split
-//! the remaining core; the trace subtracts the exact union of every through cutout from the core
-//! region, so a rectangle and a contour ring take the same part in it.
+//! that says which face or edge it acts on, and tagged parameters that say what it does. Most kinds
+//! remove material and the document stores the operation, never the removed solid; a fastener row
+//! removes nothing and places hardware instead, which is why its kind declares that it compiles to
+//! no effect. A through cutout may not empty or split the remaining core; the trace subtracts the
+//! exact union of every through cutout from the core region, so a rectangle and a contour ring take
+//! the same part in it.
 
 use geom::{DVec2, Rect, Region, RegionError, subtract_regions};
 use schemars::JsonSchema;
@@ -61,7 +63,7 @@ impl Machining {
     pub fn cutout(&self) -> Option<&Cutout> {
         match &self.params {
             MachiningParams::Cutout(cutout) => Some(cutout),
-            MachiningParams::Groove(_) | MachiningParams::Milling(_) => None,
+            MachiningParams::Groove(_) | MachiningParams::Milling(_) | MachiningParams::Fasten(_) => None,
         }
     }
 
@@ -69,7 +71,7 @@ impl Machining {
     pub(crate) fn cutout_mut(&mut self) -> Option<&mut Cutout> {
         match &mut self.params {
             MachiningParams::Cutout(cutout) => Some(cutout),
-            MachiningParams::Groove(_) | MachiningParams::Milling(_) => None,
+            MachiningParams::Groove(_) | MachiningParams::Milling(_) | MachiningParams::Fasten(_) => None,
         }
     }
 
@@ -77,7 +79,7 @@ impl Machining {
     pub fn groove(&self) -> Option<&Groove> {
         match &self.params {
             MachiningParams::Groove(groove) => Some(groove),
-            MachiningParams::Cutout(_) | MachiningParams::Milling(_) => None,
+            MachiningParams::Cutout(_) | MachiningParams::Milling(_) | MachiningParams::Fasten(_) => None,
         }
     }
 
@@ -85,7 +87,15 @@ impl Machining {
     pub fn milling(&self) -> Option<&Milling> {
         match &self.params {
             MachiningParams::Milling(milling) => Some(milling),
-            MachiningParams::Cutout(_) | MachiningParams::Groove(_) => None,
+            MachiningParams::Cutout(_) | MachiningParams::Groove(_) | MachiningParams::Fasten(_) => None,
+        }
+    }
+
+    /// The fastener row parameters, when this record is a row of fasteners.
+    pub fn fastening(&self) -> Option<&Fastening> {
+        match &self.params {
+            MachiningParams::Fasten(fastening) => Some(fastening),
+            MachiningParams::Cutout(_) | MachiningParams::Groove(_) | MachiningParams::Milling(_) => None,
         }
     }
 }
@@ -180,6 +190,8 @@ pub enum MachiningParams {
     Groove(Groove),
     /// A cutter following the panel's outline, removing a band of material.
     Milling(Milling),
+    /// A row of fasteners along one end of the panel: hardware placed, no material removed.
+    Fasten(Fastening),
 }
 
 impl MachiningParams {
@@ -189,6 +201,7 @@ impl MachiningParams {
             Self::Cutout(_) => MachiningKind::Cutout,
             Self::Groove(_) => MachiningKind::Groove,
             Self::Milling(_) => MachiningKind::Milling,
+            Self::Fasten(_) => MachiningKind::Fasten,
         }
     }
 
@@ -210,11 +223,13 @@ pub enum MachiningKind {
     Groove,
     /// A cutter following the panel's outline, removing a band of material.
     Milling,
+    /// A row of fasteners along one end of the panel, placed rather than cut.
+    Fasten,
 }
 
 impl MachiningKind {
     /// Every kind this build understands, in the order the add menu lists them.
-    pub const ALL: &'static [MachiningKind] = &[Self::Cutout, Self::Groove, Self::Milling];
+    pub const ALL: &'static [MachiningKind] = &[Self::Cutout, Self::Groove, Self::Milling, Self::Fasten];
 
     /// The stable name of the kind; it is also the tag the file writes.
     pub const fn id(self) -> &'static str {
@@ -222,6 +237,7 @@ impl MachiningKind {
             Self::Cutout => "cutout",
             Self::Groove => "groove",
             Self::Milling => "milling",
+            Self::Fasten => "fasten",
         }
     }
 
@@ -231,6 +247,7 @@ impl MachiningKind {
             Self::Cutout => "Cutout",
             Self::Groove => "Groove",
             Self::Milling => "Milling",
+            Self::Fasten => "Fastener line",
         }
     }
 
@@ -240,6 +257,7 @@ impl MachiningKind {
             Self::Cutout => &CUTOUT_DESCRIPTOR,
             Self::Groove => &GROOVE_DESCRIPTOR,
             Self::Milling => &MILLING_DESCRIPTOR,
+            Self::Fasten => &FASTEN_DESCRIPTOR,
         }
     }
 }
@@ -253,6 +271,8 @@ pub enum MachiningCategory {
     Slot,
     /// A pass along an outline with a cutter.
     Mill,
+    /// Hardware placed on the panel, which removes nothing.
+    Fasten,
 }
 
 impl MachiningCategory {
@@ -262,6 +282,7 @@ impl MachiningCategory {
             Self::Cut => "Cut",
             Self::Slot => "Slot",
             Self::Mill => "Mill",
+            Self::Fasten => "Fasten",
         }
     }
 }
@@ -299,6 +320,9 @@ impl MachiningCapabilities {
 
     /// An operation from one large face that removes the full thickness.
     pub const FACE_THROUGH: Self = Self { face: true, edge: false, through: true, blind: false };
+
+    /// An operation along one outline edge that removes nothing: it places hardware there.
+    pub const EDGE_FIX: Self = Self { face: false, edge: true, through: false, blind: false };
 
     /// Whether the kind accepts this anchor.
     pub const fn accepts_anchor(self, anchor: MachiningAnchor) -> bool {
@@ -416,10 +440,23 @@ const MILLING_DESCRIPTOR: MachiningDescriptor = MachiningDescriptor::new(
     default_milling,
 );
 
+/// The fastener row of the descriptor table.
+///
+/// The stage is `Post` and the compiler answers no effect: a row removes nothing, and what it places
+/// is resolved from the fastener's own part document, not cut into the panel (ADR 0150).
+const FASTEN_DESCRIPTOR: MachiningDescriptor = MachiningDescriptor::new(
+    MachiningKind::Fasten,
+    MachiningCategory::Fasten,
+    MachiningStage::Post,
+    MachiningCapabilities::EDGE_FIX,
+    default_fasten,
+);
+
 /// Every machining kind this build understands, in add-menu order.
 ///
 /// The table and [`MachiningKind::ALL`] name the same kinds; a unit test keeps them in step.
-pub const MACHINING_DESCRIPTORS: &[MachiningDescriptor] = &[CUTOUT_DESCRIPTOR, GROOVE_DESCRIPTOR, MILLING_DESCRIPTOR];
+pub const MACHINING_DESCRIPTORS: &[MachiningDescriptor] =
+    &[CUTOUT_DESCRIPTOR, GROOVE_DESCRIPTOR, MILLING_DESCRIPTOR, FASTEN_DESCRIPTOR];
 
 /// The starting parameters of a new cutout: a through cutout in the panel's zero corner.
 ///
@@ -452,6 +489,16 @@ fn default_groove() -> MachiningParams {
 /// inside the outline is a pass that cuts a band out of the face.
 fn default_milling() -> MachiningParams {
     MachiningParams::Milling(Milling::new(ItemId::FIRST, Length::ZERO))
+}
+
+/// The starting numbers of a fastener row: the whole end, and the first record the shop has.
+///
+/// Like a milling's cutter, the record may be absent from the directory: the panel then reports a
+/// diagnostic that names it and draws no fastener, and the card's picker replaces the placeholder
+/// with a real record before anything is screwed on. The whole end is the row a maker means when
+/// they have not said otherwise.
+fn default_fasten() -> MachiningParams {
+    MachiningParams::Fasten(Fastening::new(ItemId::FIRST, FastenSpan::Whole))
 }
 
 /// A cutout in a panel.
@@ -624,6 +671,125 @@ impl Milling {
     /// How far inside the outline the cutter's axis runs.
     pub const fn offset(self) -> Length {
         self.offset
+    }
+}
+
+/// A row of fasteners along one end of the panel: the line a shop drills dowels or confirmats along.
+///
+/// The row is not a list of holes. It is a fastener record and a stretch of one end, and everything
+/// else follows: the positions from the span and the rule the fastener's own record carries, the
+/// bores from the fastener's part document (ADR 0150, `docs/domain/technology.md` §3, §5). A row
+/// whose fastener was replaced is therefore drilled where the new one goes, without the panel being
+/// edited, and a row's holes are never stored.
+///
+/// The shape is a workshop's own, taken from the program whose behaviour our domain follows: an
+/// element of the outline, a shift from one of its ends, how far the row runs, and the type of the
+/// fastener (`TFix`: an element, `BegX`, `Length`, and the fastener's id). A free row across a face
+/// is not this record: it names no element of the outline, and the outline is what an edge anchor is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Fastening {
+    fastener: ItemId,
+    span: FastenSpan,
+}
+
+impl Fastening {
+    /// Creates a fastener row; the caller has already measured it against the panel.
+    pub const fn new(fastener: ItemId, span: FastenSpan) -> Self {
+        Self { fastener, span }
+    }
+
+    /// The catalogue record of the fastener the row is made of.
+    pub const fn fastener(self) -> ItemId {
+        self.fastener
+    }
+
+    /// How much of the end the row runs along.
+    pub const fn span(self) -> FastenSpan {
+        self.span
+    }
+}
+
+/// How much of an end a fastener row runs along.
+///
+/// The three shapes are the three a workshop names: the whole end, a length starting somewhere after
+/// one of its ends, and a run that starts somewhere and stops a clearance short of the other end.
+/// A margin before the end is a fitter's habit — a dowel in the last millimetre of a board splits
+/// it — so the row carries it rather than the edge shrinking.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum FastenSpan {
+    /// From the edge's start to its end.
+    Whole,
+    /// From `inset` after `from` for `length`; the rest of the end stands free.
+    Bounded {
+        /// The end the row is measured from.
+        from: FastenEnd,
+        /// How far from that end the first fastener of the row may sit.
+        inset: Length,
+        /// How far the row runs from there.
+        length: Length,
+    },
+    /// From `inset` after `from` up to `clearance` before the other end.
+    Cleared {
+        /// The end the row is measured from.
+        from: FastenEnd,
+        /// How far from that end the row starts.
+        inset: Length,
+        /// How far the row keeps from the other end.
+        clearance: Length,
+    },
+}
+
+/// The end of an edge a fastener row is measured from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum FastenEnd {
+    /// The edge's own start: vertex `i` for the edge that joins vertex `i` to `i + 1`.
+    Start,
+    /// The edge's far end.
+    Finish,
+}
+
+impl FastenSpan {
+    /// The stretch of an edge `available` long, as the distance of each of its ends from the start.
+    ///
+    /// `None` is a row that cannot be laid on that edge: an inset behind the start, a length that is
+    /// not positive, or a run that reaches past the far end. The numbers are what the card shows and
+    /// what the fastener's pattern is asked for, so one function answers both.
+    pub fn along(self, available: Length) -> Option<(Length, Length)> {
+        let (start, finish) = match self {
+            Self::Whole => (Length::ZERO, available),
+            Self::Bounded { from, inset, length } => {
+                if inset.is_negative() || !length.is_positive() {
+                    return None;
+                }
+                let far = inset.checked_add(length)?;
+                if far > available {
+                    return None;
+                }
+                match from {
+                    FastenEnd::Start => (inset, far),
+                    FastenEnd::Finish => (available.checked_sub(far)?, available.checked_sub(inset)?),
+                }
+            }
+            Self::Cleared { from, inset, clearance } => {
+                if inset.is_negative() || clearance.is_negative() {
+                    return None;
+                }
+                // The row reaches from `inset` off one end to `clearance` off the other, so the two
+                // margins must leave a stretch between them.
+                let high = available.checked_sub(inset)?;
+                if clearance >= high {
+                    return None;
+                }
+                match from {
+                    FastenEnd::Start => (inset, available.checked_sub(clearance)?),
+                    FastenEnd::Finish => (clearance, high),
+                }
+            }
+        };
+        Some((start, finish))
     }
 }
 
@@ -806,6 +972,76 @@ mod tests {
         let MachiningParams::Milling(milling) = decoded else { panic!("a milling decodes as a milling") };
         assert_eq!(milling.cutter(), cutter);
         assert_eq!(milling.offset(), millimetres(1));
+    }
+
+    #[test]
+    fn a_fastener_row_round_trips_with_its_record_and_its_stretch() {
+        let fastener = ItemId::new(21, 3).expect("a fastener");
+        let span = FastenSpan::Bounded { from: FastenEnd::Start, inset: millimetres(37), length: millimetres(200) };
+        let params = MachiningParams::Fasten(Fastening::new(fastener, span));
+        let text = serde_json::to_string(&params).expect("serialize a fastener row");
+        assert!(text.contains("\"kind\":\"fasten\""), "{text}");
+        assert!(text.contains("\"bounded\""), "the stretch is written: {text}");
+        let decoded: MachiningParams = serde_json::from_str(&text).expect("deserialize a fastener row");
+        assert_eq!(decoded, params);
+        let MachiningParams::Fasten(row) = decoded else { panic!("a fastener row decodes as one") };
+        assert_eq!(row.fastener(), fastener);
+        assert_eq!(row.span(), span);
+        assert_eq!(params.kind().id(), "fasten");
+    }
+
+    #[test]
+    fn a_fastener_row_knows_which_stretch_of_an_end_it_covers() {
+        // A 700 mm end, a row 37 mm in from the start for 200 mm: the two ends of the row.
+        let available = millimetres(700);
+        assert_eq!(FastenSpan::Whole.along(available), Some((Length::ZERO, available)));
+        assert_eq!(
+            FastenSpan::Bounded { from: FastenEnd::Start, inset: millimetres(37), length: millimetres(200) }
+                .along(available),
+            Some((millimetres(37), millimetres(237)))
+        );
+        // The same row measured from the far end keeps its length and mirrors its margins.
+        assert_eq!(
+            FastenSpan::Bounded { from: FastenEnd::Finish, inset: millimetres(37), length: millimetres(200) }
+                .along(available),
+            Some((millimetres(463), millimetres(663)))
+        );
+        // A row that runs between two margins.
+        assert_eq!(
+            FastenSpan::Cleared { from: FastenEnd::Start, inset: millimetres(50), clearance: millimetres(50) }
+                .along(available),
+            Some((millimetres(50), millimetres(650)))
+        );
+        assert_eq!(
+            FastenSpan::Cleared { from: FastenEnd::Finish, inset: millimetres(50), clearance: millimetres(50) }
+                .along(available),
+            Some((millimetres(50), millimetres(650)))
+        );
+        // A row that cannot lie on the end answers nothing at all.
+        let too_long =
+            FastenSpan::Bounded { from: FastenEnd::Start, inset: millimetres(600), length: millimetres(200) };
+        assert_eq!(too_long.along(available), None);
+        let backwards = FastenSpan::Bounded { from: FastenEnd::Start, inset: millimetres(-1), length: millimetres(10) };
+        assert_eq!(backwards.along(available), None);
+        let empty = FastenSpan::Bounded { from: FastenEnd::Start, inset: Length::ZERO, length: Length::ZERO };
+        assert_eq!(empty.along(available), None);
+        let squeezed =
+            FastenSpan::Cleared { from: FastenEnd::Start, inset: millimetres(400), clearance: millimetres(400) };
+        assert_eq!(squeezed.along(available), None);
+    }
+
+    #[test]
+    fn the_fasten_descriptor_places_hardware_on_an_edge_and_removes_nothing() {
+        let descriptor = MachiningKind::Fasten.descriptor();
+        assert_eq!(descriptor.category(), MachiningCategory::Fasten);
+        assert_eq!(descriptor.stage(), MachiningStage::Post);
+        let capabilities = descriptor.capabilities();
+        assert!(capabilities.edge() && !capabilities.face(), "a row runs along an end");
+        assert!(!capabilities.through() && !capabilities.blind(), "a row cuts nothing");
+        let default = descriptor.default_params();
+        assert_eq!(default.kind(), MachiningKind::Fasten);
+        let MachiningParams::Fasten(row) = default else { panic!("a new fastener row is one") };
+        assert_eq!(row.span(), FastenSpan::Whole, "a row starts as the whole end");
     }
 
     #[test]

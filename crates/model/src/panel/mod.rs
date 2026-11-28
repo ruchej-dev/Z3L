@@ -30,9 +30,9 @@ pub use geometry::{
 };
 pub use hole::{DerivedHoles, Drilling, Hole, HoleDiagnostic, HoleError, derive_holes};
 pub use machining::{
-    CoreViolation, Cutout, CutoutDepth, CutoutShape, EdgeRef, Groove, GrooveSpan, MACHINING_DESCRIPTORS, Machining,
-    MachiningAnchor, MachiningCapabilities, MachiningCategory, MachiningDescriptor, MachiningKind, MachiningParams,
-    MachiningStage, Milling,
+    CoreViolation, Cutout, CutoutDepth, CutoutShape, EdgeRef, FastenEnd, FastenSpan, Fastening, Groove, GrooveSpan,
+    MACHINING_DESCRIPTORS, Machining, MachiningAnchor, MachiningCapabilities, MachiningCategory, MachiningDescriptor,
+    MachiningKind, MachiningParams, MachiningStage, Milling,
 };
 pub use points::{PointsBoard, PointsError, PointsPlane, PointsRing, board_from_three, ring_from_points};
 

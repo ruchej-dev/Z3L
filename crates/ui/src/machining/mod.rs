@@ -10,6 +10,7 @@
 //! card, kept in a set of open ids here; it is never written to the document.
 
 mod cutout;
+mod fasten;
 mod groove;
 mod milling;
 
@@ -309,6 +310,7 @@ fn machining_kind_label(kind: MachiningKind) -> Message {
         MachiningKind::Cutout => Message::MachiningCutout,
         MachiningKind::Groove => Message::MachiningGroove,
         MachiningKind::Milling => Message::MachiningMilling,
+        MachiningKind::Fasten => Message::MachiningFasten,
     }
 }
 
@@ -318,6 +320,7 @@ fn machining_category_label(category: MachiningCategory) -> Message {
         MachiningCategory::Cut => Message::MachiningCategoryCut,
         MachiningCategory::Slot => Message::MachiningCategorySlot,
         MachiningCategory::Mill => Message::MachiningCategoryMill,
+        MachiningCategory::Fasten => Message::MachiningCategoryFasten,
     }
 }
 
@@ -465,6 +468,10 @@ fn kind_body(ui: &mut Ui, record: &Machining, context: &CardContext<'_>, entry: 
         MachiningParams::Milling(params) => {
             let edited = milling::show(ui, context.panel_id, record.id(), params, context.catalogue);
             BodyEdit { params: edited.params.map(MachiningParams::Milling), edit_contour: false }
+        }
+        MachiningParams::Fasten(params) => {
+            let edited = fasten::show(ui, context.panel_id, record.id(), params, context.catalogue);
+            BodyEdit { params: edited.params.map(MachiningParams::Fasten), edit_contour: false }
         }
     }
 }
@@ -844,6 +851,42 @@ mod tests {
             cutout(sample_cutout_rect(), CutoutDepth::Through),
         );
         assert_eq!(operation_title(&edge, Lang::En), "Cutout · Edge Bottom");
+    }
+
+    #[test]
+    fn a_fastener_row_draws_its_record_and_its_stretch() {
+        use model::{FastenEnd, FastenSpan, Fastening};
+
+        let mut session = session();
+        let fastener = session.catalogue().items().next().expect("a record in the sample directory").id();
+        let mut section = MachiningSection::default();
+        let row = MachiningParams::Fasten(Fastening::new(
+            fastener,
+            FastenSpan::Bounded { from: FastenEnd::Start, inset: mm(37), length: mm(200) },
+        ));
+        let seeded = session
+            .dispatch(
+                MACHINING_ADD_ID,
+                &json(&PanelMachiningAdd {
+                    panel: panel_id(),
+                    anchor: MachiningAnchor::edge(EdgeRef::Rect { edge: EdgeId::new(1).expect("edge") }),
+                    params: row.clone(),
+                })
+                .expect("params"),
+            )
+            .expect("seed the panel with a fastener row");
+        let created = seeded.created_machining_id().expect("created");
+        section.open.insert(created);
+        // The row draws its record, its stretch and its numbers without dispatching anything: the
+        // draft is the document's, and the card only reports an edit a person made.
+        assert!(frame(&session, &mut section).is_empty());
+        assert!(section.open.contains(&created), "an open row stays open while it exists");
+        let panel = session.project().panel(panel_id()).expect("panel");
+        let record = panel.machining().iter().find(|record| record.id() == created).expect("the record");
+        assert_eq!(
+            record.fastening().map(|row| row.span()),
+            Some(FastenSpan::Bounded { from: FastenEnd::Start, inset: mm(37), length: mm(200) })
+        );
     }
 
     #[test]

@@ -113,6 +113,10 @@ impl<'a> CompileMachining<'a> {
                     None => Vec::new(),
                 }
             }
+            // A fastener row removes nothing: the fasteners are placed on the panel and their bores
+            // come from each fastener's own part document (ADR 0150). The record is kept in the
+            // panel's list so the card edits it and the order package counts it.
+            MachiningParams::Fasten(_) => Vec::new(),
         };
         Ok(CompiledMachining::new(descriptor.stage(), effects))
     }

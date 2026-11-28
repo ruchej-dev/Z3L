@@ -51,6 +51,9 @@ pub const fn operation_of(kind: MachiningKind) -> Operation {
         // outline is the contour's own work: the class that admits a shaped outline admits it.
         MachiningKind::Groove => Operation::Grooves,
         MachiningKind::Milling => Operation::Contour,
+        // A fastener row drills: the bores come from the fastener's own part document, so a class
+        // that admits holes admits the line that places them (ADR 0150).
+        MachiningKind::Fasten => Operation::Holes,
     }
 }
 

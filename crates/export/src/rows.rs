@@ -10,10 +10,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use catalog::{Catalogue, StockView};
 use geom::DVec3;
 use model::{
-    ClassCode, Contour, ContourSegment, CutoutDepth, CutoutShape, Extent, FaceSide, Fill, GrooveSpan, Id, ItemId,
-    Level, MachiningParams, Measure, Mount, Nesting, Node, Opening, Panel, PanelGeometry, PanelNominalSize, Placement,
-    Project, PropertyValue, SYSTEM_CLASS, SYSTEM_COMPONENT, SYSTEM_PROTOTYPE_ID, SYSTEM_PROTOTYPE_PARAMETERS,
-    SYSTEM_PROTOTYPE_VERSION, Supply,
+    ClassCode, Contour, ContourSegment, CutoutDepth, CutoutShape, Extent, FaceSide, FastenSpan, Fill, GrooveSpan, Id,
+    ItemId, Level, MachiningParams, Measure, Mount, Nesting, Node, Opening, Panel, PanelGeometry, PanelNominalSize,
+    Placement, Project, PropertyValue, SYSTEM_CLASS, SYSTEM_COMPONENT, SYSTEM_PROTOTYPE_ID,
+    SYSTEM_PROTOTYPE_PARAMETERS, SYSTEM_PROTOTYPE_VERSION, Supply,
 };
 use serde_json::{Value, json};
 use text::Lang;
@@ -589,6 +589,33 @@ fn other_machining_facts(params: &MachiningParams) -> Result<(&'static str, i64,
                 "offset_um": milling.offset().micrometres(),
             });
             // A milling is a through pass, and a through cut writes a zero depth (order-export §…).
+            Ok((params.kind().id(), 0, 0, 0, facts))
+        }
+        // A fastener row is hardware the shop installs, not a cut: the row names the record and the
+        // stretch of the end it runs along, and the positions follow from the record's own rule.
+        MachiningParams::Fasten(fastening) => {
+            let span = match fastening.span() {
+                FastenSpan::Whole => json!("whole"),
+                FastenSpan::Bounded { from, inset, length } => json!({
+                    "kind": "bounded",
+                    "from": from,
+                    "inset_um": inset.micrometres(),
+                    "length_um": length.micrometres(),
+                }),
+                FastenSpan::Cleared { from, inset, clearance } => json!({
+                    "kind": "cleared",
+                    "from": from,
+                    "inset_um": inset.micrometres(),
+                    "clearance_um": clearance.micrometres(),
+                }),
+            };
+            let facts = json!({
+                "fastener": {
+                    "package": fastening.fastener().package(),
+                    "serial": fastening.fastener().serial(),
+                },
+                "span": span,
+            });
             Ok((params.kind().id(), 0, 0, 0, facts))
         }
     }
