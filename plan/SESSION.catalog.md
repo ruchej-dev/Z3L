@@ -7,8 +7,8 @@ goal: a part document is authored once and instantiated everywhere
 steps:
   [ ] starting the task
 
-now: the reader, the resolve and the drawing are in; detach waits on the owner's shape
+now: detach, the drawing and the reader are in; the gate is green, ready for the primary
 blocked: nothing
 run: cargo xtask task O13
-resume: read the session message: the three shapes of catalogue.detach
+resume: merge stream/catalog into dev, add CHANGELOG lines, close O13 with the merged hash
 ```
