@@ -25,9 +25,10 @@
 //!   two airs and each keeps its own wall as its reference (X137);
 //! - Tab moves to the opposite direction, skipping one with no neighbour, and always hands the end
 //!   it walked to the keyboard, lock or no lock;
-//! - Escape returns the direction to the pointer and leaves no trace; the end the pointer names
-//!   takes the keyboard back on the next Tab or pointer move, so a plate is never left that nobody
-//!   can type into;
+//! - Escape returns a direction the maker typed to the pointer, and leaves no trace; the end the
+//!   pointer names takes the keyboard back on the next Tab or pointer move, so a plate is never left
+//!   that nobody can type into. With nothing typed the plate is only holding the keyboard, so the
+//!   key is the tool's and leaves the mode on the first press (ADR 0261, X143);
 //! - the field's menu offers «По центру» / *Centred*, which places the part in the middle of the
 //!   void and yields a computed coordinate.
 //!
