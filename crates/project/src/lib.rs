@@ -1,10 +1,12 @@
-//! The scene file: an envelope around the document, and its atomic writer.
+//! The scene file: an envelope around the document, its container and its atomic writer.
 //!
-//! A saved scene is UTF-8 JSON with the extension in [`EXTENSION`]. The envelope owns the format identity
-//! and its version, carries the serialized [`Project`] as its only payload, and preserves
-//! top-level sections it does not understand so an older build never destroys a newer build's
-//! data. The document keeps its own schema version in [`model`], and that version is the
-//! only one this build reads: a file from any other build is a readable error, never a migration.
+//! A saved scene is one binary container with the extension in [`EXTENSION`]: a header and an entry
+//! table in front of the envelope's JSON and the meshes the document owns ([`container`]). The
+//! envelope owns the format identity and its version, carries the serialized [`Project`] as its only
+//! document payload, and preserves top-level sections it does not understand so an older build never
+//! destroys a newer build's data. The document keeps its own schema version in [`model`], and that
+//! version is the only one this build reads: a file from any other build is a readable error, never a
+//! migration.
 //!
 //! The crate is deliberately below `engine` and `ui`: saving and loading are file operations on
 //! data, and a headless job or the assistant needs them without a window. The contract is
@@ -34,7 +36,10 @@ use serde_json::Value;
 use thiserror::Error;
 use units::Length;
 
+mod assets;
+pub mod container;
 mod part;
+pub use container::{ASSET_PREFIX, Container, ContainerError, DIGEST_CHARS, LAYOUT, MAGIC, SCENE_ENTRY};
 pub use part::{PartError, check_part, parse_part, read_part};
 
 /// The value of the envelope's `format` field.
@@ -51,7 +56,10 @@ pub const FORMAT: &str = "furniture.scene";
 pub const EXTENSION: &str = "z3l";
 
 /// The envelope version this build writes and understands.
-pub const FORMAT_VERSION: u32 = 1;
+///
+/// It versions the framing: the envelope keys and the document key. The container that carries the
+/// envelope has its own layout number ([`LAYOUT`]), and the document its own schema.
+pub const FORMAT_VERSION: u32 = 2;
 
 /// Largest scene file this build reads, so a hostile file cannot force an unbounded allocation.
 pub const MAX_SCENE_BYTES: u64 = 1 << 30;
@@ -95,11 +103,14 @@ pub enum SceneFileError {
         source: io::Error,
     },
     /// The file is larger than this build accepts.
-    #[error("{path} is {bytes} bytes; the limit is {max}")]
+    #[error(
+        "{} is {bytes} bytes; the limit is {max}",
+        path.as_deref().unwrap_or(Path::new("the scene")).display()
+    )]
     TooLarge {
-        /// The path that was read.
-        path: PathBuf,
-        /// The file size on disk.
+        /// The path that was read, when the bytes came from a file.
+        path: Option<PathBuf>,
+        /// The size on disk, or the length of the bytes handed over.
         bytes: u64,
         /// The supported maximum.
         max: u64,
@@ -113,6 +124,9 @@ pub enum SceneFileError {
         #[source]
         source: io::Error,
     },
+    /// The file is not a scene container, or one of its entries is broken.
+    #[error(transparent)]
+    Container(#[from] ContainerError),
     /// The file is not valid JSON for the envelope or the document.
     #[error("invalid scene JSON: {0}")]
     Json(#[from] serde_json::Error),
@@ -142,6 +156,38 @@ pub enum SceneFileError {
         found: String,
         /// The version this build writes.
         supported: u32,
+    },
+    /// A mesh object carries its payload inline instead of naming an asset.
+    #[error("a scene stores a mesh as an asset, not inside the document")]
+    MeshWithoutAsset,
+    /// The document names an asset the container does not carry.
+    #[error("the scene names the asset {digest}, and the file does not carry it")]
+    MissingAsset {
+        /// The digest the document names.
+        digest: String,
+    },
+    /// An asset's bytes do not hash to the name it is stored under.
+    #[error("the asset {digest} does not match its own bytes")]
+    AssetDigestMismatch {
+        /// The digest the document names.
+        digest: String,
+    },
+    /// An asset is not a mesh payload.
+    #[error("the asset {digest} is not a mesh: {source}")]
+    AssetMesh {
+        /// The digest the document names.
+        digest: String,
+        /// Why the bytes are not a mesh.
+        #[source]
+        source: serde_json::Error,
+    },
+    /// A value nested deeper than this walk follows.
+    #[error("the scene nests deeper than {limit} levels at depth {depth}")]
+    TooDeep {
+        /// The depth the walk reached.
+        depth: usize,
+        /// The deepest nesting this build reads.
+        limit: usize,
     },
 }
 
@@ -203,11 +249,28 @@ impl SceneFile {
         self
     }
 
-    /// Parses and checks a scene file's text.
+    /// Parses and checks the bytes of a scene file.
     ///
-    /// The document is validated by its own deserializer; this function checks the
-    /// envelope: the format identity, the framing version and the preserved sections.
-    pub fn parse(text: &str) -> Result<Self, SceneFileError> {
+    /// The container is validated first: its header, its entry table and the assets the envelope
+    /// names. Only then is the envelope read, and the document is validated by its own deserializer.
+    /// This function checks the framing: the format identity, the format version, the schema number
+    /// and the sections it preserves.
+    pub fn parse(bytes: &[u8]) -> Result<Self, SceneFileError> {
+        if bytes.len() as u64 > MAX_SCENE_BYTES {
+            return Err(SceneFileError::TooLarge { path: None, bytes: bytes.len() as u64, max: MAX_SCENE_BYTES });
+        }
+        let container = Container::parse(bytes)?;
+        Self::parse_envelope(&container)
+    }
+
+    /// Parses the envelope entry of a validated container.
+    ///
+    /// The mesh assets are resolved into the document before the document is typed, so a scene whose
+    /// mesh is missing or altered is refused here rather than losing a body (ADR 0096).
+    fn parse_envelope(container: &Container) -> Result<Self, SceneFileError> {
+        let text = std::str::from_utf8(container.scene()).map_err(|_| {
+            SceneFileError::Json(serde::de::Error::custom("the scene container's envelope is not UTF-8"))
+        })?;
         let envelope: Envelope = serde_json::from_str(text)?;
         let Some(format) = envelope.format else {
             return Err(SceneFileError::MissingFormat);
@@ -233,11 +296,8 @@ impl SceneFile {
                 supported: Project::CURRENT_SCHEMA_VERSION,
             });
         }
-        Ok(Self {
-            document: Project::from_value(envelope.document)?,
-            settings: envelope.settings,
-            extra: envelope.extra,
-        })
+        let document = assets::resolve(envelope.document, container)?;
+        Ok(Self { document, settings: envelope.settings, extra: envelope.extra })
     }
 
     /// Reads and parses a scene file from disk.
@@ -245,13 +305,13 @@ impl SceneFile {
         let metadata = fs::metadata(path).map_err(|source| SceneFileError::Read { path: path.to_owned(), source })?;
         if metadata.len() > MAX_SCENE_BYTES {
             return Err(SceneFileError::TooLarge {
-                path: path.to_owned(),
+                path: Some(path.to_owned()),
                 bytes: metadata.len(),
                 max: MAX_SCENE_BYTES,
             });
         }
-        let text = fs::read_to_string(path).map_err(|source| SceneFileError::Read { path: path.to_owned(), source })?;
-        Self::parse(&text)
+        let bytes = fs::read(path).map_err(|source| SceneFileError::Read { path: path.to_owned(), source })?;
+        Self::parse(&bytes)
     }
 
     /// A scene around a document this build built, with no sections it does not understand.
@@ -285,8 +345,12 @@ impl SceneFile {
         &self.extra
     }
 
-    /// Serializes the envelope as pretty JSON with a trailing newline.
-    pub fn to_json(&self) -> Result<String, SceneFileError> {
+    /// Serializes the scene as the bytes of one container file.
+    ///
+    /// The envelope is written as sorted JSON, one key per field, with a trailing newline; every
+    /// baked mesh is lifted out of the document into an asset named by its digest, so two nodes that
+    /// carry the same mesh store it once ([`container`]).
+    pub fn to_bytes(&self) -> Result<Vec<u8>, SceneFileError> {
         let envelope = EnvelopeRef {
             format: FORMAT,
             format_version: FORMAT_VERSION,
@@ -294,9 +358,15 @@ impl SceneFile {
             settings: &self.settings,
             extra: &self.extra,
         };
-        let mut text = serde_json::to_string_pretty(&envelope)?;
+        let mut value = serde_json::to_value(&envelope)?;
+        let assets = assets::lift(&mut value)?;
+        let mut text = serde_json::to_string_pretty(&value)?;
         text.push('\n');
-        Ok(text)
+        let container =
+            assets.into_iter().try_fold(Container::new(text.into_bytes()), |container, (digest, blob)| {
+                container.with_asset(&digest, blob)
+            })?;
+        Ok(container.to_bytes()?)
     }
 
     /// Writes the scene atomically: a temporary sibling is flushed and renamed over the target.
@@ -304,9 +374,9 @@ impl SceneFile {
     /// A failure before the rename leaves the previous file untouched and removes the temporary
     /// file; the target is never truncated before the new content exists.
     pub fn write(&self, path: &Path) -> Result<(), SceneFileError> {
-        let text = self.to_json()?;
+        let bytes = self.to_bytes()?;
         let temp = temp_path(path)?;
-        write_and_rename(&temp, path, text.as_bytes())
+        write_and_rename(&temp, path, &bytes)
     }
 }
 

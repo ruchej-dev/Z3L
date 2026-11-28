@@ -324,7 +324,8 @@ At minimum:
 
 ## 11. Open questions
 
-1. Binary or compressed form of the scene file, once meshes make it large; the JSON envelope is
-   described in [Scene file](scene-file.md).
+1. Whether the scene file ever needs a compressed form; the container and its JSON envelope are
+   described in [Scene file](scene-file.md), and meshes already travel as assets beside the
+   document.
 2. How to synchronise the scene with a real database when the mock file is replaced by one.
 3. Whether the scene should store a snapshot of the material name for the card when the catalogue is unavailable.

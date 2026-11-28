@@ -61,12 +61,12 @@ pub fn read_part(path: &Path) -> Result<SceneFile, PartError> {
     Ok(scene)
 }
 
-/// Parses part-document text that a caller already holds, and checks its contract.
+/// Parses part-document bytes that a caller already holds, and checks its contract.
 ///
 /// The `path` is only what a refusal prints, so a test or an importer may hand over a name it did
 /// not read from disk.
-pub fn parse_part(text: &str, path: &Path) -> Result<SceneFile, PartError> {
-    let scene = SceneFile::parse(text).map_err(PartError::Scene)?;
+pub fn parse_part(bytes: &[u8], path: &Path) -> Result<SceneFile, PartError> {
+    let scene = SceneFile::parse(bytes).map_err(PartError::Scene)?;
     check_part(scene.document(), path)?;
     Ok(scene)
 }

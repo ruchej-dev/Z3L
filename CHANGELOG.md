@@ -57,6 +57,12 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Changed
 
+- A scene is one file: a saved `.z3l` is a container that carries its meshes inside it, so a
+  cabinet with imported hinges is a single file you can copy or mail, and two objects that share
+  a mesh store it once. A scene file written by an earlier build no longer opens: the container
+  is format version 2 and the document carries schema 41, and the recipe scenes that ship with
+  the program were re-saved (K7, ADR 0262).
+
 - A scene file written by an earlier build no longer opens: a node can place a catalogue record, so
   the file carries schema 40 (O13, ADR 0096).
 

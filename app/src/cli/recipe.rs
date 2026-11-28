@@ -364,20 +364,20 @@ mod tests {
     fn a_dry_run_leaves_the_file_untouched() {
         let directory = scratch_dir("cli-recipe-dry");
         let (path, _root, product) = saved(&directory);
-        let before = std::fs::read_to_string(&path).expect("the fixture reads");
+        let before = std::fs::read(&path).expect("the fixture reads");
         let recipe_path = directory.join("build.jsonl");
         std::fs::write(&recipe_path, recipe(product)).expect("the recipe is written");
         let args = RunArgs { scene: path.clone(), commands: recipe_path, out: None, product: None, dry_run: true };
         let lines = perform(&args).expect("the recipe runs");
         assert!(lines.last().is_some_and(|line| line.starts_with("dry run: 3 steps")), "{lines:?}");
-        assert_eq!(std::fs::read_to_string(&path).expect("the fixture still reads"), before, "nothing was written");
+        assert_eq!(std::fs::read(&path).expect("the fixture still reads"), before, "nothing was written");
     }
 
     #[test]
     fn an_out_path_is_written_instead_of_the_scene_read() {
         let directory = scratch_dir("cli-recipe-out");
         let (path, _root, product) = saved(&directory);
-        let before = std::fs::read_to_string(&path).expect("the fixture reads");
+        let before = std::fs::read(&path).expect("the fixture reads");
         let recipe_path = directory.join("build.jsonl");
         std::fs::write(&recipe_path, recipe(product)).expect("the recipe is written");
         let out = directory.join("built.z3l");
@@ -389,7 +389,7 @@ mod tests {
             dry_run: false,
         };
         perform(&args).expect("the recipe runs");
-        assert_eq!(std::fs::read_to_string(&path).expect("the scene still reads"), before, "the input is untouched");
+        assert_eq!(std::fs::read(&path).expect("the scene still reads"), before, "the input is untouched");
         let built = SceneFile::read(&out).expect("the result is a scene");
         assert_eq!(children(built.document(), product), 2);
     }
@@ -398,7 +398,7 @@ mod tests {
     fn a_failing_step_names_its_line_and_writes_nothing() {
         let directory = scratch_dir("cli-recipe-fail");
         let (path, _root, product) = saved(&directory);
-        let before = std::fs::read_to_string(&path).expect("the fixture reads");
+        let before = std::fs::read(&path).expect("the fixture reads");
         let recipe_path = directory.join("build.jsonl");
         let missing = Id::new(9_999).expect("an id");
         let text = format!("{}\n{}\n", panel_line(product, "Side"), panel_line(missing, "Ghost"));
@@ -410,7 +410,7 @@ mod tests {
             message.starts_with("line 2 `panel.create`:"),
             "the sentence names the line and the command: {message}"
         );
-        assert_eq!(std::fs::read_to_string(&path).expect("the scene still reads"), before, "nothing was written");
+        assert_eq!(std::fs::read(&path).expect("the scene still reads"), before, "nothing was written");
     }
 
     #[test]
@@ -443,8 +443,8 @@ mod tests {
             Some(1),
             "the band landed on the panel the name stood for"
         );
-        let saved = std::fs::read_to_string(&path).expect("the scene still reads");
-        assert!(!saved.contains("$ref"), "a saved scene holds ids, not references");
+        let saved = std::fs::read(&path).expect("the scene still reads");
+        assert!(!saved.windows(4).any(|window| window == b"$ref"), "a saved scene holds ids, not references");
     }
 
     #[test]

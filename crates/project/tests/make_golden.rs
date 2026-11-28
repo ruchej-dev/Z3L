@@ -100,6 +100,34 @@ fn scene() -> SceneFile {
             Object::new(id(11), "Cutter", Placement::IDENTITY, Geometry::Constructive(cutter)).into(),
             Object::new(id(4), "Sketch", Placement::IDENTITY, Geometry::Path(drawn)).into(),
             Object::new(id(10), "Union", Placement::IDENTITY, Geometry::Contours(contours)).into(),
+            // A baked mesh is written as an asset the container owns, so the golden carries one and
+            // two nodes that share it: the entry is stored once and both bodies draw it (K7).
+            Object::new(
+                id(16),
+                "Beam",
+                Placement::IDENTITY,
+                Geometry::Mesh(
+                    model::Mesh::cuboid(
+                        [Length::ZERO, Length::ZERO, Length::ZERO],
+                        [millimetres(40), millimetres(20), millimetres(120)],
+                    )
+                    .expect("a beam"),
+                ),
+            )
+            .into(),
+            Object::new(
+                id(17),
+                "Beam mirror",
+                Placement::IDENTITY,
+                Geometry::Mesh(
+                    model::Mesh::cuboid(
+                        [Length::ZERO, Length::ZERO, Length::ZERO],
+                        [millimetres(40), millimetres(20), millimetres(120)],
+                    )
+                    .expect("the same beam"),
+                ),
+            )
+            .into(),
             Object::new(
                 id(5),
                 "Ball",
@@ -254,7 +282,7 @@ fn scene() -> SceneFile {
 #[test]
 #[ignore = "writes the checked-in golden; run it deliberately when the schema changes"]
 fn regenerate_the_golden_file() {
-    let text = scene().to_json().expect("the scene serializes");
+    let bytes = scene().to_bytes().expect("the scene serializes");
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden/scene.z3l");
-    fs::write(&path, text).expect("write the golden file");
+    fs::write(&path, bytes).expect("write the golden file");
 }

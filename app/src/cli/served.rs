@@ -264,14 +264,17 @@ mod tests {
         let directory = scratch_dir("cli-mcp-write");
         let (path, product) = saved(&directory);
         // A newer build's section, which this one must give back unchanged (ADR 0096).
-        let mut text: serde_json::Value =
-            serde_json::from_str(&std::fs::read_to_string(&path).expect("the fixture reads"))
-                .expect("a scene envelope");
-        if let Some(object) = text.as_object_mut() {
+        let bytes = std::fs::read(&path).expect("the fixture reads");
+        let container = project::Container::parse(&bytes).expect("a scene container");
+        let mut envelope: serde_json::Value = serde_json::from_slice(container.scene()).expect("a scene envelope");
+        if let Some(object) = envelope.as_object_mut() {
             object.insert("future_section".to_owned(), json!({"kept": true}));
         }
-        std::fs::write(&path, serde_json::to_string(&text).expect("the envelope serializes"))
-            .expect("the fixture is written");
+        let mut rebuilt = project::Container::new(serde_json::to_vec(&envelope).expect("the envelope serializes"));
+        for (digest, blob) in container.assets() {
+            rebuilt = rebuilt.with_asset(digest, blob.clone()).expect("a digest");
+        }
+        std::fs::write(&path, rebuilt.to_bytes().expect("a container")).expect("the fixture is written");
 
         let (mut session, sink) =
             open(&McpArgs { scene: Some(path.clone()), product: None, attach: false }).expect("the scene serves");
@@ -280,10 +283,11 @@ mod tests {
             .dispatch("node.rename", &json!({"node": product.get(), "name": "Renamed"}))
             .expect("the product is renamed");
         sink.save(session.project()).expect("the writer saves the scene");
-        let written: serde_json::Value =
-            serde_json::from_str(&std::fs::read_to_string(&path).expect("the scene reads back"))
-                .expect("a scene envelope");
-        assert_eq!(written["future_section"], json!({"kept": true}), "the unknown section rode back");
+        let written = std::fs::read(&path).expect("the scene reads back");
+        let written_container = project::Container::parse(&written).expect("a scene container");
+        let written_envelope: serde_json::Value =
+            serde_json::from_slice(written_container.scene()).expect("a scene envelope");
+        assert_eq!(written_envelope["future_section"], json!({"kept": true}), "the unknown section rode back");
         let reread = SceneFile::read(&path).expect("the write is a scene");
         assert_eq!(
             reread.document().container(product).map(model::Container::name),

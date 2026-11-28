@@ -705,3 +705,29 @@ fn the_cabinet_is_offered_a_niche_and_the_write_says_why_it_cannot_rest_there() 
     assert_eq!(client.parts(), json!([]), "and the scene is the one the fixture holds");
     assert_eq!(undone.body["can_undo"], json!(false), "nothing came before the build: {}", undone.body);
 }
+
+/// Rewrites the checked-in recipe scenes into this build's container and schema.
+///
+/// The fixtures are files like any other, and before the first release the format has no past
+/// (ADR 0096): a schema or framing move regenerates them instead of teaching the loader their old
+/// layout. Run it deliberately, then review the diff:
+///
+/// ```sh
+/// cargo test -p app --test scenarios -- --ignored regenerate_the_recipe_scenes
+/// ```
+#[test]
+#[ignore = "rewrites the checked-in recipe scenes when the format changes"]
+fn regenerate_the_recipe_scenes() {
+    for name in ["empty-scene.z3l", "wardrobe-start.z3l"] {
+        let path = fixture(name);
+        let text = std::fs::read_to_string(&path).expect("the fixture reads");
+        let mut envelope: Value = serde_json::from_str(&text).expect("the fixture is an envelope");
+        envelope["format_version"] = json!(project::FORMAT_VERSION);
+        envelope["document"]["schema_version"] = json!(model::Project::CURRENT_SCHEMA_VERSION);
+        let mut written = serde_json::to_string_pretty(&envelope).expect("the envelope serializes");
+        written.push('\n');
+        let bytes = project::Container::new(written.into_bytes()).to_bytes().expect("a scene container");
+        project::SceneFile::parse(&bytes).expect("the regenerated fixture loads");
+        std::fs::write(&path, bytes).expect("the fixture is written");
+    }
+}

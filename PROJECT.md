@@ -143,14 +143,17 @@ Holes are derived from the objects that cause them and are never a panel paramet
 
 ### Scene file
 
-A saved scene is a UTF-8 JSON envelope with the extension `.z3l`: `format` (`furniture.scene`),
-`format_version` for the framing, and one `document` payload that carries its own `schema`. The
-envelope owns the versions, protects unknown top-level sections and lets the document layout change
-without touching the framing. The file holds the scene — objects, camera and light objects, the active
-camera, settings — and never the directory of nomenclature or the part documents it carries, derived
-meshes and holes, diagnostics, undo history,
-selection, viewport state or any order data. Saving is atomic: a temporary file replaces the target
-only after it is complete. See [`docs/domain/scene-file.md`](docs/domain/scene-file.md).
+A saved scene is one container file with the extension `.z3l`: a header and an entry table in front
+of a JSON envelope and the baked meshes the document owns. The envelope holds `format`
+(`furniture.scene`), `format_version` for the framing and one `document` payload that carries its own
+`schema`; a mesh is an asset named by the digest of its own bytes, so a scene keeps its bodies when it
+is copied and two nodes that share a mesh store it once. The envelope owns the versions, protects
+unknown top-level sections and lets the document layout change without touching the framing. The file
+holds the scene — objects, camera and light objects, the active camera, settings — and never the
+directory of nomenclature or the part documents it carries, derived meshes and holes, diagnostics,
+undo history, selection, viewport state or any order data. Saving is atomic: a temporary file replaces
+the target only after it is complete. See
+[`docs/domain/scene-file.md`](docs/domain/scene-file.md).
 
 ## Domain specifications
 

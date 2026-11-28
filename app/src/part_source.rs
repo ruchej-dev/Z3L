@@ -88,10 +88,7 @@ impl PartSource for PackageParts {
             Err(error) => return PartRead::Refused(format!("{} could not be read: {error}", path.display())),
         };
         let hash = ContentHash::of_bytes(&bytes);
-        let Ok(text) = String::from_utf8(bytes) else {
-            return PartRead::Refused(format!("{} is not a part document: it is not UTF-8 text", path.display()));
-        };
-        match project::parse_part(&text, &path) {
+        match project::parse_part(&bytes, &path) {
             Ok(scene) => PartRead::Document { document: Box::new(scene.into_document()), hash },
             Err(refusal) => PartRead::Refused(refusal.to_string()),
         }
@@ -129,13 +126,13 @@ mod tests {
     }
 
     /// A part document on disk: one root container and nothing in it.
-    fn write_part(root: &Path, text: &str) -> PartRef {
+    fn write_part(root: &Path, bytes: &[u8]) -> PartRef {
         let package = root.join(PACKAGES_DIR).join("shop");
         fs::create_dir_all(package.join("parts")).expect("the parts folder");
-        fs::write(package.join("parts").join("hinge.z3l"), text).expect("the part document");
+        fs::write(package.join("parts").join("hinge.z3l"), bytes).expect("the part document");
         PartRef::new(
             PartPath::new("parts/hinge.z3l").expect("a path"),
-            ContentHash::of_bytes(text.as_bytes()),
+            ContentHash::of_bytes(bytes),
             Some(model::Bounds::of_micrometres([0, 0, 0], [35_000, 60_000, 18_000]).expect("a box")),
         )
     }
@@ -148,15 +145,15 @@ mod tests {
         // a scene does and the digest is of the bytes on disk.
         let document = Project::new(Container::new(Id::new(1).expect("id"), "Hinge", Placement::IDENTITY, Vec::new()))
             .expect("a document");
-        let text = SceneFile::new(document).to_json().expect("a document body");
-        let part = write_part(&root, &text);
+        let bytes = SceneFile::new(document).to_bytes().expect("a document body");
+        let part = write_part(&root, &bytes);
 
         let source = PackageParts::at(&root);
         let PartRead::Document { document, hash } = source.read(item, &part) else {
             panic!("the file is there and it is a part document");
         };
         assert_eq!(document.root().name(), "Hinge");
-        assert_eq!(hash, ContentHash::of_bytes(text.as_bytes()));
+        assert_eq!(hash, ContentHash::of_bytes(&bytes));
         assert_eq!(&hash, part.hash(), "the record was linked to this exact file");
     }
 

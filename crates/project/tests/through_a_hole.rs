@@ -148,8 +148,8 @@ fn the_scene_carries_a_ball_through_the_hole_and_no_further_than_a_face() {
     // the temporary file is removed with the test process and never enters the repository.
     let path = scene_path();
     SceneFile::from_document(through_a_hole()).write(&path).expect("the scene is written");
-    let text = std::fs::read_to_string(&path).expect("the scene is readable");
-    let scene = SceneFile::parse(&text).expect("a readable scene");
+    let bytes = std::fs::read(&path).expect("the scene is readable");
+    let scene = SceneFile::parse(&bytes).expect("a readable scene");
     let project = scene.document();
     let ball = ball(project);
     let measured = MoveSettings { snaps: None, ..MoveSettings::default() };

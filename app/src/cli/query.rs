@@ -460,7 +460,7 @@ mod tests {
     fn a_query_reads_the_file_and_never_writes_it() {
         let directory = scratch_dir("cli-query-pure");
         let path = saved(&directory);
-        let before = std::fs::read_to_string(&path).expect("the fixture reads");
+        let before = std::fs::read(&path).expect("the fixture reads");
         for line in [
             vec!["query", &path.display().to_string(), "tree"],
             vec!["query", &path.display().to_string(), "parts"],
@@ -468,6 +468,6 @@ mod tests {
         ] {
             report_of(&line);
         }
-        assert_eq!(std::fs::read_to_string(&path).expect("the fixture still reads"), before, "nothing was written");
+        assert_eq!(std::fs::read(&path).expect("the fixture still reads"), before, "nothing was written");
     }
 }
