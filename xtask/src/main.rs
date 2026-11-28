@@ -108,6 +108,9 @@ const CRATES: &[CrateRule] = &[
     CrateRule { name: "param", layer: 2, forbidden: UI_GPU_DEPS },
     CrateRule { name: "project", layer: 2, forbidden: UI_GPU_DEPS },
     CrateRule { name: "export", layer: 3, forbidden: UI_GPU_DEPS },
+    // The model reader beside the exporter: a foreign file becomes a `model::Mesh` and never a
+    // document, a kernel body or a window (H1).
+    CrateRule { name: "import", layer: 3, forbidden: UI_GPU_DEPS },
     CrateRule { name: "mesh", layer: 3, forbidden: UI_GPU_DEPS },
     CrateRule { name: "scene", layer: 4, forbidden: UI_GPU_DEPS },
     // The final render borrows the shell's device and draws the frame the viewport shows. It sits
