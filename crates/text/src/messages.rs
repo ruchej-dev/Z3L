@@ -580,6 +580,10 @@ messages! {
         "Machining {} blind depth {} is not less than thickness {}.",
         "Глубина {} обработки {} не меньше толщины {}."
     ],
+    DiagCutterMissing = [
+        "Machining {} names cutter {}, which the catalogue no longer carries; the {} offset it was to run at is not cut.",
+        "В обработке {} указана фреза {}, которой нет в каталоге; смещение {} не фрезеруется."
+    ],
     SegmentWithArc = ["Segment {} (arc)", "Сегмент {} (дуга)"],
     SegmentWith = ["Segment {}", "Сегмент {}"],
 

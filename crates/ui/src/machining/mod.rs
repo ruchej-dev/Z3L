@@ -342,7 +342,8 @@ fn anchor_label(anchor: MachiningAnchor, lang: Lang) -> String {
 pub(crate) fn diagnostic_machining(diagnostic: &PanelDiagnostic) -> Option<MachiningId> {
     match diagnostic {
         PanelDiagnostic::MachiningOutsideCore { machining }
-        | PanelDiagnostic::BlindDepthNotLessThanThickness { machining, .. } => Some(*machining),
+        | PanelDiagnostic::BlindDepthNotLessThanThickness { machining, .. }
+        | PanelDiagnostic::MissingCutter { machining, .. } => Some(*machining),
         _ => None,
     }
 }

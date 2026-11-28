@@ -67,6 +67,18 @@ pub enum PanelDiagnostic {
         /// The resolved panel thickness.
         thickness: Length,
     },
+    /// A milling names a cutter the catalogue no longer carries.
+    ///
+    /// The record keeps its numbers and the panel still draws; the cut it describes is the one thing
+    /// that is lost, and the offset the pass was to run at is what the person has to replace.
+    MissingCutter {
+        /// The machining record whose cutter is gone.
+        machining: MachiningId,
+        /// The catalogue record it names.
+        cutter: ItemId,
+        /// The offset the pass was to run at, kept so the report says what was lost.
+        offset: Length,
+    },
 }
 
 /// Resolves the issues of one panel against a catalogue.
@@ -124,6 +136,18 @@ pub fn diagnose_panel(project: &Project, catalog: &Catalogue, panel_id: Id) -> V
     };
 
     for machining in panel.machining() {
+        // A milling is the one operation whose tool the document stores, because the cutter's radius
+        // *is* the radius the cut comes back with. A tool that left the park is a diagnostic that
+        // names it and keeps the record's own numbers (`docs/domain/technology.md` §4).
+        if let Some(milling) = machining.milling()
+            && catalog.tool(milling.cutter()).and_then(|tool| tool.radius()).is_none()
+        {
+            diagnostics.push(PanelDiagnostic::MissingCutter {
+                machining: machining.id(),
+                cutter: milling.cutter(),
+                offset: milling.offset(),
+            });
+        }
         let Some(cutout) = machining.cutout() else {
             continue;
         };
@@ -200,7 +224,7 @@ mod tests {
 
     use model::{
         Contour, CornerBanding, CornerFeature, CornerFeatureKind, CutoutShape, EdgeBanding, EdgeId, FaceSide, ItemId,
-        Placement, RectCorner, RingBanding,
+        MachiningAnchor, MachiningId, MachiningParams, Milling, Placement, Project, RectCorner, RingBanding,
     };
     use testkit::{
         sample_blind_depth, sample_catalog, sample_material_id, sample_panel_thickness, sample_project,
@@ -209,6 +233,52 @@ mod tests {
 
     fn panel_id() -> Id {
         Id::new(2).expect("id")
+    }
+
+    /// A 700 x 500 x 18 mm panel with one milling record naming `cutter` at a 6 mm offset.
+    fn panel_with_milling(cutter: ItemId) -> (Project, MachiningId) {
+        let mut project = sample_project();
+        let milling = Milling::new(
+            cutter,
+            Length::from_millimetres(2).expect("depth"),
+            Length::from_millimetres(6).expect("offset"),
+        );
+        let id = project
+            .add_machining(panel_id(), MachiningAnchor::face(FaceSide::A), MachiningParams::Milling(milling))
+            .expect("a milling on face A");
+        (project, id)
+    }
+
+    /// A catalogue that carries one 6 mm router bit, so the plane it was built from is a park.
+    fn park() -> Catalogue {
+        let millimetres = |value: i64| Length::from_micrometres(value * 1_000);
+        catalog::Starter::new()
+            .router(202, "6 mm straight bit", millimetres(6), millimetres(18))
+            .currency(catalog::Currency::new("RUB", 100).ok())
+            .catalogue()
+            .expect("a park")
+    }
+
+    #[test]
+    fn a_milling_whose_cutter_left_the_park_names_the_tool_and_keeps_its_numbers() {
+        let cutter = ItemId::new(1, 202).expect("cutter id");
+        let (project, machining) = panel_with_milling(cutter);
+        let absent = diagnose_panel(&project, &sample_catalog(), panel_id());
+        assert!(
+            absent.contains(&PanelDiagnostic::MissingCutter {
+                machining,
+                cutter,
+                offset: Length::from_millimetres(6).expect("offset"),
+            }),
+            "a catalogue with no tools answers that the cutter is gone: {absent:?}"
+        );
+
+        let carried = diagnose_panel(&project, &park(), panel_id());
+        assert_eq!(
+            carried,
+            vec![PanelDiagnostic::NoMaterial],
+            "a park that carries the bit reports nothing about the cutter: {carried:?}"
+        );
     }
 
     #[test]

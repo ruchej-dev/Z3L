@@ -1072,6 +1072,9 @@ pub(crate) fn diagnostic_message(diagnostic: &PanelDiagnostic, lang: crate::Lang
         PanelDiagnostic::BlindDepthNotLessThanThickness { machining, depth, thickness } => Cow::Owned(
             Message::DiagBlindDepth.with(lang, [machining.to_string(), depth.to_string(), thickness.to_string()]),
         ),
+        PanelDiagnostic::MissingCutter { machining, cutter, offset } => Cow::Owned(
+            Message::DiagCutterMissing.with(lang, [machining.to_string(), cutter.to_string(), offset.to_string()]),
+        ),
     }
 }
 
@@ -1396,6 +1399,15 @@ mod tests {
                 thickness: Length::from_millimetres(18).expect("thickness"),
             }),
             "Machining 9 blind depth 20 mm is not less than thickness 18 mm."
+        );
+        assert_eq!(
+            diagnostic_message_en(&PanelDiagnostic::MissingCutter {
+                machining: MachiningId::new(9).expect("id"),
+                cutter: ItemId::new(1, 202).expect("cutter"),
+                offset: Length::from_millimetres(6).expect("offset"),
+            }),
+            "Machining 9 names cutter 1-202, which the catalogue no longer carries; \
+             the 6 mm offset it was to run at is not cut."
         );
     }
 
