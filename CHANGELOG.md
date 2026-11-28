@@ -43,3 +43,10 @@ already says what happened; history before this file is `git log --oneline`.
   which the first start writes with the commonest numbers so a shop can edit it; the inspector
   measures by that file, and one this build cannot read is a sentence in the status bar while the
   record's numbers stay (O2, ADR 0259).
+
+### Fixed
+
+- The panel tool no longer traps the maker in it: Escape leaves on the first press when no
+  distance was typed, a typed one returns to the pointer before the next press leaves, and the
+  tool's right-click menu offers *Finish*, so a run of shelves ends without reaching for the cell
+  that armed it (X143, ADR 0261).

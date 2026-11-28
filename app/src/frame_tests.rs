@@ -4033,28 +4033,88 @@ fn the_hand_names_the_count_and_a_zero_gives_it_back() {
 
 #[test]
 fn an_escape_leaves_the_live_row_and_writes_nothing() {
-    // U128: a row that was never clicked into being has no draft to drop. Escape leaves the tool, and
-    // the ghosts it drew wrote nothing — no node, no revision, no undo entry.
+    // U128, X143: a row that was never clicked into being has no draft to drop. The plate took the
+    // keyboard from the pointer but no number was typed, so it is not a promise: one Escape leaves
+    // the tool, and the ghosts it drew wrote nothing — no node, no revision, no undo entry.
     let (mut harness, pointer, _higher) = evenly_harness("frame-fill-row-escape");
     let before = harness.revision();
     harness.hover(pointer);
     harness.settle();
     assert!(harness.app.tabs.active().fill_gizmo.row().is_some(), "the pointer spread a live row");
-    // The low gap's field owns the keyboard while the pointer is near it, and the first Escape is the
-    // field's: it hands the number back to the pointer (ADR 0103). The second is the tool's.
-    harness.press(egui::Key::Escape, egui::Modifiers::NONE);
-    harness.settle();
     harness.press(egui::Key::Escape, egui::Modifiers::NONE);
     harness.settle();
 
     let document = harness.app.tabs.active();
-    assert!(document.editor.fill_arm().is_none(), "Escape leaves the tool");
+    assert!(document.editor.fill_arm().is_none(), "one Escape leaves the tool");
+    assert!(document.distances.is_none(), "and drops the field it took the keyboard in");
     assert_eq!(harness.revision(), before, "a cancelled row writes no revision");
     let product = document.session.active_product().expect("the frame is still open");
     assert!(
         document.session.project().container(product).expect("the frame").children().is_empty(),
         "a cancelled row leaves no node"
     );
+}
+
+#[test]
+fn the_panel_tools_menu_offers_finish_and_the_row_leaves_the_tool() {
+    // X143: the panel cell keeps the tool armed after a board, so a maker who is done needs a way
+    // out that is not the keyboard. The fill's own menu carries it as its last row, and the press
+    // leaves the tool exactly as Escape does: no node, no revision, no undo entry.
+    let (mut harness, pointer, _higher) = evenly_harness("frame-fill-menu-finish");
+    let before = harness.revision();
+    let undo = harness.app.tabs.active().can_undo();
+    harness.hover(pointer);
+    harness.settle();
+    assert!(harness.app.tabs.active().editor.fill_arm().is_some(), "the fill is armed");
+
+    harness.click(pointer, egui::PointerButton::Secondary);
+    let menu = harness.app.tabs.active().menu_rect().expect("a right click opens the operation's menu");
+    let finish = harness
+        .drawn_rects
+        .iter()
+        .find(|(rect, text)| menu.contains_rect(*rect) && *text == Message::FillFinish.text(Lang::En))
+        .map(|(rect, _)| rect.center())
+        .expect("the menu draws the way out");
+
+    harness.click(finish, egui::PointerButton::Primary);
+    let document = harness.app.tabs.active();
+    assert!(document.editor.fill_arm().is_none(), "the row leaves the tool");
+    assert!(document.distances.is_none(), "and takes the plates and the ghost with it");
+    assert!(document.menu_rect().is_none(), "the press closes the menu it was chosen from");
+    assert_eq!(harness.revision(), before, "leaving the tool writes nothing");
+    assert_eq!(document.can_undo(), undo, "and adds no undo entry");
+}
+
+#[test]
+fn a_typed_gap_returns_to_the_pointer_before_escape_leaves_the_panel_tool() {
+    // ADR 0103 keeps its order for a number the maker typed: it is a promise, so the first Escape
+    // gives that direction back and the tool stays armed; the second Escape leaves it, whether or
+    // not the hand moved in between (X143). Nothing was written on either press.
+    let (mut harness, pointer, _higher) = evenly_harness("frame-fill-typed-escape");
+    let before = harness.revision();
+    let undo = harness.app.tabs.active().can_undo();
+    harness.hover(pointer);
+    harness.settle();
+    type_into_field(&mut harness, "80");
+    assert!(
+        harness.app.tabs.active().distances.as_ref().is_some_and(|measured| measured.has_number()),
+        "the typed air is pinned"
+    );
+
+    harness.press(egui::Key::Escape, egui::Modifiers::NONE);
+    harness.settle();
+    let document = harness.app.tabs.active();
+    assert!(document.editor.fill_arm().is_some(), "the typed number goes back to the pointer first");
+    assert!(
+        document.distances.as_ref().is_some_and(|measured| !measured.has_number()),
+        "and the pin is gone, so the hand drives the row again"
+    );
+
+    harness.press(egui::Key::Escape, egui::Modifiers::NONE);
+    harness.settle();
+    assert!(harness.app.tabs.active().editor.fill_arm().is_none(), "the next Escape leaves the tool");
+    assert_eq!(harness.revision(), before, "neither press wrote anything");
+    assert_eq!(harness.app.tabs.active().can_undo(), undo, "and neither added an undo entry");
 }
 
 #[test]

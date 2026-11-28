@@ -1,6 +1,6 @@
 # 0103. One probe serves the niche, the distances and the move
 
-- Status: Accepted; refines 0099 and 0102
+- Status: Accepted; refines 0099 and 0102; the creation tools' Escape order refined by 0261
 - Date: 2026-11-13
 
 ## Context
