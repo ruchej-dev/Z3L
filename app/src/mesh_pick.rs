@@ -155,7 +155,7 @@ mod tests {
         let mut project = sample_project();
         let root = project.root().id();
         let mesh = testkit::cube_mesh(Length::from_millimetres(100).expect("length"));
-        let id = project.add_object(root, "Cube", Placement::IDENTITY, Geometry::Mesh(mesh)).expect("object");
+        let id = project.add_object(root, "Cube", Placement::IDENTITY, Geometry::mesh(mesh)).expect("object");
         (project, id)
     }
 
@@ -222,7 +222,7 @@ mod tests {
         let mesh = Mesh::new(positions, vec![vec![0, 1, 2]]).expect("mesh");
         let mut project = sample_project();
         let root = project.root().id();
-        let object = project.add_object(root, "Behind", Placement::IDENTITY, Geometry::Mesh(mesh)).expect("object");
+        let object = project.add_object(root, "Behind", Placement::IDENTITY, Geometry::mesh(mesh)).expect("object");
 
         assert_eq!(vertex_screen(camera, viewport(), &project, object, 0), None);
         assert_ne!(
@@ -266,7 +266,7 @@ mod tests {
         let mesh = Mesh::new(positions, vec![vec![0, 1, 2]]).expect("mesh");
         let mut project = sample_project();
         let root = project.root().id();
-        let object = project.add_object(root, "Behind", Placement::IDENTITY, Geometry::Mesh(mesh)).expect("object");
+        let object = project.add_object(root, "Behind", Placement::IDENTITY, Geometry::mesh(mesh)).expect("object");
 
         assert_eq!(pick_face(camera, viewport(), &project, object, viewport().center()), None);
     }

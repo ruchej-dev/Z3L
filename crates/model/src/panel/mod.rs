@@ -1401,7 +1401,7 @@ mod tests {
         }
 
         let mesh_id = project
-            .add_object(project.root().id(), "Mesh", Placement::IDENTITY, Geometry::Mesh(box_mesh()))
+            .add_object(project.root().id(), "Mesh", Placement::IDENTITY, Geometry::mesh(box_mesh()))
             .expect("mesh object");
         assert_eq!(
             project.validate_panel_contour(project.root().id(), mesh_id),

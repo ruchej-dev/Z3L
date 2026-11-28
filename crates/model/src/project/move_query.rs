@@ -1791,7 +1791,7 @@ mod tests {
         )
         .expect("a box mesh");
         let root = project.root().id();
-        project.add_object(root, name, placement, crate::Geometry::Mesh(mesh)).expect("an object")
+        project.add_object(root, name, placement, crate::Geometry::mesh(mesh)).expect("an object")
     }
 
     /// A primitive body: a ball of `radius` millimetres, centred on its own frame.
@@ -2084,7 +2084,7 @@ mod tests {
             vec![3, 0, 4, 7],
         ];
         let mesh = Mesh::new(vertices, faces).expect("a box mesh");
-        project.add_object(parent, name, at, Geometry::Mesh(mesh)).expect("a solid body")
+        project.add_object(parent, name, at, Geometry::mesh(mesh)).expect("a solid body")
     }
 
     /// A placement turned `millidegrees` about Z, its origin at `(x, y, z)` millimetres.

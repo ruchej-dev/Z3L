@@ -865,7 +865,7 @@ mod tests {
         let ball = model::Primitive::sphere(millimetres(20), 16, 8).expect("a sphere");
         let sphere = project.add_object(root, "Ball", Placement::IDENTITY, Geometry::Primitive(ball)).expect("a ball");
         let mesh = project
-            .add_object(root, "Baked", Placement::IDENTITY, Geometry::Mesh(testkit::cube_mesh(millimetres(10))))
+            .add_object(root, "Baked", Placement::IDENTITY, Geometry::mesh(testkit::cube_mesh(millimetres(10))))
             .expect("a mesh object");
         let set = Contours::new(vec![
             Path::rectangle([millimetres(0), millimetres(0)], [millimetres(10), millimetres(10)]).expect("a ring"),

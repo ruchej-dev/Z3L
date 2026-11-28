@@ -506,10 +506,11 @@ fn rebase_node_origin(node: Node, strategy: FrameAnchor) -> Result<Node, Project
                     object.set_pivot(pivot);
                     Ok(Node::Object(object))
                 }
-                Geometry::Mesh(mesh) => {
-                    let rebased = rebase_origin_at(mesh.clone(), object.placement(), strategy).map_err(rebase_error)?;
+                Geometry::Mesh(asset) => {
+                    let rebased =
+                        rebase_origin_at(asset.to_mesh(), object.placement(), strategy).map_err(rebase_error)?;
                     let pivot = shift_pivot(pivot, rebased.anchor, id)?;
-                    *object.geometry_mut() = Geometry::Mesh(rebased.content);
+                    *object.geometry_mut() = Geometry::mesh(rebased.content);
                     object.set_placement(rebased.placement);
                     object.set_pivot(pivot);
                     Ok(Node::Object(object))
@@ -897,7 +898,7 @@ mod tests {
                 root,
                 "Brace",
                 Placement::new(DVec3::new(1200.0, -30.0, 25.0), DQuat::from_rotation_z(0.1)).expect("placement"),
-                Geometry::Mesh(box_mesh()),
+                Geometry::mesh(box_mesh()),
             )
             .expect("add an object");
         project

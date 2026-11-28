@@ -185,7 +185,7 @@ fn on_one_face(a: DVec3, b: DVec3, c: DVec3, min: DVec3, max: DVec3) -> bool {
 /// The shape of a geometry payload, or `None` when only the geometry kernel could describe it.
 fn geometry_shape(geometry: &Geometry) -> Option<Shape> {
     match geometry {
-        Geometry::Mesh(mesh) => mesh_shape(mesh),
+        Geometry::Mesh(asset) => mesh_shape(asset.as_mesh()),
         Geometry::Primitive(primitive) => primitive_shape(primitive),
         // A constructive body's faces come from the kernel and a drawn path has no solid yet: neither
         // is this layer's to build, so the caller keeps the box reading.
@@ -400,7 +400,7 @@ mod tests {
         let mut project = empty_project();
         let root = project.root().id();
         let cube = Mesh::cuboid([Length::ZERO; 3], [millimetres(100); 3]).expect("a cube");
-        let block = project.add_object(root, "Block", Placement::IDENTITY, Geometry::Mesh(cube)).expect("a block");
+        let block = project.add_object(root, "Block", Placement::IDENTITY, Geometry::mesh(cube)).expect("a block");
         let shape = super::node_shape(&project, block, DVec3::ZERO, DVec3::splat(100.0)).expect("a mesh is measured");
         assert!(matches!(shape, geom::Shape::Convex(_)), "a box is a hull, so a body inside it is no hidden hole");
         assert_eq!(bounds(&shape), (DVec3::ZERO, DVec3::splat(100.0)));
@@ -408,7 +408,7 @@ mod tests {
         // An L-shaped block: a dent in the outline, so the surface is the answer and not the hull
         // that would fill the dent in.
         let dented = extruded(&[(0.0, 0.0), (100.0, 0.0), (100.0, 40.0), (40.0, 40.0), (40.0, 100.0), (0.0, 100.0)]);
-        let outline = project.add_object(root, "L", Placement::IDENTITY, Geometry::Mesh(dented)).expect("an L");
+        let outline = project.add_object(root, "L", Placement::IDENTITY, Geometry::mesh(dented)).expect("an L");
         let shape = super::node_shape(&project, outline, DVec3::ZERO, DVec3::splat(100.0)).expect("a mesh is measured");
         assert!(matches!(shape, geom::Shape::Mesh { .. }), "a dented body is a surface");
     }
@@ -438,7 +438,7 @@ mod tests {
         // see — in a hole or in the empty corner beside a ball.
         let cube = Mesh::cuboid([Length::ZERO; 3], [millimetres(100); 3]).expect("a cube");
         assert!(
-            super::shape_beyond_box(&Geometry::Mesh(cube), DVec3::ZERO, DVec3::splat(100.0)).is_none(),
+            super::shape_beyond_box(&Geometry::mesh(cube), DVec3::ZERO, DVec3::splat(100.0)).is_none(),
             "a cuboid is its box"
         );
         let ball = Geometry::Primitive(Primitive::sphere(millimetres(50), 16, 8).expect("a ball"));
@@ -448,7 +448,7 @@ mod tests {
         let dented = extruded(&[(0.0, 0.0), (100.0, 0.0), (100.0, 40.0), (40.0, 40.0), (40.0, 100.0), (0.0, 100.0)]);
         assert!(
             matches!(
-                super::shape_beyond_box(&Geometry::Mesh(dented), DVec3::ZERO, DVec3::new(100.0, 100.0, 20.0)),
+                super::shape_beyond_box(&Geometry::mesh(dented), DVec3::ZERO, DVec3::new(100.0, 100.0, 20.0)),
                 Some(geom::Shape::Mesh { .. })
             ),
             "a dent leaves a corner of the box empty"

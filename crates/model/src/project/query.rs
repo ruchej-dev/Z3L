@@ -830,7 +830,7 @@ mod tests {
                 root,
                 "Body",
                 Placement::new(DVec3::new(1000.0, 0.0, 0.0), DQuat::IDENTITY).expect("a placement"),
-                Geometry::Mesh(box_mesh()),
+                Geometry::mesh(box_mesh()),
             )
             .expect("a body joins the root");
         assert_eq!(project.bounds_local(body), Some((DVec3::ZERO, DVec3::new(10.0, 10.0, 10.0))));

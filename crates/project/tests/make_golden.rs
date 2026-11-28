@@ -106,7 +106,7 @@ fn scene() -> SceneFile {
                 id(16),
                 "Beam",
                 Placement::IDENTITY,
-                Geometry::Mesh(
+                Geometry::mesh(
                     model::Mesh::cuboid(
                         [Length::ZERO, Length::ZERO, Length::ZERO],
                         [millimetres(40), millimetres(20), millimetres(120)],
@@ -119,7 +119,7 @@ fn scene() -> SceneFile {
                 id(17),
                 "Beam mirror",
                 Placement::IDENTITY,
-                Geometry::Mesh(
+                Geometry::mesh(
                     model::Mesh::cuboid(
                         [Length::ZERO, Length::ZERO, Length::ZERO],
                         [millimetres(40), millimetres(20), millimetres(120)],

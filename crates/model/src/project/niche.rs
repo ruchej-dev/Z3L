@@ -1937,7 +1937,7 @@ mod tests {
             Mesh::cuboid([Length::ZERO; 3], [millimetres(18), millimetres(560), millimetres(350)]).expect("a block");
         let placement =
             Placement::IDENTITY.with_translation(millimetres(400), Length::ZERO, Length::ZERO).expect("a placement");
-        project.add_object(piece, "Wall", placement, Geometry::Mesh(block)).expect("add a wall");
+        project.add_object(piece, "Wall", placement, Geometry::mesh(block)).expect("add a wall");
         let point = DVec3::new(200.0, 280.0, 100.0);
         let by_box = project.niche(point, Sight::none(), None).expect("the cell under the shelf");
         let by_port =

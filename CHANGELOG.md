@@ -61,7 +61,8 @@ already says what happened; history before this file is `git log --oneline`.
   cabinet with imported hinges is a single file you can copy or mail, and two objects that share
   a mesh store it once. A scene file written by an earlier build no longer opens: the container
   is format version 2 and the document carries schema 41, and the recipe scenes that ship with
-  the program were re-saved (K7, ADR 0262).
+  the program were re-saved. A mesh is held once per scene, so twenty doors that place one imported
+  hinge no longer carry twenty copies of it (K7, K8, ADR 0262, ADR 0263).
 
 - A scene file written by an earlier build no longer opens: a node can place a catalogue record, so
   the file carries schema 40 (O13, ADR 0096).

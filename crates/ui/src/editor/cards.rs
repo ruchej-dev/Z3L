@@ -307,7 +307,7 @@ mod tests {
         let (mut project, product) = sample_product_project();
         let root = project.root().id();
         let cube = project
-            .add_object(root, "Cube", Placement::IDENTITY, Geometry::Mesh(cube_mesh(millimetres(100))))
+            .add_object(root, "Cube", Placement::IDENTITY, Geometry::mesh(cube_mesh(millimetres(100))))
             .expect("the sample project takes a mesh object");
         let panel = project.root().children()[0].id();
         (Session::with_directory(project, sample_catalog()), panel, cube, product)

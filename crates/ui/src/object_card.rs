@@ -374,8 +374,8 @@ fn object_summary(project: &Project, id: Id) -> Option<ObjectSummary> {
             name: object.name().to_owned(),
             kind: Message::PrimitiveBadgeMesh,
             is_mesh: true,
-            vertices: mesh.positions().len(),
-            faces: mesh.faces().len(),
+            vertices: mesh.as_mesh().positions().len(),
+            faces: mesh.as_mesh().faces().len(),
             contour: None,
             path: None,
             height: None,
@@ -1432,7 +1432,7 @@ mod tests {
         let mut project = sample_project();
         let root = project.root().id();
         let mesh = cube_mesh(Length::from_millimetres(100).expect("length"));
-        let id = project.add_object(root, "Cube", Placement::IDENTITY, Geometry::Mesh(mesh)).expect("add object");
+        let id = project.add_object(root, "Cube", Placement::IDENTITY, Geometry::mesh(mesh)).expect("add object");
         (project, id)
     }
 

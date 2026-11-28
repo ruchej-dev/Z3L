@@ -614,10 +614,10 @@ mod tests {
             Mesh::cuboid(half.map(|value| length(-value)), half.map(length)).expect("a box")
         };
         let board = project
-            .add_object(root, "Board", at(DVec3::new(250.0, 10.0, 350.0)), Geometry::Mesh(box_mesh((500, 20, 700))))
+            .add_object(root, "Board", at(DVec3::new(250.0, 10.0, 350.0)), Geometry::mesh(box_mesh((500, 20, 700))))
             .expect("a board");
         let wall = project
-            .add_object(root, "Wall", at(DVec3::new(0.0, 210.0, 350.0)), Geometry::Mesh(box_mesh((3000, 20, 700))))
+            .add_object(root, "Wall", at(DVec3::new(0.0, 210.0, 350.0)), Geometry::mesh(box_mesh((3000, 20, 700))))
             .expect("a wall");
         (project, board, wall)
     }

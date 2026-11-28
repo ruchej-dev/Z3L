@@ -1815,7 +1815,7 @@ mod tests {
         let node = Id::new(2).expect("id");
         session.set_preview_geometry(
             node,
-            Geometry::Mesh(testkit::cube_mesh(Length::from_millimetres(10).expect("10 mm"))),
+            Geometry::mesh(testkit::cube_mesh(Length::from_millimetres(10).expect("10 mm"))),
         );
         assert!(session.drawn_geometry(node).is_some(), "the overlay is what the viewport draws");
 
@@ -4133,7 +4133,7 @@ mod tests {
                 root,
                 "Cube",
                 Placement::IDENTITY,
-                Geometry::Mesh(testkit::cube_mesh(testkit::millimetres(100))),
+                Geometry::mesh(testkit::cube_mesh(testkit::millimetres(100))),
             )
             .expect("a mesh object beside the sample nodes");
         let mut session = Session::with_directory(project, sample_catalog());
@@ -4617,7 +4617,7 @@ mod contact_tests {
                 root,
                 "Block",
                 Placement::IDENTITY.with_translation(millimetres(300), millimetres(80), Length::ZERO).expect("a place"),
-                Geometry::Mesh(block_mesh),
+                Geometry::mesh(block_mesh),
             )
             .expect("add the block");
         (Session::with_directory(project, testkit::sample_catalog()).with_contact(contact), ball)

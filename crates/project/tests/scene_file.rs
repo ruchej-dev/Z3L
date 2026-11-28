@@ -222,13 +222,15 @@ fn a_mesh_the_container_does_not_carry_is_a_readable_refusal() {
 
 #[test]
 fn a_mesh_whose_bytes_moved_is_a_readable_refusal() {
+    // The asset's name is the digest of its own bytes, so bytes that moved under a kept name are a
+    // corrupt container and never a body drawn from something else (ADR 0263).
     let parsed = golden();
     let (digest, _) = parsed.assets().iter().next().expect("the golden carries one mesh");
     let mut rebuilt = Container::new(parsed.scene().to_vec());
     rebuilt = rebuilt.with_asset(digest, b"other bytes".to_vec()).expect("a digest");
     let bytes = rebuilt.to_bytes().expect("a container");
     let refused = SceneFile::parse(&bytes).expect_err("an altered mesh is refused");
-    assert!(matches!(refused, SceneFileError::AssetDigestMismatch { .. }), "error was {refused}");
+    assert!(refused.to_string().contains("does not hash its own bytes"), "the sentence names the gap: {refused}");
 }
 
 #[test]

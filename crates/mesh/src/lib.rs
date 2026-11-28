@@ -518,7 +518,7 @@ impl PanelInputs {
 #[derive(Clone, Debug)]
 enum Payload {
     Panel(Box<PanelInputs>),
-    Mesh(Mesh),
+    Mesh(model::MeshAsset),
     Constructive(Constructive),
     Primitive(Primitive),
     Path(Path),
@@ -927,7 +927,7 @@ impl EvaluationCache {
 
         let (payload, evaluated) = match geometry {
             model::Geometry::Mesh(mesh) => {
-                let data = object_mesh(mesh)?;
+                let data = object_mesh(mesh.as_mesh())?;
                 (Payload::Mesh(mesh.clone()), solid_geometry(data))
             }
             model::Geometry::Constructive(constructive) => {
@@ -1915,7 +1915,7 @@ mod tests {
     fn an_object_is_reused_until_its_payload_changes() {
         let cube = testkit::cube_mesh(millimetres(100));
         let object =
-            Object::new(Id::new(3).expect("id"), "Cube", Placement::IDENTITY, model::Geometry::Mesh(cube.clone()));
+            Object::new(Id::new(3).expect("id"), "Cube", Placement::IDENTITY, model::Geometry::mesh(cube.clone()));
         let mut cache = EvaluationCache::new();
         cache.start();
         let first = evaluated(&mut cache, Revision::ZERO, &object).expect("cube mesh");
@@ -1929,7 +1929,7 @@ mod tests {
         assert!(Arc::ptr_eq(first.body().expect("body"), second.body().expect("body")));
 
         let scaled = testkit::cube_mesh(millimetres(200));
-        let changed = Object::new(object.id(), "Cube", Placement::IDENTITY, model::Geometry::Mesh(scaled));
+        let changed = Object::new(object.id(), "Cube", Placement::IDENTITY, model::Geometry::mesh(scaled));
         cache.start();
         let third =
             evaluated(&mut cache, Revision::ZERO.checked_next().expect("revision"), &changed).expect("cube mesh");
@@ -2170,7 +2170,7 @@ mod tests {
     #[test]
     fn a_cached_mesh_carries_the_box_it_was_measured_with() {
         let cube = testkit::cube_mesh(millimetres(100));
-        let object = Object::new(Id::new(3).expect("id"), "Cube", Placement::IDENTITY, model::Geometry::Mesh(cube));
+        let object = Object::new(Id::new(3).expect("id"), "Cube", Placement::IDENTITY, model::Geometry::mesh(cube));
         let mut cache = EvaluationCache::new();
         cache.start();
         let first = evaluated(&mut cache, Revision::ZERO, &object).expect("cube mesh");

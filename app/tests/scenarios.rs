@@ -720,13 +720,18 @@ fn the_cabinet_is_offered_a_niche_and_the_write_says_why_it_cannot_rest_there() 
 fn regenerate_the_recipe_scenes() {
     for name in ["empty-scene.z3l", "wardrobe-start.z3l"] {
         let path = fixture(name);
-        let text = std::fs::read_to_string(&path).expect("the fixture reads");
-        let mut envelope: Value = serde_json::from_str(&text).expect("the fixture is an envelope");
+        let container = project::Container::parse(&std::fs::read(&path).expect("the fixture reads"))
+            .expect("the fixture is a scene container");
+        let mut envelope: Value = serde_json::from_slice(container.scene()).expect("the fixture is an envelope");
         envelope["format_version"] = json!(project::FORMAT_VERSION);
         envelope["document"]["schema_version"] = json!(model::Project::CURRENT_SCHEMA_VERSION);
         let mut written = serde_json::to_string_pretty(&envelope).expect("the envelope serializes");
         written.push('\n');
-        let bytes = project::Container::new(written.into_bytes()).to_bytes().expect("a scene container");
+        let mut rebuilt = project::Container::new(written.into_bytes());
+        for (digest, blob) in container.assets() {
+            rebuilt = rebuilt.with_asset(digest, blob.clone()).expect("a digest");
+        }
+        let bytes = rebuilt.to_bytes().expect("a scene container");
         project::SceneFile::parse(&bytes).expect("the regenerated fixture loads");
         std::fs::write(&path, bytes).expect("the fixture is written");
     }

@@ -42,7 +42,7 @@ fn cube_project() -> (Project, Id) {
     let mut project = sample_project();
     let root = project.root().id();
     let mesh = cube_mesh(Length::from_millimetres(100).expect("length"));
-    let id = project.add_object(root, "Cube", Placement::IDENTITY, Geometry::Mesh(mesh)).expect("add object");
+    let id = project.add_object(root, "Cube", Placement::IDENTITY, Geometry::mesh(mesh)).expect("add object");
     (project, id)
 }
 

@@ -1179,10 +1179,10 @@ fn board_beside_a_wall() -> (model::Project, Id) {
         model::Mesh::cuboid(half.map(|value| mm(-value)), half.map(mm)).expect("a box")
     };
     let board = project
-        .add_object(root_id, "Board", place(250, 10, 350), model::Geometry::Mesh(cuboid((500, 20, 700))))
+        .add_object(root_id, "Board", place(250, 10, 350), model::Geometry::mesh(cuboid((500, 20, 700))))
         .expect("a board");
     project
-        .add_object(root_id, "Wall", place(0, 210, 350), model::Geometry::Mesh(cuboid((3000, 20, 700))))
+        .add_object(root_id, "Wall", place(0, 210, 350), model::Geometry::mesh(cuboid((3000, 20, 700))))
         .expect("a wall");
     (project, board)
 }

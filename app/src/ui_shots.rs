@@ -759,7 +759,7 @@ fn the_snap_marker_is_painted_on_the_end_of_the_preview() {
     let raised = model::Placement::new(geom::DVec3::new(420.0, -320.0, 320.0), model::Placement::IDENTITY.rotation())
         .expect("a place above the plane");
     project
-        .add_object(root, "Raised", raised, model::Geometry::Mesh(testkit::cube_mesh(testkit::millimetres(120))))
+        .add_object(root, "Raised", raised, model::Geometry::mesh(testkit::cube_mesh(testkit::millimetres(120))))
         .expect("a block above the plane");
     let session = engine::Session::with_directory(project, testkit::sample_catalog());
     let mut app = App::test_app(&ctx, Some(render_state.clone()), workspace, Settings::default(), session)
@@ -878,7 +878,7 @@ fn the_sketch_on_a_face_plane_is_painted_offscreen() {
     let raised = model::Placement::new(geom::DVec3::new(420.0, -320.0, 320.0), model::Placement::IDENTITY.rotation())
         .expect("a place above the floor");
     project
-        .add_object(root, "Raised", raised, model::Geometry::Mesh(testkit::cube_mesh(testkit::millimetres(120))))
+        .add_object(root, "Raised", raised, model::Geometry::mesh(testkit::cube_mesh(testkit::millimetres(120))))
         .expect("a block above the floor");
     let session = engine::Session::with_directory(project, testkit::sample_catalog());
     let mut settings = Settings::default();

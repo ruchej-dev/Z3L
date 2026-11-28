@@ -1987,7 +1987,7 @@ mod tests {
         let mut project = sample_project();
         let root = project.root().id();
         let mesh = testkit::cube_mesh(millimetres(100));
-        let object = project.add_object(root, "Cube", Placement::IDENTITY, Geometry::Mesh(mesh)).expect("object");
+        let object = project.add_object(root, "Cube", Placement::IDENTITY, Geometry::mesh(mesh)).expect("object");
         if !code.is_empty() {
             project
                 .set_property(object, SYSTEM_CLASS, PropertyValue::class(code.parse().expect("class code")))

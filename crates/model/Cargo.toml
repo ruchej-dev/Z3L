@@ -15,6 +15,8 @@ text = { workspace = true }
 units = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+# The digest that names a mesh asset: SHA-256 over the model's own payload bytes (ADR 0263).
+sha2 = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]

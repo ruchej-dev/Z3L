@@ -36,7 +36,7 @@ use thiserror::Error;
 pub const MAGIC: [u8; 8] = *b"Z3LSCENE";
 
 /// The container layout this build writes and reads.
-pub const LAYOUT: u8 = 1;
+pub const LAYOUT: u8 = 2;
 
 /// The name of the entry that carries the envelope.
 pub const SCENE_ENTRY: &str = "scene.json";
@@ -127,6 +127,12 @@ pub enum ContainerError {
     #[error("`{name}` is not an asset entry")]
     BadAssetName {
         /// The name that is not an asset.
+        name: String,
+    },
+    /// An asset's bytes do not hash to the name it is stored under.
+    #[error("`{name}` does not hash its own bytes")]
+    AssetDigest {
+        /// The entry whose bytes and name disagree.
         name: String,
     },
 }
@@ -231,6 +237,11 @@ impl Container {
             let Some(digest) = digest else {
                 return Err(ContainerError::BadAssetName { name: name.to_owned() });
             };
+            // The name is the digest of the bytes it labels: an asset whose content moved is a
+            // different asset, never a silent change under the name a document refers to.
+            if model::AssetHash::of_bytes(blob).to_string() != digest {
+                return Err(ContainerError::AssetDigest { name: name.to_owned() });
+            }
             assets.insert(digest.to_owned(), blob.to_vec());
         }
         Ok(Self { scene: scene.to_vec(), assets })
@@ -347,7 +358,10 @@ fn read_u64(bytes: &[u8], at: usize) -> Option<u64> {
 mod tests {
     use super::*;
 
-    const DIGEST: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    /// The digest a test asset is named by: the SHA-256 of the bytes it carries.
+    fn digest_of(bytes: &[u8]) -> String {
+        model::AssetHash::of_bytes(bytes).to_string()
+    }
 
     fn scene(text: &str) -> Container {
         Container::new(text.as_bytes().to_vec())
@@ -355,18 +369,22 @@ mod tests {
 
     #[test]
     fn a_container_round_trips_the_envelope_and_its_assets() {
-        let one = scene("{\"format\":\"furniture.scene\"}").with_asset(DIGEST, b"mesh bytes".to_vec()).expect("digest");
+        let blob = b"mesh bytes".to_vec();
+        let one =
+            scene("{\"format\":\"furniture.scene\"}").with_asset(&digest_of(&blob), blob.clone()).expect("digest");
         let bytes = one.to_bytes().expect("a container writes");
         let read = Container::parse(&bytes).expect("the container reads");
         assert_eq!(read, one);
         assert_eq!(read.scene(), b"{\"format\":\"furniture.scene\"}");
-        assert_eq!(read.asset(DIGEST), Some(b"mesh bytes".as_slice()));
+        assert_eq!(read.asset(&digest_of(&blob)), Some(blob.as_slice()));
         assert_eq!(read.to_bytes().expect("a save gives the same bytes"), one.to_bytes().expect("again"));
     }
 
     #[test]
     fn the_layout_is_the_header_the_table_and_then_the_blobs() {
-        let one = scene("scene").with_asset(DIGEST, b"blob".to_vec()).expect("digest");
+        let blob = b"blob".to_vec();
+        let digest = digest_of(&blob);
+        let one = scene("scene").with_asset(&digest, blob.clone()).expect("digest");
         let bytes = one.to_bytes().expect("a container writes");
         assert_eq!(bytes.get(..8), Some(MAGIC.as_slice()));
         assert_eq!(bytes.get(8), Some(&LAYOUT));
@@ -407,7 +425,8 @@ mod tests {
 
     #[test]
     fn a_truncated_container_is_a_readable_refusal_at_every_length() {
-        let bytes = scene("the envelope").with_asset(DIGEST, b"the blob".to_vec()).expect("digest").to_bytes();
+        let blob = b"the blob".to_vec();
+        let bytes = scene("the envelope").with_asset(&digest_of(&blob), blob).expect("digest").to_bytes();
         let bytes = bytes.expect("a container writes");
         for length in 0..bytes.len() {
             let refused = Container::parse(bytes.get(..length).unwrap_or_default());
@@ -418,7 +437,8 @@ mod tests {
 
     #[test]
     fn the_entry_table_cannot_claim_bytes_the_file_does_not_hold() {
-        let one = scene("scene").with_asset(DIGEST, b"blob".to_vec()).expect("digest");
+        let blob = b"blob".to_vec();
+        let one = scene("scene").with_asset(&digest_of(&blob), blob).expect("digest");
         let mut bytes = one.to_bytes().expect("a container");
         // The envelope's own length is the first blob's; make it claim one byte too many.
         let length_at = HEADER_BYTES + 2 + SCENE_ENTRY.len() + 8;
@@ -449,7 +469,8 @@ mod tests {
 
     #[test]
     fn an_asset_name_must_be_a_lowercase_sha256_digest() {
-        let one = scene("scene").with_asset(DIGEST, b"blob".to_vec()).expect("digest");
+        let blob = b"blob".to_vec();
+        let one = scene("scene").with_asset(&digest_of(&blob), blob).expect("digest");
         let mut bytes = one.to_bytes().expect("a container");
         let at = HEADER_BYTES + (2 + SCENE_ENTRY.len() + 16) + 2 + ASSET_PREFIX.len();
         if let Some(field) = bytes.get_mut(at) {
@@ -479,8 +500,10 @@ mod tests {
 
     #[test]
     fn two_meshes_of_one_digest_are_one_entry() {
-        let one = scene("scene").with_asset(DIGEST, b"blob".to_vec()).expect("digest");
-        let two = one.clone().with_asset(DIGEST, b"blob".to_vec()).expect("the same digest");
+        let blob = b"blob".to_vec();
+        let digest = digest_of(&blob);
+        let one = scene("scene").with_asset(&digest, blob.clone()).expect("digest");
+        let two = one.clone().with_asset(&digest, blob).expect("the same digest");
         assert_eq!(two.to_bytes().expect("a container"), one.to_bytes().expect("a container"));
         assert_eq!(two.assets().len(), 1);
     }

@@ -196,8 +196,8 @@ pub(crate) fn panel_bounds(children: &[Node], parent: Placement, depth: u32) -> 
 /// The local bounding box of an object's geometry, in millimetres.
 pub(crate) fn object_bounds_mm(geometry: &Geometry) -> Option<(DVec3, DVec3)> {
     match geometry {
-        Geometry::Mesh(mesh) => {
-            let (min, max) = mesh.bounds_micrometres();
+        Geometry::Mesh(asset) => {
+            let (min, max) = asset.as_mesh().bounds_micrometres();
             let to_point = |values: [i64; 3]| {
                 DVec3::new(values[0] as f64 / 1000.0, values[1] as f64 / 1000.0, values[2] as f64 / 1000.0)
             };
@@ -381,7 +381,7 @@ mod tests {
                 drawer,
                 "Bracket",
                 Placement::IDENTITY,
-                Geometry::Mesh(crate::testing::cube_mesh(Length::from_millimetres(20).expect("size"))),
+                Geometry::mesh(crate::testing::cube_mesh(Length::from_millimetres(20).expect("size"))),
             )
             .expect("add a geometry object");
 

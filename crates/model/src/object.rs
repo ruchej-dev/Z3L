@@ -11,8 +11,9 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use units::Length;
 
+use crate::asset::AssetHash;
 use crate::contour::{Contour, ContourError, MAX_CONTOUR_COORDINATE, Path, PathError};
-use crate::mesh::Mesh;
+use crate::mesh::{Mesh, MeshAsset};
 use crate::primitive::Primitive;
 use crate::{DecorMapping, Id, MaterialRef, PivotLocal, Placement, Properties, PropertyError, PropertyValue};
 
@@ -730,8 +731,8 @@ fn validate_holes(holes: &[Path]) -> Result<(), ConstructiveError> {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Geometry {
-    /// A baked mesh, edited directly.
-    Mesh(Mesh),
+    /// A baked mesh, named by the asset the scene stores it as.
+    Mesh(MeshAsset),
     /// A contour and its feature history; the mesh is derived.
     Constructive(Constructive),
     /// A primitive shape and its parameters; the mesh is derived.
@@ -743,20 +744,40 @@ pub enum Geometry {
 }
 
 impl Geometry {
+    /// A baked mesh, stored as the asset the scene names by its digest.
+    pub fn mesh(mesh: Mesh) -> Self {
+        Self::Mesh(MeshAsset::new(mesh))
+    }
+
     /// The mesh, when the payload is a baked mesh.
-    pub const fn as_mesh(&self) -> Option<&Mesh> {
+    pub fn as_mesh(&self) -> Option<&Mesh> {
         match self {
-            Self::Mesh(mesh) => Some(mesh),
+            Self::Mesh(asset) => Some(asset.as_mesh()),
             Self::Constructive(_) | Self::Primitive(_) | Self::Path(_) | Self::Contours(_) => None,
         }
     }
 
-    /// The mesh for mutation, when the payload is a baked mesh.
-    pub const fn as_mesh_mut(&mut self) -> Option<&mut Mesh> {
+    /// The asset a baked mesh is stored as, when the payload is one.
+    pub const fn as_mesh_asset(&self) -> Option<&MeshAsset> {
         match self {
-            Self::Mesh(mesh) => Some(mesh),
+            Self::Mesh(asset) => Some(asset),
             Self::Constructive(_) | Self::Primitive(_) | Self::Path(_) | Self::Contours(_) => None,
         }
+    }
+
+    /// Replaces a baked mesh with one named by its own bytes, and does nothing to any other payload.
+    ///
+    /// A mesh is content-addressed: an edit builds a new asset instead of changing the one another
+    /// node may still name, so two nodes that shared a mesh become two ([`MeshAsset`]).
+    pub fn set_mesh(&mut self, mesh: Mesh) {
+        if matches!(self, Self::Mesh(_)) {
+            *self = Self::Mesh(MeshAsset::new(mesh));
+        }
+    }
+
+    /// The digest a baked mesh is stored under, when the payload is one.
+    pub fn mesh_hash(&self) -> Option<AssetHash> {
+        self.as_mesh_asset().map(MeshAsset::hash)
     }
 
     /// The feature history, when the payload is constructive.
@@ -1547,7 +1568,7 @@ mod tests {
         assert_eq!(Geometry::Path(path.clone()).profile(), Some(&path), "a drawing is its own profile");
         let body = Constructive::extrude(path.clone(), millimetres(18)).expect("a body");
         assert_eq!(Geometry::Constructive(body).profile(), Some(&path), "a body owns the profile it grew from");
-        let mesh = Geometry::Mesh(box_mesh());
+        let mesh = Geometry::mesh(box_mesh());
         assert_eq!(mesh.profile(), None, "a baked mesh draws no chain");
         let sphere = Primitive::sphere(millimetres(20), 16, 8).expect("a sphere");
         assert_eq!(Geometry::Primitive(sphere).profile(), None, "a primitive draws no chain");

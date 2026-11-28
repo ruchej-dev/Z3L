@@ -131,7 +131,7 @@ mod tests {
         let mut project = sample_project();
         let root = project.root().id();
         let mesh = cube_mesh(millimetres(100));
-        let id = project.add_object(root, "Cube", Placement::IDENTITY, Geometry::Mesh(mesh)).expect("object");
+        let id = project.add_object(root, "Cube", Placement::IDENTITY, Geometry::mesh(mesh)).expect("object");
         (Session::with_directory(project, sample_catalog()), id)
     }
 

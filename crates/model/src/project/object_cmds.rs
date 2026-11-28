@@ -352,7 +352,7 @@ impl Project {
         if !matches!(object.geometry(), Geometry::Constructive(_) | Geometry::Primitive(_)) {
             return Err(ProjectError::NotDerivedObject { id });
         }
-        *object.geometry_mut() = Geometry::Mesh(mesh);
+        *object.geometry_mut() = Geometry::mesh(mesh);
         self.revision = next_revision;
         Ok(next_revision)
     }
@@ -374,7 +374,9 @@ impl Project {
         let Some(object) = node.as_object_mut() else {
             return Err(ProjectError::NotAMeshObject { id });
         };
-        let Some(mesh) = object.geometry_mut().as_mesh_mut() else {
+        // A mesh is content-addressed, so the edit works on a copy and lands as a new asset: a node
+        // that shared its mesh with another keeps that one byte for byte (copy on write).
+        let Some(mut mesh) = object.geometry().as_mesh().cloned() else {
             return Err(ProjectError::NotAMeshObject { id });
         };
         let count = mesh.positions().len();
@@ -395,6 +397,7 @@ impl Project {
         for (index, position) in resolved {
             mesh.set_position(index, position)?;
         }
+        *object.geometry_mut() = Geometry::mesh(mesh);
         self.revision = next_revision;
         Ok(next_revision)
     }

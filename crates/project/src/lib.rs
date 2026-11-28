@@ -178,8 +178,7 @@ pub enum SceneFileError {
         /// The digest the document names.
         digest: String,
         /// Why the bytes are not a mesh.
-        #[source]
-        source: serde_json::Error,
+        source: model::MeshError,
     },
     /// A value nested deeper than this walk follows.
     #[error("the scene nests deeper than {limit} levels at depth {depth}")]
@@ -348,8 +347,8 @@ impl SceneFile {
     /// Serializes the scene as the bytes of one container file.
     ///
     /// The envelope is written as sorted JSON, one key per field, with a trailing newline; every
-    /// baked mesh is lifted out of the document into an asset named by its digest, so two nodes that
-    /// carry the same mesh store it once ([`container`]).
+    /// baked mesh's payload becomes an entry named by its digest, so two nodes that carry the same
+    /// mesh store it once and the document names it ([`container`]).
     pub fn to_bytes(&self) -> Result<Vec<u8>, SceneFileError> {
         let envelope = EnvelopeRef {
             format: FORMAT,
@@ -359,11 +358,11 @@ impl SceneFile {
             extra: &self.extra,
         };
         let mut value = serde_json::to_value(&envelope)?;
-        let assets = assets::lift(&mut value)?;
+        assets::strip(&mut value)?;
         let mut text = serde_json::to_string_pretty(&value)?;
         text.push('\n');
-        let container =
-            assets.into_iter().try_fold(Container::new(text.into_bytes()), |container, (digest, blob)| {
+        let container = assets::of_document(&self.document)
+            .try_fold(Container::new(text.into_bytes()), |container, (digest, blob)| {
                 container.with_asset(&digest, blob)
             })?;
         Ok(container.to_bytes()?)

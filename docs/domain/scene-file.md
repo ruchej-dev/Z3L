@@ -43,7 +43,7 @@ A scene file is a binary container with the extension `.z3l`:
 
 ```text
 +0   magic      8 bytes  "Z3LSCENE"
-+8   layout     1 byte   the container layout version, 1
++8   layout     1 byte   the container layout version, 2
 +9   entries    4 bytes  u32, little-endian
 +13  table      per entry: u16 name length, the name as UTF-8, u64 offset, u64 length
      blobs      the entries themselves, in table order, to the end of the file
@@ -53,7 +53,8 @@ A scene file is a binary container with the extension `.z3l`:
   gap, and the last one ends at the end of the file. A foreign or truncated file is a readable
   refusal at the first check it fails.
 - A name is either `scene.json` or `assets/<digest>`, where the digest is the SHA-256 of the entry's
-  own bytes in lowercase hexadecimal. Anything else is refused by name.
+  own bytes in lowercase hexadecimal. An asset whose bytes do not hash to its name is a corrupt
+  container, and a name that is neither is refused.
 - There is no compression, no alignment and no native endianness: the same file opens on Windows,
   Linux and macOS, and reading it needs no C code.
 
@@ -90,6 +91,9 @@ The `scene.json` entry is the envelope:
   file has; cameras and lights are nodes inside it, not a second section
   ([0036](../decisions/0036-cameras-and-lights-are-scene-objects.md)).
 - JSON keys are written sorted, so the same document always yields the same envelope bytes.
+- A baked mesh's geometry names the asset that holds it — `{"kind": "mesh", "asset": "<digest>"}` —
+  and never carries its vertices: the payload is the `assets/<digest>` entry, the model's own binary
+  form, named by its digest ([0263](../decisions/0263-a-mesh-is-an-asset-the-scene-names.md)).
 - The three numbers are independent: a change to the container bumps `layout`; a change to the
   envelope bumps `format_version`; a change to the document layout bumps `schema`.
 - `project` implements the container, the envelope and the atomic writer; check its golden under
@@ -108,7 +112,9 @@ The `scene.json` entry is the envelope:
   [0054](../decisions/0054-a-primitive-keeps-the-parameters-that-built-it.md));
 - the baked meshes themselves, each stored once in the container's `assets/` and named by the digest
   of its own bytes, so two nodes that carry one mesh share one entry and a copied scene keeps its
-  bodies;
+  bodies. The payload is the model's binary form — a magic, a version, the two counts, then every
+  position as three `i64` micrometres and every face as its `u32` indices — so one mesh has exactly
+  one spelling and its digest does not depend on a serializer;
 - camera and light parameters, and the active camera;
 - scene settings: the factory's numbers (today the overlay lap) and, later, world ambient and render
   settings;
@@ -142,9 +148,10 @@ The `scene.json` entry is the envelope:
 4. Refuse a document `schema` that is not the current one (section 7). The document's own reader
    makes this check before it parses a single field, so the envelope and any other door into a
    document answer with the same sentence.
-5. Resolve the mesh assets: each `{"kind": "mesh", "asset": "<digest>"}` is replaced by the bytes of
-   the entry that names it. A reference the file does not carry, bytes that do not hash to their
-   name, and a mesh written inline are readable refusals, never a body that silently disappears.
+5. Resolve the mesh assets: each `{"kind": "mesh", "asset": "<digest>"}` is given the payload of the
+   entry that names it, decoded by the model's own reader. A reference the file does not carry,
+   bytes that do not hash to their name, and a mesh written inline are readable refusals, never a
+   body that silently disappears.
 6. Validate the document: ids, placements, `pivot_local` offsets, finite values, mesh and feature
    limits.
 7. Resolve materials and banding against the catalogue; a missing material is a diagnostic, never a
@@ -168,8 +175,9 @@ Rules:
 - Writing is atomic: the new bytes go to `<name>.z3l.tmp` in the target directory, are flushed, and
   are renamed over `<name>.z3l`. A failure at any point leaves the previous file intact; the file is
   never truncated before the new content exists.
-- Every baked mesh is lifted out of the document into an asset named by the digest of its own bytes.
-  Two nodes that carry one mesh write one entry; a mesh entry no node references is dropped.
+- Every baked mesh the document names is written as an asset named by the digest of its own bytes,
+  and the document keeps only the name. Two nodes that carry one mesh write one entry; an asset no
+  node names any more is not written.
 - Only the container, the envelope and the document are written. Derived geometry is not recomputed
   into the file; `last_known_*` fallbacks are refreshed from the catalogue when a material resolves
   ([document.md](document.md) §8).
@@ -189,8 +197,8 @@ field an earlier layout used and no golden file for an older schema. The tree ca
 one loader, one golden, one error.
 
 - Bump `document.schema` when the document layout changes; bump `format_version` when the envelope
-  or the container framing changes; bump the container's `layout` when the header or the entry table
-  changes.
+  or the container framing changes; bump the container's `layout` when the header, the entry table
+  or an asset's payload form changes.
 - A `schema` that is not the current one — older or newer — is one readable error that names both
   numbers. It is never a partial load and never a second code path.
 - The number is read before the body is parsed: the document is read into a value, the number is
@@ -230,8 +238,10 @@ At minimum:
 - the golden file for the current schema loads and re-saves to the same bytes;
 - a truncated container, a foreign file, an entry table that claims bytes the file does not hold and
   a name that is neither the envelope nor an asset are readable refusals;
-- a mesh is one asset no matter how many nodes carry it, a mesh entry the document does not name is
-  dropped, and a missing or altered asset is a refusal naming the digest;
+- a mesh is one asset no matter how many nodes carry it, an asset the document does not name is not
+  written, and a missing or altered asset is a refusal naming the digest;
+- a mesh asset's bytes round-trip the mesh, and a payload that is cut short, carries another version
+  or another magic, or has trailing bytes is a readable refusal;
 - a round trip of a scene with a container, a panel, a geometry object, a camera and a light;
 - an unknown top-level section survives a load and save cycle;
 - an unknown field inside `document` is a readable error;

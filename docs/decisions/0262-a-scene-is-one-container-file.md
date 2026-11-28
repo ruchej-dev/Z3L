@@ -1,7 +1,8 @@
 # 0262. A scene is one container file, and a baked mesh is an asset inside it
 
-- Status: Accepted; governs the scene file's framing (`crates/project`), the mesh's file form and
-  the schema rule of ADR 0096
+- Status: Accepted; governs the scene file's framing (`crates/project`) and the schema rule of ADR
+  0096. The mesh payload and the document's reference are superseded by
+  [0263](0263-a-mesh-is-an-asset-the-scene-names.md)
 - Date: 2026-11-28
 
 ## Context
@@ -47,7 +48,8 @@ form, and whether assets — textures and imported meshes — get a section or s
   `{"kind": "mesh", "asset": "<digest>"}`. Writing lifts every mesh out of the document into an
   asset, so two nodes that carry one mesh write one entry; reading resolves each reference back into
   a mesh and refuses a reference the container does not carry, bytes that do not hash to their name,
-  or a mesh written inline.
+  or a mesh written inline. *(Superseded by 0263: the payload is the model's own bytes and the
+  document holds the mesh once, shared.)*
 - **No compression and no alignment.** The format does not depend on a compression crate, on native
   endianness or on a platform allocator, so the same file opens on Windows, Linux and macOS and the
   build stays free of C code.

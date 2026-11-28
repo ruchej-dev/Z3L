@@ -478,7 +478,7 @@ mod tests {
         assert_eq!(body.centre, DVec2::new(25.0, 25.0), "the arrow stands on the ring's bounds centre");
 
         let mesh = testkit::cube_mesh(millimetres(10));
-        let baked = project.add_object(root, "Baked", Placement::IDENTITY, Geometry::Mesh(mesh)).expect("mesh");
+        let baked = project.add_object(root, "Baked", Placement::IDENTITY, Geometry::mesh(mesh)).expect("mesh");
         assert!(Body::read(&project, baked).is_none(), "a baked mesh has no profile to pull");
     }
 
