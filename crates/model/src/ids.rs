@@ -218,6 +218,10 @@ pub struct ItemId {
 }
 
 impl ItemId {
+    /// The first record of the first package; a new operation may start here, and the catalogue may
+    /// or may not carry it.
+    pub const FIRST: Self = Self { package: 1, serial: 1 };
+
     /// Creates an id from a package number and a serial inside that package.
     ///
     /// Both are non-zero: a package is registered with a number of its own and its records start

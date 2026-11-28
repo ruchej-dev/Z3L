@@ -854,10 +854,18 @@ pub(super) fn validate_panel_banding(panel: &Panel) -> Result<(), ProjectError> 
 
 fn validate_panel_machining(panel: &Panel, geometry: &PanelGeometry) -> Result<(), ProjectError> {
     for machining in panel.machining() {
-        let Some(cutout) = machining.cutout() else {
-            continue;
-        };
-        validate_cutout_geometry(panel.id(), geometry, cutout.shape(), cutout.depth())?;
+        match machining.params() {
+            MachiningParams::Cutout(cutout) => {
+                validate_cutout_geometry(panel.id(), geometry, cutout.shape(), cutout.depth())?;
+            }
+            MachiningParams::Groove(groove) => {
+                let anchor = machining.anchor();
+                let edge =
+                    anchor.as_edge().ok_or(ProjectError::MachiningAnchorUnsupported { panel: panel.id(), anchor })?;
+                validate_groove_geometry(panel.id(), geometry, edge, groove)?;
+            }
+            MachiningParams::Milling(milling) => validate_milling_geometry(panel.id(), geometry, milling)?,
+        }
     }
     validate_cutout_overlaps(panel.id(), panel.machining())?;
     validate_core(panel, geometry, None, None)
@@ -895,7 +903,75 @@ fn validate_machining_entry(
             };
             validate_core(panel, &geometry, candidate.as_ref(), exclude)
         }
+        MachiningParams::Groove(groove) => {
+            let edge =
+                anchor.as_edge().ok_or(ProjectError::MachiningAnchorUnsupported { panel: panel.id(), anchor })?;
+            validate_groove_geometry(panel.id(), &geometry, edge, groove)
+        }
+        MachiningParams::Milling(milling) => validate_milling_geometry(panel.id(), &geometry, milling),
     }
+}
+
+/// Checks a groove against the end it is cut into.
+///
+/// A slot opens at the end face, so its depth is measured across the panel and must stop short of
+/// the opposite side, its width plus its offset has to fit the thickness, and a bounded run has to
+/// end inside its edge. A ring segment is refused for now — the cutter would have to follow an arc —
+/// with a sentence rather than a quietly straight slot.
+fn validate_groove_geometry(
+    panel: Id,
+    geometry: &PanelGeometry,
+    edge: EdgeRef,
+    groove: &Groove,
+) -> Result<(), ProjectError> {
+    let EdgeRef::Rect { edge: id } = edge else {
+        return Err(ProjectError::GrooveEdgeUnsupported { panel, edge });
+    };
+    if !groove.width().is_positive() {
+        return Err(ProjectError::GrooveInvalid { panel, field: "width" });
+    }
+    if !groove.depth().is_positive() {
+        return Err(ProjectError::GrooveInvalid { panel, field: "depth" });
+    }
+    if groove.offset().is_negative() {
+        return Err(ProjectError::GrooveInvalid { panel, field: "offset" });
+    }
+    let thickness = geometry.thickness();
+    let fits = groove.offset().checked_add(groove.width()).is_some_and(|near| near <= thickness);
+    if !fits {
+        return Err(ProjectError::GrooveTooWide { panel, width: groove.width(), offset: groove.offset(), thickness });
+    }
+    // The depth is measured across the panel and the span along the edge, so which of the two sizes
+    // is which follows from the edge: the bottom and top edges run along X.
+    let (across, along) = match id.get() {
+        1 | 3 => (geometry.core_width(), geometry.core_length()),
+        2 | 4 => (geometry.core_length(), geometry.core_width()),
+        _ => return Err(ProjectError::GrooveEdgeUnsupported { panel, edge }),
+    };
+    if groove.depth() >= across {
+        return Err(ProjectError::GrooveTooDeep { panel, depth: groove.depth(), available: across });
+    }
+    if let GrooveSpan::Bounded { length } = groove.span()
+        && (!length.is_positive() || length > along)
+    {
+        return Err(ProjectError::GrooveSpanInvalid { panel, length, available: along });
+    }
+    Ok(())
+}
+
+/// Checks a milling's depth and offset against the panel it follows.
+///
+/// The cutter's radius is not here: it comes from the catalogue, and a record whose cutter has left
+/// the park is a diagnostic that names it, never a guessed size.
+fn validate_milling_geometry(panel: Id, geometry: &PanelGeometry, milling: &Milling) -> Result<(), ProjectError> {
+    let thickness = geometry.thickness();
+    if !milling.depth().is_positive() || milling.depth() >= thickness {
+        return Err(ProjectError::MillingDepthInvalid { panel, depth: milling.depth(), thickness });
+    }
+    if milling.offset().is_negative() {
+        return Err(ProjectError::MillingOffsetInvalid { panel, offset: milling.offset() });
+    }
+    Ok(())
 }
 
 fn validate_cutout_geometry(
@@ -1049,6 +1125,119 @@ mod tests {
     use crate::*;
 
     use geom::{DQuat, DVec3};
+
+    /// A panel in the sample project, ready to take a groove or a milling.
+    fn panel_to_machine() -> (Project, Id) {
+        let mut project = sample_project();
+        let root = project.root().id();
+        let panel = project
+            .add_panel(root, "Side", sample_nominal(), None, sample_thickness(), Placement::IDENTITY)
+            .expect("a panel");
+        (project, panel)
+    }
+
+    /// The bottom edge of a panel: the end a back sheet's slot is cut into.
+    fn bottom_edge() -> EdgeRef {
+        EdgeRef::Rect { edge: EdgeId::new(1).expect("edge 1") }
+    }
+
+    fn a_groove(width: i64, depth: i64, offset: i64) -> MachiningParams {
+        MachiningParams::Groove(Groove::new(
+            millimetres(width),
+            millimetres(depth),
+            millimetres(offset),
+            GrooveSpan::Through,
+        ))
+    }
+
+    #[test]
+    fn a_groove_lands_on_an_edge_and_is_one_machining_record() {
+        let (mut project, panel) = panel_to_machine();
+        let groove =
+            project.add_machining(panel, MachiningAnchor::edge(bottom_edge()), a_groove(4, 8, 7)).expect("a groove");
+        let (_, record) = project.panel(panel).expect("panel").machining_at(groove).expect("the record");
+        assert_eq!(record.groove().expect("a groove").width(), millimetres(4));
+        assert!(record.cutout().is_none() && record.milling().is_none());
+    }
+
+    #[test]
+    fn a_groove_wider_than_the_board_is_refused_with_the_numbers() {
+        let (mut project, panel) = panel_to_machine();
+        // 4 mm of slot at 16 mm from face B does not fit an 18 mm board.
+        let error = project
+            .add_machining(panel, MachiningAnchor::edge(bottom_edge()), a_groove(4, 8, 16))
+            .expect_err("the slot does not fit the thickness");
+        assert!(
+            matches!(error, ProjectError::GrooveTooWide { width, offset, thickness, .. }
+                if width == millimetres(4) && offset == millimetres(16) && thickness == millimetres(18)),
+            "{error:?}"
+        );
+    }
+
+    #[test]
+    fn a_groove_deeper_than_the_board_is_refused() {
+        let (mut project, panel) = panel_to_machine();
+        // The bottom edge runs along X, so the depth is measured across the 500 mm width.
+        let error = project
+            .add_machining(panel, MachiningAnchor::edge(bottom_edge()), a_groove(4, 500, 7))
+            .expect_err("the slot reaches the far side");
+        assert!(
+            matches!(error, ProjectError::GrooveTooDeep { depth, available, .. }
+            if depth == millimetres(500) && available == millimetres(500)),
+            "{error:?}"
+        );
+    }
+
+    #[test]
+    fn a_groove_on_a_face_or_on_a_ring_segment_is_refused() {
+        let (mut project, panel) = panel_to_machine();
+        let on_a_face = project
+            .add_machining(panel, MachiningAnchor::face(FaceSide::A), a_groove(4, 8, 7))
+            .expect_err("a groove opens at an end");
+        assert!(matches!(on_a_face, ProjectError::MachiningAnchorUnsupported { .. }), "{on_a_face:?}");
+        let on_a_ring = MachiningAnchor::edge(EdgeRef::Ring { segment: ContourSegmentId::new(1).expect("segment") });
+        let error = project.add_machining(panel, on_a_ring, a_groove(4, 8, 7)).expect_err("an arc has no straight end");
+        assert!(matches!(error, ProjectError::GrooveEdgeUnsupported { .. }), "{error:?}");
+    }
+
+    #[test]
+    fn a_bounded_groove_ends_inside_its_edge() {
+        let (mut project, panel) = panel_to_machine();
+        let too_long = MachiningParams::Groove(Groove::new(
+            millimetres(4),
+            millimetres(8),
+            millimetres(7),
+            GrooveSpan::Bounded { length: millimetres(701) },
+        ));
+        let error = project
+            .add_machining(panel, MachiningAnchor::edge(bottom_edge()), too_long)
+            .expect_err("the run is longer than the edge");
+        assert!(
+            matches!(error, ProjectError::GrooveSpanInvalid { length, available, .. }
+            if length == millimetres(701) && available == millimetres(700)),
+            "{error:?}"
+        );
+    }
+
+    #[test]
+    fn a_milling_names_its_cutter_and_stops_short_of_the_far_face() {
+        let (mut project, panel) = panel_to_machine();
+        let cutter = ItemId::new(3, 1).expect("a cutter");
+        let params = MachiningParams::Milling(Milling::new(cutter, millimetres(2), millimetres(1)));
+        let record = project.add_machining(panel, MachiningAnchor::face(FaceSide::A), params).expect("a milling");
+        let (_, stored) = project.panel(panel).expect("panel").machining_at(record).expect("the record");
+        assert_eq!(stored.milling().expect("a milling").cutter(), cutter);
+
+        let too_deep = MachiningParams::Milling(Milling::new(cutter, millimetres(18), millimetres(1)));
+        let error = project
+            .add_machining(panel, MachiningAnchor::face(FaceSide::A), too_deep)
+            .expect_err("the pass runs through the whole board");
+        assert!(
+            matches!(error, ProjectError::MillingDepthInvalid { thickness, .. }
+            if thickness == millimetres(18)),
+            "{error:?}"
+        );
+    }
 
     #[test]
     fn a_panel_takes_a_new_shape_in_one_revision() {

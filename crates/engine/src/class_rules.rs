@@ -47,6 +47,10 @@ impl Dimension {
 pub const fn operation_of(kind: MachiningKind) -> Operation {
     match kind {
         MachiningKind::Cutout => Operation::Cutout,
+        // A slot is the operation the class registry already names for a groove, and a pass along the
+        // outline is the contour's own work: the class that admits a shaped outline admits it.
+        MachiningKind::Groove => Operation::Grooves,
+        MachiningKind::Milling => Operation::Contour,
     }
 }
 

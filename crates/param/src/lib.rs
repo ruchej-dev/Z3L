@@ -26,11 +26,12 @@
     clippy::unreachable
 )]
 
-use geom::{ContourError, DVec2, DVec3, Frame, RegionError, Segment};
+use geom::{ContourError, DVec2, DVec3, Frame, Region, RegionError, Segment};
 use kernel::{BodyId, BooleanOp, KernelError, Profile, SolidKernel};
 use model::{
     BandingSpec, ContourSegmentId, Cutout, CutoutDepth, CutoutShape, EdgeBanding, EdgeBevel, EdgeId, EdgeRef, FaceSide,
-    MachiningId, MachiningStage, Panel, PanelContourError, PanelGeometry, SegmentSource, VertexId,
+    Groove, GrooveSpan, ItemId, MachiningId, MachiningStage, Milling, Panel, PanelContourError, PanelGeometry,
+    SegmentSource, VertexId,
 };
 use thiserror::Error;
 use units::Length;
@@ -102,6 +103,24 @@ pub enum ParamError {
         /// The record with the wrong anchor.
         machining: MachiningId,
     },
+    /// A groove's numbers do not describe a slot the panel can hold.
+    #[error("groove on {on} cannot be built into the panel")]
+    GrooveNotBuildable {
+        /// The end the record names.
+        on: EdgeRef,
+    },
+    /// A groove follows a ring segment, so its cross-section is not a straight run.
+    #[error("groove on {on} follows an arc")]
+    GrooveNotStraight {
+        /// The end the record names.
+        on: EdgeRef,
+    },
+    /// A milling cannot be built from the panel and the cutter it names.
+    #[error("milling with cutter {cutter} cannot be built into the panel")]
+    MillingNotBuildable {
+        /// The cutter the record names.
+        cutter: ItemId,
+    },
     /// The operation applies in a stage this build does not evaluate.
     #[error("this build does not evaluate machining at the {stage:?} stage")]
     UnsupportedMachiningStage {
@@ -148,6 +167,17 @@ pub fn validate_extrusion_contour(contour: &model::Contour) -> Result<(), ParamE
     profile::profile_of_document_contour(contour).map(|_| ())
 }
 
+/// The radius of each cutter the directory carries, resolved by the caller.
+///
+/// `param` never reaches the catalogue: the shell resolves a milling's cutter and passes the answer
+/// here, exactly as it resolves an edge band's cross-section. A cutter the catalogue no longer
+/// carries is `None`, and the record is left out of the body — the document keeps its numbers, the
+/// frame draws what it can, and the panel's diagnostic names the tool it could not find.
+pub type CutterRadius<'a> = &'a dyn Fn(ItemId) -> Option<Length>;
+
+/// A resolver for a body built from records that name no cutter.
+pub const NO_CUTTERS: &dyn Fn(ItemId) -> Option<Length> = &|_| None;
+
 /// Builds the solid body of a panel in its local frame.
 ///
 /// The panel frame is anchored at the nominal minimum corner. The core is the resolved region, so
@@ -161,8 +191,9 @@ pub fn build_panel(
     kernel: &mut dyn SolidKernel,
     panel: &Panel,
     geometry: &PanelGeometry,
+    cutter: CutterRadius<'_>,
 ) -> Result<BodyId, ParamError> {
-    let plan = PanelPlan::of_panel(panel, geometry)?.solid()?;
+    let plan = PanelPlan::of_panel(panel, geometry, cutter)?.solid()?;
     Ok(solid::evaluate(&plan, kernel)?)
 }
 
@@ -300,11 +331,12 @@ pub fn build_panel_parts_with<F>(
     panel: &Panel,
     geometry: &PanelGeometry,
     band_profile: F,
+    cutter: CutterRadius<'_>,
 ) -> Result<PanelParts, ParamError>
 where
     F: Fn(&BandingSpec) -> EdgeBandProfile,
 {
-    let body = build_panel(kernel, panel, geometry)?;
+    let body = build_panel(kernel, panel, geometry, cutter)?;
     if panel.has_shaped_outline() {
         let bands = build_shaped_bands(kernel, panel, geometry, &band_profile)?;
         return Ok(PanelParts { body, bands });
@@ -771,6 +803,121 @@ pub(crate) fn build_cutout_tool(
     extrusion_plan(profile, Frame { origin, ..Frame::WORLD }, height)
 }
 
+/// The body of one groove: a slot in the end, running along its edge.
+///
+/// The tool is a box whose cross-section lies in the edge's own plane — the depth inwards, the width
+/// across the thickness, the offset from face B — extruded along the edge. Both the open end and a
+/// face the slot touches are overshot by a micrometre, because a tool face exactly on the body's own
+/// face is tangent to it and the kernel answers such a cut with nothing (ADR 0107, T10).
+pub(crate) fn build_groove_tool(
+    panel: &Panel,
+    geometry: &PanelGeometry,
+    groove: &Groove,
+    edge: EdgeRef,
+) -> Result<SolidPlan, ParamError> {
+    let thickness = geometry.thickness().millimetres_f64();
+    let width = groove.width().millimetres_f64();
+    let depth = groove.depth().millimetres_f64();
+    let offset = groove.offset().millimetres_f64();
+    if !(width > 0.0 && depth > 0.0 && offset >= 0.0) || offset + width > thickness {
+        return Err(ParamError::GrooveNotBuildable { on: edge });
+    }
+    let want = match edge {
+        EdgeRef::Rect { edge } => SegmentSource::Edge(edge),
+        EdgeRef::Ring { segment } => SegmentSource::Ring(segment),
+    };
+    let segments = panel.nominal_segments()?;
+    let Some((segment, _)) = segments.iter().find(|(_, source)| *source == want) else {
+        return Err(ParamError::GrooveNotBuildable { on: edge });
+    };
+    let Segment::Line(line) = *segment else {
+        return Err(ParamError::GrooveNotStraight { on: edge });
+    };
+    let (start, end) = (line.start(), line.end());
+    let length = (end - start).length();
+    if !length.is_finite() || length <= 0.0 {
+        return Err(ParamError::GrooveNotBuildable { on: edge });
+    }
+    let (span, far_over) = match groove.span() {
+        GrooveSpan::Through => (length, TOOL_OVERSHOOT_MM),
+        GrooveSpan::Bounded { length: run } => {
+            let run = run.millimetres_f64();
+            if !run.is_finite() || run <= 0.0 || run > length {
+                return Err(ParamError::GrooveNotBuildable { on: edge });
+            }
+            (run, 0.0)
+        }
+    };
+    let direction = line.direction();
+    let inward = line.left_normal();
+    let over = TOOL_OVERSHOOT_MM;
+    // The profile is (in from the end, across the thickness): `x` runs inwards from the open end and
+    // `y` runs up the thickness from the slot's own floor, which the frame origin carries.
+    let y0 = if offset <= 0.0 { -over } else { 0.0 };
+    let y1 = if offset + width >= thickness { width + over } else { width };
+    let profile = Profile::new(
+        vec![DVec2::new(-over, y0), DVec2::new(depth, y0), DVec2::new(depth, y1), DVec2::new(-over, y1)],
+        Vec::new(),
+    )?;
+    let origin = DVec3::new(start.x, start.y, offset) - DVec3::new(direction.x, direction.y, 0.0) * over;
+    let frame = Frame::from_origin_axes(origin, DVec3::new(inward.x, inward.y, 0.0), DVec3::Z)
+        .ok_or(ParamError::GrooveNotBuildable { on: edge })?;
+    extrusion_plan(profile, frame, span + over + far_over)
+}
+
+/// The body of one milling: the band its cutter sweeps along the panel's outline.
+///
+/// The cutter's axis runs `offset` inside the outline, so the material it takes is everything within
+/// its radius of that path — the band between the outline inset by `offset - radius` and the one
+/// inset by `offset + radius`. A negative inner bound means the tool reaches past the outline and
+/// the band starts at the outline itself. The inset is [`geom::Contour::offset_rounded`], which is
+/// what makes a notch come back with the cutter's radius.
+pub(crate) fn build_milling_tool(
+    geometry: &PanelGeometry,
+    milling: &Milling,
+    cutter: Length,
+    entry: FaceSide,
+) -> Result<SolidPlan, ParamError> {
+    let thickness = geometry.thickness().millimetres_f64();
+    let depth = milling.depth().millimetres_f64();
+    let offset = milling.offset().millimetres_f64();
+    let radius = cutter.millimetres_f64();
+    if !(depth > 0.0 && offset >= 0.0 && radius > 0.0) || depth >= thickness {
+        return Err(ParamError::MillingNotBuildable { cutter: milling.cutter() });
+    }
+    let core = geometry.core_region();
+    let inner = offset - radius;
+    let far = offset + radius;
+    let outer_ring = if inner > 0.0 {
+        Some(
+            core.outer()
+                .offset_rounded(inner)
+                .map_err(|_| ParamError::MillingNotBuildable { cutter: milling.cutter() })?,
+        )
+    } else {
+        None
+    };
+    let outer_bound = match outer_ring {
+        Some(contour) => Region::new(contour, Vec::new())?,
+        None => core.clone(),
+    };
+    let inner_bound = match core.outer().offset_rounded(far) {
+        Ok(contour) => vec![Region::new(contour, Vec::new())?],
+        // A cutter whose reach covers the whole core leaves the outline itself as the far bound.
+        Err(_) => Vec::new(),
+    };
+    let mut bands = geom::subtract_regions(std::slice::from_ref(&outer_bound), &inner_bound)?;
+    let Some(band) = bands.pop() else {
+        return Err(ParamError::MillingNotBuildable { cutter: milling.cutter() });
+    };
+    let profile = profile::profile_of_region(&band)?;
+    let (z, height) = match entry {
+        FaceSide::A => (thickness - depth, depth + TOOL_OVERSHOOT_MM),
+        FaceSide::B => (-TOOL_OVERSHOOT_MM, depth + TOOL_OVERSHOOT_MM),
+    };
+    extrusion_plan(profile, Frame { origin: DVec3::new(0.0, 0.0, z), ..Frame::WORLD }, height)
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::expect_used)]
@@ -786,6 +933,7 @@ mod tests {
     use units::Length;
 
     use super::*;
+    use crate::NO_CUTTERS;
 
     #[derive(Default)]
     struct RecordingKernel {
@@ -1050,8 +1198,9 @@ mod tests {
         let panel = panel_with_chamfer_and_end_bands(true, true, Some(true));
         let nominal_volume = panel.nominal_contour().expect("contour").signed_area().expect("area") * 18.0;
         let mut kernel = TruckKernel::new();
-        let parts = build_panel_parts_with(&mut kernel, &panel, &geometry(&panel), EdgeBandProfile::from_spec)
-            .expect("banded chamfer parts");
+        let parts =
+            build_panel_parts_with(&mut kernel, &panel, &geometry(&panel), EdgeBandProfile::from_spec, NO_CUTTERS)
+                .expect("banded chamfer parts");
         let body_volume = kernel.measure(parts.body()).expect("body measure").volume;
         let band_volume: f64 =
             parts.bands().iter().map(|part| kernel.measure(part.body()).expect("band measure").volume).sum();
@@ -1282,7 +1431,8 @@ mod tests {
         F: Fn(&BandingSpec) -> EdgeBandProfile,
     {
         let mut kernel = TruckKernel::new();
-        let parts = build_panel_parts_with(&mut kernel, panel, &geometry(panel), band_profile).expect("panel parts");
+        let parts = build_panel_parts_with(&mut kernel, panel, &geometry(panel), band_profile, NO_CUTTERS)
+            .expect("panel parts");
         let volumes =
             parts.bands().iter().map(|part| kernel.measure(part.body()).expect("band measure").volume).collect();
         kernel.clear();
@@ -1295,8 +1445,9 @@ mod tests {
         let nominal_volume = panel.nominal_contour().expect("contour").signed_area().expect("area") * 18.0;
         let right_band_volume = 2.0 * 500.0 * 18.0;
         let mut kernel = TruckKernel::new();
-        let parts = build_panel_parts_with(&mut kernel, &panel, &geometry(&panel), EdgeBandProfile::from_spec)
-            .expect("mixed panel parts");
+        let parts =
+            build_panel_parts_with(&mut kernel, &panel, &geometry(&panel), EdgeBandProfile::from_spec, NO_CUTTERS)
+                .expect("mixed panel parts");
         let body_volume = kernel.measure(parts.body()).expect("body measure").volume;
         let band_volume: f64 =
             parts.bands().iter().map(|part| kernel.measure(part.body()).expect("band measure").volume).sum();
@@ -1312,7 +1463,7 @@ mod tests {
     fn build_panel_samples_the_nominal_contour_for_a_shaped_panel() {
         let mut kernel = RecordingKernel::default();
         let panel = panel_with_corner(CornerFeatureKind::Radius { radius: millimetres(25) });
-        let body = build_panel(&mut kernel, &panel, &geometry(&panel)).expect("shaped panel body");
+        let body = build_panel(&mut kernel, &panel, &geometry(&panel), NO_CUTTERS).expect("shaped panel body");
 
         assert_eq!(body, BodyId::from_raw(7));
         let profile = kernel.profile.as_ref().expect("recorded profile");
@@ -1328,7 +1479,7 @@ mod tests {
         let mut kernel = TruckKernel::new();
         let panel =
             panel_with_corner(CornerFeatureKind::Chamfer { incoming: millimetres(20), outgoing: millimetres(10) });
-        let body = build_panel(&mut kernel, &panel, &geometry(&panel)).expect("shaped panel body");
+        let body = build_panel(&mut kernel, &panel, &geometry(&panel), NO_CUTTERS).expect("shaped panel body");
 
         let measure = kernel.measure(body).expect("panel measure");
         let expected = (700.0 * 500.0 - 0.5 * 20.0 * 10.0) * 18.0;
@@ -1339,7 +1490,7 @@ mod tests {
     fn build_panel_extrudes_the_contour_ring_not_its_bounds() {
         let panel = contour_panel();
         let mut kernel = TruckKernel::new();
-        let body = build_panel(&mut kernel, &panel, &geometry(&panel)).expect("ring body");
+        let body = build_panel(&mut kernel, &panel, &geometry(&panel), NO_CUTTERS).expect("ring body");
         let volume = kernel.measure(body).expect("body measure").volume;
         let expected = (700.0 * 500.0 - 300.0 * 200.0) * 18.0;
         assert!((volume - expected).abs() < expected * 1.0e-6, "volume was {volume}, expected {expected}");
@@ -1366,8 +1517,9 @@ mod tests {
         assert_eq!(panel.band_order(), &[SegmentSource::Ring(segment)]);
         let nominal_volume = panel.nominal_contour().expect("contour").signed_area().expect("area") * 18.0;
         let mut kernel = TruckKernel::new();
-        let parts = build_panel_parts_with(&mut kernel, &panel, &geometry(&panel), EdgeBandProfile::from_spec)
-            .expect("ring panel parts");
+        let parts =
+            build_panel_parts_with(&mut kernel, &panel, &geometry(&panel), EdgeBandProfile::from_spec, NO_CUTTERS)
+                .expect("ring panel parts");
         assert_eq!(parts.bands().len(), 1);
         assert_eq!(parts.bands()[0].source(), BandSource::Ring(segment));
         let body_volume = kernel.measure(parts.body()).expect("body measure").volume;
@@ -1385,8 +1537,9 @@ mod tests {
         let panel = panel_with_radius_and_band(false);
         assert_eq!(panel.edge_banding().len(), 1);
         let mut kernel = RecordingKernel::default();
-        let parts = build_panel_parts_with(&mut kernel, &panel, &geometry(&panel), EdgeBandProfile::from_spec)
-            .expect("rounded panel parts");
+        let parts =
+            build_panel_parts_with(&mut kernel, &panel, &geometry(&panel), EdgeBandProfile::from_spec, NO_CUTTERS)
+                .expect("rounded panel parts");
         assert_eq!(parts.bands().len(), 1);
         assert_eq!(parts.bands()[0].source(), BandSource::Edge(RectEdge::Right.id()));
     }
@@ -1399,8 +1552,9 @@ mod tests {
             &[SegmentSource::Edge(RectEdge::Bottom.id()), SegmentSource::Corner(RectCorner::BottomRight.id())]
         );
         let mut kernel = RecordingKernel::default();
-        let parts = build_panel_parts_with(&mut kernel, &panel, &geometry(&panel), EdgeBandProfile::from_spec)
-            .expect("panel parts");
+        let parts =
+            build_panel_parts_with(&mut kernel, &panel, &geometry(&panel), EdgeBandProfile::from_spec, NO_CUTTERS)
+                .expect("panel parts");
         assert_eq!(parts.bands().len(), 2);
         let strip = kernel.profile.as_ref().expect("the chamfer strip is the last extrusion");
         let min_y = strip.outer.iter().map(|point| point.y).fold(f64::INFINITY, f64::min);
@@ -1413,8 +1567,9 @@ mod tests {
         let nominal_area = panel.nominal_contour().expect("contour").signed_area().expect("area");
         let nominal_volume = nominal_area * 18.0;
         let mut kernel = TruckKernel::new();
-        let parts = build_panel_parts_with(&mut kernel, &panel, &geometry(&panel), EdgeBandProfile::from_spec)
-            .expect("rounded panel parts");
+        let parts =
+            build_panel_parts_with(&mut kernel, &panel, &geometry(&panel), EdgeBandProfile::from_spec, NO_CUTTERS)
+                .expect("rounded panel parts");
         let body_volume = kernel.measure(parts.body()).expect("body measure").volume;
         let band_volume: f64 =
             parts.bands().iter().map(|part| kernel.measure(part.body()).expect("band measure").volume).sum();
@@ -1432,8 +1587,9 @@ mod tests {
         let nominal_area = panel.nominal_contour().expect("contour").signed_area().expect("area");
         let nominal_volume = nominal_area * 18.0;
         let mut kernel = TruckKernel::new();
-        let parts = build_panel_parts_with(&mut kernel, &panel, &geometry(&panel), EdgeBandProfile::from_spec)
-            .expect("rounded panel parts");
+        let parts =
+            build_panel_parts_with(&mut kernel, &panel, &geometry(&panel), EdgeBandProfile::from_spec, NO_CUTTERS)
+                .expect("rounded panel parts");
         let body_volume = kernel.measure(parts.body()).expect("body measure").volume;
         let band_volume: f64 =
             parts.bands().iter().map(|part| kernel.measure(part.body()).expect("band measure").volume).sum();
@@ -1495,15 +1651,25 @@ mod tests {
         let both_bands =
             panel_with_bow_and_bands(millimetres(10), &[(RectEdge::Bottom, false, 10), (RectEdge::Left, true, 2)]);
         let mut kernel = TruckKernel::new();
-        let reference =
-            build_panel_parts_with(&mut kernel, &bottom_band, &geometry(&bottom_band), EdgeBandProfile::from_spec)
-                .expect("reference parts");
+        let reference = build_panel_parts_with(
+            &mut kernel,
+            &bottom_band,
+            &geometry(&bottom_band),
+            EdgeBandProfile::from_spec,
+            NO_CUTTERS,
+        )
+        .expect("reference parts");
         let reference_volume = kernel.measure(reference.body()).expect("body measure").volume
             + kernel.measure(reference.bands()[0].body()).expect("band measure").volume;
 
-        let parts =
-            build_panel_parts_with(&mut kernel, &both_bands, &geometry(&both_bands), EdgeBandProfile::from_spec)
-                .expect("both band parts");
+        let parts = build_panel_parts_with(
+            &mut kernel,
+            &both_bands,
+            &geometry(&both_bands),
+            EdgeBandProfile::from_spec,
+            NO_CUTTERS,
+        )
+        .expect("both band parts");
         let total = kernel.measure(parts.body()).expect("body measure").volume
             + parts.bands().iter().map(|part| kernel.measure(part.body()).expect("band measure").volume).sum::<f64>();
         assert!(
@@ -1550,8 +1716,9 @@ mod tests {
         );
         let nominal_volume = panel.nominal_contour().expect("contour").signed_area().expect("area") * 18.0;
         let mut kernel = TruckKernel::new();
-        let parts = build_panel_parts_with(&mut kernel, &panel, &geometry(&panel), EdgeBandProfile::from_spec)
-            .expect("bowed panel parts");
+        let parts =
+            build_panel_parts_with(&mut kernel, &panel, &geometry(&panel), EdgeBandProfile::from_spec, NO_CUTTERS)
+                .expect("bowed panel parts");
         let body_volume = kernel.measure(parts.body()).expect("body measure").volume;
         let band_volume: f64 =
             parts.bands().iter().map(|part| kernel.measure(part.body()).expect("band measure").volume).sum();
@@ -1569,8 +1736,14 @@ mod tests {
         let angle = std::f64::consts::FRAC_PI_2;
         let nominal_volume = included.nominal_contour().expect("contour").signed_area().expect("area") * 18.0;
         let mut kernel = TruckKernel::new();
-        let parts = build_panel_parts_with(&mut kernel, &included, &geometry(&included), EdgeBandProfile::from_spec)
-            .expect("included radius band");
+        let parts = build_panel_parts_with(
+            &mut kernel,
+            &included,
+            &geometry(&included),
+            EdgeBandProfile::from_spec,
+            NO_CUTTERS,
+        )
+        .expect("included radius band");
         assert_eq!(parts.bands().len(), 1);
         assert_eq!(parts.bands()[0].source(), BandSource::Corner(RectCorner::BottomRight.id()));
         let body_volume = kernel.measure(parts.body()).expect("body measure").volume;
@@ -1581,8 +1754,9 @@ mod tests {
         );
 
         let outside = panel_with_radius_corner_band(false);
-        let parts = build_panel_parts_with(&mut kernel, &outside, &geometry(&outside), EdgeBandProfile::from_spec)
-            .expect("non-included radius band");
+        let parts =
+            build_panel_parts_with(&mut kernel, &outside, &geometry(&outside), EdgeBandProfile::from_spec, NO_CUTTERS)
+                .expect("non-included radius band");
         let band_volume = kernel.measure(parts.bands()[0].body()).expect("band measure").volume;
         let expected_area = 0.5 * ((radius + 2.0) * (radius + 2.0) - radius * radius) * angle;
         let expected = expected_area * 18.0;
@@ -1636,8 +1810,9 @@ mod tests {
         let nominal_area = panel.nominal_contour().expect("contour").signed_area().expect("area");
         let nominal_volume = nominal_area * 18.0;
         let mut kernel = TruckKernel::new();
-        let parts = build_panel_parts_with(&mut kernel, &panel, &geometry(&panel), EdgeBandProfile::from_spec)
-            .expect("chamfer panel parts");
+        let parts =
+            build_panel_parts_with(&mut kernel, &panel, &geometry(&panel), EdgeBandProfile::from_spec, NO_CUTTERS)
+                .expect("chamfer panel parts");
         assert_eq!(parts.bands().len(), 1);
         assert_eq!(parts.bands()[0].source(), BandSource::Corner(RectCorner::BottomRight.id()));
         let body_volume = kernel.measure(parts.body()).expect("body measure").volume;
@@ -1654,7 +1829,7 @@ mod tests {
     fn outward_bow_extends_the_extruded_profile_outside_the_nominal_frame() {
         let mut kernel = RecordingKernel::default();
         let panel = panel_with_bow(millimetres(10));
-        build_panel(&mut kernel, &panel, &geometry(&panel)).expect("bowed panel body");
+        build_panel(&mut kernel, &panel, &geometry(&panel), NO_CUTTERS).expect("bowed panel body");
         let profile = kernel.profile.as_ref().expect("recorded profile");
         let min_y = profile.outer.iter().map(|point| point.y).fold(f64::INFINITY, f64::min);
         assert!((min_y + 10.0).abs() < 0.1, "min y was {min_y}");
@@ -1664,7 +1839,7 @@ mod tests {
     fn build_panel_maps_dimensions_to_a_world_frame_extrusion() {
         let mut kernel = RecordingKernel::default();
         let panel = sample_panel();
-        let body = build_panel(&mut kernel, &panel, &geometry(&panel)).expect("panel body");
+        let body = build_panel(&mut kernel, &panel, &geometry(&panel), NO_CUTTERS).expect("panel body");
 
         assert_eq!(body, BodyId::from_raw(7));
         let profile = kernel.profile.as_ref().expect("recorded profile");
@@ -1688,7 +1863,7 @@ mod tests {
         let geometry = &geometry(&panel);
         assert_eq!(geometry.core_y(), millimetres(2));
 
-        build_panel(&mut kernel, &panel, geometry).expect("panel body");
+        build_panel(&mut kernel, &panel, geometry, NO_CUTTERS).expect("panel body");
 
         // The core region is already in panel-local coordinates, so the extrusion frame is the
         // world frame and the profile starts at the moved core origin.
@@ -1707,7 +1882,8 @@ mod tests {
     fn included_bands_are_translated_with_the_core_origin() {
         let mut kernel = RecordingKernel::default();
         let bottom = panel_with_bands(&[(1, true)], millimetres(22));
-        build_panel_parts_with(&mut kernel, &bottom, &geometry(&bottom), EdgeBandProfile::from_spec).expect("band");
+        build_panel_parts_with(&mut kernel, &bottom, &geometry(&bottom), EdgeBandProfile::from_spec, NO_CUTTERS)
+            .expect("band");
         assert_eq!(kernel.frame, Some(Frame { origin: DVec3::new(0.0, 2.0, 0.0), ..Frame::WORLD }));
         let profile = kernel.profile.as_ref().expect("recorded band profile");
         assert_eq!(
@@ -1717,7 +1893,8 @@ mod tests {
 
         let mut kernel = RecordingKernel::default();
         let left = panel_with_bands(&[(4, true)], millimetres(22));
-        build_panel_parts_with(&mut kernel, &left, &geometry(&left), EdgeBandProfile::from_spec).expect("band");
+        build_panel_parts_with(&mut kernel, &left, &geometry(&left), EdgeBandProfile::from_spec, NO_CUTTERS)
+            .expect("band");
         assert_eq!(kernel.frame, Some(Frame { origin: DVec3::new(2.0, 0.0, 0.0), ..Frame::WORLD }));
         let profile = kernel.profile.as_ref().expect("recorded band profile");
         assert_eq!(
@@ -1752,7 +1929,7 @@ mod tests {
         assert_eq!(geometry.core_x(), millimetres(2));
         assert_eq!(geometry.core_y(), millimetres(2));
 
-        let body = build_panel(&mut kernel, &panel, geometry).expect("panel body");
+        let body = build_panel(&mut kernel, &panel, geometry, NO_CUTTERS).expect("panel body");
         let measure = kernel.measure(body).expect("panel measure");
         let expected = 698.0 * 498.0 * 18.0 - 10.0 * 10.0 * 18.0;
         assert!((measure.volume - expected).abs() < 1.0, "volume was {}, expected {expected}", measure.volume);
@@ -1817,7 +1994,7 @@ mod tests {
     fn through_contour_cutout_removes_its_volume() {
         let mut kernel = TruckKernel::new();
         let panel = panel_with_cutout(CutoutShape::Contour(cutout_ring()), CutoutDepth::Through, FaceSide::A);
-        let body = build_panel(&mut kernel, &panel, &geometry(&panel)).expect("panel body");
+        let body = build_panel(&mut kernel, &panel, &geometry(&panel), NO_CUTTERS).expect("panel body");
 
         let measure = kernel.measure(body).expect("panel measure");
         let expected = 6_300_000.0 - 100.0 * 50.0 * 18.0;
@@ -1828,7 +2005,7 @@ mod tests {
     fn build_panel_propagates_kernel_errors() {
         let mut kernel = RecordingKernel { fail: true, ..RecordingKernel::default() };
         let panel = sample_panel();
-        let error = build_panel(&mut kernel, &panel, &geometry(&panel)).expect_err("kernel failure");
+        let error = build_panel(&mut kernel, &panel, &geometry(&panel), NO_CUTTERS).expect_err("kernel failure");
         assert!(matches!(error, ParamError::Kernel(KernelError::Failed(_))));
     }
 
@@ -1836,7 +2013,7 @@ mod tests {
     fn truck_kernel_builds_a_panel_with_the_expected_volume() {
         let mut kernel = TruckKernel::new();
         let panel = sample_panel();
-        let body = build_panel(&mut kernel, &panel, &geometry(&panel)).expect("panel body");
+        let body = build_panel(&mut kernel, &panel, &geometry(&panel), NO_CUTTERS).expect("panel body");
 
         let measure = kernel.measure(body).expect("panel measure");
         assert!((measure.volume - 6_300_000.0).abs() < 1.0, "volume was {}", measure.volume);
@@ -1851,7 +2028,7 @@ mod tests {
         let mut kernel = TruckKernel::new();
         let shape = CutoutShape::Rectangle(cutout_rect(100, 100, 100, 50));
         let panel = panel_with_cutout(shape, CutoutDepth::Through, FaceSide::A);
-        let body = build_panel(&mut kernel, &panel, &geometry(&panel)).expect("panel body");
+        let body = build_panel(&mut kernel, &panel, &geometry(&panel), NO_CUTTERS).expect("panel body");
 
         let measure = kernel.measure(body).expect("panel measure");
         let expected = 6_300_000.0 - 100.0 * 50.0 * 18.0;
@@ -1863,11 +2040,12 @@ mod tests {
         let mut kernel = TruckKernel::new();
         let shape = CutoutShape::Rectangle(cutout_rect(100, 100, 100, 50));
         let shaped = panel_with_radius_and_cutout(Some(shape));
-        let body = build_panel(&mut kernel, &shaped, &geometry(&shaped)).expect("shaped body with cutout");
+        let body = build_panel(&mut kernel, &shaped, &geometry(&shaped), NO_CUTTERS).expect("shaped body with cutout");
         let with_cutout = kernel.measure(body).expect("shaped measure").volume;
 
         let reference = panel_with_radius_and_cutout(None);
-        let reference_body = build_panel(&mut kernel, &reference, &geometry(&reference)).expect("shaped reference");
+        let reference_body =
+            build_panel(&mut kernel, &reference, &geometry(&reference), NO_CUTTERS).expect("shaped reference");
         let without_cutout = kernel.measure(reference_body).expect("reference measure").volume;
 
         let removed = without_cutout - with_cutout;
@@ -1882,7 +2060,7 @@ mod tests {
             (CutoutShape::Rectangle(cutout_rect(100, 100, 100, 50)), CutoutDepth::Through),
             (CutoutShape::Rectangle(cutout_rect(150, 120, 100, 50)), CutoutDepth::Through),
         ]);
-        let body = build_panel(&mut kernel, &panel, &geometry(&panel)).expect("panel body");
+        let body = build_panel(&mut kernel, &panel, &geometry(&panel), NO_CUTTERS).expect("panel body");
 
         let measure = kernel.measure(body).expect("panel measure");
         // The rectangles overlap on 50 x 30 mm, so the union removes 8500 mm^2.
@@ -1895,7 +2073,7 @@ mod tests {
         let mut kernel = TruckKernel::new();
         let panel =
             panel_with_cutouts(&[(CutoutShape::Rectangle(cutout_rect(650, 10, 100, 50)), CutoutDepth::Through)]);
-        let body = build_panel(&mut kernel, &panel, &geometry(&panel)).expect("panel body");
+        let body = build_panel(&mut kernel, &panel, &geometry(&panel), NO_CUTTERS).expect("panel body");
 
         let measure = kernel.measure(body).expect("panel measure");
         // The 700 mm core keeps only the 50 mm of the cutout that reaches inside it.
@@ -1910,7 +2088,7 @@ mod tests {
             let shape = CutoutShape::Rectangle(cutout_rect(100, 100, 100, 50));
             let depth = CutoutDepth::Blind { depth: millimetres(5) };
             let panel = panel_with_cutout(shape, depth, entry);
-            let body = build_panel(&mut kernel, &panel, &geometry(&panel)).expect("panel body");
+            let body = build_panel(&mut kernel, &panel, &geometry(&panel), NO_CUTTERS).expect("panel body");
 
             let measure = kernel.measure(body).expect("panel measure");
             let expected = 6_300_000.0 - 100.0 * 50.0 * 5.0;
@@ -1971,8 +2149,9 @@ mod tests {
     fn panel_parts_return_no_bands_without_banding() {
         let panel = sample_panel();
         let mut kernel = TruckKernel::new();
-        let parts = build_panel_parts_with(&mut kernel, &panel, &geometry(&panel), EdgeBandProfile::from_spec)
-            .expect("panel parts");
+        let parts =
+            build_panel_parts_with(&mut kernel, &panel, &geometry(&panel), EdgeBandProfile::from_spec, NO_CUTTERS)
+                .expect("panel parts");
         assert!(parts.bands().is_empty());
         assert_eq!(kernel.body_count(), 1);
     }

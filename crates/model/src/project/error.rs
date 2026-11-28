@@ -488,6 +488,74 @@ pub enum ProjectError {
         /// The missing machining id.
         machining: MachiningId,
     },
+    /// A groove is cut into a ring segment, which needs a cutter following an arc.
+    #[error("groove on panel {panel} cannot follow {edge}")]
+    GrooveEdgeUnsupported {
+        /// The panel that owns the groove.
+        panel: Id,
+        /// The end the record names.
+        edge: EdgeRef,
+    },
+    /// A groove's width, depth or offset is not a usable number.
+    #[error("groove on panel {panel} needs a positive width and depth and a non-negative offset ({field})")]
+    GrooveInvalid {
+        /// The panel that owns the groove.
+        panel: Id,
+        /// The number that is not usable.
+        field: &'static str,
+    },
+    /// A groove is wider than the material it is cut into, or starts past face A.
+    #[error(
+        "groove on panel {panel} is {width} wide at {offset} from face B, which does not fit thickness {thickness}"
+    )]
+    GrooveTooWide {
+        /// The panel that owns the groove.
+        panel: Id,
+        /// The rejected width.
+        width: Length,
+        /// Where the slot's near side sits from face B.
+        offset: Length,
+        /// The current panel thickness.
+        thickness: Length,
+    },
+    /// A groove reaches past the opposite side of the panel.
+    #[error("groove on panel {panel} is {depth} deep and the panel is {available} across")]
+    GrooveTooDeep {
+        /// The panel that owns the groove.
+        panel: Id,
+        /// The rejected depth.
+        depth: Length,
+        /// The distance from the end to the opposite side.
+        available: Length,
+    },
+    /// A bounded groove does not end inside its edge.
+    #[error("groove on panel {panel} runs {length} along an edge that is {available} long")]
+    GrooveSpanInvalid {
+        /// The panel that owns the groove.
+        panel: Id,
+        /// The rejected run length.
+        length: Length,
+        /// The length of the edge the slot follows.
+        available: Length,
+    },
+    /// A milling depth is zero, negative or not shallower than the panel.
+    #[error("milling depth {depth} on panel {panel} must be positive and less than thickness {thickness}")]
+    MillingDepthInvalid {
+        /// The panel that owns the milling.
+        panel: Id,
+        /// The rejected depth.
+        depth: Length,
+        /// The current panel thickness.
+        thickness: Length,
+    },
+    /// A milling offset is negative, so the cutter's axis would run outside the outline.
+    #[error("milling on panel {panel} runs at offset {offset}, which is outside the outline")]
+    MillingOffsetInvalid {
+        /// The panel that owns the milling.
+        panel: Id,
+        /// The rejected offset.
+        offset: Length,
+    },
     /// The operation the record describes cannot act from this anchor.
     #[error("machining on panel {panel} cannot be anchored to {anchor:?}")]
     MachiningAnchorUnsupported {

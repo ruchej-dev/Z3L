@@ -10,6 +10,8 @@
 //! card, kept in a set of open ids here; it is never written to the document.
 
 mod cutout;
+mod groove;
+mod milling;
 
 use std::collections::HashSet;
 
@@ -308,6 +310,8 @@ fn operation_title(record: &Machining, lang: Lang) -> String {
 fn machining_kind_label(kind: MachiningKind) -> Message {
     match kind {
         MachiningKind::Cutout => Message::MachiningCutout,
+        MachiningKind::Groove => Message::MachiningGroove,
+        MachiningKind::Milling => Message::MachiningMilling,
     }
 }
 
@@ -315,6 +319,8 @@ fn machining_kind_label(kind: MachiningKind) -> Message {
 fn machining_category_label(category: MachiningCategory) -> Message {
     match category {
         MachiningCategory::Cut => Message::MachiningCategoryCut,
+        MachiningCategory::Slot => Message::MachiningCategorySlot,
+        MachiningCategory::Mill => Message::MachiningCategoryMill,
     }
 }
 
@@ -453,6 +459,14 @@ fn kind_body(ui: &mut Ui, panel_id: Id, record: &Machining, thickness: Length, e
             let edited = cutout::show(ui, panel_id, record.id(), cutout, thickness, entry);
             BodyEdit { params: edited.params.map(MachiningParams::Cutout), edit_contour: edited.edit_contour }
         }
+        MachiningParams::Groove(params) => {
+            let edited = groove::show(ui, panel_id, record.id(), params, thickness);
+            BodyEdit { params: edited.params.map(MachiningParams::Groove), edit_contour: false }
+        }
+        MachiningParams::Milling(params) => {
+            let edited = milling::show(ui, panel_id, record.id(), params, thickness);
+            BodyEdit { params: edited.params.map(MachiningParams::Milling), edit_contour: false }
+        }
     }
 }
 
@@ -534,14 +548,27 @@ mod tests {
         use model::ClassCode;
 
         let free = NodeRules::of_code(ClassCode::UNCLASSIFIED);
-        assert_eq!(admitted_groups(free).iter().map(|(_, kinds)| kinds.len()).sum::<usize>(), MachiningKind::ALL.len());
+        let listed: Vec<MachiningKind> = admitted_groups(free).into_iter().flat_map(|(_, kinds)| kinds).collect();
+        assert_eq!(listed, MachiningKind::ALL, "an unclassified panel is offered every kind");
 
+        // Each class is offered exactly the kinds its own operation set admits. Every kind used to
+        // map to the cutout operation, so one class answered for all of them; a groove is a slot and
+        // a milling is contour work, so the menu follows each kind's own operation.
+        for code in ["20.01", "20.02"] {
+            let code: ClassCode = code.parse().expect("a registered class");
+            let rules = NodeRules::of_code(code);
+            let listed: Vec<MachiningKind> = admitted_groups(rules).into_iter().flat_map(|(_, kinds)| kinds).collect();
+            let expected: Vec<MachiningKind> =
+                MachiningKind::ALL.iter().copied().filter(|kind| rules.admits(operation_of(*kind))).collect();
+            assert_eq!(listed, expected, "class {code}");
+        }
+
+        // A plinth admits no cutout; whether it admits a slot or a contour pass is its own row in the
+        // class registry, and the loop above keeps the menu and the registry in step either way.
         let plinth: ClassCode = "20.02".parse().expect("the plinth code");
-        assert!(admitted_groups(NodeRules::of_code(plinth)).is_empty(), "a plinth admits no cutout");
-
-        let worktop: ClassCode = "20.01".parse().expect("the worktop code");
-        let groups = admitted_groups(NodeRules::of_code(worktop));
-        assert_eq!(groups.iter().flat_map(|(_, kinds)| kinds).copied().collect::<Vec<_>>(), MachiningKind::ALL);
+        let listed: Vec<MachiningKind> =
+            admitted_groups(NodeRules::of_code(plinth)).into_iter().flat_map(|(_, kinds)| kinds).collect();
+        assert!(!listed.contains(&MachiningKind::Cutout), "a plinth admits no cutout: {listed:?}");
     }
 
     #[test]
