@@ -28,6 +28,7 @@ mod no_contact;
 pub mod node_cmds;
 pub mod object_cmds;
 pub mod panel_cmds;
+pub mod parts;
 mod preview;
 pub mod product_cmds;
 mod read;
@@ -72,6 +73,7 @@ pub use panel_cmds::{
     PanelTrimSet,
 };
 pub use panel_cmds::{TRIM_SET_ID, TRIM_SET_LABEL};
+pub use parts::{InstanceState, MAX_PART_BUDGET, MAX_PART_DEPTH, PartCache, PartRead, PartSource, Resolve, resolve};
 pub use preview::Preview;
 pub use product_cmds::{ProductCreate, ProductEnvelopeSet};
 pub use read::{Query, QueryError};
