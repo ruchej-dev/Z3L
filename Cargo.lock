@@ -664,6 +664,7 @@ dependencies = [
  "model",
  "serde",
  "serde_json",
+ "sha2",
  "text",
  "thiserror 2.0.21",
  "units",

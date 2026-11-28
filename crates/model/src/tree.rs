@@ -4,6 +4,8 @@
 //! [`Project::MAX_ASSEMBLY_DEPTH`], so a hostile file cannot overflow the stack; a walk returns
 //! `None` or an error rather than recursing forever. Ids are never reused while a document is open.
 
+use std::collections::BTreeMap;
+
 use geom::DVec3;
 
 use crate::{Container, Geometry, Id, Node, Panel, Placement, Project, ProjectError};
@@ -241,12 +243,21 @@ pub(crate) fn node_height(node: &Node) -> u32 {
 }
 
 pub(crate) fn count_nodes(node: &Node) -> u64 {
-    match node {
-        Node::Panel(_) | Node::Object(_) | Node::Camera(_) | Node::Light(_) | Node::Instance(_) => 1,
-        Node::Container(container) => {
-            1u64.saturating_add(container.children().iter().map(count_nodes).fold(0, u64::saturating_add))
-        }
-    }
+    let own = match node {
+        // A panel's machining ids are document ids too: they are scanned for uniqueness with the
+        // nodes, so a copy of a milled panel needs one id per record.
+        Node::Panel(panel) => 1u64.saturating_add(panel.machining().len() as u64),
+        Node::Object(_) | Node::Camera(_) | Node::Light(_) | Node::Instance(_) => 1,
+        Node::Container(container) => return count_container_nodes(container),
+    };
+    own.saturating_add(
+        node.children().map_or(0, |children| children.iter().map(count_nodes).fold(0, u64::saturating_add)),
+    )
+}
+
+/// The ids a copy of one container's whole subtree needs, the container itself included.
+pub(crate) fn count_container_nodes(container: &Container) -> u64 {
+    1u64.saturating_add(container.children().iter().map(count_nodes).fold(0, u64::saturating_add))
 }
 
 pub(crate) fn remove_child(root: &mut Container, id: Id) -> bool {
@@ -268,10 +279,27 @@ pub(crate) fn remove_child_in(children: &mut Vec<Node>, id: Id) -> bool {
     false
 }
 
-pub(crate) fn assign_new_ids(node: &mut Node, ids: &mut impl Iterator<Item = Id>) -> Result<Id, ProjectError> {
+/// Gives a copied subtree the ids `count_nodes` accounted for, and records where each node went.
+///
+/// The map answers what a document reference must point at after the copy: a reference that named a
+/// node of the original names the node it was copied to (`Properties::remap_references`).
+pub(crate) fn assign_new_ids(
+    node: &mut Node,
+    ids: &mut impl Iterator<Item = Id>,
+    map: &mut BTreeMap<Id, Id>,
+) -> Result<Id, ProjectError> {
     let id = ids.next().ok_or(ProjectError::IdSpaceExhausted)?;
+    map.insert(node.id(), id);
     match node {
-        Node::Panel(panel) => panel.set_node_id(id),
+        Node::Panel(panel) => {
+            panel.set_node_id(id);
+            let count = panel.machining().len();
+            let mut machining = Vec::with_capacity(count);
+            for _ in 0..count {
+                machining.push(ids.next().ok_or(ProjectError::IdSpaceExhausted)?);
+            }
+            panel.reassign_machining_ids(&machining);
+        }
         Node::Object(object) => object.set_node_id(id),
         Node::Camera(camera) => camera.set_node_id(id),
         Node::Light(light) => light.set_node_id(id),
@@ -279,11 +307,36 @@ pub(crate) fn assign_new_ids(node: &mut Node, ids: &mut impl Iterator<Item = Id>
         Node::Container(container) => {
             container.set_node_id(id);
             for child in container.children_mut() {
-                assign_new_ids(child, ids)?;
+                assign_new_ids(child, ids, map)?;
             }
         }
     }
     Ok(id)
+}
+
+/// The same, for a copy whose root is the container itself: a part document's root is one.
+pub(crate) fn assign_new_container_ids(
+    container: &mut Container,
+    ids: &mut impl Iterator<Item = Id>,
+    map: &mut BTreeMap<Id, Id>,
+) -> Result<Id, ProjectError> {
+    let id = ids.next().ok_or(ProjectError::IdSpaceExhausted)?;
+    map.insert(container.id(), id);
+    container.set_node_id(id);
+    for child in container.children_mut() {
+        assign_new_ids(child, ids, map)?;
+    }
+    Ok(id)
+}
+
+/// Points every document reference inside a copied subtree at the node it was copied to.
+pub(crate) fn remap_references(node: &mut Node, map: &BTreeMap<Id, Id>) {
+    node.properties_mut().remap_references(map);
+    if let Some(children) = node.children_mut() {
+        for child in children {
+            remap_references(child, map);
+        }
+    }
 }
 
 #[cfg(test)]

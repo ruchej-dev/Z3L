@@ -16,6 +16,7 @@
 
 mod area_cmds;
 mod batch;
+mod catalogue_cmds;
 mod class_rules;
 mod commands;
 mod contour_cmds;
@@ -40,6 +41,7 @@ pub use area_cmds::{
     AreaBodyPlan, AreaExtrudeError, OBJECT_AREA_EXTRUDE_ID, OBJECT_AREA_EXTRUDE_LABEL, ObjectAreaExtrude,
 };
 pub use batch::{BatchEffect, BatchOptions, BatchReport, BatchStep, StepOutcome, StepReport};
+pub use catalogue_cmds::{CATALOGUE_DETACH_ID, CATALOGUE_DETACH_LABEL, CatalogueDetach};
 pub use class_rules::{
     ClassRefusal, CreationRefusal, Dimension, NodeRules, allow_creation, is_furniture, operation_of,
 };
@@ -73,7 +75,10 @@ pub use panel_cmds::{
     PanelTrimSet,
 };
 pub use panel_cmds::{TRIM_SET_ID, TRIM_SET_LABEL};
-pub use parts::{InstanceState, MAX_PART_BUDGET, MAX_PART_DEPTH, PartCache, PartRead, PartSource, Resolve, resolve};
+pub use parts::{
+    InstanceResolve, InstanceState, MAX_PART_BUDGET, MAX_PART_DEPTH, NoParts, PartCache, PartRead, PartSource, Resolve,
+    resolve,
+};
 pub use preview::Preview;
 pub use product_cmds::{ProductCreate, ProductEnvelopeSet};
 pub use read::{Query, QueryError};

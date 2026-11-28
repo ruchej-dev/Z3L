@@ -75,6 +75,22 @@ use crate::view_layout::{Layout, LayoutKind, LeafId};
 use crate::void_gizmo::{self, VoidGizmo};
 use crate::{Shell, Transform, theme};
 
+/// What a tab opens a scene with: the workshop's snapshots and the folders that carry the files.
+///
+/// A document is built from the workspace and never from a path of its own: the catalogue, the
+/// material library and the reader for the part documents a record names all belong to the workshop,
+/// so a tab opened beside another one opens on the same ones (Y7, Y8, O13).
+pub(crate) struct Workspace {
+    /// The directory snapshot every tab shares.
+    pub(crate) directory: Arc<catalog::Catalogue>,
+    /// The render's material library every tab shares.
+    pub(crate) library: Arc<materials::Library>,
+    /// The folder a record's picture lives in, when the workspace has one.
+    pub(crate) pictures: Option<materials::Store>,
+    /// The reader for the part documents the directory's records carry (O13).
+    pub(crate) parts: Option<Arc<dyn engine::PartSource>>,
+}
+
 /// Orbit sensitivity in radians per point dragged.
 const ORBIT_RADIANS_PER_POINT: f64 = 0.008;
 
@@ -607,7 +623,15 @@ impl Document {
         session: Session,
         extra: PreservedSections,
         pictures: Option<materials::Store>,
+        parts: Option<Arc<dyn engine::PartSource>>,
     ) -> Result<Self, String> {
+        // The workshop's part documents are read before the first frame, so a hinge is drawn where
+        // its record puts it instead of appearing a frame later (O13).
+        let mut session = match parts {
+            Some(source) => session.with_parts(source),
+            None => session,
+        };
+        session.resolve_instances();
         let mut kernel = TruckKernel::new();
         let mut cache = EvaluationCache::new();
         // The folder is known at construction, so the first frame already shows the decors a scene
@@ -726,18 +750,17 @@ impl Document {
         settings: &Settings,
         shell: &Shell,
         path: &Path,
-        directory: Arc<catalog::Catalogue>,
-        library: Arc<materials::Library>,
-        pictures: Option<materials::Store>,
+        workspace: Workspace,
     ) -> Result<Self, String> {
         let scene = SceneFile::read(path).map_err(|error| error.to_string())?;
         let extra = scene.extra().clone();
         let scene_settings = scene.settings();
         let project = scene.into_document();
-        let session = Session::with_directory(project, directory)
-            .with_materials(library)
+        let session = Session::with_directory(project, workspace.directory)
+            .with_materials(workspace.library)
             .with_contact(crate::scene_build::contact_engine());
-        let mut document = Self::new(render_state, settings, shell, session, extra, pictures)?;
+        let mut document =
+            Self::new(render_state, settings, shell, session, extra, workspace.pictures, workspace.parts)?;
         document.settings = scene_settings;
         document.file.set_path(Some(path.to_owned()));
         Ok(document)
@@ -1373,6 +1396,9 @@ impl Document {
         // A moved library drops the pictures this tab decoded, so a scan a shop replaced reaches
         // the frame under a new id (Y8), and every drawable is painted from its node's material.
         self.decors.follow(materials);
+        // The resolve is the session's: a new instance, a moved one or a reloaded directory is one
+        // comparison here and a walk only when something moved (O13).
+        self.session.resolve_instances();
         let materials_source =
             crate::scene_build::FrameMaterials::new(self.session.materials(), self.pictures.as_ref(), &mut self.decors);
         let evaluated = crate::scene_build::evaluate_with(
@@ -6001,7 +6027,7 @@ mod tests {
         let revision = session.project().revision();
         let settings = Settings::default();
         let shell = Shell::default();
-        let mut document = Document::new(None, &settings, &shell, session, PreservedSections::new(), None)
+        let mut document = Document::new(None, &settings, &shell, session, PreservedSections::new(), None, None)
             .expect("a headless document");
         let area = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
         document.layout.set_kind(crate::view_layout::LayoutKind::TwoColumns);
@@ -6030,7 +6056,7 @@ mod tests {
         let shell = Shell::default();
         let open = || {
             let session = crate::scene_build::demo_session().expect("the sample scene");
-            Document::new(None, &settings, &shell, session, PreservedSections::new(), None)
+            Document::new(None, &settings, &shell, session, PreservedSections::new(), None, None)
                 .expect("a headless document")
         };
         let mut tabs = crate::tabs::Tabs::new(open());
@@ -6112,7 +6138,7 @@ mod tests {
         let session = crate::scene_build::demo_session().expect("the sample scene");
         let settings = Settings::default();
         let shell = Shell::default();
-        let mut document = Document::new(None, &settings, &shell, session, PreservedSections::new(), None)
+        let mut document = Document::new(None, &settings, &shell, session, PreservedSections::new(), None, None)
             .expect("a headless document");
 
         document.toggle_view_projection();
@@ -6149,7 +6175,7 @@ mod tests {
         let revision = session.project().revision();
         let settings = Settings::default();
         let shell = Shell::default();
-        let mut document = Document::new(None, &settings, &shell, session, PreservedSections::new(), None)
+        let mut document = Document::new(None, &settings, &shell, session, PreservedSections::new(), None, None)
             .expect("a headless document");
         let active = document.layout.active();
         let wide = document.layout.active_camera().with_projection(Projection::Orthographic { height: 2_200_000.0 });

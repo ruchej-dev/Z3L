@@ -13,15 +13,13 @@
 //! It does not do: compute the machining effects or the outline they cut — `param`
 //! owns that.
 
-use catalog::Catalogue;
-use geom::Contact;
 use model::{Id, MachiningAnchor, MachiningId, MachiningKind, MachiningParams, Project};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::class_rules::{NodeRules, operation_of};
-use crate::commands::{CommandError, CommandOutcome, CommandSpec};
+use crate::commands::{CommandError, CommandOutcome, CommandSpec, Deps};
 use crate::session::Session;
 use text::Message;
 
@@ -66,12 +64,7 @@ fn machining_add_enabled(session: &Session, params: &Value) -> bool {
         && session.project().validate_machining(params.panel, params.anchor, &params.params).is_ok()
 }
 
-fn machining_add_run(
-    project: &mut Project,
-    _catalog: &Catalogue,
-    params: &Value,
-    _contact: &dyn Contact,
-) -> Result<CommandOutcome, CommandError> {
+fn machining_add_run(project: &mut Project, _deps: &Deps<'_>, params: &Value) -> Result<CommandOutcome, CommandError> {
     let params = PanelMachiningAdd::parse(params)?;
     class_allows_machining(project, params.panel, params.params.kind(), MACHINING_ADD_ID)?;
     let id = project.add_machining(params.panel, params.anchor, params.params)?;
@@ -129,9 +122,8 @@ fn machining_update_enabled(session: &Session, params: &Value) -> bool {
 
 fn machining_update_run(
     project: &mut Project,
-    _catalog: &Catalogue,
+    _deps: &Deps<'_>,
     params: &Value,
-    _contact: &dyn Contact,
 ) -> Result<CommandOutcome, CommandError> {
     let params = PanelMachiningUpdate::parse(params)?;
     class_allows_machining(project, params.panel, params.params.kind(), MACHINING_UPDATE_ID)?;
@@ -179,9 +171,8 @@ fn machining_remove_enabled(session: &Session, params: &Value) -> bool {
 
 fn machining_remove_run(
     project: &mut Project,
-    _catalog: &Catalogue,
+    _deps: &Deps<'_>,
     params: &Value,
-    _contact: &dyn Contact,
 ) -> Result<CommandOutcome, CommandError> {
     let params = PanelMachiningRemove::parse(params)?;
     project.remove_machining(params.panel, params.machining)?;
@@ -232,12 +223,7 @@ fn machining_move_enabled(session: &Session, params: &Value) -> bool {
     })
 }
 
-fn machining_move_run(
-    project: &mut Project,
-    _catalog: &Catalogue,
-    params: &Value,
-    _contact: &dyn Contact,
-) -> Result<CommandOutcome, CommandError> {
+fn machining_move_run(project: &mut Project, _deps: &Deps<'_>, params: &Value) -> Result<CommandOutcome, CommandError> {
     let params = PanelMachiningMove::parse(params)?;
     project.move_machining(params.panel, params.machining, params.index)?;
     Ok(CommandOutcome::changed())

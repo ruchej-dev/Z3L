@@ -121,6 +121,25 @@ impl From<PartPath> for String {
 pub struct ContentHash(String);
 
 impl ContentHash {
+    /// The digest of a file's contents: SHA-256, written in lowercase hexadecimal.
+    ///
+    /// The algorithm is the reader's to choose (§8), and it is written here rather than in the shell
+    /// because the writer of a package must name the same digest the reader computes; one function is
+    /// what makes a re-link a comparison. SHA-256 is 64 characters, well inside the bounds this type
+    /// accepts, so the answer is always a valid [`ContentHash`].
+    pub fn of_bytes(bytes: &[u8]) -> Self {
+        use sha2::{Digest, Sha256};
+
+        const HEX: &[u8; 16] = b"0123456789abcdef";
+        let digest = Sha256::digest(bytes);
+        let mut text = String::with_capacity(digest.len() * 2);
+        for byte in digest {
+            text.push(char::from(HEX.get(usize::from(byte >> 4)).copied().unwrap_or(b'0')));
+            text.push(char::from(HEX.get(usize::from(byte & 0x0f)).copied().unwrap_or(b'0')));
+        }
+        Self(text)
+    }
+
     /// Validates a digest.
     pub fn new(text: impl Into<String>) -> Result<Self, PartError> {
         let text = text.into();
@@ -247,6 +266,20 @@ mod tests {
         for refused in ["", "abc", "9F86D081884C7D65", "zzzzzzzz", "9f86 d081"] {
             assert!(matches!(ContentHash::new(refused), Err(PartError::Hash { .. })), "`{refused}` must be refused");
         }
+    }
+
+    #[test]
+    fn a_content_hash_is_the_sha256_of_the_bytes_in_lowercase_hexadecimal() {
+        // The two published vectors: an empty input and `abc`.
+        assert_eq!(
+            ContentHash::of_bytes(b"").as_str(),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+        assert_eq!(
+            ContentHash::of_bytes(b"abc").as_str(),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        assert_ne!(ContentHash::of_bytes(b"abc"), ContentHash::of_bytes(b"abd"), "one byte is another version");
     }
 
     #[test]

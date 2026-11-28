@@ -976,6 +976,16 @@ pub const ROWS: &[Row] = &[
         applies: Applies::Always,
         icon: Some(crate::icons::view::DECOR_GRID),
     },
+    // Detaching is the deliberate copy of one instance into the document (O13). Its gesture is
+    // designed with insertion (O14), because a person can place an instance only from there; until
+    // then a command line or the assistant is the door that reaches this id (ADR 0117, ADR 0149).
+    Row {
+        id: "catalogue.detach",
+        label: Message::CmdDetach,
+        places: &[Place::Api],
+        applies: Applies::Context(ActsOn::Node),
+        icon: None,
+    },
 ];
 
 /// The row a command id names, if the inventory knows it.

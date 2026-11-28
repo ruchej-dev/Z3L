@@ -967,6 +967,15 @@ impl Object {
         &self.properties
     }
 
+    /// The typed properties for mutation inside the crate.
+    ///
+    /// A copy of a subtree rewrites the document references inside its bags, which is the one place a
+    /// property is changed without the validated setter: the value was valid where it came from
+    /// (`Properties::remap_references`).
+    pub(crate) fn properties_mut(&mut self) -> &mut Properties {
+        &mut self.properties
+    }
+
     /// Stores one validated property.
     pub fn set_property(&mut self, key: &str, value: PropertyValue) -> Result<(), PropertyError> {
         self.properties.insert(key, value).map(|_| ())

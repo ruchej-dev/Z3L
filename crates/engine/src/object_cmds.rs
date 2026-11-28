@@ -9,7 +9,6 @@
 //! [ADR 0037]: ../docs/decisions/0037-a-geometry-object-is-a-mesh-or-a-feature-history.md
 //! [ADR 0054]: ../docs/decisions/0054-a-primitive-keeps-the-parameters-that-built-it.md
 
-use geom::Contact;
 use mesh::{evaluate_constructive, evaluate_primitive};
 use model::{
     Boolean, BooleanOp, BooleanTool, Constructive, Contour, FrameAnchor, Geometry, Id, Path, Placement, Primitive,
@@ -21,7 +20,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use units::Length;
 
-use crate::commands::{CommandError, CommandOutcome, CommandSpec};
+use crate::commands::{CommandError, CommandOutcome, CommandSpec, Deps};
 use crate::node_cmds::{parse, validate_name};
 use crate::session::Session;
 use text::Message;
@@ -79,9 +78,8 @@ fn object_primitive_create_enabled(session: &Session, params: &Value) -> bool {
 
 fn object_primitive_create_run(
     project: &mut Project,
-    _catalog: &catalog::Catalogue,
+    _deps: &Deps<'_>,
     params: &Value,
-    _contact: &dyn Contact,
 ) -> Result<CommandOutcome, CommandError> {
     let params = parse::<ObjectPrimitiveCreate>(params, OBJECT_PRIMITIVE_CREATE_ID)?;
     validate_name(&params.name, OBJECT_PRIMITIVE_CREATE_ID)?;
@@ -117,9 +115,8 @@ fn object_primitive_replace_enabled(session: &Session, params: &Value) -> bool {
 
 fn object_primitive_replace_run(
     project: &mut Project,
-    _catalog: &catalog::Catalogue,
+    _deps: &Deps<'_>,
     params: &Value,
-    _contact: &dyn Contact,
 ) -> Result<CommandOutcome, CommandError> {
     let params = parse::<ObjectPrimitiveReplace>(params, OBJECT_PRIMITIVE_REPLACE_ID)?;
     project.set_object_primitive(params.object, params.primitive)?;
@@ -173,9 +170,8 @@ fn object_extrude_create_enabled(session: &Session, params: &Value) -> bool {
 
 fn object_extrude_create_run(
     project: &mut Project,
-    _catalog: &catalog::Catalogue,
+    _deps: &Deps<'_>,
     params: &Value,
-    _contact: &dyn Contact,
 ) -> Result<CommandOutcome, CommandError> {
     let params = parse::<ObjectExtrudeCreate>(params, OBJECT_EXTRUDE_CREATE_ID)?;
     validate_name(&params.name, OBJECT_EXTRUDE_CREATE_ID)?;
@@ -276,9 +272,8 @@ fn object_cuboid_create_enabled(session: &Session, params: &Value) -> bool {
 
 fn object_cuboid_create_run(
     project: &mut Project,
-    _catalog: &catalog::Catalogue,
+    _deps: &Deps<'_>,
     params: &Value,
-    _contact: &dyn Contact,
 ) -> Result<CommandOutcome, CommandError> {
     let params = parse::<ObjectCuboidCreate>(params, OBJECT_CUBOID_CREATE_ID)?;
     validate_name(&params.name, OBJECT_CUBOID_CREATE_ID)?;
@@ -341,9 +336,8 @@ fn object_contour_replace_enabled(session: &Session, params: &Value) -> bool {
 
 fn object_contour_replace_run(
     project: &mut Project,
-    _catalog: &catalog::Catalogue,
+    _deps: &Deps<'_>,
     params: &Value,
-    _contact: &dyn Contact,
 ) -> Result<CommandOutcome, CommandError> {
     let params = parse::<ObjectContourReplace>(params, OBJECT_CONTOUR_REPLACE_ID)?;
     // Validate the new ring before the document changes: a path that is not a ring or whose cap
@@ -404,9 +398,8 @@ fn object_path_extrude_enabled(session: &Session, params: &Value) -> bool {
 
 fn object_path_extrude_run(
     project: &mut Project,
-    _catalog: &catalog::Catalogue,
+    _deps: &Deps<'_>,
     params: &Value,
-    _contact: &dyn Contact,
 ) -> Result<CommandOutcome, CommandError> {
     let params = parse::<ObjectPathExtrude>(params, OBJECT_PATH_EXTRUDE_ID)?;
     if !valid_extrusion_height(params.height) {
@@ -492,9 +485,8 @@ fn object_extrude_height_set_enabled(session: &Session, params: &Value) -> bool 
 
 fn object_extrude_height_set_run(
     project: &mut Project,
-    _catalog: &catalog::Catalogue,
+    _deps: &Deps<'_>,
     params: &Value,
-    _contact: &dyn Contact,
 ) -> Result<CommandOutcome, CommandError> {
     let params = parse::<ObjectExtrudeHeightSet>(params, OBJECT_EXTRUDE_HEIGHT_SET_ID)?;
     if !valid_extrusion_height(params.height) {
@@ -603,9 +595,8 @@ fn cutter_shape(project: &Project, params: ObjectBooleanSet) -> Result<BooleanTo
 
 fn object_boolean_set_run(
     project: &mut Project,
-    _catalog: &catalog::Catalogue,
+    _deps: &Deps<'_>,
     params: &Value,
-    _contact: &dyn Contact,
 ) -> Result<CommandOutcome, CommandError> {
     let params = parse::<ObjectBooleanSet>(params, OBJECT_BOOLEAN_SET_ID)?;
     let tool = cutter_shape(project, params)?;
@@ -653,9 +644,8 @@ fn object_tool_set_enabled(session: &Session, params: &Value) -> bool {
 
 fn object_tool_set_run(
     project: &mut Project,
-    _catalog: &catalog::Catalogue,
+    _deps: &Deps<'_>,
     params: &Value,
-    _contact: &dyn Contact,
 ) -> Result<CommandOutcome, CommandError> {
     let params = parse::<ObjectToolSet>(params, OBJECT_TOOL_SET_ID)?;
     project.set_object_tool(params.object, params.tool)?;
@@ -702,9 +692,8 @@ fn object_boolean_remove_enabled(session: &Session, params: &Value) -> bool {
 
 fn object_boolean_remove_run(
     project: &mut Project,
-    _catalog: &catalog::Catalogue,
+    _deps: &Deps<'_>,
     params: &Value,
-    _contact: &dyn Contact,
 ) -> Result<CommandOutcome, CommandError> {
     let params = parse::<ObjectBooleanRemove>(params, OBJECT_BOOLEAN_REMOVE_ID)?;
     project.remove_object_boolean(params.object, params.index)?;
@@ -749,9 +738,8 @@ fn object_path_create_enabled(session: &Session, params: &Value) -> bool {
 
 fn object_path_create_run(
     project: &mut Project,
-    _catalog: &catalog::Catalogue,
+    _deps: &Deps<'_>,
     params: &Value,
-    _contact: &dyn Contact,
 ) -> Result<CommandOutcome, CommandError> {
     let params = parse::<ObjectPathCreate>(params, OBJECT_PATH_CREATE_ID)?;
     validate_name(&params.name, OBJECT_PATH_CREATE_ID)?;
@@ -794,9 +782,8 @@ fn object_path_replace_enabled(session: &Session, params: &Value) -> bool {
 
 fn object_path_replace_run(
     project: &mut Project,
-    _catalog: &catalog::Catalogue,
+    _deps: &Deps<'_>,
     params: &Value,
-    _contact: &dyn Contact,
 ) -> Result<CommandOutcome, CommandError> {
     let params = parse::<ObjectPathReplace>(params, OBJECT_PATH_REPLACE_ID)?;
     project.set_object_path(params.object, params.path)?;
@@ -839,9 +826,8 @@ fn object_collapse_enabled(session: &Session, params: &Value) -> bool {
 
 fn object_collapse_run(
     project: &mut Project,
-    _catalog: &catalog::Catalogue,
+    _deps: &Deps<'_>,
     params: &Value,
-    _contact: &dyn Contact,
 ) -> Result<CommandOutcome, CommandError> {
     let params = parse::<ObjectCollapse>(params, OBJECT_COLLAPSE_ID)?;
     let geometry = project

@@ -7,14 +7,12 @@
 //! a frame and opening it are one act for every door (ADR 0100). `product.envelope.set` edits the box
 //! and never a child size: the content bounds of the parts are derived when asked and never stored.
 
-use catalog::Catalogue;
-use geom::Contact;
 use model::{ClassCode, Envelope, Id, Placement, Project};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::commands::{CommandError, CommandOutcome, CommandSpec};
+use crate::commands::{CommandError, CommandOutcome, CommandSpec, Deps};
 use crate::node_cmds::{parse, validate_name};
 use crate::session::Session;
 use text::Message;
@@ -76,12 +74,7 @@ fn product_create_enabled(session: &Session, params: &Value) -> bool {
         && project.product_of(params.parent).is_none()
 }
 
-fn product_create_run(
-    project: &mut Project,
-    _catalog: &Catalogue,
-    params: &Value,
-    _contact: &dyn Contact,
-) -> Result<CommandOutcome, CommandError> {
+fn product_create_run(project: &mut Project, _deps: &Deps<'_>, params: &Value) -> Result<CommandOutcome, CommandError> {
     let params = parse::<ProductCreate>(params, PRODUCT_CREATE_ID)?;
     validate_name(&params.name, PRODUCT_CREATE_ID)?;
     let class = params.resolved_class();
@@ -122,9 +115,8 @@ fn product_envelope_set_enabled(session: &Session, params: &Value) -> bool {
 
 fn product_envelope_set_run(
     project: &mut Project,
-    _catalog: &Catalogue,
+    _deps: &Deps<'_>,
     params: &Value,
-    _contact: &dyn Contact,
 ) -> Result<CommandOutcome, CommandError> {
     let params = parse::<ProductEnvelopeSet>(params, PRODUCT_ENVELOPE_SET_ID)?;
     project.set_product_envelope(params.node, params.envelope)?;

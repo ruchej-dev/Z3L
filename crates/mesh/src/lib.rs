@@ -625,6 +625,29 @@ impl HoleInputs {
     }
 }
 
+/// Which document a cached node belongs to.
+///
+/// The scene's own nodes are keyed by their id; a part document's nodes are keyed by the record that
+/// brings them and their own id, because two part documents may use the same numbers and one record
+/// is one mesh however many instances place it (ADR 0149). A catalogue record is the owner and not
+/// the instance, so two doors with the same hinge share the evaluation.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum CacheOwner {
+    /// The document the frame is drawing.
+    #[default]
+    Scene,
+    /// A catalogue record's part document.
+    Part(ItemId),
+}
+
+/// One node on its way into the cache: what it was derived from and what came out.
+struct Derived {
+    payload: Payload,
+    geometry: NodeGeometry,
+    holes: DerivedHoles,
+    hole_inputs: Option<HoleInputs>,
+}
+
 /// One cached node: the payload it was derived from, the mesh, the holes and the pass that last saw it.
 #[derive(Clone, Debug)]
 struct Entry {
@@ -649,7 +672,7 @@ struct Entry {
 /// mesh.
 #[derive(Debug, Default)]
 pub struct EvaluationCache {
-    nodes: HashMap<Id, Entry>,
+    nodes: HashMap<(CacheOwner, Id), Entry>,
     pass: u64,
 }
 
@@ -696,12 +719,12 @@ impl EvaluationCache {
     /// A node whose inputs did not change keeps the earlier revision, which is what "a rebuild
     /// touches only changed nodes" means in observable terms.
     pub fn built_at(&self, id: Id) -> Option<Revision> {
-        self.nodes.get(&id).map(|entry| entry.revision)
+        self.nodes.get(&(CacheOwner::Scene, id)).map(|entry| entry.revision)
     }
 
     /// The cached geometry of one node, without evaluating it.
     pub fn cached(&self, id: Id) -> Option<&NodeGeometry> {
-        self.nodes.get(&id).map(|entry| &entry.geometry)
+        self.nodes.get(&(CacheOwner::Scene, id)).map(|entry| &entry.geometry)
     }
 
     /// The holes one panel received in its last evaluation.
@@ -709,7 +732,7 @@ impl EvaluationCache {
     /// A node that is not a panel answers an empty set. The value is read by the panel card, the
     /// report, the drawing and the CNC program — one list, so they cannot disagree (ADR 0150).
     pub fn holes(&self, id: Id) -> Option<&DerivedHoles> {
-        self.nodes.get(&id).map(|entry| &entry.holes)
+        self.nodes.get(&(CacheOwner::Scene, id)).map(|entry| &entry.holes)
     }
 
     /// The revision that last derived one panel's holes.
@@ -717,7 +740,7 @@ impl EvaluationCache {
     /// A panel whose mesh was reused but whose holes were re-derived — a hinge that moved — keeps
     /// its old mesh revision and reports this one. A frame that derives nothing advances neither.
     pub fn holes_built_at(&self, id: Id) -> Option<Revision> {
-        self.nodes.get(&id).map(|entry| entry.holes_revision)
+        self.nodes.get(&(CacheOwner::Scene, id)).map(|entry| entry.holes_revision)
     }
 
     /// Evaluates one panel, reusing the cached mesh and holes when their inputs are unchanged.
@@ -734,9 +757,25 @@ impl EvaluationCache {
         kernel: &mut dyn SolidKernel,
         options: &TessOptions,
     ) -> Result<NodeGeometry, MeshError> {
+        self.panel_of(CacheOwner::Scene, revision, request, kernel, options)
+    }
+
+    /// Evaluates one panel of `owner` — the scene, or the part document of a catalogue record.
+    ///
+    /// A part document's panel is cached under its record, not the id alone: two part documents may
+    /// name the same node number, and one hinge's boards are one evaluation however many doors place
+    /// them (ADR 0149, O13).
+    pub fn panel_of(
+        &mut self,
+        owner: CacheOwner,
+        revision: Revision,
+        request: &PanelEval<'_>,
+        kernel: &mut dyn SolidKernel,
+        options: &TessOptions,
+    ) -> Result<NodeGeometry, MeshError> {
         let panel = request.panel;
         let geometry = request.geometry;
-        let id = panel.id();
+        let id = (owner, panel.id());
         let pass = self.pass;
 
         // The holes are a second derivation with a second key, so a moved hinge costs a clip and no
@@ -797,12 +836,15 @@ impl EvaluationCache {
             polylines: Vec::new(),
         };
         self.store(
-            id,
+            id.0,
+            id.1,
             revision,
-            Payload::Panel(Box::new(inputs)),
-            geometry.clone(),
-            holes,
-            Some(HoleInputs::capture(request)),
+            Derived {
+                payload: Payload::Panel(Box::new(inputs)),
+                geometry: geometry.clone(),
+                holes,
+                hole_inputs: Some(HoleInputs::capture(request)),
+            },
         );
         Ok(geometry)
     }
@@ -820,7 +862,19 @@ impl EvaluationCache {
         kernel: &mut dyn SolidKernel,
         options: &TessOptions,
     ) -> Result<NodeGeometry, MeshError> {
-        self.object_with(revision, object.id(), object.geometry(), kernel, options)
+        self.object_in(CacheOwner::Scene, revision, object, kernel, options)
+    }
+
+    /// Evaluates one object of `owner`, reusing its cached mesh while its payload is unchanged.
+    pub fn object_in(
+        &mut self,
+        owner: CacheOwner,
+        revision: Revision,
+        object: &Object,
+        kernel: &mut dyn SolidKernel,
+        options: &TessOptions,
+    ) -> Result<NodeGeometry, MeshError> {
+        self.object_with_in(owner, revision, object.id(), object.geometry(), kernel, options)
     }
 
     /// Evaluates one object's geometry, which the caller may have substituted.
@@ -841,6 +895,20 @@ impl EvaluationCache {
         kernel: &mut dyn SolidKernel,
         options: &TessOptions,
     ) -> Result<NodeGeometry, MeshError> {
+        self.object_with_in(CacheOwner::Scene, revision, id, geometry, kernel, options)
+    }
+
+    /// Evaluates one object's geometry of `owner`, which the caller may have substituted.
+    pub fn object_with_in(
+        &mut self,
+        owner: CacheOwner,
+        revision: Revision,
+        id: Id,
+        geometry: &model::Geometry,
+        kernel: &mut dyn SolidKernel,
+        options: &TessOptions,
+    ) -> Result<NodeGeometry, MeshError> {
+        let id = (owner, id);
         let pass = self.pass;
         if let Some(entry) = self.nodes.get_mut(&id) {
             let unchanged = match (&entry.payload, geometry) {
@@ -882,23 +950,28 @@ impl EvaluationCache {
                 (Payload::Contours(contours.clone()), NodeGeometry { polylines, ..NodeGeometry::default() })
             }
         };
-        self.store(id, revision, payload, evaluated.clone(), DerivedHoles::default(), None);
+        self.store(
+            id.0,
+            id.1,
+            revision,
+            Derived { payload, geometry: evaluated.clone(), holes: DerivedHoles::default(), hole_inputs: None },
+        );
         Ok(evaluated)
     }
 
     /// Stores one freshly derived node, tagged with the current pass.
-    fn store(
-        &mut self,
-        id: Id,
-        revision: Revision,
-        payload: Payload,
-        geometry: NodeGeometry,
-        holes: DerivedHoles,
-        hole_inputs: Option<HoleInputs>,
-    ) {
+    fn store(&mut self, owner: CacheOwner, id: Id, revision: Revision, derived: Derived) {
         self.nodes.insert(
-            id,
-            Entry { revision, payload, geometry, holes, hole_inputs, holes_revision: revision, pass: self.pass },
+            (owner, id),
+            Entry {
+                revision,
+                payload: derived.payload,
+                geometry: derived.geometry,
+                holes: derived.holes,
+                hole_inputs: derived.hole_inputs,
+                holes_revision: revision,
+                pass: self.pass,
+            },
         );
     }
 }
@@ -1540,6 +1613,43 @@ mod tests {
             .expect("panel");
         cache.finish();
         assert_eq!(cache.built_at(panel.id()), Some(wider), "a wider cutter rebuilds the panel");
+    }
+
+    #[test]
+    fn two_documents_hold_their_own_node_number_and_the_scene_reports_only_its_own() {
+        let mut kernel = TruckKernel::new();
+        let mut cache = EvaluationCache::new();
+        let panel = sample_panel();
+        let geometry = panel.geometry_with_fallbacks().expect("geometry");
+        let item = ItemId::new(2, 7).expect("an item");
+
+        // The scene's panel and a catalogue record's panel carry one number and are two nodes.
+        cache.start();
+        cache
+            .panel(Revision::ZERO, &plain(&panel, &geometry), &mut kernel, &TessOptions::default())
+            .expect("the scene's panel");
+        cache
+            .panel_of(
+                CacheOwner::Part(item),
+                Revision::ZERO,
+                &plain(&panel, &geometry),
+                &mut kernel,
+                &TessOptions::default(),
+            )
+            .expect("the record's panel");
+        cache.finish();
+        assert_eq!(cache.len(), 2, "one entry per document, not one per number");
+        assert_eq!(cache.built_at(panel.id()), Some(Revision::ZERO), "the scene answers its own node");
+        assert!(cache.cached(panel.id()).is_some());
+
+        // The record's entry is pruned with the rest when nothing visits it: a part no instance
+        // places this frame holds no mesh.
+        cache.start();
+        cache
+            .panel(Revision::ZERO, &plain(&panel, &geometry), &mut kernel, &TessOptions::default())
+            .expect("the scene's panel");
+        cache.finish();
+        assert_eq!(cache.len(), 1, "the record's entry left with the pass that visited it");
     }
 
     #[test]

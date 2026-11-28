@@ -18,7 +18,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use catalog::{Catalogue, ContentHash, PartPath, PartRef};
-use model::{Bounds, Id, ItemId, Node, Project};
+use model::{Bounds, Id, ItemId, Node, Project, Revision};
 
 /// How deeply a part document may instantiate another before the walk refuses.
 ///
@@ -53,8 +53,9 @@ pub enum PartRead {
 ///
 /// The port exists so the engine never holds a folder: the shell implements it over the catalogue
 /// root, and a test implements it over a map. `part` carries the path inside the package, which is
-/// the only place the path is known.
-pub trait PartSource {
+/// the only place the path is known. Like the contact adapter, a reader is shared and may be used by
+/// a session served from another thread, so it is `Debug + Send + Sync`.
+pub trait PartSource: std::fmt::Debug + Send + Sync {
     /// Reads the part document of `item`, or says what stopped it.
     fn read(&self, item: ItemId, part: &PartRef) -> PartRead;
 }
@@ -127,6 +128,12 @@ pub enum InstanceState {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Resolve {
     states: BTreeMap<Id, InstanceState>,
+    /// Every part document the walk resolved, by the record that names it.
+    ///
+    /// A record is read once however many nodes place it, so the documents are shared here too: the
+    /// frame draws a part document's nested instances from this map, and `catalogue.detach` copies
+    /// one of these documents into the scene without a second read.
+    documents: BTreeMap<ItemId, Arc<Project>>,
 }
 
 impl Resolve {
@@ -148,9 +155,115 @@ impl Resolve {
         }
     }
 
+    /// The part document of `item`, when a walk resolved at least one node that names it.
+    ///
+    /// A nested instance inside a part document names an item of its own, and its contents are in
+    /// this map even though its nodes are not the scene's: the walk resolved it while checking the
+    /// enclosing instance.
+    pub fn document_of(&self, item: ItemId) -> Option<&Arc<Project>> {
+        self.documents.get(&item)
+    }
+
     /// Whether anything at all failed to resolve.
     pub fn has_failures(&self) -> bool {
         self.states.values().any(|state| !matches!(state, InstanceState::Resolved { .. }))
+    }
+}
+
+/// A reader that has no package folder behind it: every record's part document is missing.
+///
+/// A session built without a workshop — a test, a headless tool — resolves its instances through
+/// this, so an instance is a placeholder and never a read of a folder that does not exist.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct NoParts;
+
+impl PartSource for NoParts {
+    fn read(&self, _item: ItemId, _part: &PartRef) -> PartRead {
+        PartRead::Missing
+    }
+}
+
+/// What one session resolved its instances to, and the reader and cache behind the answer.
+///
+/// The resolve is derived data and belongs to the session, exactly as a panel's thickness does:
+/// it runs again when the document's revision or the directory moved, and the frame reads the
+/// answer without opening a file (ADR 0149, `docs/domain/document.md` §4 step 13).
+#[derive(Debug)]
+pub struct InstanceResolve {
+    source: Arc<dyn PartSource>,
+    cache: PartCache,
+    stamp: Option<InstanceStamp>,
+    answer: Resolve,
+}
+
+/// What one resolved answer is valid for: the document's revision and the directory's.
+///
+/// Both move for reasons of their own, and the parts of a scene depend on both: a walk over an edited
+/// tree must see the node that arrived, and a reloaded directory may name a different file for the
+/// same record.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct InstanceStamp {
+    document: Revision,
+    directory: u64,
+}
+
+impl Default for InstanceResolve {
+    fn default() -> Self {
+        Self::with_source(Arc::new(NoParts))
+    }
+}
+
+impl InstanceResolve {
+    /// A resolve reading through `source` and holding nothing yet.
+    pub fn with_source(source: Arc<dyn PartSource>) -> Self {
+        Self { source, cache: PartCache::new(), stamp: None, answer: Resolve::default() }
+    }
+
+    /// The reader this resolve reads through.
+    pub fn source(&self) -> &dyn PartSource {
+        &*self.source
+    }
+
+    /// The reader as the shared value a second session keeps: a trial copy resolves its own document
+    /// through the same port and starts with an empty cache.
+    pub fn source_shared(&self) -> Arc<dyn PartSource> {
+        Arc::clone(&self.source)
+    }
+
+    /// Installs a reader: a session born without a folder takes the workshop's.
+    ///
+    /// The cache goes with the old reader, because a record that answered `Missing` through one may
+    /// name a file the other can open.
+    pub fn set_source(&mut self, source: Arc<dyn PartSource>) {
+        self.source = source;
+        self.cache.clear();
+        self.stamp = None;
+    }
+
+    /// The answer for `project` as `catalogue` and the directory stand, resolving when they moved.
+    pub fn resolve(&mut self, project: &Project, catalogue: &Catalogue, directory: u64) -> &Resolve {
+        let stamp = InstanceStamp { document: project.revision(), directory };
+        if self.stamp == Some(stamp) {
+            return &self.answer;
+        }
+        // A reloaded directory may name a different part file for a record that did not move, so the
+        // whole read cache goes with the answer it belonged to.
+        if self.stamp.is_some_and(|held| held.directory != directory) {
+            self.cache.clear();
+        }
+        self.answer = resolve(project, catalogue, &*self.source, &mut self.cache);
+        self.stamp = Some(stamp);
+        &self.answer
+    }
+
+    /// The answer the last pass produced, without resolving anything.
+    pub fn answer(&self) -> &Resolve {
+        &self.answer
+    }
+
+    /// How many records the read cache holds, for a test and the frame's own report.
+    pub fn cached(&self) -> usize {
+        self.cache.len()
     }
 }
 
@@ -267,7 +380,12 @@ impl Walk<'_> {
             // person to re-link, never an automatic acceptance of the new version (`§9.3`).
             return InstanceState::PartChanged { item, recorded: part.hash().clone(), found: hash };
         }
-        let document = Arc::new(document);
+        let document = match self.resolve.documents.get(&item) {
+            // A hinge placed by two doors is one file and one parsed document: the read cache keeps
+            // the bytes, this map keeps the document every instance shares.
+            Some(shared) => Arc::clone(shared),
+            None => Arc::new(document),
+        };
         let mut down = chain.to_vec();
         down.push(item);
         // A part that cannot resolve makes the instance that brings it unresolvable too: half of a
@@ -276,6 +394,7 @@ impl Walk<'_> {
             return broken;
         }
         let bounds = bounds_of(&document);
+        self.resolve.documents.insert(item, Arc::clone(&document));
         InstanceState::Resolved { item, document, bounds }
     }
 
@@ -332,17 +451,17 @@ fn bounds_of(document: &Project) -> Option<Bounds> {
 mod tests {
     use super::*;
 
-    use std::cell::RefCell;
+    use std::sync::Mutex;
 
     use catalog::{ContentHash, PartPath, PartRef};
     use model::{Container, ItemId, Placement};
     use testkit::{millimetres, sample_project};
 
     /// A reader over a map, which counts what it was asked for so a test can prove the cache.
-    #[derive(Default)]
+    #[derive(Debug, Default)]
     struct MapSource {
         parts: BTreeMap<ItemId, PartRead>,
-        reads: RefCell<Vec<ItemId>>,
+        reads: Mutex<Vec<ItemId>>,
     }
 
     impl MapSource {
@@ -352,13 +471,15 @@ mod tests {
         }
 
         fn reads(&self) -> Vec<ItemId> {
-            self.reads.borrow().clone()
+            self.reads.lock().map(|reads| reads.clone()).unwrap_or_default()
         }
     }
 
     impl PartSource for MapSource {
         fn read(&self, item: ItemId, _part: &PartRef) -> PartRead {
-            self.reads.borrow_mut().push(item);
+            if let Ok(mut reads) = self.reads.lock() {
+                reads.push(item);
+            }
             self.parts.get(&item).cloned().unwrap_or(PartRead::Missing)
         }
     }
@@ -452,11 +573,49 @@ mod tests {
         let resolved = resolve(&project, &catalogue, &source, &mut cache);
         assert!(!resolved.has_failures());
         assert_eq!(source.reads(), vec![hinge], "one hinge is one read, however many doors place it");
-        for door in doors {
-            let document = resolved.document(door).expect("the hinge's contents");
+        for door in &doors {
+            let document = resolved.document(*door).expect("the hinge's contents");
             assert_eq!(document.root().name(), "Part");
         }
         assert_eq!(cache.len(), 1);
+        // One record is one parsed document however many doors place it: the frame draws the same
+        // `Arc` twice rather than holding two copies of the hinge.
+        let first = resolved.document(doors[0]).expect("the first door's hinge");
+        let second = resolved.document(doors[1]).expect("the second door's hinge");
+        assert!(Arc::ptr_eq(first, second), "two doors share one document");
+        assert!(Arc::ptr_eq(first, resolved.document_of(hinge).expect("the record's document")));
+    }
+
+    #[test]
+    fn an_answer_is_held_until_the_document_or_the_directory_moves() {
+        let hinge = ItemId::new(2, 7).expect("an item");
+        let catalog = catalogue_with(&[(hinge, "parts/hinge.z3l")]);
+        let map = Arc::new(
+            MapSource::default()
+                .with(hinge, PartRead::Document { document: Box::new(part_document(None)), hash: hash() }),
+        );
+        let source: Arc<dyn PartSource> = map.clone();
+        let (mut project, doors) = scene_with(1, hinge);
+        let mut resolve = InstanceResolve::with_source(source);
+
+        let first = resolve.resolve(&project, &catalog, 0).document(doors[0]).cloned().expect("the hinge");
+        assert_eq!(map.reads(), vec![hinge], "the first resolve reads the record");
+        assert_eq!(resolve.cached(), 1);
+
+        // The same revision and the same directory answer the held document: no walk, no read.
+        let again = resolve.resolve(&project, &catalog, 0).document(doors[0]).cloned().expect("the hinge");
+        assert!(Arc::ptr_eq(&first, &again), "the held answer is the same document");
+        assert_eq!(map.reads(), vec![hinge]);
+
+        // A document edit re-walks the tree, and the record it already read is not read again.
+        let root = project.root().id();
+        let third = project.add_instance(root, "Second door", hinge, Placement::IDENTITY, None).expect("an instance");
+        assert!(resolve.resolve(&project, &catalog, 0).document(third).is_some());
+        assert_eq!(map.reads(), vec![hinge], "an unrelated edit re-derives nothing");
+
+        // A reloaded directory may name another file for the same record, so the read cache goes.
+        assert!(resolve.resolve(&project, &catalog, 1).document(third).is_some());
+        assert_eq!(map.reads(), vec![hinge, hinge], "a moved directory re-reads the record");
     }
 
     #[test]
