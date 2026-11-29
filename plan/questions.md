@@ -75,3 +75,8 @@ this file only when a task touches the question.
   index beside them (O30's shape, and ADR 0158's diffable folder), or move to one table per
   package once the load of a million records is measured? The index keeps the folder diffable and
   the poll cheap; a table would make the load cheap too and the diff unreadable (ADR 0257).
+
+- A baked mesh keeps no history, so a cut body cannot say what cut it and `object.boolean.remove` has
+  nothing to take: the operation is the body and undo is the way back (ADR 0266). A readout would need
+  a session-side step list and a place to draw it. Confirm whether a workshop needs to see the cuts a
+  mesh carries, or whether a cut body reading as a plain body is the answer (W2).
