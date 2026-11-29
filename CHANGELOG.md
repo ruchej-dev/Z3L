@@ -67,6 +67,18 @@ already says what happened; history before this file is `git log --oneline`.
   cut the outer band free — says so on its card, and the body keeps the numbers the maker wrote
   instead of a guessed radius or a quietly narrowed cut (O12).
 
+- An imported supplier's model is welded into one closed body as it comes in: corners a file spelled
+  once per facet become one vertex, and the status bar says how many it joined. How far apart two
+  corners may be is a workshop's answer and not the document's, so it is a number in the settings
+  under *File import*, clamped to its range; a body whose shell stays open is refused with the count
+  of open edges instead of arriving as a surface that draws as nothing (W2, ADR 0264).
+
+- An imported body is a body: Subtract, Unite and Intersect apply to a hinge the way they apply to a
+  drawn one, and the hinge itself can be the cutter — a panel standing beside it is refused in words
+  instead of by a cell that appears to work. The cut is stored as the body, so a saved scene reopens
+  with it and one undo entry takes it back; what cut it is not listed on the card, because a mesh
+  keeps no history (W2, ADR 0266).
+
 ### Changed
 
 - A scene is one file: a saved `.z3l` is a container that carries its meshes inside it, so a

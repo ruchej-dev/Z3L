@@ -159,8 +159,10 @@ impl Editor {
 
     /// Arms `op` on the one selected body, and says whether it could.
     ///
-    /// The target body must be a solid: a drawn body or a primitive. A baked mesh has no history to
-    /// append a step to. The tool is picked next, so the arm starts with none.
+    /// The target body must be a solid: a drawn body, a primitive or a baked mesh. A mesh has no
+    /// history to append the step to, so the operation is applied once and the result becomes the
+    /// body (W2); the gesture is the same for all three. The tool is picked next, so the arm starts
+    /// with none.
     pub fn arm_body_boolean(&mut self, op: ContourOp, project: &Project) -> bool {
         let Some(base) = self.selection.primary() else {
             return false;
@@ -245,7 +247,7 @@ impl Editor {
                 // draws nothing and says nothing extra: the status bar already asks for the
                 // operands the arm needs.
                 None => Err(None),
-                Some(_) => match boolean_preview(project, base, *tool, op) {
+                Some(_) => match boolean_preview(project, base, *tool, op, session) {
                     Ok(geometry) => Ok(geometry),
                     Err(reason) => Err(Some(reason)),
                 },
@@ -307,12 +309,14 @@ impl Editor {
 /// Whether `id` is a solid body a boolean may act on or take as its tool.
 ///
 /// A drawn body is a ring swept on Z with its history of steps; a primitive is a sphere's or a
-/// cone's parameters with the steps cut from it. Either takes a step, so either is a target, and
-/// either is frozen into a step, so either is a tool (ADR 0197).
+/// cone's parameters with the steps cut from it; a baked mesh is a closed triangle surface, an
+/// imported supplier's part among them. Each is frozen into a step, so each is a tool, and each takes
+/// a step, so each is a target — the mesh one applied once and stored as the result, the other two
+/// as a step of their own history (ADR 0197, ADR 0264, W2).
 fn is_body(project: &Project, id: Id) -> bool {
     project.object(id).is_some_and(|object| {
         let geometry = object.geometry();
-        geometry.as_constructive().is_some() || geometry.as_primitive().is_some()
+        geometry.as_constructive().is_some() || geometry.as_primitive().is_some() || geometry.as_mesh().is_some()
     })
 }
 
@@ -322,7 +326,10 @@ fn frozen_body(project: &Project, id: Id) -> Option<model::ToolBody> {
     if let Some(body) = geometry.as_constructive() {
         return Some(model::ToolBody::Constructive(body.clone()));
     }
-    geometry.as_primitive().map(|body| model::ToolBody::Primitive(body.clone()))
+    if let Some(body) = geometry.as_primitive() {
+        return Some(model::ToolBody::Primitive(body.clone()));
+    }
+    geometry.as_mesh_asset().map(|asset| model::ToolBody::Mesh(asset.clone()))
 }
 
 /// The geometry the target would have with one step appended, or why it would draw nothing.
@@ -330,7 +337,13 @@ fn frozen_body(project: &Project, id: Id) -> Option<model::ToolBody> {
 /// The step freezes the cutter's shape exactly as the command will freeze it, so the picture on
 /// screen is the body the ✓ stores and the source may be spent afterwards without changing it
 /// (ADR 0197). The candidate is a copy: the document keeps its own history until the ✓.
-fn boolean_preview(project: &Project, target: Id, tool: Id, op: ContourOp) -> Result<Geometry, String> {
+fn boolean_preview(
+    project: &Project,
+    target: Id,
+    tool: Id,
+    op: ContourOp,
+    session: &Session,
+) -> Result<Geometry, String> {
     let source = project.object(tool).ok_or_else(|| format!("node {} is gone", tool.get()))?;
     let shape = frozen_body(project, tool).ok_or_else(|| format!("{} is not a solid body", source.name()))?;
     let world = project.world_placement(tool).ok_or_else(|| format!("{} has no world frame", source.name()))?;
@@ -350,6 +363,13 @@ fn boolean_preview(project: &Project, target: Id, tool: Id, op: ContourOp) -> Re
         let mut candidate = body.clone();
         candidate.push_boolean(boolean).map_err(|error| error.to_string())?;
         return Ok(Geometry::Primitive(candidate));
+    }
+    if let Some(asset) = geometry.as_mesh_asset() {
+        // A baked body has no history to append the step to, so the preview *is* the operation's
+        // answer: it is cut now, through the session's kernel service, and the body the frame draws
+        // is the body the ✓ stores (W2, ADR 0266).
+        let cut = session.cut_baked(asset.as_mesh(), &boolean)?;
+        return Ok(Geometry::mesh(cut));
     }
     Err(format!("{} is not a solid body", source.name()))
 }

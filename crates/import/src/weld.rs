@@ -99,29 +99,9 @@ pub(crate) fn weld(mesh: Mesh, tolerance: Length) -> Result<(Mesh, Welded), Mesh
 
 /// The exact case: corners the file spelled the same way become one, nothing else moves.
 fn weld_exactly(mesh: Mesh) -> Result<(Mesh, Welded), MeshError> {
-    let positions = mesh.positions();
-    let mut slots: HashMap<[Length; 3], u32> = HashMap::with_capacity(positions.len());
-    let mut kept: Vec<[Length; 3]> = Vec::with_capacity(positions.len());
-    let mut remap: Vec<u32> = Vec::with_capacity(positions.len());
-    for point in positions {
-        match slots.get(point) {
-            Some(index) => remap.push(*index),
-            None => {
-                let Some(index) = u32::try_from(kept.len()).ok() else {
-                    return Err(MeshError::TooManyVertices {
-                        count: kept.len().saturating_add(1),
-                        max: model::MAX_MESH_VERTICES,
-                    });
-                };
-                slots.insert(*point, index);
-                kept.push(*point);
-                remap.push(index);
-            }
-        }
-    }
-    let joined = positions.len().saturating_sub(kept.len());
-    let faces = rebuild(mesh.faces(), &remap);
-    let welded = Mesh::new(kept, faces)?;
+    let before = mesh.positions().len();
+    let welded = mesh.welded()?;
+    let joined = before.saturating_sub(welded.positions().len());
     Ok((welded, Welded { joined }))
 }
 

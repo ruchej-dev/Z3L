@@ -45,7 +45,7 @@ been reproduced. Taking it moves the line into `## Now` at its place in the work
 name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
-- `[ ]` **W2** every boolean operation applies to a mesh body, and an imported body becomes the application's own welded mesh
+- `[~]` **W2** every boolean operation applies to a mesh body, and an imported body becomes the application's own welded mesh
   Why: Owner's rule, 2026-11-28: booleans are forbidden over a panel and allowed over a
    primitive and a mesh alike — an imported body is the application's own mesh, not a foreign
    attachment. Today `is_solid_body` (`crates/engine/src/object_cmds.rs`) and `is_body`

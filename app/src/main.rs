@@ -47,6 +47,7 @@ mod header;
 mod logging;
 mod materials_watch;
 mod measure_gizmo;
+mod mesh_boolean;
 mod mesh_pick;
 mod model_list;
 mod open_frame;

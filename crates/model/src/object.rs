@@ -93,9 +93,9 @@ pub const MAX_BOOLEAN_DEPTH: usize = 8;
 
 /// The body a boolean step combines with, frozen when the step was applied.
 ///
-/// A solid is either a drawn body — a ring swept on Z and the history of steps cut from it — or a
-/// parametric primitive, and both take part in a boolean in both directions. The step stores which
-/// it was, so a load needs no node and no library to rebuild the result (ADR 0197).
+/// A solid is a drawn body — a ring swept on Z and the history of steps cut from it — a parametric
+/// primitive, or a baked mesh, and all three take part in a boolean in both directions. The step
+/// stores which it was, so a load needs no node and no library to rebuild the result (ADR 0197).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ToolBody {
@@ -103,6 +103,8 @@ pub enum ToolBody {
     Constructive(Constructive),
     /// A parametric primitive shape and the steps cut from it.
     Primitive(Primitive),
+    /// A baked mesh, an imported supplier's part among them — the shape no parameter describes.
+    Mesh(MeshAsset),
 }
 
 impl ToolBody {
@@ -114,6 +116,7 @@ impl ToolBody {
                 .steps()
                 .iter()
                 .fold(1, |depth, boolean| depth.max(1usize.saturating_add(boolean.tool().body().boolean_depth()))),
+            Self::Mesh(_) => 1,
         }
     }
 }

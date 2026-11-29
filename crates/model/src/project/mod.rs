@@ -312,12 +312,58 @@ fn collect_assets<'a>(container: &'a Container, assets: &mut BTreeMap<AssetHash,
     for child in container.children() {
         match child {
             Node::Container(inner) => collect_assets(inner, assets, depth.saturating_add(1)),
-            Node::Object(object) => {
-                if let Some(asset) = object.geometry().as_mesh_asset() {
-                    assets.insert(asset.hash(), asset);
-                }
-            }
+            Node::Object(object) => collect_geometry_assets(object.geometry(), assets, 0),
             Node::Panel(_) | Node::Camera(_) | Node::Light(_) | Node::Instance(_) => {}
+        }
+    }
+}
+
+/// Every mesh asset one geometry names, the frozen tools of its history included.
+///
+/// A step stores the shape it cut with, and that shape may be a baked mesh — an imported supplier's
+/// part, or a mesh the maker used as a cutter — so the asset a step names is the scene's to write
+/// exactly as a mesh object's own payload is (ADR 0197, ADR 0263). The walk is bounded by the
+/// document's own boolean depth, so a hostile file cannot make it recurse.
+fn collect_geometry_assets<'a>(geometry: &'a Geometry, assets: &mut BTreeMap<AssetHash, &'a MeshAsset>, depth: usize) {
+    if depth > MAX_BOOLEAN_DEPTH {
+        return;
+    }
+    match geometry {
+        Geometry::Mesh(asset) => {
+            assets.insert(asset.hash(), asset);
+        }
+        Geometry::Constructive(body) => {
+            for boolean in body.booleans() {
+                collect_tool_assets(boolean.tool().body(), assets, depth.saturating_add(1));
+            }
+        }
+        Geometry::Primitive(body) => {
+            for boolean in body.steps() {
+                collect_tool_assets(boolean.tool().body(), assets, depth.saturating_add(1));
+            }
+        }
+        Geometry::Path(_) | Geometry::Contours(_) => {}
+    }
+}
+
+/// The mesh assets one frozen tool body names, its own nested steps included.
+fn collect_tool_assets<'a>(body: &'a ToolBody, assets: &mut BTreeMap<AssetHash, &'a MeshAsset>, depth: usize) {
+    if depth > MAX_BOOLEAN_DEPTH {
+        return;
+    }
+    match body {
+        ToolBody::Mesh(asset) => {
+            assets.insert(asset.hash(), asset);
+        }
+        ToolBody::Constructive(body) => {
+            for boolean in body.booleans() {
+                collect_tool_assets(boolean.tool().body(), assets, depth.saturating_add(1));
+            }
+        }
+        ToolBody::Primitive(body) => {
+            for boolean in body.steps() {
+                collect_tool_assets(boolean.tool().body(), assets, depth.saturating_add(1));
+            }
         }
     }
 }

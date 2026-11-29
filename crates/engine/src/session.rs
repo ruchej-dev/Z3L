@@ -163,6 +163,12 @@ pub struct Session {
     /// installed keeps the world-box reading, which is what the document did before the port existed
     /// (ADR 0179).
     contact: Arc<dyn Contact>,
+    /// The geometry kernel service, installed by the shell like the contact adapter.
+    ///
+    /// A baked mesh is cut through it, because applying a step to one is a kernel operation and no
+    /// feature history describes it (ADR 0266, W2). A session that never had it installed refuses in
+    /// a sentence rather than storing a body nobody can draw.
+    mesh_boolean: Arc<dyn param::MeshBoolean>,
     /// The workshop's own numbers the inspector reads.
     ///
     /// Settings and never document data (`PROJECT.md`, §Domain specifications): the scene file does
@@ -241,6 +247,7 @@ impl Session {
             preview: Preview::new(),
             instances: InstanceResolve::default(),
             contact: Arc::new(NoContact),
+            mesh_boolean: Arc::new(param::NoMeshBoolean),
             profile: WorkshopProfile::default(),
             active_product: None,
             agent: AgentMode::Build,
@@ -259,6 +266,27 @@ impl Session {
     /// The contact adapter this session measures a body with.
     pub fn contact(&self) -> &dyn Contact {
         &*self.contact
+    }
+
+    /// The same session, cutting baked bodies with the service the shell built.
+    pub fn with_mesh_boolean(mut self, mesh_boolean: Arc<dyn param::MeshBoolean>) -> Self {
+        self.mesh_boolean = mesh_boolean;
+        self
+    }
+
+    /// The geometry kernel service this session cuts a baked body with.
+    pub fn mesh_boolean(&self) -> &dyn param::MeshBoolean {
+        &*self.mesh_boolean
+    }
+
+    /// Cuts a baked body with one boolean step through the installed kernel service.
+    ///
+    /// A mesh has no history to append a step to, so the answer is the body itself and the caller
+    /// stores it as a new asset. The refusal is a sentence because both callers print it as it
+    /// stands: the command in the status bar and the armed boolean under its own preview (W2,
+    /// ADR 0266).
+    pub fn cut_baked(&self, base: &model::Mesh, boolean: &model::Boolean) -> Result<model::Mesh, String> {
+        self.mesh_boolean.boolean(base, boolean).map_err(|error| error.to_string())
     }
 
     /// The same session reading the workshop's part documents through `source`.
@@ -827,6 +855,7 @@ impl Session {
             preview: Preview::new(),
             instances: InstanceResolve::with_source(self.instances.source_shared()),
             contact: Arc::clone(&self.contact),
+            mesh_boolean: Arc::clone(&self.mesh_boolean),
             active_product: self.active_product,
             agent: self.agent,
         }
@@ -884,6 +913,7 @@ impl Session {
             catalogue: &self.catalogue,
             instances: self.instances.answer(),
             contact: &*self.contact,
+            mesh_boolean: &*self.mesh_boolean,
         };
         let outcome = spec.run(&mut working, &deps, params)?;
         let previous = std::mem::replace(&mut self.project, working);

@@ -765,7 +765,8 @@ impl Document {
         let project = scene.into_document();
         let session = Session::with_directory(project, workspace.directory)
             .with_materials(workspace.library)
-            .with_contact(crate::scene_build::contact_engine());
+            .with_contact(crate::scene_build::contact_engine())
+            .with_mesh_boolean(crate::mesh_boolean::mesh_boolean_engine());
         let mut document =
             Self::new(render_state, settings, shell, session, extra, workspace.pictures, workspace.parts)?;
         document.settings = scene_settings;

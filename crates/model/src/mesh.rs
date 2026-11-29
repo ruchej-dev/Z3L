@@ -10,7 +10,7 @@
 //! derived from the mesh's own triangles and kept beside it, once per asset ([`MeshPlaces`],
 //! ADR 0265).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, OnceLock};
 
@@ -423,6 +423,53 @@ impl Mesh {
     /// The local vertex positions.
     pub fn positions(&self) -> &[[Length; 3]] {
         &self.positions
+    }
+
+    /// The same surface with every corner that is the same point named once.
+    ///
+    /// A reader and a tessellator both spell a shared corner once per face: an STL has no index
+    /// buffer at all, and the geometry kernel triangulates every face on its own. Two faces that
+    /// meet then name two different vertices at one point, so the shell is *open* to any test that
+    /// pairs its edges by index, and a body that no boolean can take is what the document would
+    /// store. This joins exactly the spellings that agree — no tolerance — and drops a face it
+    /// leaves without area, because such a face draws nothing and the mesh refuses a repeated
+    /// vertex. A workpiece whose corners are out by more than the document's own resolution is the
+    /// reader's weld, not this one (W2).
+    pub fn welded(self) -> Result<Mesh, MeshError> {
+        let mut slots: HashMap<[Length; 3], u32> = HashMap::with_capacity(self.positions.len());
+        let mut positions: Vec<[Length; 3]> = Vec::with_capacity(self.positions.len());
+        let mut remap: Vec<u32> = Vec::with_capacity(self.positions.len());
+        for point in &self.positions {
+            match slots.get(point) {
+                Some(index) => remap.push(*index),
+                None => {
+                    let index = u32::try_from(positions.len())
+                        .map_err(|_| MeshError::TooManyVertices { count: positions.len(), max: MAX_MESH_VERTICES })?;
+                    slots.insert(*point, index);
+                    positions.push(*point);
+                    remap.push(index);
+                }
+            }
+        }
+        let mut faces = Vec::with_capacity(self.faces.len());
+        for face in &self.faces {
+            let mut ring: Vec<u32> = Vec::with_capacity(face.len());
+            for corner in face {
+                let Some(named) = remap.get(*corner as usize).copied() else {
+                    continue;
+                };
+                if ring.last() != Some(&named) {
+                    ring.push(named);
+                }
+            }
+            while ring.len() > 1 && ring.first() == ring.last() {
+                ring.pop();
+            }
+            if ring.len() >= 3 {
+                faces.push(ring);
+            }
+        }
+        Mesh::new(positions, faces)
     }
 
     /// The polygon faces, as vertex indices.

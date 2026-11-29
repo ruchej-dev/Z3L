@@ -41,10 +41,12 @@ mod machining;
 mod primitive;
 mod profile;
 mod solid;
+mod solve;
 
 pub use constructive::{build_constructive_mesh, constructive_plan, evaluate_constructive_body};
 pub use machining::{CompileMachining, CompiledMachining, OpEffect, PanelPlan};
 pub use primitive::{build_primitive_mesh, evaluate_primitive_body, primitive_plan};
+pub use solve::{MeshBoolean, NoMeshBoolean, RESULT_DEFLECTION_MM, boolean_mesh, boolean_plan, mesh_from_data};
 
 use solid::{PlanBuilder, SolidPlan};
 

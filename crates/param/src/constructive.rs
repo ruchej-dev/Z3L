@@ -119,6 +119,12 @@ pub(crate) fn compile_tool(tool: &model::BooleanTool, parent: Frame, depth: usiz
     match tool.body() {
         model::ToolBody::Constructive(body) => compile_cutter(body, frame, depth, true),
         model::ToolBody::Primitive(body) => crate::primitive::primitive_plan(body, frame, depth, true),
+        // A baked mesh is already a closed surface, so it needs no plan of its own: it is placed
+        // where the step stored it and grown past its own skin like every other cutter (ADR 0197).
+        model::ToolBody::Mesh(asset) => {
+            let body = crate::primitive::mesh_body(asset.as_mesh(), frame, CUTTER_OVERSHOOT_MM)?;
+            Ok(PlanBuilder::new().mesh(body)?.build()?)
+        }
     }
 }
 

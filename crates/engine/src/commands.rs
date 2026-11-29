@@ -97,6 +97,12 @@ pub struct Deps<'a> {
     pub instances: &'a crate::parts::Resolve,
     /// The session's contact adapter.
     pub contact: &'a dyn Contact,
+    /// The session's geometry kernel service: what a body no parameter describes is cut with.
+    ///
+    /// A baked mesh has no feature history to append a step to, so the operation is applied once and
+    /// the result becomes the body; that work needs the kernel, and the kernel is the service the
+    /// shell installs beside the contact adapter (ADR 0266, W2).
+    pub mesh_boolean: &'a dyn param::MeshBoolean,
 }
 
 /// Metadata and implementation of one document command.

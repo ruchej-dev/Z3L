@@ -548,15 +548,17 @@ fn object_boolean_set_enabled(session: &Session, params: &Value) -> bool {
         && cutter_shape(project, params).is_ok()
 }
 
-/// Whether a node is a solid body: a drawn body or a primitive, and nothing else.
+/// Whether a node is a solid body: a drawn body, a primitive or a baked mesh, and nothing else.
 ///
-/// Both are bodies: a drawn one is a ring swept on Z with a history of steps, a primitive is a
-/// shape's parameters with the steps cut from it. A baked mesh and a panel are solids the document
-/// holds for other reasons and neither takes a step (ADR 0197).
+/// All three are bodies: a drawn one is a ring swept on Z with a history of steps, a primitive is a
+/// shape's parameters with the steps cut from it, and a mesh is a closed triangle surface — a
+/// supplier's imported hinge among them — which is the application's own body like the other two
+/// (ADR 0197, ADR 0208, ADR 0264). A panel is not one of them: it is a board with an outline,
+/// banding and machining, and it never joins a boolean.
 fn is_solid_body(project: &Project, id: Id) -> bool {
     project.object(id).is_some_and(|object| {
         let geometry = object.geometry();
-        geometry.as_constructive().is_some() || geometry.as_primitive().is_some()
+        geometry.as_constructive().is_some() || geometry.as_primitive().is_some() || geometry.as_mesh().is_some()
     })
 }
 
@@ -566,7 +568,10 @@ fn tool_body(project: &Project, id: Id) -> Option<ToolBody> {
     if let Some(body) = geometry.as_constructive() {
         return Some(ToolBody::Constructive(body.clone()));
     }
-    geometry.as_primitive().map(|body| ToolBody::Primitive(body.clone()))
+    if let Some(body) = geometry.as_primitive() {
+        return Some(ToolBody::Primitive(body.clone()));
+    }
+    geometry.as_mesh_asset().map(|asset| ToolBody::Mesh(asset.clone()))
 }
 
 /// The cutter's shape as the step freezes it, in the target's own frame, named as the source is.
@@ -595,7 +600,7 @@ fn cutter_shape(project: &Project, params: ObjectBooleanSet) -> Result<BooleanTo
 
 fn object_boolean_set_run(
     project: &mut Project,
-    _deps: &Deps<'_>,
+    deps: &Deps<'_>,
     params: &Value,
 ) -> Result<CommandOutcome, CommandError> {
     let params = parse::<ObjectBooleanSet>(params, OBJECT_BOOLEAN_SET_ID)?;
@@ -604,7 +609,24 @@ fn object_boolean_set_run(
     // body rather than a body and the shape that cut it.
     let keep = project.object(params.tool).is_some_and(|object| object.is_tool());
     let consume = if keep { None } else { Some(params.tool) };
-    project.apply_boolean(params.object, Boolean::new(params.op, tool), consume)?;
+    let boolean = Boolean::new(params.op, tool);
+    // A baked body has no history to append the step to: the operation is applied once through the
+    // session's kernel service and the result becomes the body, so the document holds the cut
+    // payload and no parameter (W2, ADR 0266). Every other body keeps the step.
+    let baked =
+        project.object(params.object).and_then(|object| object.geometry().as_mesh_asset()).map(|asset| asset.to_mesh());
+    match baked {
+        Some(base) => {
+            let cut = deps.mesh_boolean.boolean(&base, &boolean).map_err(|error| CommandError::Evaluation {
+                command: OBJECT_BOOLEAN_SET_ID,
+                message: error.to_string(),
+            })?;
+            project.replace_mesh_body(params.object, cut, consume)?;
+        }
+        None => {
+            project.apply_boolean(params.object, boolean, consume)?;
+        }
+    }
     Ok(CommandOutcome::changed())
 }
 
@@ -942,7 +964,7 @@ mod tests {
     #![allow(clippy::expect_used)]
 
     use model::{ContourSegment, Contours, DEFAULT_BANDS, DEFAULT_SEGMENTS, EulerAngles, PivotLocal, Revision};
-    use testkit::{millimetres, open_path, sample_catalog, sample_project};
+    use testkit::{cube_mesh, millimetres, open_path, sample_catalog, sample_project};
     use units::Degrees;
 
     use crate::CommandRegistry;
@@ -2196,5 +2218,148 @@ mod tests {
         assert!(session.dispatch(OBJECT_MESH_CREATE_ID, &params).is_err(), "two kilometres is not a hinge");
         assert_eq!(session.project().revision(), revision, "a refusal writes nothing");
         assert_eq!(session.project().root().children().len(), children, "and creates no node");
+    }
+
+    /// A kernel service that answers a fixed body.
+    ///
+    /// What these tests measure is the command's own rule — that a baked body is replaced rather
+    /// than given a history, that its cutter is spent, that undo is one entry — so the kernel is a
+    /// stub. The real engine is measured where the shell installs it (`app/src/mesh_boolean.rs`).
+    #[derive(Debug)]
+    struct StubKernel {
+        answer: Mesh,
+    }
+
+    impl param::MeshBoolean for StubKernel {
+        fn boolean(&self, _base: &Mesh, _boolean: &Boolean) -> Result<Mesh, param::ParamError> {
+            Ok(self.answer.clone())
+        }
+    }
+
+    /// A scene of two baked cubes, one drawn slab and one panel, with a kernel service that
+    /// answers `answer`.
+    ///
+    /// The panel is the fourth node because the rule being measured is a pair: a baked body takes a
+    /// boolean and a board beside it does not.
+    fn baked_scene(answer: Mesh) -> (Session, Id, Id, Id) {
+        let panel = model::Panel::new(
+            Id::new(2).expect("id"),
+            "Shelf",
+            model::PanelNominalSize::new(millimetres(700), millimetres(500)).expect("a legal panel"),
+            None,
+            millimetres(18),
+            Placement::IDENTITY,
+        )
+        .expect("a valid panel");
+        let hinge = Id::new(3).expect("id");
+        let other = Id::new(4).expect("id");
+        let slab = Id::new(5).expect("id");
+        let slab_body = Constructive::extrude(
+            Path::rectangle([Length::ZERO, Length::ZERO], [millimetres(100), millimetres(100)]).expect("a slab"),
+            millimetres(18),
+        )
+        .expect("a slab");
+        let root = model::Container::new(
+            Id::new(1).expect("id"),
+            "Root",
+            Placement::IDENTITY,
+            vec![
+                model::Object::new(hinge, "Hinge", Placement::IDENTITY, Geometry::mesh(cube_mesh(millimetres(20))))
+                    .into(),
+                model::Object::new(
+                    other,
+                    "Cutter mesh",
+                    Placement::new(geom::DVec3::new(5.0, 5.0, 0.0), geom::DQuat::IDENTITY).expect("a placement"),
+                    Geometry::mesh(cube_mesh(millimetres(10))),
+                )
+                .into(),
+                model::Object::new(slab, "Slab", Placement::IDENTITY, Geometry::Constructive(slab_body)).into(),
+                panel.into(),
+            ],
+        );
+        let project = Project::new(root).expect("a valid project");
+        let session = Session::with_directory(project, sample_catalog())
+            .with_mesh_boolean(std::sync::Arc::new(StubKernel { answer }));
+        (session, hinge, other, slab)
+    }
+
+    #[test]
+    fn a_boolean_on_a_baked_body_replaces_the_mesh_in_one_revision_and_one_undo_entry() {
+        // W2: a baked body has no history to append the step to, so the operation is applied once
+        // and the result is the body. The document keeps the cut payload and no parameter.
+        let answer = cube_mesh(millimetres(15));
+        let (mut session, hinge, cutter, _slab) = baked_scene(answer.clone());
+        let before = session
+            .project()
+            .object(hinge)
+            .and_then(|object| object.geometry().as_mesh_asset())
+            .map(|asset| asset.hash())
+            .expect("a baked body");
+
+        session.dispatch(OBJECT_BOOLEAN_SET_ID, &boolean_params(hinge, "difference", cutter)).expect("the cut");
+
+        assert_eq!(session.project().revision().get(), 1, "one command, one revision");
+        let cut = session.project().object(hinge).expect("the hinge").geometry().clone();
+        let asset = cut.as_mesh_asset().expect("the body is still one baked mesh");
+        assert_eq!(asset.as_mesh(), &answer, "the document holds the operation's own result");
+        assert!(cut.as_constructive().is_none(), "and no history");
+        assert_ne!(asset.hash(), before, "a new asset, so a node that shared the old one keeps it");
+        assert!(session.project().object(cutter).is_none(), "the cutter is spent by the operation");
+
+        session.undo().expect("undo");
+        let restored = session
+            .project()
+            .object(hinge)
+            .and_then(|object| object.geometry().as_mesh_asset())
+            .map(|asset| asset.hash())
+            .expect("a baked body");
+        assert_eq!(restored, before, "one undo takes the whole cut back");
+        assert!(session.project().object(cutter).is_some(), "and brings the cutter with it");
+    }
+
+    #[test]
+    fn union_and_intersection_of_two_baked_bodies_each_leave_one_body() {
+        for op in ["union", "intersection"] {
+            let answer = cube_mesh(millimetres(25));
+            let (mut session, hinge, cutter, _slab) = baked_scene(answer.clone());
+            session.dispatch(OBJECT_BOOLEAN_SET_ID, &boolean_params(hinge, op, cutter)).expect("the operation");
+            assert!(session.project().object(cutter).is_none(), "{op} spends its cutter");
+            assert_eq!(
+                session.project().object(hinge).and_then(|object| object.geometry().as_mesh()),
+                Some(&answer),
+                "{op} leaves one body: the target, holding the result"
+            );
+        }
+    }
+
+    #[test]
+    fn a_baked_body_cuts_a_drawn_one_and_is_frozen_into_the_step() {
+        // The other direction: a mesh is a cutter for a drawn body, and the step stores the mesh
+        // itself so a later edit to the source changes nothing (ADR 0197).
+        let (mut session, hinge, _other, slab) = baked_scene(cube_mesh(millimetres(25)));
+        session.dispatch(OBJECT_BOOLEAN_SET_ID, &boolean_params(slab, "difference", hinge)).expect("the step");
+        let body = session.project().object(slab).expect("the slab").geometry().as_constructive().expect("a body");
+        let step = body.booleans().next().expect("one step");
+        assert!(
+            matches!(step.tool().body(), ToolBody::Mesh(_)),
+            "the step froze the baked body, not a parameter: {:?}",
+            step.tool().body()
+        );
+        assert!(session.project().object(hinge).is_none(), "the cutter is spent like any other");
+    }
+
+    #[test]
+    fn a_panel_is_refused_as_a_body_and_the_same_rule_names_the_mesh() {
+        // A panel is a board with an outline, banding and machining, and it never joins a boolean;
+        // a baked mesh does, which is what the two tests above show.
+        let (mut session, hinge, cutter, _slab) = baked_scene(cube_mesh(millimetres(25)));
+        let panel = Id::new(2).expect("id");
+        assert!(session.project().panel(panel).is_some(), "the fixture holds a board");
+        let refused = session.dispatch(OBJECT_BOOLEAN_SET_ID, &boolean_params(panel, "difference", hinge));
+        assert!(refused.is_err(), "a panel takes no step");
+        assert_eq!(session.project().revision(), Revision::ZERO, "a refusal writes nothing");
+        let set = CommandRegistry::new().get(OBJECT_BOOLEAN_SET_ID).expect("the command");
+        assert!(!set.enabled(&session, &boolean_params(panel, "difference", hinge)));
+        assert!(set.enabled(&session, &boolean_params(hinge, "difference", cutter)), "a baked body is a target");
     }
 }

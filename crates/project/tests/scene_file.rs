@@ -13,8 +13,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use model::{
-    Container as TreeContainer, CutoutDepth, EdgeBevel, EdgeId, EdgeRef, Id, LightKind, NodeQuery, Placement, Project,
-    StructuralKind,
+    Boolean, BooleanOp, BooleanTool, Constructive, Container as TreeContainer, CutoutDepth, EdgeBevel, EdgeId, EdgeRef,
+    Geometry, Id, LightKind, Mesh, MeshAsset, NodeQuery, Object, Path as ModelPath, Placement, Project, StructuralKind,
+    ToolBody,
 };
 use project::{
     Container, DEFAULT_OVERLAY_LAP, FORMAT, FORMAT_VERSION, MAX_SCENE_BYTES, SceneFile, SceneFileError, SceneSettings,
@@ -208,6 +209,56 @@ fn two_nodes_with_one_mesh_store_it_once() {
     let mesh = beam.geometry().as_mesh().expect("a mesh");
     assert_eq!(mesh.faces().len(), 6);
     assert_eq!(Some(mesh), mirror.geometry().as_mesh(), "both nodes carry the one mesh");
+}
+
+#[test]
+fn a_step_that_froze_a_mesh_writes_that_mesh_and_reopens_with_it() {
+    // A boolean's tool may be a baked mesh (W2), so the asset a step froze is the scene's to write
+    // exactly as a mesh object's own payload is: a scene that dropped it would reopen as a body no
+    // kernel can build (ADR 0197, ADR 0263, ADR 0266).
+    let dir = TempDir::new("frozen-mesh");
+    let target = dir.path().join("scene.z3l");
+    let mm = Length::from_micrometres;
+    let cutter = Mesh::new(
+        vec![
+            [mm(0), mm(0), mm(0)],
+            [mm(10_000), mm(0), mm(0)],
+            [mm(10_000), mm(10_000), mm(0)],
+            [mm(0), mm(10_000), mm(0)],
+        ],
+        vec![vec![0, 1, 2, 3]],
+    )
+    .expect("a quad");
+    let path = ModelPath::rectangle([Length::ZERO, Length::ZERO], [mm(100_000), mm(100_000)]).expect("a slab");
+    let mut slab = Constructive::extrude(path, mm(18_000)).expect("a slab");
+    let tool =
+        BooleanTool::new("Hinge", ToolBody::Mesh(MeshAsset::new(cutter.clone())), Placement::IDENTITY).expect("a tool");
+    slab.push_boolean(Boolean::new(BooleanOp::Difference, tool)).expect("a step");
+    let root = TreeContainer::new(
+        id(1),
+        "Root",
+        Placement::IDENTITY,
+        vec![Object::new(id(2), "Slab", Placement::IDENTITY, Geometry::Constructive(slab)).into()],
+    );
+    let project = Project::new(root).expect("a valid project");
+
+    SceneFile::new(project).write(&target).expect("write");
+    let saved = Container::parse(&fs::read(&target).expect("read the saved file")).expect("a container");
+    assert_eq!(saved.assets().len(), 1, "the mesh the step froze is written, and only once");
+
+    let loaded = SceneFile::read(&target).expect("read");
+    let body = loaded.document().object(id(2)).expect("the slab").geometry().as_constructive().expect("a body");
+    let step = body.booleans().next().expect("one step");
+    let ToolBody::Mesh(asset) = step.tool().body() else {
+        panic!("the step froze a mesh: {:?}", step.tool().body());
+    };
+    assert_eq!(asset.as_mesh(), &cutter, "the tool comes back as the shape it was");
+
+    // A container that dropped the step's asset is a readable refusal, never a body drawn empty.
+    let text = String::from_utf8(saved.scene().to_vec()).expect("UTF-8");
+    let without_assets = Container::new(text.into_bytes()).to_bytes().expect("a container");
+    let refused = SceneFile::parse(&without_assets).expect_err("a missing mesh is refused");
+    assert!(matches!(refused, SceneFileError::MissingAsset { .. }), "error was {refused}");
 }
 
 #[test]

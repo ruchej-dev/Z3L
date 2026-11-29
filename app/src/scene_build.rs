@@ -348,7 +348,9 @@ pub fn demo_session() -> Result<Session, String> {
         .map_err(describe)?;
 
     project.validate().map_err(describe)?;
-    Ok(Session::with_directory(project, default_catalog()?).with_contact(contact_engine()))
+    Ok(Session::with_directory(project, default_catalog()?)
+        .with_contact(contact_engine())
+        .with_mesh_boolean(crate::mesh_boolean::mesh_boolean_engine()))
 }
 
 /// Builds an empty scene around the default catalogue: a root container with no children.
@@ -370,7 +372,9 @@ pub fn empty_session() -> Result<Session, String> {
 pub fn empty_session_with(directory: impl Into<std::sync::Arc<catalog::Catalogue>>) -> Result<Session, String> {
     let root = Container::new(id(1)?, "Scene", Placement::IDENTITY, Vec::new());
     let project = Project::new(root).map_err(describe)?;
-    Ok(Session::with_directory(project, directory).with_contact(contact_engine()))
+    Ok(Session::with_directory(project, directory)
+        .with_contact(contact_engine())
+        .with_mesh_boolean(crate::mesh_boolean::mesh_boolean_engine()))
 }
 
 /// The contact adapter every session of this shell measures a body with.

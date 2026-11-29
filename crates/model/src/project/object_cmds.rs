@@ -165,6 +165,42 @@ impl Project {
         Ok(next_revision)
     }
 
+    /// Replaces a baked body with the result of a boolean and bumps the revision once.
+    ///
+    /// A baked mesh has no feature history to append a step to, so the operation cannot be stored as
+    /// a parameter: it is applied once, the result *is* the body, and the document keeps the cut
+    /// payload and no history (W2, ADR 0266). The result is a new asset, so a node that shared the
+    /// mesh keeps the one it had — copy on write, exactly as a vertex edit does.
+    ///
+    /// `consume` names the cutter's node to remove in the same revision, which is how a boolean
+    /// leaves one body: the tool is spent unless it was marked a tool ([`Object::is_tool`]).
+    pub fn replace_mesh_body(&mut self, id: Id, cut: Mesh, consume: Option<Id>) -> Result<Revision, ProjectError> {
+        let next_revision = self.next_revision()?;
+        let Some(node) = find_node_mut(&mut self.root, id) else {
+            return Err(ProjectError::NodeNotFound { id });
+        };
+        let Some(object) = node.as_object_mut() else {
+            return Err(ProjectError::NotASolidBody { id });
+        };
+        if object.geometry().as_mesh_asset().is_none() {
+            return Err(ProjectError::NotASolidBody { id });
+        }
+        object.geometry_mut().set_mesh(cut);
+        if let Some(tool) = consume {
+            if tool == id {
+                return Err(ProjectError::BooleanToolIsTheTarget { id });
+            }
+            if !remove_child(&mut self.root, tool) {
+                return Err(ProjectError::NodeNotFound { id: tool });
+            }
+            if self.active_camera.is_some_and(|camera| self.camera(camera).is_none()) {
+                self.active_camera = None;
+            }
+        }
+        self.revision = next_revision;
+        Ok(next_revision)
+    }
+
     /// Removes one boolean step from a solid body and bumps the revision once.
     ///
     /// The index names a position in the body's steps; on a drawn body index zero is the extrusion
