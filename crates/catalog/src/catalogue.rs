@@ -1104,4 +1104,28 @@ mod tests {
         let refusal = directory([item]).expect_err("no unit is declared");
         assert!(matches!(refusal, CatalogError::UnknownItemUnit { .. }), "{refusal}");
     }
+
+    #[test]
+    fn a_record_says_what_it_is_in_its_own_file() {
+        let class = "10.11".parse::<model::ClassCode>().expect("a class code");
+        let classed = board(44, "Oak shelf", "oak-shelf").classed_as(class);
+        assert_eq!(classed.class(), Some(class));
+        assert_eq!(board(45, "Bare board", "bare-board").class(), None, "a record need not be classed");
+        let text = serde_json::to_string(&classed).expect("the record writes");
+        assert!(text.contains("\"class\""), "the class is written beside the kind: {text}");
+        let read: NomenclatureItem = serde_json::from_str(&text).expect("the record reads");
+        assert_eq!(read.class(), Some(class), "the class travels in the record's own file");
+        let unclassed = serde_json::to_string(&board(45, "Bare board", "bare-board")).expect("the record writes");
+        assert!(!unclassed.contains("\"class\""), "an unclassed record writes no field: {unclassed}");
+    }
+
+    #[test]
+    fn a_class_the_registry_does_not_assign_is_refused_with_the_item_and_the_code() {
+        let class = "99.99.99".parse::<model::ClassCode>().expect("a class code");
+        let item = board(46, "Classed board", "classed-board").classed_as(class);
+        let refusal = directory([item]).expect_err("no registry row carries 99.99.99");
+        assert!(matches!(refusal, CatalogError::UnknownClass { .. }), "{refusal}");
+        let sentence = refusal.to_string();
+        assert!(sentence.contains("712-46") && sentence.contains("99.99.99"), "the item and the code: {sentence}");
+    }
 }

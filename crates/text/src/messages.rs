@@ -781,6 +781,7 @@ messages! {
     ClassLock = ["Lock", "Замок"],
     ClassLightProfile = ["Light profile", "Профиль подсветки"],
     ClassAccessory = ["Accessory", "Аксессуар"],
+    ClassSupport = ["Support", "Опора"],
     ClassSlidingSystem = ["Sliding door system", "Система раздвижных дверей"],
     ClassSink = ["Sink", "Мойка"],
     ClassHob = ["Hob", "Варочная панель"],

@@ -1627,6 +1627,14 @@ const REGISTRY: &[ClassRow] = &[
         traits(Level::Fitting, Supply::BuyPiece, Measure::Count, Nesting::Never, Extent::None, &[], None, None, None),
         &[ClassPrefix::of(1022, 4), ClassPrefix::of(1023, 4), ClassPrefix::of(100103, 6)],
     ),
+    ClassRow::class(
+        501_200,
+        "support",
+        Message::ClassSupport,
+        traits(Level::Fitting, Supply::BuyPiece, Measure::Count, Nesting::Never, Extent::None, &[], None, None, None),
+        &[ClassPrefix::of(1011, 4)],
+    )
+    .with_aliases(&["leg", "foot", "ножка", "опора"]),
     // 60 — appliances
     ClassRow::family(600_000, "appliances", Message::ClassFamilyAppliances),
     ClassRow::class(

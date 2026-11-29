@@ -453,6 +453,7 @@ distinguishes one from another, and one of them is bought by the metre rather th
 | `50.09` | Light profile / «Профиль подсветки» | `light-profile` | fitting | linear | length | never | length | C | `10.01.02` | — | — | — |
 | `50.10` | Accessory / «Аксессуар» | `accessory` | fitting | piece | count | never | none | — | `10.01` | — | — | — |
 | `50.11` | Sliding door system / «Система раздвижных дверей» | `sliding-system` | fitting | piece | count | never | none | — | `10.22`, `10.23`, `10.01.03` | — | — | — |
+| `50.12` | Support / «Опора» | `support` | fitting | piece | count | never | none | — | `10.11` | — | — | — |
 
 The hinge is the worked case. A card hinge and a cup hinge are two types: the first is screwed flat
 and the second bores a 35 mm cup through a mounting pattern, and the shop buys them as separate

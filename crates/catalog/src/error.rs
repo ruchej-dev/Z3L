@@ -246,6 +246,16 @@ pub enum CatalogError {
         /// The kind it names.
         kind: KindCode,
     },
+    /// An item carries a class the semantic registry does not assign.
+    #[error(
+        "item `{item}` is classed `{class}`, which this build's registry does not assign; the rows are `docs/domain/classes.md`"
+    )]
+    UnknownClass {
+        /// The item.
+        item: ItemId,
+        /// The class it names.
+        class: model::ClassCode,
+    },
     /// An item carries a property the registries do not declare.
     #[error("item `{item}` carries property `{property}`, which no connected package declares")]
     UnknownProperty {
