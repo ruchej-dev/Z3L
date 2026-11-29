@@ -3156,6 +3156,39 @@ fn the_insertion_arm_holds_one_record_and_leaves_every_other_tool() {
 }
 
 #[test]
+fn the_container_row_arms_the_tool_inside_the_container_it_names() {
+    // O14: the menu row is the door. It arms the container first — the instance lands in the node the
+    // menu was opened on — and then the tool, whose card offers the records. A node that cannot own
+    // children, and the root, still arm the tool: only the container is refused, and the instance
+    // lands at the scene root as every creation does when nothing is armed (ADR 0056).
+    let mut session = Session::with_directory(sample_project(), sample_catalog());
+    let root = session.project().root().id();
+    let drawer = Id::new(3).expect("the sample drawer");
+    let panel = Id::new(2).expect("the sample shelf");
+    let mut editor = Editor::new();
+
+    editor
+        .apply_node_action(&mut session, NodeAction::ArmInsert { parent: drawer }, crate::Lang::En)
+        .expect("the row arms nothing that writes");
+    assert!(editor.insert_arm().is_some(), "the tool is in the hand");
+    assert_eq!(editor.creation_parent(), Some(drawer), "the instance lands in the container it was opened on");
+
+    editor
+        .apply_node_action(&mut session, NodeAction::ArmInsert { parent: panel }, crate::Lang::En)
+        .expect("the row arms nothing that writes");
+    assert!(editor.insert_arm().is_some(), "a panel still arms the tool");
+    assert_eq!(editor.creation_parent(), Some(drawer), "a panel owns no children, so no container was armed");
+
+    editor.clear_creation_parent();
+    editor
+        .apply_node_action(&mut session, NodeAction::ArmInsert { parent: root }, crate::Lang::En)
+        .expect("the root takes no arm either");
+    assert!(editor.insert_arm().is_some(), "the tool is still in the hand");
+    assert_eq!(editor.creation_parent(), None, "the root is never armed");
+    assert_eq!(editor.creation_target(session.project()), root, "so the instance lands at the scene root");
+}
+
+#[test]
 fn a_second_tool_ends_the_insertion_arm() {
     let mut editor = Editor::new();
     editor.arm_insertion();
