@@ -1,6 +1,6 @@
 # Status
 
-STATE: milestone=M7 phase=T task=- state=idle base=ac1f444 updated=2026-11-29
+STATE: milestone=M7 phase=T task=- state=idle base=1a14b3f updated=2026-11-29
 STREAMS: agent=J catalog=O prototypes=Q render=Y,L
 
 Read this file first; the two commands print the state and one task, `AGENTS.md` §1.1 orders a broken plan.
@@ -44,11 +44,13 @@ reported beside it rather than as a refusal to load (O16, ADR 0244). The catalog
 code too (O19); its shape (O20, ADR 0255), registries (O21), placement rules (O11, ADR 0260) and
 starter package (O22) are built, a table checked when the directory loads and the chain answering
 from a record's own table to the workshop's. A frame is one part (G5). Machining names the tool
-where
-the tool's shape is the shape: a milling cuts the part out of the board with the cutter a record
-names, leaving that radius at every corner, and a record whose tool left the park — or whose pass
-would stop short of the outline — says so on the panel instead of guessing, while a groove stores
-its width and the park answers which blade or bit cuts it (O12).
+where the tool's shape is the shape: a milling cuts the part out of the board with the cutter a
+record names, leaving that radius at every corner, and a record whose tool left the park — or whose
+pass would stop short of the outline — says so on the panel instead of guessing, while a groove
+stores its width and the park answers which blade or bit cuts it (O12). A panel's card reads what is
+cut out of the board apart from what is screwed into it: a line of fasteners is a row of its own
+that names the end it runs on, and a catalogue record — a hinge, a leg, a rail — is inserted by
+pointing at the face it hangs on (O14).
 
 ## Next
 
