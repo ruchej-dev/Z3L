@@ -80,13 +80,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   Done: A test round-trips a node carrying all three keys, a wrong type is a readable error,
    and a missing prototype library changes nothing in the load.
   `files: crates/model/src/properties.rs,crates/model/src/project/query.rs`
-- `[ ]` **O14** insertion and a fastener line are designed operations
-  Why: Inserting an item and adding a fastener line are gestures, not fields in a card.
-  Shape: Two operations by .pi/skills/design-operation: the armed state machine, the preview,
-   the cancel, one undo entry, the feedback budget and the cursor.
-  Done: An item inserts from a query with a preview, and a fastener line is drawn, cancelled
-   and committed as one entry each.
-  `files: crates/ui/src/inventory.rs,crates/ui/src/panel_card.rs,app/src/draw_gizmo.rs`
 - `[ ]` **O17** a leg and a hanging rail are bought records with a class, so a build that names them gets them cut and priced
   Why: The wardrobe's four legs and its hanging rail are geometry bodies because no furniture
    entity is a fitting: they are drawn, they are not cut from a sheet and they are not priced,
@@ -261,6 +254,14 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    naming both.
   `files: crates/catalog/src/source.rs,crates/catalog/src/write.rs,crates/catalog/src/wire.rs,docs/performance.md`
 ## Done
+
+- `[x]` **O14** insertion and a fastener line are designed operations
+  Why: Inserting an item and adding a fastener line are gestures, not fields in a card.
+  Shape: Two operations by .pi/skills/design-operation: the armed state machine, the preview,
+   the cancel, one undo entry, the feedback budget and the cursor.
+  Done: An item inserts from a query with a preview, and a fastener line is drawn, cancelled
+   and committed as one entry each.
+  `files: crates/ui/src/inventory.rs,crates/ui/src/panel_card.rs,app/src/draw_gizmo.rs` — `ac1f444`
 
 - `[x]` **W2** every boolean operation applies to a mesh body, and an imported body becomes the application's own welded mesh
   Why: Owner's rule, 2026-11-28: booleans are forbidden over a panel and allowed over a

@@ -22,6 +22,15 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Added
 
+- A catalogue record — a hinge, a leg, a rail — is put into the piece by pointing at it: the tree's
+  row arms the tool, the card lists the records, and one click hangs the chosen record on the face
+  under the pointer as a single undo entry, with the tool still in hand for the next one (O14,
+  ADR 0149).
+
+- A panel's card has its own fasteners section: a line names the end it runs along — any of a
+  rectangular board's four ends, or a contour's segments — the record it screws in and the stretch
+  of that end it covers, and it removes nothing from the board (O14, ADR 0150).
+
 - A snap catches an imported body's own corners, edge middles and face middles, so a hinge can be
   lined up with a shelf by the places its material really stands at instead of by the corners of a
   box drawn around it. A body with more places than a snap answers in full offers the ones the eye
@@ -80,6 +89,10 @@ already says what happened; history before this file is `git log --oneline`.
   keeps no history (W2, ADR 0266).
 
 ### Changed
+
+- A scene file written by an earlier build no longer opens: a panel's machining stores a fastener
+  line, so the document carries schema 42, and the scene the tests keep and the recipe scenes that
+  ship with the program were re-saved (O14, ADR 0096).
 
 - A scene is one file: a saved `.z3l` is a container that carries its meshes inside it, so a
   cabinet with imported hinges is a single file you can copy or mail, and two objects that share

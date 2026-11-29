@@ -663,3 +663,20 @@ module size, layer arrows and duplicated knowledge, `[plan]` the plan tool and i
   setting, because a settings row, its store and its reset are a task of their own, and
   `Project::snap_marks` expands a body inside the budget into one `SceneMark` per place on every ask,
   which a vertex drag pays per frame while the pointer path does not expand at all (U130, ADR 0265).
+
+- `[ui]` A fastener line is authored in the card and nowhere else, and the card does not yet print
+  what the row would drill: the count and the pitch follow from the fastener's own rule (`FixOrder`
+  on the type in K3; `Pattern::positions` here, ADR 0150, ADR 0260), and the catalogue cannot answer
+  it — `Catalogue::rule_for` is keyed by the rule's slug and `model::Fastening` stores none. The
+  starter package also carries no fastener record with a pattern, so a new row's picker offers
+  boards and bandings. What lands it: a catalogue query "the Fasten table this record answers" over
+  item → prototype → standard, refusing when one owner carries two, and the card's own line of
+  numbers beside the stretch once O17 gives the shop bought records (O14).
+
+- `[ui]` A panel's end is chosen from a list, not pointed at: K3's other way — «укажите торец» in the
+  viewport, or the panel and then its end — is not in the program, so a fastener line costs an add
+  and a remove where a gesture would be one entry with Escape over an unwritten line. The program
+  has neither a panel's outline in world space nor an "end under the ray" query, so the atom comes
+  first: the outline from the node's world placement, the nearest end to the pointer, an arm in
+  `Editor`, a highlight of that end under the hand and one `panel.machining.update` on the click
+  (O14).
