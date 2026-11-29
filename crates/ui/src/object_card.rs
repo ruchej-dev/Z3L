@@ -829,11 +829,6 @@ impl ObjectCard {
         (Some(draft.parse(lang)), report)
     }
 
-    /// Draws the boolean steps of a body, one row each, and names the one the − pressed.
-    ///
-    /// A step is a reference, not a copy: the row names the operation and the tool body, and
-    /// removing the step leaves the tool in the tree where it still serves whatever names it next
-    /// (W1). A body with no step draws nothing here, so the card of an extrusion is unchanged.
     /// Draws the mark that says this body is a tool, and the new mark when the box changed.
     ///
     /// A tool passes through parts — the placement guard and the drags let it — survives the boolean
