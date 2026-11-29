@@ -221,7 +221,10 @@ is a node whose class has `level = Fitting`; the exporter special-cases nothing 
 `x_um`, `y_um`, `diameter_um` (reserved for holes), `depth_um` (zero for a through cut), `params`
 (a JSON object for the operation-specific fields, so a new operation does not need a new table). A
 rectangular cutout carries `shape`, `width_um`, `height_um` and `depth` (`through` or `blind`); a
-contour cutout carries its `segments` in the same shape as the `contours` table.
+contour cutout carries its `segments` in the same shape as the `contours` table. A groove carries
+`width_um`, `offset_um` and its `span`; a milling carries its `cutter` (`package`, `serial`) and
+`offset_um`; a fastener row carries its `fastener` (`package`, `serial`) and its `span` (`whole`, or
+`bounded`/`cleared` with `from`, `inset_um` and a `length_um` or a `clearance_um`).
 
 ### `materials`
 

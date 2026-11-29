@@ -216,6 +216,22 @@ fn scene() -> SceneFile {
             FaceSide::A,
         )
         .expect("a cutout on the shelf");
+    // A fastener row is hardware on an end and removes nothing: the widest panel record the layout
+    // stores, so the golden proves the one kind that compiles to no cut.
+    project
+        .add_machining(
+            id(2),
+            model::MachiningAnchor::edge(EdgeRef::Rect { edge: EdgeId::new(1).expect("edge") }),
+            model::MachiningParams::Fasten(model::Fastening::new(
+                ItemId::new(21, 3).expect("a fastener"),
+                model::FastenSpan::Bounded {
+                    from: model::FastenEnd::Start,
+                    inset: millimetres(37),
+                    length: millimetres(200),
+                },
+            )),
+        )
+        .expect("a fastener row on the shelf");
     project
         .set_panel_bevel(
             id(2),

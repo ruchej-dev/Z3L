@@ -9545,3 +9545,94 @@ fn a_model_that_is_not_a_model_is_a_sentence_in_the_status_bar_and_writes_nothin
     assert!(document.last_error.is_some(), "a broken model is a sentence");
     assert_eq!(harness.revision(), revision, "and writes no document");
 }
+
+#[test]
+fn an_armed_record_places_one_instance_where_the_click_lands_and_keeps_the_tool() {
+    // O14: the insertion is one gesture — a record chosen on the card, a click on the scene, one
+    // `catalogue.insert` — and the tool stays in the hand, because a workshop hangs four hinges in a
+    // run. The ghost the pointer draws is the box the directory measured, and the node keeps it.
+    let mut harness = Harness::new("frame-insert-record");
+    harness.settle();
+    let pointer = {
+        let document = harness.app.tabs.active_mut();
+        let rect = document.scene_rect().expect("the scene has a rectangle");
+        let item = document.session.catalogue().items().next().expect("the sample directory carries a record").id();
+        document.editor.arm_insertion();
+        document.editor.set_insert_item(item);
+        assert!(document.editor.insert_arm().is_some_and(|arm| arm.item == Some(item)), "the arm holds the record");
+        rect.center()
+    };
+    let before = harness.revision();
+    harness.hover(pointer);
+    harness.settle();
+    let ghost = harness.app.tabs.active().insert_gizmo.ghost().expect("the pointer names a place");
+    harness.press_at(pointer, egui::PointerButton::Primary);
+    harness.release_at(pointer, egui::PointerButton::Primary);
+    harness.settle();
+
+    let document = harness.app.tabs.active();
+    let root = document.session.project().root().id();
+    let placed: Vec<Id> = document
+        .session
+        .project()
+        .root()
+        .children()
+        .iter()
+        .map(|child| child.id())
+        .filter(|id| document.session.project().is_instance(*id))
+        .collect();
+    assert_eq!(placed.len(), 1, "one click places one instance");
+    let instance = document.session.project().instance(placed[0]).expect("an instance");
+    assert_eq!(Some(instance.item()), Some(ghost.item), "the node is the record the ghost showed");
+    assert_eq!(instance.placement(), ghost.placement, "and it stands exactly where the ghost stood");
+    assert_eq!(document.session.project().parent_of(placed[0]), Some(root), "it lands in the armed container");
+    assert_eq!(harness.revision().get(), before.get() + 1, "one click, one revision");
+    assert!(document.editor.insert_arm().is_some(), "the tool stays in the hand for the next one");
+
+    // One press of undo takes it away, and Escape is what ends the tool.
+    harness.app.tabs.active_mut().undo();
+    harness.settle();
+    let document = harness.app.tabs.active();
+    assert!(!document.session.project().is_instance(placed[0]), "one undo removes the instance");
+    harness.press(egui::Key::Escape, egui::Modifiers::NONE);
+    harness.settle();
+    assert!(harness.app.tabs.active().editor.insert_arm().is_none(), "Escape leaves the insertion");
+}
+
+#[test]
+fn a_click_with_no_record_chosen_says_so_and_writes_nothing() {
+    // O14: the tool is armed before the card has a record — the arm is what opens the card — so the
+    // first click has nothing to place. It says so in words instead of writing a node or a revision.
+    let mut harness = Harness::new("frame-insert-no-record");
+    harness.settle();
+    let pointer = {
+        let document = harness.app.tabs.active_mut();
+        let rect = document.scene_rect().expect("the scene has a rectangle");
+        document.editor.arm_insertion();
+        assert!(document.editor.insert_arm().is_some_and(|arm| arm.item.is_none()), "the arm holds no record");
+        rect.center()
+    };
+    let before = harness.revision();
+    harness.hover(pointer);
+    harness.settle();
+    harness.press_at(pointer, egui::PointerButton::Primary);
+    harness.release_at(pointer, egui::PointerButton::Primary);
+    harness.settle();
+
+    let document = harness.app.tabs.active();
+    assert_eq!(harness.revision(), before, "an empty arm writes nothing");
+    assert!(document.insert_gizmo.ghost().is_none(), "and draws no ghost");
+    let instances = document
+        .session
+        .project()
+        .root()
+        .children()
+        .iter()
+        .filter(|child| document.session.project().is_instance(child.id()));
+    assert_eq!(instances.count(), 0, "no instance appeared");
+    assert_eq!(
+        document.last_error.as_deref(),
+        Some(Message::InsertNothingToPlace.text(Lang::En)),
+        "the click says what it waits for instead of refusing quietly"
+    );
+}

@@ -5,9 +5,9 @@
 //! where the modes meet. Each mode keeps its state and the methods that enter, feed and leave it in
 //! its own module: `selection.rs` (the selection and the open set), `visibility.rs` (the hidden
 //! and locked nodes), `mesh.rs` (sub-object editing), `contour.rs` (the contour working copy), `drawing.rs` (the drawing draft and its commit),
-//! `creation.rs` (the armed container, the box tool and the `create` commands), `points.rs` (the
-//! board drawn by points in space), `ribbon.rs` (the ribbon and the extrusion it offers) and
-//! `cards.rs` (the scene tree and the inspector).
+//! `creation.rs` (the armed container, the box tool and the `create` commands), `insert.rs` (the
+//! record the next click places), `points.rs` (the board drawn by points in space), `ribbon.rs` (the
+//! ribbon and the extrusion it offers) and `cards.rs` (the scene tree and the inspector).
 //!
 //! Refuses nothing at this level: a mode that cannot start returns `false` and leaves the state
 //! untouched, so the shell can ignore a gesture it cannot honour.
@@ -38,6 +38,7 @@ use crate::view_flags::ViewFlags;
 pub use self::boolean::{BooleanArm, BooleanOperand};
 pub use self::creation::PanelShape;
 pub use self::fill::{FILL_CLASSES, FillArm, FillSpread, PanelBuild};
+pub use self::insert::InsertArm;
 pub use self::selection::{BandRule, BandView, SelectionBand};
 mod area;
 mod boolean;
@@ -46,6 +47,7 @@ mod contour;
 mod creation;
 mod drawing;
 mod fill;
+mod insert;
 mod measure;
 mod mesh;
 mod points;
@@ -81,6 +83,8 @@ pub struct Editor {
     box_draft: Option<BoxDraft>,
     /// The class the next click fills a niche with, when the empty-space tool is armed.
     fill: Option<FillArm>,
+    /// The catalogue record the next click places, when the insertion tool is armed (O14).
+    insert: Option<InsertArm>,
     /// What the next click of the Panel cell makes, until the empty-space tool is armed with it.
     panel_build: PanelBuild,
     /// The ruler: the points of the live measurement while the tool is armed (ADR 0118).

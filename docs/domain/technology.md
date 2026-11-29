@@ -53,6 +53,7 @@ parameters and an ordered place in the list. The kinds the plan adds:
 | `Groove` | anchor, width, depth, path | the width is the slot, the tool is chosen later (§4) |
 | `Milling` | the panel's contour, `ItemId` of the cutter, offset | the tool is stored, because its radius is the corner radius (§4); the pass is through the board |
 | `Bore` | anchor, diameter, depth | only for a hole no hardware causes; a shelf pin placed by hand. Its shape is an open question (§8) |
+| `Fasten` | an edge anchor, `ItemId` of the fastener, the stretch of that edge | a row of fasteners along one end (K3's *fastener line*): it removes nothing, the positions come from the fastener's own pattern (§5) and the bores from its part document (§3) |
 
 Every kind declares its capabilities — which anchor it accepts, whether it cuts through or stops at a
 depth — and the record is refused when it is stored on an anchor its kind does not accept, as the

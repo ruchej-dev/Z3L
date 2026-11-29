@@ -26,7 +26,10 @@ use eframe::egui_wgpu;
 use eframe::wgpu;
 use engine::mesh_cmds::MESH_VERTICES_MOVE_ID;
 use engine::node_cmds::{NODE_DELETE_MANY_ID, NODE_PLACEMENT_SET_MANY_ID};
-use engine::{MeshVertexMove, MeshVerticesMove, NodeDeleteMany, NodePlacement, NodePlacementSetMany, Session};
+use engine::{
+    CATALOGUE_INSERT_ID, CatalogueInsert, MeshVertexMove, MeshVerticesMove, NodeDeleteMany, NodePlacement,
+    NodePlacementSetMany, Session,
+};
 use kernel_truck::TruckKernel;
 use mesh::{EvaluationCache, object_mesh};
 use model::{ClassCode, CornerMove, Geometry, Id, NodeQuery, Placement, Project, Revision, StructuralKind};
@@ -54,6 +57,7 @@ use crate::fill_gizmo::{self, FillAsk, FillGhost, FillGizmo};
 use crate::gizmo;
 use crate::gizmo_math;
 use crate::gizmo_math::{MoveKind, PlacementCommit, Preview, PreviewKey, RotateKind, WorkPlane};
+use crate::insert_gizmo::{InsertGizmo, InsertInput};
 use crate::measure_gizmo::{MeasureGizmo, MeasureInput, MeasureModifiers};
 use crate::mesh_pick;
 use crate::open_frame;
@@ -517,6 +521,8 @@ pub(crate) struct Document {
     pub(crate) extrude_gizmo: ExtrudeGizmo,
     /// The empty-space tool's ghost; armed by the ribbon, it follows the pointer and creates a part.
     pub(crate) fill_gizmo: FillGizmo,
+    /// The insertion tool's ghost: the box of the catalogue record the next click places (O14).
+    pub(crate) insert_gizmo: InsertGizmo,
     /// The ruler's snapped point; the measurement itself lives in the editor (ADR 0118).
     pub(crate) measure_gizmo: MeasureGizmo,
     /// The by-points tool's snapped place; the points themselves live in the editor (U126).
@@ -717,6 +723,7 @@ impl Document {
             draw_gizmo: DrawGizmo::new(),
             extrude_gizmo: ExtrudeGizmo::default(),
             fill_gizmo: FillGizmo::default(),
+            insert_gizmo: InsertGizmo::default(),
             measure_gizmo: MeasureGizmo::default(),
             points_gizmo: PointsGizmo::new(),
             void_gizmo: VoidGizmo,
@@ -2683,6 +2690,74 @@ impl Document {
     }
 
     /// Drops the empty-space ghost and the exact-distance card that measured it.
+    /// Follows the pointer with the insertion tool's ghost and writes the one instance a click asks for.
+    ///
+    /// The record in hand is resolved through the session catalogue, so the ghost draws the box the
+    /// directory measured and the command stores the same box as the node's fallback. A record whose
+    /// part document is gone from the package still places: the node keeps the reference and the
+    /// resolver's diagnostic is what names the loss (ADR 0149). The arm survives its own commit — a
+    /// workshop hangs four hinges in a run — and Escape is what ends it.
+    fn update_insert(
+        &mut self,
+        ui: &egui::Ui,
+        response: &egui::Response,
+        rect: egui::Rect,
+        pointer_over_widget: bool,
+        opacity: u32,
+    ) {
+        let _ = opacity;
+        let Some(arm) = self.editor.insert_arm() else {
+            self.insert_gizmo.reset();
+            return;
+        };
+        let parent = self.editor.creation_target(self.session.project());
+        let record = arm.item.and_then(|item| {
+            self.session.catalogue().item(item).map(|record| (item, record.part().and_then(|part| part.bounds())))
+        });
+        let input = InsertInput { contact: self.session.contact(), pointer_over_widget };
+        let sight = self.editor.flags().sight();
+        let clicked = self.insert_gizmo.update(
+            ui,
+            response,
+            rect,
+            self.scene.camera,
+            self.session.project(),
+            parent,
+            record,
+            input,
+            sight,
+        );
+        // A click with no record chosen is the card's own question, not a refusal from the engine:
+        // the person picks a record and clicks again, and nothing is written meanwhile.
+        if arm.item.is_none() && response.clicked() {
+            self.last_error = Some(ui::Message::InsertNothingToPlace.text(ui::language(ui.ctx())).to_owned());
+            return;
+        }
+        let Some(ghost) = self.insert_gizmo.ghost() else {
+            return;
+        };
+        if !clicked {
+            return;
+        }
+        let params = CatalogueInsert { parent, item: ghost.item, placement: ghost.placement };
+        let Ok(params) = serde_json::to_value(&params) else {
+            return;
+        };
+        match self.session.dispatch(CATALOGUE_INSERT_ID, &params) {
+            Ok(_) => {
+                // The tool stays armed: the next click is the next hinge.
+                ui.ctx().request_repaint();
+            }
+            Err(error) => self.last_error = Some(error.to_string()),
+        }
+    }
+
+    /// Leaves the insertion tool and drops its ghost; nothing was written.
+    pub(crate) fn cancel_insert(&mut self) {
+        self.editor.cancel_insertion();
+        self.insert_gizmo.reset();
+    }
+
     fn reset_fill(&mut self, ctx: &egui::Context) {
         self.fill_gizmo.reset();
         self.fill_carriage = None;
@@ -3133,6 +3208,22 @@ impl Document {
             // alone, and a refused click leaves its sentence under the row (U126, ADR 0239).
             return Some(Self::points_view(draft, lang));
         }
+        if let Some(arm) = self.editor.insert_arm() {
+            // The insertion's card is the record it places: chosen once, the click places it, and the
+            // arm keeps it for the next one (O14). A record whose box the directory never measured is
+            // still a record, so the row draws and the ghost is the point alone.
+            let options: Vec<(model::ItemId, String)> =
+                self.session.catalogue().items().map(|item| (item.id(), item.name().to_owned())).collect();
+            return Some(ToolView {
+                title: Some(Message::CmdInsertRecord),
+                choices: Vec::new(),
+                records: Some(ui::ToolRecordRow { label: Message::FieldRecord, options, chosen: arm.item }),
+                rows: Vec::new(),
+                toggle: None,
+                commit: ui::ToolCommit::Gesture,
+                note: None,
+            });
+        }
         if let Some(draft) = self.editor.drawing() {
             // A draft the commit would refuse draws no card: a check that answers with a refusal is
             // worse than no check, and the bar still says what the tool waits for. The draft's own
@@ -3167,6 +3258,7 @@ impl Document {
         Some(ToolView {
             title: Some(Message::ContourEdit),
             choices: Vec::new(),
+            records: None,
             rows: Vec::new(),
             toggle: Some(ui::ToolToggle {
                 words: if along { Message::AlongContour } else { Message::FreeMove },
@@ -3189,6 +3281,7 @@ impl Document {
         ToolView {
             title: Some(Message::ToolPanelPoints),
             choices: vec![Self::points_class_row(draft)],
+            records: None,
             rows: Vec::new(),
             toggle: None,
             commit: if finish {
@@ -3246,6 +3339,21 @@ impl Document {
         if let Some(draft) = self.editor.points() {
             return Some(Self::points_view(draft, lang));
         }
+        if let Some(arm) = self.editor.insert_arm() {
+            // The record in hand is the card's own question: the catalogue is the list, and the
+            // chosen one is what the click places (O14). No number: a record knows its own size.
+            let options: Vec<(model::ItemId, String)> =
+                self.session.catalogue().items().map(|item| (item.id(), item.name().to_owned())).collect();
+            return Some(ToolView {
+                title: Some(Message::CmdInsertRecord),
+                choices: Vec::new(),
+                records: Some(ui::ToolRecordRow { label: Message::FieldRecord, options, chosen: arm.item }),
+                rows: Vec::new(),
+                toggle: None,
+                commit: ui::ToolCommit::Gesture,
+                note: None,
+            });
+        }
         if self.editor.fill_arm().is_some() {
             // A front laid over the frame decides its own depth, so it has no number at all; the
             // fill's choices are the operation's own menu and never a row of this card (U128).
@@ -3263,6 +3371,7 @@ impl Document {
             return Some(ToolView {
                 title: Some(Message::ToolPanel),
                 choices: Vec::new(),
+                records: None,
                 rows,
                 toggle: None,
                 commit: ui::ToolCommit::Gesture,
@@ -3273,6 +3382,7 @@ impl Document {
         Some(ToolView {
             title: None,
             choices: Vec::new(),
+            records: None,
             rows: measured.distances.rows(),
             toggle: None,
             commit: ui::ToolCommit::Gesture,
@@ -3288,6 +3398,14 @@ impl Document {
     /// own `finish_*`/`cancel_*` paths, so the commit is one command either way.
     pub(crate) fn apply_tool_outcome(&mut self, ctx: &egui::Context, reported: ToolOutcome) {
         let mut repull = false;
+        // The insertion card's record row is the tool's own question: the next click places the record
+        // the person chose, and the arm keeps it until another one is picked (O14).
+        if let Some(item) = reported.record
+            && self.editor.insert_arm().is_some()
+        {
+            self.editor.set_insert_item(item);
+            ctx.request_repaint();
+        }
         // A press on the by-points card's class row chooses the role the board will carry; the card
         // has one choice row, so row 0 is the class (U126, ADR 0239).
         if let Some(pick) = reported.pick
@@ -3776,6 +3894,13 @@ impl Document {
             None
         };
         let filling = fill_arm.is_some() && !pointer_on_chrome;
+        // The insertion tool owns the pointer the same way: the next click places the record the card
+        // holds, never a selection (O14). It yields to a live contour or sub-object edit, as a fill does.
+        let inserting = interactive
+            && !pointer_on_chrome
+            && self.editor.insert_arm().is_some()
+            && self.editor.contour_edit().is_none()
+            && self.editor.mesh_edit().is_none();
         // The ruler owns the next click without creating anything: two clicks set a length and the
         // document is never touched (ADR 0118). It yields to no other mode, because arming it left
         // them all.
@@ -3798,6 +3923,7 @@ impl Document {
             && !boxing
             && !pulling
             && !filling
+            && !inserting
             && !measuring
             && !voiding
             && !area_pulling;
@@ -4016,6 +4142,7 @@ impl Document {
             && !boxing
             && !pulling
             && !filling
+            && !inserting
             && !measuring
             && !voiding
             && !area_pulling
@@ -4055,6 +4182,12 @@ impl Document {
             }
         } else {
             self.reset_fill(ui.ctx());
+        }
+
+        if inserting {
+            self.update_insert(ui, &response, rect, pointer_over_widget, opacity);
+        } else if self.editor.insert_arm().is_none() {
+            self.insert_gizmo.reset();
         }
 
         let target = gizmo_math::Target {
@@ -4161,6 +4294,7 @@ impl Document {
             || boxing
             || pulling
             || filling
+            || inserting
             || measuring
             || voiding
             || area_pulling
@@ -4270,6 +4404,7 @@ impl Document {
             && !boxing
             && !pulling
             && !filling
+            && !inserting
             && !measuring
             && !voiding
             && !area_pulling
@@ -5325,6 +5460,10 @@ impl Document {
                 // and the highlight it holds are view state, and a pull that already created its
                 // body is handled above, where its scope is rolled back (G4).
                 self.editor.cancel_area_pull();
+            } else if self.editor.insert_arm().is_some() {
+                // Escape leaves the insertion before it leaves a container level: the record in hand
+                // and the ghost are view state, so nothing was written and nothing is undone (O14).
+                self.cancel_insert();
             } else if self.editor.creation_parent().is_some() {
                 // The arm outranks leaving a container level: it is the mode the next creation uses,
                 // and the chip names it until Escape or ✕ clears it (ADR 0056).

@@ -156,11 +156,13 @@ geometry, anchors, drilling objects and the fasteners nested inside them — are
 part document and are not stored. An instance is one object for picking, for the selection and for the
 gizmos; its internals cannot be renamed or deleted one by one.
 
-`catalogue.detach` replaces the link with ordinary nodes in one undo entry: the detached subtree keeps
-the geometry it had and stops following the item. An instance whose item or part document is absent
-stays in the document, draws a placeholder of the item's recorded bounds and reports a diagnostic
-(§5.4). The dependency graph a part document may form is acyclic; the rule and its guards are in
-[Nomenclature catalogue](nomenclature.md) §9.2.
+`catalogue.insert` places one instance of a record in one undo entry: the node names the item, takes
+the item's name and keeps the box the record was measured at as its placeholder, and nothing the item
+owns is copied. `catalogue.detach` replaces the link with ordinary nodes in one undo entry: the
+detached subtree keeps the geometry it had and stops following the item. An instance whose item or
+part document is absent stays in the document, draws a placeholder of the item's recorded bounds and
+reports a diagnostic (§5.4). The dependency graph a part document may form is acyclic; the rule and
+its guards are in [Nomenclature catalogue](nomenclature.md) §9.2.
 
 ## 3. What the scene file does not store
 

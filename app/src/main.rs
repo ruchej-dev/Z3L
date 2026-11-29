@@ -44,6 +44,7 @@ mod frame_tests;
 mod gizmo;
 mod gizmo_math;
 mod header;
+mod insert_gizmo;
 mod logging;
 mod materials_watch;
 mod measure_gizmo;

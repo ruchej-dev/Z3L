@@ -865,6 +865,12 @@ fn validate_panel_machining(panel: &Panel, geometry: &PanelGeometry) -> Result<(
                 validate_groove_geometry(panel.id(), geometry, edge, groove)?;
             }
             MachiningParams::Milling(milling) => validate_milling_geometry(panel.id(), geometry, milling)?,
+            MachiningParams::Fasten(fastening) => {
+                let anchor = machining.anchor();
+                let edge =
+                    anchor.as_edge().ok_or(ProjectError::MachiningAnchorUnsupported { panel: panel.id(), anchor })?;
+                validate_fasten_geometry(panel.id(), geometry, edge, fastening)?;
+            }
         }
     }
     validate_cutout_overlaps(panel.id(), panel.machining())?;
@@ -909,6 +915,11 @@ fn validate_machining_entry(
             validate_groove_geometry(panel.id(), &geometry, edge, groove)
         }
         MachiningParams::Milling(milling) => validate_milling_geometry(panel.id(), &geometry, milling),
+        MachiningParams::Fasten(fastening) => {
+            let edge =
+                anchor.as_edge().ok_or(ProjectError::MachiningAnchorUnsupported { panel: panel.id(), anchor })?;
+            validate_fasten_geometry(panel.id(), &geometry, edge, fastening)
+        }
     }
 }
 
@@ -967,6 +978,34 @@ fn validate_groove_geometry(
 fn validate_milling_geometry(panel: Id, _geometry: &PanelGeometry, milling: &Milling) -> Result<(), ProjectError> {
     if milling.offset().is_negative() {
         return Err(ProjectError::MillingOffsetInvalid { panel, offset: milling.offset() });
+    }
+    Ok(())
+}
+
+/// Checks a fastener row against the end it is drilled into.
+///
+/// A row is a stretch of a straight edge: its inset and its run have to stay inside the end, and a
+/// ring segment is refused with a sentence rather than a quietly straight run, exactly as a groove
+/// is (the segment has no straight length to measure a row along). Which of the panel's sizes the
+/// end runs along follows from the edge, as it does for a groove.
+fn validate_fasten_geometry(
+    panel: Id,
+    geometry: &PanelGeometry,
+    edge: EdgeRef,
+    fastening: &Fastening,
+) -> Result<(), ProjectError> {
+    let EdgeRef::Rect { edge: id } = edge else {
+        return Err(ProjectError::FastenEdgeUnsupported { panel, edge });
+    };
+    // The row runs along the end, so its length is the panel size that end follows: the bottom and
+    // top edges run along X, the two sides along Y.
+    let along = match id.get() {
+        1 | 3 => geometry.core_length(),
+        2 | 4 => geometry.core_width(),
+        _ => return Err(ProjectError::FastenEdgeUnsupported { panel, edge }),
+    };
+    if fastening.span().along(along).is_none() {
+        return Err(ProjectError::FastenSpanInvalid { panel, available: along });
     }
     Ok(())
 }
@@ -1214,6 +1253,54 @@ mod tests {
             if length == millimetres(701) && available == millimetres(700)),
             "{error:?}"
         );
+    }
+
+    #[test]
+    fn a_fastener_row_is_one_record_on_an_end_and_survives_a_round_trip() {
+        let (mut project, panel) = panel_to_machine();
+        let fastener = ItemId::new(21, 3).expect("a fastener");
+        let row = MachiningParams::Fasten(Fastening::new(
+            fastener,
+            FastenSpan::Bounded { from: FastenEnd::Start, inset: millimetres(37), length: millimetres(200) },
+        ));
+        let record = project.add_machining(panel, MachiningAnchor::edge(bottom_edge()), row).expect("a row");
+        let (_, stored) = project.panel(panel).expect("panel").machining_at(record).expect("the record");
+        let fastening = stored.fastening().expect("a fastener row");
+        assert_eq!(fastening.fastener(), fastener);
+        // The row is hardware, not a cut: it is in the list and it changes nothing else about the part.
+        assert!(stored.cutout().is_none() && stored.groove().is_none() && stored.milling().is_none());
+    }
+
+    #[test]
+    fn a_fastener_row_beyond_its_end_or_on_a_ring_is_refused() {
+        let (mut project, panel) = panel_to_machine();
+        let fastener = ItemId::new(21, 3).expect("a fastener");
+        // The bottom edge runs the panel's 700 mm length, so a row that starts at 600 and runs 200
+        // reaches past the far corner.
+        let too_long = MachiningParams::Fasten(Fastening::new(
+            fastener,
+            FastenSpan::Bounded { from: FastenEnd::Start, inset: millimetres(600), length: millimetres(200) },
+        ));
+        let error = project
+            .add_machining(panel, MachiningAnchor::edge(bottom_edge()), too_long)
+            .expect_err("the row reaches past the end");
+        assert!(
+            matches!(error, ProjectError::FastenSpanInvalid { available, .. } if available == millimetres(700)),
+            "{error:?}"
+        );
+
+        // A ring segment has no straight length to measure a row along, as it has none for a groove.
+        let on_a_ring = MachiningAnchor::edge(EdgeRef::Ring { segment: ContourSegmentId::new(1).expect("segment 1") });
+        let whole = MachiningParams::Fasten(Fastening::new(fastener, FastenSpan::Whole));
+        let error = project.add_machining(panel, on_a_ring, whole).expect_err("an arc has no straight end");
+        assert!(matches!(error, ProjectError::FastenEdgeUnsupported { .. }), "{error:?}");
+
+        // A row belongs to an end: a face anchor is refused by the kind itself.
+        let on_a_face = MachiningParams::Fasten(Fastening::new(fastener, FastenSpan::Whole));
+        let error = project
+            .add_machining(panel, MachiningAnchor::face(FaceSide::A), on_a_face)
+            .expect_err("a row runs along an end");
+        assert!(matches!(error, ProjectError::MachiningAnchorUnsupported { .. }), "{error:?}");
     }
 
     #[test]

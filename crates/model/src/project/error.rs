@@ -552,6 +552,22 @@ pub enum ProjectError {
         /// The rejected offset.
         offset: Length,
     },
+    /// A fastener row runs along a ring segment, which has no straight length to measure.
+    #[error("fastener row on panel {panel} cannot follow {edge}")]
+    FastenEdgeUnsupported {
+        /// The panel that owns the row.
+        panel: Id,
+        /// The end the record names.
+        edge: EdgeRef,
+    },
+    /// A fastener row's span does not fit the end it names.
+    #[error("fastener row on panel {panel} does not fit its end, which is {available} long")]
+    FastenSpanInvalid {
+        /// The panel that owns the row.
+        panel: Id,
+        /// The length of the end the row runs along.
+        available: Length,
+    },
     /// The operation the record describes cannot act from this anchor.
     #[error("machining on panel {panel} cannot be anchored to {anchor:?}")]
     MachiningAnchorUnsupported {

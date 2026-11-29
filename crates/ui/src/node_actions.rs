@@ -86,6 +86,14 @@ pub enum NodeAction {
     AddChild {
         parent: Id,
     },
+    /// Arms the insertion tool in this container, so the next click places a catalogue record (O14).
+    ///
+    /// The record itself is chosen on the tool card, which is what the armed tool draws: the menu
+    /// only says where the instance lands and that the gesture is a placement, not a creation. The
+    /// arm writes nothing — no field, no revision and no undo entry.
+    ArmInsert {
+        parent: Id,
+    },
     /// Makes this product the session's one open working product.
     OpenProduct {
         node: Id,
@@ -357,6 +365,17 @@ pub fn entries(subject: Subject, source: &MenuSource<'_>) -> Vec<Entry> {
             enabled: true,
             reason: Some(Message::TreeAddChildHint),
             section: true,
+            mark: Mark::None,
+        });
+        // A catalogue record is the other thing a container receives: a part the shop makes, and a
+        // hinge it buys, land in the same place (O14, ADR 0149).
+        entries.push(Entry {
+            id: None,
+            label: Message::CmdInsertRecord,
+            action: NodeAction::ArmInsert { parent: id },
+            enabled: true,
+            reason: Some(Message::InsertRecordHint),
+            section: false,
             mark: Mark::None,
         });
         if container.is_product() {
@@ -931,6 +950,7 @@ mod tests {
                 Message::Rotate,
                 Message::ObjectRotate,
                 Message::TreeAddChild,
+                Message::CmdInsertRecord,
                 Message::CmdDuplicate,
                 Message::CmdConvertToGroup,
                 Message::CmdDelete,

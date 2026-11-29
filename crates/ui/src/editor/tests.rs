@@ -3130,3 +3130,69 @@ fn the_by_points_cell_arms_its_two_methods_and_a_second_press_drops_the_tool() {
         .expect("the methods swap");
     assert_eq!(editor.points().map(crate::PointsDraft::method), Some(crate::PanelPoints::Three));
 }
+
+#[test]
+fn the_insertion_arm_holds_one_record_and_leaves_every_other_tool() {
+    // O14: the arm is view state — it names the record the next click places and writes nothing. A
+    // second arming keeps the record, a second tool ends the arm, and dropping it costs no undo.
+    let mut editor = Editor::new();
+    editor.start_drawing_with(DrawTool::Line, 3);
+    assert!(editor.drawing().is_some(), "a draft is running");
+
+    editor.arm_insertion();
+    assert!(editor.drawing().is_none(), "the insertion leaves every other pointer mode");
+    assert_eq!(editor.insert_arm().map(|arm| arm.item), Some(None), "an arm holds no record yet");
+
+    let item = model::ItemId::new(2, 7).expect("a record");
+    editor.set_insert_item(item);
+    assert_eq!(editor.insert_arm().map(|arm| arm.item), Some(Some(item)), "the card chooses the record");
+
+    editor.arm_insertion();
+    assert_eq!(editor.insert_arm().map(|arm| arm.item), Some(Some(item)), "a second arm keeps the record");
+
+    editor.cancel_insertion();
+    assert!(editor.insert_arm().is_none(), "Escape's own path drops the arm");
+    assert!(editor.selected_nodes().is_empty(), "and touches no selection");
+}
+
+#[test]
+fn the_container_row_arms_the_tool_inside_the_container_it_names() {
+    // O14: the menu row is the door. It arms the container first — the instance lands in the node the
+    // menu was opened on — and then the tool, whose card offers the records. A node that cannot own
+    // children, and the root, still arm the tool: only the container is refused, and the instance
+    // lands at the scene root as every creation does when nothing is armed (ADR 0056).
+    let mut session = Session::with_directory(sample_project(), sample_catalog());
+    let root = session.project().root().id();
+    let drawer = Id::new(3).expect("the sample drawer");
+    let panel = Id::new(2).expect("the sample shelf");
+    let mut editor = Editor::new();
+
+    editor
+        .apply_node_action(&mut session, NodeAction::ArmInsert { parent: drawer }, crate::Lang::En)
+        .expect("the row arms nothing that writes");
+    assert!(editor.insert_arm().is_some(), "the tool is in the hand");
+    assert_eq!(editor.creation_parent(), Some(drawer), "the instance lands in the container it was opened on");
+
+    editor
+        .apply_node_action(&mut session, NodeAction::ArmInsert { parent: panel }, crate::Lang::En)
+        .expect("the row arms nothing that writes");
+    assert!(editor.insert_arm().is_some(), "a panel still arms the tool");
+    assert_eq!(editor.creation_parent(), Some(drawer), "a panel owns no children, so no container was armed");
+
+    editor.clear_creation_parent();
+    editor
+        .apply_node_action(&mut session, NodeAction::ArmInsert { parent: root }, crate::Lang::En)
+        .expect("the root takes no arm either");
+    assert!(editor.insert_arm().is_some(), "the tool is still in the hand");
+    assert_eq!(editor.creation_parent(), None, "the root is never armed");
+    assert_eq!(editor.creation_target(session.project()), root, "so the instance lands at the scene root");
+}
+
+#[test]
+fn a_second_tool_ends_the_insertion_arm() {
+    let mut editor = Editor::new();
+    editor.arm_insertion();
+    assert!(editor.insert_arm().is_some());
+    editor.start_drawing_with(DrawTool::Line, 3);
+    assert!(editor.insert_arm().is_none(), "one pointer mode at a time");
+}
