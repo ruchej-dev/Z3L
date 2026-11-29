@@ -160,7 +160,12 @@ fn walk(
         note_class(context, class);
         note_properties(context, project.properties(id), id);
         if level_of(class) == Some(Level::Fitting) {
-            context.fittings.insert(id.get(), fitting_row(project, id, class));
+            context.fittings.insert(id.get(), fitting_row(project, catalog, id, class));
+        }
+        // A bought bar is cut to length, so it is a row of the cut list even though it is no panel:
+        // the rail the wardrobe hangs clothes on is bought by the metre and priced from that metre.
+        if supply_of(class) == Some(Supply::MadeFromLinear) && !matches!(child, Node::Panel(_)) {
+            linear_row(project, catalog, context, id, class);
         }
         match child {
             Node::Container(container) => {
@@ -469,7 +474,18 @@ fn facade_row(facts: &PanelFacts<'_>, product_id: u64, glass: bool) -> Vec<Cell>
 }
 
 /// The fitting row of one node whose class names a fitting.
-fn fitting_row(project: &Project, id: Id, class: ClassCode) -> Vec<Cell> {
+///
+/// A fitting bought by the piece is the record an instance names, and its price is that record's price
+/// per piece times the count; a node classed as a fitting by hand, with no record behind it, is one
+/// piece of nothing and costs nothing (`ADR 0267`).
+fn fitting_row(project: &Project, catalog: &Catalogue, id: Id, class: ClassCode) -> Vec<Cell> {
+    let record = project.instance(id).map(|instance| instance.item());
+    let item = record.and_then(|record| catalog.item(record));
+    let material_id = record.map(|record| record.to_string()).unwrap_or_default();
+    let price = item
+        .and_then(|item| catalog.price(item))
+        .filter(|price| price.unit == catalog::PriceUnit::Piece)
+        .map_or(0, |price| rounded_i64(price.value().minor() as f64).unwrap_or(0));
     vec![
         Cell::Integer(id.get() as i64),
         Cell::Integer(project.parent_of(id).map_or(0, |parent| parent.get() as i64)),
@@ -477,7 +493,94 @@ fn fitting_row(project: &Project, id: Id, class: ClassCode) -> Vec<Cell> {
         Cell::Text(class_text(class)),
         Cell::Text(String::new()),
         Cell::Integer(1),
+        Cell::Text(material_id),
+        Cell::Integer(price),
     ]
+}
+
+/// The part row of a bought linear thing: a rail, a pipe or a bar, cut to length and priced by it.
+///
+/// The length is the longest extent of the box the instance stands in — measured by a resolve, or the
+/// record's own numbers when the library holds no model — and the section is its narrowest. A
+/// workshop buys whole multiples of what a supplier sells, so the charge is the length rounded up to
+/// the record's cut multiple, and a record that names none is charged as asked (`§11`, ADR 0267).
+fn linear_row(project: &Project, catalog: &Catalogue, context: &mut Context, id: Id, class: ClassCode) {
+    let Some(instance) = project.instance(id) else {
+        return;
+    };
+    let Some(bounds) = instance.last_known_bounds() else {
+        return;
+    };
+    let record = catalog.item(instance.item());
+    let product_id = project.product_of(id).map_or(0, Id::get);
+    let min = bounds.min();
+    let max = bounds.max();
+    let extents: Vec<i64> = (0..3)
+        .map(|axis| {
+            let (low, high) = (min.get(axis).copied(), max.get(axis).copied());
+            match (low, high) {
+                (Some(low), Some(high)) => high.micrometres().saturating_sub(low.micrometres()),
+                _ => 0,
+            }
+        })
+        .collect();
+    let length = extents.iter().copied().max().unwrap_or(0).max(0);
+    let section = extents.iter().copied().min().unwrap_or(0).max(0);
+    let multiple = record
+        .and_then(|record| catalog.length(record, catalog::CUT_MULTIPLE_SLUG))
+        .map_or(length, |multiple| multiple.micrometres());
+    let chargeable = chargeable_length(length, multiple);
+    let price = linear_price(catalog, record, chargeable);
+    let material_id = record.map_or(String::new(), |_| instance.item().to_string());
+    context.parts.insert(
+        id.get(),
+        vec![
+            Cell::Integer(id.get() as i64),
+            Cell::Integer(product_id as i64),
+            Cell::Text(class_text(class)),
+            Cell::Text(material_id),
+            Cell::Integer(0),
+            Cell::Integer(length),
+            Cell::Integer(section),
+            Cell::Integer(length),
+            Cell::Integer(section),
+            Cell::Integer(0),
+            Cell::Text("none".to_owned()),
+            Cell::Text(nesting_text(class).to_owned()),
+            Cell::Integer(0),
+            Cell::Integer(price),
+        ],
+    );
+    if let Some(aggregate) = context.products.get_mut(&product_id) {
+        aggregate.price_minor = aggregate.price_minor.saturating_add(price);
+    }
+}
+
+/// The length a workshop is charged for: the ask rounded up to its purchase multiple.
+fn chargeable_length(length: i64, multiple: i64) -> i64 {
+    if multiple <= 0 || length <= 0 {
+        return length.max(0);
+    }
+    let steps = length.saturating_add(multiple - 1) / multiple;
+    steps.saturating_mul(multiple)
+}
+
+/// What a linear record's chargeable length costs, from the price its kind buys in.
+fn linear_price(catalog: &Catalogue, record: Option<&catalog::NomenclatureItem>, length_um: i64) -> i64 {
+    let Some(record) = record else {
+        return 0;
+    };
+    let Some(price) = catalog.price(record) else {
+        return 0;
+    };
+    if price.unit != catalog::PriceUnit::Metre {
+        return 0;
+    }
+    let per_metre = u128::from(price.value().minor());
+    let length = u128::try_from(length_um).unwrap_or(0);
+    // A metre is a million micrometres, and a part of one is still paid for as the whole.
+    let minor = per_metre.saturating_mul(length).saturating_add(999_999) / 1_000_000;
+    i64::try_from(minor).unwrap_or(i64::MAX)
 }
 
 /// One row of the tree table.

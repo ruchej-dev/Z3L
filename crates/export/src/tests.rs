@@ -5,7 +5,8 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use model::Project;
+use catalog::{Currency, Money, Starter};
+use model::{Bounds, ClassCode, ItemId, Placement, Project, PropertyValue, SYSTEM_CLASS};
 use serde_json::Value;
 use testkit::{millimetres, sample_edge_material_id, sample_material_id};
 
@@ -229,6 +230,56 @@ fn a_glass_material_makes_its_facade_read_as_glass() {
     let package = OrderPackage::build(&project, &catalog, golden_options(&project)).expect("the package");
     let facades = package.table("facades").expect("the facades table");
     assert_eq!(facades.rows().first().and_then(|row| row.get(8)), Some(&Cell::Boolean(true)));
+}
+
+#[test]
+fn a_support_and_a_rail_are_counted_against_their_records_and_priced_from_them() {
+    // A record is what the order counts and pays for: a support by the piece, a bar by the metre it is
+    // bought in, so a 600 mm rail costs the metre (O17, ADR 0267).
+    let catalogue = Starter::new()
+        .support(301, "Leg 60 x 60 x 50", (millimetres(60), millimetres(60), millimetres(50)))
+        .stocked("leg-60", Money::from_minor(18_000))
+        .bar(104, "Chrome pipe 25", millimetres(2_000), millimetres(25), millimetres(1_000), "20.06")
+        .stocked("pipe-25", Money::from_minor(32_000))
+        .currency(Currency::new("RUB", 100).ok())
+        .catalogue()
+        .expect("the package builds");
+    let (mut project, product) = testkit::sample_product_project();
+    let leg = ItemId::new(1, 301).expect("an item");
+    let pipe = ItemId::new(1, 104).expect("an item");
+    let leg_box = Bounds::of_micrometres([0, 0, 0], [60_000, 50_000, 60_000]).expect("a box");
+    let leg_id =
+        project.add_instance(product, "Front left leg", leg, Placement::IDENTITY, Some(leg_box)).expect("a leg");
+    project
+        .set_property(leg_id, SYSTEM_CLASS, PropertyValue::class("50.12".parse::<ClassCode>().expect("a class")))
+        .expect("the leg is a support");
+    let rail_box = Bounds::of_micrometres([0, 0, 0], [25_000, 25_000, 600_000]).expect("a box");
+    let rail_id = project.add_instance(product, "Rail", pipe, Placement::IDENTITY, Some(rail_box)).expect("a rail");
+    project
+        .set_property(rail_id, SYSTEM_CLASS, PropertyValue::class("20.06".parse::<ClassCode>().expect("a class")))
+        .expect("the rail hangs clothes");
+
+    let package = OrderPackage::build(&project, &catalogue, golden_options(&project)).expect("the package");
+
+    let fittings = package.table("fittings").expect("the fittings table");
+    let row = fittings
+        .rows()
+        .iter()
+        .find(|row| matches!(row.first(), Some(Cell::Integer(id)) if *id == leg_id.get() as i64))
+        .expect("the leg is a fitting");
+    assert_eq!(row.get(6), Some(&Cell::Text(leg.to_string())), "the fitting is its record");
+    assert_eq!(row.get(7), Some(&Cell::Integer(18_000)), "one leg costs what the record says a piece costs");
+
+    let parts = package.table("parts").expect("the parts table");
+    let row = parts
+        .rows()
+        .iter()
+        .find(|row| matches!(row.first(), Some(Cell::Integer(id)) if *id == rail_id.get() as i64))
+        .expect("the rail is a part of the cut list");
+    assert_eq!(row.get(3), Some(&Cell::Text(pipe.to_string())), "the part names the record it is cut from");
+    assert_eq!(row.get(5), Some(&Cell::Integer(600_000)), "the length is the longest extent it stands in");
+    assert_eq!(row.get(6), Some(&Cell::Integer(25_000)), "the section is the narrowest");
+    assert_eq!(row.get(13), Some(&Cell::Integer(32_000)), "600 mm of a metre-priced bar is charged a metre");
 }
 
 #[test]

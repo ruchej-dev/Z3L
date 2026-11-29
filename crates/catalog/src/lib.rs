@@ -82,9 +82,9 @@ pub use source::{CatalogueSource, FolderSource, LoadError, Revision};
 pub use starter::{GROUP_SLUG, MATERIAL_SLUG, PRICE_SLUG, Starter, default_catalogue};
 pub use unit::{MAX_DECIMALS, Quantity, Unit, UnitCode, UnitRegistry};
 pub use view::{
-    BandingView, BoardView, COLOR_SLUG, CUTTING_LENGTH_SLUG, DIAMETER_SLUG, GrooveCut, KERF_SLUG, LENGTH_SLUG,
-    ProfileView, SHEET_LENGTH_SLUG, SHEET_WIDTH_SLUG, SheetView, StockView, THICKNESS_SLUG, ToolClass, ToolView,
-    WIDTH_SLUG,
+    BandingView, BoardView, COLOR_SLUG, CUT_MULTIPLE_SLUG, CUTTING_LENGTH_SLUG, DEPTH_SLUG, DIAMETER_SLUG, GrooveCut,
+    KERF_SLUG, LENGTH_SLUG, ProfileView, SHEET_LENGTH_SLUG, SHEET_WIDTH_SLUG, SheetView, StockView, THICKNESS_SLUG,
+    ToolClass, ToolView, WIDTH_SLUG,
 };
 pub use wire::{
     CATALOGUE_VERSION, FamilyWire, ItemWire, KindWire, MANIFEST_VERSION, ManifestWire, PropertyTypeWire, PropertyWire,

@@ -419,6 +419,14 @@
         {
           "name": "qty",
           "type": "integer"
+        },
+        {
+          "name": "material_id",
+          "type": "string"
+        },
+        {
+          "name": "price_minor",
+          "type": "integer"
         }
       ]
     },

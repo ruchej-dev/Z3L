@@ -190,6 +190,8 @@ pub const FITTING_COLUMNS: &[Column] = &[
     Column::text("class"),
     Column::text("article"),
     Column::integer("qty"),
+    Column::text("material_id"),
+    Column::integer("price_minor"),
 ];
 
 /// The columns of `machining`.
