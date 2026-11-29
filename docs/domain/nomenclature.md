@@ -446,6 +446,12 @@ bought from two or three dealers at once and a record holds one number (ADR 0256
   choice — the preferred source is the workshop's setting and never the record's;
 - an overlay for an absent record leaves the catalogue complete.
 
+**A linear record also says how it is bought.** `cut-multiple` is the shortest run a bar, a profile or
+a band is sold in, so a build that needs 0.6 m of a pipe bought in whole metres is charged for one.
+The number is the record's, because what a supplier sells in is the supplier's answer and not a rule
+of ours; a record that names none is bought at the length asked for, and the order package reads the
+multiple from the record and never from a constant (`ADR 0267`).
+
 ## 12. Packages
 
 A manifest declares `id`, `name`, `version`, `requires`, the part documents it carries and the rule

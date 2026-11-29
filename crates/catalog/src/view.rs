@@ -20,6 +20,14 @@ use crate::slug::Slug;
 pub const THICKNESS_SLUG: &str = "thickness";
 /// The property naming an edge band's width, and a profile's section width.
 pub const WIDTH_SLUG: &str = "width";
+/// The property naming a bought thing's third dimension, measured front to back.
+///
+/// A support is length by width by depth and never a cylinder with a diameter: a leg may lean, and a
+/// bracket has three numbers of its own (ADR 0267).
+pub const DEPTH_SLUG: &str = "depth";
+/// The property naming the shortest run a linear record is bought in: a bar sold by the metre cannot
+/// be bought as the 0.6 m a build asks for, so a purchase is a whole multiple of this length.
+pub const CUT_MULTIPLE_SLUG: &str = "cut-multiple";
 /// The property naming the bar a profile is bought in.
 pub const LENGTH_SLUG: &str = "length";
 /// The property naming the width of material a blade removes.
