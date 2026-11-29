@@ -45,47 +45,6 @@ been reproduced. Taking it moves the line into `## Now` at its place in the work
 name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
-- `[~]` **W2** every boolean operation applies to a mesh body, and an imported body becomes the application's own welded mesh
-  Why: Owner's rule, 2026-11-28: booleans are forbidden over a panel and allowed over a
-   primitive and a mesh alike — an imported body is the application's own mesh, not a foreign
-   attachment. Today `is_solid_body` (`crates/engine/src/object_cmds.rs`) and `is_body`
-   (`crates/ui/src/editor/boolean.rs`) accept only `Constructive` and `Primitive`, so pressing
-   Subtract on an imported hinge writes nothing, and a hinge picked as the cutter silently
-   leaves the arm. The kernel port can build a body only by extruding a `Profile`, so no mesh
-   can enter a boolean at all; and an STL writes every corner once per facet, so its shell is
-   not closed even before the kernel sees it, which is why the vertices have to be welded under
-   a declared tolerance (ADR 0197, ADR 0208, ADR 0264).
-  Shape: A mesh is a body in the kernel and in the document, so every boolean operation applies
-   to it; a panel is not a body and never joins the arm. (1) The reader welds: vertices that
-   agree inside one declared tolerance are one vertex, so a facet soup whose corners disagree
-   by micrometres becomes the closed shell the kernel needs, and the reader reports how many it
-   joined. The tolerance is a workspace setting in a new *File import* section of
-   `ui::settings` (persisted by `app/src/settings_store.rs`, clamped on read), because how far
-   a supplier's file may be out is a workshop's answer and not the document's. (2) The kernel
-   port gains a body from a mesh (`Kernel::body_from_mesh(&Mesh, &Frame)`), and `kernel-truck`
-   builds the shell from the triangles: a shell that is still open after the weld is a typed
-   refusal naming the count of open edges, never an empty body the frame draws as nothing. (3)
-   A mesh's boolean **history lives in the session**, not in the document: `object.boolean.set`
-   evaluates the operation once, the result becomes a new `MeshAsset` (copy on write, as every
-   mesh edit already is), and the session keeps the step list for the tab — undo, redo, the
-   preview while the arm runs, and the card's readout. The document stores the baked mesh, so a
-   reopened scene holds the result and no history, and no schema number moves. The step's
-   frozen tool may be a mesh, a primitive or a drawn body, so all three kinds cut and are cut.
-   (4) The document's and the interface's own body test accepts `Geometry::Mesh`, and the arm's
-   sentence names meshes beside constructive bodies — a panel is refused in words instead of a
-   cell that appears to work.
-  Done: A supplier's hinge STL imports as one welded mesh body and a difference with a drawn
-   body cuts it, as one undo entry; union and intersection of two meshes each leave one body; a
-   mesh is a cutter for a drawn body and for another mesh, and a drawn body is a cutter for a
-   mesh; a soup whose corners disagree by 2 µm welds into the closed shell the kernel takes
-   once the workspace's *File import* tolerance is 2 µm or more, and one whose shell stays open
-   is a refusal naming the count of open edges; the tolerance is edited in the settings,
-   clamped to its range, and a scene saved and reopened by another build holds the cut mesh
-   without its history; undo takes one operation off at a time on a mesh, exactly as on a
-   constructive body; a panel is refused in words and the same sentence names a body and a
-   mesh; `cargo xtask ci` is green.
-  `files: crates/kernel/src/lib.rs,crates/kernel-truck/src,crates/model/src/object.rs,crates/param/src/constructive.rs,crates/engine/src/object_cmds.rs,crates/import/src,crates/ui/src/settings.rs,app/src/settings_store.rs`
-
 ## Bugs
 ## Next
 - `[ ]` **J12** the profile becomes skill cards, and a card becomes a recorded prototype
@@ -302,6 +261,47 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    naming both.
   `files: crates/catalog/src/source.rs,crates/catalog/src/write.rs,crates/catalog/src/wire.rs,docs/performance.md`
 ## Done
+
+- `[x]` **W2** every boolean operation applies to a mesh body, and an imported body becomes the application's own welded mesh
+  Why: Owner's rule, 2026-11-28: booleans are forbidden over a panel and allowed over a
+   primitive and a mesh alike — an imported body is the application's own mesh, not a foreign
+   attachment. Today `is_solid_body` (`crates/engine/src/object_cmds.rs`) and `is_body`
+   (`crates/ui/src/editor/boolean.rs`) accept only `Constructive` and `Primitive`, so pressing
+   Subtract on an imported hinge writes nothing, and a hinge picked as the cutter silently
+   leaves the arm. The kernel port can build a body only by extruding a `Profile`, so no mesh
+   can enter a boolean at all; and an STL writes every corner once per facet, so its shell is
+   not closed even before the kernel sees it, which is why the vertices have to be welded under
+   a declared tolerance (ADR 0197, ADR 0208, ADR 0264).
+  Shape: A mesh is a body in the kernel and in the document, so every boolean operation applies
+   to it; a panel is not a body and never joins the arm. (1) The reader welds: vertices that
+   agree inside one declared tolerance are one vertex, so a facet soup whose corners disagree
+   by micrometres becomes the closed shell the kernel needs, and the reader reports how many it
+   joined. The tolerance is a workspace setting in a new *File import* section of
+   `ui::settings` (persisted by `app/src/settings_store.rs`, clamped on read), because how far
+   a supplier's file may be out is a workshop's answer and not the document's. (2) The kernel
+   port gains a body from a mesh (`Kernel::body_from_mesh(&Mesh, &Frame)`), and `kernel-truck`
+   builds the shell from the triangles: a shell that is still open after the weld is a typed
+   refusal naming the count of open edges, never an empty body the frame draws as nothing. (3)
+   A mesh's boolean **history lives in the session**, not in the document: `object.boolean.set`
+   evaluates the operation once, the result becomes a new `MeshAsset` (copy on write, as every
+   mesh edit already is), and the session keeps the step list for the tab — undo, redo, the
+   preview while the arm runs, and the card's readout. The document stores the baked mesh, so a
+   reopened scene holds the result and no history, and no schema number moves. The step's
+   frozen tool may be a mesh, a primitive or a drawn body, so all three kinds cut and are cut.
+   (4) The document's and the interface's own body test accepts `Geometry::Mesh`, and the arm's
+   sentence names meshes beside constructive bodies — a panel is refused in words instead of a
+   cell that appears to work.
+  Done: A supplier's hinge STL imports as one welded mesh body and a difference with a drawn
+   body cuts it, as one undo entry; union and intersection of two meshes each leave one body; a
+   mesh is a cutter for a drawn body and for another mesh, and a drawn body is a cutter for a
+   mesh; a soup whose corners disagree by 2 µm welds into the closed shell the kernel takes
+   once the workspace's *File import* tolerance is 2 µm or more, and one whose shell stays open
+   is a refusal naming the count of open edges; the tolerance is edited in the settings,
+   clamped to its range, and a scene saved and reopened by another build holds the cut mesh
+   without its history; undo takes one operation off at a time on a mesh, exactly as on a
+   constructive body; a panel is refused in words and the same sentence names a body and a
+   mesh; `cargo xtask ci` is green.
+  `files: crates/kernel/src/lib.rs,crates/kernel-truck/src,crates/model/src/object.rs,crates/param/src/constructive.rs,crates/engine/src/object_cmds.rs,crates/import/src,crates/ui/src/settings.rs,app/src/settings_store.rs` — `7d29dee`
 
 - `[x]` **U130** a mesh answers its own places, so a maker snaps to its nodes and edges
   Why: Owner's report, 2026-11-28, on an imported supplier's hinge: a maker cannot catch a
