@@ -28,7 +28,7 @@ use engine::mesh_cmds::MESH_VERTICES_MOVE_ID;
 use engine::node_cmds::{NODE_DELETE_MANY_ID, NODE_PLACEMENT_SET_MANY_ID};
 use engine::{
     CATALOGUE_INSERT_ID, CatalogueInsert, MeshVertexMove, MeshVerticesMove, NodeDeleteMany, NodePlacement,
-    NodePlacementSetMany, Session,
+    NodePlacementSetMany, OnMissingModel, Session,
 };
 use kernel_truck::TruckKernel;
 use mesh::{EvaluationCache, object_mesh};
@@ -2739,7 +2739,14 @@ impl Document {
         if !clicked {
             return;
         }
-        let params = CatalogueInsert { parent, item: ghost.item, placement: ghost.placement };
+        // A record whose model the library does not hold is stood in for by the box its own numbers
+        // describe: a workshop hangs the hinge it bought and says so when the model is missing.
+        let params = CatalogueInsert {
+            parent,
+            item: ghost.item,
+            placement: ghost.placement,
+            on_missing_model: OnMissingModel::Phantom,
+        };
         let Ok(params) = serde_json::to_value(&params) else {
             return;
         };

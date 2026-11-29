@@ -6,7 +6,7 @@
 //! readers share; a kind declares them like any other property, so a workshop's own sheet kind
 //! answers the same query.
 
-use model::{ItemId, MaterialRef};
+use model::{Bounds, ItemId, MaterialRef};
 use units::Length;
 
 use crate::catalogue::Catalogue;
@@ -365,6 +365,20 @@ impl Catalogue {
             PropertyValue::Length(length) => Some(*length),
             _ => None,
         }
+    }
+
+    /// The box a record's own numbers describe: what a scene draws when the library holds no model.
+    ///
+    /// A bought thing is length by width by depth, and a bar's section is a diameter; a record that
+    /// names no length has no box. The length runs along `+Z` and the section across the other two, so
+    /// which way the thing stands is the placement's turn and never a number the catalogue guesses
+    /// (ADR 0267).
+    pub fn footprint(&self, item: &NomenclatureItem) -> Option<Bounds> {
+        let length = self.length(item, LENGTH_SLUG)?;
+        let diameter = self.length(item, DIAMETER_SLUG);
+        let width = self.length(item, WIDTH_SLUG).or(diameter)?;
+        let depth = self.length(item, DEPTH_SLUG).or(diameter).or(Some(width))?;
+        Bounds::new([Length::ZERO, Length::ZERO, Length::ZERO], [width, depth, length]).ok()
     }
 
     /// A text property of `item`, looked up by the row's slug and read only when it is a text.
@@ -744,5 +758,19 @@ mod tests {
         let id = ItemId::new(712, 34).expect("an item id");
         let directory = directory(item(id, 1, BTreeMap::new()), [kind]);
         assert!(directory.board(id).is_none(), "the caller keeps its own fallback");
+    }
+
+    #[test]
+    fn a_record_without_a_model_draws_the_box_its_own_numbers_describe() {
+        // A leg is three numbers and a bar is a length and a diameter, so the phantom is the box the
+        // record's dimensions make and never a guess: the length runs along `+Z` (ADR 0267).
+        let directory = crate::starter::default_catalogue().expect("the starter package");
+        let leg = directory.item(ItemId::new(1, 301).expect("an item id")).expect("the leg");
+        let box_ = directory.footprint(leg).expect("a leg has three numbers");
+        assert_eq!(box_.max(), [millimetres(60), millimetres(50), millimetres(60)], "width, depth, length");
+        assert_eq!(box_.min(), [Length::ZERO, Length::ZERO, Length::ZERO], "the record's zero corner is its own");
+        let pipe = directory.item(ItemId::new(1, 104).expect("an item id")).expect("the pipe");
+        let box_ = directory.footprint(pipe).expect("a bar has a length and a diameter");
+        assert_eq!(box_.max(), [millimetres(25), millimetres(25), millimetres(2_000)], "a bar's section is round");
     }
 }
