@@ -27,7 +27,7 @@ use units::{Degrees, Length};
 
 use crate::command::{dispatch as dispatch_command, json};
 use crate::contour_edit::{ContourEntry, ContourTarget};
-use crate::machining::{MachiningAction, MachiningSection, diagnostic_machining};
+use crate::machining::{Group, MachiningAction, MachiningSection, diagnostic_machining};
 use crate::scrub::{self, CommitPolicy, Scrub};
 use crate::section::section;
 use crate::theme;
@@ -410,8 +410,11 @@ impl PanelCard {
         section(ui, "panel.banding", Message::SectionBanding.text(lang), true, |ui| {
             self.show_bands(ui, session, panel_id, panel, rules, &mut actions);
         });
+        // Two lists of one panel's records, drawn from one context: what is cut out of the board,
+        // and what is screwed into it. A fastener line removes nothing (ADR 0150), and a workshop
+        // reads the bores of a part beside the hardware it carries, not inside it (O14).
         ui.separator();
-        section(ui, "panel.machining", Message::SectionMachining.text(lang), true, |ui| {
+        {
             let context = crate::machining::CardContext {
                 panel_id,
                 panel,
@@ -422,10 +425,16 @@ impl PanelCard {
                 single_selection,
                 rules,
             };
-            if let Some(machining) = self.machining.show(ui, &context, &mut machining_actions) {
-                contour_request = PanelAction::StartCutoutContour { panel: panel_id, machining };
-            }
-        });
+            section(ui, "panel.machining", Message::SectionMachining.text(lang), true, |ui| {
+                if let Some(machining) = self.machining.show(ui, &context, &mut machining_actions, Group::Cuts) {
+                    contour_request = PanelAction::StartCutoutContour { panel: panel_id, machining };
+                }
+            });
+            ui.separator();
+            section(ui, "panel.fasteners", Message::SectionFasteners.text(lang), true, |ui| {
+                self.machining.show(ui, &context, &mut machining_actions, Group::Fasteners);
+            });
+        }
         ui.separator();
         section(ui, "panel.diagnostics", Message::SectionDiagnostics.text(lang), true, |ui| {
             self.show_diagnostics(ui, &diagnostics);

@@ -1,9 +1,16 @@
-//! The machining section of the panel card.
+//! The machining sections of the panel card: the cuts, and the fastener lines.
 //!
-//! The section lists a panel's operations in application order. Every row has the same chrome — a
-//! fold toggle, the kind and its anchor, reorder and remove buttons — and a body the operation kind
-//! contributes. The add menu is built from [`MACHINING_DESCRIPTORS`], so a kind added to the table
-//! appears in the card without touching this module.
+//! The card draws two lists of one panel's records. **Machining** holds the operations that remove
+//! material — a cutout, a groove, a milling — and **Fasteners** holds the lines of hardware, which
+//! remove nothing ([`Fastening`](model::Fastening), ADR 0150). They are two sections because they
+//! are two different questions a maker asks of a board: what is cut out of it, and what is screwed
+//! into it; a row of hinges does not belong between a cutout and a groove.
+//!
+//! Every row has the same chrome — a fold toggle, the kind and its anchor, reorder and remove
+//! buttons — and a body the operation kind contributes. The add menu is built from
+//! [`MACHINING_DESCRIPTORS`], so a kind added to the table appears in its section without touching
+//! this module. The first control of a row is the anchor: a face for a cut, an end (a `торец` of the
+//! board) for a line and a groove, chosen from the ends this panel actually has.
 //!
 //! Diagnostics that name a [`MachiningId`] are shown with their operation, both on the row and in
 //! its body, so a folded row cannot hide the problem. Which rows are expanded is view state of the
@@ -24,14 +31,14 @@ use engine::{
 };
 use model::{
     EdgeId, EdgeRef, FaceSide, Id, MACHINING_DESCRIPTORS, Machining, MachiningAnchor, MachiningCapabilities,
-    MachiningCategory, MachiningId, MachiningKind, MachiningParams, Panel,
+    MachiningCategory, MachiningId, MachiningKind, MachiningParams, Panel, RectEdge,
 };
 use text::{Lang, Message};
 use units::Length;
 
 use crate::command::{dispatch, json};
 use crate::contour_edit::{ContourEntry, ContourTarget};
-use crate::panel_card::{diagnostic_message, edge_label};
+use crate::panel_card::diagnostic_message;
 use crate::theme;
 
 /// One machining edit the card wants to dispatch after the immutable UI borrow ends.
@@ -81,33 +88,93 @@ pub(crate) struct CardContext<'a> {
     pub(crate) rules: NodeRules,
 }
 
+/// Which of the card's two sections a draw belongs to.
+///
+/// The split is the one the maker reads: a fastener line removes nothing and a cut does, so they sit
+/// in two lists and each list adds only the kinds it holds. One enum rather than a boolean, because
+/// the two sections also carry their own empty line and their own add label.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Group {
+    /// The operations that remove material: a cutout, a groove, a milling.
+    Cuts,
+    /// The lines of hardware along a board's ends.
+    Fasteners,
+}
+
+impl Group {
+    /// Whether a kind is drawn in this section.
+    const fn admits(self, kind: MachiningKind) -> bool {
+        let fasten = matches!(kind.descriptor().category(), MachiningCategory::Fasten);
+        fasten == matches!(self, Self::Fasteners)
+    }
+
+    /// The line a section shows when the panel has no record of its own kind.
+    const fn empty(self) -> Message {
+        match self {
+            Self::Cuts => Message::NoMachining,
+            Self::Fasteners => Message::NoFastening,
+        }
+    }
+
+    /// What the section's add menu says.
+    const fn add_label(self) -> Message {
+        match self {
+            Self::Cuts => Message::AddOperation,
+            Self::Fasteners => Message::AddFastenerLine,
+        }
+    }
+
+    /// A number that keeps the two sections' widgets apart in egui's id space.
+    const fn salt(self) -> u8 {
+        match self {
+            Self::Cuts => 0,
+            Self::Fasteners => 1,
+        }
+    }
+}
+
 impl MachiningSection {
-    /// Draws the section and collects the edits the user made.
+    /// Draws one section and collects the edits the user made.
     ///
-    /// The context names the live contour edit, so this section can show a cutout ring as editing,
-    /// busy or ready, and carries the directory the body sections read. Returns the record whose
-    /// *Edit contour* was pressed.
+    /// The context names the live contour edit, so a cutout ring can be shown as editing, busy or
+    /// ready, and carries the directory the body sections read. `group` names which of the two lists
+    /// this draw is, so a record reaches the section whose question it answers. Returns the record
+    /// whose *Edit contour* was pressed.
     pub(crate) fn show(
         &mut self,
         ui: &mut Ui,
         context: &CardContext<'_>,
         actions: &mut Vec<MachiningAction>,
+        group: Group,
     ) -> Option<MachiningId> {
         self.retain_existing(context.panel);
+        let lang = crate::language(ui.ctx());
 
-        if context.panel.machining().is_empty() {
-            ui.label(Message::NoMachining.text(crate::language(ui.ctx())));
+        // The rows this section draws, each with its own position in the panel's whole list: a move
+        // is a final position there, so a filtered list still moves against the record it neighbours
+        // in the document, and the other section keeps its order.
+        let visible: Vec<(usize, &Machining)> = context
+            .panel
+            .machining()
+            .iter()
+            .enumerate()
+            .filter(|(_, record)| group.admits(record.params().kind()))
+            .collect();
+        let admitted = admitted_groups(context.rules, group);
+        if visible.is_empty() && !admitted.is_empty() {
+            ui.label(group.empty().text(lang));
         }
-        let count = context.panel.machining().len();
         let mut contour_request = None;
-        for (index, record) in context.panel.machining().iter().enumerate() {
-            if self.show_record(ui, record, index, count, context, actions) {
+        for (at, (_, record)) in visible.iter().enumerate() {
+            let earlier = at.checked_sub(1).map(|before| visible[before].0);
+            let later = visible.get(at.saturating_add(1)).map(|(next, _)| *next);
+            if self.show_record(ui, record, earlier, later, context, actions) {
                 contour_request = Some(record.id());
             }
         }
 
         ui.add_space(4.0);
-        self.show_add_menu(ui, context.panel_id, context.panel, context.rules, actions);
+        self.show_add_menu(ui, context.panel_id, context.panel, &admitted, group, actions);
         contour_request
     }
 
@@ -158,13 +225,15 @@ impl MachiningSection {
 
     /// Draws one operation row: chrome, then the body its kind contributes.
     ///
-    /// Returns whether the user pressed *Edit contour* on this record.
+    /// `earlier` and `later` are the positions in the panel's whole list of the rows this one swaps
+    /// with, so the arrows move a record past its neighbour of the *same* section and leave the other
+    /// section's order alone. Returns whether the user pressed *Edit contour* on this record.
     fn show_record(
         &mut self,
         ui: &mut Ui,
         record: &Machining,
-        index: usize,
-        count: usize,
+        earlier: Option<usize>,
+        later: Option<usize>,
         context: &CardContext<'_>,
         actions: &mut Vec<MachiningAction>,
     ) -> bool {
@@ -185,18 +254,20 @@ impl MachiningSection {
                 ui.colored_label(theme::warn(ui), "⚠").on_hover_text(messages.join("\n"));
             }
             if ui
-                .add_enabled(index > 0, egui::Button::new("↑").small())
+                .add_enabled(earlier.is_some(), egui::Button::new("↑").small())
                 .on_hover_text(Message::MoveEarlier.text(crate::language(ui.ctx())))
                 .clicked()
+                && let Some(index) = earlier
             {
-                actions.push(MachiningAction::Move { panel: context.panel_id, machining: id, index: index - 1 });
+                actions.push(MachiningAction::Move { panel: context.panel_id, machining: id, index });
             }
             if ui
-                .add_enabled(index + 1 < count, egui::Button::new("↓").small())
+                .add_enabled(later.is_some(), egui::Button::new("↓").small())
                 .on_hover_text(Message::MoveLater.text(crate::language(ui.ctx())))
                 .clicked()
+                && let Some(index) = later
             {
-                actions.push(MachiningAction::Move { panel: context.panel_id, machining: id, index: index + 1 });
+                actions.push(MachiningAction::Move { panel: context.panel_id, machining: id, index });
             }
             if ui.small_button("−").on_hover_text(Message::RemoveOperation.text(crate::language(ui.ctx()))).clicked()
             {
@@ -231,7 +302,8 @@ impl MachiningSection {
         let mut contour_request = false;
 
         ui.indent(("machining_body", record.id().get()), |ui| {
-            if let Some(edited) = anchor_editor(ui, context.panel_id, record.id(), anchor, capabilities) {
+            if let Some(edited) = anchor_editor(ui, context.panel, context.panel_id, record.id(), anchor, capabilities)
+            {
                 anchor = edited;
                 changed = true;
             }
@@ -257,33 +329,37 @@ impl MachiningSection {
         contour_request
     }
 
-    /// Draws the add menu from the descriptor table, grouped by category.
+    /// Draws the add menu from what this section's class admits, grouped by category.
     fn show_add_menu(
         &mut self,
         ui: &mut Ui,
         panel_id: Id,
         panel: &Panel,
-        rules: NodeRules,
+        groups: &[(MachiningCategory, Vec<MachiningKind>)],
+        group: Group,
         actions: &mut Vec<MachiningAction>,
     ) {
-        let groups = admitted_groups(rules);
+        let lang = crate::language(ui.ctx());
         if groups.is_empty() {
-            ui.label(Message::MachiningClassNotAdmitted.text(crate::language(ui.ctx())));
+            // The class admits nothing of this section's kind. The fasteners list says so in its own
+            // words, because a board whose class forbids a row of hardware is a different sentence
+            // from one that forbids a cut (the class registry names both, `docs/domain/classes.md`).
+            let words = match group {
+                Group::Cuts => Message::MachiningClassNotAdmitted,
+                Group::Fasteners => Message::MachiningClassNoFastening,
+            };
+            ui.label(words.text(lang));
             return;
         }
         ui.horizontal(|ui| {
-            ComboBox::from_id_salt(("machining_add", panel_id.get()))
-                .selected_text(Message::AddOperation.text(crate::language(ui.ctx())))
+            ComboBox::from_id_salt(("machining_add", panel_id.get(), group.salt()))
+                .selected_text(group.add_label().text(lang))
                 .show_ui(ui, |ui| {
                     for (category, kinds) in groups {
-                        ui.label(
-                            RichText::new(machining_category_label(category).text(crate::language(ui.ctx()))).weak(),
-                        );
+                        ui.label(RichText::new(machining_category_label(*category).text(lang)).weak());
                         for kind in kinds {
-                            if ui
-                                .selectable_label(false, machining_kind_label(kind).text(crate::language(ui.ctx())))
-                                .clicked()
-                                && let Some(anchor) = default_anchor(kind, panel)
+                            if ui.selectable_label(false, machining_kind_label(*kind).text(lang)).clicked()
+                                && let Some(anchor) = default_anchor(*kind, panel)
                             {
                                 actions.push(MachiningAction::Add {
                                     panel: panel_id,
@@ -329,7 +405,7 @@ fn anchor_label(anchor: MachiningAnchor, lang: Lang) -> String {
     match anchor {
         MachiningAnchor::Face { side } => Message::FaceWith.with(lang, [side.label()]),
         MachiningAnchor::Edge { edge } => match edge {
-            EdgeRef::Rect { edge } => Message::EdgeWith.with(lang, [edge_label(edge.get()).text(lang)]),
+            EdgeRef::Rect { edge } => Message::EndWith.with(lang, [end_name(edge.get()).text(lang)]),
             EdgeRef::Ring { segment } => Message::SegmentWith.with(lang, [segment.get()]),
         },
     }
@@ -358,13 +434,14 @@ fn bound_messages(diagnostics: &[PanelDiagnostic], id: MachiningId, lang: Lang) 
         .collect()
 }
 
-/// The add-menu groups in table order: a category with the kinds that belong to it.
-fn admitted_groups(rules: NodeRules) -> Vec<(MachiningCategory, Vec<MachiningKind>)> {
+/// The add-menu groups one section lists, in table order: a category with the kinds that belong to
+/// it, keeping only the kinds this panel's class admits and this section draws.
+fn admitted_groups(rules: NodeRules, group: Group) -> Vec<(MachiningCategory, Vec<MachiningKind>)> {
     add_menu_groups()
         .into_iter()
         .filter_map(|(category, kinds)| {
             let kinds: Vec<MachiningKind> =
-                kinds.into_iter().filter(|kind| rules.admits(operation_of(*kind))).collect();
+                kinds.into_iter().filter(|kind| group.admits(*kind) && rules.admits(operation_of(*kind))).collect();
             (!kinds.is_empty()).then_some((category, kinds))
         })
         .collect()
@@ -402,47 +479,108 @@ fn default_anchor(kind: MachiningKind, panel: &Panel) -> Option<MachiningAnchor>
     Some(MachiningAnchor::edge(EdgeRef::Rect { edge }))
 }
 
-/// Draws the anchor control the kind's capabilities allow.
+/// Draws the anchor control the kind's capabilities allow: the face a cut enters through, or the end
+/// (`торец`) of the board a line follows.
 ///
-/// Only a face anchor is editable today; the branch for an edge anchor names it until the first
-/// edge operation (D9) brings its own picker.
+/// The end is chosen from the ends this panel actually has — a rectangle names its four edges, a
+/// contour ring its segments — which is what the program whose behaviour our domain follows does:
+/// a fastener line or a groove names one element of the outline, and the card is where the element
+/// is named (`Аксессуары на торец`, `Установка крепежа`). An end the outline no longer carries keeps
+/// its name in the row and cannot be chosen again, so a stored record never loses what it says.
 fn anchor_editor(
     ui: &mut Ui,
+    panel: &Panel,
     panel_id: Id,
     machining: MachiningId,
     current: MachiningAnchor,
     capabilities: MachiningCapabilities,
 ) -> Option<MachiningAnchor> {
-    let MachiningAnchor::Face { side } = current else {
-        ui.label(
-            Message::AnchorWith.with(crate::language(ui.ctx()), [anchor_label(current, crate::language(ui.ctx()))]),
-        );
-        return None;
-    };
-    if !capabilities.face() {
-        return None;
-    }
-    let mut chosen = side;
-    ui.horizontal(|ui| {
-        ui.label(Message::Entry.text(crate::language(ui.ctx())));
-        ComboBox::from_id_salt(("machining_face", panel_id.get(), machining.get()))
-            .selected_text(Message::FaceWith.with(crate::language(ui.ctx()), [side.label()]))
-            .show_ui(ui, |ui| {
-                for option in [FaceSide::A, FaceSide::B] {
-                    if ui
-                        .selectable_label(
-                            side == option,
-                            Message::FaceWith.with(crate::language(ui.ctx()), [option.label()]),
-                        )
-                        .clicked()
-                        && side != option
-                    {
-                        chosen = option;
-                    }
-                }
+    let lang = crate::language(ui.ctx());
+    match current {
+        MachiningAnchor::Face { side } => {
+            if !capabilities.face() {
+                return None;
+            }
+            let mut chosen = side;
+            ui.horizontal(|ui| {
+                ui.label(Message::Entry.text(lang));
+                ComboBox::from_id_salt(("machining_face", panel_id.get(), machining.get()))
+                    .selected_text(Message::FaceWith.with(lang, [side.label()]))
+                    .show_ui(ui, |ui| {
+                        for option in [FaceSide::A, FaceSide::B] {
+                            if ui
+                                .selectable_label(side == option, Message::FaceWith.with(lang, [option.label()]))
+                                .clicked()
+                                && side != option
+                            {
+                                chosen = option;
+                            }
+                        }
+                    });
             });
-    });
-    (chosen != side).then_some(MachiningAnchor::face(chosen))
+            (chosen != side).then_some(MachiningAnchor::face(chosen))
+        }
+        MachiningAnchor::Edge { edge } => {
+            if !capabilities.edge() {
+                return None;
+            }
+            let ends = panel_ends(panel, lang);
+            let mut chosen = edge;
+            ui.horizontal(|ui| {
+                ui.label(Message::FieldEnd.text(lang));
+                ComboBox::from_id_salt(("machining_edge", panel_id.get(), machining.get()))
+                    .selected_text(end_label(&ends, edge, lang))
+                    .show_ui(ui, |ui| {
+                        for (option, label) in &ends {
+                            if ui.selectable_label(*option == edge, label).clicked() && *option != edge {
+                                chosen = *option;
+                            }
+                        }
+                    });
+            });
+            (chosen != edge).then_some(MachiningAnchor::edge(chosen))
+        }
+    }
+}
+
+/// The ends a line can follow on this panel, with the name the card prints for each.
+///
+/// A rectangle names its four edges; a contour ring names every segment. Unlike an end bevel, an arc
+/// segment is offered: a bevel needs a plane face to be cut into, a fastener line only needs a
+/// length along the end, and a workshop does run a row of dowels along a curved front.
+fn panel_ends(panel: &Panel, lang: Lang) -> Vec<(EdgeRef, String)> {
+    if let Some(contour) = panel.outline_contour() {
+        return contour
+            .entries()
+            .iter()
+            .map(|entry| (EdgeRef::Ring { segment: entry.id() }, Message::SegmentWith.with(lang, [entry.id().get()])))
+            .collect();
+    }
+    RectEdge::ALL
+        .iter()
+        .map(|edge| (EdgeRef::Rect { edge: edge.id() }, end_name(edge.id().get()).text(lang).to_owned()))
+        .collect()
+}
+
+/// The interface's name for one of a rectangle's four ends.
+///
+/// A board's end face is a `торец`, not the `кромка` that is glued onto it, so the four ends name
+/// themselves in the masculine: the word agrees with the field that holds them, not with the band.
+fn end_name(edge: u32) -> Message {
+    match edge {
+        1 => Message::EndBottom,
+        2 => Message::EndRight,
+        3 => Message::EndTop,
+        _ => Message::EndLeft,
+    }
+}
+
+/// The name of one end: the row's own name when the outline still has it, and the panel's
+/// description of the anchor when the segment is gone.
+fn end_label(ends: &[(EdgeRef, String)], edge: EdgeRef, lang: Lang) -> String {
+    ends.iter()
+        .find(|(option, _)| *option == edge)
+        .map_or_else(|| anchor_label(MachiningAnchor::Edge { edge }, lang), |(_, label)| label.clone())
 }
 
 /// What one kind's body contributed to the card this frame.
@@ -530,8 +668,15 @@ mod tests {
         out
     }
 
-    /// One frame of the section with every text it painted, on a session whose park is `park`.
+    /// One frame of both sections with every text they painted, on a session whose park is `park`.
     fn frame_with_park(session: &Session, section: &mut MachiningSection) -> Vec<String> {
+        let mut texts = frame_group_texts(session, section, Group::Cuts);
+        texts.extend(frame_group_texts(session, section, Group::Fasteners));
+        texts
+    }
+
+    /// One frame of one section with every text it painted.
+    fn frame_group_texts(session: &Session, section: &mut MachiningSection, group: Group) -> Vec<String> {
         let panel = session.project().panel(panel_id()).expect("panel");
         let diagnostics = session.panel_diagnostics(panel_id());
         let thickness = session
@@ -555,7 +700,7 @@ mod tests {
                 ..Default::default()
             },
             |ui| {
-                section.show(ui, &context, &mut actions);
+                section.show(ui, &context, &mut actions, group);
             },
         );
         let texts = painted_text(&output.shapes);
@@ -610,6 +755,13 @@ mod tests {
 
     /// Draws one frame of the section on the sample panel.
     fn frame(session: &Session, section: &mut MachiningSection) -> Vec<MachiningAction> {
+        let mut actions = frame_group(session, section, Group::Cuts);
+        actions.extend(frame_group(session, section, Group::Fasteners));
+        actions
+    }
+
+    /// One frame of one section, with the edits it would dispatch.
+    fn frame_group(session: &Session, section: &mut MachiningSection, group: Group) -> Vec<MachiningAction> {
         let panel = session.project().panel(panel_id()).expect("panel");
         let diagnostics = session.panel_diagnostics(panel_id());
         let thickness = session
@@ -634,12 +786,24 @@ mod tests {
                 ..Default::default()
             },
             |ui| {
-                request = section.show(ui, &context, &mut actions);
+                request = section.show(ui, &context, &mut actions, group);
             },
         );
         output.textures_delta.clear();
         assert!(request.is_none(), "no frame presses Edit contour");
         actions
+    }
+
+    /// The kinds one section lists in its add menu, in table order.
+    fn listed_kinds(rules: NodeRules, group: Group) -> Vec<MachiningKind> {
+        admitted_groups(rules, group).into_iter().flat_map(|(_, kinds)| kinds).collect()
+    }
+
+    /// What both sections' add menus offer together, in table order.
+    fn listed_everywhere(rules: NodeRules) -> Vec<MachiningKind> {
+        let mut listed = listed_kinds(rules, Group::Cuts);
+        listed.extend(listed_kinds(rules, Group::Fasteners));
+        listed
     }
 
     #[test]
@@ -661,8 +825,7 @@ mod tests {
         use model::ClassCode;
 
         let free = NodeRules::of_code(ClassCode::UNCLASSIFIED);
-        let listed: Vec<MachiningKind> = admitted_groups(free).into_iter().flat_map(|(_, kinds)| kinds).collect();
-        assert_eq!(listed, MachiningKind::ALL, "an unclassified panel is offered every kind");
+        assert_eq!(listed_everywhere(free), MachiningKind::ALL, "an unclassified panel is offered every kind");
 
         // Each class is offered exactly the kinds its own operation set admits. Every kind used to
         // map to the cutout operation, so one class answered for all of them; a groove is a slot and
@@ -670,18 +833,314 @@ mod tests {
         for code in ["20.01", "20.02"] {
             let code: ClassCode = code.parse().expect("a registered class");
             let rules = NodeRules::of_code(code);
-            let listed: Vec<MachiningKind> = admitted_groups(rules).into_iter().flat_map(|(_, kinds)| kinds).collect();
             let expected: Vec<MachiningKind> =
                 MachiningKind::ALL.iter().copied().filter(|kind| rules.admits(operation_of(*kind))).collect();
-            assert_eq!(listed, expected, "class {code}");
+            assert_eq!(listed_everywhere(rules), expected, "class {code}");
         }
 
         // A plinth admits no cutout; whether it admits a slot or a contour pass is its own row in the
         // class registry, and the loop above keeps the menu and the registry in step either way.
         let plinth: ClassCode = "20.02".parse().expect("the plinth code");
-        let listed: Vec<MachiningKind> =
-            admitted_groups(NodeRules::of_code(plinth)).into_iter().flat_map(|(_, kinds)| kinds).collect();
+        let listed = listed_everywhere(NodeRules::of_code(plinth));
         assert!(!listed.contains(&MachiningKind::Cutout), "a plinth admits no cutout: {listed:?}");
+    }
+
+    #[test]
+    fn each_section_adds_only_the_kinds_it_lists() {
+        // The cuts and the fastener lines are two lists of one card, so each add menu offers its own
+        // kinds and nothing of the other's: a maker adding a hinge is not shown a cutout.
+        let all = NodeRules::of_code(model::ClassCode::UNCLASSIFIED);
+        let cuts = listed_kinds(all, Group::Cuts);
+        let fasteners = listed_kinds(all, Group::Fasteners);
+        assert!(!cuts.contains(&MachiningKind::Fasten), "a fastener line is not a cut: {cuts:?}");
+        assert_eq!(fasteners, vec![MachiningKind::Fasten], "the fasteners section adds lines of hardware only");
+        assert_eq!(cuts.len().saturating_add(fasteners.len()), MachiningKind::ALL.len(), "and each kind has one home");
+    }
+
+    #[test]
+    fn a_fastener_row_is_drawn_in_the_fasteners_section_and_nowhere_else() {
+        // The two sections read the one list of records and draw their own: the cutout stays with the
+        // cuts, the line with the fasteners, and neither leaks into the other's list.
+        let mut session = session();
+        let mut section = MachiningSection::default();
+        let cut = add(&mut section, &mut session, cutout(sample_cutout_rect(), CutoutDepth::Through));
+        let line = section
+            .run_action(
+                &mut session,
+                &MachiningAction::Add {
+                    panel: panel_id(),
+                    anchor: MachiningAnchor::edge(EdgeRef::Rect { edge: EdgeId::new(2).expect("edge") }),
+                    params: model::MachiningParams::Fasten(model::Fastening::new(
+                        model::ItemId::FIRST,
+                        model::FastenSpan::Whole,
+                    )),
+                },
+            )
+            .expect("add the line")
+            .expect("an add reports its record");
+        let _ = (cut, line);
+
+        let cuts = frame_group_texts(&session, &mut section, Group::Cuts);
+        assert!(cuts.iter().any(|text| text.starts_with("Cutout")), "the cutout is in the cuts: {cuts:?}");
+        assert!(!cuts.iter().any(|text| text.starts_with("Fastener line")), "and no line is: {cuts:?}");
+
+        let fasteners = frame_group_texts(&session, &mut section, Group::Fasteners);
+        assert!(
+            fasteners.iter().any(|text| text.starts_with("Fastener line")),
+            "the line is in the fasteners: {fasteners:?}"
+        );
+        assert!(!fasteners.iter().any(|text| text.starts_with("Cutout")), "and no cutout is: {fasteners:?}");
+    }
+
+    #[test]
+    fn a_line_names_the_end_it_runs_along_and_the_card_offers_every_end() {
+        // The gap this closes: a row could only ever sit on the panel's first edge, because an edge
+        // anchor had no picker. The card names the end and offers the board's own four.
+        let mut session = session();
+        let mut section = MachiningSection::default();
+        let line = section
+            .run_action(
+                &mut session,
+                &MachiningAction::Add {
+                    panel: panel_id(),
+                    anchor: MachiningAnchor::edge(EdgeRef::Rect { edge: EdgeId::new(2).expect("edge") }),
+                    params: model::MachiningParams::Fasten(model::Fastening::new(
+                        model::ItemId::FIRST,
+                        model::FastenSpan::Whole,
+                    )),
+                },
+            )
+            .expect("add the line")
+            .expect("an add reports its record");
+        section.open.insert(line);
+
+        let texts = frame_group_texts(&session, &mut section, Group::Fasteners);
+        assert!(texts.iter().any(|text| text == "End"), "the row names the field it edits: {texts:?}");
+        assert!(texts.iter().any(|text| text == "Right"), "and the end the line runs along: {texts:?}");
+
+        // Every end the board has is offered, in the panel's own order.
+        let panel = session.project().panel(panel_id()).expect("panel");
+        let ends: Vec<EdgeRef> = panel_ends(panel, Lang::En).into_iter().map(|(edge, _)| edge).collect();
+        let expected: Vec<EdgeRef> = (1..=4).filter_map(EdgeId::new).map(|edge| EdgeRef::Rect { edge }).collect();
+        assert_eq!(ends, expected, "a rectangle offers its four ends");
+    }
+
+    /// One frame of the fasteners section on a context a test drives itself, with that frame's events.
+    ///
+    /// The frame keeps the same `egui::Context` across calls, which is what a popup needs: the click
+    /// that opens the picker and the click that chooses an end are two frames of one interaction.
+    fn click_frame(
+        ctx: &egui::Context,
+        session: &Session,
+        section: &mut MachiningSection,
+        screen: egui::Rect,
+        events: Vec<egui::Event>,
+    ) -> (Vec<MachiningAction>, egui::FullOutput) {
+        let panel = session.project().panel(panel_id()).expect("panel");
+        let diagnostics = session.panel_diagnostics(panel_id());
+        let thickness = session
+            .panel_geometry(panel_id())
+            .map_or_else(|_| panel.last_known_thickness(), |geometry| geometry.thickness());
+        let context = crate::machining::CardContext {
+            panel_id: panel_id(),
+            panel,
+            thickness,
+            diagnostics: &diagnostics,
+            catalogue: session.catalogue(),
+            contour_target: None,
+            single_selection: true,
+            rules: NodeRules::of(session.project(), panel_id()),
+        };
+        let mut actions = Vec::new();
+        let mut output = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| {
+            section.show(ui, &context, &mut actions, Group::Fasteners);
+        });
+        output.textures_delta.clear();
+        (actions, output)
+    }
+
+    /// The middle of the first accessibility node named `name`, so a test can aim at a control.
+    ///
+    /// A button and a label carry their text as the node's label; a combo box carries the text it
+    /// shows as the node's value, because its role is the combo's own.
+    fn node_center(output: &egui::FullOutput, name: &str) -> Option<egui::Pos2> {
+        nodes_named(output, name).next()
+    }
+
+    /// The middle of the one enabled accessibility node named `name`.
+    ///
+    /// A section draws a set of arrows per row and switches off the ones a row cannot take, so a
+    /// test asks for the arrow the card actually offers instead of counting a pitch it does not
+    /// promise.
+    fn enabled_node_center(output: &egui::FullOutput, name: &str) -> Option<egui::Pos2> {
+        let update = output.platform_output.accesskit_update.as_ref()?;
+        update
+            .nodes
+            .iter()
+            .filter(|(_, node)| (node.label() == Some(name) || node.value() == Some(name)) && !node.is_disabled())
+            .filter_map(|(_, node)| node.bounds())
+            .map(center)
+            .next()
+    }
+
+    /// The middle of every node named `name`, enabled or not.
+    fn nodes_named<'a>(output: &'a egui::FullOutput, name: &'a str) -> impl Iterator<Item = egui::Pos2> + 'a {
+        output
+            .platform_output
+            .accesskit_update
+            .iter()
+            .flat_map(|update| update.nodes.iter())
+            .filter(move |(_, node)| node.label() == Some(name) || node.value() == Some(name))
+            .filter_map(|(_, node)| node.bounds())
+            .map(center)
+    }
+
+    /// The middle of one accessibility node's bounds.
+    fn center(bounds: egui::accesskit::Rect) -> egui::Pos2 {
+        egui::pos2(((bounds.x0 + bounds.x1) / 2.0) as f32, ((bounds.y0 + bounds.y1) / 2.0) as f32)
+    }
+
+    /// The two events one click is: the pointer goes there, then the button goes down and up.
+    fn click_events(pos: egui::Pos2) -> Vec<egui::Event> {
+        vec![
+            egui::Event::PointerMoved(pos),
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ]
+    }
+
+    #[test]
+    fn choosing_another_end_moves_the_line_and_reaches_the_command() {
+        // The gap this closes: a line could only ever sit on the panel's first end, because an edge
+        // anchor had no picker. A click on the picker and a click on another end is one
+        // `panel.machining.update` that keeps the record's fastener and changes the end it runs on.
+        let mut session = session();
+        let mut section = MachiningSection::default();
+        let line = section
+            .run_action(
+                &mut session,
+                &MachiningAction::Add {
+                    panel: panel_id(),
+                    anchor: MachiningAnchor::edge(EdgeRef::Rect { edge: EdgeId::new(2).expect("edge") }),
+                    params: model::MachiningParams::Fasten(model::Fastening::new(
+                        model::ItemId::FIRST,
+                        model::FastenSpan::Whole,
+                    )),
+                },
+            )
+            .expect("add the line")
+            .expect("an add reports its record");
+        section.open.insert(line);
+
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, 480.0));
+
+        // The picker names the end the line runs along; the click opens it.
+        let (actions, first) = click_frame(&ctx, &session, &mut section, screen, Vec::new());
+        assert!(actions.is_empty(), "a frame that only draws dispatches nothing");
+        let picker = node_center(&first, "Right").expect("the picker publishes the end it shows");
+        let (_, _) = click_frame(&ctx, &session, &mut section, screen, click_events(picker));
+        // The list opens in the frame that follows the click, so it is read from the next one.
+        let (_, opened) = click_frame(&ctx, &session, &mut section, screen, Vec::new());
+
+        // The list the click opened offers the board's other ends; choosing one is the edit.
+        let choice = node_center(&opened, "Left").expect("the open list offers every end");
+        let (actions, _) = click_frame(&ctx, &session, &mut section, screen, click_events(choice));
+        assert_eq!(
+            actions,
+            vec![MachiningAction::Update {
+                panel: panel_id(),
+                machining: line,
+                anchor: MachiningAnchor::edge(EdgeRef::Rect { edge: EdgeId::new(4).expect("edge") }),
+                params: model::MachiningParams::Fasten(model::Fastening::new(
+                    model::ItemId::FIRST,
+                    model::FastenSpan::Whole,
+                )),
+            }],
+            "one update carries the end the card chose, and the record keeps its fastener"
+        );
+    }
+
+    #[test]
+    fn a_line_moves_within_its_section_and_the_cuts_keep_their_order() {
+        // One list holds both kinds, so an arrow in the fasteners section has to move the line past
+        // the line beside it and leave the cuts alone: a hinge does not slide past a cutout because
+        // the maker reordered the hardware.
+        let mut session = session();
+        let mut section = MachiningSection::default();
+        let cut = |section: &mut MachiningSection, session: &mut Session| {
+            add(section, session, cutout(sample_cutout_rect(), CutoutDepth::Through))
+        };
+        let line = |section: &mut MachiningSection, session: &mut Session| {
+            section
+                .run_action(
+                    session,
+                    &MachiningAction::Add {
+                        panel: panel_id(),
+                        anchor: MachiningAnchor::edge(EdgeRef::Rect { edge: EdgeId::new(1).expect("edge") }),
+                        params: model::MachiningParams::Fasten(model::Fastening::new(
+                            model::ItemId::FIRST,
+                            model::FastenSpan::Whole,
+                        )),
+                    },
+                )
+                .expect("add the line")
+                .expect("an add reports its record")
+        };
+        let first_cut = cut(&mut section, &mut session);
+        let first_line = line(&mut section, &mut session);
+        let second_cut = cut(&mut section, &mut session);
+        let second_line = line(&mut section, &mut session);
+
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, 480.0));
+        let (_, first) = click_frame(&ctx, &session, &mut section, screen, Vec::new());
+        // The first line has nothing of its own above it, so its arrow is off although a cut is:
+        assert_eq!(nodes_named(&first, "↑").count(), 2, "each line draws its own arrow");
+        let upward = enabled_node_center(&first, "↑").expect("the second line offers the one enabled arrow");
+        let (actions, _) = click_frame(&ctx, &session, &mut section, screen, click_events(upward));
+        assert_eq!(
+            actions,
+            vec![MachiningAction::Move { panel: panel_id(), machining: second_line, index: 1 }],
+            "the second line moves to where the first one stands, and no cut is named"
+        );
+
+        section.run_action(&mut session, &actions[0]).expect("the move reaches the engine");
+        let panel = session.project().panel(panel_id()).expect("panel");
+        let order: Vec<MachiningId> = panel.machining().iter().map(Machining::id).collect();
+        assert_eq!(order, vec![first_cut, second_line, first_line, second_cut], "the two lists keep their own order");
+    }
+
+    #[test]
+    fn a_contour_panel_offers_its_own_segments_as_ends() {
+        use model::{Contour, Placement};
+        let mut project = sample_project();
+        let ring = Contour::from_polygon(vec![
+            [Length::ZERO, Length::ZERO],
+            [mm(700), Length::ZERO],
+            [mm(700), mm(500)],
+            [Length::ZERO, mm(500)],
+        ])
+        .expect("ring");
+        let id = project
+            .add_panel_contour(project.root().id(), "Contour", &ring, None, mm(18), Placement::IDENTITY)
+            .expect("contour panel");
+        let panel = project.panel(id).expect("panel");
+        let ends: Vec<EdgeRef> = panel_ends(panel, Lang::En).into_iter().map(|(edge, _)| edge).collect();
+        let expected: Vec<EdgeRef> = ring.entries().iter().map(|entry| EdgeRef::Ring { segment: entry.id() }).collect();
+        assert_eq!(ends, expected, "a contour offers its segments, curves included");
     }
 
     #[test]
@@ -713,7 +1172,8 @@ mod tests {
             let capabilities = kind.descriptor().capabilities();
             !capabilities.face() && capabilities.edge()
         });
-        // No edge-only kind exists yet; the branch is exercised once D9 adds one.
+        // A groove and a fastener line are both edge-only, so the branch the picker fills is this
+        // one: the anchor a new record starts on has to name an end the panel really has.
         let Some(kind) = edge_only else {
             return;
         };
@@ -850,7 +1310,7 @@ mod tests {
             MachiningAnchor::edge(EdgeRef::Rect { edge: EdgeId::new(1).expect("edge") }),
             cutout(sample_cutout_rect(), CutoutDepth::Through),
         );
-        assert_eq!(operation_title(&edge, Lang::En), "Cutout · Edge Bottom");
+        assert_eq!(operation_title(&edge, Lang::En), "Cutout · End Bottom");
     }
 
     #[test]
