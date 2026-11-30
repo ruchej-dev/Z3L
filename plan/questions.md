@@ -75,3 +75,11 @@ this file only when a task touches the question.
   nothing to take: the operation is the body and undo is the way back (ADR 0266). A readout would need
   a session-side step list and a place to draw it. Confirm whether a workshop needs to see the cuts a
   mesh carries, or whether a cut body reading as a plain body is the answer (W2).
+- A hanging rail is a `20.06` part cut from linear stock, while K3 sells it as a `сборочная единица`:
+  a bought profile and its fastener, one assembly with a price, installed between a panel and a
+  profile or into a niche of a wardrobe rather than into "a cabinet" (X144's note). Two shapes follow
+  from that and they are not the same change: the rail becomes a fitting-level row counted and priced
+  as one bought set, or it stays a cut length whose fastener is a catalogue record the way a hinge's
+  is. Its `host` also names a container class because that is all the registry can say today, while
+  K3 attaches it to a panel, a profile or a niche — the `attachment` trait of O31 would say that
+  instead. Confirm which shape prices and checks a rail before a build reports one.
