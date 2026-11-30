@@ -157,6 +157,33 @@ with one label and an alias.
 - `50.11` sliding door system is a fitting and not a door variant: two wardrobes with different
   systems have the same door class and different articles.
 
+### 5.1 A whole domain, not one row
+
+§5 decides when one row exists. A *domain* — fasteners, edges, runners — is described when five
+checks pass, and the checks are the order the work is done in, not a report written after it.
+
+1. **Its classes carry the rules.** Every behaviour the domain differs in is a trait value on a row,
+   and a row with no rule behind it is speculation (§5). A fastener is bought by the piece, measured
+   by the count, never nested, never resized, admits no machining on itself, and is hosted by the
+   panels it crosses.
+2. **Each act is one command and one undo entry.** A row of fasteners is placed, moved and removed
+   as the row it is, never as a list of holes: the positions and the bores are derived from the record
+   every time (ADR 0150), so replacing the fastener re-drills the row and the panel is not edited.
+3. **The impossible is refused in words.** A domain is half description and half refusal: a span that
+   runs past the end of the edge, a diameter the panel cannot carry, a fastener that does not reach
+   the panel behind it, an article nobody stocks. A refusal names both objects and the number, and it
+   is computed from the same derivation the report reads, so the editor and the order package cannot
+   disagree about what was refused.
+4. **Every report answers without guessing.** Each line the shop asks — parts, cutting list, purchase
+   list, fittings, price — selects the domain's objects by a trait (§6), never by a label or a digit,
+   and the package carries the class with the row.
+5. **The catalogue slice is thin and comes last.** A kind, a property set and one record a test can
+   place: the domain answers with no package loaded, and a package adds no rule (ADR 0268).
+
+A domain that passes 1–4 is described even with an empty directory. A directory that ships before its
+domain is a second ontology, which is what K3's `FurnType`, its material type, its folder and its
+scope are: one fact, four places.
+
 ## 6. Why the rows exist: three scenarios
 
 A row earns its code by being *used*: by a behaviour the program must apply, or by a line that a
