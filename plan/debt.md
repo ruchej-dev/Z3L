@@ -520,12 +520,6 @@ module size, layer arrows and duplicated knowledge, `[plan]` the plan tool and i
   (ADR 0216): a material's grain arrives with the decor the shell decides, not with the panel. The
   day grain is stored the rule reads it and drops the turn the grain forbids (J9).
 
-- `[types]` The hanging rail's row `20.06` names `10.02` as its host, and `10.02` is not a class of
-  the registry (the cornice's row `20.03` names it too), so `node.property.set` refuses to class a
-  rail in a cabinet. The inspector reads a rail a loaded scene already carries, and the fixture sets
-  the class on the document directly; fixing the row's host is a registry change and an owner
-  decision (`plan/questions.md`, J9).
-
 - `[assistant]` A front's mounting form — overlay, inset or half-overlay — is carried by the hinge
   class and not by the door, so `door_gap` reads the opening as the product's width and a pair's
   outer edges as flush. An inset front in a case can draw a false warning until the form is document

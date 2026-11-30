@@ -662,6 +662,21 @@ impl ClassPrefix {
     }
 }
 
+impl fmt::Display for ClassPrefix {
+    /// Writes the digits the way the registry table does: `10`, `10.2`, `10.01.03`.
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        use std::fmt::Write as _;
+        let padded = format!("{:0>width$}", self.value, width = usize::from(self.digits));
+        for (index, digit) in padded.chars().enumerate() {
+            if index > 0 && index % 2 == 0 {
+                formatter.write_str(".")?;
+            }
+            formatter.write_char(digit)?;
+        }
+        Ok(())
+    }
+}
+
 /// The behaviour of a class, packed into one bit mask.
 ///
 /// A row states its complete set, so a lookup is a shift and a test rather than a walk up the
@@ -1324,7 +1339,7 @@ const REGISTRY: &[ClassRow] = &[
             None,
             None,
         ),
-        &[ClassPrefix::of(100102, 6), ClassPrefix::of(100103, 6), ClassPrefix::of(1002, 4)],
+        &[ClassPrefix::of(100102, 6), ClassPrefix::of(100103, 6)],
     ),
     ClassRow::class(
         200_400,
@@ -1375,7 +1390,9 @@ const REGISTRY: &[ClassRow] = &[
             None,
             None,
         ),
-        &[ClassPrefix::of(1002, 4)],
+        // A rail hangs in a wardrobe, and the wardrobe is the tall cabinet (0094 §6.2; a K3
+        // wardrobe carries its rail as a `гардеробный профиль` between panels, never a table).
+        &[ClassPrefix::of(100103, 6)],
     )
     .with_aliases(&["rod", "rail", "штанга"]),
     ClassRow::class(
@@ -1996,6 +2013,28 @@ mod tests {
     }
 
     #[test]
+    fn a_rail_hangs_in_the_wardrobe_and_no_cornice_sits_on_a_table() {
+        // The rail and the cornice were written against the table's old `10.02` (X144).
+        let rail = class("20.06");
+        assert!(rail.is_hosted_in(class("10.01.03")), "the wardrobe is the tall cabinet");
+        assert!(!rail.is_hosted_in(class("10.01.01")), "a rail does not hang in a base cabinet");
+        assert!(!rail.is_hosted_in(class("30.01")), "and never in a table");
+
+        let cornice = class("20.03");
+        assert!(cornice.is_hosted_in(class("10.01.02")), "a cornice caps a wall cabinet");
+        assert!(cornice.is_hosted_in(class("10.01.03")));
+        assert!(!cornice.is_hosted_in(class("30.01")), "a table carries an edge, not a cornice");
+    }
+
+    #[test]
+    fn a_host_prefix_writes_the_digits_the_table_does() {
+        assert_eq!(ClassPrefix::of(10, 2).to_string(), "10");
+        assert_eq!(ClassPrefix::of(102, 3).to_string(), "10.2");
+        assert_eq!(ClassPrefix::of(1002, 4).to_string(), "10.02");
+        assert_eq!(ClassPrefix::of(100103, 6).to_string(), "10.01.03");
+    }
+
+    #[test]
     fn a_supply_derives_the_measure_and_nesting_of_a_row() {
         for row in registry() {
             let Some(traits) = row.traits() else { continue };
@@ -2012,6 +2051,36 @@ mod tests {
     #[test]
     fn the_registry_is_a_sorted_consistent_tree() {
         check_table(registry()).expect("the shipped registry");
+    }
+
+    #[test]
+    fn a_host_that_names_no_class_is_refused() {
+        /// The table's old `10.02`, which no row of the registry carries.
+        static HOSTS: [ClassPrefix; 1] = [ClassPrefix::of(1002, 4)];
+
+        let family = ClassRow::family(200_000, "boards-trim", Message::ClassFamilyBoardsTrim);
+        let shelf = ClassRow::class(
+            200_600,
+            "hanging-rail",
+            Message::ClassHangingRail,
+            traits(
+                Level::Part,
+                Supply::MadeFromLinear,
+                Measure::Length,
+                Nesting::Never,
+                Extent::LengthOnly,
+                &[Operation::Holes],
+                None,
+                None,
+                None,
+            ),
+            &HOSTS,
+        );
+        assert_eq!(
+            check_table(&[family, shelf]),
+            Err("20.06 is hosted in 10.02, which covers no class of the registry".to_owned()),
+            "the table refuses a host that outlived a renumbering"
+        );
     }
 
     #[test]
@@ -2201,6 +2270,9 @@ mod tests {
                 if host.value() >= widest {
                     return Err(format!("{} has the host prefix {} wider than its digits", code, host.value()));
                 }
+                if !names_a_class(rows, *host) {
+                    return Err(format!("{code} is hosted in {host}, which covers no class of the registry"));
+                }
             }
             if row.is_family() {
                 if code.value() % 10_000 != 0 {
@@ -2259,6 +2331,17 @@ mod tests {
             }
         }
         Ok(())
+    }
+
+    /// Whether some class row of `rows` is a code `host` covers.
+    ///
+    /// A prefix that outlived a renumbering — `20.06` pointed at the table's old `10.02` for a
+    /// while — hosts nothing at all: `is_hosted_in` answers false for every container, and nothing
+    /// complained until an object that could be classed nowhere was filed as a defect (X144).
+    fn names_a_class(rows: &[ClassRow], host: ClassPrefix) -> bool {
+        rows.iter().any(|row| -> bool {
+            !row.is_family() && ClassCode::from_code(row.code()).is_some_and(|code| host.covers(code))
+        })
     }
 
     /// Whether `wider` covers every code `narrower` covers.
