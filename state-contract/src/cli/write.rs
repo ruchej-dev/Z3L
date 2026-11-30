@@ -1930,6 +1930,20 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:\n
     }
 
     #[test]
+    fn a_section_a_take_empties_keeps_a_blank_line_before_the_next_heading() {
+        // X144's take emptied `## Bugs` and its heading came out glued to `## Next`: the entry sat
+        // directly under the heading, and the only blank line was the one that followed it.
+        let backlog = FILED_BACKLOG.replace("## Bugs\n\n- `[ ]` **X2**", "## Bugs\n- `[ ]` **X2**");
+        let root = project("take-last-bug", STATUS, &backlog, None);
+        run(&root, &["take", "X2"]).expect("the bug joins the end of Now");
+        let backlog = text(&root, "plan/BACKLOG.md");
+        assert!(backlog.contains("## Bugs\n\n## Next"), "the emptied section stands apart: {backlog}");
+        assert!(!backlog.contains("\n\n\n"), "and keeps one blank line, not two: {backlog}");
+        crate::check_with(&root, &FakeGit).expect("the plan is valid");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn taking_into_an_empty_now_makes_the_task_current() {
         // The state a plan is left in when `## Now` runs out: no valid current task until an entry
         // is taken into the empty order, which is the write that repairs it.

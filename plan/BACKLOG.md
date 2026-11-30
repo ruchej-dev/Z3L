@@ -80,7 +80,9 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    says so in its note if it has not; a workshop's own rule table replaces the shipped pitch
    without a code change; `cargo xtask ci` is green.
   `files: docs/domain/classes.md,crates/model/src/class.rs,crates/model/src/panel/machining.rs,crates/engine/src/inspect.rs,crates/catalog/src/starter.rs,crates/export/src/rows.rs`
+
 ## Bugs
+
 ## Next
 - `[ ]` **J12** the profile becomes skill cards, and a card becomes a recorded prototype
   Why: ADR 0192 makes learning data: the workshop profile becomes skill cards and a card
