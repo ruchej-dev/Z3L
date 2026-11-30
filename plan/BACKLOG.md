@@ -45,7 +45,55 @@ been reproduced. Taking it moves the line into `## Now` at its place in the work
 name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
+- `[ ]` **O35** a fastener is a bought record and a treatment of the panel it crosses, and the domain says where and how far
+  Why: The owner's order of work, 2026-11-30: the directory waits until a domain is described,
+   and its records follow the domain. Fasteners are the next domain, and they are half
+   described today: the *act* exists — `MachiningKind::Fasten` carries a `Fastening { item,
+   span }` over a panel, its positions come from the rule table `system-32-side`, and the holes
+   are derived from the hardware the run names (O10) — while the *thing* has no class at all:
+   `50.05` is a cam connector, a screw and a dowel are nothing, so no inspector finding, no
+   report row and no refusal can say what a line of fasteners is. The pairing is what has to be
+   decided with it: a fastener is never a body — it is a bought record plus a treatment of the
+   panel it crosses — which is exactly where it parts company with fittings that may be
+   instances.
+  Shape: First the checklist, once, in `docs/domain/classes.md`, so the next domain repeats the
+   procedure and not the discussion: a domain is described when (1) its classes carry the
+   traits that are rules, (2) the commands that write it are one undo entry each, (3) the
+   impossible is refused in words, (4) the reports that read it (parts, inspections, the order
+   package) answer without guessing, and (5) its catalogue data — a kind, a property set, a
+   starter record — is thin and comes last. Then the fastener domain itself: the class rows a
+   screw, a dowel and a cam need, approved by the owner row by row, with the traits that are
+   truly rules (a fastener is a fitting — bought, no machining on itself, hosted by a panel —
+   its attachment is a face, an edge or an end, and the coming attachment trait of O31 says
+   which); the refusals the editor owes — a screw longer than the stack it crosses, a dowel in
+   a panel too thin, a fastener on a surface its class does not allow, a run whose pitch passes
+   the panel's edge; and the report rows and sentence an inspector gives. No specification
+   numbers in code: drill diameters, edge distances and pitches stay rule-table data a workshop
+   overrides (ADR 0260). Only when the domain answers does the catalogue carry a kind, a
+   property set and one record per fastener the starter ships.
+  Done: `docs/domain/classes.md` holds the five-point checklist and the fastener rows the owner
+   approved; a test places a line of fasteners through an 18 mm side and an 18 mm shelf, the
+   holes are derived from the run (O10), and the order package lists the fasteners as fittings
+   with their record and price; a screw longer than the stack it crosses is refused in a
+   sentence naming the panels; a dowel in a panel too thin is refused; a fastener whose class
+   forbids that surface is refused — by the attachment trait if it has landed, and the task
+   says so in its note if it has not; a workshop's own rule table replaces the shipped pitch
+   without a code change; `cargo xtask ci` is green.
+  `files: docs/domain/classes.md,crates/model/src/class.rs,crates/model/src/panel/machining.rs,crates/engine/src/inspect.rs,crates/catalog/src/starter.rs,crates/export/src/rows.rs`
+
 ## Bugs
+- `[ ]` **X144** the hanging rail's host names a class the registry does not hold
+  Why: The hanging rail's host is `10.02`, and no row of the registry carries that code:
+   `20.06`'s row holds `ClassPrefix::of(1002, 4)` and `docs/domain/classes.md` writes `10.02`
+   in its host cell, while the storage family holds `10.01` and `10.10`–`10.16`. `ClassRow`'s
+   table check verifies a host prefix's width and not that a row carries it, so
+   `ClassCode::is_hosted_in` answers false for every host and the rail is hosted nowhere.
+   `20.03` the cornice names the same missing code. Expectation: the rail is hosted by the tall
+   cabinet (`10.01.03`), which is the class the wardrobe's rail belongs to. Suspected cause:
+   both rows were written against a type code the storage family lost when it took its present
+   shape (ADR 0145).
+  `files: crates/model/src/class.rs,docs/domain/classes.md`
+
 ## Next
 - `[ ]` **J12** the profile becomes skill cards, and a card becomes a recorded prototype
   Why: ADR 0192 makes learning data: the workshop profile becomes skill cards and a card
@@ -80,19 +128,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   Done: A test round-trips a node carrying all three keys, a wrong type is a readable error,
    and a missing prototype library changes nothing in the load.
   `files: crates/model/src/properties.rs,crates/model/src/project/query.rs`
-- `[ ]` **O17** a leg and a hanging rail are bought records with a class, so a build that names them gets them cut and priced
-  Why: The wardrobe's four legs and its hanging rail are geometry bodies because no furniture
-   entity is a fitting: they are drawn, they are not cut from a sheet and they are not priced,
-   although the task calls them part of the piece. The class registry names them (20.06 is the
-   hanging rail) and the domain says a fitting is a piece mounted on a part.
-  Shape: The catalogue's starter carries the rows a workshop buys — a leg of a diameter and a
-   height, a rail of a diameter and a length — with the class that makes them fittings, so a
-   build names a row and gets a part in the cut list and a line in the price instead of a solid
-   nobody counts. The acceptance recipe then names them the way it names a board.
-  Done: The recipe's four legs and its rail appear in the parts table and in the order
-   package's price rows, and the prompt no longer says the hardware is drawn simply (one
-   scenario test over the recipe).
-  `files: crates/catalog/src/starter.rs,docs/domain/classes.md,app/tests/recipes`
 - `[ ]` **O18** a facade is assembled from a base material and a finish, so a veneer and a lacquer are two records and not a matrix of combinations
   Why: The owner's requirement, 2026-11-25: the materials a workshop names — a veneer, a
    lacquer, a patina — are each a material in its own right, and a facade is assembled from
@@ -253,6 +288,131 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    written by the old writer still loads; an index naming a missing record file is a refusal
    naming both.
   `files: crates/catalog/src/source.rs,crates/catalog/src/write.rs,crates/catalog/src/wire.rs,docs/performance.md`
+- `[ ]` **O31** the class says where a fitting attaches, and the insertion arm clings to that surface
+  Why: The owner's rule, 2026-11-29: a support sticks and slides along a panel's face and never
+   to its edge, while an inset support (подпятник) goes on the edge; a rail clings to the
+   niche's side walls; a pull-out hanger sticks to a panel's underside. The class registry
+   names what a thing belongs to (`host`) and nothing about the surface it attaches to, so the
+   insertion arm O14 landed leaves the node under the pointer with nothing to cling to, and a
+   leg can be dropped on an edge by hand.
+  Shape: A trait on the class row — face, edge, niche, underside, free — read by the insertion
+   arm: the preview clings to the surface the class names and slides along it, a surface the
+   class does not name is refused in words, and a class naming none stays free. The doc's
+   fitting table gains the column and the rows that fill it, and the row joins the class
+   registry test. Per .pi/skills/design-operation: the armed state, the preview, the cancel,
+   one undo entry, the cursor and the awkward cases.
+  Done: Tests drive the arm: a support previews on a panel's face, slides along it and is
+   refused on an edge; an inset support previews on an edge; a rail clings to the two side
+   walls of a niche; a class naming no surface is placed freely; one undo entry per placement,
+   and `cargo xtask ui-rules` and `cargo xtask ci` are green.
+  `files: crates/model/src/class.rs,docs/domain/classes.md,crates/engine/src/catalogue_cmds.rs,crates/ui/src/editor/insert.rs,app/src/insert_gizmo.rs`
+- `[ ]` **O32** a hinge is a system assembled from parts by a rule, and every mechanism selects the same way
+  Why: The owner, 2026-11-29: a hinge is not one record but a system — a cup, a mounting plate
+   and a cap — chosen by facade thickness (15–24 mm, 14–32 mm, glass), overlay (full, half,
+   inset), opening angle (95°, 110°, 165°) and cup mounting (screw, press-fit, clip); a
+   pantograph is chosen by its minimum and maximum size; every mechanism of the workshop
+   selects this way. The directory holds rule tables (ADR 0260) and a record holds one class,
+   but nothing turns a build's numbers into the records one mechanism is made of, so a hinge is
+   priced nowhere and a build cannot ask for one.
+  Shape: A mechanism is a class whose parts are named by a rule table: the axes are the build's
+   own numbers, the fields are the records and their counts, the first matching row is the
+   answer, and no matching row is a refusal naming the input that found nothing. The
+   articulation stays out of it — a rule table answers which parts, never how they move. A
+   mechanism with one record is the same shape, so a pantograph needs no second path.
+  Done: A test asserts a 16 mm carcass with an 18 mm overlay door at 110° resolves a cup, a
+   plate and a cap from the fixture's rules, one row per part in the order package's fitting
+   table with its price; a thickness no row covers is a refusal naming the thickness; a
+   mechanism whose record carries no class is refused by name; `cargo xtask ci` is green.
+  `files: crates/catalog/src/rule.rs,crates/model/src/class.rs,crates/export/src/rows.rs,docs/domain/nomenclature.md`
+- `[ ]` **O33** a record whose library holds no model says so before it is placed
+  Why: The owner, 2026-11-29: a hardware model lives in the workshop's own library, so a record
+   may carry none, and an attempt to place one is a warning that the model is missing, a
+   refusal, or a phantom from the record's dimensions. The command now answers the last two
+   (`on_missing_model`: `phantom` by default, `refuse` on the caller's word, O17), and nothing
+   says a word to a person: the arm places a box and the frame draws it as if the record had
+   been measured.
+  Shape: The insertion arm reads the record's part reference and, when it is absent, says so
+   before the click: one row in the tool card and one sentence in the status line, with the two
+   outcomes the command already has as the choice — *place the phantom* (the record's own
+   numbers) or *wait for a model* (the refusal names the record). The warning is the
+   operation's feedback, so the budget, the ink and the wording follow the insertion gesture it
+   belongs to; a record with a part document is silent as it is today.
+  Done: Tests drive the arm: a model-less record shows the warning row and the sentence, *place
+   the phantom* dispatches `catalogue.insert` with `phantom`, and *wait for a model* dispatches
+   `refuse` and shows the refusal naming the record; a record with a part document draws no
+   warning; the arm's state is one value and one undo entry per placement; `cargo xtask
+   ui-rules` and `cargo xtask ci` are green.
+  `files: crates/catalog/src/item.rs,crates/ui/src/editor/insert.rs,app/src/insert_gizmo.rs,app/src/document.rs`
+- `[ ]` **O17** a leg and a hanging rail are bought records with a class, so a build that names them gets them cut and priced
+  Why: The wardrobe's four legs and its hanging rail are geometry bodies because no furniture
+   entity is a fitting: they are drawn, they are not cut from a sheet and they are not priced,
+   although the task calls them part of the piece. The class registry names them (20.06 is the
+   hanging rail) and the domain says a fitting is a piece mounted on a part.
+  Shape: The catalogue's starter carries the rows a workshop buys — a leg of a diameter and a
+   height, a rail of a diameter and a length — with the class that makes them fittings, so a
+   build names a row and gets a part in the cut list and a line in the price instead of a solid
+   nobody counts. The acceptance recipe then names them the way it names a board.
+  Done: The recipe's four legs and its rail appear in the parts table and in the order
+   package's price rows, and the prompt no longer says the hardware is drawn simply (one
+   scenario test over the recipe).
+  `files: crates/catalog/src/starter.rs,docs/domain/classes.md,app/tests/recipes`
+- `[ ]` **O34** the directory's whole practice is studied against ours, and our model is written down beside it
+  Why: The owner, 2026-11-30: before the catalogue moves again, study K3's experience as its
+   wiki records it — the structure of the materials and hardware directory, which fields a
+   record carries, which properties a workshop adds, which kinds of materials and hardware
+   exist, and how each one is installed — build the complete picture of how it works there,
+   carry it onto this project improved, and do not repeat its shortcomings. What we hold today
+   is fragmentary: `plan/notes/O17.md` (the record's class, the model in the user's library,
+   the phantom, the length x width x depth size, the markup and waste coefficients, the cut
+   multiple), `plan/notes/O31.md` (the four placement kinds and `AccPlace`), and the hinge O32
+   describes as a system of parts chosen by a rule — while the tree holds a registry of kinds,
+   sets, properties, families, overlays and rule tables, and no written comparison with the
+   practice a workshop keeps. Two of the owner's own rules must survive the comparison: any
+   linear stock is built by the fact of its application — a rail is drawn to the niche minus
+   the flange allowances, and its purchase length enters only the price and the purchase — and
+   a model lives in the user's library, so a record may name none.
+  Shape: One study, one written result. Read the pages a workshop's directory is made of — the
+   nomenclature handbook, the chapter that adds each kind of material and each kind of
+   hardware, the four placement commands, the summary specification and the order's cost — and
+   record what each answers: the fields a record carries, the properties a workshop adds for
+   itself, the kinds and their groups, the article and external keys, the units, the prices and
+   coefficients, the model file, the placement, and the mechanisms that are selected from parts
+   by a rule. Then write our model as one document beside it: what we keep, what we change and
+   why, what we refuse, the questions only the owner can answer, and the tasks the comparison
+   seeds. The comparison is the deliverable and not code: this task changes
+   `docs/domain/nomenclature.md` and `docs/domain/classes.md` and appends its note; a change to
+   a crate waits for the tasks it seeds.
+  Done: `docs/domain/nomenclature.md` carries the comparison — one table with a row per fact, a
+   K3 column and a Z3L column, over the record's fields, the property types, the kinds, the
+   price and its coefficients, the model and its absence, the unit, the article and the
+   placement — and one sentence per row that says what we keep, what we improve and what we
+   refuse; `docs/domain/classes.md` names the measurement the study adds to a class, or says
+   why a class carries none; `plan/notes/<ID>.md` cites every page read and holds the owner's
+   open questions; the tasks the study seeds are filed with their `files:` hints; `cargo xtask
+   docs`, `cargo xtask plan` and `cargo xtask ci` are green.
+  `files: docs/domain/nomenclature.md,docs/domain/classes.md,plan/notes,crates/catalog/src,crates/model/src/class.rs`
+- `[ ]` **Q3** a drawer and a door are prototypes their hardware dictates, and a workshop authors its own
+  Why: The owner, 2026-11-30: a drawer's construction is dictated by its runner, and a door's
+   by its hinge. Shipping drawer variants as code is dead weight the day that runner leaves the
+   market, and tomorrow's runner would need a code change; a workshop must be able to author a
+   new drawer or door construction itself, without us. So a drawer and a door are not classes
+   and no variant of one ships as code: they are recorded prototypes (ADR 0192) whose
+   parameters are the numbers the mechanism gives — a runner's length, extension and side
+   clearance, a hinge's cup, overlay and angle — instantiated by a recipe, and instantiated
+   only while the record that dictates them is in the directory. This is the decision ADR 0268
+   records as a clause; the mechanism itself is O32, the record is Q1 and Q2, the card J12.
+  Shape: A prototype is data: a recipe over commands with typed parameters, named steps and a
+   declared set of parameters a card fills. The mechanism — the runner's or hinge's class plus
+   its rule table (ADR 0260) — supplies the numbers it decides, and the card fills only what
+   the mechanism leaves open. A new runner type is a record plus a prototype and never a code
+   change; a prototype whose mechanism record is gone is a readable refusal naming both, and
+   nothing in the tree holds a drawer's construction as a class.
+  Done: A test instantiates one drawer prototype twice from two runner records with different
+   extensions and asserts the parts follow the mechanism's numbers, not a constant; a prototype
+   whose runner record is missing is refused with both names; a new prototype is authored from
+   the window and used without a code change; `cargo xtask ci` is green.
+  `files: docs/domain/prototypes.md,docs/domain/classes.md,crates/model/src/class.rs,crates/catalog/src`
+
 ## Done
 
 - `[x]` **O14** insertion and a fastener line are designed operations
