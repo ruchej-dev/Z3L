@@ -45,7 +45,7 @@ been reproduced. Taking it moves the line into `## Now` at its place in the work
 name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
-- `[ ]` **O35** a fastener is a bought record and a treatment of the panel it crosses, and the domain says where and how far
+- `[~]` **O35** a fastener is a bought record and a treatment of the panel it crosses, and the domain says where and how far
   Why: The owner's order of work, 2026-11-30: the directory waits until a domain is described,
    and its records follow the domain. Fasteners are the next domain, and they are half
    described today: the *act* exists — `MachiningKind::Fasten` carries a `Fastening { item,
@@ -80,20 +80,7 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    says so in its note if it has not; a workshop's own rule table replaces the shipped pitch
    without a code change; `cargo xtask ci` is green.
   `files: docs/domain/classes.md,crates/model/src/class.rs,crates/model/src/panel/machining.rs,crates/engine/src/inspect.rs,crates/catalog/src/starter.rs,crates/export/src/rows.rs`
-
 ## Bugs
-- `[ ]` **X144** the hanging rail's host names a class the registry does not hold
-  Why: The hanging rail's host is `10.02`, and no row of the registry carries that code:
-   `20.06`'s row holds `ClassPrefix::of(1002, 4)` and `docs/domain/classes.md` writes `10.02`
-   in its host cell, while the storage family holds `10.01` and `10.10`–`10.16`. `ClassRow`'s
-   table check verifies a host prefix's width and not that a row carries it, so
-   `ClassCode::is_hosted_in` answers false for every host and the rail is hosted nowhere.
-   `20.03` the cornice names the same missing code. Expectation: the rail is hosted by the tall
-   cabinet (`10.01.03`), which is the class the wardrobe's rail belongs to. Suspected cause:
-   both rows were written against a type code the storage family lost when it took its present
-   shape (ADR 0145).
-  `files: crates/model/src/class.rs,docs/domain/classes.md`
-
 ## Next
 - `[ ]` **J12** the profile becomes skill cards, and a card becomes a recorded prototype
   Why: ADR 0192 makes learning data: the workshop profile becomes skill cards and a card
@@ -414,6 +401,18 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: docs/domain/prototypes.md,docs/domain/classes.md,crates/model/src/class.rs,crates/catalog/src`
 
 ## Done
+
+- `[x]` **X144** the hanging rail's host names a class the registry does not hold
+  Why: The hanging rail's host is `10.02`, and no row of the registry carries that code:
+   `20.06`'s row holds `ClassPrefix::of(1002, 4)` and `docs/domain/classes.md` writes `10.02`
+   in its host cell, while the storage family holds `10.01` and `10.10`–`10.16`. `ClassRow`'s
+   table check verifies a host prefix's width and not that a row carries it, so
+   `ClassCode::is_hosted_in` answers false for every host and the rail is hosted nowhere.
+   `20.03` the cornice names the same missing code. Expectation: the rail is hosted by the tall
+   cabinet (`10.01.03`), which is the class the wardrobe's rail belongs to. Suspected cause:
+   both rows were written against a type code the storage family lost when it took its present
+   shape (ADR 0145).
+  `files: crates/model/src/class.rs,docs/domain/classes.md` — `98bff1c`
 
 - `[x]` **O14** insertion and a fastener line are designed operations
   Why: Inserting an item and adding a fastener line are gestures, not fields in a card.

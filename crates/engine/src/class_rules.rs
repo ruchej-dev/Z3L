@@ -373,6 +373,11 @@ mod tests {
         assert!(hinge.may_sit_in(class("10.10")));
         assert_eq!(hinge.allow_host(class("20.01")), Err(ClassRefusal::Host { host: class("20.01") }));
 
+        // A rail hangs in a wardrobe, so the tall cabinet hosts it and a base cabinet does not.
+        let rail = NodeRules::of_code(class("20.06"));
+        assert!(rail.may_sit_in(class("10.01.03")));
+        assert_eq!(rail.allow_host(class("10.01.01")), Err(ClassRefusal::Host { host: class("10.01.01") }));
+
         // A group has no class, and an unclassified object claims nothing.
         assert!(hinge.may_sit_in(ClassCode::UNCLASSIFIED));
         assert!(NodeRules::of_code(ClassCode::UNCLASSIFIED).may_sit_in(class("20.01")));

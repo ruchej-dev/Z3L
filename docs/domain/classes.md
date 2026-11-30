@@ -390,15 +390,21 @@ holds two supplies on purpose: a worktop is linear, a wall panel is sheet and is
 |---|---|---|---|---|---|---|---|---|---|---|---|---|
 | `20.01` | Worktop / «Столешница» | `worktop` | part | linear | length | never | length | C X | `10.01.01`, `10.01.03` | — | — | — |
 | `20.02` | Plinth / «Цоколь» | `plinth` | part | linear | length | never | length | C | `10.01.01`, `10.01.03` | — | — | — |
-| `20.03` | Cornice / «Карниз» | `cornice` | part | linear | length | never | length | C | `10.01.02`, `10.01.03`, `10.02` | — | — | — |
+| `20.03` | Cornice / «Карниз» | `cornice` | part | linear | length | never | length | C | `10.01.02`, `10.01.03` | — | — | — |
 | `20.04` | Wall panel / «Стеновая панель» | `wall-panel` | part | sheet | area | member | free | C X E | — | — | — | — |
 | `20.05` | Edge profile / «Кромочный профиль» | `edge-profile` | part | linear | length | never | length | C | — | — | — | — |
-| `20.06` | Hanging rail / «Штанга» | `hanging-rail` | part | linear | length | never | length | H | `10.02` | — | — | — |
+| `20.06` | Hanging rail / «Штанга» | `hanging-rail` | part | linear | length | never | length | H | `10.01.03` | — | — | — |
 | `20.07` | Filler strip / «Добор» | `filler` | part | linear | length | never | length | C | `10.01.01`, `10.01.02`, `10.01.03` | — | — | — |
 
 The worktop admits a cutout and the plinth does not; that one operation difference plus the report
 line earns both codes. A straight and an L-shaped worktop are one class: the shape is geometry, not
 a rule, and the report line is the same.
+
+The trim of a case goes with the case and not with what a table carries: the worktop lies on the
+base and tall cabinets, the cornice caps the wall and tall ones — a table has an edge, not a cornice
+— and the rail hangs inside the wardrobe, which is the tall cabinet (§6.2). Every code in a host
+cell is a row of this table: the registry test refuses a prefix that covers no class, because such a
+row is hosted nowhere and `is_hosted_in` then answers false for every container (X144).
 
 ### 7.3 Work and dining surfaces — `30`
 

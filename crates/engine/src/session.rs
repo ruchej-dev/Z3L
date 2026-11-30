@@ -4469,6 +4469,33 @@ mod tests {
         assert!(set.enabled(&session, &allowed), "a sink sits in a worktop");
         session.dispatch("node.property.set", &allowed).expect("assign the sink");
     }
+
+    #[test]
+    fn a_hanging_rail_is_classed_in_the_wardrobe_it_hangs_in() {
+        // The rail's host was the table's old `10.02`, a code no row carried, so `is_hosted_in`
+        // answered false for every container and a workshop could not class its own rail (X144).
+        let (mut project, product) = sample_product_project();
+        let wardrobe: ClassCode = "10.01.03".parse().expect("the tall cabinet code");
+        project
+            .set_property(product, SYSTEM_CLASS, PropertyValue::class(wardrobe))
+            .expect("a product with an envelope takes the tall cabinet class");
+        let mut session = Session::with_directory(project, sample_catalog());
+        let request = PanelCreate { parent: product, ..panel_create(&session, "Rail") };
+        let rail = session
+            .dispatch("panel.create", &json_params(&request))
+            .expect("a panel in the wardrobe")
+            .created_id()
+            .expect("a panel id");
+
+        let rail_class: ClassCode = "20.06".parse().expect("the rail code");
+        let set = json_params(&NodePropertySet {
+            node: rail,
+            key: SYSTEM_CLASS.to_owned(),
+            value: PropertyValue::class(rail_class),
+        });
+        session.dispatch("node.property.set", &set).expect("a rail hangs in a wardrobe");
+        assert_eq!(session.project().class(rail), Some(rail_class));
+    }
 }
 
 #[cfg(test)]

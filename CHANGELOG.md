@@ -120,6 +120,10 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Fixed
 
+- A hanging rail can be classed in the wardrobe it hangs in, and a cornice no longer names a table
+  as the thing it caps: both rows pointed at a furniture code the registry no longer carries, so the
+  rail could be given its class nowhere at all (X144).
+
 - The panel tool no longer traps the maker in it: Escape leaves on the first press when no
   distance was typed, a typed one returns to the pointer before the next press leaves, and the
   tool's right-click menu offers *Finish*, so a run of shelves ends without reaching for the cell

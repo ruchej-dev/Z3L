@@ -1,6 +1,6 @@
 # Status
 
-STATE: milestone=M7 phase=T task=- state=idle base=1a14b3f updated=2026-11-29
+STATE: milestone=M7 phase=T task=- state=idle base=98bff1c updated=2026-11-30
 STREAMS: agent=J catalog=O prototypes=Q render=Y,L
 
 Read this file first; the two commands print the state and one task, `AGENTS.md` §1.1 orders a broken plan.
@@ -54,7 +54,7 @@ pointing at the face it hangs on (O14).
 
 ## Next
 
-Nothing is scheduled: 15 open tasks wait in `## Next`.
+Nothing is scheduled: 19 open tasks wait in `## Next`.
 
 ## Index
 
