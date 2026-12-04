@@ -21,14 +21,17 @@
 //! What is decoded and what is not is the document's list; a caller that meets the second kind gets
 //! a count of it, not a substitute.
 
+mod body;
 mod bytes;
 pub(crate) mod container;
 pub(crate) mod element;
+pub(crate) mod face;
 pub(crate) mod pool;
 pub(crate) mod topology;
 
 use crate::error::ImportError;
 
+pub use body::Body;
 pub use element::Element;
 pub use pool::{Block, MeshRecord};
 
@@ -79,6 +82,16 @@ impl Project {
     /// How many mesh records the file holds.
     pub fn meshes(&self) -> usize {
         self.blocks.iter().map(|block| block.records().len()).sum()
+    }
+
+    /// Each block as one welded, triangulated body, in storage order.
+    ///
+    /// This is where a part becomes a surface the document can draw and a boolean can take: the
+    /// sub-meshes of a block are welded along the seams their own sides name, and every face is
+    /// triangulated with its holes kept open. A block that does not weld is a refusal naming the
+    /// record, never a body with a gap in it.
+    pub fn bodies(&self) -> Result<Vec<Body>, ImportError> {
+        self.blocks.iter().map(body::build).collect()
     }
 }
 
@@ -150,6 +163,74 @@ mod tests {
                 project.blocks().iter().flat_map(|block| block.records()).map(|mesh| mesh.contours.len()).sum();
             assert_eq!(holes, contours);
         }
+    }
+
+    #[test]
+    fn the_cube_becomes_one_closed_surface_of_the_volume_it_draws() {
+        let project = read(CUBE).expect("the cube");
+        let bodies = project.bodies().expect("the cube welds");
+        assert_eq!(bodies.len(), 1, "one block is one body");
+        let body = &bodies[0];
+        let triangles = body.mesh().faces().len();
+        assert_eq!(triangles, 112, "the reference count for the cube");
+        assert_eq!(body.seams(), 48, "the shell and the bore meet along one seam of 48 sides");
+        // Every edge of a closed surface is in exactly two triangles.
+        let mut edges: std::collections::HashMap<(u32, u32), usize> = std::collections::HashMap::new();
+        for face in body.mesh().faces() {
+            for index in 0..face.len() {
+                let a = face[index];
+                let b = face[(index + 1) % face.len()];
+                *edges.entry((a.min(b), a.max(b))).or_default() += 1;
+            }
+        }
+        assert!(edges.values().all(|count| *count == 2), "the cube's surface is closed");
+        // Six faces, one edge shared by two of them: the Euler characteristic of a torus is zero.
+        let vertices = body.mesh().positions().len() as isize;
+        assert_eq!(vertices - edges.len() as isize + triangles as isize, 0, "genus one");
+        // The body is stored in whole micrometres, so the bore's own polygon is rounded by half a
+        // micrometre at each corner: a few cubic millimetres of a 100 mm cube is that rounding and
+        // not a hole in the surface.
+        let measured = volume(&bodies);
+        assert!((measured - 875_766.858_350_789_8).abs() < 10.0, "the polygon's own volume is {measured}");
+    }
+
+    #[test]
+    fn the_other_fixtures_weld_and_triangulate_to_their_reference_counts() {
+        // The counts are the reader's own and not the kit's: a face whose triangulation would put a
+        // diagonal through one of its own corners is split there instead, so the body has no
+        // T-junction, which is a triangle or two more than a triangulator that allows one.
+        for (bytes, expect) in [(HINGE, 2_548), (CABINET, 6_794)] {
+            let project = read(bytes).expect("a K3 project");
+            let bodies = project.bodies().expect("every block welds");
+            assert_eq!(bodies.len(), project.blocks().len());
+            let triangles: usize = bodies.iter().map(|body| body.mesh().faces().len()).sum();
+            assert_eq!(triangles, expect, "the prototypes' triangle count");
+        }
+    }
+
+    /// The signed volume of every body, in cubic millimetres.
+    fn volume(bodies: &[Body]) -> f64 {
+        let mut total = 0.0;
+        for body in bodies {
+            let positions = body.mesh().positions();
+            for face in body.mesh().faces() {
+                let a = corner(positions, face[0]);
+                let b = corner(positions, face[1]);
+                let c = corner(positions, face[2]);
+                total += a.dot(b.cross(c)) / 6.0;
+            }
+        }
+        total.abs()
+    }
+
+    /// One position, as millimetres the volume is measured in.
+    fn corner(positions: &[[units::Length; 3]], index: u32) -> geom::DVec3 {
+        let at = positions[index as usize];
+        geom::DVec3::new(
+            at[0].micrometres() as f64 / 1_000.0,
+            at[1].micrometres() as f64 / 1_000.0,
+            at[2].micrometres() as f64 / 1_000.0,
+        )
     }
 
     #[test]

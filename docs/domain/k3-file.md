@@ -255,6 +255,18 @@ places it. Our document derives a hole from a drilling object that crosses a pan
 hardware that caused it (O10); a drilling object authored from a segment — one axis, two diameters
 and two depths, one fastener record — is the shape this file needs and the editor does not have yet.
 
+## A face becomes triangles
+
+The topology walk gives each face as contours — the first is the outer one and the rest are holes.
+Ear clipping takes one simple ring, so every hole is first bridged into the outer ring through a
+zero-width cut: the ring is spliced through the hole's rightmost vertex and the nearest outer vertex
+that can see it, and the two coincident bridge edges become the cut. A diagonal that would pass
+through another vertex of the same face is then split at that vertex, so the body carries no
+T-junction and no corner of the file is left out of every triangle. That last repair is why the
+reader's triangle counts are a few above the kit's Blender importer, which allows such a diagonal:
+the cube matches it exactly at 112, the hinge and the cabinet read 2548 and 6794 where it reports
+2534 and 6760.
+
 ## What the three fixtures hold
 
 The numbers below are the reader's expectations; a change in the reader that moves one of them is a
