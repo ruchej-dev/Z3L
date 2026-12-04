@@ -88,13 +88,10 @@ this file only when a task touches the question.
   the document keeps what was there), or is it `File > Open`, which replaces the document and asks to
   save first? The import path is cheaper and stays undoable; the open path is what a maker holding a
   project file reaches for, and it would have to answer for the scene file's own settings (K9).
-- The K3 research samples are the owner's own projects, and the reader's regression test needs one in
-  the tree: may `215.k3` (69 KB, a cube with a 40 mm through hole, the smallest) be committed as a
-  test fixture, with `214.k3` and `Накладная.k3` read from a path outside the tree? A committed
-  fixture is what lets the gate check the reader; a file kept outside is only checked on the machine
-  that has it (K9).
-- An imported board is a solid in the file and a panel in the document: stage one rebuilds it as our
-  panel — the block's ring as the outline, the block's own thickness, each through hole a `Contour`
-  cutout, the session's first board as the material — or keeps every block a mesh body and defers
-  panels to a second task? Rebuilding is what makes a converted cabinet editable, and it is also a
-  material the file never named (K9).
+- A drilling object's home in the document: a node kind of its own in the tree, placed and turned
+  like any object, or a mounting segment stored on the fastener it belongs to? K3 authors the first —
+  a segment names the axis and its attributes name the bores, and the same segment drills a shelf and
+  the side behind it — while our `Drilling` is resolved from a source node and our panel keeps no
+  holes of its own (O10). The node is the shape a maker can move, copy and see; a property on the
+  fastener would keep the tree quiet but would make "drill here, no fastener" unwriteable, which is
+  the «по месту» case the wiki names (K10).

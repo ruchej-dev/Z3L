@@ -416,51 +416,123 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    `object.mesh.create`, `panel.create` and `object.path.create` write every object this task
    can make, and the document keeps a tree of placements — so a converted project becomes a
    document that is edited, saved and undone like one, and not a viewer.
-  Shape: A reader in `crates/import/src/k3/`, one module per layer of the grammar: the
-   container (header TLV and the eight sections), the pool (block framing and the exact record
-   length — header 14 B, vertices 24 B an item, edges 6 B, edge topology 8 B, faces 4 B,
-   contours 4 B, edge extras 4 B, and a tail of 4 B or 12 + 20·nv), the topology (oriented edge
-   sides, then the face and contour chains), the seams (mutual sides and a union-find weld
-   inside one block), the scene (a leaf suffix at node end − 184, group and panel containers,
-   type-2 lines, and a root stream that ends exactly on section 6), the matrix (a world matrix
-   read as a rigid transform) and the board (a block that is a prism becomes an outline, a
-   thickness and its holes). Every read is bounded before it is made and every counter is
-   capped, so a hostile file is an `ImportError` sentence naming the byte offset — never a
-   panic, an out-of-range slice or an allocation the file did not pay for; a contour that does
-   not close, a seam without its pair or a world box that disagrees with section 2 is a
-   refusal, not a dropped face. The reader answers a neutral `ImportedK3` — welded triangulated
-   bodies, instances (node path, block, world transform), guides, and a count of what it did
-   not understand — and knows no document, no window and no path. Step two is the native part,
-   in the same crate. A placement is rigid and carries no reflection, so a mirrored instance
-   bakes its mirror into its vertices and the world stays as the file has it; a child's
-   placement is the parent's inverse times its own world matrix, and a group's matrix is never
-   multiplied into its leaves, because the file's matrices are already world. A block that is a
-   board becomes a `Panel` — the ring as its outline, the block's own thickness, each through
-   hole a `Contour` cutout in panel-local coordinates — because that is geometry we hold and
-   not a guess at the file's parameters; a block that is not a board stays a body. Type-2 nodes
-   become open paths at their world ends. `app` runs the whole conversion as one `edit_scope`
-   of existing commands, so a project is one undo entry, and `File > Import` picks `.k3` beside
-   the models. Names, materials, UV, machining and the type-14 prefix are counted and written
-   to `plan/debt.md` rather than invented, and the grammar is written down in
-   `docs/domain/k3-file.md` from our own measurements so the next session re-derives no offset.
+  Shape: A reader in `crates/import/src/k3/`, one module per layer of the grammar (container,
+   pool, topology, seams, tree, matrix, board, element list), each written from
+   `docs/domain/k3-file.md` and checked against the three fixtures now in
+   `crates/import/tests/fixtures/k3/`: the container and its eight sections, the pool with its
+   exact record length and tail rule, the oriented half-edge sides, the mutual seams welded
+   inside one block, the tree of types 2/6/7/14 with world matrices, and the named attribute
+   chunks (`ElemName` with the parallel `XUnit`/`YUnit`/`ZUnit` arrays) that give a part its
+   name and size. Every read is bounded and every counter capped, so a hostile file is an
+   `ImportError` sentence naming the byte offset — never a panic, an out-of-range slice or an
+   allocation the file did not pay for; a contour that does not close, a seam without its pair,
+   an unknown tail type or a world box that disagrees with section 2 is a refusal. The reader
+   answers a neutral `ImportedK3` — welded triangulated bodies, instances, guides, panel
+   candidates, the element list and a count of what it did not understand — and knows no
+   document, no window and no path. Then the native part, in the same crate: a placement is
+   rigid and carries no reflection, so a mirrored instance bakes its mirror into its vertices;
+   a child's placement is the parent's inverse times its own world matrix, and a group's matrix
+   is never multiplied into its leaves. A type-14 container becomes a `Panel` — the blank's
+   ring as the outline, its smallest side as the thickness, the element whose final size and
+   world centre match it as its name and role, a through hole as a `Contour` cutout — and a
+   block that is not a board becomes a body. Type-2 nodes become open paths. `app` runs the
+   conversion as one `edit_scope` of `object.mesh.create`, `object.path.create` and
+   `panel.create`, so a project is one undo entry with a clean tree beneath it: one node per
+   named element, its parts under it, and no unnamed duplicate. The elements a board cannot
+   keep (banded edges, its material, its machining) are counted and written to `plan/debt.md`
+   rather than invented, and `plan/notes/K9.md` carries the grammar's provenance.
   Done: `215.k3` reads as one welded body of 112 triangles, closed (two triangles an edge, no
    orientation conflict), genus 1, volume 875766.86 mm³ and world box 0…100 mm on every axis; a
    rotated and a mirrored placement of one block land where the file's matrices put them, and
-   the composed world of a child equals its parent's product within 1 µm. The three samples
-   read with the counts the research measured — 462 mesh records, 3502 faces, 39 blocks, 64
-   instances, every external side paired and no contour open — and a truncated file, a section
-   length past the file end, an unknown tail type and a world box that disagrees are refusals
-   naming the offset that create nothing. A board block imports as a panel with its outline,
-   its thickness and its through holes as cutouts, a block that is not a board imports as a
-   body, a type-2 node becomes an open path at both world ends, and a group becomes a container
-   with its children under it. In the app the file imports into the open document as one undo
-   entry: undo removes every node it made, redo restores them, and the saved scene reopens with
-   the same node and triangle counts and no diagnostic. A test that mutates the fixture's bytes
-   — a header at the section table's limit, a counter at the cap, a seam into a foreign block —
-   gets a sentence and no panic. `plan/debt.md` names what the first stage does not carry
-   (names, materials, UV, machining, an arc fitted from a sampled circle, the type-14 prefix)
-   and `docs/domain/k3-file.md` records the grammar with the offsets the reader's tests check.
-  `files: crates/import/src,app/src/document.rs,app/src/file_picker.rs,docs/domain,plan/debt.md`
+   the composed world of a child equals its parent's product within 1 µm. The three fixtures
+   read with the counts `docs/domain/k3-file.md` records — 462 mesh records, 3502 faces, 39
+   blocks, 64 instances, every external side paired and no contour open — and a truncated file,
+   a section length past the file end, an unknown tail type and a world box that disagrees are
+   refusals naming the offset that create nothing. A type-14 container imports as a panel that
+   carries its element's name and role, its outline and its thickness; a block that is not a
+   board imports as a body; a type-2 node becomes an open path; a group becomes a container
+   with its children under it; and the tree the import leaves is clean — every node named, no
+   duplicate prototype under two names, no unnamed leftover holding geometry. In the app the
+   file imports into the open document as one undo entry: undo removes every node it made, redo
+   restores them, and the saved scene reopens with the same node and triangle counts and no
+   diagnostic. A test that mutates a fixture's bytes — a header at the section table's limit, a
+   counter at the cap, a seam into a foreign block — gets a sentence and no panic.
+   `plan/debt.md` names what the first stage does not carry (banded edges, material, machining,
+   UV, an arc fitted from a sampled circle, the type-14 prefix) and `docs/domain/k3-file.md`
+   stays true to the reader.
+  `files: crates/import/src,app/src/document.rs,app/src/file_picker.rs,docs/domain/k3-file.md,crates/import/tests/fixtures/k3,plan/debt.md`
+- `[ ]` **K10** a drilling object is authored the way K3 authors one: a segment names the axis and its attributes name the hole
+  Why: The owner's request, 2026-12-04, taken from K3's own model: K3 has no free-standing
+   hole. The maker draws a segment whose first point is the hole's centre, and sets the
+   drilling parameters on that segment — the axis is the segment's direction, and `FixHole =
+   [h1],d1,[h2],d2,{x|y|z}` names a main bore of depth `h1` and diameter `d1` and a response
+   bore in the neighbouring part, where a zero length means that bore is not wanted
+   (`docs/domain/k3-file.md` › Drilling as K3 authors it; K3 wiki `Сверловка`, `Задание крепежа
+   комплектующих`, `Добавление ручек`). Our document already derives a hole from a drilling
+   object that crosses a panel (O10), but the only thing that can cause one is a piece of
+   hardware the catalogue holds, so a shop cannot drill «по месту», cannot place one bore by
+   hand, and the manual drilling of an imported K3 project has nothing to become (K9).
+  Shape: A drilling object in the document: one axis stored as a node placement plus a local
+   direction, a main diameter and depth, an optional response diameter and depth, and the
+   fastener record it belongs to when it has one. A zero depth means that bore is not wanted; a
+   through bore is the crossed panel's own thickness rather than a number the author types, so
+   a 16 mm shelf and an 18 mm side on one axis drill their own depths. Holes stay derived,
+   never stored: the panel the axis enters gets the main bore and the panel it leaves gets the
+   response bore, both through `Project::holes` and the same `Drilling` O10 already resolves,
+   so no panel-local coordinate enters the document. Commands, one undo entry each: create from
+   two clicks — the centre and the direction, placed with the sketch's own point plates and the
+   tool card's fields — `replace`, and `remove`. An axis that crosses no panel is refused in a
+   sentence naming the object; a depth deeper than the stack the axis crosses is refused naming
+   both numbers; a fastener record with no catalogue entry leaves the bore as numbers and never
+   invents one. The inspector lists the holes the axis produces, in the order the panels are
+   crossed. The object is not a body: nothing is cut or booleaned, so a drilling never becomes
+   a mesh and a boolean tool table never sees it. The document shape — a node kind of its own,
+   or a mounting segment of the fastener it belongs to — is the first question this task asks
+   the owner, and it is in `plan/questions.md`. The same family has a second half (a closed
+   ring with a `Depth` attribute is a pocket, depth zero through); it is not this task and is
+   named in the note.
+  Done: A test creates one drilling on a shelf's face with a main bore and a response bore and
+   asserts that each of the two panels derives exactly one hole at the stated diameter and its
+   own thickness, and that moving the axis 30 mm along the shelf moves both holes with it. A
+   zero response depth yields one hole and not two. An axis that misses every panel is refused
+   naming the object, and a depth deeper than the crossed stack is refused naming both numbers.
+   The drilling survives save/load and undo/redo as one object and one history entry, the
+   inspector lists the holes it produces, and the scene file's schema bump deletes the previous
+   loader in the same change (§4.5). `cargo xtask ci` is green.
+  `files: crates/model/src/panel/hole.rs,crates/engine/src/object_cmds.rs,crates/ui/src/inventory.rs,crates/model/src/project/query.rs,crates/engine/src/inspect.rs`
+- `[ ]` **K11** an imported board's bands and material come from the file's element list, and an unmapped material is a refusal
+  Why: The owner's request, 2026-12-04. The K3 element list is decoded: `ElemName` is the list
+   of a product's elements and `XUnit`, `YUnit`, `ZUnit` are its parallel sizes, where a panel
+   appears as its blank (`Полотно панели`), then one `Кромка` entry per banded edge carrying
+   that edge's length, then the named element (`Полка`, `Стойка`, `Дно`, `Крышка`, `Задняя
+   стенка`, `Фасад 'Глухой'`) — with the band's material id and colour id as the product's own
+   constants (7230 and 260 in the cabinet sample, `docs/domain/k3-file.md`). K9 imports the
+   board, its outline, its thickness and its name; the bands fall to debt because our panel
+   bands an outline *edge* and needs a catalogue record, while the file says only that an edge
+   of a given length is banded. A converted cabinet without its bands is not the shop's
+   cabinet: the parts table, the cost and the cutting list all read them.
+  Shape: The element list is read once per import into a table of name, size and index, and a
+   board's bands are recovered from the `Кромка` entries that follow its blank: each entry's
+   length is matched to the panel's outline edges, and a length that names one edge bands it. A
+   length that names none, or more than one, is a diagnostic naming the length and the panel —
+   never a guess, never the longest edge by default — and a band whose edge is not on the
+   outline leaves the edge unbanded with the diagnostic. The band is written through the
+   panel's own banding record (`panel.edge_banding.set`) with the width from the panel's
+   thickness, so the derived hole and the report read it like a hand-authored band. The file's
+   material id is not ours: the workspace keeps a K3-to-catalogue map beside its profile, and
+   an id with no entry leaves the edge unbanded, names the id in the diagnostic and files the
+   unmet mapping as debt; the colour id is not read at all, because our band inks are the
+   frame's. A panel whose element matched nothing in K9 stays an unbanded board whose name is
+   its path.
+  Done: A cabinet's shelf imports with the bands the file lists for it, each on the outline
+   edge whose length matches, and the parts table's band column names the same edges. An edge
+   whose length matches no outline edge is a diagnostic that names the length and the panel and
+   imports the board unbanded. A material id with no entry in the workspace map leaves the edge
+   unbanded and names the id, and the unmet mapping is written to `plan/debt.md`. The banded
+   board round-trips through the scene file with its bands and their sources, the file's own
+   element list is kept with the import so nothing of it is lost, and `cargo xtask ci` is
+   green.
+  `files: crates/import/src,docs/domain/k3-file.md,crates/engine/src/panel_cmds/banding.rs,app/src/settings_store.rs,crates/export/src/rows.rs`
 
 ## Done
 

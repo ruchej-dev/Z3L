@@ -1,0 +1,279 @@
+# The K3 project file
+
+What a `.k3` file holds, as this build reads it — and what it does not hold yet. The grammar below
+was measured on three projects made by K3-Mebel PKM 7.6.1289 (1 June 2021), and every number in it
+is checked by the reader's own tests (`crates/import/src/k3/`) against the fixtures in
+`crates/import/tests/fixtures/k3/`. The original research is kept in `docs/research/k3/`; this file
+is the source of truth, that folder is the evidence.
+
+The programme is not a dependency, not a format we write, and nothing here is copied from its
+sources: the numbers below are observations of its output, and its parametric layer is described in
+our words where we could prove what it means.
+
+## Why it matters
+
+A cabinet that a workshop built in K3 cannot be retyped by hand. The file keeps the geometry, the
+tree of objects and the parts' names and sizes; a reader turns that into a Z3L document, so the first
+day in this program starts from the shop's own work. What the file does **not** keep in a form we can
+prove is everything a shop would edit next: the panel's machining, the material of a board, the UV
+map. Those are counted and refused rather than guessed.
+
+## Container
+
+```text
++0    bytes[7]   CA 33 53 63 65 6E 65        # 0xCA + "3Scene"
++7    u8         marker (FF in every sample)
++8    u8         version byte (01 in every sample)
++9    u8         title length
++10   bytes[n]   title, CP1251 with a NUL
+then  TLV records, then section 0
+```
+
+A TLV is `u8 tag`, and — unless the tag is 0 — `u8 length` and `length` bytes of value. **Tag 0 is a
+one-byte terminator**: the section table follows immediately, with no length byte. `tag=4` with
+length 80 is the section table:
+
+```text
++0    bytes[12]  unknown
++12   u32        heap or service value
++16   Section[8] { u32 absolute offset; u32 byte length }
+```
+
+Every section is bounds-checked against the file before it is read: an offset past the end, or a
+length past the end, is a refusal naming the byte. What the eight sections are:
+
+| Section | What it holds |
+|---:|---|
+| 0 | a preview bitmap and its palette; nothing the editor reads |
+| 1 | a short service block |
+| 2 | the product's world box as six `f64` (`xmin, ymin, zmin, xmax, ymax, zmax`, millimetres), then the platform name and a catalogue of classes and records |
+| 3 | the user's coordinate system (a name like `ArtUcs…` and one 4×4 matrix) — a frame, never a placement |
+| 4 | a short service block |
+| 5 | a flat parameter table with colours and material ids |
+| 6 | the named attribute chunks, the geometry pool, and the scene tree |
+| 7 | service data and settings |
+
+Sections 0, 1, 4, 5 and 7 are not decoded; they are kept as bytes when a caller asks for a dump.
+Section 2's box is the reader's final check: the world box of everything it placed must equal it, or
+the file is refused.
+
+## Section 5: the parameter table
+
+```text
+record = u32 length, u16 type, u16 name_length, bytes[name_length] name, bytes[length - 4 - name_length] value
+```
+
+The type chooses the reading: `2, 5, 7, 8, 0x0C` are `f64`, `1, 6, 10, 13, 14, 15, 16, 17` are
+`i32`, `3` is a byte and `4, 0x12` are CP1251 text. A record whose length does not fit its type is
+kept raw. This table carries the file's colours and the ids of its materials; no consumer reads it
+yet.
+
+## Section 6: the attribute chunks
+
+The section opens with named chunks, each a name, a description and a payload:
+
+```text
+chunk = u8 name_length, bytes[name_length] name_ascii_with_NUL,
+        u8 desc_length, bytes[desc_length] description_cp1251_with_NUL,
+        payload
+```
+
+A payload is a 5-byte header followed by records of `u8 type`, `u32 length`, `length` bytes:
+
+| type | length | value |
+|---:|---:|---|
+| 1 | 8 | an `f64` |
+| 1 | other | a CP1251 string, up to its NUL |
+| 2 | 8 | an `i64` — a service record, skipped |
+
+The chunks that carry meaning for a conversion:
+
+| Chunk | Meaning |
+|---|---|
+| `ElemName` | the strings of the element list — a part's name, in the order the parts are stored |
+| `XUnit`, `YUnit`, `ZUnit` | three `f64` arrays parallel to `ElemName`: a part's size on each axis |
+| `Length` | the fourth parallel array of the same list |
+| `ProtoParams` | recipes as `key=value` strings, keyed by code (`110101`, `111101`) |
+| `ProtoAtNm`, `FixHole`, `Komplekt` | which chunk holds the geometry pool; any of the three may be the one, and the reader takes the pool where the framing proves it, not by the name |
+| `$ProtoInfo`, `$Cinema`, `ObjType`, `PlaceType`, `PriceID`, `FurnType`, `FixID`, `KBID`, `KCID`, `KDID`, `KEID`, `KID` | a factory's own metadata |
+
+The three size arrays are what makes a name useful: entry `i` of `ElemName` is the part whose size is
+entry `i` of each array. For a cabinet this list is the parts and their edges in storage order — a
+panel blank (`Полотно панели`), then one entry per banded edge (`Кромка`), then the named element
+itself (`Полка`, `Стойка`, `Дно`, `Крышка`, `Задняя стенка`, `Фасад 'Глухой'`). A banded edge's
+entry carries the edge length in `XUnit`; the band's material and colour are the product's own
+constants (7230 and 260 in the cabinet sample) and are not read by this build.
+
+The chunk lengths are **not** a framing rule: a chunk's payload has no declared length, so a reader
+must not treat any ASCII string as the start of the next block. The geometry pool is found by its own
+framing, and the chunk names only say where to start looking.
+
+## The geometry pool
+
+One continuous pool of prototype blocks lives in section 6:
+
+```text
+u32 block_count
+repeat block_count times:
+    u16 separator (0)
+    u32 mesh_count
+    repeat mesh_count times:
+        MeshRecord
+```
+
+Given the offset `p` of the first mesh of the pool: `block_count = u32(p - 10)`, the separator is at
+`p - 6`, the first block's count at `p - 4`. Between two blocks there are exactly six bytes;
+between two records of one block there are none.
+
+A mesh record:
+
+| Field | Type | Size |
+|---|---|---:|
+| vertices, edges, faces, contours, code | `u16` × 5 | 10 |
+| reserved (0) | `u32` | 4 |
+| vertices | `f64[3]` | 24 each |
+| edges | `u16 v0, v1, flag` | 6 each |
+| edge topology | `i16` × 4 | 8 each |
+| faces | `i16 first_contour, flags` | 4 each |
+| contours | `i16 first_signed_edge, next_contour` | 4 each |
+| edge angles | `f32` | 4 each |
+| tail | see below | 4, or 12 + 20·nv |
+
+The code's high bit is set and its low fifteen bits are the mesh's **block-local id**, which is
+unique inside its block and repeats freely across blocks. Indices on disk are 1-based. The tail's
+`u16` type decides the record's length — 4 bytes for type 0, `12 + 20·nv` for types 1 and 2 — and
+nothing else does: a wrong length shifts every following record. An unknown tail type is a refusal.
+What types 1 and 2 hold (a UV-like and a vector-like array) is not proven and is kept as bytes.
+
+## Local topology
+
+Each edge `i` has two oriented sides, and the topology array says which face owns each and which side
+continues the walk:
+
+```text
+side(+i) = (face_plus, next_plus, v0, v1)      # v0 -> v1
+side(-i) = (face_minus, next_minus, v1, v0)    # v1 -> v0
+```
+
+The first and third fields are **face numbers**, not edge numbers. A face record names its first
+contour; each contour names its first side and the next contour of the same face. Contours are walked
+until the start side comes back, and the walk must agree with its owner on every step: an owner that
+is not the face being built, a side used twice, a chain that does not close or a contour never
+reached is a refusal. The first contour of a face is the outer one and the rest are its holes.
+
+Sides whose owner is 0 are open boundaries — an open shell is a legitimate object, and nothing closes
+it. A side whose owner is `-i` is external: its `next` field read as `u16` is `0x8000 | neighbour`,
+where the neighbour is a mesh id **inside the same block**. Two external sides that name each other
+and whose endpoints meet in reverse order at a tolerance of a micrometre are welded, and only those:
+a shared position without a mutual reference is two different points.
+
+## The scene tree
+
+The tree sits at the end of section 6:
+
+```text
+u32 root_count
+SceneNode roots[root_count]
+SceneNode = u16 type, u32 payload_size, bytes[payload_size]
+```
+
+A node's end is `start + 6 + payload_size`. The types this build knows:
+
+| Type | What it is | What it ends with |
+|---:|---|---|
+| 2 | a line | 25 unknown bytes, then two world points as `f64[3]` |
+| 6 | one instance of a prototype | a fixed 184-byte suffix |
+| 7 | a group | a matrix, a raw box, a child count, then its children |
+| 14 | a panel container | the same as type 7, with a longer unknown prefix |
+
+A type-6 suffix, counted from `node_end - 184`: the `f64[16]` world matrix (row-major), two unknown
+bytes, a `u16` block code, six `f64` of the block's local box, and a `u32` block index. The prefix in
+front of it is 25 to 67 bytes and varies, so the matrix is found from the end and never from the
+start. The block code equals `0x8000 | (highest block-local mesh id + 1)` and is a check, not a
+reference; the block index is the reference.
+
+A type-7 or type-14 node's children follow a matrix, a raw box and a `u32` child count at the fixed
+place from the matrix. The prefix before the matrix is not decoded: the reader finds a candidate by
+its last matrix row `[0, 0, 0, 1]`, checks that exactly `child_count` length-delimited nodes fill the
+rest of the node, and prefers the earliest candidate whose later ones are its own descendants.
+
+Every matrix in the tree is **world**, leaves included: a leaf's matrix alone reproduces section 2's
+box, and multiplying a parent's matrix into a leaf breaks it. A group's child is therefore
+`inverse(parent) * child` in our terms. A determinant of −1 is a mirror; it is baked into that
+instance's vertices, because a placement is rigid.
+
+Lines are world points already, and are guides rather than bodies: nothing is drilled or extruded
+from them without a decision of the maker's.
+
+## From a solid to a panel
+
+A panel is a type-14 container whose children are the bodies of one board — the blank, its bands and
+the front or back it carries. The container's own geometry is a parametric solid in K3, and the file
+gives us its parts as polygonal solids; the reader rebuilds the board from them:
+
+- the blank's box gives the thickness (the smallest side) and the outline's plane;
+- the union of the container's own bodies gives the board's final size;
+- a part thinner than a millimetre is a band rather than a board.
+
+The name and the numbers come from the attribute layer: the element whose final size and world centre
+match the container's is the panel's name, and its role (`Полка`, `Стойка`, `Дно`, `Крышка`,
+`Задняя стенка`, `Фасад`) is what a maker reads in the tree. A container that matches no element is
+named by its size and its path. This mapping is a match by geometry and position, not a key in the
+file; the raw element list is kept beside the import so nothing is lost when a match fails.
+
+A panel's machining is not in the file in a form we read: the holes, grooves and cutouts of the
+cabinet sample are produced by K3 from its own fastener records, and the reader cannot tell which
+hole belongs to which. Stage one imports the board and its shape; the holes come with the domain work
+on fasteners.
+
+## Drilling as K3 authors it
+
+K3 has no "hole" that stands alone. The maker draws a **segment** whose first point is the centre of
+a hole, and sets the drilling parameters on that segment — the axis is the segment's direction. A
+closed line with a `Depth` attribute is a cutout instead, where a depth of zero is a through cut.
+
+The parameter string a fastener carries is
+
+```text
+FixHole = [h1],d1,[h2],d2,{x|y|z}
+```
+
+— a main hole of depth `h1` and diameter `d1`, a response hole of depth `h2` and diameter `d2` in the
+neighbouring part, and the axis the pair lies on. A zero length means that hole is not wanted, which
+is how a one-sided bore is written.
+
+So the same sentence is written twice: the fastener's own record names the hole, and the segment
+places it. Our document derives a hole from a drilling object that crosses a panel and keeps the
+hardware that caused it (O10); a drilling object authored from a segment — one axis, two diameters
+and two depths, one fastener record — is the shape this file needs and the editor does not have yet.
+
+## What the three fixtures hold
+
+The numbers below are the reader's expectations; a change in the reader that moves one of them is a
+defect, not a new baseline.
+
+| | `215.k3` | `Накладная.k3` | `214.k3` |
+|---|---:|---:|---:|
+| What it is | a cube with a through hole | a hinge | a kitchen cabinet |
+| Bytes | 69 491 | 171 288 | 546 343 |
+| Mesh records | 2 | 120 | 340 |
+| Faces, contours | 30, 32 | 727, 743 | 2745, 2765 |
+| Prototype blocks | 1 | 7 | 31 |
+| Instances | 1 | 8 | 55 |
+| World box, mm | 0…100 on each axis | −18.1…18.9, −56.6…12.5, −30.25…30.25 | 230…530, 450…799, 1438…2158 |
+| Root nodes | 1 | 2 | 1 |
+| Lines | 0 | 3 | 32 |
+| Groups | 0 | 2 | 63 |
+| Panel containers | 0 | 0 | 7 |
+
+The cube's body is 112 triangles, closed (every edge in two triangles, no orientation conflict),
+genus 1, and its volume is 875 766.858 mm³ — the polygon of twenty-four segments, not a cylinder. The
+hinge's and the cabinet's products are open in places the source is open; nothing is capped.
+
+## What is not decoded
+
+Sections 0, 1, 4, 5 and 7; the tail's two arrays; the `edge_flag`, `edge_extra` and `face.flags`
+values; the prefix of a group or a panel container; materials and UV; the products' machining; the
+chunk payload grammar beyond its record list; a matrix with scale or shear; and every object class
+the samples do not contain. None of these is guessed: a reader that meets one reports it with its
+byte offset and imports what it proved.
