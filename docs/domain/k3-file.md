@@ -104,9 +104,17 @@ itself (`Полка`, `Стойка`, `Дно`, `Крышка`, `Задняя с
 entry carries the edge length in `XUnit`; the band's material and colour are the product's own
 constants (7230 and 260 in the cabinet sample) and are not read by this build.
 
-The chunk lengths are **not** a framing rule: a chunk's payload has no declared length, so a reader
-must not treat any ASCII string as the start of the next block. The geometry pool is found by its own
-framing, and the chunk names only say where to start looking.
+The arrays are not the same length, which is the one trap in this layer: the cabinet's name list has
+74 entries and each size array has 36, and a size array opens with one `type 2` service record before
+its reals. So the reals are filtered out of the record list and paired by their own position, and an
+element past the end of a size array has no size rather than a zero. A hardware element the shop
+never sized reads as `0, 0, 0`.
+
+The chunk lengths are **not** a framing rule: a chunk's payload has no declared length, so what
+bounds it is the next chunk's name and the scan that finds the names is a heuristic. That is why the
+geometry pool is located by its own framing, why a chunk name only says where to start looking, and
+why the number of chunks a section appears to hold is a scan result and not a promise — the cabinet
+sample yields 48 candidates.
 
 ## The geometry pool
 
