@@ -227,6 +227,30 @@ one that is seven millimetres wider than the plate it draws. So a world box is m
 triangulated bodies and their placements, never from those local boxes — which is also the check the
 research used to prove the tree.
 
+## From a matrix to a placement
+
+A matrix becomes a `Placement`: the translation is its fourth column and the rotation is the 3×3 that
+is left. A determinant of −1 is a mirror, and a placement cannot carry one, so the reflection is baked
+into that instance's vertices — every z negated and every face wound the other way — and the
+placement keeps the proper turn `R · diag(1, 1, −1)`. The pair still draws exactly the world the file
+did, and the body stays a rigid mesh the document can move and boolean.
+
+A matrix with scale or shear is not a rotation and is refused rather than approximated; none of the
+three samples has one.
+
+## Which element names a part
+
+The tree carries no names, so a name comes from the element list, and the list writes a panel as three
+things in a row: its blank (`Полотно панели`), one `Кромка` per banded edge carrying that edge's
+length, and then the part itself — `Полка`, `Стойка`, `Дно`, `Крышка`, `Задняя стенка`, `Фасад`. The
+body the file draws is the *blank*, with its size, so a body is matched to a blank by its size and
+named after the part that follows that blank's bands; each element is used once, so seven shelves are
+named by seven shelf entries. A body that is not a blank is named by its own element, and a body whose
+size matches nothing keeps a name built from its block. A banded edge is never a part.
+
+The match is by size, so it is a guess where two elements are the same size — the element list keeps
+that ambiguity and a wrong name is a defect worth seeing, not one worth hiding behind a default.
+
 ## From a solid to a panel
 
 A panel is a type-14 container whose children are the bodies of one board — the blank, its bands and

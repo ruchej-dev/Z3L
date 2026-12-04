@@ -26,6 +26,7 @@ mod bytes;
 pub(crate) mod container;
 pub(crate) mod element;
 pub(crate) mod face;
+pub(crate) mod plan;
 pub(crate) mod pool;
 pub(crate) mod scene;
 pub(crate) mod topology;
@@ -34,6 +35,7 @@ use crate::error::ImportError;
 
 pub use body::Body;
 pub use element::Element;
+pub use plan::{Guide, Plan, Planned};
 pub use pool::{Block, MeshRecord};
 pub use scene::{Counts, Kind, Node, Scene};
 
@@ -90,6 +92,16 @@ impl Project {
     /// How many mesh records the file holds.
     pub fn meshes(&self) -> usize {
         self.blocks.iter().map(|block| block.records().len()).sum()
+    }
+
+    /// What a document would create from this project: one placed body per leaf, and the guides.
+    ///
+    /// The conversion decides the two things a file cannot state for itself: a world matrix becomes
+    /// a rigid placement (with a mirror baked into the vertices, because a placement cannot carry
+    /// one), and a body takes the name of the element whose size it is. Nothing here knows a
+    /// document, a command or an undo entry.
+    pub fn plan(&self) -> Result<Plan, ImportError> {
+        plan::plan(self)
     }
 
     /// Each block as one welded, triangulated body, in storage order.
