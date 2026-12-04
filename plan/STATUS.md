@@ -1,6 +1,6 @@
 # Status
 
-STATE: milestone=M7 phase=T task=K12 state=doing base=4a580bc updated=2026-12-04
+STATE: milestone=M7 phase=T task=K9 state=doing base=dadb90b updated=2026-12-04
 STREAMS: agent=J catalog=O prototypes=Q render=Y,L
 
 Read this file first; the two commands print the state and one task, `AGENTS.md` §1.1 orders a broken plan.
@@ -54,7 +54,8 @@ pointing at the face it hangs on (O14).
 
 ## Next
 
-K12 is next: a K3 project is read by the version its own title states, or refused by that name
+K9 is next: a K3 project opens in Z3L: its mesh objects as bodies, its boards as panels, its guides
+as paths
 
 ## Index
 
