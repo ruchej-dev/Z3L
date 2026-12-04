@@ -126,51 +126,43 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    `object.mesh.create`, `panel.create` and `object.path.create` write every object this task
    can make, and the document keeps a tree of placements — so a converted project becomes a
    document that is edited, saved and undone like one, and not a viewer.
-  Shape: A reader in `crates/import/src/k3/`, one module per layer of the grammar (container,
-   pool, topology, seams, tree, matrix, board, element list), each written from
-   `docs/domain/k3-file.md` and checked against the three fixtures now in
-   `crates/import/tests/fixtures/k3/`: the container and its eight sections, the pool with its
-   exact record length and tail rule, the oriented half-edge sides, the mutual seams welded
-   inside one block, the tree of types 2/6/7/14 with world matrices, and the named attribute
-   chunks (`ElemName` with the parallel `XUnit`/`YUnit`/`ZUnit` arrays) that give a part its
-   name and size. Every read is bounded and every counter capped, so a hostile file is an
-   `ImportError` sentence naming the byte offset — never a panic, an out-of-range slice or an
-   allocation the file did not pay for; a contour that does not close, a seam without its pair,
-   an unknown tail type or a world box that disagrees with section 2 is a refusal. The reader
-   answers a neutral `ImportedK3` — welded triangulated bodies, instances, guides, panel
-   candidates, the element list and a count of what it did not understand — and knows no
-   document, no window and no path. Then the native part, in the same crate: a placement is
-   rigid and carries no reflection, so a mirrored instance bakes its mirror into its vertices;
-   a child's placement is the parent's inverse times its own world matrix, and a group's matrix
-   is never multiplied into its leaves. A type-14 container becomes a `Panel` — the blank's
-   ring as the outline, its smallest side as the thickness, the element whose final size and
-   world centre match it as its name and role, a through hole as a `Contour` cutout — and a
-   block that is not a board becomes a body. Type-2 nodes become open paths. `app` runs the
-   conversion as one `edit_scope` of `object.mesh.create`, `object.path.create` and
-   `panel.create`, so a project is one undo entry with a clean tree beneath it: one node per
-   named element, its parts under it, and no unnamed duplicate. The elements a board cannot
-   keep (banded edges, its material, its machining) are counted and written to `plan/debt.md`
-   rather than invented, and `plan/notes/K9.md` carries the grammar's provenance.
-  Done: `215.k3` reads as one welded body of 112 triangles, closed (two triangles an edge, no
-   orientation conflict), genus 1, volume 875766.86 mm³ and world box 0…100 mm on every axis; a
-   rotated and a mirrored placement of one block land where the file's matrices put them, and
-   the composed world of a child equals its parent's product within 1 µm. The three fixtures
-   read with the counts `docs/domain/k3-file.md` records — 462 mesh records, 3502 faces, 39
-   blocks, 64 instances, every external side paired and no contour open — and a truncated file,
-   a section length past the file end, an unknown tail type and a world box that disagrees are
-   refusals naming the offset that create nothing. A type-14 container imports as a panel that
-   carries its element's name and role, its outline and its thickness; a block that is not a
-   board imports as a body; a type-2 node becomes an open path; a group becomes a container
-   with its children under it; and the tree the import leaves is clean — every node named, no
-   duplicate prototype under two names, no unnamed leftover holding geometry. In the app the
-   file imports into the open document as one undo entry: undo removes every node it made, redo
-   restores them, and the saved scene reopens with the same node and triangle counts and no
-   diagnostic. A test that mutates a fixture's bytes — a header at the section table's limit, a
-   counter at the cap, a seam into a foreign block — gets a sentence and no panic.
-   `plan/debt.md` names what the first stage does not carry (banded edges, material, machining,
-   UV, an arc fitted from a sampled circle, the type-14 prefix) and `docs/domain/k3-file.md`
-   stays true to the reader.
-  `files: crates/import/src,app/src/document.rs,app/src/file_picker.rs,docs/domain/k3-file.md,crates/import/tests/fixtures/k3,plan/debt.md`
+  Shape: Three layers, in this order. **The reader** already turns a project into bodies,
+   placements and the element list; the rest is conversion. **A panel stays a panel.** A
+   type-14 container is a board: its blank's own ring becomes our `Panel` outline, its smallest
+   side the thickness, and every through hole inside that ring a `Contour` cutout in the panel
+   frame; the blank's material is the session's board and the element list names it (`Полка`,
+   `Стойка`, `Дно`, `Крышка`, `Задняя стенка`, `Фасад`). What our panel cannot hold yet — K3's
+   milling, its end fasteners, its banded edges as geometry — is **ignored and counted**, never
+   drawn as a mesh and never invented: a board never becomes 16 triangles of nothing. A block
+   that is not a board (a hinge, a handle, a rail) stays a body. **The tree is the tree.** A K3
+   group or panel container becomes a container in the document and its children live under it,
+   so the nesting a maker sees in K3 is the nesting they see here; a group whose class is a
+   product becomes our product (`product.create` with its envelope from the group's own box), a
+   group inside one becomes a component (`assembly.create`), and the leaves hang under them in
+   the order the file stores them. **A thing has the class the file says it is.** `FurnType` is
+   the file's own furniture-type list (18 codes in the cabinet sample: `010000`, `010100`, …,
+   `800800`), read with the element list and matched to our registry: a product group to
+   `10.01` and its variants, a part to `10.10`/`10.11`/ `10.12` by what the element list calls
+   it, a front to `10.20`, a hinge to `50.02`, a handle to `50.04`. The mapping is one table in
+   `k3/class.rs` with the K3 codes it knows and says so for the ones it does not: an unknown
+   type leaves the node unclassified (the class registry's own `000000`) instead of guessing
+   from a size. One edit scope in `app` still makes the whole import one undo entry, the
+   created nodes are selected, and a part the reader could not place is a line in the status
+   bar.
+  Done: `214.k3` imports as a document whose tree is the file's tree: the cabinet is one
+   product carrying its `10.01` class and its envelope, its groups are containers nested as K3
+   nests them, and under them the seven boards are **panels** — each with its own outline ring,
+   its thickness and its name from the element list — while a hinge, a handle and a rail are
+   bodies in their groups. A panel with a through hole carries it as a cutout (nothing is
+   drilled through the board as a mesh hole); K3's milling and end fasteners are ignored and
+   counted, and `plan/debt.md` names them in the same commit. Every imported panel's world box
+   equals the box of the solid the file drew to 1 µm, every product's class is the one
+   `FurnType` and the element list name, and a class the table does not hold leaves the node
+   unclassified rather than guessed. The whole import is one undo entry whose undo removes the
+   product and every node under it; the saved scene reopens with the same tree, the same panels
+   and no diagnostic; and the three fixtures' body counts and world boxes are unchanged where
+   they were proved before. `cargo xtask ci` is green.
+  `files: crates/import/src/k3,app/src/document.rs,crates/engine/src/product_cmds.rs,crates/engine/src/node_cmds.rs,docs/domain/k3-file.md,plan/debt.md`
 
 ## Bugs
 
