@@ -154,7 +154,7 @@ pub struct Counts {
 /// the section, and a count that a nested group also happens to answer is not a root stream. The
 /// first position whose stream accounts for the section wins, and a file whose tree cannot be found
 /// is refused rather than imported as a pile of unplaced bodies.
-pub(crate) fn read(section: &[u8], from: usize, title: &str) -> Result<Scene, ImportError> {
+pub(crate) fn read(section: &[u8], from: usize, title: &str, blocks: &[super::Block]) -> Result<Scene, ImportError> {
     let mut first: Option<ImportError> = None;
     for at in from..section.len().saturating_sub(4) {
         let Some(count) = bytes::u32_at(section, at) else { continue };
@@ -162,12 +162,26 @@ pub(crate) fn read(section: &[u8], from: usize, title: &str) -> Result<Scene, Im
         if count == 0 || count > MAX_NODES {
             continue;
         }
-        match roots(section, at.saturating_add(4), count) {
+        match roots(section, at.saturating_add(4), count, blocks) {
             Ok(roots) => return Ok(Scene { roots }),
             Err(error) => first = first.or(Some(error)),
         }
     }
-    Err(first.unwrap_or_else(|| other_version(from, title)))
+    Err(first.map_or_else(|| other_version(from, title), |error| named(error, title)))
+}
+
+/// The same refusal with the file's own title on the end of it.
+///
+/// A tree that cannot be proved is either a wrong candidate or another version, and the person
+/// holding the file can only act on the second — so the title travels with the sentence.
+fn named(error: ImportError, title: &str) -> ImportError {
+    match error {
+        ImportError::K3 { offset, reason } if !reason.contains("7.6") => ImportError::K3 {
+            offset,
+            reason: format!("{reason} (this build reads the 7.6 layout; the file's own title is «{title}»)"),
+        },
+        other => other,
+    }
 }
 
 /// The sentence a file of another version gets: the title it carries, named, and what a reader can
@@ -186,11 +200,11 @@ pub(crate) fn other_version(offset: usize, title: &str) -> ImportError {
 }
 
 /// The `count` nodes that start at `at` and must end at the end of the section.
-fn roots(section: &[u8], at: usize, count: usize) -> Result<Vec<Node>, ImportError> {
+fn roots(section: &[u8], at: usize, count: usize, blocks: &[super::Block]) -> Result<Vec<Node>, ImportError> {
     let mut nodes = Vec::with_capacity(count.min(MAX_NODES));
     let mut cursor = at;
     for _ in 0..count {
-        let (node, end) = read_node(section, cursor, 0)?;
+        let (node, end) = read_node(section, cursor, 0, blocks)?;
         nodes.push(node);
         cursor = end;
     }
@@ -201,7 +215,7 @@ fn roots(section: &[u8], at: usize, count: usize) -> Result<Vec<Node>, ImportErr
 }
 
 /// One node, and the byte after it.
-fn read_node(section: &[u8], at: usize, depth: usize) -> Result<(Node, usize), ImportError> {
+fn read_node(section: &[u8], at: usize, depth: usize, blocks: &[super::Block]) -> Result<(Node, usize), ImportError> {
     if depth > MAX_DEPTH {
         return Err(malformed(at, "the scene tree nests deeper than this build reads"));
     }
@@ -217,16 +231,16 @@ fn read_node(section: &[u8], at: usize, depth: usize) -> Result<(Node, usize), I
         return Err(malformed(at, format!("a node of {size} bytes runs past the end of section 6")));
     }
     let kind = match kind {
-        6 => instance(section, at, start, end)?,
+        6 => instance(section, at, start, end, blocks)?,
         2 => line(section, at, start, end)?,
-        7 | 14 => group(section, start, end, kind == 14, depth)?,
+        7 | 14 => group(section, start, end, kind == 14, depth, blocks)?,
         other => return Err(malformed(at, format!("a scene node of type {other} is not read by this build"))),
     };
     Ok((Node { offset: at, kind }, end))
 }
 
 /// A type-6 node: its suffix is at the end, so the matrix is found from the end.
-fn instance(section: &[u8], at: usize, start: usize, end: usize) -> Result<Kind, ImportError> {
+fn instance(section: &[u8], at: usize, start: usize, end: usize, blocks: &[super::Block]) -> Result<Kind, ImportError> {
     let matrix_at = end.checked_sub(MATRIX_FROM_END).ok_or_else(|| malformed(at, "a type 6 node is too short"))?;
     if matrix_at < start {
         return Err(malformed(at, "a type 6 node's suffix begins before its payload"));
@@ -245,6 +259,23 @@ fn instance(section: &[u8], at: usize, start: usize, end: usize) -> Result<Kind,
     }
     let block = bytes::u32_at(section, matrix_at.saturating_add(180))
         .ok_or_else(|| malformed(matrix_at.saturating_add(180), "an instance's block index is missing"))?;
+    // A leaf is proved by the prototype it names: the index must be one the pool holds, and the
+    // code beside it must be the one the pool computes for that block. Without this a group whose
+    // matrix was chosen wrongly parses into leaves that look right and name nothing — which is how a
+    // 7.4 tree produced prototype 268 out of a pool of 192.
+    let Some(held) = blocks.get(block as usize) else {
+        return Err(malformed(
+            matrix_at.saturating_add(180),
+            format!("an instance names prototype {block} and the geometry holds {}", blocks.len()),
+        ));
+    };
+    let expected = 0x8000 | held.highest_id().saturating_add(1);
+    if code != expected {
+        return Err(malformed(
+            matrix_at.saturating_add(130),
+            format!("an instance writes code 0x{code:04x} for prototype {block}, which is 0x{expected:04x}"),
+        ));
+    }
     Ok(Kind::Instance { block, matrix, local_box, code })
 }
 
@@ -293,7 +324,14 @@ fn matrix_at_offset(section: &[u8], at: usize) -> Result<[f64; 16], ImportError>
 }
 
 /// A type-7 or type-14 node: its matrix sits after a prefix, so the prefix is searched.
-fn group(section: &[u8], start: usize, end: usize, panel: bool, depth: usize) -> Result<Kind, ImportError> {
+fn group(
+    section: &[u8],
+    start: usize,
+    end: usize,
+    panel: bool,
+    depth: usize,
+    blocks: &[super::Block],
+) -> Result<Kind, ImportError> {
     let pattern = 1.0f64.to_le_bytes();
     let mut cursor = start.saturating_add(120);
     let mut fault = None;
@@ -303,7 +341,7 @@ fn group(section: &[u8], start: usize, end: usize, panel: bool, depth: usize) ->
         if matrix_at < start {
             continue;
         }
-        match group_with(section, matrix_at, end, panel, depth) {
+        match group_with(section, matrix_at, end, panel, depth, blocks) {
             Ok(kind) => return Ok(kind),
             Err(error) => fault = fault.or(Some(error)),
         }
@@ -312,7 +350,14 @@ fn group(section: &[u8], start: usize, end: usize, panel: bool, depth: usize) ->
 }
 
 /// A group whose matrix is at `matrix_at`, proved by its children filling the node exactly.
-fn group_with(section: &[u8], matrix_at: usize, end: usize, panel: bool, depth: usize) -> Result<Kind, ImportError> {
+fn group_with(
+    section: &[u8],
+    matrix_at: usize,
+    end: usize,
+    panel: bool,
+    depth: usize,
+    blocks: &[super::Block],
+) -> Result<Kind, ImportError> {
     let matrix = matrix_at_offset(section, matrix_at)?;
     let count_at = matrix_at.saturating_add(GROUP_CHILDREN);
     let count =
@@ -331,7 +376,7 @@ fn group_with(section: &[u8], matrix_at: usize, end: usize, panel: bool, depth: 
     let mut children = Vec::with_capacity(count.min(MAX_NODES));
     let mut cursor = matrix_at.saturating_add(GROUP_CHILDREN_START);
     for _ in 0..count {
-        let (child, next) = read_node(section, cursor, depth.saturating_add(1))?;
+        let (child, next) = read_node(section, cursor, depth.saturating_add(1), blocks)?;
         children.push(child);
         cursor = next;
     }

@@ -130,7 +130,7 @@ pub fn read(bytes: &[u8]) -> Result<Project, ImportError> {
     let scene = container.scene()?;
     let pool = pool::locate(scene)?;
     let elements = element::read(scene);
-    let tree = scene::read(scene, pool.span.end, container.title())?;
+    let tree = scene::read(scene, pool.span.end, container.title(), &pool.blocks)?;
     Ok(Project {
         world_box: container.world_box(),
         title: container.title().to_owned(),
