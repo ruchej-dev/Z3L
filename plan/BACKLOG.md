@@ -401,6 +401,66 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    whose runner record is missing is refused with both names; a new prototype is authored from
    the window and used without a code change; `cargo xtask ci` is green.
   `files: docs/domain/prototypes.md,docs/domain/classes.md,crates/model/src/class.rs,crates/catalog/src`
+- `[ ]` **K9** a K3 project opens in Z3L: its mesh objects as bodies, its boards as panels, its guides as paths
+  Why: The owner's request, 2026-12-04: a maker arrives from K3-Mebel and cannot retype a
+   cabinet. A K3 file is a binary project — project and scene data, the factory's defaults and
+   the 3D objects as meshes — and a research package (2026-12-04, outside the tree; read into
+   `plan/notes/K9.md`) establishes the grammar of the observed dialect, K3 7.6.1289, on three
+   sample projects: the container and its eight sections, the geometry pool with an exact
+   record length, the local half-edge topology, the mutual seams between sub-meshes, and the
+   scene tree of node types 2, 6, 7 and 14 with world placements — 462 mesh records, 3502 faces
+   and 64 instances recovered with every contour closed, every seam paired and every world box
+   matching the file's own. What it does not decode is everything parametric: panel dimensions,
+   machining, materials, names and UV. The tree already has the pieces a conversion needs:
+   `crates/import` reads an STL or a glTF into `model::Mesh` (H1, ADR 0264),
+   `object.mesh.create`, `panel.create` and `object.path.create` write every object this task
+   can make, and the document keeps a tree of placements — so a converted project becomes a
+   document that is edited, saved and undone like one, and not a viewer.
+  Shape: A reader in `crates/import/src/k3/`, one module per layer of the grammar: the
+   container (header TLV and the eight sections), the pool (block framing and the exact record
+   length — header 14 B, vertices 24 B an item, edges 6 B, edge topology 8 B, faces 4 B,
+   contours 4 B, edge extras 4 B, and a tail of 4 B or 12 + 20·nv), the topology (oriented edge
+   sides, then the face and contour chains), the seams (mutual sides and a union-find weld
+   inside one block), the scene (a leaf suffix at node end − 184, group and panel containers,
+   type-2 lines, and a root stream that ends exactly on section 6), the matrix (a world matrix
+   read as a rigid transform) and the board (a block that is a prism becomes an outline, a
+   thickness and its holes). Every read is bounded before it is made and every counter is
+   capped, so a hostile file is an `ImportError` sentence naming the byte offset — never a
+   panic, an out-of-range slice or an allocation the file did not pay for; a contour that does
+   not close, a seam without its pair or a world box that disagrees with section 2 is a
+   refusal, not a dropped face. The reader answers a neutral `ImportedK3` — welded triangulated
+   bodies, instances (node path, block, world transform), guides, and a count of what it did
+   not understand — and knows no document, no window and no path. Step two is the native part,
+   in the same crate. A placement is rigid and carries no reflection, so a mirrored instance
+   bakes its mirror into its vertices and the world stays as the file has it; a child's
+   placement is the parent's inverse times its own world matrix, and a group's matrix is never
+   multiplied into its leaves, because the file's matrices are already world. A block that is a
+   board becomes a `Panel` — the ring as its outline, the block's own thickness, each through
+   hole a `Contour` cutout in panel-local coordinates — because that is geometry we hold and
+   not a guess at the file's parameters; a block that is not a board stays a body. Type-2 nodes
+   become open paths at their world ends. `app` runs the whole conversion as one `edit_scope`
+   of existing commands, so a project is one undo entry, and `File > Import` picks `.k3` beside
+   the models. Names, materials, UV, machining and the type-14 prefix are counted and written
+   to `plan/debt.md` rather than invented, and the grammar is written down in
+   `docs/domain/k3-file.md` from our own measurements so the next session re-derives no offset.
+  Done: `215.k3` reads as one welded body of 112 triangles, closed (two triangles an edge, no
+   orientation conflict), genus 1, volume 875766.86 mm³ and world box 0…100 mm on every axis; a
+   rotated and a mirrored placement of one block land where the file's matrices put them, and
+   the composed world of a child equals its parent's product within 1 µm. The three samples
+   read with the counts the research measured — 462 mesh records, 3502 faces, 39 blocks, 64
+   instances, every external side paired and no contour open — and a truncated file, a section
+   length past the file end, an unknown tail type and a world box that disagrees are refusals
+   naming the offset that create nothing. A board block imports as a panel with its outline,
+   its thickness and its through holes as cutouts, a block that is not a board imports as a
+   body, a type-2 node becomes an open path at both world ends, and a group becomes a container
+   with its children under it. In the app the file imports into the open document as one undo
+   entry: undo removes every node it made, redo restores them, and the saved scene reopens with
+   the same node and triangle counts and no diagnostic. A test that mutates the fixture's bytes
+   — a header at the section table's limit, a counter at the cap, a seam into a foreign block —
+   gets a sentence and no panic. `plan/debt.md` names what the first stage does not carry
+   (names, materials, UV, machining, an arc fitted from a sampled circle, the type-14 prefix)
+   and `docs/domain/k3-file.md` records the grammar with the offsets the reader's tests check.
+  `files: crates/import/src,app/src/document.rs,app/src/file_picker.rs,docs/domain,plan/debt.md`
 
 ## Done
 

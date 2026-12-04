@@ -83,3 +83,18 @@ this file only when a task touches the question.
   is. Its `host` also names a container class because that is all the registry can say today, while
   K3 attaches it to a panel, a profile or a niche — the `attachment` trait of O31 would say that
   instead. Confirm which shape prices and checks a rail before a build reports one.
+
+- A K3 project: does `File > Import` add it to the open document as a model does (one undo entry,
+  the document keeps what was there), or is it `File > Open`, which replaces the document and asks to
+  save first? The import path is cheaper and stays undoable; the open path is what a maker holding a
+  project file reaches for, and it would have to answer for the scene file's own settings (K9).
+- The K3 research samples are the owner's own projects, and the reader's regression test needs one in
+  the tree: may `215.k3` (69 KB, a cube with a 40 mm through hole, the smallest) be committed as a
+  test fixture, with `214.k3` and `Накладная.k3` read from a path outside the tree? A committed
+  fixture is what lets the gate check the reader; a file kept outside is only checked on the machine
+  that has it (K9).
+- An imported board is a solid in the file and a panel in the document: stage one rebuilds it as our
+  panel — the block's ring as the outline, the block's own thickness, each through hole a `Contour`
+  cutout, the session's first board as the material — or keeps every block a mesh body and defers
+  panels to a second task? Rebuilding is what makes a converted cabinet editable, and it is also a
+  material the file never named (K9).
