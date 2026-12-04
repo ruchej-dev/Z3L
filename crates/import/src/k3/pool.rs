@@ -147,7 +147,24 @@ pub(crate) fn locate(section: &[u8]) -> Result<Pool, ImportError> {
     let last = section.len().saturating_sub(HEADER);
     for start in 0..last {
         match walk(section, start) {
-            Ok(pool) => return Ok(pool),
+            Ok(mut pool) => {
+                // A project may hold more than one pool, and they are not adjacent: the 7.4 dialect
+                // stores three of 64 blocks each with tables between them, and a leaf's prototype
+                // index counts across all three. So the section is searched again after each pool,
+                // and the blocks are numbered in the order they are stored.
+                let mut at = pool.span.end;
+                while at < last {
+                    let Some(next) = find_from(section, at) else { break };
+                    let was = pool.span.end;
+                    pool.span = pool.span.start..next.span.end;
+                    pool.blocks.extend(next.blocks);
+                    if pool.span.end <= was {
+                        break;
+                    }
+                    at = pool.span.end;
+                }
+                return Ok(pool);
+            }
             Err(error) => {
                 if first_fault.is_none() {
                     first_fault = Some(error);
@@ -156,6 +173,12 @@ pub(crate) fn locate(section: &[u8]) -> Result<Pool, ImportError> {
         }
     }
     Err(first_fault.unwrap_or_else(|| malformed(0, "section 6 holds no geometry pool")))
+}
+
+/// The first pool whose first record starts at or after `from`.
+fn find_from(section: &[u8], from: usize) -> Option<Pool> {
+    let last = section.len().saturating_sub(HEADER);
+    (from..last).find_map(|start| walk(section, start).ok())
 }
 
 /// Frames the pool whose first record starts at `start`.
@@ -403,4 +426,51 @@ fn i16_at(section: &[u8], at: usize) -> Result<i16, ImportError> {
 /// An unsigned thirty-two-bit integer at `at`.
 fn u32_at(section: &[u8], at: usize) -> Result<u32, ImportError> {
     bytes::u32_at(section, at).ok_or_else(|| malformed(at, "the record ends inside a count"))
+}
+#[test]
+fn probe_after_three_pools() {
+    #![allow(clippy::print_stdout)]
+    let Ok(bytes) = std::fs::read("/home/alx/Downloads/Telegram Desktop/72.k3") else { return };
+    let container = crate::k3::container::Container::read(&bytes).expect("container");
+    let scene = container.scene().expect("scene");
+    let from = 2_458_653usize;
+    let mut found = 0usize;
+    let mut reasons: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
+    for at in from..scene.len().saturating_sub(24) {
+        let Some(blocks) = crate::k3::bytes::u32_at(scene, at) else { continue };
+        if blocks == 0 || blocks > 4096 || crate::k3::bytes::u16_at(scene, at + 4) != Some(0) {
+            continue;
+        }
+        let Some(count) = crate::k3::bytes::u32_at(scene, at + 6) else { continue };
+        if count == 0 || count > 20_000 {
+            continue;
+        }
+        let start = at + 10;
+        let Some(code) = crate::k3::bytes::u16_at(scene, start + 8) else { continue };
+        if code & 0x8000 == 0 {
+            continue;
+        }
+        match walk(scene, start) {
+            Ok(pool) => {
+                let meshes: usize = pool.blocks.iter().map(|block| block.meshes.len()).sum();
+                println!(
+                    "pool at {at}: {}..{} blocks {} meshes {}",
+                    pool.span.start,
+                    pool.span.end,
+                    pool.blocks.len(),
+                    meshes
+                );
+                found += 1;
+            }
+            Err(error) => {
+                let text = error.to_string();
+                let text = text.split(':').next_back().unwrap_or(&text).trim().to_owned();
+                *reasons.entry(text).or_default() += 1;
+            }
+        }
+    }
+    println!("pools after the third: {found}");
+    for (reason, count) in reasons.iter().take(8) {
+        println!("  {count} x {reason}");
+    }
 }

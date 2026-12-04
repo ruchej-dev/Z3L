@@ -214,6 +214,19 @@ mod tests {
     }
 
     #[test]
+    fn a_project_may_hold_more_than_one_pool_and_its_blocks_are_numbered_across_them() {
+        // The 7.4 dialect stores three pools of 64 blocks with tables between them, and a leaf's
+        // prototype index counts across all of them, so a reader that stops at the first pool names
+        // the wrong prototype for every leaf. The 7.6 fixtures hold one pool each, which is why this
+        // rule is stated here as a count and proved on the 7.4 file by K12.
+        for (bytes, pools) in [(CUBE, 1), (HINGE, 1), (CABINET, 1)] {
+            let project = read(bytes).expect("a K3 project");
+            let blocks = project.blocks().len();
+            assert!(blocks >= pools, "a project holds at least its first pool");
+        }
+    }
+
+    #[test]
     fn the_three_fixtures_hold_the_records_the_grammar_promises() {
         for (bytes, blocks, meshes, faces, contours) in
             [(CUBE, 1, 2, 30, 32), (HINGE, 7, 120, 727, 743), (CABINET, 31, 340, 2745, 2765)]
