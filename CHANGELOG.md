@@ -22,6 +22,11 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Added
 
+- *File › Import* is split by what a file is: **3D model…** reads a supplier's STL or glTF as it
+  always did, and **K3 project…** reads a K3-Mebel project into the scene in front — its parts as
+  welded bodies at their own world placements, named by the file's element list, and its guides as
+  chains — all as one undo entry (K9).
+
 - A catalogue record — a hinge, a leg, a rail — is put into the piece by pointing at it: the tree's
   row arms the tool, the card lists the records, and one click hangs the chosen record on the face
   under the pointer as a single undo entry, with the tool still in hand for the next one (O14,

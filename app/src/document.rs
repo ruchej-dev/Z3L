@@ -30,6 +30,7 @@ use engine::{
     CATALOGUE_INSERT_ID, CatalogueInsert, MeshVertexMove, MeshVerticesMove, NodeDeleteMany, NodePlacement,
     NodePlacementSetMany, Session,
 };
+use geom::{DQuat, DVec3};
 use kernel_truck::TruckKernel;
 use mesh::{EvaluationCache, object_mesh};
 use model::{ClassCode, CornerMove, Geometry, Id, NodeQuery, Placement, Project, Revision, StructuralKind};
@@ -865,6 +866,68 @@ impl Document {
         }
         // The scope closes with the whole import in it, and the objects it made are what the person
         // is looking at: a selected object is what the card, the gizmos and the next gesture act on.
+        self.session.end_edit();
+        self.editor.select_nodes(created.clone());
+        self.refresh()?;
+        Ok(created.len())
+    }
+
+    /// Imports a K3-Mebel project into this scene, in one undo entry.
+    ///
+    /// The file's own reader answers what it proved — one welded body per prototype, one placement
+    /// per leaf, the guides, and the element list the parts are named by — and the shell turns that
+    /// into the document's objects with the commands that already exist: one `object.mesh.create`
+    /// per placed body and one `object.path.create` per guide, all inside one edit scope, so a
+    /// whole cabinet is one undo step. The file is read before the document is touched, so a project
+    /// the reader refuses leaves the scene exactly as it was ([ADR 0264] is the model reader's own
+    /// decision about a supplier's part; a K3 project is the shop's own work).
+    ///
+    /// A part the document's model cannot hold yet — the machining, the material, the UV — is not
+    /// invented: the reader counts it and the shell says how many things it placed.
+    pub(crate) fn import_project(&mut self, path: &Path) -> Result<usize, String> {
+        let bytes = std::fs::read(path).map_err(|error| format!("{}: {error}", path.display()))?;
+        if !import::k3::starts(&bytes) {
+            return Err(format!("{}: the file is not a K3 project", path.display()));
+        }
+        let project = import::k3::read(&bytes).map_err(|error| error.to_string())?;
+        let plan = project.plan().map_err(|error| error.to_string())?;
+        let parent = self.editor.creation_target(self.session.project());
+        let scope = self.session.edit_scope();
+        let mut created = Vec::new();
+        for node in &plan.nodes {
+            let params = engine::ObjectMeshCreate {
+                parent,
+                name: node.name.clone(),
+                positions: node.mesh.positions().to_vec(),
+                faces: node.mesh.faces().to_vec(),
+                placement: node.placement,
+            };
+            let params = serde_json::to_value(params).map_err(|error| error.to_string())?;
+            let outcome = self
+                .session
+                .dispatch_in(scope, engine::OBJECT_MESH_CREATE_ID, &params)
+                .map_err(|error| error.to_string())?;
+            if let Some(id) = outcome.created_id() {
+                created.push(id);
+            }
+        }
+        for guide in &plan.guides {
+            let Some(path_of_guide) = guide_path(guide) else { continue };
+            let params = engine::ObjectPathCreate {
+                parent,
+                name: guide.name.clone(),
+                path: path_of_guide.0,
+                placement: path_of_guide.1,
+            };
+            let params = serde_json::to_value(params).map_err(|error| error.to_string())?;
+            let outcome = self
+                .session
+                .dispatch_in(scope, engine::OBJECT_PATH_CREATE_ID, &params)
+                .map_err(|error| error.to_string())?;
+            if let Some(id) = outcome.created_id() {
+                created.push(id);
+            }
+        }
         self.session.end_edit();
         self.editor.select_nodes(created.clone());
         self.refresh()?;
@@ -5978,6 +6041,27 @@ fn offers_grips(project: &Project, node: Id, active_product: Option<Id>) -> bool
     crate::box_gizmo::is_box(project, node)
 }
 
+/// A K3 guide line as the document draws a chain: an open path on the line's own plane.
+///
+/// The two ends are world millimetres, and the document's path lives in the node's own plane, so the
+/// node stands at the first end with its local +X turned along the line and the path is one segment
+/// of its length. A line of no length is not a chain and is skipped by the caller.
+fn guide_path(guide: &import::k3::Guide) -> Option<(model::Path, Placement)> {
+    let from = DVec3::new(guide.from[0], guide.from[1], guide.from[2]);
+    let to = DVec3::new(guide.to[0], guide.to[1], guide.to[2]);
+    let direction = to - from;
+    let length = direction.length();
+    if !length.is_finite() || length <= 0.0 {
+        return None;
+    }
+    let rotation = DQuat::from_rotation_arc(DVec3::X, direction.normalize());
+    let placement = Placement::new(from, rotation).ok()?;
+    let before = units::Length::from_micrometres((length * 1_000.0).round() as i64);
+    let path =
+        model::Path::polyline(vec![[units::Length::ZERO, units::Length::ZERO], [before, units::Length::ZERO]], false)
+            .ok()?;
+    Some((path, placement))
+}
 #[cfg(test)]
 mod tests {
     #![allow(clippy::expect_used)]

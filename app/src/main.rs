@@ -872,6 +872,9 @@ impl App {
             // A supplier's model joins the scene in front of the person rather than opening a tab:
             // an import is an edit of this document, and undo takes it back like any other.
             PickMode::Model => FileAction::Import(path),
+            // A K3 project is an import too: it lands as an edit of this document in one undo entry,
+            // so the person can take it back, and saving as a scene is what keeps it.
+            PickMode::Project => FileAction::ImportProject(path),
             // The dialog filters by the scene extension but does not append it, so a name typed
             // without one becomes a file the next *Open* can see.
             PickMode::Save => FileAction::Save(scene_file(path)),
@@ -945,9 +948,12 @@ impl App {
         self.tabs.active_mut().last_error = None;
         let recorded = match &action {
             FileAction::Open(path) | FileAction::Save(path) => Some(path.clone()),
-            FileAction::New | FileAction::Pick(_) | FileAction::Import(_) | FileAction::Close | FileAction::Quit => {
-                None
-            }
+            FileAction::New
+            | FileAction::Pick(_)
+            | FileAction::Import(_)
+            | FileAction::ImportProject(_)
+            | FileAction::Close
+            | FileAction::Quit => None,
         };
         let result = match action {
             FileAction::New => self.new_tab(),
@@ -956,6 +962,7 @@ impl App {
             // The import is an edit of the scene in front, so it is the active tab's and one undo
             // entry; a file the reader refuses is a sentence in the status bar.
             FileAction::Import(path) => self.tabs.active_mut().import_model(&path).map(|_| ()),
+            FileAction::ImportProject(path) => self.tabs.active_mut().import_project(&path).map(|_| ()),
             // The file manager is asked, not waited for: the window keeps drawing and the answer
             // lands at the next frame boundary (ADR 0182).
             FileAction::Pick(order) => match self.picker.start(ctx, order) {
