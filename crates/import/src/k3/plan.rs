@@ -73,7 +73,18 @@ pub(crate) fn plan(project: &Project) -> Result<Plan, ImportError> {
     let mut nodes = Vec::new();
     for (ordinal, placed) in project.scene().instances().into_iter().enumerate() {
         let body = bodies.get(placed.block as usize).ok_or_else(|| {
-            crate::k3::malformed(0, format!("a leaf names block {} which the pool lacks", placed.block))
+            // A prototype index past the geometry is what a file of another version looks like once
+            // the container has been read: the numbers are numbers, but the layout is not the one
+            // this build was measured on, so the title is the answer and not the index.
+            crate::k3::malformed(
+                0,
+                format!(
+                    "a placed part names prototype {} and this file's geometry holds {} — this build reads the 7.6 layout, and the file's own title is «{}»",
+                    placed.block,
+                    bodies.len(),
+                    project.title()
+                ),
+            )
         })?;
         let rotation = DMat3::from_cols(
             DVec3::new(placed.matrix[0], placed.matrix[4], placed.matrix[8]),

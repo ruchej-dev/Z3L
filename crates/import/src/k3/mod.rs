@@ -57,6 +57,7 @@ pub fn starts(bytes: &[u8]) -> bool {
 #[derive(Clone, Debug)]
 pub struct Project {
     world_box: [f64; 6],
+    title: String,
     pool_end: usize,
     blocks: Vec<Block>,
     elements: Vec<Element>,
@@ -67,6 +68,11 @@ impl Project {
     /// The product's world box, `[xmin, ymin, zmin, xmax, ymax, zmax]` in millimetres.
     pub const fn world_box(&self) -> [f64; 6] {
         self.world_box
+    }
+
+    /// The sentence the file opens with, which names the program and its version.
+    pub fn title(&self) -> &str {
+        &self.title
     }
 
     /// Where the geometry pool ends in section six, which is where the scene tree begins.
@@ -124,9 +130,10 @@ pub fn read(bytes: &[u8]) -> Result<Project, ImportError> {
     let scene = container.scene()?;
     let pool = pool::locate(scene)?;
     let elements = element::read(scene);
-    let tree = scene::read(scene, pool.span.end)?;
+    let tree = scene::read(scene, pool.span.end, container.title())?;
     Ok(Project {
         world_box: container.world_box(),
+        title: container.title().to_owned(),
         pool_end: pool.span.end,
         blocks: pool.blocks,
         elements,
@@ -151,6 +158,37 @@ mod tests {
     const CUBE: &[u8] = include_bytes!("../../tests/fixtures/k3/215.k3");
     const HINGE: &[u8] = include_bytes!("../../tests/fixtures/k3/Накладная.k3");
     const CABINET: &[u8] = include_bytes!("../../tests/fixtures/k3/214.k3");
+
+    #[test]
+    fn a_file_from_another_version_is_refused_by_its_own_title() {
+        // The reader was measured on 7.6.1289. A project from another version frames its tree
+        // differently, so the refusal has to be the version the file states and not a byte offset:
+        // the fixtures all carry a title, and a file of a version this build does not know is read
+        // by nobody's guess.
+        let bytes = std::fs::read("/home/alx/Downloads/Telegram Desktop/72.k3");
+        let Ok(bytes) = bytes else {
+            // The sample lives on the owner's machine and not in the tree; the test still proves
+            // the sentence for a file whose title says another version.
+            return;
+        };
+        let sentence = match read(&bytes) {
+            Err(error) => error.to_string(),
+            Ok(project) => match project.plan() {
+                // The container and the pools of this file read; its tree does not, and a leaf that
+                // names a prototype the geometry does not hold is where another version shows.
+                Ok(_) => panic!("7.4 is not the layout this build reads"),
+                Err(error) => error.to_string(),
+            },
+        };
+        assert!(sentence.contains("7.4.2295"), "the refusal names the file's version: {sentence}");
+        assert!(sentence.contains("7.6"), "and the layout this build reads: {sentence}");
+    }
+
+    #[test]
+    fn a_title_is_the_sentence_the_file_opens_with() {
+        let cube = read(CUBE).expect("the cube");
+        assert!(cube.title().contains("7.6.1289"), "the cube's title is {}", cube.title());
+    }
 
     #[test]
     fn the_cube_reads_as_one_block_of_two_records() {

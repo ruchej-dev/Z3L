@@ -18,6 +18,24 @@ day in this program starts from the shop's own work. What the file does **not** 
 prove is everything a shop would edit next: the panel's machining, the material of a board, the UV
 map. Those are counted and refused rather than guessed.
 
+## Versions
+
+A K3 file states its version in exactly one place: the title sentence in the header, in CP1251, as
+`sentence … Версия 7.6.1289 1 июня 2021г.`. The header's version byte is not it — every sample
+carries `01`. The numbers in this document, and every test behind them, were measured on
+**7.6.1289 (1 June 2021)**.
+
+A file from another version is a different dialect, and the difference is not cosmetic. Measured on
+a 7.4.2295 project (July 2020): the container, the eight sections and the geometry all read — three
+prototype pools of 64 blocks each — but the scene tree does not. The root stream that satisfies "the
+nodes end on the end of section six" holds 43 nodes instead of one, and the placed instances name
+prototypes 268, 322 and 359 where the pools hold 192. So a 7.4 project is **refused today**, and the
+refusal names the title the file carries rather than a byte offset that means nothing to the person
+holding it (K12).
+
+Reading a second dialect means a layout table keyed by the version the title states, and one set of
+constants per layout — never a second copy of the reader.
+
 ## Container
 
 ```text

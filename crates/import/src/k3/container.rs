@@ -45,6 +45,7 @@ pub(crate) struct Container<'a> {
     data: &'a [u8],
     sections: [Option<Range<usize>>; SECTIONS],
     world_box: [f64; 6],
+    title: String,
 }
 
 impl<'a> Container<'a> {
@@ -61,6 +62,9 @@ impl<'a> Container<'a> {
         }
         let title_length =
             bytes::u8_at(data, 9).ok_or_else(|| malformed(9, "the file ends before its title length"))?;
+        // The title is the only place the program writes its own version, and a file from another
+        // version is the one refusal a person cannot work out from a byte offset.
+        let title = container_title(data, title_length);
         let mut at = 10usize
             .checked_add(usize::from(title_length))
             .ok_or_else(|| malformed(10, "the title length overflows the file"))?;
@@ -69,12 +73,17 @@ impl<'a> Container<'a> {
         let sections = section_table(data, table)?;
         let world = sections[WORLD_SECTION].clone().ok_or_else(|| malformed(table_end, "section 2 is missing"))?;
         let world_box = read_world_box(data, world.start)?;
-        Ok(Self { data, sections, world_box })
+        Ok(Self { data, sections, world_box, title })
     }
 
     /// The product's world box, `[xmin, ymin, zmin, xmax, ymax, zmax]` in millimetres.
     pub(crate) const fn world_box(&self) -> [f64; 6] {
         self.world_box
+    }
+
+    /// The title the file opens with — the sentence the program wrote, its version included.
+    pub(crate) fn title(&self) -> &str {
+        &self.title
     }
 
     /// The bytes a section holds, when the table names one.
@@ -87,6 +96,15 @@ impl<'a> Container<'a> {
     pub(crate) fn scene(&self) -> Result<&'a [u8], ImportError> {
         self.section(SCENE_SECTION).ok_or_else(|| malformed(0, "section 6 is missing"))
     }
+}
+
+/// The title bytes, decoded from CP1251 up to their terminator.
+fn container_title(data: &[u8], length: u8) -> String {
+    let start = 10usize;
+    let end = start.saturating_add(usize::from(length)).min(data.len());
+    let raw = data.get(start..end).unwrap_or_default();
+    let text = raw.split(|byte| *byte == 0).next().unwrap_or_default();
+    crate::k3::element::decode_cp1251(text)
 }
 
 /// Walks the header's TLV records and answers the section table's value.

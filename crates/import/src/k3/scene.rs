@@ -154,7 +154,7 @@ pub struct Counts {
 /// the section, and a count that a nested group also happens to answer is not a root stream. The
 /// first position whose stream accounts for the section wins, and a file whose tree cannot be found
 /// is refused rather than imported as a pile of unplaced bodies.
-pub(crate) fn read(section: &[u8], from: usize) -> Result<Scene, ImportError> {
+pub(crate) fn read(section: &[u8], from: usize, title: &str) -> Result<Scene, ImportError> {
     let mut first: Option<ImportError> = None;
     for at in from..section.len().saturating_sub(4) {
         let Some(count) = bytes::u32_at(section, at) else { continue };
@@ -167,7 +167,22 @@ pub(crate) fn read(section: &[u8], from: usize) -> Result<Scene, ImportError> {
             Err(error) => first = first.or(Some(error)),
         }
     }
-    Err(first.unwrap_or_else(|| malformed(from, "section 6 holds no scene tree")))
+    Err(first.unwrap_or_else(|| other_version(from, title)))
+}
+
+/// The sentence a file of another version gets: the title it carries, named, and what a reader can
+/// do about it.
+///
+/// K3 writes its own version into the title and nothing else states it. The three fixtures this
+/// build was measured on are 7.6.1289; a project from another version frames its tree differently,
+/// and reading it as 7.6 turns into a byte offset that means nothing to the person holding the file.
+pub(crate) fn other_version(offset: usize, title: &str) -> ImportError {
+    malformed(
+        offset,
+        format!(
+            "this build reads the 7.6 layout of a K3 project and cannot find the scene tree of this one; the file's own title is «{title}»"
+        ),
+    )
 }
 
 /// The `count` nodes that start at `at` and must end at the end of the section.
