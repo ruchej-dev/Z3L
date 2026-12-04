@@ -601,6 +601,52 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    `ItemId` and reopens with the same thickness on a machine whose directory is empty; `cargo
    xtask ci` is green.
   `files: crates/catalog/src/starter.rs,crates/catalog/src/catalogue.rs,crates/catalog/src/view.rs,crates/engine/src/session.rs,crates/model/src/ids.rs,app/src/settings_store.rs`
+- `[ ]` **D8** a panel's thickness is authored directly as well as through its material, and the card is the mode
+  Why: The owner's decision, 2026-12-04, refining the panel's authoring: a panel must be
+   creatable **by thickness** as well as by material, because a board's thickness is the thing
+   a workshop knows first — 16 mm of chipboard is a sentence before "which decor" is one, and a
+   project converted from another program names a thickness and nothing else. Today the card
+   shows thickness as information read from the material's record and offers no way to author
+   it: `Panel::last_known_thickness` is written only by `panel.material.set`, and no command
+   sets a thickness directly. The model is already the right shape — `Panel.material` is an
+   `Option<ItemId>` and the thickness is stored beside it — so what is missing is the mode, its
+   two commands, its field and the rules between the two.
+  Shape: One truth, two ways to author it. **The panel stores its thickness**; a material, when
+   one is named, is what the board is made of and what it costs, and its record no longer *is*
+   the number. A new command `panel.thickness.set { panel, thickness }` writes the stored
+   thickness, validated by the same bounds the constructor uses (§4.4's rule that a number has
+   both ends written first); `panel.material.set` keeps doing what it does — naming the board —
+   and, exactly as today, takes the thickness from the record when it lands, so a maker who
+   picks 18 mm chipboard gets an 18 mm board without typing it. **The card carries the mode**,
+   and the owner's control is a checkbox «По толщине» beside the thickness field: unchecked,
+   the material row is the one that takes input and the thickness row is the read-only number
+   it yields; checked, the thickness row is editable and the material row is disabled, showing
+   what it holds and affecting nothing about the size. The checkbox is the mode and the
+   document keeps no mode field: the mode is the one the last write used, and the card opens
+   with «По толщине» checked exactly when the panel's thickness and its material's disagree,
+   which is the state a file imported by thickness opens in. A thickness equal to the
+   material's is not a mode change and writes nothing. The material is **kept** when the mode
+   flips to thickness — clearing it would take the board's cost, decor and face away from a
+   maker who only wanted 15.8 mm of a 16 mm board — and the card says in one line when the
+   stored thickness and the material's record disagree, the inspector carries the same sentence
+   as a finding (a panel is not refused for it: the board is what the maker says it is, and the
+   material is what it is bought as). Both writes are one undo entry each through the session's
+   own id; the card's fields go through the shared scrub (ADR 0092) and the mode is drawn by
+   the card, not by a new surface (cargo xtask ui-rules stays satisfied). The import half is
+   K9's: a K3 board becomes a panel written by thickness with no material, which is why O36
+   stops being a blocker and becomes what it was meant to be — a plain board a workshop can
+   *name* when it wants one.
+  Done: A test creates a panel with a material and reads an 18 mm thickness, then writes 15.8
+   mm through `panel.thickness.set` and the panel is 15.8 mm with its mesh, its holes and its
+   parts row following, while the material stays named and the parts table shows the board's
+   material beside the stored thickness; the card opens with «По толщине» checked for that
+   panel and with it unchecked for a panel whose two numbers agree. A thickness outside the
+   panel's bounds is refused with the number's ends named, and no revision moves. A panel
+   imported by thickness (K9) opens in the same state and its material row is disabled and
+   empty. The checkbox is one atom of the panel card and no new overlay host appears (`cargo
+   xtask ui-rules`), the two modes are told apart by a person in one look (the card's own
+   review note says which run was used), and `cargo xtask ci` is green.
+  `files: crates/engine/src/panel_cmds/panel.rs,crates/model/src/panel/mod.rs,crates/ui/src/panel_card.rs,crates/ui/src/scrub.rs,crates/engine/src/inspect.rs`
 
 ## Done
 
