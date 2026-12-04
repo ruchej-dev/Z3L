@@ -213,6 +213,20 @@ instance's vertices, because a placement is rigid.
 Lines are world points already, and are guides rather than bodies: nothing is drilled or extruded
 from them without a decision of the maker's.
 
+## Reading the tree
+
+The tree is found by trying: the file's roots must end exactly on the end of section six, and the
+count in front of them may also be a nested group's child count, so the first position whose stream
+accounts for the whole section is the one. A type-6 node is read from its end — the fixed 184-byte
+suffix — and a group is read from its matrix, which is found by its last row `[0, 0, 0, 1]` and then
+proved by exactly `child_count` nodes filling the rest of the group. A node of a type this build does
+not know, and a group whose children do not reach its end, are refusals.
+
+The box a leaf states beside its matrix is the *prototype's* box, not the part's: the hinge carries
+one that is seven millimetres wider than the plate it draws. So a world box is measured from the
+triangulated bodies and their placements, never from those local boxes — which is also the check the
+research used to prove the tree.
+
 ## From a solid to a panel
 
 A panel is a type-14 container whose children are the bodies of one board — the blank, its bands and

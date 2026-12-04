@@ -27,6 +27,7 @@ pub(crate) mod container;
 pub(crate) mod element;
 pub(crate) mod face;
 pub(crate) mod pool;
+pub(crate) mod scene;
 pub(crate) mod topology;
 
 use crate::error::ImportError;
@@ -34,6 +35,7 @@ use crate::error::ImportError;
 pub use body::Body;
 pub use element::Element;
 pub use pool::{Block, MeshRecord};
+pub use scene::{Counts, Kind, Node, Scene};
 
 /// The extension a shell's file manager filters K3 projects by, without the dot.
 pub const EXTENSIONS: &[&str] = &["k3"];
@@ -56,6 +58,7 @@ pub struct Project {
     pool_end: usize,
     blocks: Vec<Block>,
     elements: Vec<Element>,
+    scene: Scene,
 }
 
 impl Project {
@@ -67,6 +70,11 @@ impl Project {
     /// Where the geometry pool ends in section six, which is where the scene tree begins.
     pub const fn pool_end(&self) -> usize {
         self.pool_end
+    }
+
+    /// The scene tree: what each prototype is placed as, and the guides beside it.
+    pub const fn scene(&self) -> &Scene {
+        &self.scene
     }
 
     /// The prototype blocks, in storage order.
@@ -104,7 +112,14 @@ pub fn read(bytes: &[u8]) -> Result<Project, ImportError> {
     let scene = container.scene()?;
     let pool = pool::locate(scene)?;
     let elements = element::read(scene);
-    Ok(Project { world_box: container.world_box(), pool_end: pool.span.end, blocks: pool.blocks, elements })
+    let tree = scene::read(scene, pool.span.end)?;
+    Ok(Project {
+        world_box: container.world_box(),
+        pool_end: pool.span.end,
+        blocks: pool.blocks,
+        elements,
+        scene: tree,
+    })
 }
 
 /// One reason a K3 project is not shaped the way its own grammar says.
@@ -231,6 +246,83 @@ mod tests {
             at[1].micrometres() as f64 / 1_000.0,
             at[2].micrometres() as f64 / 1_000.0,
         )
+    }
+
+    #[test]
+    fn the_tree_places_every_prototype_and_its_guides() {
+        let cube = read(CUBE).expect("the cube");
+        assert_eq!(cube.scene().roots.len(), 1, "the cube has one root");
+        assert_eq!(
+            cube.scene().counts(),
+            Counts { instances: 1, lines: 0, groups: 0, panels: 0 },
+            "one placed prototype and nothing else"
+        );
+        let placed = cube.scene().instances()[0].clone();
+        assert_eq!(placed.block, 0);
+        assert_eq!(
+            [placed.matrix[12], placed.matrix[13], placed.matrix[14]],
+            [0.0, 0.0, 0.0],
+            "the cube sits at the origin"
+        );
+
+        let hinge = read(HINGE).expect("the hinge");
+        assert_eq!(hinge.scene().counts(), Counts { instances: 8, lines: 3, groups: 2, panels: 0 });
+
+        let cabinet = read(CABINET).expect("the cabinet");
+        assert_eq!(cabinet.scene().counts(), Counts { instances: 55, lines: 32, groups: 63, panels: 7 });
+        assert_eq!(cabinet.scene().instances().len(), 55, "every leaf names one block");
+    }
+
+    #[test]
+    fn the_placed_boxes_add_up_to_the_box_the_file_states() {
+        for (name, bytes) in [("cube", CUBE), ("hinge", HINGE), ("cabinet", CABINET)] {
+            let project = read(bytes).expect("a K3 project");
+            let stated = project.world_box();
+            let bodies = project.bodies().expect("every block welds");
+            let mut measured =
+                [f64::INFINITY, f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY];
+            // The box the file states is the box of the *surfaces* its placements draw, so it is
+            // measured from the bodies and not from the local box a leaf carries: that one is the
+            // prototype's own and is a little wider than the part on the hinge.
+            for placed in project.scene().instances() {
+                let Some(body) = bodies.get(placed.block as usize) else { continue };
+                for position in body.mesh().positions() {
+                    let world = apply(&placed.matrix, millimetres(position));
+                    for axis in 0..3 {
+                        measured[axis] = measured[axis].min(world[axis]);
+                        measured[axis + 3] = measured[axis + 3].max(world[axis]);
+                    }
+                }
+            }
+            for axis in 0..6 {
+                assert!(
+                    (measured[axis] - stated[axis]).abs() < 0.01,
+                    "{name}: axis {axis} measures {} and the file states {}",
+                    measured[axis],
+                    stated[axis]
+                );
+            }
+        }
+    }
+
+    /// One stored position, as millimetres.
+    fn millimetres(position: &[units::Length; 3]) -> [f64; 3] {
+        [
+            position[0].micrometres() as f64 / 1e3,
+            position[1].micrometres() as f64 / 1e3,
+            position[2].micrometres() as f64 / 1e3,
+        ]
+    }
+
+    /// One point through a row-major world matrix.
+    fn apply(matrix: &[f64; 16], point: [f64; 3]) -> [f64; 3] {
+        let mut out = [0.0f64; 3];
+        for (row, slot) in out.iter_mut().enumerate() {
+            let base = row.saturating_mul(4);
+            *slot =
+                matrix[base] * point[0] + matrix[base + 1] * point[1] + matrix[base + 2] * point[2] + matrix[base + 3];
+        }
+        out
     }
 
     #[test]
