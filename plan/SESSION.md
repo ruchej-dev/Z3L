@@ -1,14 +1,14 @@
 # Session
 
 ```text
-task: K9
-goal: a K3 project opens in Z3L: its mesh objects as bodies, its boards as panels, its guides as paths
+task: K12
+goal: a K3 project is read by the version its own title states, or refused by that name
 
 steps:
   [ ] starting the task
 
-now: the panels: a type-14 board becomes a panel with its outline, thickness and through holes, and the K3 groups stay groups
+now: read all three pools into one project, then re-match a leaf's box and index against them
 blocked: nothing
-run: cargo xtask task K9
-resume: read crates/import/src/k3/plan.rs then docs/domain/k3-file.md › From a solid to a panel
+run: cargo xtask task K12
+resume: read plan/notes/K12.md › Next probes, then crates/import/src/k3/pool.rs › locate
 ```
