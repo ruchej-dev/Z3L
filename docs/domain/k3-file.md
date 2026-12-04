@@ -113,7 +113,9 @@ The chunks that carry meaning for a conversion:
 | `Length` | the fourth parallel array of the same list |
 | `ProtoParams` | recipes as `key=value` strings, keyed by code (`110101`, `111101`) |
 | `ProtoAtNm`, `FixHole`, `Komplekt` | which chunk holds the geometry pool; any of the three may be the one, and the reader takes the pool where the framing proves it, not by the name |
-| `$ProtoInfo`, `$Cinema`, `ObjType`, `PlaceType`, `PriceID`, `FurnType`, `FixID`, `KBID`, `KCID`, `KDID`, `KEID`, `KID` | a factory's own metadata |
+| `$ProtoInfo`, `$Cinema`, `ObjType`, `PlaceType`, `PriceID`, `FixID`, `KBID`, `KCID`, `KDID`, `KEID`, `KID` | a factory's own metadata |
+| `FurnType` | the furniture types the project states, as the classifier's six-digit codes |
+| `ProtoParams` | one parameter recipe per prototype-created object, keyed by its `FurnType` code |
 
 The three size arrays are what makes a name useful: entry `i` of `ElemName` is the part whose size is
 entry `i` of each array. For a cabinet this list is the parts and their edges in storage order — a
@@ -268,6 +270,53 @@ size matches nothing keeps a name built from its block. A banded edge is never a
 
 The match is by size, so it is a guess where two elements are the same size — the element list keeps
 that ambiguity and a wrong name is a defect worth seeing, not one worth hiding behind a default.
+
+## The furniture classifier
+
+The programme states what a furniture element *is* as six digits, and the file carries that
+classifier in two places: the `FurnType` chunk of section six, and the *key* of every recipe in
+`ProtoParams`. The digits are a **base** pair, a **type** pair inside that base and a **form** pair;
+`000000` is the classifier's own "not classified". The bases a conversion meets are
+
+| Base | What it names | Types that matter here |
+|---:|---|---|
+| `01` | a panel | `01` shelf, `02` upright, `03` wall, `04` face-mounted wall, `10` figured worktop |
+| `02` | a profile | none this build classes |
+| `03` | a length of kitchen stock | `01` worktop, `02` cornice, `03` wall panel, `06` bottom profile, `08` plinth |
+| `04` | a bought fitting | `01` handle, `03` runner, `06` hinge and its cup, `08` lifting mechanism, `13` lock, `14` light, `24` an accessory with no family |
+| `05`, `06` | an edge band, a fastener part | none: a band is a panel's property and a fastener is its own domain |
+| `10`–`13` | a product and its carcass | `10|00` a product with no stated kind, `10|01`/`11|01`/`12|01`/`13|01` a carcass, `10|13` sofa, `10|23` chair, `10|33` armchair, and the kitchen appliances `10|14` sink, `10|24` hob, `10|34` extractor, `10|44` refrigerator, `10|15` dishwasher, `10|25` washing machine, `10|55` basin |
+| `20`–`23` | a door system and its leaves | `20|00`–`20|02` a sliding system, `21|00`–`21|02` a sliding leaf, `23|01`–`23|05` a hinged door |
+| `30`, `31` | drawer systems and boxes | `30|00` an extension system, `31|01` a joiner's drawer, `31|02`–`31|07`, `31|10` a bought box |
+| `40` | a railing system | `40|00` a hanging rail |
+| `50` | a facade | `50|01` a solid front; the display, combined and framed fronts are not named here |
+| `51`, `60`–`63`, `70`, `80`, `90` | a decorative element, a facade's parts, a column system, a machining operation, a drawer section | none: a machining run is not a part |
+| `00` | the classifier's own "not classified" | — |
+
+The **form** pair never changes what a thing is: a bent shelf is a shelf, an inset door is a door. So
+a code is looked up by its first four digits, and the table in `crates/import/src/k3/class.rs` has one
+row per base and type. A form pair this build does not know is still the same kind of thing; the form
+is where K3's own detail lives, and a shop's machining reads it, not a class.
+
+The `FurnType` chunk is a **dictionary, not an array**: it holds each type the project uses once, in
+ascending order (eighteen codes for the cabinet sample), and nothing in the file points into it — no
+scene node, no pool block, no element of the list carries its index. So the chunk answers what the
+project says it holds, never what one node is. A node's type is reached in two other ways:
+
+- **A prototype-created object is known by its recipe.** `ProtoParams` keys a recipe by the type code
+  and states the object's own lengths, so a group whose box is those lengths (in any axis order, to a
+  micrometre) *is* an object of that type. The cabinet's carcass group is 300 × 298 × 720 mm and the
+  `110101` recipe is `w=300 d=298 h=720`, so that group is a chipboard carcass and no other reading of
+  the file produces those three numbers. A box that matches two recipes, or none, gets no type rather
+  than the nearest one.
+- **A part is named by the element list**, and the words the list uses are the classifier's own type
+  words: `Полка` is the classifier's shelf, `Стойка` its upright, `Стенка` its wall, `Фасад` its solid
+  front, `Петля` its hinge, `Ручка` its handle. A product's own role words — `Дно`, `Крышка` — are the
+  horizontal panel our registry already lists under that class's aliases, so the class of a named part
+  comes from the classifier and never from a guess about its size.
+
+A code outside the table is not classified: the edge band, the profiles, the fastener parts, the
+machining runs and the niches have no class in this build, and the import counts them.
 
 ## From a solid to a panel
 

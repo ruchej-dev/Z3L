@@ -23,6 +23,7 @@
 
 mod body;
 mod bytes;
+mod class;
 pub(crate) mod container;
 pub(crate) mod element;
 pub(crate) mod face;
@@ -34,6 +35,7 @@ pub(crate) mod topology;
 use crate::error::ImportError;
 
 pub use body::Body;
+pub use class::{FurnType, class_of};
 pub use element::Element;
 pub use plan::{Guide, Plan, Planned};
 pub use pool::{Block, MeshRecord};
@@ -61,6 +63,7 @@ pub struct Project {
     pool_end: usize,
     blocks: Vec<Block>,
     elements: Vec<Element>,
+    furn_types: Vec<FurnType>,
     scene: Scene,
 }
 
@@ -93,6 +96,14 @@ impl Project {
     /// The product's element list: what its parts are called and how big the file says they are.
     pub fn elements(&self) -> &[Element] {
         &self.elements
+    }
+
+    /// The furniture types the project states, with the class this build gives each one.
+    ///
+    /// The chunk is a dictionary of the types the project uses and not a list per element, so this
+    /// answers what the file says the project holds, never what one node is (see [`FurnType`]).
+    pub fn furn_types(&self) -> &[FurnType] {
+        &self.furn_types
     }
 
     /// How many mesh records the file holds.
@@ -137,6 +148,7 @@ pub fn read(bytes: &[u8]) -> Result<Project, ImportError> {
         pool_end: pool.span.end,
         blocks: pool.blocks,
         elements,
+        furn_types: class::read(scene),
         scene: tree,
     })
 }
