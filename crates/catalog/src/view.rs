@@ -32,8 +32,14 @@ pub const CUT_MULTIPLE_SLUG: &str = "cut-multiple";
 pub const LENGTH_SLUG: &str = "length";
 /// The property naming the width of material a blade removes.
 pub const KERF_SLUG: &str = "kerf";
-/// The property naming the diameter a bit cuts with.
+/// The property naming the diameter a bit cuts with, and a fastener's shank.
 pub const DIAMETER_SLUG: &str = "diameter";
+/// The property naming the layout rule a record's fasteners are laid by.
+///
+/// The name of a rule table the package carries — `side-panel-pattern` — never its numbers: a
+/// workshop overrides the pattern in its own table, and the record keeps naming the rule
+/// (`docs/domain/fasteners.md` §2).
+pub const LAYOUT_RULE_SLUG: &str = "layout-rule";
 /// The property naming how deep a tool reaches in one pass.
 pub const CUTTING_LENGTH_SLUG: &str = "cutting-length";
 /// The property naming what a record looks like, as the decor's own name: `oak`, `white`.
