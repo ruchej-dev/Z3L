@@ -1,7 +1,7 @@
 # Fasteners
 
 Status: **discussion draft — the three layers and the two shapes were accepted by the owner on
-2026-12-05; nothing of the connection is implemented and no task is filed for it yet.** Where this
+2026-12-05; nothing of the connection is implemented, and it is filed as K13.** Where this
 file says *measured*, the tree or a run showed it; where it says *proposed*, only the conversation
 did. The class row `50.13` and the domain checks are in the tree (`docs/domain/classes.md` §5.1,
 §7.5); everything built on the connection waits for its own entry.
@@ -187,7 +187,7 @@ should take.
   checks in `classes.md`; the record's rule name, `min-wall` and `engagement` as kind data; the derived
   positions; the purchase line for the one-sided run; and the two refusals `FastenFit` computes — a
   bore with no wall and a fastener longer than the stack.
-- **Next (its own entry, the application):** the connection as a project record, its commands, the
+- **Next (K13, the application):** the connection as a project record, its commands, the
   derived lines, the layout rule per joint, the plug from exposure, the report table, the inspection
   codes.
 - **Later:** the free line; plugs as their own covering record; a workshop's rule overrides beyond the

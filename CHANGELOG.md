@@ -22,6 +22,22 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Added
 
+- A fastener — a screw, a confirmat, a dowel or a biscuit — is a class of its own, «Крепёж», while
+  the cam connector keeps its row and its two bores. The starter ships one fastener record laid by the
+  shop's 32 mm side pattern, and a workshop's own rule table replaces that pitch without a code change
+  (O35, ADR 0260, ADR 0268).
+
+- A fastener the panel cannot hold is a sentence in the inspector instead of a silent line: a bore
+  that leaves less than the workshop's wall beside it, and a screw or a dowel longer than the stack it
+  crosses — the panel's own thickness plus the depth its rule bites into the panel behind, both named
+  in the sentence (O35).
+
+- The order package's `fittings` table now names a run of fasteners beside a classed node: `node_id`
+  is the panel that carries the run, a new `machining_id` column names the record, and the count is
+  derived from the record's own rule, so a shop installing eighteen confirmats is told to buy
+  eighteen. **A reader of `fittings.csv` or `fittings.jsonl` written by an earlier build stops at the
+  new column** and has to read the published table again (O35, ADR 0095, ADR 0150).
+
 - *File › Import* is split by what a file is: **3D model…** reads a supplier's STL or glTF as it
   always did, and **K3 project…** reads a K3-Mebel project into the scene in front — its parts as
   welded bodies at their own world placements, named by the file's element list, and its guides as

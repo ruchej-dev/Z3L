@@ -45,41 +45,6 @@ been reproduced. Taking it moves the line into `## Now` at its place in the work
 name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
-- `[~]` **O35** a fastener is a bought record and a treatment of the panel it crosses, and the domain says where and how far
-  Why: The owner's order of work, 2026-11-30: the directory waits until a domain is described,
-   and its records follow the domain. Fasteners are the next domain, and they are half
-   described today: the *act* exists — `MachiningKind::Fasten` carries a `Fastening { item,
-   span }` over a panel, its positions come from the rule table `system-32-side`, and the holes
-   are derived from the hardware the run names (O10) — while the *thing* has no class at all:
-   `50.05` is a cam connector, a screw and a dowel are nothing, so no inspector finding, no
-   report row and no refusal can say what a line of fasteners is. The pairing is what has to be
-   decided with it: a fastener is never a body — it is a bought record plus a treatment of the
-   panel it crosses — which is exactly where it parts company with fittings that may be
-   instances.
-  Shape: First the checklist, once, in `docs/domain/classes.md`, so the next domain repeats the
-   procedure and not the discussion: a domain is described when (1) its classes carry the
-   traits that are rules, (2) the commands that write it are one undo entry each, (3) the
-   impossible is refused in words, (4) the reports that read it (parts, inspections, the order
-   package) answer without guessing, and (5) its catalogue data — a kind, a property set, a
-   starter record — is thin and comes last. Then the fastener domain itself: the class rows a
-   screw, a dowel and a cam need, approved by the owner row by row, with the traits that are
-   truly rules (a fastener is a fitting — bought, no machining on itself, hosted by a panel —
-   its attachment is a face, an edge or an end, and the coming attachment trait of O31 says
-   which); the refusals the editor owes — a screw longer than the stack it crosses, a dowel in
-   a panel too thin, a fastener on a surface its class does not allow, a run whose pitch passes
-   the panel's edge; and the report rows and sentence an inspector gives. No specification
-   numbers in code: drill diameters, edge distances and pitches stay rule-table data a workshop
-   overrides (ADR 0260). Only when the domain answers does the catalogue carry a kind, a
-   property set and one record per fastener the starter ships.
-  Done: `docs/domain/classes.md` holds the five-point checklist and the fastener rows the owner
-   approved; a test places a line of fasteners through an 18 mm side and an 18 mm shelf, the
-   holes are derived from the run (O10), and the order package lists the fasteners as fittings
-   with their record and price; a screw longer than the stack it crosses is refused in a
-   sentence naming the panels; a dowel in a panel too thin is refused; a fastener whose class
-   forbids that surface is refused — by the attachment trait if it has landed, and the task
-   says so in its note if it has not; a workshop's own rule table replaces the shipped pitch
-   without a code change; `cargo xtask ci` is green.
-  `files: docs/domain/classes.md,crates/model/src/class.rs,crates/model/src/panel/machining.rs,crates/engine/src/inspect.rs,crates/catalog/src/starter.rs,crates/export/src/rows.rs`
 - `[~]` **K9** a K3 project opens in Z3L: its mesh objects as bodies, its boards as panels, its guides as paths
   Why: The owner's request, 2026-12-04: a maker arrives from K3-Mebel and cannot retype a
    cabinet. A K3 file is a binary project — project and scene data, the factory's defaults and
@@ -652,8 +617,74 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    each version's layout is written down in `docs/domain/k3-file.md` §Versions with the numbers
    its tests check. `cargo xtask ci` is green.
   `files: crates/import/src,docs/domain/k3-file.md,crates/import/tests/fixtures/k3`
+- `[ ]` **K13** the connection is the document's own record: the panels a joint joins, its details and the lines it derives
+  Why: O35's domain fixes the shape and stops there (docs/domain/fasteners.md §5, §8): the
+   class row 50.13, the two refusals and the purchase line of a one-sided run are in the tree,
+   while the thing a shop makes — a joint with its connector, its rod and its dowels — has no
+   record at all. A fastener line is authored by hand on a panel's end (O14) and the program
+   never learns the second panel it crosses, so the count, the plug over an exposed bore and
+   the two-sided joint's purchase rows cannot be derived, and deleting a panel leaves the line
+   naming nothing.
+  Shape: The domain's own shape: a project-level record with a stable Id and no Placement of
+   its own (its frame is the surface it is anchored to), naming the panels the joint joins and
+   the surface each contributes, the span or the count, the layout rule of this joint, the
+   per-detail choices and the plug family. One command per act — create from two panel
+   surfaces, edit the rule and a detail, remove — one undo entry each, selectable by id and
+   named by the panels it joins. Lines and bores stay derived (Project::holes, the panel
+   evaluation) and are never stored, so the card shows them and offers the way to the record
+   instead of editing a line (ADR 0150). A deleted panel keeps the record and reports it as a
+   diagnostic (§4.5); copying a pair carries the connection and copying one panel does not. The
+   order package reads the record for its fittings and purchase tables, the rule is a closed
+   table with declared results per joint (ADR 0260) that the workshop's standard overrides, and
+   the inspector carries the four findings the domain names: a bore with no wall, two
+   connections in one stack, a plug over nothing, a record whose panel is gone.
+  Done: A test authors a two-sided joint between an 18 mm shelf and an 18 mm side and asserts
+   that the connection derives the lines and the bores of the parts the rule names, that the
+   derived count reaches the order package as one row per part of the joint, and that moving
+   one panel moves the lines with it. Deleting a panel of the joint leaves the record and
+   reports the diagnostic instead of dropping it, copying the pair carries the connection and
+   copying one panel does not, a workshop's own rule table replaces the shipped pitch with no
+   code change, and save/load and undo/redo keep one record and one history entry per act
+   (schema bump deletes the previous loader, §4.5). cargo xtask ci is green.
+  `files: crates/model/src/project,crates/engine/src/inspect.rs,crates/export/src/rows.rs,crates/ui/src/panel_card.rs,docs/domain/fasteners.md`
 
 ## Done
+
+- `[x]` **O35** a fastener is a bought record and a treatment of the panel it crosses, and the domain says where and how far
+  Why: The owner's order of work, 2026-11-30: the directory waits until a domain is described,
+   and its records follow the domain. Fasteners are the next domain, and they are half
+   described today: the *act* exists — `MachiningKind::Fasten` carries a `Fastening { item,
+   span }` over a panel, its positions come from the rule table `system-32-side`, and the holes
+   are derived from the hardware the run names (O10) — while the *thing* has no class at all:
+   `50.05` is a cam connector, a screw and a dowel are nothing, so no inspector finding, no
+   report row and no refusal can say what a line of fasteners is. The pairing is what has to be
+   decided with it: a fastener is never a body — it is a bought record plus a treatment of the
+   panel it crosses — which is exactly where it parts company with fittings that may be
+   instances.
+  Shape: First the checklist, once, in `docs/domain/classes.md`, so the next domain repeats the
+   procedure and not the discussion: a domain is described when (1) its classes carry the
+   traits that are rules, (2) the commands that write it are one undo entry each, (3) the
+   impossible is refused in words, (4) the reports that read it (parts, inspections, the order
+   package) answer without guessing, and (5) its catalogue data — a kind, a property set, a
+   starter record — is thin and comes last. Then the fastener domain itself: the class rows a
+   screw, a dowel and a cam need, approved by the owner row by row, with the traits that are
+   truly rules (a fastener is a fitting — bought, no machining on itself, hosted by a panel —
+   its attachment is a face, an edge or an end, and the coming attachment trait of O31 says
+   which); the refusals the editor owes — a screw longer than the stack it crosses, a dowel in
+   a panel too thin, a fastener on a surface its class does not allow, a run whose pitch passes
+   the panel's edge; and the report rows and sentence an inspector gives. No specification
+   numbers in code: drill diameters, edge distances and pitches stay rule-table data a workshop
+   overrides (ADR 0260). Only when the domain answers does the catalogue carry a kind, a
+   property set and one record per fastener the starter ships.
+  Done: `docs/domain/classes.md` holds the five-point checklist and the fastener rows the owner
+   approved; a test places a line of fasteners through an 18 mm side and an 18 mm shelf, the
+   holes are derived from the run (O10), and the order package lists the fasteners as fittings
+   with their record and price; a screw longer than the stack it crosses is refused in a
+   sentence naming the panels; a dowel in a panel too thin is refused; a fastener whose class
+   forbids that surface is refused — by the attachment trait if it has landed, and the task
+   says so in its note if it has not; a workshop's own rule table replaces the shipped pitch
+   without a code change; `cargo xtask ci` is green.
+  `files: docs/domain/classes.md,crates/model/src/class.rs,crates/model/src/panel/machining.rs,crates/engine/src/inspect.rs,crates/catalog/src/starter.rs,crates/export/src/rows.rs` — `2ff7c5b`
 
 - `[x]` **X144** the hanging rail's host names a class the registry does not hold
   Why: The hanging rail's host is `10.02`, and no row of the registry carries that code:
