@@ -78,6 +78,12 @@ pub struct BoardView {
     pub color: Option<String>,
     /// The sheet it is bought in, when the record carries one.
     pub sheet: Option<SheetView>,
+    /// Whether the record is the program's own plain board rather than a workshop's row (O36).
+    ///
+    /// A plain board has no decor, no price and no stock, so a card says so in words and a list puts
+    /// it last. It is read from the id and never from a property: no package may claim the reserved
+    /// package number, so the two can never be confused.
+    pub built_in: bool,
 }
 
 /// An edge band, seen the way a panel's band needs it.
@@ -248,6 +254,7 @@ impl Catalogue {
             thickness,
             color: self.text(item, COLOR_SLUG).map(str::to_owned),
             sheet,
+            built_in: id.is_built_in(),
         })
     }
 
@@ -298,9 +305,40 @@ impl Catalogue {
         self.item(id)?.render_material()
     }
 
-    /// Every board the directory carries, in id order.
+    /// Every board the directory carries and then the program's plain ones, in id order.
+    ///
+    /// The plain boards come last because they are the fallback and never the shop's own pick: a
+    /// maker choosing a material sees the boards they buy first, and the plain rows below them.
     pub fn boards(&self) -> impl Iterator<Item = BoardView> + '_ {
-        self.items().filter_map(move |item| self.board(item.id()))
+        self.items().chain(self.plain.values()).filter_map(move |item| self.board(item.id()))
+    }
+
+    /// The program's plain boards, in thickness order.
+    pub fn plain_boards(&self) -> impl Iterator<Item = BoardView> + '_ {
+        self.plain.values().filter_map(move |item| self.board(item.id()))
+    }
+
+    /// The plain board of exactly `thickness`, when the program ships one.
+    ///
+    /// The comparison is in micrometres and never in rounded millimetres: 15.5 mm is not a 16 mm
+    /// board, and a caller that wants the nearest one asks [`Catalogue::nearest_plain_board`] and
+    /// says so. This is the query an imported project's board thickness reads (O36).
+    pub fn plain_board(&self, thickness: Length) -> Option<BoardView> {
+        self.plain_boards().find(|board| board.thickness == thickness)
+    }
+
+    /// The plain board nearest `thickness`, when the program ships one at all.
+    ///
+    /// A thickness no row names is a fact about the file and not about the directory, so the caller
+    /// that must still cut a panel takes this row and reports the number the file asked for. Two rows
+    /// equally far away resolve to the thinner one, because a board is never assumed thicker than the
+    /// number it was measured at.
+    pub fn nearest_plain_board(&self, thickness: Length) -> Option<BoardView> {
+        let wanted = thickness.micrometres();
+        self.plain_boards().min_by_key(|board| {
+            let board = board.thickness.micrometres();
+            (board.abs_diff(wanted), board)
+        })
     }
 
     /// Every edge band the directory carries, in id order.
@@ -441,15 +479,22 @@ impl Catalogue {
         slug: &str,
     ) -> Option<(PropertyType, &'a PropertyValue)> {
         let kind = self.kinds().get(item.kind())?;
-        let wanted = Slug::new(slug).ok()?;
-        let code = kind
-            .accepts()
-            .iter()
-            .copied()
-            .find(|code| self.properties().get(*code).is_some_and(|row| row.slug() == &wanted))?;
+        let code = self.property_code(kind, slug)?;
         let row = self.properties().get(code)?;
         let value = item.prop(code)?;
         Some((row.ty().clone(), value))
+    }
+
+    /// The code of the property `kind` accepts under `slug`, when it accepts one.
+    ///
+    /// A kind's schema is its own rows folded with its sets', so this is the one lookup a reader and
+    /// the program's own plain boards share (O36).
+    pub(crate) fn property_code(&self, kind: &Kind, slug: &str) -> Option<crate::property::PropertyCode> {
+        let wanted = Slug::new(slug).ok()?;
+        kind.accepts()
+            .iter()
+            .copied()
+            .find(|code| self.properties().get(*code).is_some_and(|row| row.slug() == &wanted))
     }
 }
 

@@ -62,6 +62,10 @@ pub const ROUTER_KIND_CODE: u16 = 10;
 pub const BAR_KIND_CODE: u16 = 11;
 /// The kind code of a fastener: a screw, a dowel or a connector bought by the piece.
 pub const FASTENER_KIND_CODE: u16 = 12;
+/// The kind code of a fibreboard record: the thin sheet a back is cut from.
+pub const FIBREBOARD_KIND_CODE: u16 = 13;
+/// The kind code of a plywood record.
+pub const PLYWOOD_KIND_CODE: u16 = 14;
 
 /// The property naming what a record is made of, in the workshop's words: `chipboard`, `abs`.
 pub const MATERIAL_SLUG: &str = "material";
@@ -635,6 +639,8 @@ fn kinds() -> Result<KindRegistry, CatalogError> {
         sheet_kind(CHIPBOARD_KIND_CODE, "chipboard", "Chipboard")?,
         sheet_kind(MDF_KIND_CODE, "mdf", "MDF")?,
         sheet_kind(HDF_KIND_CODE, "hdf", "HDF")?,
+        sheet_kind(FIBREBOARD_KIND_CODE, "fibreboard", "Fibreboard")?,
+        sheet_kind(PLYWOOD_KIND_CODE, "plywood", "Plywood")?,
         sheet_kind(GLASS_KIND_CODE, "glass", "Glass")?,
         banding_kind()?,
         profile_kind()?,
@@ -820,6 +826,7 @@ pub fn default_catalogue() -> Result<Catalogue, CatalogError> {
         .currency(Currency::new("RUB", 100).ok())
         .catalogue()
         .and_then(|directory| directory.with_rules(default_rules()?))
+        .map(Catalogue::with_plain_boards)
 }
 
 /// The fastener pattern the starter package ships: the shop's System 32 row on a side panel.
@@ -952,7 +959,11 @@ mod tests {
             (sheet.length, sheet.width),
             (Length::from_micrometres(2_800_000), Length::from_micrometres(2_070_000))
         );
-        assert_eq!(directory.boards().count(), 3);
+        assert_eq!(
+            directory.boards().filter(|board| !board.built_in).count(),
+            3,
+            "the shop's own boards, without the program's plain ones"
+        );
 
         let edge = ItemId::new(STARTER_PACKAGE, 101).expect("an item id");
         let band = directory.banding(edge).expect("a band");
@@ -1079,6 +1090,77 @@ mod tests {
     }
 
     #[test]
+    fn the_plain_boards_follow_the_shop_s_own_and_stand_in_thickness_order() {
+        // The program's own boards are a fallback, never the shop's pick: a maker choosing a material
+        // sees the boards they buy first and the plain rows under them, thinnest first (O36).
+        let directory = default_catalogue().expect("the starter package");
+        let boards: Vec<crate::view::BoardView> = directory.boards().collect();
+        let first_plain = boards.iter().position(|board| board.built_in).expect("the set is installed");
+        assert!(
+            boards[..first_plain].iter().all(|board| !board.built_in),
+            "a plain board never stands in front of one the shop buys"
+        );
+        assert_eq!(first_plain, 3, "the starter's own three boards come first");
+        assert_eq!(boards.len(), 3 + crate::plain::PLAIN_BOARDS.len());
+        let thicknesses: Vec<i64> = boards[first_plain..].iter().map(|board| board.thickness.micrometres()).collect();
+        assert!(thicknesses.windows(2).all(|pair| pair[0] <= pair[1]), "in thickness order: {thicknesses:?}");
+        assert_eq!(directory.plain_boards().count(), crate::plain::PLAIN_BOARDS.len());
+    }
+
+    #[test]
+    fn a_plain_board_is_named_after_what_it_is_and_is_never_priced_stocked_or_filed() {
+        // The set is impersonal on purpose: no decor, no sheet, no price and no stock group, so a
+        // board can never be sold, priced, ordered or written into a package. It travels in the
+        // program's own package number, which no manifest may claim (O36).
+        let directory = default_catalogue().expect("the starter package");
+        let chipboard = directory.plain_board(millimetres(16)).expect("the plain 16 mm board");
+        assert!(chipboard.built_in);
+        assert_eq!(chipboard.id.package(), ItemId::BUILT_IN_PACKAGE);
+        assert_eq!(chipboard.name, "Chipboard 16 mm");
+        assert_eq!(chipboard.thickness, millimetres(16));
+        assert_eq!(chipboard.color, None, "a plain board has no decor");
+        assert_eq!(chipboard.sheet, None, "and no sheet it is bought in");
+        let record = directory.item(chipboard.id).expect("the record a panel names");
+        assert_eq!(record.slug().as_str(), "chipboard-16", "a panel reports the board's own slug");
+        assert!(directory.price(record).is_none(), "nothing prices a plain board");
+        assert!(directory.stock(record).is_none(), "nothing stocks it");
+        assert!(directory.on_hand(chipboard.id).is_none(), "and no overlay counts it");
+        assert!(
+            directory.items().all(|item| item.id() != chipboard.id),
+            "it is not a package's row, so no listing, price import or write sees it"
+        );
+        let hdf = directory.plain_board(millimetres(3)).expect("the plain 3 mm HDF of a back");
+        assert_eq!(hdf.name, "HDF 3 mm");
+        assert!(hdf.built_in);
+    }
+
+    #[test]
+    fn a_plain_board_is_read_to_the_micrometre_and_the_nearest_one_when_none_matches() {
+        // An imported project states a thickness in micrometres, so 15.5 mm is not a 16 mm board: the
+        // exact query answers nothing and the nearest query names the 16 mm row the panel takes (O36).
+        let directory = default_catalogue().expect("the starter package");
+        assert_eq!(
+            directory.plain_board(Length::from_micrometres(16_000)).map(|board| board.id),
+            directory.plain_board(millimetres(16)).map(|board| board.id),
+            "a micron-exact 16 mm is the 16 mm row"
+        );
+        assert!(
+            directory.plain_board(Length::from_micrometres(16_400)).is_none(),
+            "16.4 mm is not a board the program ships"
+        );
+        let nearest = directory.nearest_plain_board(Length::from_micrometres(15_500)).expect("a neighbour");
+        assert_eq!(nearest.thickness, millimetres(16));
+        // Equally far from two rows, the thinner one answers: a board is never assumed thicker than
+        // the number the file measured.
+        let between = directory.nearest_plain_board(Length::from_micrometres(5_000)).expect("a neighbour");
+        assert_eq!(between.thickness, Length::from_micrometres(4_000), "4 mm is as near as 6 mm, and thinner");
+        assert!(
+            crate::Catalogue::default().nearest_plain_board(millimetres(16)).is_none(),
+            "a directory the set was never installed into answers nothing rather than guessing"
+        );
+    }
+
+    #[test]
     fn the_default_directory_carries_the_park_a_kerf_is_cut_with() {
         // The 4 mm HDF back sits in a sawn kerf, so the shop's park must answer that width with one
         // pass, and a width no blade cuts with a bit's passes; the document stores neither.
@@ -1140,11 +1222,11 @@ mod tests {
     #[test]
     fn a_board_of_a_kind_no_package_declares_is_refused_with_the_slug_named() {
         let refusal = Starter::new()
-            .board("plywood", 7, "Birch ply", "plywood", Length::from_micrometres(18_000))
+            .board("acrylic", 7, "Acrylic pane", "acrylic", Length::from_micrometres(18_000))
             .catalogue()
             .expect_err("no such kind");
         let sentence = refusal.to_string();
-        assert!(sentence.contains("plywood"), "{sentence}");
+        assert!(sentence.contains("acrylic"), "{sentence}");
     }
 
     #[test]

@@ -222,6 +222,14 @@ impl ItemId {
     /// or may not carry it.
     pub const FIRST: Self = Self { package: 1, serial: 1 };
 
+    /// The package number the program's own records travel in, which no workshop package may claim.
+    ///
+    /// The plain boards are not a directory a workshop edits: they ship with the build, carry no
+    /// decor, price or stock, and are never written into a package, so they need a number outside the
+    /// space a manifest allocates itself. The largest number is reserved here once, and a package
+    /// whose manifest claims it is refused when the directory loads (O36).
+    pub const BUILT_IN_PACKAGE: u32 = u32::MAX;
+
     /// Creates an id from a package number and a serial inside that package.
     ///
     /// Both are non-zero: a package is registered with a number of its own and its records start
@@ -241,6 +249,11 @@ impl ItemId {
     /// The record's serial inside its package.
     pub const fn serial(self) -> u32 {
         self.serial
+    }
+
+    /// Whether the record is the program's own rather than a package's row (O36).
+    pub const fn is_built_in(self) -> bool {
+        self.package == Self::BUILT_IN_PACKAGE
     }
 }
 

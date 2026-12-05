@@ -556,6 +556,57 @@ fn has_float(value: &Value) -> bool {
 }
 
 #[test]
+fn a_plain_board_cuts_a_panel_at_its_thickness_and_never_enters_a_price_or_a_sheet() {
+    // O36: the program's own boards are what an imported project names, so a panel made from one is
+    // 16 mm thick and the package names the record it came from. It carries no sheet and no price, so
+    // it appears in no sheet row and adds no money to the order, and the package is never read back.
+    let (mut project, product) = testkit::sample_product_project();
+    let catalog = catalog::default_catalogue().expect("the starter package");
+    let board = catalog.plain_board(millimetres(16)).expect("the plain 16 mm board");
+    let shelf = project
+        .add_panel(
+            product,
+            "Shelf",
+            PanelNominalSize::new(millimetres(700), millimetres(500)).expect("a valid size"),
+            Some(board.id),
+            millimetres(16),
+            Placement::IDENTITY,
+        )
+        .expect("a shelf is added");
+
+    let package = OrderPackage::build(&project, &catalog, golden_options(&project)).expect("the package");
+    let parts = package.table("parts").expect("the parts table");
+    let row = parts
+        .rows()
+        .iter()
+        .find(|row| matches!(row.first(), Some(Cell::Integer(id)) if *id == shelf.get() as i64))
+        .expect("the shelf is a part");
+    assert_eq!(row.get(3), Some(&Cell::Text(board.id.to_string())), "the part names the record it is cut from");
+    assert_eq!(row.get(4), Some(&Cell::Integer(16_000)), "and is as thick as that record says");
+    assert_eq!(row.get(13), Some(&Cell::Integer(0)), "a plain board is never priced");
+
+    let materials = package.table("materials").expect("the materials table");
+    let material = materials
+        .rows()
+        .iter()
+        .find(|row| row.first() == Some(&Cell::Text(board.id.to_string())))
+        .expect("the board is a material the order uses");
+    assert_eq!(material.get(1), Some(&Cell::Text("Chipboard 16 mm".to_owned())), "by the name a person reads");
+    assert_eq!(material.get(2), Some(&Cell::Text("chipboard".to_owned())), "and what it is made of");
+    assert_eq!(material.get(6), Some(&Cell::Integer(0)), "no sheet is bought for it");
+    assert_eq!(material.get(9), Some(&Cell::Integer(0)), "and no price is written into the package");
+    assert!(
+        package
+            .table("sheets")
+            .expect("the sheets table")
+            .rows()
+            .iter()
+            .all(|sheet| sheet.first() != Some(&Cell::Text(board.id.to_string()))),
+        "nothing nests a part into a sheet of a board nobody stocks"
+    );
+}
+
+#[test]
 fn a_run_of_fasteners_is_a_purchase_line_of_the_panel_it_is_drilled_into() {
     // The prior art counts a run nowhere but in the panel's machining row, so a shop that installs
     // confirmats is told to buy none (K3, `docs/domain/fasteners.md` §6, O35). Here the run is a
