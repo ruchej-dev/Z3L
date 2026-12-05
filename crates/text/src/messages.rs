@@ -684,8 +684,8 @@ messages! {
         "{} — Ø{} мм; {} толщиной {} мм, а мастерская оставляет {} мм стенки рядом со сверловкой, то есть нужно {} мм."
     ],
     FindingFastenLength = [
-        "{} is {} mm long and the stack through {} and {} is {} mm.",
-        "{} длиной {} мм, а стопа через {} и {} — {} мм."
+        "{} is {} mm long, and {} with {} mm of the panel behind it gives a {} mm stack for it to reach into {} mm.",
+        "{} длиной {} мм, а {} с заглублением {} мм в ответную панель даёт стопу {} мм, куда он входит на {} мм."
     ],
     FindingSheet = [
         "{} is {} x {} mm and does not fit the {} x {} mm sheet.",

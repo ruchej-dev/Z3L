@@ -56,6 +56,12 @@ pub const PATTERN_FIELD: &str = "pattern";
 pub const THICKNESS_AXIS: &str = "thickness";
 /// The field a fastener table answers the least wall it leaves beside a bore with.
 pub const MIN_WALL_FIELD: &str = "min-wall";
+/// The field a fastener table answers how deep the fastener bites into the panel behind the host.
+pub const ENGAGEMENT_FIELD: &str = "engagement";
+
+/// The results a fastener table answers: the row, the wall beside a bore and the depth it bites.
+pub const FASTENER_FIELDS: [(&str, FieldType); 3] =
+    [(PATTERN_FIELD, FieldType::Positions), (MIN_WALL_FIELD, FieldType::Length), (ENGAGEMENT_FIELD, FieldType::Length)];
 
 /// The two families of placement rule (`technology.md` §5, ADR 0150).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -71,11 +77,23 @@ impl RuleFamily {
     /// Every family, in the order a card lists them.
     pub const ALL: [Self; 2] = [Self::Fastener, Self::Hardware];
 
-    /// The field a table of this family answers a derived row with, when the family has one.
+    /// The results a table of this family must answer, with the type each carries.
     ///
-    /// The name lives here and nowhere else in the code: the derivation asks the family, and a
-    /// package whose table omits it is refused when the package is read rather than answering
-    /// nothing at the moment a joint is measured (O35, `docs/domain/fasteners.md` §2).
+    /// The names live here and nowhere else in the code: a derivation asks the family, and a package
+    /// whose table omits one is refused when the package is read rather than answering nothing at the
+    /// moment a joint is measured (O35, `docs/domain/fasteners.md` §2, §4).
+    ///
+    /// A fastener answers the row it is laid by (`pattern`), the wall it must leave beside a bore
+    /// (`min-wall`), and how deep it bites into the panel behind its host (`engagement`) — the three
+    /// numbers the editor's refusals compute from, and all three of them a workshop's own.
+    pub const fn fields(self) -> &'static [(&'static str, FieldType)] {
+        match self {
+            Self::Fastener => &FASTENER_FIELDS,
+            Self::Hardware => &[],
+        }
+    }
+
+    /// The field a table of this family answers a derived row with, when the family has one.
     pub const fn pattern_field(self) -> Option<&'static str> {
         match self {
             Self::Fastener => Some(PATTERN_FIELD),
@@ -803,10 +821,10 @@ impl RuleTable {
         }
         // A family that derives a row says what it must answer and what the derivation can always
         // name: refused here, once, instead of answering nothing while a joint is measured (O35).
-        if let Some(field) = family.pattern_field()
-            && !fields.iter().any(|declared| declared.key().as_str() == field && declared.ty() == FieldType::Positions)
-        {
-            return Err(CatalogError::RuleFamilyField { table, family: family.name(), field: field.to_owned() });
+        for (field, ty) in family.fields() {
+            if !fields.iter().any(|declared| declared.key().as_str() == *field && declared.ty() == *ty) {
+                return Err(CatalogError::RuleFamilyField { table, family: family.name(), field: (*field).to_owned() });
+            }
         }
         if let Some(axis) = family.key_axis()
             && !axes.iter().any(|declared| declared.key().as_str() == axis)
@@ -1140,6 +1158,7 @@ mod tests {
             RuleField::new(slug("length"), FieldType::Length, true),
             RuleField::new(slug("pattern"), FieldType::Positions, true),
             RuleField::new(slug("min-wall"), FieldType::Length, true),
+            RuleField::new(slug("engagement"), FieldType::Length, true),
         ];
         let cells = [16, 18, 20, 22]
             .into_iter()
@@ -1151,6 +1170,7 @@ mod tests {
                         (slug("length"), RuleValue::Length(millimetres(thickness.saturating_add(2)))),
                         (slug("pattern"), RuleValue::Positions(pattern)),
                         (slug("min-wall"), RuleValue::Length(millimetres(4))),
+                        (slug("engagement"), RuleValue::Length(millimetres(12))),
                     ],
                 )
             })

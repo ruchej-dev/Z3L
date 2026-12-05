@@ -807,10 +807,13 @@ pub fn default_catalogue() -> Result<Catalogue, CatalogError> {
         // The rail's pipe, bought by the metre and never in the 0.6 m a build asks for.
         .bar(104, "Chrome hanging pipe 25", millimetres(2_000), millimetres(25), millimetres(1_000), "20.06")
         .stocked("pipe-25", Money::from_minor(32_000))
-        // The shop's plan-confirmat, laid by the System 32 rule the same package carries: one record
-        // per size, and the pattern is the table's, so a workshop's own pitch needs no new record.
-        .fastener(302, "Confirmat 7 x 50", millimetres(50), millimetres(7), "side-panel-pattern")
-        .stocked("confirmat-7x50", Money::from_minor(450))
+        // The shop's dowel, laid by the System 32 rule the same package carries: one record per size,
+        // and the pattern is the table's, so a workshop's own pitch needs no new record. A dowel has
+        // no head, so its `length` *is* the reach the length refusal compares with the stack — an
+        // article that counts its head inside the nominal declares the reach it buys
+        // (`docs/domain/fasteners.md` §4).
+        .fastener(302, "Dowel 8 x 30", millimetres(30), millimetres(8), "side-panel-pattern")
+        .stocked("dowel-8x30", Money::from_minor(450))
         .saw(201, "4 mm kerf blade", millimetres(4), millimetres(30))
         .router(202, "6 mm straight bit", millimetres(6), millimetres(18))
         .router(203, "3 mm straight bit", millimetres(3), millimetres(12))
@@ -834,10 +837,12 @@ fn default_rules() -> Result<Vec<RuleTable>, CatalogError> {
     let fields = [
         RuleField::new(slug("length")?, FieldType::Length, true),
         RuleField::new(slug("pattern")?, FieldType::Positions, true),
-        // The least wall a bore may leave: eight millimetres of a board per millimetre of the
-        // fastener's diameter, four on each side, so a Ø7 confirmat in an 18 mm side is a fit and a
-        // Ø8 in a 12 mm board is not. The number is the workshop's, not ours (ADR 0260, O35).
+        // The least wall a bore may leave: four millimetres each side, so a Ø8 dowel in an 18 mm side
+        // is a fit and in a 12 mm board is not. The number is the workshop's, not ours (ADR 0260, O35).
         RuleField::new(slug("min-wall")?, FieldType::Length, true),
+        // How deep the fastener bites into the panel behind the host: the depth the length refusal
+        // adds to the host's own thickness (owner's answer, 2026-12-05; `fasteners.md` §4).
+        RuleField::new(slug("engagement")?, FieldType::Length, true),
     ];
     let pattern = Pattern::new(millimetres(32), millimetres(37), millimetres(32), PatternCount::Fit);
     let mut cells = Vec::new();
@@ -848,6 +853,7 @@ fn default_rules() -> Result<Vec<RuleTable>, CatalogError> {
                 (slug("length")?, RuleValue::Length(millimetres(value.saturating_add(2)))),
                 (slug("pattern")?, RuleValue::Positions(pattern.clone())),
                 (slug("min-wall")?, RuleValue::Length(millimetres(4))),
+                (slug("engagement")?, RuleValue::Length(millimetres(12))),
             ],
         ));
     }
@@ -919,8 +925,8 @@ mod tests {
         let id = ItemId::new(STARTER_PACKAGE, 302).expect("an item id");
         let confirmat = directory.item(id).expect("the confirmat");
         assert_eq!(confirmat.class(), Some(class("50.13")), "a confirmat is a fastener, and the class is the record's");
-        assert_eq!(directory.length(confirmat, LENGTH_SLUG), Some(millimetres(50)));
-        assert_eq!(directory.length(confirmat, DIAMETER_SLUG), Some(millimetres(7)));
+        assert_eq!(directory.length(confirmat, LENGTH_SLUG), Some(millimetres(30)), "a dowel's length is its reach");
+        assert_eq!(directory.length(confirmat, DIAMETER_SLUG), Some(millimetres(8)));
         // The record names the rule and never its numbers (O35, `docs/domain/fasteners.md` §2): the
         // name is what the owner chain is asked, so a workshop's own table answers for the same record.
         let rule = directory.text(confirmat, LAYOUT_RULE_SLUG).expect("the record names its layout rule");

@@ -963,6 +963,7 @@ mod tests {
                 { "key": "length", "type": "length", "required": true },
                 { "key": "pattern", "type": "positions", "required": true },
                 { "key": "min-wall", "type": "length", "required": true },
+                { "key": "engagement", "type": "length", "required": true },
             ],
             "cells": [{
                 "keys": [18000],
@@ -970,6 +971,7 @@ mod tests {
                     "length": 20000,
                     "pattern": { "pitch": 32000, "setback": 37000, "min_corner": 32000, "count": { "kind": "fit" } },
                     "min-wall": 4000,
+                    "engagement": 12000,
                 },
             }],
         });

@@ -7,8 +7,8 @@ goal: a fastener is a bought record and a treatment of the panel it crosses, and
 steps:
   [x] the five checks a described domain answers go into classes.md
 
-now: the class, the derivation, the purchase line and the bore refusal are in; the holes wait on O13 and the length number on the owner
+now: both refusals are in; the holes wait on the part document (O13)
 blocked: nothing
 run: cargo xtask task O35
-resume: ask the owner for the nominal-length convention, then file the connection entry
+resume: hand the connection and the free line to the primary to file; O35's domain is complete
 ```

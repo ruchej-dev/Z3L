@@ -131,9 +131,14 @@ connection whose panel was deleted (a diagnostic, and the record kept).
 - **A bore the board cannot carry** — the record's `diameter` against the host's thickness with a
   `min-wall` margin. No prior art gives the number and no profile field holds it, so it belongs to the
   fastener's own rule table (4 mm a side in the starter, ADR 0260).
-- **A rod that does not reach, or overshoots, the stack** — the record's `length` against the host's
-  thickness plus the panel behind it; the panel behind is the contact patch, found within the type's
-  tolerance.
+- **A fastener longer than the stack it crosses** — the record's `length` against the host's
+  thickness plus the **engagement**: the depth the workshop bites into the panel behind it (the
+  owner's rule of 2026-12-05). The engagement is a result of the fastener's own rule table, so a
+  workshop that bites 15 mm says so once. When the panel behind is found and is thinner than the
+  engagement, its own thickness is what the length may reach; when none or several meet the edge, the
+  sentence names the host alone. A record's `length` therefore has to be the reach it buys — an
+  article that counts its head inside the nominal length declares the usable length instead
+  (`docs/domain/nomenclature.md` §…).
 - **A record that is not a fastener** — the record's class and the rule family, never a code compared
   with a literal outside a test.
 - **A class that forbids that surface** — the attachment trait, owed by the hardware domain; until it
@@ -176,8 +181,9 @@ should take.
 ## 8. What ships when
 
 - **Now (O35, the catalogue and the domain):** the class row `50.13` (landed, `6f7f91f`); the domain
-  checks in `classes.md`; the refusals an end run can compute from its host; the record's rule name and
-  the `min-wall` number as kind data; the purchase line for the one-sided run.
+  checks in `classes.md`; the record's rule name, `min-wall` and `engagement` as kind data; the derived
+  positions; the purchase line for the one-sided run; and the two refusals `FastenFit` computes — a
+  bore with no wall and a fastener longer than the stack.
 - **Next (its own entry, the application):** the connection as a project record, its commands, the
   derived lines, the layout rule per joint, the plug from exposure, the report table, the inspection
   codes.

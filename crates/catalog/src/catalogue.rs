@@ -16,8 +16,8 @@ use crate::item::NomenclatureItem;
 use crate::kind::{KindCode, KindRegistry};
 use crate::overlay::{OnHand, StockOverlay};
 use crate::property::{PropertyRegistry, PropertyType};
-use crate::rule::MIN_WALL_FIELD;
 use crate::rule::{AxisValue, RuleFamily, RuleOwner, RuleRegistry, RuleTable, RuleValue};
+use crate::rule::{ENGAGEMENT_FIELD, MIN_WALL_FIELD};
 use crate::set::SetRegistry;
 use crate::slug::Slug;
 use crate::unit::UnitRegistry;
@@ -301,13 +301,8 @@ impl Catalogue {
     /// thickness outside the table's grid: a caller that reports a count says nothing rather than
     /// guessing one (§4.5 — a number nobody derived is worse than an absent line).
     pub fn fastener_positions(&self, item: ItemId, thickness: Length, span: Length) -> Option<Vec<Length>> {
-        let family = RuleFamily::Fastener;
-        let record = self.item(item)?;
-        let rule = Slug::new(self.text(record, LAYOUT_RULE_SLUG)?).ok()?;
-        let table = self.rule_for(&rule, family, item, None)?;
-        let axis = Slug::new(family.key_axis()?).ok()?;
-        let field = Slug::new(family.pattern_field()?).ok()?;
-        let cell = table.apply(&BTreeMap::from([(axis, AxisValue::Length(thickness))])).ok()?;
+        let cell = self.fastener_cell(item, thickness)?;
+        let field = Slug::new(RuleFamily::Fastener.pattern_field()?).ok()?;
         match cell.value(&field)? {
             RuleValue::Positions(pattern) => Some(pattern.positions(span)),
             _ => None,
@@ -319,17 +314,38 @@ impl Catalogue {
     /// The number is the workshop's, carried by the same table the pattern comes from, so a package
     /// that drills deeper above and below its boards says so once (ADR 0260, `fasteners.md` §4).
     pub fn fastener_wall(&self, item: ItemId, thickness: Length) -> Option<Length> {
+        self.fastener_number(item, thickness, MIN_WALL_FIELD)
+    }
+
+    /// How deep the record bites into the panel behind the host it is drilled into.
+    ///
+    /// A fastener's own record says how long it is; this says how much of the panel behind it that
+    /// length may reach, which is the workshop's habit and not the article's (ADR 0260,
+    /// `fasteners.md` §4).
+    pub fn fastener_engagement(&self, item: ItemId, thickness: Length) -> Option<Length> {
+        self.fastener_number(item, thickness, ENGAGEMENT_FIELD)
+    }
+
+    /// One length a fastener's rule answers by name for a host `thickness` thick.
+    fn fastener_number(&self, item: ItemId, thickness: Length, field: &str) -> Option<Length> {
+        let cell = self.fastener_cell(item, thickness)?;
+        match cell.value(&Slug::new(field).ok()?)? {
+            RuleValue::Length(value) => Some(*value),
+            _ => None,
+        }
+    }
+
+    /// The cell a fastener's rule answers for a host `thickness` thick.
+    ///
+    /// The record names its layout rule and the chain answers whose numbers apply, so a workshop's
+    /// table replaces the shipped pitch, wall and bite with no change to the record (ADR 0260).
+    fn fastener_cell(&self, item: ItemId, thickness: Length) -> Option<&crate::rule::RuleCell> {
         let family = RuleFamily::Fastener;
         let record = self.item(item)?;
         let rule = Slug::new(self.text(record, LAYOUT_RULE_SLUG)?).ok()?;
         let table = self.rule_for(&rule, family, item, None)?;
         let axis = Slug::new(family.key_axis()?).ok()?;
-        let cell = table.apply(&BTreeMap::from([(axis, AxisValue::Length(thickness))])).ok()?;
-        let field = cell.value(&Slug::new(MIN_WALL_FIELD).ok()?)?;
-        match field {
-            RuleValue::Length(wall) => Some(*wall),
-            _ => None,
-        }
+        table.apply(&BTreeMap::from([(axis, AxisValue::Length(thickness))])).ok()
     }
 
     /// The same directory with the rule tables a package carries, refusing one that names a record
