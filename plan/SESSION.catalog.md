@@ -7,8 +7,8 @@ goal: a fastener is a bought record and a treatment of the panel it crosses, and
 steps:
   [x] the five checks a described domain answers go into classes.md
 
-now: the row 50.13 waits on the owner's three answers
+now: the class row landed; the run's rule name, its wall number and the free line wait on the owner
 blocked: nothing
 run: cargo xtask task O35
-resume: write the note's answers section, then the class row and its starter record
+resume: read notes/O35.md 'What the rest of O35 needs', then the record's rule name and the FastenFit finding
 ```
