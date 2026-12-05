@@ -75,3 +75,30 @@ this file only when a task touches the question.
   nothing to take: the operation is the body and undo is the way back (ADR 0266). A readout would need
   a session-side step list and a place to draw it. Confirm whether a workshop needs to see the cuts a
   mesh carries, or whether a cut body reading as a plain body is the answer (W2).
+- A hanging rail is a `20.06` part cut from linear stock, while K3 sells it as a `сборочная единица`:
+  a bought profile and its fastener, one assembly with a price, installed between a panel and a
+  profile or into a niche of a wardrobe rather than into "a cabinet" (X144's note). Two shapes follow
+  from that and they are not the same change: the rail becomes a fitting-level row counted and priced
+  as one bought set, or it stays a cut length whose fastener is a catalogue record the way a hinge's
+  is. Its `host` also names a container class because that is all the registry can say today, while
+  K3 attaches it to a panel, a profile or a niche — the `attachment` trait of O31 would say that
+  instead. Confirm which shape prices and checks a rail before a build reports one.
+
+- A K3 project: does `File > Import` add it to the open document as a model does (one undo entry,
+  the document keeps what was there), or is it `File > Open`, which replaces the document and asks to
+  save first? The import path is cheaper and stays undoable; the open path is what a maker holding a
+  project file reaches for, and it would have to answer for the scene file's own settings (K9).
+- A drilling object's home in the document: a node kind of its own in the tree, placed and turned
+  like any object, or a mounting segment stored on the fastener it belongs to? K3 authors the first —
+  a segment names the axis and its attributes name the bores, and the same segment drills a shelf and
+  the side behind it — while our `Drilling` is resolved from a source node and our panel keeps no
+  holes of its own (O10). The node is the shape a maker can move, copy and see; a property on the
+  fastener would keep the tree quiet but would make "drill here, no fastener" unwriteable, which is
+  the «по месту» case the wiki names (K10).
+- K9: a K3 unit's kind is in the file, its `FurnType` is not (unless it is a board, whose position
+  code 11/12/13/14 gives it). Every unit block states `+25` = 61 board, 65 rail, 66 profile, 68 hinge,
+  69/70/71 fixing, 72 hanger, and `+27` = the material or the bought record; the shop's catalogue,
+  where a unit type carries its `FurnType`, is not in the project and no export of it exists. Confirm
+  that a table of *our* keyed by the file's kind — `68` → `50.02`, `72` → ?, `69`/`70`/`71` → `50.05`
+  or unclassified, `65` → `20.06`, `66` → unclassified — is what the import should use for the units
+  that are not boards, or that they stay unclassified until the catalogue is read.

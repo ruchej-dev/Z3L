@@ -85,4 +85,15 @@ pub enum ImportError {
     /// The payload the reader built is not a mesh the document accepts.
     #[error("{0}")]
     Mesh(#[from] MeshError),
+    /// A K3 project is not shaped the way its own grammar says.
+    ///
+    /// The offset is the byte the reader stopped at, so the refusal can be looked at rather than
+    /// argued with; the reason is a sentence, because a bare number tells a person nothing.
+    #[error("the K3 project is malformed at byte {offset}: {reason}")]
+    K3 {
+        /// Where the reader stopped.
+        offset: usize,
+        /// What it found there.
+        reason: String,
+    },
 }

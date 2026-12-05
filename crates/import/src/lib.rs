@@ -33,6 +33,7 @@ use model::Mesh;
 
 mod error;
 mod glb;
+pub mod k3;
 mod scale;
 mod stl;
 mod weld;

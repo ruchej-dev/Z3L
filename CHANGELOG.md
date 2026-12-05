@@ -22,6 +22,16 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Added
 
+- *File › Import* is split by what a file is: **3D model…** reads a supplier's STL or glTF as it
+  always did, and **K3 project…** reads a K3-Mebel project into the scene in front — its parts as
+  welded bodies at their own world placements, named by the file's element list, and its guides as
+  chains — all as one undo entry (K9).
+
+- An imported K3 project keeps the tree the shop designed in: the project becomes one product whose
+  frame is the box of its carcass, its groups become nested components in the file's own order, and
+  a board carries the class the file states for it — an upright, a shelf or a back — so the tree,
+  the inspector and the reports read a cabinet the way they read one drawn here (K9).
+
 - A catalogue record — a hinge, a leg, a rail — is put into the piece by pointing at it: the tree's
   row arms the tool, the card lists the records, and one click hangs the chosen record on the face
   under the pointer as a single undo entry, with the tool still in hand for the next one (O14,

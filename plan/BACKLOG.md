@@ -80,7 +80,67 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    says so in its note if it has not; a workshop's own rule table replaces the shipped pitch
    without a code change; `cargo xtask ci` is green.
   `files: docs/domain/classes.md,crates/model/src/class.rs,crates/model/src/panel/machining.rs,crates/engine/src/inspect.rs,crates/catalog/src/starter.rs,crates/export/src/rows.rs`
+- `[~]` **K9** a K3 project opens in Z3L: its mesh objects as bodies, its boards as panels, its guides as paths
+  Why: The owner's request, 2026-12-04: a maker arrives from K3-Mebel and cannot retype a
+   cabinet. A K3 file is a binary project — project and scene data, the factory's defaults and
+   the 3D objects as meshes — and a research package (2026-12-04, outside the tree; read into
+   `plan/notes/K9.md`) establishes the grammar of the observed dialect, K3 7.6.1289, on three
+   sample projects: the container and its eight sections, the geometry pool with an exact
+   record length, the local half-edge topology, the mutual seams between sub-meshes, and the
+   scene tree of node types 2, 6, 7 and 14 with world placements — 462 mesh records, 3502 faces
+   and 64 instances recovered with every contour closed, every seam paired and every world box
+   matching the file's own. What it does not decode is everything parametric: panel dimensions,
+   machining, materials, names and UV. The tree already has the pieces a conversion needs:
+   `crates/import` reads an STL or a glTF into `model::Mesh` (H1, ADR 0264),
+   `object.mesh.create`, `panel.create` and `object.path.create` write every object this task
+   can make, and the document keeps a tree of placements — so a converted project becomes a
+   document that is edited, saved and undone like one, and not a viewer.
+  Shape: Three layers, in this order. **The reader** already turns a project into bodies,
+   placements and the element list; the rest is conversion. **A panel stays a panel.** A
+   type-14 container is a board: its blank's own ring becomes our `Panel` outline, its smallest
+   side the thickness, and every through hole inside that ring a `Contour` cutout in the panel
+   frame; the element list names it (`Полка`, `Стойка`, `Дно`, `Крышка`, `Задняя стенка`,
+   `Фасад`). Its material is the program's **plain board of that same thickness** (O36, the
+   owner's decision of 2026-12-04: impersonal boards by thickness, outside the directory),
+   because a panel's thickness is its material's and no command can set it otherwise; a
+   thickness the built-in set does not carry is a diagnostic naming it, and the panel takes the
+   nearest plain board. What our panel cannot hold yet — K3's milling, its end fasteners, its
+   banded edges as geometry — is **ignored and counted**, never drawn as a mesh and never
+   invented: a board never becomes sixteen triangles of nothing. A block that is not a board (a
+   hinge, a handle, a rail) stays a body. **The tree is the tree.** A K3 group or panel
+   container becomes a container in the document and its children live under it, so the nesting
+   a maker sees in K3 is the nesting they see here; a group whose class is a product becomes
+   our product (`product.create` with its envelope from the group's own box), a group inside
+   one becomes a component (`assembly.create`), and the leaves hang under them in the order the
+   file stores them. **A thing has the class the file says it is.** `FurnType` is the file's
+   own furniture-type list (18 codes in the cabinet sample: `010000`, `010100`, …, `800800`),
+   read with the element list and matched to our registry: a product group to `10.01` and its
+   variants, a part to `10.10`/`10.11`/`10.12` by what the element list calls it, a front to
+   `10.20`, a hinge to `50.02`, a handle to `50.04`. The mapping is one table in `k3/class.rs`
+   with the K3 codes it knows and says so for the ones it does not: an unknown type leaves the
+   node unclassified (the class registry's own `000000`) instead of guessing from a size. One
+   edit scope in `app` still makes the whole import one undo entry, the created nodes are
+   selected, and a part the reader could not place is a line in the status bar. **The panel
+   step waits on O36** (the built-in plain boards), which is the catalogue stream's: until it
+   lands, a board is imported as a body and `plan/debt.md` says why, and the tree and class
+   layers land first because they need nothing from the directory.
+  Done: `214.k3` imports as a document whose tree is the file's tree: the cabinet is one
+   product carrying its `10.01` class and its envelope, its groups are containers nested as K3
+   nests them, and under them the seven boards are **panels** — each with its own outline ring,
+   its thickness and its name from the element list — while a hinge, a handle and a rail are
+   bodies in their groups. A panel with a through hole carries it as a cutout (nothing is
+   drilled through the board as a mesh hole); K3's milling and end fasteners are ignored and
+   counted, and `plan/debt.md` names them in the same commit. Every imported panel's world box
+   equals the box of the solid the file drew to 1 µm, every product's class is the one
+   `FurnType` and the element list name, and a class the table does not hold leaves the node
+   unclassified rather than guessed. The whole import is one undo entry whose undo removes the
+   product and every node under it; the saved scene reopens with the same tree, the same panels
+   and no diagnostic; and the three fixtures' body counts and world boxes are unchanged where
+   they were proved before. `cargo xtask ci` is green.
+  `files: crates/import/src/k3,app/src/document.rs,crates/engine/src/product_cmds.rs,crates/engine/src/node_cmds.rs,docs/domain/k3-file.md,plan/debt.md`
+
 ## Bugs
+
 ## Next
 - `[ ]` **J12** the profile becomes skill cards, and a card becomes a recorded prototype
   Why: ADR 0192 makes learning data: the workshop profile becomes skill cards and a card
@@ -399,6 +459,199 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    whose runner record is missing is refused with both names; a new prototype is authored from
    the window and used without a code change; `cargo xtask ci` is green.
   `files: docs/domain/prototypes.md,docs/domain/classes.md,crates/model/src/class.rs,crates/catalog/src`
+- `[ ]` **K10** a drilling object is authored the way K3 authors one: a segment names the axis and its attributes name the hole
+  Why: The owner's request, 2026-12-04, taken from K3's own model: K3 has no free-standing
+   hole. The maker draws a segment whose first point is the hole's centre, and sets the
+   drilling parameters on that segment — the axis is the segment's direction, and `FixHole =
+   [h1],d1,[h2],d2,{x|y|z}` names a main bore of depth `h1` and diameter `d1` and a response
+   bore in the neighbouring part, where a zero length means that bore is not wanted
+   (`docs/domain/k3-file.md` › Drilling as K3 authors it; K3 wiki `Сверловка`, `Задание крепежа
+   комплектующих`, `Добавление ручек`). Our document already derives a hole from a drilling
+   object that crosses a panel (O10), but the only thing that can cause one is a piece of
+   hardware the catalogue holds, so a shop cannot drill «по месту», cannot place one bore by
+   hand, and the manual drilling of an imported K3 project has nothing to become (K9).
+  Shape: A drilling object in the document: one axis stored as a node placement plus a local
+   direction, a main diameter and depth, an optional response diameter and depth, and the
+   fastener record it belongs to when it has one. A zero depth means that bore is not wanted; a
+   through bore is the crossed panel's own thickness rather than a number the author types, so
+   a 16 mm shelf and an 18 mm side on one axis drill their own depths. Holes stay derived,
+   never stored: the panel the axis enters gets the main bore and the panel it leaves gets the
+   response bore, both through `Project::holes` and the same `Drilling` O10 already resolves,
+   so no panel-local coordinate enters the document. Commands, one undo entry each: create from
+   two clicks — the centre and the direction, placed with the sketch's own point plates and the
+   tool card's fields — `replace`, and `remove`. An axis that crosses no panel is refused in a
+   sentence naming the object; a depth deeper than the stack the axis crosses is refused naming
+   both numbers; a fastener record with no catalogue entry leaves the bore as numbers and never
+   invents one. The inspector lists the holes the axis produces, in the order the panels are
+   crossed. The object is not a body: nothing is cut or booleaned, so a drilling never becomes
+   a mesh and a boolean tool table never sees it. The document shape — a node kind of its own,
+   or a mounting segment of the fastener it belongs to — is the first question this task asks
+   the owner, and it is in `plan/questions.md`. The same family has a second half (a closed
+   ring with a `Depth` attribute is a pocket, depth zero through); it is not this task and is
+   named in the note.
+  Done: A test creates one drilling on a shelf's face with a main bore and a response bore and
+   asserts that each of the two panels derives exactly one hole at the stated diameter and its
+   own thickness, and that moving the axis 30 mm along the shelf moves both holes with it. A
+   zero response depth yields one hole and not two. An axis that misses every panel is refused
+   naming the object, and a depth deeper than the crossed stack is refused naming both numbers.
+   The drilling survives save/load and undo/redo as one object and one history entry, the
+   inspector lists the holes it produces, and the scene file's schema bump deletes the previous
+   loader in the same change (§4.5). `cargo xtask ci` is green.
+  `files: crates/model/src/panel/hole.rs,crates/engine/src/object_cmds.rs,crates/ui/src/inventory.rs,crates/model/src/project/query.rs,crates/engine/src/inspect.rs`
+- `[ ]` **K11** an imported board's bands and material come from the file's element list, and an unmapped material is a refusal
+  Why: The owner's request, 2026-12-04. The K3 element list is decoded: `ElemName` is the list
+   of a product's elements and `XUnit`, `YUnit`, `ZUnit` are its parallel sizes, where a panel
+   appears as its blank (`Полотно панели`), then one `Кромка` entry per banded edge carrying
+   that edge's length, then the named element (`Полка`, `Стойка`, `Дно`, `Крышка`, `Задняя
+   стенка`, `Фасад 'Глухой'`) — with the band's material id and colour id as the product's own
+   constants (7230 and 260 in the cabinet sample, `docs/domain/k3-file.md`). K9 imports the
+   board, its outline, its thickness and its name; the bands fall to debt because our panel
+   bands an outline *edge* and needs a catalogue record, while the file says only that an edge
+   of a given length is banded. A converted cabinet without its bands is not the shop's
+   cabinet: the parts table, the cost and the cutting list all read them.
+  Shape: The element list is read once per import into a table of name, size and index, and a
+   board's bands are recovered from the `Кромка` entries that follow its blank: each entry's
+   length is matched to the panel's outline edges, and a length that names one edge bands it. A
+   length that names none, or more than one, is a diagnostic naming the length and the panel —
+   never a guess, never the longest edge by default — and a band whose edge is not on the
+   outline leaves the edge unbanded with the diagnostic. The band is written through the
+   panel's own banding record (`panel.edge_banding.set`) with the width from the panel's
+   thickness, so the derived hole and the report read it like a hand-authored band. The file's
+   material id is not ours: the workspace keeps a K3-to-catalogue map beside its profile, and
+   an id with no entry leaves the edge unbanded, names the id in the diagnostic and files the
+   unmet mapping as debt; the colour id is not read at all, because our band inks are the
+   frame's. A panel whose element matched nothing in K9 stays an unbanded board whose name is
+   its path.
+  Done: A cabinet's shelf imports with the bands the file lists for it, each on the outline
+   edge whose length matches, and the parts table's band column names the same edges. An edge
+   whose length matches no outline edge is a diagnostic that names the length and the panel and
+   imports the board unbanded. A material id with no entry in the workspace map leaves the edge
+   unbanded and names the id, and the unmet mapping is written to `plan/debt.md`. The banded
+   board round-trips through the scene file with its bands and their sources, the file's own
+   element list is kept with the import so nothing of it is lost, and `cargo xtask ci` is
+   green.
+  `files: crates/import/src,docs/domain/k3-file.md,crates/engine/src/panel_cmds/banding.rs,app/src/settings_store.rs,crates/export/src/rows.rs`
+- `[ ]` **O36** a workshop can always name a plain board by its thickness: the program ships an impersonal set of them
+  Why: The owner's decision, 2026-12-04, on the question the K3 import raised: an imported
+   board must become a panel (K9), and a panel's thickness comes from its *material's* record —
+   `panel.create` takes a length and a width and resolves the thickness from the catalogue
+   item, and `Panel::set_thickness` is crate-private in `model`, so no command can give a panel
+   a thickness the catalogue does not carry. The starter directory holds an 18 mm chipboard and
+   a 4 mm HDF, while a workshop's own project holds 16 mm boards and a 3 mm back: the cabinet
+   sample has boards of 16 mm and a 3 mm back, and nothing in the directory names them. The
+   owner's answer: the program ships a set of **plain boards by thickness** — chipboard 16, 18,
+   …, HDF 3, fibreboard 4 — materials that live in the program and not in the directory, always
+   available, used as a fallback or as the default material, impersonal: no decor, no price, no
+   stock, named by what they are and how thick they are.
+  Shape: A built-in record set in `catalog`, installed once and never edited: one row per
+   (material, thickness) — chipboard 10/16/18/22/25 mm, MDF 10/16/18, HDF 3, fibreboard 4,
+   plywood 4/6/8/10 — each a `NomenclatureItem` of the board kind with the thickness property,
+   a slug like `chipboard-16`, and no decor, no price and no stock, so it can never be sold,
+   priced, ordered or written to a package. The records travel in a reserved `ItemId` package
+   of their own, so a workshop record and a built-in one can never collide, and
+   `Catalogue::boards()` offers them after the directory's own boards, marked built-in so a
+   card can say "plain board, 16 mm" and a list can put them last. The session takes them with
+   the starter it already installs, so `panel.create` and every other command that resolves a
+   material keeps working unchanged: a panel still stores one `ItemId`, and the file still
+   holds nothing about them. A material id that names neither a workshop record nor a built-in
+   one stays the diagnostic it is today, naming the id (ADR 0148): no substitution, no fallback
+   by guessing. Then the import's own half: a K3 board's thickness picks the built-in board of
+   exactly that thickness (a micrometre, not a rounded millimetre), and a thickness no built-in
+   row names is a diagnostic that says so and leaves the panel on the nearest built-in board —
+   the option the owner chose over leaving the board a mesh.
+  Done: `Catalogue::boards()` of a fresh session lists the directory's boards and then the
+   built-in plain ones in thickness order, and a test asserts the built-in set holds a
+   chipboard of 16 mm and an HDF of 3 mm with no price, no decor and a reserved package id that
+   no workshop package can take. A panel created with a built-in board is 16 mm thick and
+   reports the board's own slug in the parts table, and a built-in board never appears in a
+   price list, a stock overlay or an exported package. A K3 project's 16 mm board imports as a
+   panel of the built-in 16 mm chipboard, and a 15.5 mm board imports on the nearest built-in
+   row with a diagnostic naming the thickness it asked for. The scene file keeps the panel's
+   `ItemId` and reopens with the same thickness on a machine whose directory is empty; `cargo
+   xtask ci` is green.
+  `files: crates/catalog/src/starter.rs,crates/catalog/src/catalogue.rs,crates/catalog/src/view.rs,crates/engine/src/session.rs,crates/model/src/ids.rs,app/src/settings_store.rs`
+- `[ ]` **D8** a panel's thickness is authored directly as well as through its material, and the card is the mode
+  Why: The owner's decision, 2026-12-04, refining the panel's authoring: a panel must be
+   creatable **by thickness** as well as by material, because a board's thickness is the thing
+   a workshop knows first — 16 mm of chipboard is a sentence before "which decor" is one, and a
+   project converted from another program names a thickness and nothing else. Today the card
+   shows thickness as information read from the material's record and offers no way to author
+   it: `Panel::last_known_thickness` is written only by `panel.material.set`, and no command
+   sets a thickness directly. The model is already the right shape — `Panel.material` is an
+   `Option<ItemId>` and the thickness is stored beside it — so what is missing is the mode, its
+   two commands, its field and the rules between the two.
+  Shape: One truth, two ways to author it, and the two are exclusive by construction. **A panel
+   stores its thickness.** It either names a material — and then the thickness is that
+   record's, taken at the moment the material lands, exactly as today — or it names **no
+   material at all** and its own thickness is the board. The owner's decision of 2026-12-04 is
+   that the material is *not* kept when the maker authors a thickness: a panel written by
+   thickness has `material = None`, and its card shows the board as **«Плита 16 мм»** — a
+   sentence built from the thickness, not a catalogue record pretending to be one. So a
+   disagreement between a stored thickness and a material's cannot exist, and neither a
+   diagnostic nor a finding is needed for one. The commands follow that shape.
+   `panel.thickness.set { panel, thickness }` writes the thickness, validated by the same
+   bounds the constructor uses, and clears the material in the same write — one command, one
+   undo entry, no state in which a panel carries both numbers. `panel.material.set` keeps its
+   meaning: naming the board and taking its thickness. Because a panel without a material is
+   already a legal panel (`Panel.material` is an `Option<ItemId>`), no schema field changes and
+   no migration is needed; what changes is that the parts table and the panel card must say
+   «Плита 16 мм» where a record was expected, and a report that prices a board must report a
+   panel without a material as unpriced rather than as free. **The card carries the mode as a
+   two-position switch**, «Материал | Толщина», in the place the thickness row lives now. On
+   «Материал» the material row takes input and the thickness row is the read-only number its
+   record yields; on «Толщина» the thickness row is editable and the material row is disabled
+   and empty, showing «Плита 16 мм» beside it. The switch reads its position from the document:
+   a panel with a material opens on «Материал», a panel without one opens on «Толщина», so a
+   file imported by thickness opens in the state it was written in and the switch never invents
+   a mode. The label is one `text` message with the millimetres as its argument, so the
+   sentence is translated once. Both fields go through the shared scrub (ADR 0092) and the card
+   draws the switch itself, so no new overlay host appears and `cargo xtask ui-rules` stays
+   satisfied. The import half is K9's: a K3 board becomes a panel written by thickness with no
+   material, and its card reads «Плита 16 мм» from the day it lands.
+  Done: A test creates a panel with a material and reads an 18 mm thickness and a card in the
+   «Материал» position, then writes 15.8 mm through `panel.thickness.set` and asserts four
+   things: the panel is 15.8 mm, its material is `None`, its mesh and holes follow the new
+   thickness, and its parts row shows a board of 15.8 mm rather than a material — and that one
+   undo entry takes the whole change back to the 18 mm panel with its material. A thickness
+   outside the panel's bounds is refused naming the number's two ends and nothing is written.
+   Setting a material again returns the panel to the material's own thickness and puts the card
+   back on «Материал». A panel imported by thickness (K9) opens on «Толщина» with the «Плита 16
+   мм» sentence beside it, and the same sentence is the one a translated build draws in its own
+   language. The sheet and cost tables report a panel without a material as unpriced, not as
+   free, and no finding is raised about a thickness disagreeing with a material. `cargo xtask
+   ui-rules` is green (the switch is drawn by the card), the card's two positions are told
+   apart in one look (the task's note says which run was used), and `cargo xtask ci` is green.
+  `files: crates/engine/src/panel_cmds/panel.rs,crates/model/src/panel/mod.rs,crates/ui/src/panel_card.rs,crates/ui/src/scrub.rs,crates/engine/src/inspect.rs`
+- `[ ]` **K12** a K3 project is read by the version its own title states, or refused by that name
+  Why: The owner's report, 2026-12-04: `/home/alx/Downloads/Telegram Desktop/72.k3` would not
+   import. It is not a defect in the reader but a second dialect: its own title says `Система
+   "K3-Mebel PKM" Версия 7.4.2295 30 июля 2020г.`, and every number this build was measured on
+   comes from 7.6.1289 (1 June 2021). Measured on that file: the container, the sections and
+   the geometry all read — three pools of 64 blocks each with 242, 280 and 278 mesh records —
+   but the tree does not: the root stream that satisfies "ends on the end of section six" holds
+   43 nodes, and the placed instances name prototypes 268, 322 and 359 where 192 exist. So a
+   7.4 project is refused today with the version named, which is honest and still useless to a
+   shop that is one release behind.
+  Shape: A version table read from the header's title — the only place K3 states its version,
+   and it states it as a sentence, not a number — and one reader branch per layout it names.
+   First the differential: the owner's 7.4 files (`72.k3`, `72_2.k3`, `110.k3`, `1517.k3`, all
+   in his downloads folder) against the three 7.6 fixtures, changing one thing at a time, the
+   way the format was decoded the first time: how a type-6 node's 184-byte suffix is framed in
+   7.4, what its block index field is, how the root stream is laid out when it holds 43 nodes,
+   and whether the pool's three blocks-per-pool are three pools or one split by tables. Only
+   then the code: `k3/version.rs` reads the title and picks a layout; `pool`, `scene` and
+   `plan` take the layout instead of assuming 7.6, so a second dialect is a second set of
+   constants and one `match`, never a copy of the reader. A version the table does not hold is
+   the sentence this task already produces, naming the title; a file whose title states nothing
+   is read as 7.6 and refused by the framing if that is wrong.
+  Done: `72.k3` (7.4.2295) imports into a document whose world box is the box its own section 2
+   states, its parts welded and placed like the 7.6 fixtures', and the three 7.6 fixtures read
+   byte-identically to today, so one build holds both layouts. A file of a version the table
+   does not know is refused with its own title in the sentence; a fixture per version lives in
+   `crates/import/tests/fixtures/k3/` (the owner's own files, as the three already there), and
+   each version's layout is written down in `docs/domain/k3-file.md` §Versions with the numbers
+   its tests check. `cargo xtask ci` is green.
+  `files: crates/import/src,docs/domain/k3-file.md,crates/import/tests/fixtures/k3`
 
 ## Done
 

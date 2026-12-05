@@ -39,6 +39,8 @@ pub(crate) enum PickMode {
     Picture,
     /// Read a model a person has: an STL or a binary glTF, imported into the open document.
     Model,
+    /// Read a K3-Mebel project: a whole furniture project, imported into the open document.
+    Project,
 }
 
 /// The order one gesture gives the system file manager.
@@ -68,6 +70,7 @@ impl Order {
             PickMode::Image => Message::SaveImageAsTitle,
             PickMode::Picture => Message::ChoosePictureTitle,
             PickMode::Model => Message::ImportModelTitle,
+            PickMode::Project => Message::ImportProjectTitle,
         }
         .text(self.lang)
     }
@@ -78,6 +81,7 @@ impl Order {
             PickMode::Prices => Message::PriceListFiles,
             PickMode::Image | PickMode::Picture => Message::ImageFiles,
             PickMode::Model => Message::ModelFiles,
+            PickMode::Project => Message::ProjectFiles,
             PickMode::Open | PickMode::Save => Message::SceneFiles,
         }
         .text(self.lang)
@@ -92,6 +96,7 @@ impl Order {
             PickMode::Prices => &[PRICE_LIST_EXTENSION],
             PickMode::Image | PickMode::Picture => &[IMAGE_EXTENSION],
             PickMode::Model => import::EXTENSIONS,
+            PickMode::Project => import::k3::EXTENSIONS,
             PickMode::Open | PickMode::Save => &[EXTENSION],
         }
     }
@@ -246,7 +251,7 @@ fn ask(order: &Order) -> Option<PathBuf> {
         dialog = dialog.set_file_name(name);
     }
     let picked = match order.mode {
-        PickMode::Open | PickMode::Prices | PickMode::Picture | PickMode::Model => {
+        PickMode::Open | PickMode::Prices | PickMode::Picture | PickMode::Model | PickMode::Project => {
             pollster::block_on(dialog.pick_file())
         }
         PickMode::Save | PickMode::Image => pollster::block_on(dialog.save_file()),

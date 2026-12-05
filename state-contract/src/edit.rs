@@ -274,12 +274,26 @@ fn end_of_body(layout: &Layout, heading: usize) -> usize {
     at
 }
 
-/// Removes `id` and the blank line that followed it.
+/// Removes `id` and the blank lines that followed it.
+///
+/// A section the removal empties keeps exactly one blank line before the heading that follows, so
+/// `## Bugs` that lost its only entry does not come out glued to `## Next` (X144 left the plan that
+/// way). One entry of a section keeps the same one-blank rule that separates every other pair of
+/// blocks, because the blanks are read as a run and written back as one.
 pub fn remove_entry(backlog: &str, id: &str) -> Result<String, String> {
     let mut layout = Layout::parse(backlog);
     let entry = layout.entry(id)?.clone();
-    let end = blank_after(&layout, entry.end);
-    layout.lines.drain(entry.start..end);
+    let mut tail = blank_after(&layout, entry.end);
+    while layout.lines.get(tail).is_some_and(|line| line.trim().is_empty()) {
+        tail = tail.saturating_add(1);
+    }
+    let next_is_heading = layout.lines.get(tail).is_some_and(|line| line.trim_start().starts_with("## "));
+    let before_is_blank = layout.lines.get(entry.start.saturating_sub(1)).is_some_and(|line| line.trim().is_empty());
+    let needs_blank = next_is_heading && !before_is_blank;
+    layout.lines.drain(entry.start..tail);
+    if needs_blank {
+        layout.lines.insert(entry.start, String::new());
+    }
     Ok(layout.render())
 }
 

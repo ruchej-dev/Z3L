@@ -674,3 +674,11 @@ module size, layer arrows and duplicated knowledge, `[plan]` the plan tool and i
   first: the outline from the node's world placement, the nearest end to the pointer, an arm in
   `Editor`, a highlight of that end under the hand and one `panel.machining.update` on the click
   (O14).
+
+- [scene] The scene tree of a project saved with a catalogue export is read as the wrong stream:
+  `1.k3` (7.6, 788 KB) yields ten plain groups and no unit, while its panel units (kind 61 with
+  positions 11/12/14) sit in another stream of the same section that also ends at the section end.
+  The locator takes the earliest candidate; it must prefer the stream that accounts for the most
+  nodes, or the one whose first node is a unit. Also measured: `110.k3` (7.6, 1.4 MB) is refused by
+  the pool locator at byte 0, "a pool needs ten bytes before its first record", so its pool is
+  framed differently from the samples' (K12).

@@ -30,6 +30,7 @@ use engine::{
     CATALOGUE_INSERT_ID, CatalogueInsert, MeshVertexMove, MeshVerticesMove, NodeDeleteMany, NodePlacement,
     NodePlacementSetMany, OnMissingModel, Session,
 };
+use geom::{DQuat, DVec3};
 use kernel_truck::TruckKernel;
 use mesh::{EvaluationCache, object_mesh};
 use model::{ClassCode, CornerMove, Geometry, Id, NodeQuery, Placement, Project, Revision, StructuralKind};
@@ -869,6 +870,134 @@ impl Document {
         self.editor.select_nodes(created.clone());
         self.refresh()?;
         Ok(created.len())
+    }
+
+    /// Imports a K3-Mebel project into this scene, in one undo entry.
+    ///
+    /// The file's own reader answers what it proved — one welded body per prototype, one placement
+    /// per leaf, the guides, and the element list the parts are named by — and the shell turns that
+    /// into the document's objects with the commands that already exist: one `object.mesh.create`
+    /// per placed body and one `object.path.create` per guide, all inside one edit scope, so a
+    /// whole cabinet is one undo step. The file is read before the document is touched, so a project
+    /// the reader refuses leaves the scene exactly as it was ([ADR 0264] is the model reader's own
+    /// decision about a supplier's part; a K3 project is the shop's own work).
+    ///
+    /// A part the document's model cannot hold yet — the machining, the material, the UV — is not
+    /// invented: the reader counts it and the shell says how many things it placed.
+    pub(crate) fn import_project(&mut self, path: &Path) -> Result<usize, String> {
+        let bytes = std::fs::read(path).map_err(|error| format!("{}: {error}", path.display()))?;
+        if !import::k3::starts(&bytes) {
+            return Err(format!("{}: the file is not a K3 project", path.display()));
+        }
+        let project = import::k3::read(&bytes).map_err(|error| error.to_string())?;
+        let plan = project.plan().map_err(|error| error.to_string())?;
+        // The file's own name is what a product it did not name is called in the tree.
+        let fallback = path
+            .file_stem()
+            .map(|stem| stem.to_string_lossy().into_owned())
+            .filter(|stem| !stem.trim().is_empty())
+            .unwrap_or_else(|| "K3 project".to_owned());
+        let root = self.editor.creation_target(self.session.project());
+        let scope = self.session.edit_scope();
+        let mut ids: Vec<Option<model::Id>> = vec![None; plan.nodes().len()];
+        let mut created = Vec::new();
+        for (index, node) in plan.nodes().iter().enumerate() {
+            let parent = node.parent.and_then(|parent| ids.get(parent).copied().flatten()).unwrap_or(root);
+            let name = node.name.clone().unwrap_or_else(|| match node.kind {
+                import::k3::PlannedKind::Product { .. } => fallback.clone(),
+                import::k3::PlannedKind::Component => format!("Group {}", index.saturating_add(1)),
+                _ => format!("Part {}", index.saturating_add(1)),
+            });
+            let created_node = self.create_planned(scope, parent, name, node).and_then(|id| match (id, node.class) {
+                (Some(id), Some(class)) => self.import_class(scope, id, class).map(|()| Some(id)),
+                (id, _) => Ok(id),
+            });
+            let id = match created_node {
+                Ok(id) => id,
+                // A refusal half way through would leave a quarter of a cabinet in the scene, so the
+                // whole import is taken back and the person reads the one sentence that says why.
+                Err(error) => {
+                    self.session.cancel_edit(scope);
+                    return Err(error);
+                }
+            };
+            if let Some(slot) = ids.get_mut(index) {
+                *slot = id;
+            }
+            if let Some(id) = id {
+                created.push(id);
+            }
+        }
+        // The scope closes with the whole import in it, and the objects it made are what the person
+        // is looking at: a selected object is what the card, the gizmos and the next gesture act on.
+        self.session.end_edit();
+        self.editor.select_nodes(created.clone());
+        self.refresh()?;
+        Ok(created.len())
+    }
+
+    /// Creates one planned node with the command its kind calls for.
+    fn create_planned(
+        &mut self,
+        scope: engine::EditScope,
+        parent: model::Id,
+        name: String,
+        node: &import::k3::Planned,
+    ) -> Result<Option<model::Id>, String> {
+        use import::k3::PlannedKind;
+        let outcome = match &node.kind {
+            PlannedKind::Product { envelope } => {
+                let params = engine::ProductCreate {
+                    parent,
+                    name,
+                    class: node.class,
+                    envelope: envelope.clone(),
+                    placement: node.placement,
+                };
+                let params = serde_json::to_value(params).map_err(|error| error.to_string())?;
+                self.session.dispatch_in(scope, engine::product_cmds::PRODUCT_CREATE_ID, &params)
+            }
+            PlannedKind::Component => {
+                let params = engine::AssemblyCreate { parent, name, placement: node.placement };
+                let params = serde_json::to_value(params).map_err(|error| error.to_string())?;
+                self.session.dispatch_in(scope, engine::node_cmds::ASSEMBLY_CREATE_ID, &params)
+            }
+            PlannedKind::Body { mesh, .. } => {
+                let params = engine::ObjectMeshCreate {
+                    parent,
+                    name,
+                    positions: mesh.positions().to_vec(),
+                    faces: mesh.faces().to_vec(),
+                    placement: node.placement,
+                };
+                let params = serde_json::to_value(params).map_err(|error| error.to_string())?;
+                self.session.dispatch_in(scope, engine::OBJECT_MESH_CREATE_ID, &params)
+            }
+            PlannedKind::Guide { from, to } => {
+                let Some((path_of_guide, placement)) = guide_path(*from, *to) else {
+                    return Ok(None);
+                };
+                let params = engine::ObjectPathCreate { parent, name, path: path_of_guide, placement };
+                let params = serde_json::to_value(params).map_err(|error| error.to_string())?;
+                self.session.dispatch_in(scope, engine::OBJECT_PATH_CREATE_ID, &params)
+            }
+        };
+        let outcome = outcome.map_err(|error| error.to_string())?;
+        Ok(outcome.created_id())
+    }
+
+    /// Stores the class the file states about a node it just created.
+    fn import_class(&mut self, scope: engine::EditScope, node: model::Id, class: ClassCode) -> Result<(), String> {
+        let params = engine::NodePropertySet {
+            node,
+            key: model::SYSTEM_CLASS.to_owned(),
+            value: model::PropertyValue::class(class),
+        };
+        let params = serde_json::to_value(params).map_err(|error| error.to_string())?;
+        self.session
+            .dispatch_in(scope, engine::node_cmds::NODE_PROPERTY_SET_ID, &params)
+            .map(|_| ())
+            .map_err(|error| error.to_string())
     }
 
     /// Marks the document as saved, which is what a file that holds it means.
@@ -5985,6 +6114,27 @@ fn offers_grips(project: &Project, node: Id, active_product: Option<Id>) -> bool
     crate::box_gizmo::is_box(project, node)
 }
 
+/// A K3 guide line as the document draws a chain: an open path on the line's own plane.
+///
+/// The two ends are world millimetres, and the document's path lives in the node's own plane, so the
+/// node stands at the first end with its local +X turned along the line and the path is one segment
+/// of its length. A line of no length is not a chain and is skipped by the caller.
+fn guide_path(from: [f64; 3], to: [f64; 3]) -> Option<(model::Path, Placement)> {
+    let from = DVec3::new(from[0], from[1], from[2]);
+    let to = DVec3::new(to[0], to[1], to[2]);
+    let direction = to - from;
+    let length = direction.length();
+    if !length.is_finite() || length <= 0.0 {
+        return None;
+    }
+    let rotation = DQuat::from_rotation_arc(DVec3::X, direction.normalize());
+    let placement = Placement::new(from, rotation).ok()?;
+    let before = units::Length::from_micrometres((length * 1_000.0).round() as i64);
+    let path =
+        model::Path::polyline(vec![[units::Length::ZERO, units::Length::ZERO], [before, units::Length::ZERO]], false)
+            .ok()?;
+    Some((path, placement))
+}
 #[cfg(test)]
 mod tests {
     #![allow(clippy::expect_used)]
@@ -6675,5 +6825,90 @@ mod tests {
             panic!("a locked node must refuse the gesture, got {request:?}");
         };
         assert!(sentence.contains("Shelf") && sentence.contains("locked"), "the sentence names it: {sentence}");
+    }
+}
+
+#[cfg(test)]
+mod import_tests {
+    #![allow(clippy::expect_used)]
+
+    use super::*;
+
+    const CABINET: &str = "../crates/import/tests/fixtures/k3/214.k3";
+
+    #[test]
+    fn a_k3_project_lands_as_one_product_with_the_files_own_tree() {
+        // K9: the whole project is one product whose frame is its carcass, the groups the file nests
+        // are components under it, a board carries the class its own position code states, and the
+        // whole import is one undo entry.
+        let session = crate::scene_build::demo_session().expect("the sample scene");
+        let revision = session.project().revision();
+        let settings = Settings::default();
+        let shell = Shell::default();
+        let mut document = Document::new(None, &settings, &shell, session, PreservedSections::new(), None, None)
+            .expect("a headless document");
+        let before = document.session.project().root().children().len();
+        let created = document.import_project(std::path::Path::new(CABINET)).expect("the cabinet imports");
+        assert_eq!(created, 157, "the product, its 69 components, 55 bodies and 32 guides");
+
+        let project = document.session.project();
+        let product = project
+            .root()
+            .children()
+            .iter()
+            .find(|node| node.name().ends_with("214"))
+            .expect("the product is the file's own name");
+        let model::Node::Container(product_node) = product else { panic!("the product is a container") };
+        assert!(product_node.is_product(), "the top node is the product");
+        assert_eq!(
+            product_node.class(),
+            ClassCode::from_code(100_100).expect("cabinet"),
+            "a chipboard carcass names it"
+        );
+        let envelope = product_node.envelope().expect("a product reserves a frame");
+        assert_eq!(
+            (envelope.x().micrometres(), envelope.y().micrometres(), envelope.z().micrometres()),
+            (300_000, 298_000, 720_000),
+            "the frame is the carcass, and the door stands outside it"
+        );
+        assert_eq!(product_node.children().len(), 7, "the project's own top group holds seven nodes");
+
+        // The boards state their position in the file, and the position is their class: two uprights,
+        // the shelf with the top and the bottom, and the two backs.
+        let classes = count_classes(project);
+        let class = |code: u32| ClassCode::from_code(code).expect("a class code");
+        assert_eq!(classes.iter().filter(|held| **held == class(101_000)).count(), 2, "the uprights");
+        assert_eq!(classes.iter().filter(|held| **held == class(101_100)).count(), 3, "the horizontal boards");
+        assert_eq!(classes.iter().filter(|held| **held == class(101_200)).count(), 2, "the backs");
+        assert_eq!(classes.iter().filter(|held| **held == class(100_100)).count(), 1, "the product alone");
+
+        // One undo entry takes the whole cabinet back out.
+        assert!(document.session.can_undo(), "the import is one step");
+        document.session.undo().expect("undo the import");
+        assert_eq!(
+            document.session.project().root().children().len(),
+            before,
+            "one undo takes the whole cabinet back out and leaves the scene it was imported into"
+        );
+        assert!(
+            !document.session.project().root().children().iter().any(|node| node.name().ends_with("214")),
+            "nothing of the cabinet is left"
+        );
+        let _ = revision;
+    }
+
+    /// Every class the document's nodes carry, in tree order.
+    fn count_classes(project: &model::Project) -> Vec<ClassCode> {
+        fn walk(nodes: &[model::Node], into: &mut Vec<ClassCode>) {
+            for node in nodes {
+                if let model::Node::Container(container) = node {
+                    into.push(container.class());
+                    walk(container.children(), into);
+                }
+            }
+        }
+        let mut classes = Vec::new();
+        walk(project.root().children(), &mut classes);
+        classes.into_iter().filter(|class| !class.is_unclassified()).collect()
     }
 }
