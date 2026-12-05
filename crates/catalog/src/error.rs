@@ -676,4 +676,24 @@ pub enum CatalogError {
         /// The table.
         table: String,
     },
+    /// A table of a family that derives a row omits the result that family must answer.
+    #[error("rule table `{table}` is {family} and does not answer `{field}`")]
+    RuleFamilyField {
+        /// The table.
+        table: String,
+        /// The family, in the words a sentence uses.
+        family: &'static str,
+        /// The result the family requires.
+        field: String,
+    },
+    /// A table of a family that derives a row is not keyed by the axis the derivation knows.
+    #[error("rule table `{table}` is {family} and has no `{axis}` axis")]
+    RuleFamilyAxis {
+        /// The table.
+        table: String,
+        /// The family, in the words a sentence uses.
+        family: &'static str,
+        /// The axis the family requires.
+        axis: String,
+    },
 }

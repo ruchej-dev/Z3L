@@ -959,8 +959,19 @@ mod tests {
             "family": "fastener",
             "owner": { "kind": "standard" },
             "axes": [{ "kind": "values", "key": "thickness", "type": "length", "values": [18000] }],
-            "result": [{ "key": "pitch", "type": "length", "required": true }],
-            "cells": [{ "keys": [18000], "result": { "pitch": 32000 } }],
+            "result": [
+                { "key": "length", "type": "length", "required": true },
+                { "key": "pattern", "type": "positions", "required": true },
+                { "key": "min-wall", "type": "length", "required": true },
+            ],
+            "cells": [{
+                "keys": [18000],
+                "result": {
+                    "length": 20000,
+                    "pattern": { "pitch": 32000, "setback": 37000, "min_corner": 32000, "count": { "kind": "fit" } },
+                    "min-wall": 4000,
+                },
+            }],
         });
         write_json(&rules.join("system-32-side.json"), &table).expect("write the table");
         let mut manifest: ManifestWire = read_json(&package.join(MANIFEST_FILE)).expect("the manifest");

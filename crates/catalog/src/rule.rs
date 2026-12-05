@@ -50,6 +50,11 @@ pub const MAX_AXIS_POSITIONS: usize = 1 << 20;
 /// in the table, and the cap keeps a wrong span from allocating a list nobody draws.
 pub const MAX_POSITIONS: usize = 1_024;
 
+/// The field a fastener table answers its row with: the pattern a run is laid by.
+pub const PATTERN_FIELD: &str = "pattern";
+/// The axis a fastener table is keyed by: the thickness of the panel the row is drilled into.
+pub const THICKNESS_AXIS: &str = "thickness";
+
 /// The two families of placement rule (`technology.md` §5, ADR 0150).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -63,6 +68,26 @@ pub enum RuleFamily {
 impl RuleFamily {
     /// Every family, in the order a card lists them.
     pub const ALL: [Self; 2] = [Self::Fastener, Self::Hardware];
+
+    /// The field a table of this family answers a derived row with, when the family has one.
+    ///
+    /// The name lives here and nowhere else in the code: the derivation asks the family, and a
+    /// package whose table omits it is refused when the package is read rather than answering
+    /// nothing at the moment a joint is measured (O35, `docs/domain/fasteners.md` §2).
+    pub const fn pattern_field(self) -> Option<&'static str> {
+        match self {
+            Self::Fastener => Some(PATTERN_FIELD),
+            Self::Hardware => None,
+        }
+    }
+
+    /// The axis a caller always knows before it asks, when the family has one.
+    pub const fn key_axis(self) -> Option<&'static str> {
+        match self {
+            Self::Fastener => Some(THICKNESS_AXIS),
+            Self::Hardware => None,
+        }
+    }
 
     /// What the family is called in a sentence.
     pub const fn name(self) -> &'static str {
@@ -774,6 +799,18 @@ impl RuleTable {
             }
             field.check(&table)?;
         }
+        // A family that derives a row says what it must answer and what the derivation can always
+        // name: refused here, once, instead of answering nothing while a joint is measured (O35).
+        if let Some(field) = family.pattern_field()
+            && !fields.iter().any(|declared| declared.key().as_str() == field && declared.ty() == FieldType::Positions)
+        {
+            return Err(CatalogError::RuleFamilyField { table, family: family.name(), field: field.to_owned() });
+        }
+        if let Some(axis) = family.key_axis()
+            && !axes.iter().any(|declared| declared.key().as_str() == axis)
+        {
+            return Err(CatalogError::RuleFamilyAxis { table, family: family.name(), axis: axis.to_owned() });
+        }
         if cells.is_empty() {
             return Err(CatalogError::RuleCells { table });
         }
@@ -1100,6 +1137,7 @@ mod tests {
         let fields = vec![
             RuleField::new(slug("length"), FieldType::Length, true),
             RuleField::new(slug("pattern"), FieldType::Positions, true),
+            RuleField::new(slug("min-wall"), FieldType::Length, true),
         ];
         let cells = [16, 18, 20, 22]
             .into_iter()
@@ -1110,6 +1148,7 @@ mod tests {
                     [
                         (slug("length"), RuleValue::Length(millimetres(thickness.saturating_add(2)))),
                         (slug("pattern"), RuleValue::Positions(pattern)),
+                        (slug("min-wall"), RuleValue::Length(millimetres(4))),
                     ],
                 )
             })

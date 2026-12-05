@@ -834,6 +834,10 @@ fn default_rules() -> Result<Vec<RuleTable>, CatalogError> {
     let fields = [
         RuleField::new(slug("length")?, FieldType::Length, true),
         RuleField::new(slug("pattern")?, FieldType::Positions, true),
+        // The least wall a bore may leave: eight millimetres of a board per millimetre of the
+        // fastener's diameter, four on each side, so a Ø7 confirmat in an 18 mm side is a fit and a
+        // Ø8 in a 12 mm board is not. The number is the workshop's, not ours (ADR 0260, O35).
+        RuleField::new(slug("min-wall")?, FieldType::Length, true),
     ];
     let pattern = Pattern::new(millimetres(32), millimetres(37), millimetres(32), PatternCount::Fit);
     let mut cells = Vec::new();
@@ -843,6 +847,7 @@ fn default_rules() -> Result<Vec<RuleTable>, CatalogError> {
             [
                 (slug("length")?, RuleValue::Length(millimetres(value.saturating_add(2)))),
                 (slug("pattern")?, RuleValue::Positions(pattern.clone())),
+                (slug("min-wall")?, RuleValue::Length(millimetres(4))),
             ],
         ));
     }

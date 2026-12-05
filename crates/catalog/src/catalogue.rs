@@ -6,6 +6,7 @@
 use std::collections::BTreeMap;
 
 use model::ItemId;
+use units::Length;
 
 use crate::error::CatalogError;
 use crate::external::ExternalSystemRegistry;
@@ -15,10 +16,11 @@ use crate::item::NomenclatureItem;
 use crate::kind::{KindCode, KindRegistry};
 use crate::overlay::{OnHand, StockOverlay};
 use crate::property::{PropertyRegistry, PropertyType};
-use crate::rule::{RuleFamily, RuleOwner, RuleRegistry, RuleTable, RuleValue};
+use crate::rule::{AxisValue, RuleFamily, RuleOwner, RuleRegistry, RuleTable, RuleValue};
 use crate::set::SetRegistry;
 use crate::slug::Slug;
 use crate::unit::UnitRegistry;
+use crate::view::LAYOUT_RULE_SLUG;
 
 /// Every registry the connected packages declare, as one value.
 ///
@@ -288,6 +290,29 @@ impl Catalogue {
         self.rules.of(rule, family, &RuleOwner::Standard)
     }
 
+    /// The positions of a fastener run on a host panel `thickness` thick, across a stretch `span` long.
+    ///
+    /// The record names its layout rule and the chain answers whose numbers apply, so a workshop's
+    /// table replaces the shipped pitch with no change to the record (`docs/domain/fasteners.md`
+    /// §2, ADR 0260). The table's own axis picks the cell and its pattern yields the row.
+    ///
+    /// `None` is a record that is not a fastener, names no rule, names one nobody declares, or a
+    /// thickness outside the table's grid: a caller that reports a count says nothing rather than
+    /// guessing one (§4.5 — a number nobody derived is worse than an absent line).
+    pub fn fastener_positions(&self, item: ItemId, thickness: Length, span: Length) -> Option<Vec<Length>> {
+        let family = RuleFamily::Fastener;
+        let record = self.item(item)?;
+        let rule = Slug::new(self.text(record, LAYOUT_RULE_SLUG)?).ok()?;
+        let table = self.rule_for(&rule, family, item, None)?;
+        let axis = Slug::new(family.key_axis()?).ok()?;
+        let field = Slug::new(family.pattern_field()?).ok()?;
+        let cell = table.apply(&BTreeMap::from([(axis, AxisValue::Length(thickness))])).ok()?;
+        match cell.value(&field)? {
+            RuleValue::Positions(pattern) => Some(pattern.positions(span)),
+            _ => None,
+        }
+    }
+
     /// The same directory with the rule tables a package carries, refusing one that names a record
     /// the directory does not hold.
     ///
@@ -524,6 +549,51 @@ mod tests {
             )],
         })
         .expect("a complete table")
+    }
+
+    #[test]
+    fn a_fastener_run_is_derived_from_the_record_s_rule_and_the_host_s_thickness() {
+        // The record names the rule and nothing of the rule's numbers, so the derivation is the
+        // chain plus the host: the starter's confirmat on an 18 mm side is a 32 mm row, 37 mm in
+        // (O35, `docs/domain/fasteners.md` §2).
+        let directory = crate::starter::default_catalogue().expect("the starter package");
+        let confirmat = id(crate::starter::STARTER_PACKAGE, 302);
+        let millimetres = |value: i64| Length::from_micrometres(value * 1_000);
+        let positions = directory
+            .fastener_positions(confirmat, millimetres(18), millimetres(200))
+            .expect("the 18 mm cell of the record's rule");
+        let widths: Vec<i64> = positions.iter().map(|position| position.micrometres() / 1_000).collect();
+        assert_eq!(widths, vec![37, 69, 101, 133, 165], "37 mm in, a 32 mm pitch, 32 mm kept from the far edge");
+        assert!(
+            directory.fastener_positions(confirmat, millimetres(12), millimetres(200)).is_none(),
+            "a 12 mm board is off the table's grid"
+        );
+    }
+
+    #[test]
+    fn a_fastener_table_without_its_family_s_results_is_refused_by_name() {
+        let thickness = Length::from_micrometres(18_000);
+        let field = Slug::new("length").expect("a slug");
+        let refusal = RuleTable::new(RuleTableParts {
+            id: Slug::new("no-pattern").expect("a slug"),
+            label: "A row without a pattern".to_owned(),
+            family: RuleFamily::Fastener,
+            rule: Slug::new("side-panel-pattern").expect("a slug"),
+            owner: RuleOwner::Standard,
+            axes: vec![RuleAxis::of(
+                Slug::new("thickness").expect("a slug"),
+                AxisType::Length,
+                AxisDomain::Values(vec![AxisValue::Length(thickness)]),
+            )],
+            fields: vec![RuleField::new(field.clone(), FieldType::Length, true)],
+            cells: vec![RuleCell::new(
+                [AxisKey::point(AxisValue::Length(thickness))],
+                [(field, RuleValue::Length(thickness))],
+            )],
+        })
+        .expect_err("a fastener table answers a pattern or it is not one");
+        let sentence = refusal.to_string();
+        assert!(sentence.contains("pattern") && sentence.contains("fastener pattern"), "{sentence}");
     }
 
     #[test]
