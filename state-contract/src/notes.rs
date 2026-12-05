@@ -13,7 +13,12 @@ use std::path::{Path, PathBuf};
 use crate::{RelatedNote, Task};
 
 /// Longest accepted note, in lines: a note is a working memory, not a report.
-pub const MAX_NOTE_LINES: usize = 150;
+///
+/// The bound is a reading time, not a storage limit: one screen of the task report is about a
+/// hundred lines, and a long task — a file format decoded over months — needs the room to say what
+/// a session measured after the first draft was written. The tool only appends, so a full note
+/// cannot be condensed by any verb; the budget is the room left for that.
+pub const MAX_NOTE_LINES: usize = 250;
 
 /// The file a note for `id` lives in.
 pub fn note_path(root: &Path, id: &str) -> PathBuf {

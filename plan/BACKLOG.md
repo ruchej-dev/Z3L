@@ -61,6 +61,19 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    because it requires one stream to account for every validated instance and there are 254 of
    them in the section.
   `files: crates/import/src/k3/scene.rs,crates/import/tests/fixtures/k3,docs/domain/k3-file.md`
+- `[ ]` **P29** a research note can be replaced, not only appended
+  Why: The owner's decision, 2026-12-05: a note at its budget cannot be condensed, because
+   `task note` only appends and `cargo xtask file` refuses `plan/notes/<ID>.md`; the budget is
+   250 lines now, which buys a long task room but leaves a noisy note unfixable without a hand
+   edit the rules forbid.
+  Shape: One option on the verb that owns the file: `task note <ID> --replace --body …`
+   rewrites `plan/notes/<ID>.md` through the same gate as the append, refusing a body that is
+   empty or over budget, and keeping the append as the default. The heading the append adds
+   when the file is new stays the replace's job too, so the two paths write one shape.
+  Done: A test appends two sections to a note, replaces the file with one section, and reads
+   one section back; an empty body, one over the budget and an id no task names are refused
+   with nothing written; `cargo xtask ci` is green.
+  `files: state-contract/src/cli/write.rs,state-contract/src/notes.rs`
 
 ## Next
 - `[ ]` **J12** the profile becomes skill cards, and a card becomes a recorded prototype

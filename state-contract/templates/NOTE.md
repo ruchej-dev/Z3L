@@ -5,7 +5,7 @@ delete it if the research turns out to be one sentence — that sentence belongs
 
 A note is the working memory of one task: what a session measured, which file and line it read,
 which road it ruled out and why. `cargo xtask task {{TASK_ID}}` prints it beside the entry, so the
-next session reads it instead of grepping the repository. Keep it under 150 lines.
+next session reads it instead of grepping the repository. Keep it under 250 lines.
 
 What a note is not:
 

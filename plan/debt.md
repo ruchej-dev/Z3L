@@ -700,9 +700,9 @@ module size, layer arrows and duplicated knowledge, `[plan]` the plan tool and i
   mirrored across one of its in-plane axes would therefore land with the wrong handedness while the
   bodies beside it bake the mirror into their vertices. No fixture draws one; the day one does, the
   ring must be reflected and re-wound the way a body's mesh already is (K9).
-- `[plan]` A research note at its 150-line budget cannot record the next stage of its task: `task
-  note` only appends (`state-contract/src/cli/write.rs`, `fn note`), the gate refuses a note over
-  the budget, and `cargo xtask file` refuses `plan/notes/<ID>.md` because no `file` command owns it
-  — so the second session of a long task has nowhere to write and only the domain document grows.
+- `[plan]` A research note cannot be condensed: `task note` only appends
+  (`state-contract/src/cli/write.rs`, `fn note`), and `cargo xtask file` refuses
+  `plan/notes/<ID>.md` because no `file` command owns it. The budget is now 250 lines, so a long
+  task no longer runs out of room, but a note that grew noisy can only be replaced by a hand edit.
   The fix is the verb `debt` already has: `task note --replace`, a whole-file rewrite behind the
-  same gate (K9).
+  same gate (K9, P29).
