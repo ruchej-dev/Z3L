@@ -156,6 +156,10 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Fixed
 
+- Zooming in no longer slices the model open: the near clip plane sits a thousandth of the view
+distance from the eye instead of one millimetre always, so a board a person has zoomed into keeps its
+face and its inside stays inside (X145).
+
 - A K3 project that holds node types Z3L does not model — a room, or a board's own machining — now
   imports whole: the room is skipped and counted, and every board of every product arrives as a
   panel instead of one panel per product, which is what a mis-framed tree gave (K14).

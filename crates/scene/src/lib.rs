@@ -694,10 +694,10 @@ impl Drawable {
 /// A camera's view volume, as the six half-spaces a view culls the frame against.
 ///
 /// The volume is read from the same view-projection matrix the shader receives, so one rule holds
-/// for a perspective and an orthographic view, and the near and far planes are the camera's own (one
-/// millimetre in front of the eye, [`MAX_DISTANCE_MM`] away). A box that straddles a plane is kept:
-/// a box slightly behind the eye can still reach into the picture, so only a box entirely outside
-/// the volume is dropped (X58).
+/// for a perspective and an orthographic view, and the near and far planes are the camera's own (a
+/// thousandth of the view distance in front of the eye, [`MAX_DISTANCE_MM`] away). A box that
+/// straddles a plane is kept: a box slightly behind the eye can still reach into the picture, so
+/// only a box entirely outside the volume is dropped (X58).
 ///
 /// The value is derived per view and never stored: a camera move changes it, and it is not document
 /// data (ADR 0029).
@@ -1764,10 +1764,47 @@ mod tests {
         let projection = camera.projection_matrix(16.0 / 9.0);
         assert!(projection.is_finite());
 
-        let near = projection * DVec4::new(0.0, 0.0, -camera.near, 1.0);
-        let far = projection * DVec4::new(0.0, 0.0, -camera.far, 1.0);
+        let near = projection * DVec4::new(0.0, 0.0, -camera.near(), 1.0);
+        let far = projection * DVec4::new(0.0, 0.0, -camera.far(), 1.0);
         assert!((near.z / near.w - 0.0).abs() < 1.0e-9);
         assert!((far.z / far.w - 1.0).abs() < 1.0e-9);
+    }
+
+    #[test]
+    fn the_near_plane_is_a_thousandth_of_the_view_distance() {
+        for distance in [MIN_DISTANCE_MM, 100.0, 1200.0, MAX_DISTANCE_MM] {
+            let camera = Camera::new(DVec3::ZERO, distance).expect("a supported distance");
+            assert!(
+                (camera.near() - distance * 1.0e-3).abs() <= distance * 1.0e-12,
+                "the near plane follows the distance at {distance} mm, got {}",
+                camera.near()
+            );
+            assert_eq!(camera.far(), MAX_DISTANCE_MM, "the far plane does not follow the distance");
+            assert!(camera.near() > 0.0 && camera.near() < camera.far(), "the volume has a depth range");
+        }
+
+        let mut camera = Camera::default();
+        let before = camera.near();
+        camera.zoom(0.5);
+        assert!((camera.near() - before * 0.5).abs() <= before * 1.0e-12, "a zoom brings the near plane in");
+    }
+
+    #[test]
+    fn a_face_half_a_millimetre_from_the_eye_is_inside_the_volume() {
+        // The regression X145: a fixed one-millimetre near plane cut a board open once a
+        // pointer-anchored zoom left the eye less than a millimetre from its face.
+        let mut camera = Camera::new(DVec3::ZERO, MIN_DISTANCE_MM).expect("the closest orbit");
+        camera.look_from(DVec3::X);
+        let aspect = 16.0 / 9.0;
+        for depth in [0.5, 0.05, camera.near() * 2.0] {
+            let face = camera.eye() + camera.forward() * depth;
+            let clip = camera.view_projection(aspect) * face.extend(1.0);
+            let clip_depth = clip.z / clip.w;
+            assert!(
+                (0.0..=1.0).contains(&clip_depth),
+                "a face {depth} mm in front of the eye is inside the volume, depth {clip_depth}"
+            );
+        }
     }
 
     #[test]
@@ -1958,8 +1995,8 @@ mod tests {
         assert!(camera.project_ndc(eye - camera.forward() * 10.0, aspect).is_none(), "behind is rejected");
 
         let projection = camera.projection_matrix(aspect);
-        let near = projection * DVec4::new(0.0, 0.0, -camera.near, 1.0);
-        let far = projection * DVec4::new(0.0, 0.0, -camera.far, 1.0);
+        let near = projection * DVec4::new(0.0, 0.0, -camera.near(), 1.0);
+        let far = projection * DVec4::new(0.0, 0.0, -camera.far(), 1.0);
         assert!((near.z / near.w - 0.0).abs() < 1.0e-9);
         assert!((far.z / far.w - 1.0).abs() < 1.0e-9);
     }

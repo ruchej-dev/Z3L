@@ -5,9 +5,11 @@
 //!
 //! The contract is millimetres and radians: the target, `distance`, the orthographic visible height
 //! and the near and far planes are millimetres, the yaw, pitch, roll and field of view radians. The
-//! near plane starts at 1 mm and the far plane is [`MAX_DISTANCE_MM`], both along the view axis, so
-//! [`Camera::project_ndc`] refuses a point at or behind the near plane. Navigation is total: a
-//! hostile delta is ignored, the pitch stays inside [`MIN_PITCH`]..=[`MAX_PITCH`], the distance
+//! near plane is a share of the orbit distance ([`Camera::near`]) and the far plane is
+//! [`MAX_DISTANCE_MM`], both along the view axis, so [`Camera::project_ndc`] refuses a point at or
+//! behind the near plane. A fixed near plane sliced the boards a person zoomed into, because a
+//! pointer-anchored zoom can leave the eye less than a millimetre from a face (X145). Navigation is
+//! total: a hostile delta is ignored, the pitch stays inside [`MIN_PITCH`]..=[`MAX_PITCH`], the distance
 //! inside [`MIN_DISTANCE_MM`]..=[`MAX_DISTANCE_MM`], and the yaw and roll wrap into `0..TAU`.
 //!
 //! It refuses a non-finite target or a distance outside the supported range ([`CameraError`]), and
@@ -65,6 +67,20 @@ pub const MIN_DISTANCE_MM: f64 = 10.0;
 
 /// Farthest camera distance from its target, in millimetres.
 pub const MAX_DISTANCE_MM: f64 = 1.0e6;
+
+/// How far in front of the eye the near plane sits, as a share of the orbit distance.
+///
+/// A thousandth is 10 µm at [`MIN_DISTANCE_MM`] and 1.2 mm at the default 1200 mm: close enough that
+/// the boards a person zooms into are never sliced by the clip plane, and far enough that the depth
+/// buffer keeps its resolution at the far side of the same view. A constant near plane was the slice
+/// (X145).
+const NEAR_RATIO: f64 = 1.0e-3;
+
+/// The closest the near plane may sit to the eye, in millimetres.
+///
+/// A distance is validated on construction and clamped on every zoom, so the floor only ever answers
+/// a broken value: no view this program can make stands at it.
+const MIN_NEAR_MM: f64 = 1.0e-3;
 
 /// The distance a lens focuses at until a render names its own, in millimetres.
 ///
@@ -185,10 +201,6 @@ pub struct Camera {
     roll: f64,
     distance: f64,
     projection: Projection,
-    /// Near plane in millimetres along the forward axis; the picking tests build clip planes from it.
-    pub(crate) near: f64,
-    /// Far plane in millimetres along the forward axis, [`MAX_DISTANCE_MM`] by default.
-    pub(crate) far: f64,
     fixed: Option<FixedBasis>,
     /// Lens radius in millimetres, zero for a pinhole.
     aperture: f64,
@@ -205,8 +217,6 @@ impl Default for Camera {
             roll: 0.0,
             distance: 1200.0,
             projection: Projection::Perspective { fov_y: DEFAULT_FOV_Y },
-            near: 1.0,
-            far: MAX_DISTANCE_MM,
             fixed: None,
             // The default camera is a pinhole: a viewport has no film, and a sharp picture is what a
             // catalogue image usually wants. A lens is the camera's own and the document's — this is
@@ -255,6 +265,26 @@ impl Camera {
     /// The distance from the target in millimetres.
     pub const fn distance(self) -> f64 {
         self.distance
+    }
+
+    /// How close to the eye the view volume begins, in millimetres along the forward axis.
+    ///
+    /// The near plane is a share of the orbit distance rather than a constant, so a zoom into a
+    /// board never slices it: a pointer-anchored zoom slides the target across the view plane, which
+    /// can leave the eye half a millimetre from a face, and a plane fixed at one millimetre cut the
+    /// model open there (X145). The share also keeps the depth buffer's resolution proportional to
+    /// the zoom, because the far plane is a constant and the near plane sets that resolution.
+    pub(crate) fn near(self) -> f64 {
+        (self.distance * NEAR_RATIO).max(MIN_NEAR_MM)
+    }
+
+    /// How far from the eye the view volume ends, in millimetres along the forward axis.
+    ///
+    /// The far plane is the largest distance a camera may stand at, so no scene this program can
+    /// show is beyond it. It does not follow the distance: a view zoomed into one detail would
+    /// otherwise lose the rest of the scene, and the near plane alone sets the depth resolution.
+    pub(crate) const fn far(self) -> f64 {
+        MAX_DISTANCE_MM
     }
 
     /// How the camera projects the scene.
@@ -470,6 +500,7 @@ impl Camera {
     /// A broken aspect ratio falls back to `1.0` instead of producing NaNs.
     pub fn projection_matrix(self, aspect: f64) -> DMat4 {
         let aspect = if aspect.is_finite() && aspect > 0.0 { aspect.clamp(1.0e-4, 1.0e4) } else { 1.0 };
+        let (near, far) = (self.near(), self.far());
         match self.projection {
             Projection::Perspective { fov_y } => {
                 let f = 1.0 / (fov_y * 0.5).tan();
@@ -484,11 +515,11 @@ impl Camera {
                     0.0,
                     0.0,
                     0.0,
-                    self.far / (self.near - self.far),
+                    far / (near - far),
                     -1.0,
                     0.0,
                     0.0,
-                    self.far * self.near / (self.near - self.far),
+                    far * near / (near - far),
                     0.0,
                 ])
             }
@@ -506,11 +537,11 @@ impl Camera {
                     0.0,
                     0.0,
                     0.0,
-                    1.0 / (self.near - self.far),
+                    1.0 / (near - far),
                     0.0,
                     0.0,
                     0.0,
-                    self.near / (self.near - self.far),
+                    near / (near - far),
                     1.0,
                 ])
             }
@@ -595,7 +626,7 @@ impl Camera {
         // finite clip position. The view-space depth rejects it explicitly.
         if matches!(self.projection, Projection::Orthographic { .. }) {
             let view = self.view_matrix() * point.extend(1.0);
-            if !view.is_finite() || view.z > -self.near {
+            if !view.is_finite() || view.z > -self.near() {
                 return None;
             }
         }
