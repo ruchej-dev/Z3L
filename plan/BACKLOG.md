@@ -46,8 +46,7 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
 
-## Bugs
-- `[ ]` **K14** a K3 project saved with a catalogue export is read by its own scene, and the tail after it is not the tree
+- `[~]` **K14** a K3 project saved with a catalogue export is read by its own scene, and the tail after it is not the tree
   Why: The owner's report, 2026-12-05: «1.k3 там панели в разных сторонах». Measured on that
    file (788 762 B, SHA-256 05867ff7…4ffa, title 7.6.1289, 192 blocks, 721 meshes, 349
    elements, section 2 box 8973.7 x 1700 x 2700 mm): the reader returns the stream at 560 730 —
@@ -61,6 +60,8 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    because it requires one stream to account for every validated instance and there are 254 of
    them in the section.
   `files: crates/import/src/k3/scene.rs,crates/import/tests/fixtures/k3,docs/domain/k3-file.md`
+
+## Bugs
 - `[ ]` **P29** a research note can be replaced, not only appended
   Why: The owner's decision, 2026-12-05: a note at its budget cannot be condensed, because
    `task note` only appends and `cargo xtask file` refuses `plan/notes/<ID>.md`; the budget is

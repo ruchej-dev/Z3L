@@ -179,6 +179,7 @@ mod tests {
     const CUBE: &[u8] = include_bytes!("../../tests/fixtures/k3/215.k3");
     const HINGE: &[u8] = include_bytes!("../../tests/fixtures/k3/Накладная.k3");
     const CABINET: &[u8] = include_bytes!("../../tests/fixtures/k3/214.k3");
+    const ROOM: &[u8] = include_bytes!("../../tests/fixtures/k3/1.k3");
 
     #[test]
     fn a_file_from_another_version_is_refused_by_its_own_title() {
@@ -248,10 +249,13 @@ mod tests {
     }
 
     #[test]
-    fn the_three_fixtures_hold_the_records_the_grammar_promises() {
-        for (bytes, blocks, meshes, faces, contours) in
-            [(CUBE, 1, 2, 30, 32), (HINGE, 7, 120, 727, 743), (CABINET, 31, 340, 2745, 2765)]
-        {
+    fn the_fixtures_hold_the_records_the_grammar_promises() {
+        for (bytes, blocks, meshes, faces, contours) in [
+            (CUBE, 1, 2, 30, 32),
+            (HINGE, 7, 120, 727, 743),
+            (CABINET, 31, 340, 2745, 2765),
+            (ROOM, 192, 721, 1716, 1736),
+        ] {
             let project = read(bytes).expect("a K3 project");
             assert_eq!(project.blocks().len(), blocks);
             assert_eq!(project.meshes(), meshes);
@@ -355,6 +359,17 @@ mod tests {
         let cabinet = read(CABINET).expect("the cabinet");
         assert_eq!(cabinet.scene().counts(), Counts { instances: 55, lines: 32, groups: 63, panels: 7 });
         assert_eq!(cabinet.scene().instances().len(), 55, "every leaf names one block");
+
+        // A file whose count is a lower bound: the room's six objects are counted, and the seven
+        // boards standing in it follow with no count of their own, up to the section's end.
+        let room = read(ROOM).expect("the room");
+        assert_eq!(room.scene().roots.len(), 13, "six room objects and seven boards");
+        assert_eq!(room.scene().counts(), Counts { instances: 21, lines: 0, groups: 11, panels: 7 });
+        assert_eq!(
+            room.scene().roots.iter().filter(|root| matches!(root.kind, Kind::Group { panel: true, .. })).count(),
+            0,
+            "a board is the plane wrapper around its panel, not the panel itself"
+        );
     }
 
     #[test]

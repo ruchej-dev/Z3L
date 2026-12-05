@@ -208,6 +208,14 @@ pub struct Counts {
 /// the section, and a count that a nested group also happens to answer is not a root stream. The
 /// first position whose stream accounts for the section wins, and a file whose tree cannot be found
 /// is refused rather than imported as a pile of unplaced bodies.
+///
+/// One shape the counted stream does not cover is measured on `1.k3`: a project states six roots —
+/// a room's four walls, its floor and its ceiling — and then writes seven more nodes, the boards
+/// standing in that room, with no count of their own, up to the end of the section. K3 appends what
+/// was saved after the tree was written, so the stream is read as the counted roots **and the nodes
+/// that follow them to the section's end**: the count is a lower bound, and everything a file holds
+/// before the section ends is the scene. A tail that does not parse is not appended, and the scan
+/// goes on to the next candidate, so a false stream cannot swallow the section.
 pub(crate) fn read(section: &[u8], from: usize, title: &str, blocks: &[super::Block]) -> Result<Scene, ImportError> {
     let mut first: Option<ImportError> = None;
     for at in from..section.len().saturating_sub(4) {
@@ -216,9 +224,27 @@ pub(crate) fn read(section: &[u8], from: usize, title: &str, blocks: &[super::Bl
         if count == 0 || count > MAX_NODES {
             continue;
         }
-        match roots(section, at.saturating_add(4), count, blocks) {
-            Ok(roots) => return Ok(Scene { roots }),
-            Err(error) => first = first.or(Some(error)),
+        let (mut roots, mut cursor) = match roots(section, at.saturating_add(4), count, blocks) {
+            Ok(found) => found,
+            Err(error) => {
+                first = first.or(Some(error));
+                continue;
+            }
+        };
+        if cursor != section.len() {
+            match appended(section, cursor, blocks) {
+                Ok((more, end)) => {
+                    roots.extend(more);
+                    cursor = end;
+                }
+                Err(error) => {
+                    first = first.or(Some(error));
+                    continue;
+                }
+            }
+        }
+        if cursor == section.len() {
+            return Ok(Scene { roots });
         }
     }
     Err(first.map_or_else(|| other_version(from, title), |error| named(error, title)))
@@ -253,8 +279,8 @@ pub(crate) fn other_version(offset: usize, title: &str) -> ImportError {
     )
 }
 
-/// The `count` nodes that start at `at` and must end at the end of the section.
-fn roots(section: &[u8], at: usize, count: usize, blocks: &[super::Block]) -> Result<Vec<Node>, ImportError> {
+/// The `count` nodes that start at `at`, and the byte after the last of them.
+fn roots(section: &[u8], at: usize, count: usize, blocks: &[super::Block]) -> Result<(Vec<Node>, usize), ImportError> {
     let mut nodes = Vec::with_capacity(count.min(MAX_NODES));
     let mut cursor = at;
     for _ in 0..count {
@@ -262,10 +288,29 @@ fn roots(section: &[u8], at: usize, count: usize, blocks: &[super::Block]) -> Re
         nodes.push(node);
         cursor = end;
     }
-    if cursor != section.len() {
-        return Err(malformed(cursor, format!("the roots end at {cursor} and the section at {}", section.len())));
+    Ok((nodes, cursor))
+}
+
+/// The nodes a file wrote after its counted roots, up to the end of the section, and where they end.
+///
+/// A file that states nothing after its roots answers an empty list at the section's end, so the
+/// caller reads both shapes the same way. Every node moves the cursor forward by at least its own
+/// header, and a node that runs past the section is a refusal, so the walk always terminates.
+fn appended(section: &[u8], at: usize, blocks: &[super::Block]) -> Result<(Vec<Node>, usize), ImportError> {
+    let mut nodes = Vec::new();
+    let mut cursor = at;
+    while cursor < section.len() {
+        if nodes.len() >= MAX_NODES {
+            return Err(malformed(cursor, format!("a scene holds more than {MAX_NODES} nodes")));
+        }
+        let (node, end) = read_node(section, cursor, 0, blocks)?;
+        if end <= cursor {
+            return Err(malformed(cursor, "a node advances no bytes"));
+        }
+        nodes.push(node);
+        cursor = end;
     }
-    Ok(nodes)
+    Ok((nodes, cursor))
 }
 
 /// One node, and the byte after it.

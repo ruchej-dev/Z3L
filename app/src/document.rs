@@ -7144,6 +7144,33 @@ mod import_tests {
         );
     }
 
+    #[test]
+    fn a_room_with_its_boards_imports_with_the_boards_in_place() {
+        // K14: the counted roots of 1.k3 are the room, and seven boards follow them with no count
+        // of their own. The boards arrive as panels where the file put them, inside the room, and
+        // the walls, the floor and the ceiling arrive as bodies.
+        const ROOM: &str = "../crates/import/tests/fixtures/k3/1.k3";
+        let mut document = document();
+        let before = document.session.project().root().children().len();
+        let before_panels = panels(document.session.project()).len();
+        let created = document.import_project(std::path::Path::new(ROOM)).expect("the room imports");
+        assert_eq!(created, 17, "six room objects, the four walls with their instances, and seven boards");
+        let project = document.session.project();
+        let all = panels(project);
+        let boards = &all[before_panels..];
+        assert_eq!(boards.len(), 7, "the seven boards of the room are panels");
+        for panel in boards {
+            let at = project.world_placement(panel.id()).expect("a board stands somewhere").translation();
+            assert!(
+                at.x >= 0.0 && at.x <= 8873.0 && at.z >= 0.0 && at.z <= 2700.0,
+                "{} stands inside the room at {at:?}",
+                panel.name()
+            );
+        }
+        document.session.undo().expect("undo the room");
+        assert_eq!(document.session.project().root().children().len(), before, "one undo takes it back out");
+    }
+
     /// One board as the reader would plan it, for a figure the fixtures do not carry.
     fn board(size: (i64, i64), thickness: i64, holes: Vec<model::Contour>) -> import::k3::Planned {
         import::k3::Planned {

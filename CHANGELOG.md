@@ -156,6 +156,10 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Fixed
 
+- A K3 project whose boards were saved after the scene's counted roots — a room and the boards
+  standing in it — imports with every board in its own place instead of a scatter of panels: the
+  count in front of the roots is a lower bound, and the nodes after it belong to the scene (K14).
+
 - A hanging rail can be classed in the wardrobe it hangs in, and a cornice no longer names a table
   as the thing it caps: both rows pointed at a furniture code the registry no longer carries, so the
   rail could be given its class nowhere at all (X144).

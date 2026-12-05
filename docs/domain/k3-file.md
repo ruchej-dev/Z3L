@@ -255,7 +255,14 @@ from them without a decision of the maker's.
 
 The tree is found by trying: the file's roots must end exactly on the end of section six, and the
 count in front of them may also be a nested group's child count, so the first position whose stream
-accounts for the whole section is the one. A type-6 node is read from its end — the fixed 184-byte
+accounts for the whole section is the one.
+
+**The count is a lower bound.** `1.k3` states six roots — a room's four walls, its floor and its
+ceiling — and then writes seven more nodes, the boards standing in that room, with no count of their
+own, up to the end of section six. K3 appends what was saved after the tree was written, so a root
+stream is the counted roots *and the nodes that follow them to the section's end*: a tail that does
+not parse is not appended and the scan goes on to the next candidate, so a false stream cannot
+swallow the section. A type-6 node is read from its end — the fixed 184-byte
 suffix — and a group is read from its matrix, which is found by its last row `[0, 0, 0, 1]` and then
 proved by exactly `child_count` nodes filling the rest of the group. A node of a type this build does
 not know, and a group whose children do not reach its end, are refusals.
@@ -370,7 +377,10 @@ machining runs and the niches have no class in this build, and the import counts
 
 A board is a *unit* whose kind is 61, and its parametric solid is the type-14 container under it: its
 children are the sub-meshes of one board — the blank, one part per banded edge, the front or back it
-carries. The conversion makes a panel of it (`crates/import/src/k3/board.rs`):
+carries. A board saved on its own, with no product around it, carries no unit block: `1.k3` writes
+each of its seven boards as a plain group whose only child is the type-14 container and whose own box
+is that container's, so the wrapper *is* the board and becomes the panel. The conversion makes a
+panel of either shape (`crates/import/src/k3/board.rs`):
 
 - **The blank is the board.** The largest sub-mesh whose smallest side is at least a millimetre is
   the blank; a part thinner than that is a band and belongs to the board, not beside it.
@@ -435,24 +445,24 @@ reader's triangle counts are a few above the kit's Blender importer, which allow
 the cube matches it exactly at 112, the hinge and the cabinet read 2548 and 6794 where it reports
 2534 and 6760.
 
-## What the three fixtures hold
+## What the fixtures hold
 
 The numbers below are the reader's expectations; a change in the reader that moves one of them is a
 defect, not a new baseline.
 
-| | `215.k3` | `Накладная.k3` | `214.k3` |
-|---|---:|---:|---:|
-| What it is | a cube with a through hole | a hinge | a kitchen cabinet |
-| Bytes | 69 491 | 171 288 | 546 343 |
-| Mesh records | 2 | 120 | 340 |
-| Faces, contours | 30, 32 | 727, 743 | 2745, 2765 |
-| Prototype blocks | 1 | 7 | 31 |
-| Instances | 1 | 8 | 55 |
-| World box, mm | 0…100 on each axis | −18.1…18.9, −56.6…12.5, −30.25…30.25 | 230…530, 450…799, 1438…2158 |
-| Root nodes | 1 | 2 | 1 |
-| Lines | 0 | 3 | 32 |
-| Groups | 0 | 2 | 63 |
-| Panel containers | 0 | 0 | 7 |
+| | `215.k3` | `Накладная.k3` | `214.k3` | `1.k3` |
+|---|---:|---:|---:|---:|
+| What it is | a cube with a through hole | a hinge | a kitchen cabinet | a room and seven boards in it |
+| Bytes | 69 491 | 171 288 | 546 343 | 788 762 |
+| Mesh records | 2 | 120 | 340 | 721 |
+| Faces, contours | 30, 32 | 727, 743 | 2745, 2765 | 1716, 1736 |
+| Prototype blocks | 1 | 7 | 31 | 192 |
+| Instances | 1 | 8 | 55 | 21 |
+| World box, mm | 0…100 on each axis | −18.1…18.9, −56.6…12.5, −30.25…30.25 | 230…530, 450…799, 1438…2158 | −100…8973.7, −100…1700, −60…2701 |
+| Root nodes | 1 | 2 | 1 | 13 (six counted, seven appended) |
+| Lines | 0 | 3 | 32 | 0 |
+| Groups | 0 | 2 | 63 | 11 |
+| Panel containers | 0 | 0 | 7 | 7 |
 
 The cube's body is 112 triangles, closed (every edge in two triangles, no orientation conflict),
 genus 1, and its volume is 875 766.858 mm³ — the polygon of twenty-four segments, not a cylinder. The
