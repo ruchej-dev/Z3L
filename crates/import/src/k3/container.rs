@@ -275,17 +275,26 @@ pub(crate) fn payload<'a>(section: &'a [u8], chunks: &[Chunk<'a>], index: usize)
 /// `u8 type, u32 length, length bytes`. A record that would leave the payload stops the list: a
 /// truncated tail is the end of what the chunk says, not a reason to refuse the whole file.
 pub(crate) fn values(payload: &[u8]) -> Vec<Value<'_>> {
-    let mut values = Vec::new();
+    records(payload).into_iter().map(|(kind, record)| decode(kind, record)).collect()
+}
+
+/// The records of a chunk payload, whole: their type byte and every byte the length declares.
+///
+/// [`values`] reads a record as one value and a text record stops at its first terminator, which is
+/// right for a name and wrong for a record whose fields are terminated strings — a recipe states its
+/// code and then its parameters, and each is a field of the same record.
+pub(crate) fn records(payload: &[u8]) -> Vec<(u8, &[u8])> {
+    let mut records = Vec::new();
     let mut at = CHUNK_HEADER;
     while let (Some(kind), Some(length)) = (bytes::u8_at(payload, at), bytes::u32_at(payload, at.saturating_add(1))) {
         let Ok(length) = usize::try_from(length) else { break };
         let Some(start) = at.checked_add(CHUNK_HEADER) else { break };
         let Some(record) = bytes::run(payload, start, 1, length) else { break };
-        values.push(decode(kind, record));
+        records.push((kind, record));
         let Some(next) = start.checked_add(length) else { break };
         at = next;
     }
-    values
+    records
 }
 
 /// One record, read as its type says.

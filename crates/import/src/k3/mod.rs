@@ -35,7 +35,7 @@ pub(crate) mod topology;
 use crate::error::ImportError;
 
 pub use body::Body;
-pub use class::{FurnType, PanelType, class_of, unit_kind};
+pub use class::{FurnType, PanelType, Recipe, class_of, unit_kind};
 pub use element::Element;
 pub use plan::{Guide, Plan, Planned};
 pub use pool::{Block, MeshRecord};
@@ -64,6 +64,7 @@ pub struct Project {
     blocks: Vec<Block>,
     elements: Vec<Element>,
     furn_types: Vec<FurnType>,
+    recipes: Vec<Recipe>,
     scene: Scene,
 }
 
@@ -96,6 +97,11 @@ impl Project {
     /// The product's element list: what its parts are called and how big the file says they are.
     pub fn elements(&self) -> &[Element] {
         &self.elements
+    }
+
+    /// The prototype recipes the project states, each with the code it builds and its box.
+    pub fn recipes(&self) -> &[Recipe] {
+        &self.recipes
     }
 
     /// The furniture types the project states, with the class this build gives each one.
@@ -149,6 +155,7 @@ pub fn read(bytes: &[u8]) -> Result<Project, ImportError> {
         blocks: pool.blocks,
         elements,
         furn_types: class::read(scene),
+        recipes: class::recipes(scene),
         scene: tree,
     })
 }

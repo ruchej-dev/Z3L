@@ -7,8 +7,8 @@ goal: a K3 project opens in Z3L: its mesh objects as bodies, its boards as panel
 steps:
   [ ] starting the task
 
-now: the panel's type is the file's own code at +31 of its unit block (11/12/13/14), documented and tabled
+now: the reader reads a unit's kind, record and a board's position code; the recipes are read too
 blocked: nothing
 run: cargo xtask task K9
-resume: read the unit block in the reader and build the tree with classes
+resume: build the plan as a tree and create it in the document
 ```

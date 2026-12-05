@@ -392,3 +392,131 @@ mod position_tests {
         }
     }
 }
+
+/// One prototype recipe the project states: the type code it builds and the box it declares.
+///
+/// `ProtoParams` keys a recipe by the classifier's code and states the object's own lengths under
+/// names of its own (`w`/`d`/`h` for a carcass or a niche, `W`/`H` for a front, `S`/`Hd` for a door,
+/// and other keys for the rest). So a recipe is a *box* only when it states all three sides, and a
+/// group whose own box is those three numbers, in any axis order, is an object of that type — the
+/// only way this file says what a prototype-created object is (`docs/domain/k3-file.md`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Recipe {
+    code: String,
+    class: Option<ClassCode>,
+    box_: Option<[f64; 3]>,
+}
+
+impl Recipe {
+    /// The classifier's code this recipe builds.
+    pub fn code(&self) -> &str {
+        &self.code
+    }
+
+    /// The class that code names, or `None` when this build has none for it.
+    pub const fn class(&self) -> Option<ClassCode> {
+        self.class
+    }
+
+    /// The three sides the recipe declares, or `None` when it does not declare all three.
+    pub const fn box_sides(&self) -> Option<[f64; 3]> {
+        self.box_
+    }
+
+    /// Whether a group's own three sides are this recipe's, in any axis order, to a micrometre.
+    pub fn matches(&self, sides: [f64; 3]) -> bool {
+        let Some(want) = self.box_ else { return false };
+        let mut want = want;
+        let mut got = sides;
+        want.sort_by(f64::total_cmp);
+        got.sort_by(f64::total_cmp);
+        want.iter().zip(got).all(|(left, right)| (left - right).abs() <= BOX_TOLERANCE)
+    }
+}
+
+/// How far a group's side may be from a recipe's and still be that recipe's object, in millimetres.
+const BOX_TOLERANCE: f64 = 0.001;
+
+/// Reads the prototype recipes of section six, one per `ProtoParams` record.
+///
+/// A record is a marker, the classifier's code and then `key=value` strings. A record whose code is
+/// not six digits, or whose lengths are not numbers, is skipped: the recipes are a semantic layer and
+/// never the geometry, so a fault in one yields no recipe and not a refusal.
+pub(crate) fn recipes(scene: &[u8]) -> Vec<Recipe> {
+    let chunks = container::chunks(scene);
+    let Some(index) = chunks.iter().position(|chunk| chunk.name == "ProtoParams") else {
+        return Vec::new();
+    };
+    let Some(payload) = container::payload(scene, &chunks, index) else {
+        return Vec::new();
+    };
+    container::records(payload)
+        .into_iter()
+        .filter_map(|(kind, record)| match kind {
+            1 => Some(decode_cp1251(record)),
+            _ => None,
+        })
+        .filter_map(|body| {
+            let mut fields = body.split('\u{0}').filter(|field| !field.is_empty() && !field.starts_with('\u{1}'));
+            let code = fields.next()?.to_owned();
+            if !is_code(&code) {
+                return None;
+            }
+            let mut sides: [Option<f64>; 3] = [None; 3];
+            for field in fields {
+                let Some((key, value)) = field.split_once('=') else { continue };
+                let Some(slot) = side_slot(key) else { continue };
+                let Ok(number) = value.trim().parse::<f64>() else { continue };
+                if number.is_finite()
+                    && number > 0.0
+                    && let Some(cell) = sides.get_mut(slot)
+                {
+                    *cell = Some(number);
+                }
+            }
+            let box_ = match sides {
+                [Some(w), Some(d), Some(h)] => Some([w, d, h]),
+                _ => None,
+            };
+            Some(Recipe { class: class_of(&code), code, box_ })
+        })
+        .collect()
+}
+
+/// Which of a recipe's three sides a parameter name states, for the two spellings the samples use.
+///
+/// The names are the programme's own: a carcass and a niche state `w`, `d` and `h`, a front states
+/// `W` and `H`, and a door states `S` and `Hd` — which is why a door never matches a box here: it
+/// states two sides and the third is its thickness.
+fn side_slot(key: &str) -> Option<usize> {
+    match key.trim().to_ascii_lowercase().as_str() {
+        "w" => Some(0),
+        "d" => Some(1),
+        "h" | "hd" => Some(2),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod recipe_tests {
+    #![allow(clippy::expect_used)]
+
+    use super::*;
+
+    const CABINET: &[u8] = include_bytes!("../../tests/fixtures/k3/214.k3");
+
+    #[test]
+    fn a_recipe_states_its_type_and_its_box() {
+        let project = crate::k3::read(CABINET).expect("the cabinet");
+        let recipes = project.recipes();
+        assert_eq!(recipes.len(), 4, "the cabinet states four recipes");
+        let carcass = recipes.iter().find(|recipe| recipe.code() == "110101").expect("the carcass recipe");
+        assert_eq!(carcass.box_sides(), Some([300.0, 298.0, 720.0]), "the carcass's own box");
+        assert_eq!(carcass.class(), ClassCode::from_code(100_100), "a chipboard carcass is a cabinet");
+        assert!(carcass.matches([298.0, 720.0, 300.0]), "the box matches in any axis order");
+        assert!(!carcass.matches([300.0, 298.0, 721.0]), "a millimetre out is another object");
+        let door = recipes.iter().find(|recipe| recipe.code() == "230100").expect("the door recipe");
+        assert_eq!(door.box_sides(), None, "a door states two sides, so it states no box");
+        assert!(door.class().is_some(), "but its class is still the classifier's");
+    }
+}

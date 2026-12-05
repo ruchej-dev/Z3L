@@ -11,6 +11,7 @@
 //! the children fitting exactly to the end of the node.
 
 use crate::error::ImportError;
+use crate::k3::class::{self, PanelType};
 use crate::k3::{bytes, malformed};
 
 /// The bytes a type-6 node spends after its matrix: two unknown bytes, a block code, a box and an
@@ -19,6 +20,27 @@ const INSTANCE_SUFFIX: usize = 184;
 
 /// The bytes a type-2 node spends before its two world points.
 const LINE_POINTS: usize = 48;
+
+/// The marker a unit's own attribute block opens with.
+const UNIT_MARKER: &[u8] = b"\xff\xf2\xff\x00";
+
+/// The bytes a unit's header spends before its kind: the marker and ten zeros.
+const UNIT_KIND: usize = 25;
+
+/// The header field that states the length of the unit's own block.
+const UNIT_BLOCK: usize = 23;
+
+/// The header field that states the material or the bought record the unit names.
+const UNIT_RECORD: usize = 27;
+
+/// The header field that states a board's position code.
+const UNIT_POSITION: usize = 31;
+
+/// The header field that states a board's own percentage.
+const UNIT_FINISH: usize = 35;
+
+/// The kind a unit's header states for a board.
+const KIND_BOARD: u16 = 61;
 
 /// The most nodes one tree may hold, so a corrupt count cannot ask for an allocation.
 const MAX_NODES: usize = 100_000;
@@ -67,6 +89,8 @@ pub enum Kind {
     Group {
         /// Whether the group is a panel container.
         panel: bool,
+        /// The unit the group is, when its own block says so.
+        unit: Option<Unit>,
         /// The group's world matrix, row-major.
         matrix: [f64; 16],
         /// The group's raw box, whose meaning is not decoded.
@@ -74,6 +98,36 @@ pub enum Kind {
         /// The nodes under it, in order.
         children: Vec<Node>,
     },
+}
+
+/// What a unit's own attribute block says about the unit.
+///
+/// The block is what makes a group a *unit* rather than a plain container: it opens with a marker,
+/// states the length of its own block, the kind of thing the unit is, the material or bought record it
+/// names, and — on a board — the position code from which the classifier's type and the document's
+/// class both follow (`docs/domain/k3-file.md` › The furniture classifier).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Unit {
+    /// The kind the header states: 61 a board, 65 a rail, 68 a hinge, and so on.
+    pub kind: u16,
+    /// The material, or the bought record the unit names.
+    pub record: u32,
+    /// A board's position code, when the header states one of the four.
+    pub position: Option<PanelType>,
+    /// The finish the header states, `100` on a board.
+    pub finish: u32,
+}
+
+impl Unit {
+    /// What the header calls this kind of unit, or `None` when this build does not name it.
+    pub fn kind_name(&self) -> Option<&'static str> {
+        class::unit_kind(self.kind)
+    }
+
+    /// Whether the unit is a board.
+    pub const fn is_board(&self) -> bool {
+        self.kind == KIND_BOARD
+    }
 }
 
 impl Node {
@@ -341,7 +395,7 @@ fn group(
         if matrix_at < start {
             continue;
         }
-        match group_with(section, matrix_at, end, panel, depth, blocks) {
+        match group_with(section, start, matrix_at, end, panel, depth, blocks) {
             Ok(kind) => return Ok(kind),
             Err(error) => fault = fault.or(Some(error)),
         }
@@ -352,6 +406,7 @@ fn group(
 /// A group whose matrix is at `matrix_at`, proved by its children filling the node exactly.
 fn group_with(
     section: &[u8],
+    start: usize,
     matrix_at: usize,
     end: usize,
     panel: bool,
@@ -383,7 +438,33 @@ fn group_with(
     if cursor != end {
         return Err(malformed(cursor, format!("a group's children end at {cursor} and its node at {end}")));
     }
-    Ok(Kind::Group { panel, matrix, raw_box, children })
+    Ok(Kind::Group { panel, unit: unit_of(section, start, matrix_at), matrix, raw_box, children })
+}
+
+/// The unit header a group's payload opens with, when it opens with one.
+///
+/// A group is a *unit* only when its payload begins with the block's marker and the block's stated
+/// length accounts for the whole prefix: a plain container has neither, and a group whose numbers do
+/// not add up is treated as a container rather than as a half-read unit.
+fn unit_of(section: &[u8], start: usize, matrix_at: usize) -> Option<Unit> {
+    let prefix = section.get(start..matrix_at)?;
+    if !prefix.starts_with(UNIT_MARKER) {
+        return None;
+    }
+    let block = usize::from(bytes::u16_at(prefix, UNIT_BLOCK)?);
+    if UNIT_KIND.checked_add(block)? != prefix.len() {
+        return None;
+    }
+    let kind = bytes::u16_at(prefix, UNIT_KIND)?;
+    let record = bytes::u32_at(prefix, UNIT_RECORD)?;
+    // A board states a position and a finish; a unit of another kind has a block too short for them,
+    // which is why they are read only where they mean something.
+    let position = match kind {
+        KIND_BOARD => PanelType::from_code(bytes::u32_at(prefix, UNIT_POSITION)?),
+        _ => None,
+    };
+    let finish = bytes::u32_at(prefix, UNIT_FINISH).unwrap_or(0);
+    Some(Unit { kind, record, position, finish })
 }
 
 /// The next place `pattern` occurs in `section` between `from` and `to`.
@@ -431,5 +512,63 @@ fn count(node: &Node, into: &mut Counts) {
             }
             children.iter().for_each(|child| count(child, into));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::expect_used)]
+
+    use super::*;
+    use crate::k3::PanelType;
+
+    const CABINET: &[u8] = include_bytes!("../../tests/fixtures/k3/214.k3");
+
+    /// Every unit in a tree, in the order a walk meets them.
+    fn units(node: &Node, into: &mut Vec<Unit>) {
+        if let Kind::Group { unit, children, .. } = &node.kind {
+            into.extend(unit);
+            for child in children {
+                units(child, into);
+            }
+        }
+    }
+
+    #[test]
+    fn a_unit_states_its_kind_and_a_board_its_position() {
+        // The cabinet's own units: seven boards with the position codes the panel constructor takes,
+        // one rail, five hinges, the parts of the fixings and six hangers. The counts are the
+        // measurement, so a change in the reader that moves one is a defect and not a new baseline.
+        let project = crate::k3::read(CABINET).expect("the cabinet");
+        let mut found = Vec::new();
+        for root in &project.scene().roots {
+            units(root, &mut found);
+        }
+        assert_eq!(found.len(), 53, "the cabinet's units");
+        let mut kinds: Vec<(u16, usize)> = Vec::new();
+        for unit in &found {
+            match kinds.iter_mut().find(|(kind, _)| *kind == unit.kind) {
+                Some((_, count)) => *count += 1,
+                None => kinds.push((unit.kind, 1)),
+            }
+        }
+        kinds.sort_unstable();
+        assert_eq!(
+            kinds,
+            vec![(61, 7), (65, 1), (68, 5), (69, 16), (70, 16), (71, 2), (72, 6)],
+            "boards, a rail, hinges, the parts of the fixings and the hangers"
+        );
+        assert_eq!(found.iter().filter(|unit| unit.is_board()).count(), 7, "seven boards");
+        let positions: Vec<PanelType> = found.iter().filter_map(|unit| unit.position).collect();
+        let count = |want: PanelType| positions.iter().filter(|held| **held == want).count();
+        assert_eq!(count(PanelType::Upright), 2, "the two 720 high uprights");
+        assert_eq!(count(PanelType::Shelf), 3, "the shelf and the top and bottom boards");
+        assert_eq!(count(PanelType::InsetWall), 2, "the 3 mm back of each half");
+        assert_eq!(count(PanelType::OverlayWall), 0, "this cabinet has no face-mounted wall");
+        assert_eq!(
+            found.iter().find(|unit| unit.kind == 68).and_then(Unit::kind_name),
+            Some("hinge"),
+            "the kind the header states is named"
+        );
     }
 }
