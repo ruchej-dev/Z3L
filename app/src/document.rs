@@ -7111,6 +7111,25 @@ mod import_tests {
         assert_eq!(classes.iter().filter(|held| **held == class(101_200)).count(), 2, "the backs");
         assert_eq!(classes.iter().filter(|held| **held == class(100_100)).count(), 1, "the product alone");
 
+        // A scene written and read again keeps the cabinet: the panels and the plain boards they
+        // are cut from are the document's own data, so nothing is re-imported and nothing is lost.
+        let bytes = project::SceneFile::new(project.clone()).to_bytes().expect("the cabinet is written");
+        let reopened = project::SceneFile::parse(&bytes).expect("the saved scene reads").into_document();
+        let again = panels(&reopened);
+        assert_eq!(again.len(), all.len(), "the saved scene reads back with every panel it held");
+        let reopened_names: Vec<&str> = again.iter().map(|panel| panel.name()).collect();
+        for name in &names {
+            assert!(reopened_names.contains(name), "{name} reads back as a panel");
+        }
+        for panel in &again {
+            let Some(material) = panel.material() else { panic!("{} names a board", panel.name()) };
+            assert!(
+                document.session.catalogue().item(material).is_some(),
+                "{} resolves its plain board without the directory",
+                panel.name()
+            );
+        }
+
         // One undo entry takes the whole cabinet back out.
         assert!(document.session.can_undo(), "the import is one step");
         document.session.undo().expect("undo the import");
