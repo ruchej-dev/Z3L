@@ -45,7 +45,47 @@ been reproduced. Taking it moves the line into `## Now` at its place in the work
 name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
-- `[~]` **K9** a K3 project opens in Z3L: its mesh objects as bodies, its boards as panels, its guides as paths
+- `[~]` **O36** a workshop can always name a plain board by its thickness: the program ships an impersonal set of them
+  Why: The owner's decision, 2026-12-04, on the question the K3 import raised: an imported
+   board must become a panel (K9), and a panel's thickness comes from its *material's* record —
+   `panel.create` takes a length and a width and resolves the thickness from the catalogue
+   item, and `Panel::set_thickness` is crate-private in `model`, so no command can give a panel
+   a thickness the catalogue does not carry. The starter directory holds an 18 mm chipboard and
+   a 4 mm HDF, while a workshop's own project holds 16 mm boards and a 3 mm back: the cabinet
+   sample has boards of 16 mm and a 3 mm back, and nothing in the directory names them. The
+   owner's answer: the program ships a set of **plain boards by thickness** — chipboard 16, 18,
+   …, HDF 3, fibreboard 4 — materials that live in the program and not in the directory, always
+   available, used as a fallback or as the default material, impersonal: no decor, no price, no
+   stock, named by what they are and how thick they are.
+  Shape: A built-in record set in `catalog`, installed once and never edited: one row per
+   (material, thickness) — chipboard 10/16/18/22/25 mm, MDF 10/16/18, HDF 3, fibreboard 4,
+   plywood 4/6/8/10 — each a `NomenclatureItem` of the board kind with the thickness property,
+   a slug like `chipboard-16`, and no decor, no price and no stock, so it can never be sold,
+   priced, ordered or written to a package. The records travel in a reserved `ItemId` package
+   of their own, so a workshop record and a built-in one can never collide, and
+   `Catalogue::boards()` offers them after the directory's own boards, marked built-in so a
+   card can say "plain board, 16 mm" and a list can put them last. The session takes them with
+   the starter it already installs, so `panel.create` and every other command that resolves a
+   material keeps working unchanged: a panel still stores one `ItemId`, and the file still
+   holds nothing about them. A material id that names neither a workshop record nor a built-in
+   one stays the diagnostic it is today, naming the id (ADR 0148): no substitution, no fallback
+   by guessing. Then the import's own half: a K3 board's thickness picks the built-in board of
+   exactly that thickness (a micrometre, not a rounded millimetre), and a thickness no built-in
+   row names is a diagnostic that says so and leaves the panel on the nearest built-in board —
+   the option the owner chose over leaving the board a mesh.
+  Done: `Catalogue::boards()` of a fresh session lists the directory's boards and then the
+   built-in plain ones in thickness order, and a test asserts the built-in set holds a
+   chipboard of 16 mm and an HDF of 3 mm with no price, no decor and a reserved package id that
+   no workshop package can take. A panel created with a built-in board is 16 mm thick and
+   reports the board's own slug in the parts table, and a built-in board never appears in a
+   price list, a stock overlay or an exported package. A K3 project's 16 mm board imports as a
+   panel of the built-in 16 mm chipboard, and a 15.5 mm board imports on the nearest built-in
+   row with a diagnostic naming the thickness it asked for. The scene file keeps the panel's
+   `ItemId` and reopens with the same thickness on a machine whose directory is empty; `cargo
+   xtask ci` is green.
+  `files: crates/catalog/src/starter.rs,crates/catalog/src/catalogue.rs,crates/catalog/src/view.rs,crates/engine/src/session.rs,crates/model/src/ids.rs,app/src/settings_store.rs`
+
+- `[ ]` **K9** a K3 project opens in Z3L: its mesh objects as bodies, its boards as panels, its guides as paths
   Why: The owner's request, 2026-12-04: a maker arrives from K3-Mebel and cannot retype a
    cabinet. A K3 file is a binary project — project and scene data, the factory's defaults and
    the 3D objects as meshes — and a research package (2026-12-04, outside the tree; read into
@@ -510,45 +550,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    element list is kept with the import so nothing of it is lost, and `cargo xtask ci` is
    green.
   `files: crates/import/src,docs/domain/k3-file.md,crates/engine/src/panel_cmds/banding.rs,app/src/settings_store.rs,crates/export/src/rows.rs`
-- `[ ]` **O36** a workshop can always name a plain board by its thickness: the program ships an impersonal set of them
-  Why: The owner's decision, 2026-12-04, on the question the K3 import raised: an imported
-   board must become a panel (K9), and a panel's thickness comes from its *material's* record —
-   `panel.create` takes a length and a width and resolves the thickness from the catalogue
-   item, and `Panel::set_thickness` is crate-private in `model`, so no command can give a panel
-   a thickness the catalogue does not carry. The starter directory holds an 18 mm chipboard and
-   a 4 mm HDF, while a workshop's own project holds 16 mm boards and a 3 mm back: the cabinet
-   sample has boards of 16 mm and a 3 mm back, and nothing in the directory names them. The
-   owner's answer: the program ships a set of **plain boards by thickness** — chipboard 16, 18,
-   …, HDF 3, fibreboard 4 — materials that live in the program and not in the directory, always
-   available, used as a fallback or as the default material, impersonal: no decor, no price, no
-   stock, named by what they are and how thick they are.
-  Shape: A built-in record set in `catalog`, installed once and never edited: one row per
-   (material, thickness) — chipboard 10/16/18/22/25 mm, MDF 10/16/18, HDF 3, fibreboard 4,
-   plywood 4/6/8/10 — each a `NomenclatureItem` of the board kind with the thickness property,
-   a slug like `chipboard-16`, and no decor, no price and no stock, so it can never be sold,
-   priced, ordered or written to a package. The records travel in a reserved `ItemId` package
-   of their own, so a workshop record and a built-in one can never collide, and
-   `Catalogue::boards()` offers them after the directory's own boards, marked built-in so a
-   card can say "plain board, 16 mm" and a list can put them last. The session takes them with
-   the starter it already installs, so `panel.create` and every other command that resolves a
-   material keeps working unchanged: a panel still stores one `ItemId`, and the file still
-   holds nothing about them. A material id that names neither a workshop record nor a built-in
-   one stays the diagnostic it is today, naming the id (ADR 0148): no substitution, no fallback
-   by guessing. Then the import's own half: a K3 board's thickness picks the built-in board of
-   exactly that thickness (a micrometre, not a rounded millimetre), and a thickness no built-in
-   row names is a diagnostic that says so and leaves the panel on the nearest built-in board —
-   the option the owner chose over leaving the board a mesh.
-  Done: `Catalogue::boards()` of a fresh session lists the directory's boards and then the
-   built-in plain ones in thickness order, and a test asserts the built-in set holds a
-   chipboard of 16 mm and an HDF of 3 mm with no price, no decor and a reserved package id that
-   no workshop package can take. A panel created with a built-in board is 16 mm thick and
-   reports the board's own slug in the parts table, and a built-in board never appears in a
-   price list, a stock overlay or an exported package. A K3 project's 16 mm board imports as a
-   panel of the built-in 16 mm chipboard, and a 15.5 mm board imports on the nearest built-in
-   row with a diagnostic naming the thickness it asked for. The scene file keeps the panel's
-   `ItemId` and reopens with the same thickness on a machine whose directory is empty; `cargo
-   xtask ci` is green.
-  `files: crates/catalog/src/starter.rs,crates/catalog/src/catalogue.rs,crates/catalog/src/view.rs,crates/engine/src/session.rs,crates/model/src/ids.rs,app/src/settings_store.rs`
 - `[ ]` **D8** a panel's thickness is authored directly as well as through its material, and the card is the mode
   Why: The owner's decision, 2026-12-04, refining the panel's authoring: a panel must be
    creatable **by thickness** as well as by material, because a board's thickness is the thing
