@@ -53,7 +53,7 @@ parameters and an ordered place in the list. The kinds the plan adds:
 | `Groove` | anchor, width, depth, path | the width is the slot, the tool is chosen later (§4) |
 | `Milling` | the panel's contour, `ItemId` of the cutter, offset | the tool is stored, because its radius is the corner radius (§4); the pass is through the board |
 | `Bore` | anchor, diameter, depth | only for a hole no hardware causes; a shelf pin placed by hand. Its shape is an open question (§8) |
-| `Fasten` | an edge anchor, `ItemId` of the fastener, the stretch of that edge | a row of fasteners along one end (K3's *fastener line*): it removes nothing, the positions come from the fastener's own pattern (§5) and the bores from its part document (§3) |
+| `Fasten` | an edge anchor, `ItemId` of the fastener, the stretch of that edge | a row of fasteners along one end (K3's *fastener line*): it removes nothing, the positions come from the fastener's own pattern (§5) and each bore is a `Drilling` the document derives from a position — the directory names the article, never the cut (ADR 0269) |
 
 Every kind declares its capabilities — which anchor it accepts, whether it cuts through or stops at a
 depth — and the record is refused when it is stored on an anchor its kind does not accept, as the
@@ -61,14 +61,18 @@ cutout already is.
 
 ## 3. Derived machining: a hole is a crossing
 
-A part document carries **drilling objects**: a path node with a class from the class registry
-(ADR 0094) and typed properties for diameter and depth, plus a direction. A **fastener point** is the
-same kind of object whose property references the fastener's item (ADR 0149 §8).
+A **drilling** is a value the document derives, not a record the directory stores: an entry point, a
+direction, a diameter and a depth in world millimetres (`model::Drilling`). Its numbers are the
+article's — a fastener's diameter and reach — and its place is the document's: a derived position of a
+run, a hinge's mounting pattern, whatever a person authored. A directory carries no drilling, a part
+document carries no drilling attribute, and a record with no model drills exactly as one with a model
+(ADR 0269, superseding the part-document reading of ADR 0150).
 
 The rule:
 
-1. the instance is resolved into world space by its placement;
-2. every drilling object is intersected with every panel **body** it crosses — the panel's own faces,
+1. every drilling is computed in world space from the place the document gives it, by the placement
+   the derivation already holds;
+2. every drilling is intersected with every panel **body** it crosses — the panel's own faces,
    not its nominal outline, so a hole near an edge follows the geometry the person actually made;
 3. a crossing becomes a hole: a centre point in the panel's local frame, a diameter, a depth or a
    through mark, and the id of the object that caused it;
@@ -94,7 +98,7 @@ change the shape?*
 |---|---|---|
 | contour milling | the cutter's `ItemId`, offset | **stored**: the radius is the corner radius and the offset |
 | groove, kerf | width, depth | selected at post-processing from the park |
-| drilled hole | diameter, depth (from the drilling object) | selected at post-processing |
+| drilled hole | diameter, depth (from the drilling the document derives) | selected at post-processing |
 
 - A stored cutter that is no longer in the catalogue is a diagnostic that names the tool; the last
   resolved offset is the fallback, so the panel still draws and the report says what it lost.
@@ -161,15 +165,16 @@ operation used, and it does not move after it is written (ADR 0120).
 ## 8. Open questions
 
 1. A **lone hole** with no hardware behind it — a shelf pin placed by hand: an authored `Bore` record
-   on the panel, or a shop-made part document with one drilling object? The owner's rule is that a
-   panel has no drilling parameter, so this needs a decision.
+   on the panel, or a node whose drilling the document derives like any other? The owner's rule is
+   that a panel has no drilling parameter, so this needs a decision; since ADR 0269 it is no longer
+   phrased as a part document's drilling attributes.
 2. Where the **entry point, order and tool change** of a program are authored: in the park package, in
    the machine's post-processor, or per operation.
 3. Whether a derived hole list is ever pinned into a document (an approved program) or always derived
    with the order package as the only freeze.
 4. The **kinematics** of a hinge or a runner — separate mechanism, not designed here.
-5. How a **feature** on a part document is selected and edited: a drilling object is a path with
-   properties, and the tool that adds one is an operation in the editor's own right.
+5. How a **drilling** is selected and edited: it is a value the document derives from a place, so the
+   question is what a person grabs — the place, not the cut (ADR 0269).
 
 ## 9. Tests
 
@@ -177,8 +182,8 @@ operation used, and it does not move after it is written (ADR 0120).
   tool's range is a refusal, not a narrowed cut;
 - a hinge instance on a door yields an exact hole set at exact coordinates, including a hole near a
   corner where the panel body differs from its nominal outline — the crossing is tested today with a
-  resolved drilling object (`crates/model/src/panel/hole.rs`); the instance that resolves it lands
-  with the instance node;
+  resolved `Drilling` (`crates/model/src/panel/hole.rs`); the derivation that fills the list lands in
+  the shell (O13);
 - the same hinge on two doors shares one resolved part and one mesh — waits for the instance node;
 - a hole list is stable and ordered across two builds, and an untouched panel is not derived again;
 - a fastener pattern on a side panel produces the expected positions for system 32, and a panel

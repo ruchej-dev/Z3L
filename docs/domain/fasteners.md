@@ -75,7 +75,10 @@ What it holds, and what we take:
 - **The rule belongs to the type and the line names one**, `0` meaning the type's default
   (`FixOrder`, command 21 `Array[7]`). Taken, one step further: a joint may name its own rule without
   touching the catalogue.
-- **A detail's bores live in the detail's part model.** Taken — that is ADR 0150 already.
+- **A detail's bores live in the detail's part model.** *Not* taken: the owner's correction of
+  2026-12-05 — a bore is the kernel's operation and has nothing to do with the directory (ADR 0269).
+  The directory names the article; the document derives each bore from the fastener's place and the
+  kernel subtracts it.
 - **Two lines are two kinds**: «80 04 Линия крепежа торца» and «80 05 Линия крепежа свободная», with
   the objects `72` and `71`. Taken: the free line is its own kind.
 - **A screw needs a line, a bolt does not** («винту линия крепежа не нужна… в заранее сделанные

@@ -2,10 +2,16 @@
   "properties": [
     { "code": 1, "slug": "thickness", "label": "Thickness", "type": "length", "min_um": 1000, "max_um": 1000000 },
     { "code": 2, "slug": "width", "label": "Width", "type": "length", "min_um": 1000, "max_um": 1000000 },
-    { "code": 3, "slug": "color", "label": "Decor", "type": "text", "max_chars": 48 }
+    { "code": 3, "slug": "color", "label": "Decor", "type": "text", "max_chars": 48 },
+    { "code": 4, "slug": "length", "label": "Length", "type": "length", "min_um": 1000, "max_um": 6000000 },
+    { "code": 5, "slug": "diameter", "label": "Diameter", "type": "length", "min_um": 1000, "max_um": 1000000 },
+    { "code": 6, "slug": "layout-rule", "label": "Layout rule", "type": "text", "max_chars": 64 },
+    { "code": 7, "slug": "min-wall", "label": "Least wall", "type": "length", "min_um": 1000, "max_um": 1000000 },
+    { "code": 8, "slug": "engagement", "label": "Engagement", "type": "length", "min_um": 1000, "max_um": 1000000 }
   ],
   "kinds": [
     { "code": 1, "slug": "sheet-material", "label": "Sheet material", "accepts": [1,2,3], "required": [1], "traits": ["sheet","nestable"] },
-    { "code": 2, "slug": "edge-banding", "label": "Edge banding", "accepts": [1,2,3], "required": [1,2], "traits": ["banded","bought"] }
+    { "code": 2, "slug": "edge-banding", "label": "Edge banding", "accepts": [1,2,3], "required": [1,2], "traits": ["banded","bought"] },
+    { "code": 3, "slug": "fastener", "label": "Fastener", "accepts": [4,5,6,1,3], "required": [4,6], "traits": ["piece","bought"] }
   ],
   "families": [] }

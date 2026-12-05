@@ -19,7 +19,7 @@ ends**, with 0.5 or 1 mm edge — whichever the workshop stocks.
 | `wardrobe-800x460x2200.jsonl` | the recipe: 38 commands, one per line, one batch and one undo entry, each creating line named so a later line can refer to what it made |
 | `wardrobe-start.z3l` | the scene it starts from: an empty document with the product frame (id 2) already made |
 | `empty-scene.z3l` | the document `wardrobe-start.z3l` was made from, kept so the frame can be re-made |
-| `catalogue/` | the workshop rows the recipe names: an 18 mm board, a 4 mm back sheet and a 1 mm edge |
+| `catalogue/` | the workshop rows the recipe names: an 18 mm board, a 4 mm back sheet, a 1 mm edge, and a fastener with the layout rule it is laid by (O35) |
 
 **A line names what it makes.** Every creating line carries `"as": "<name>"`, and a line that needs
 that id writes `{"$ref": "<name>"}` in its place: `panel.edge_banding.set` bands the panel its own
