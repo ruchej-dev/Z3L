@@ -283,9 +283,12 @@ fn ring_basis(normal: DVec3) -> Option<(DVec3, DVec3)> {
     Some((u, normal.cross(u)))
 }
 
-/// World radius that keeps a ring `factor` of the camera distance, never below one millimetre.
+/// World radius that keeps a ring `factor` of the view's own height, never below one millimetre.
+///
+/// `visible_height` is the number both projections agree on, so a ring keeps its size on screen
+/// after an orthographic zoom, which moves the height and not the eye (X120, X146).
 fn world_radius(camera: Camera, factor: f64) -> f64 {
-    (camera.distance() * factor.max(0.0)).max(1.0)
+    (camera.visible_height() * factor.max(0.0)).max(1.0)
 }
 
 /// The projected ring, closed by repeating its first point.

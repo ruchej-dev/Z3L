@@ -6656,11 +6656,14 @@ mod tests {
         assert!(matches!(document.camera().projection(), Projection::Orthographic { .. }), "the view is orthographic");
         document.zoom_active_view(1.0e12);
         // The wheel writes the view and not the frame's snapshot of it, so the test reads the view.
+        // An orthographic zoom scales the frame, not the eye, so the cap is the widest height the
+        // farthest perspective distance could show (X146).
         let wide = document.layout.active_camera();
+        let cap = 2.0 * scene::MAX_DISTANCE_MM * (scene::DEFAULT_FOV_Y * 0.5).tan();
         assert!(
-            (wide.distance() - scene::MAX_DISTANCE_MM).abs() < 1.0e-6,
+            (wide.visible_height() - cap).abs() <= cap * 1.0e-9,
             "the view stands at the cap: {}",
-            wide.distance()
+            wide.visible_height()
         );
         let height = wide.visible_height();
 

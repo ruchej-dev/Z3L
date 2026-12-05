@@ -82,6 +82,22 @@ const NEAR_RATIO: f64 = 1.0e-3;
 /// a broken value: no view this program can make stands at it.
 const MIN_NEAR_MM: f64 = 1.0e-3;
 
+/// The smallest height an orthographic view may show, in millimetres.
+///
+/// An orthographic zoom scales the visible height alone, so it needs its own floor: a view that
+/// shows nothing at all is not a closer look at anything.
+const MIN_HEIGHT_MM: f64 = 1.0e-3;
+
+/// The tangent of half the default field of view: the one number a height and the distance that
+/// shows it are a multiplication apart by ([`Camera::toggle_projection`]).
+const HALF_FOV_TAN: f64 = 0.414_213_562_373_095_1;
+
+/// The largest height an orthographic view may show, in millimetres.
+///
+/// The height the farthest camera shows at the default field of view, so a view wound out to the
+/// widest frame still has a distance to stand at when it switches to perspective (X120, X146).
+const MAX_HEIGHT_MM: f64 = 2.0 * MAX_DISTANCE_MM * HALF_FOV_TAN;
+
 /// The distance a lens focuses at until a render names its own, in millimetres.
 ///
 /// A metre and a fifth is the default camera's own distance, so a lens switched on over an untouched
@@ -269,13 +285,23 @@ impl Camera {
 
     /// How close to the eye the view volume begins, in millimetres along the forward axis.
     ///
-    /// The near plane is a share of the orbit distance rather than a constant, so a zoom into a
-    /// board never slices it: a pointer-anchored zoom slides the target across the view plane, which
-    /// can leave the eye half a millimetre from a face, and a plane fixed at one millimetre cut the
-    /// model open there (X145). The share also keeps the depth buffer's resolution proportional to
-    /// the zoom, because the far plane is a constant and the near plane sets that resolution.
+    /// A perspective view begins a thousandth of the orbit distance in front of the eye rather than at
+    /// a constant, so a zoom into a board never slices it: a pointer-anchored zoom slides the target
+    /// across the view plane, which can leave the eye half a millimetre from a face, and a plane fixed
+    /// at one millimetre cut the model open there (X145). The share also keeps the depth buffer's
+    /// resolution proportional to the zoom, because the far plane is a constant and the near plane
+    /// sets that resolution.
+    ///
+    /// A navigable orthographic view begins a kilometre *behind* the eye. A parallel image has no eye
+    /// to speak of — a point's depth along the view axis changes nothing on screen — so clipping at
+    /// the eye would hide geometry that belongs in the picture: a view that a zoom or a projection
+    /// switch left with its eye inside the cabinet lost the near half of it (X146). A pinned camera
+    /// is a picture taken from a point and keeps its own planes.
     pub(crate) fn near(self) -> f64 {
-        (self.distance * NEAR_RATIO).max(MIN_NEAR_MM)
+        match self.projection {
+            Projection::Orthographic { .. } if self.fixed.is_none() => -MAX_DISTANCE_MM,
+            _ => (self.distance * NEAR_RATIO).max(MIN_NEAR_MM),
+        }
     }
 
     /// How far from the eye the view volume ends, in millimetres along the forward axis.
@@ -733,21 +759,27 @@ impl Camera {
         self.yaw = (-right.x).atan2(right.y).rem_euclid(TAU);
     }
 
-    /// Scales the orbit distance by `factor`.
+    /// Scales the view by `factor`.
     ///
-    /// A factor below one moves closer; values outside the supported range are clamped and invalid
-    /// factors are ignored. An orthographic view scales its visible height with the distance, so
-    /// zooming works there too and a later toggle back shows the same frame.
+    /// A factor below one zooms in; values outside the supported range are clamped and invalid
+    /// factors are ignored. A perspective view zooms by moving the eye along its orbit distance. An
+    /// orthographic view scales the height it shows and leaves the eye where it stands: a parallel
+    /// image has no perspective, so walking the eye into the model changed nothing on screen and
+    /// only moved the clip planes, which cut the near half of a cabinet away behind the camera
+    /// (X146).
     pub fn zoom(&mut self, factor: f64) {
         if self.fixed.is_some() || !factor.is_finite() || factor <= 0.0 {
             return;
         }
-        let previous = self.distance;
-        self.distance = (previous * factor).clamp(MIN_DISTANCE_MM, MAX_DISTANCE_MM);
-        if let Projection::Orthographic { height } = self.projection {
-            let scaled = height * (self.distance / previous);
-            if scaled.is_finite() && scaled > 0.0 {
-                self.projection = Projection::Orthographic { height: scaled };
+        match self.projection {
+            Projection::Perspective { .. } => {
+                self.distance = (self.distance * factor).clamp(MIN_DISTANCE_MM, MAX_DISTANCE_MM);
+            }
+            Projection::Orthographic { height } => {
+                let scaled = height * factor;
+                if scaled.is_finite() {
+                    self.projection = Projection::Orthographic { height: scaled.clamp(MIN_HEIGHT_MM, MAX_HEIGHT_MM) };
+                }
             }
         }
     }
@@ -771,9 +803,9 @@ impl Camera {
         if self.fixed.is_some() || !factor.is_finite() || factor <= 0.0 {
             return;
         }
-        let previous = self.distance;
+        let previous = self.visible_height();
         self.zoom(factor);
-        let applied = self.distance / previous;
+        let applied = self.visible_height() / previous;
         if !applied.is_finite() || applied <= 0.0 {
             return;
         }

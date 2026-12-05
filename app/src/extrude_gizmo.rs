@@ -386,7 +386,7 @@ impl ExtrudeGizmo {
 fn arrow_screen(camera: Camera, viewport: egui::Rect, body: &Body, height: Length) -> Option<(Pos2, Pos2)> {
     let base_world = body.top(height);
     let base = screen_point(camera, viewport, base_world)?;
-    let step = (camera.distance() * 0.01).max(1.0);
+    let step = (camera.visible_height() * 0.01).max(1.0);
     let ahead = screen_point(camera, viewport, base_world + body.axis * step)?;
     let direction = screen_direction(ahead - base)?;
     Some((base, base + direction * ARROW_LENGTH))

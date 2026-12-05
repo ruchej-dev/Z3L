@@ -156,6 +156,10 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Fixed
 
+- Zooming in an orthographic view — the axonometric one included — now scales the picture and leaves
+  the camera where it stands. It used to walk the eye into the cabinet, and everything the eye had
+  passed dropped out of the picture, so the model appeared cut open with its inside showing (X146).
+
 - Zooming in no longer slices the model open: the near clip plane sits a thousandth of the view
 distance from the eye instead of one millimetre always, so a board a person has zoomed into keeps its
 face and its inside stays inside (X145).
