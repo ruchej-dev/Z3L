@@ -7038,6 +7038,8 @@ mod import_tests {
         let before_panels = panels(document.session.project()).len();
         let created = document.import_project(std::path::Path::new(CABINET)).expect("the cabinet imports");
         assert_eq!(created, 131, "the product, its 55 groups, 7 panels, 36 bodies and 32 guides");
+        let landed = document.import_sentence().map(|landed| landed.text(Lang::En)).unwrap_or_default();
+        assert!(landed.contains("131"), "the bar says what the import made: {landed}");
 
         let project = document.session.project();
         let product = project
