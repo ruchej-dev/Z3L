@@ -403,6 +403,13 @@ carries. The conversion makes a panel of it (`crates/import/src/k3/board.rs`):
   thickness (`chipboard 16 mm`, `HDF 3 mm`, O36). A thickness no row carries takes the nearest row
   with a sentence naming the number the file asked for.
 
+**An object whose class we do not carry is a primitive when its shape is one.** A unit whose
+`FurnType` or position code has no row in the table stays unclassified, and its body is read for what
+it is: a surface that is a box, a sphere, a cone or a cylinder within the document's tolerance is
+created by the command that builds that shape from its numbers (`object.cuboid.create`,
+`object.primitive.create`), so a plinth or a spacer arrives with three typed sides rather than a
+triangle soup; anything else is the mesh it is, and the import counts both (ADR 0270).
+
 What the panel cannot hold yet — the banded edges as geometry, the blind bores, the milling profile,
 the material and the UV — is counted rather than invented (`Plan::skipped`), and `plan/debt.md` names
 each one. A board never becomes sixteen triangles of nothing.
