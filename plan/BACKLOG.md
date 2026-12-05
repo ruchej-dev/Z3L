@@ -592,6 +592,32 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Done
 
+- `[x]` **X146** an orthographic zoom scales the frame and leaves the eye, so the axonometric view never slices the model
+  Why: The owner's report, 2026-12-05, after X145 landed: 'ничего не изменилось. Проблема в
+   режиме аксонометрии'. The axonometric view is orthographic, and there the defect is not the
+   near plane's size but the eye's place: Camera::zoom scaled the orbit distance as well as the
+   visible height, so zooming a parallel view walked the eye into the cabinet, and everything
+   nearer than the near plane — the whole near half of the model — was clipped away. Rendered
+   offscreen at 150x: the old rule draws an empty viewport, the new one draws the board. The
+   eye also stayed inside the model for the picking rays and left the gizmo steps sized from a
+   distance that no longer matched the picture.
+  Shape: An orthographic zoom scales the visible height and leaves the eye where it stands,
+   because a parallel image has no perspective and moving the eye can only move the clip
+   planes; the distance keeps the value it had when the view became orthographic, and the
+   height takes its own floor and cap (the cap is the widest frame the farthest perspective
+   distance could show, so a view wound out to it still has a distance to switch to). A
+   navigable orthographic view's volume also begins a kilometre behind the eye, so an eye a
+   projection switch left inside the model still draws the near half; a pinned camera keeps its
+   own planes, because a camera is a picture taken from a point. The four gizmo steps that used
+   the orbit distance as 'how much the view shows' now read visible_height, the number both
+   projections agree on (X120).
+  Done: An orthographic zoom halves the height, leaves the eye and the distance untouched, and
+   keeps a board between the eye and the target inside the volume at 10000x; a navigable
+   orthographic view draws a point a kilometre behind its eye while a pinned camera rejects it;
+   the two scene tests that assumed the distance followed the zoom and the app test that read
+   the cap from the distance are updated; cargo xtask ci is green.
+  `files: crates/scene/src/camera.rs,crates/scene/src/lib.rs,app/src/gizmo_math.rs,app/src/rotate_gizmo.rs,app/src/extrude_gizmo.rs,CHANGELOG.md` — `4e715bc`
+
 - `[x]` **X145** the near plane is a thousandth of the view distance, so zooming in never slices the model
   Why: The owner's report, 2026-12-05, screenshot 'Screenshot from 2026-12-05 19-38-54.png':
    zoomed in on a cabinet, its front panels and shelves are sliced by an invisible plane just
