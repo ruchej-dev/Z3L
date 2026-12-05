@@ -303,11 +303,11 @@ classifier in two places: the `FurnType` chunk of section six, and the *key* of 
 | `03` | a length of kitchen stock | `01` worktop, `02` cornice, `03` wall panel, `06` bottom profile, `08` plinth |
 | `04` | a bought fitting | `01` handle, `03` runner, `06` hinge and its cup, `08` lifting mechanism, `13` lock, `14` light, `24` an accessory with no family |
 | `05`, `06` | an edge band, a fastener part | none: a band is a panel's property and a fastener is its own domain |
-| `10`–`13` | a product and its carcass | `10|00` a product with no stated kind, `10|01`/`11|01`/`12|01`/`13|01` a carcass, `10|13` sofa, `10|23` chair, `10|33` armchair, and the kitchen appliances `10|14` sink, `10|24` hob, `10|34` extractor, `10|44` refrigerator, `10|15` dishwasher, `10|25` washing machine, `10|55` basin |
-| `20`–`23` | a door system and its leaves | `20|00`–`20|02` a sliding system, `21|00`–`21|02` a sliding leaf, `23|01`–`23|05` a hinged door |
-| `30`, `31` | drawer systems and boxes | `30|00` an extension system, `31|01` a joiner's drawer, `31|02`–`31|07`, `31|10` a bought box |
-| `40` | a railing system | `40|00` a hanging rail |
-| `50` | a facade | `50|01` a solid front; the display, combined and framed fronts are not named here |
+| `10`–`13` | a product and its carcass | `1000` a product with no stated kind, `1001`/`1101`/`1201`/`1301` a carcass, `1013` sofa, `1023` chair, `1033` armchair, and the kitchen appliances `1014` sink, `1024` hob, `1034` extractor, `1044` refrigerator, `1015` dishwasher, `1025` washing machine, `1055` basin |
+| `20`–`23` | a door system and its leaves | `2000`–`2002` a sliding system, `2100`–`2102` a sliding leaf, `2301`–`2305` a hinged door |
+| `30`, `31` | drawer systems and boxes | `3000` an extension system, `3101` a joiner's drawer, `3102`–`3107`, `3110` a bought box |
+| `40` | a railing system | `4000` a hanging rail |
+| `50` | a facade | `5001` a solid front; the display, combined and framed fronts are not named here |
 | `51`, `60`–`63`, `70`, `80`, `90` | a decorative element, a facade's parts, a column system, a machining operation, a drawer section | none: a machining run is not a part |
 | `00` | the classifier's own "not classified" | — |
 
@@ -340,10 +340,10 @@ project says it holds, never what one node is. A node's type is reached in two o
 
   | code | K3 calls it | classifier | our class |
   |---:|---|---|---|
-  | 11 | стойка — an upright | `01|02` = `010200` | `10.10` |
-  | 12 | полка — a shelf | `01|01` = `010100` | `10.11` |
-  | 13 | стенка накладная — a face-mounted wall | `01|04` = `010400` | `10.12` |
-  | 14 | стенка врезная — an inset wall | `01|03` = `010300` | `10.12` |
+  | 11 | стойка — an upright | `0102` = `010200` | `10.10` |
+  | 12 | полка — a shelf | `0101` = `010100` | `10.11` |
+  | 13 | стенка накладная — a face-mounted wall | `0104` = `010400` | `10.12` |
+  | 14 | стенка врезная — an inset wall | `0103` = `010300` | `10.12` |
 
   **Checked on every sample this build has.** `214.k3`: eleven twice (the two 720 × 298 × 16 uprights),
   twelve three times (the shelf and the top and bottom boards), fourteen twice (the 3 mm back).
