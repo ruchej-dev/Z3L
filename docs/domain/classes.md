@@ -508,7 +508,9 @@ the difference is what it is anchored to — a **row on an end**, along one edge
 where the run's stretch is that edge's; or a **free line**, placed in space with no edge behind it,
 which bores whatever panel's face it names — the way a hinge cup's screws are named, or a drawer
 runner's. The first is document data today (`Fastening` under an edge anchor), the second is not:
-where a free line lives is the open question K10 carries.
+where a free line lives is the open question K10 carries. The domain itself — the type, its
+series, the connection a joint is authored as, and what the reports read — is
+[Fasteners](fasteners.md).
 
 ### 7.6 Appliances — `60`
 
