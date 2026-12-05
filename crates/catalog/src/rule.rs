@@ -54,6 +54,8 @@ pub const MAX_POSITIONS: usize = 1_024;
 pub const PATTERN_FIELD: &str = "pattern";
 /// The axis a fastener table is keyed by: the thickness of the panel the row is drilled into.
 pub const THICKNESS_AXIS: &str = "thickness";
+/// The field a fastener table answers the least wall it leaves beside a bore with.
+pub const MIN_WALL_FIELD: &str = "min-wall";
 
 /// The two families of placement rule (`technology.md` §5, ADR 0150).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]

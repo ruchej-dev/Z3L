@@ -16,6 +16,7 @@ use crate::item::NomenclatureItem;
 use crate::kind::{KindCode, KindRegistry};
 use crate::overlay::{OnHand, StockOverlay};
 use crate::property::{PropertyRegistry, PropertyType};
+use crate::rule::MIN_WALL_FIELD;
 use crate::rule::{AxisValue, RuleFamily, RuleOwner, RuleRegistry, RuleTable, RuleValue};
 use crate::set::SetRegistry;
 use crate::slug::Slug;
@@ -309,6 +310,24 @@ impl Catalogue {
         let cell = table.apply(&BTreeMap::from([(axis, AxisValue::Length(thickness))])).ok()?;
         match cell.value(&field)? {
             RuleValue::Positions(pattern) => Some(pattern.positions(span)),
+            _ => None,
+        }
+    }
+
+    /// The least wall the record's own rule leaves beside one of its bores on a host `thickness` thick.
+    ///
+    /// The number is the workshop's, carried by the same table the pattern comes from, so a package
+    /// that drills deeper above and below its boards says so once (ADR 0260, `fasteners.md` §4).
+    pub fn fastener_wall(&self, item: ItemId, thickness: Length) -> Option<Length> {
+        let family = RuleFamily::Fastener;
+        let record = self.item(item)?;
+        let rule = Slug::new(self.text(record, LAYOUT_RULE_SLUG)?).ok()?;
+        let table = self.rule_for(&rule, family, item, None)?;
+        let axis = Slug::new(family.key_axis()?).ok()?;
+        let cell = table.apply(&BTreeMap::from([(axis, AxisValue::Length(thickness))])).ok()?;
+        let field = cell.value(&Slug::new(MIN_WALL_FIELD).ok()?)?;
+        match field {
+            RuleValue::Length(wall) => Some(*wall),
             _ => None,
         }
     }

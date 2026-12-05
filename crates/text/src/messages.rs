@@ -679,6 +679,14 @@ messages! {
         "{} and {} overlap by volume.",
         "{} и {} пересекаются по объёму."
     ],
+    FindingFastenBore = [
+        "{} is Ø{} mm; {} is {} mm thick and the workshop leaves {} mm of wall beside a bore, so this one needs {} mm.",
+        "{} — Ø{} мм; {} толщиной {} мм, а мастерская оставляет {} мм стенки рядом со сверловкой, то есть нужно {} мм."
+    ],
+    FindingFastenLength = [
+        "{} is {} mm long and the stack through {} and {} is {} mm.",
+        "{} длиной {} мм, а стопа через {} и {} — {} мм."
+    ],
     FindingSheet = [
         "{} is {} x {} mm and does not fit the {} x {} mm sheet.",
         "{} — {} x {} мм и не помещается на лист {} x {} мм."
