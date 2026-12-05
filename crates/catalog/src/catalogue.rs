@@ -50,6 +50,13 @@ pub struct Registries {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Catalogue {
     items: BTreeMap<ItemId, NomenclatureItem>,
+    /// The program's own plain boards, by id, when [`Catalogue::with_plain_boards`] installed them.
+    ///
+    /// They are not package rows: they are absent from [`Catalogue::items`], from the by-kind and
+    /// by-slug indexes and from [`Catalogue::len`], so nothing lists, prices, writes or exports them
+    /// as a record of the directory. A scene that names one still resolves it, because
+    /// [`Catalogue::item`] answers the two maps together (O36).
+    pub(crate) plain: BTreeMap<ItemId, NomenclatureItem>,
     kinds: KindRegistry,
     properties: PropertyRegistry,
     families: FamilyRegistry,
@@ -167,9 +174,13 @@ impl Catalogue {
         Ok(directory)
     }
 
-    /// The record with `id`, when the connected packages carry it.
+    /// The record with `id`, when the connected packages carry it or the program ships it.
+    ///
+    /// A plain board is a record a scene may name, so it is answered here beside the directory's own
+    /// rows: a panel cut from it resolves, an order package names it, and a parts table reads its
+    /// name. It is still not one of [`Catalogue::items`], because it belongs to no package (O36).
     pub fn item(&self, id: ItemId) -> Option<&NomenclatureItem> {
-        self.items.get(&id)
+        self.items.get(&id).or_else(|| self.plain.get(&id))
     }
 
     /// Every record of `kind`, in id order.
@@ -182,9 +193,32 @@ impl Catalogue {
         self.by_slug.get(&kind).and_then(|slugs| slugs.get(slug)).and_then(|id| self.items.get(id))
     }
 
-    /// Every record, in id order.
+    /// Every record the connected packages carry, in id order.
+    ///
+    /// The program's plain boards are not among them: they are not a package's rows, so a listing, a
+    /// price import and a package write never see one. [`Catalogue::plain_boards`] answers them.
     pub fn items(&self) -> impl Iterator<Item = &NomenclatureItem> {
         self.items.values()
+    }
+
+    /// The same directory with the program's plain boards beside its own records (O36).
+    ///
+    /// A plain board is offered for each material and thickness the connected packages can express:
+    /// the kind is read by its slug and the thickness by its own property, so a directory that names
+    /// neither carries no such board rather than a row whose kind it never declared. The set carries
+    /// no decor, price, stock or folder, so a board can never be sold, priced, ordered or written
+    /// into a package, and it lives in the reserved package
+    /// [`ItemId::BUILT_IN_PACKAGE`](model::ItemId::BUILT_IN_PACKAGE) no manifest may claim.
+    ///
+    /// Installing twice is installing once: a row already present is replaced by the same row.
+    #[must_use]
+    pub fn with_plain_boards(mut self) -> Self {
+        for row in crate::plain::PLAIN_BOARDS {
+            if let Some(item) = row.record(&self) {
+                self.plain.insert(item.id(), item);
+            }
+        }
+        self
     }
 
     /// The kind registry.

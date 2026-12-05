@@ -141,6 +141,18 @@ pub enum LoadError {
         /// The content version the connected package carries.
         found: u32,
     },
+    /// A package claims the number the program's own plain boards travel in.
+    #[error(
+        "package `{package}`, {path}: number {id} is the program's own, and the plain boards live there; a package may not claim it"
+    )]
+    ReservedPackage {
+        /// The package that claims the reserved number.
+        package: String,
+        /// Its manifest.
+        path: PathBuf,
+        /// The number it claimed.
+        id: u32,
+    },
 }
 
 /// One connected package's manifest, as the loader read it.
@@ -353,6 +365,11 @@ pub(crate) fn load(root: &Path, packages: &[String]) -> Result<Catalogue, LoadEr
                 existing: first.package.clone(),
             });
         }
+        // The program's own plain boards live in a package number no folder may claim, so a workshop
+        // record and a built-in one can never share an id (O36).
+        if manifest.id == model::ItemId::BUILT_IN_PACKAGE {
+            return Err(LoadError::ReservedPackage { package, path: manifest_path, id: manifest.id });
+        }
         let owner = manifest.id;
         let listed = manifest.rules.clone();
         connected.push(Connected { package: package.clone(), path: manifest_path, manifest });
@@ -564,7 +581,7 @@ pub(crate) fn load(root: &Path, packages: &[String]) -> Result<Catalogue, LoadEr
             reason: error.to_string(),
         })?);
     }
-    directory.with_overlays(stock).map_err(|error| LoadError::File {
+    directory.with_overlays(stock).map(Catalogue::with_plain_boards).map_err(|error| LoadError::File {
         package: String::new(),
         path: PathBuf::from(OVERLAYS_DIR),
         reason: error.to_string(),
@@ -883,6 +900,47 @@ mod tests {
         assert_eq!(board.color.as_deref(), Some("graphite oak"), "a row the set names is the record's");
         let kind = directory.kinds().by_slug("chipboard").expect("the kind");
         assert_eq!(kind.accepts().len(), 2, "the schema is the set's, once folded in");
+    }
+
+    #[test]
+    fn a_workshop_directory_carries_the_plain_boards_of_the_materials_it_names() {
+        // The set is installed on whatever directory the workshop connects, and it speaks that
+        // directory's own words: the fixture declares a `chipboard` kind with a thickness, so its
+        // five chipboard thicknesses are offered and no other material is, because the directory
+        // never declared one (O36).
+        let temp = TempDir::new("plain");
+        set_composed_folder(&temp.0);
+        let directory = FolderSource::at(&temp.0).snapshot().expect("the package loads");
+        let plain: Vec<_> = directory.plain_boards().collect();
+        assert_eq!(plain.len(), 5, "the workshop names a chipboard, so its thicknesses are offered");
+        assert!(plain.iter().all(|board| board.built_in && board.color.is_none()));
+        assert_eq!(plain.first().map(|board| board.thickness), Some(Length::from_micrometres(10_000)));
+        let sixteen = directory.plain_board(Length::from_micrometres(16_000)).expect("the plain 16 mm board");
+        assert_eq!(sixteen.id.package(), ItemId::BUILT_IN_PACKAGE);
+        assert_eq!(sixteen.name, "Chipboard 16 mm");
+        // The workshop's own record still answers first, and the plain boards come after it.
+        let own = directory.boards().next().expect("a board");
+        assert_eq!(own.id, ItemId::new(1, 1).expect("the fixture's record"));
+        assert!(!own.built_in);
+        assert_eq!(directory.len(), 1, "a plain board is not a row of the directory");
+    }
+
+    #[test]
+    fn a_package_claiming_the_program_s_own_number_is_refused() {
+        // The plain boards live in a package number outside the space a manifest allocates itself,
+        // so a workshop record and a built-in one can never collide: a folder that claims the number
+        // is refused by name instead of quietly owning the same ids (O36).
+        let temp = TempDir::new("reserved");
+        let package = starter_folder(&temp.0);
+        let manifest = package.join(MANIFEST_FILE);
+        let mut row: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&manifest).expect("the manifest")).expect("a manifest");
+        row["id"] = serde_json::json!(ItemId::BUILT_IN_PACKAGE);
+        fs::write(&manifest, row.to_string()).expect("write the manifest");
+        let refusal = FolderSource::at(&temp.0).snapshot().expect_err("the number is the program's own");
+        let sentence = refusal.to_string();
+        assert!(sentence.contains(&ItemId::BUILT_IN_PACKAGE.to_string()), "the number is named: {sentence}");
+        assert!(sentence.contains("the program's own"), "and so is whose it is: {sentence}");
     }
 
     /// Adds the `erp` system to the starter package's registry and writes one overlay beside it.

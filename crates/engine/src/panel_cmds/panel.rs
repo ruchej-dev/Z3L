@@ -1048,6 +1048,50 @@ mod tests {
     }
 
     #[test]
+    fn a_panel_on_a_plain_board_is_that_thick_and_reopens_with_the_same_record() {
+        // O36: the program ships its own plain boards, and a panel's thickness is its material's, so
+        // a 16 mm plain board makes a 16 mm panel. The scene keeps the record's id and nothing else,
+        // and a machine whose workshop directory is empty resolves the same board out of the set, so
+        // a project imported where nobody had bought a 16 mm sheet still opens a 16 mm board.
+        let sixteen = Length::from_micrometres(16_000);
+        let directory = catalog::default_catalogue().expect("the starter package");
+        let board = directory.plain_board(sixteen).expect("the plain 16 mm board");
+        assert!(board.built_in, "the row is the program's own");
+        let (project, product) = testkit::sample_product_project();
+        let mut session = Session::with_directory(project, directory);
+        assert!(session.open_product(product), "the sample product opens");
+        let request = PanelCreateStandard {
+            parent: product,
+            name: "Shelf".to_owned(),
+            material: board.id,
+            kind: PanelType::Shelf,
+            at: [0.0, 0.0, 0.0],
+            length: Length::from_millimetres(600).expect("a length"),
+            width: Length::from_millimetres(400).expect("a width"),
+        };
+        let created = session
+            .dispatch(CREATE_STANDARD_ID, &params(&request))
+            .expect("the plain board makes a panel")
+            .created_id()
+            .expect("a panel id");
+        assert_eq!(session.panel_geometry(created).expect("the board resolves").thickness(), sixteen);
+
+        // The scene is the document: what a file keeps of a material is the record's id.
+        let text = serde_json::to_string(session.project()).expect("the document serializes");
+        let reopened: Project = serde_json::from_str(&text).expect("the document reads back");
+        let panel = reopened.panel(created).expect("the panel is in the reopened document");
+        assert_eq!(panel.material(), Some(board.id), "the scene names the record and no number of its own");
+        let reopened = Session::with_directory(
+            reopened,
+            catalog::default_catalogue().expect("a machine whose directory is empty"),
+        );
+        assert_eq!(reopened.panel_geometry(created).expect("it resolves").thickness(), sixteen);
+        let record = reopened.catalogue().item(board.id).expect("the board is the program's own");
+        assert_eq!(record.slug().as_str(), "chipboard-16", "the parts table names the board's own slug");
+        assert!(reopened.catalogue().price(record).is_none(), "a plain board is never priced");
+    }
+
+    #[test]
     fn a_typed_panel_is_born_on_its_base_corner_and_never_turned_upside_down() {
         // X117: the maker names a type and a base corner instead of a quaternion, so a build cannot
         // hang a board's origin above its geometry. Every type keeps its local zero corner at `at`
