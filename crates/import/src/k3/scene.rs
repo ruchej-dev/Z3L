@@ -386,6 +386,14 @@ fn group(
     depth: usize,
     blocks: &[super::Block],
 ) -> Result<Kind, ImportError> {
+    // A unit states where its own block ends, and the matrix follows it: that is a better place to
+    // look than a scan, because a block that carries a matrix of its own — an attribute a newer
+    // export writes — would otherwise be read as the node's placement.
+    if let Some(matrix_at) = unit_matrix_at(section, start, end)
+        && let Ok(kind) = group_with(section, start, matrix_at, end, panel, depth, blocks)
+    {
+        return Ok(kind);
+    }
     let pattern = 1.0f64.to_le_bytes();
     let mut cursor = start.saturating_add(120);
     let mut fault = None;
@@ -441,6 +449,17 @@ fn group_with(
     Ok(Kind::Group { panel, unit: unit_of(section, start, matrix_at), matrix, raw_box, children })
 }
 
+/// Where a unit's matrix begins, when the node's payload opens with a unit block.
+fn unit_matrix_at(section: &[u8], start: usize, end: usize) -> Option<usize> {
+    let prefix = section.get(start..end)?;
+    if !prefix.starts_with(UNIT_MARKER) {
+        return None;
+    }
+    let block = usize::from(bytes::u16_at(prefix, UNIT_BLOCK)?);
+    let matrix_at = UNIT_KIND.checked_add(block)?.checked_add(start)?;
+    (block != 0 && matrix_at < end).then_some(matrix_at)
+}
+
 /// The unit header a group's payload opens with, when it opens with one.
 ///
 /// A group is a *unit* only when its payload begins with the block's marker and the block's stated
@@ -452,7 +471,10 @@ fn unit_of(section: &[u8], start: usize, matrix_at: usize) -> Option<Unit> {
         return None;
     }
     let block = usize::from(bytes::u16_at(prefix, UNIT_BLOCK)?);
-    if UNIT_KIND.checked_add(block)? != prefix.len() {
+    // The block is the unit's own; a project saved after a catalogue export appends more to the same
+    // prefix, so the block is required to fit inside the prefix and not to end it. A plain container
+    // states `0xffff` here, which no prefix holds.
+    if block == 0 || UNIT_KIND.checked_add(block)? > prefix.len() {
         return None;
     }
     let kind = bytes::u16_at(prefix, UNIT_KIND)?;

@@ -120,6 +120,17 @@ impl Builder<'_> {
         let Some(root) = scene.roots.first() else {
             return Err(malformed(0, "a K3 project holds no scene tree"));
         };
+        // A project may hold several top nodes: a shop that saved a set of parts, or a scene whose
+        // product was never grouped. Then the file states no product, and inventing one — with a
+        // frame around parts that lie apart in the shop's own layout — would be a box nobody drew.
+        // The roots land at the document's root and keep the tree they have.
+        if scene.roots.len() > 1 {
+            let world = Transform { at: DVec3::ZERO, turn: DMat3::IDENTITY, mirrored: false };
+            for node in &scene.roots {
+                self.at_root(node, world)?;
+            }
+            return Ok(());
+        }
         // The product is the whole project: its class and its frame come from the object the file
         // calls a product, which is a carcass somewhere under the top node. A project whose top node
         // is not a group — a single part drawn in K3 — is one product with the file's own box.
@@ -130,7 +141,7 @@ impl Builder<'_> {
                     Some(found) => self.envelope_of(found)?,
                     None => self.envelope_of(root)?,
                 };
-                (envelope, product.and_then(|found| self.class_of(found)).filter(|class| class.is_product_class()))
+                (envelope, product.and_then(|found| self.states_class(found)).filter(|class| class.is_product_class()))
             }
             _ => (self.envelope_of_world()?, None),
         };
@@ -196,6 +207,56 @@ impl Builder<'_> {
         }
     }
 
+    /// Plans one node at the document's own root, for a project that states no product.
+    fn at_root(&mut self, node: &Node, world: Transform) -> Result<(), ImportError> {
+        let placement = placement_of(world_of(node), world.turn, world.at)?;
+        match &node.kind {
+            Kind::Group { children, .. } => {
+                let class = self.class_of(node);
+                let name = self.name_of(&node.kind);
+                let index = self.push(Planned { parent: None, name, class, placement, kind: PlannedKind::Component });
+                self.children_planned(children, index, world_of(node))
+            }
+            _ => self.one_root_node(node, placement),
+        }
+    }
+
+    /// Plans one non-group top node — a placed part or a guide — at the document's own root.
+    fn one_root_node(&mut self, node: &Node, placement: Placement) -> Result<(), ImportError> {
+        match &node.kind {
+            Kind::Instance { block, .. } => {
+                let Some(body) = self.bodies.get(*block as usize) else {
+                    return Err(malformed(0, format!("a placed part names prototype {block}")));
+                };
+                let world = world_of(node);
+                let mesh = if world.mirrored { reflect(&body.mesh) } else { body.mesh.clone() };
+                let name = self.name_of_mesh(&mesh);
+                self.push(Planned {
+                    parent: None,
+                    name,
+                    class: None,
+                    placement,
+                    kind: PlannedKind::Body { mesh, mirrored: world.mirrored },
+                });
+                Ok(())
+            }
+            Kind::Line { from, to } => {
+                let world = Transform { at: DVec3::ZERO, turn: DMat3::IDENTITY, mirrored: false };
+                let from = local_point(*from, world)?;
+                let to = local_point(*to, world)?;
+                self.push(Planned {
+                    parent: None,
+                    name: None,
+                    class: None,
+                    placement: Placement::IDENTITY,
+                    kind: PlannedKind::Guide { from, to },
+                });
+                Ok(())
+            }
+            Kind::Group { .. } => Ok(()),
+        }
+    }
+
     /// Plans a list of children under `parent`, whose world transform is `world`.
     fn children_planned(&mut self, children: &[Node], parent: usize, world: Transform) -> Result<(), ImportError> {
         for child in children {
@@ -214,7 +275,7 @@ impl Builder<'_> {
     /// The node the file's own classifier calls a product: a recipe-matched box whose class is a
     /// product's. The first one met wins, because a project holds one product.
     fn product_of<'a>(&self, node: &'a Node) -> Option<&'a Node> {
-        if self.class_of(node).is_some_and(ClassCode::is_product_class) {
+        if self.states_class(node).is_some_and(ClassCode::is_product_class) {
             return Some(node);
         }
         if let Kind::Group { children, .. } = &node.kind {
@@ -227,15 +288,21 @@ impl Builder<'_> {
         None
     }
 
-    /// The class the file states about one node, when it states one.
+    /// The class the file states about one node, whatever that class is.
+    fn states_class(&self, node: &Node) -> Option<ClassCode> {
+        let Kind::Group { unit, raw_box, .. } = &node.kind else { return None };
+        unit_class(unit.as_ref()).or_else(|| {
+            let sides = sides_of(raw_box)?;
+            self.project.recipes().iter().find(|recipe| recipe.matches(sides)).and_then(Recipe::class)
+        })
+    }
+
+    /// The class a node *under* the product carries.
+    ///
+    /// A product's class belongs to the product alone: the registry refuses to put one inside a
+    /// container, and a carcass's class is what the product already states.
     fn class_of(&self, node: &Node) -> Option<ClassCode> {
-        match &node.kind {
-            Kind::Group { unit, raw_box, .. } => unit_class(unit.as_ref()).or_else(|| {
-                let sides = sides_of(raw_box)?;
-                self.project.recipes().iter().find(|recipe| recipe.matches(sides)).and_then(Recipe::class)
-            }),
-            _ => None,
-        }
+        self.states_class(node).filter(|class| !class.is_product_class())
     }
 
     /// The element the file names this node with, when one of its own size is left.

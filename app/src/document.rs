@@ -908,10 +908,19 @@ impl Document {
                 import::k3::PlannedKind::Component => format!("Group {}", index.saturating_add(1)),
                 _ => format!("Part {}", index.saturating_add(1)),
             });
-            let id = self.create_planned(scope, parent, name, node)?;
-            if let (Some(id), Some(class)) = (id, node.class) {
-                self.import_class(scope, id, class)?;
-            }
+            let created_node = self.create_planned(scope, parent, name, node).and_then(|id| match (id, node.class) {
+                (Some(id), Some(class)) => self.import_class(scope, id, class).map(|()| Some(id)),
+                (id, _) => Ok(id),
+            });
+            let id = match created_node {
+                Ok(id) => id,
+                // A refusal half way through would leave a quarter of a cabinet in the scene, so the
+                // whole import is taken back and the person reads the one sentence that says why.
+                Err(error) => {
+                    self.session.cancel_edit(scope);
+                    return Err(error);
+                }
+            };
             if let Some(slot) = ids.get_mut(index) {
                 *slot = id;
             }
@@ -6809,5 +6818,90 @@ mod tests {
             panic!("a locked node must refuse the gesture, got {request:?}");
         };
         assert!(sentence.contains("Shelf") && sentence.contains("locked"), "the sentence names it: {sentence}");
+    }
+}
+
+#[cfg(test)]
+mod import_tests {
+    #![allow(clippy::expect_used)]
+
+    use super::*;
+
+    const CABINET: &str = "../crates/import/tests/fixtures/k3/214.k3";
+
+    #[test]
+    fn a_k3_project_lands_as_one_product_with_the_files_own_tree() {
+        // K9: the whole project is one product whose frame is its carcass, the groups the file nests
+        // are components under it, a board carries the class its own position code states, and the
+        // whole import is one undo entry.
+        let session = crate::scene_build::demo_session().expect("the sample scene");
+        let revision = session.project().revision();
+        let settings = Settings::default();
+        let shell = Shell::default();
+        let mut document = Document::new(None, &settings, &shell, session, PreservedSections::new(), None, None)
+            .expect("a headless document");
+        let before = document.session.project().root().children().len();
+        let created = document.import_project(std::path::Path::new(CABINET)).expect("the cabinet imports");
+        assert_eq!(created, 157, "the product, its 69 components, 55 bodies and 32 guides");
+
+        let project = document.session.project();
+        let product = project
+            .root()
+            .children()
+            .iter()
+            .find(|node| node.name().ends_with("214"))
+            .expect("the product is the file's own name");
+        let model::Node::Container(product_node) = product else { panic!("the product is a container") };
+        assert!(product_node.is_product(), "the top node is the product");
+        assert_eq!(
+            product_node.class(),
+            ClassCode::from_code(100_100).expect("cabinet"),
+            "a chipboard carcass names it"
+        );
+        let envelope = product_node.envelope().expect("a product reserves a frame");
+        assert_eq!(
+            (envelope.x().micrometres(), envelope.y().micrometres(), envelope.z().micrometres()),
+            (300_000, 298_000, 720_000),
+            "the frame is the carcass, and the door stands outside it"
+        );
+        assert_eq!(product_node.children().len(), 7, "the project's own top group holds seven nodes");
+
+        // The boards state their position in the file, and the position is their class: two uprights,
+        // the shelf with the top and the bottom, and the two backs.
+        let classes = count_classes(project);
+        let class = |code: u32| ClassCode::from_code(code).expect("a class code");
+        assert_eq!(classes.iter().filter(|held| **held == class(101_000)).count(), 2, "the uprights");
+        assert_eq!(classes.iter().filter(|held| **held == class(101_100)).count(), 3, "the horizontal boards");
+        assert_eq!(classes.iter().filter(|held| **held == class(101_200)).count(), 2, "the backs");
+        assert_eq!(classes.iter().filter(|held| **held == class(100_100)).count(), 1, "the product alone");
+
+        // One undo entry takes the whole cabinet back out.
+        assert!(document.session.can_undo(), "the import is one step");
+        document.session.undo().expect("undo the import");
+        assert_eq!(
+            document.session.project().root().children().len(),
+            before,
+            "one undo takes the whole cabinet back out and leaves the scene it was imported into"
+        );
+        assert!(
+            !document.session.project().root().children().iter().any(|node| node.name().ends_with("214")),
+            "nothing of the cabinet is left"
+        );
+        let _ = revision;
+    }
+
+    /// Every class the document's nodes carry, in tree order.
+    fn count_classes(project: &model::Project) -> Vec<ClassCode> {
+        fn walk(nodes: &[model::Node], into: &mut Vec<ClassCode>) {
+            for node in nodes {
+                if let model::Node::Container(container) = node {
+                    into.push(container.class());
+                    walk(container.children(), into);
+                }
+            }
+        }
+        let mut classes = Vec::new();
+        walk(project.root().children(), &mut classes);
+        classes.into_iter().filter(|class| !class.is_unclassified()).collect()
     }
 }
