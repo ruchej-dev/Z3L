@@ -592,6 +592,30 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Done
 
+- `[x]` **X145** the near plane is a thousandth of the view distance, so zooming in never slices the model
+  Why: The owner's report, 2026-12-05, screenshot 'Screenshot from 2026-12-05 19-38-54.png':
+   zoomed in on a cabinet, its front panels and shelves are sliced by an invisible plane just
+   in front of the eye, so the interior shows through and a cut edge crosses the viewport.
+   Measured: Camera stores 'near: 1.0' and 'far: MAX_DISTANCE_MM' (1e6) and never changes
+   either; MIN_DISTANCE_MM is 10 mm and a pointer-anchored zoom slides the target across the
+   view plane, so the eye can end up less than a millimetre from a panel face. Everything
+   nearer than the 1 mm plane is clipped, and that is the slice.
+  Shape: The near plane becomes a rule of the view rather than a constant: near = distance *
+   1e-3, which is 10 µm at the 10 mm closest orbit, 0.1 mm when the eye is 100 mm out, 1.2 mm
+   at the default 1200 mm and 1 mm for an authored camera at its 1000 mm placeholder. The far
+   plane stays MAX_DISTANCE_MM: shrinking it with the distance would cut the rest of the scene
+   off when a person zooms into one detail, and the depth buffer's precision depends on the
+   near plane, not the far one. near and far stop being stored fields and become methods, so no
+   constructor path can leave them stale; the renderer's depth bias is in depth units and
+   follows the plane, so no shader changes. No ADR: the rule is one constant in module
+   documentation and the change is reversible.
+  Done: Camera::near() is distance * 1e-3 at the closest orbit, at the default distance and at
+   the farthest one, and Camera::far() is still MAX_DISTANCE_MM; a point half a millimetre in
+   front of the eye at MIN_DISTANCE_MM maps to a clip depth inside 0..1, which it does not
+   today; the projection still maps the near plane to 0 and the far plane to 1, for both
+   projections; cargo xtask ci is green.
+  `files: crates/scene/src/camera.rs,crates/scene/src/lib.rs,CHANGELOG.md` — `5edc5c0`
+
 - `[x]` **K14** a K3 project saved with a catalogue export is read by its own scene, and the tail after it is not the tree
   Why: The owner's report, 2026-12-05: «1.k3 там панели в разных сторонах». Measured on that
    file (788 762 B, SHA-256 05867ff7…4ffa, title 7.6.1289, 192 blocks, 721 meshes, 349
