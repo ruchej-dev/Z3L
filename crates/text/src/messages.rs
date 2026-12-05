@@ -679,6 +679,14 @@ messages! {
         "{} and {} overlap by volume.",
         "{} и {} пересекаются по объёму."
     ],
+    FindingFastenBore = [
+        "{} is Ø{} mm; {} is {} mm thick and the workshop leaves {} mm of wall beside a bore, so this one needs {} mm.",
+        "{} — Ø{} мм; {} толщиной {} мм, а мастерская оставляет {} мм стенки рядом со сверловкой, то есть нужно {} мм."
+    ],
+    FindingFastenLength = [
+        "{} is {} mm long, and {} with {} mm of the panel behind it gives a {} mm stack for it to reach into {} mm.",
+        "{} длиной {} мм, а {} с заглублением {} мм в ответную панель даёт стопу {} мм, куда он входит на {} мм."
+    ],
     FindingSheet = [
         "{} is {} x {} mm and does not fit the {} x {} mm sheet.",
         "{} — {} x {} мм и не помещается на лист {} x {} мм."
@@ -785,7 +793,9 @@ messages! {
     ClassLock = ["Lock", "Замок"],
     ClassLightProfile = ["Light profile", "Профиль подсветки"],
     ClassAccessory = ["Accessory", "Аксессуар"],
+    ClassSupport = ["Support", "Опора"],
     ClassSlidingSystem = ["Sliding door system", "Система раздвижных дверей"],
+    ClassFastener = ["Fastener", "Крепёж"],
     ClassSink = ["Sink", "Мойка"],
     ClassHob = ["Hob", "Варочная панель"],
     ClassOven = ["Oven", "Духовой шкаф"],

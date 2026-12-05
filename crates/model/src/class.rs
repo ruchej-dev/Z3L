@@ -1644,6 +1644,22 @@ const REGISTRY: &[ClassRow] = &[
         traits(Level::Fitting, Supply::BuyPiece, Measure::Count, Nesting::Never, Extent::None, &[], None, None, None),
         &[ClassPrefix::of(1022, 4), ClassPrefix::of(1023, 4), ClassPrefix::of(100103, 6)],
     ),
+    ClassRow::class(
+        501_200,
+        "support",
+        Message::ClassSupport,
+        traits(Level::Fitting, Supply::BuyPiece, Measure::Count, Nesting::Never, Extent::None, &[], None, None, None),
+        &[ClassPrefix::of(1011, 4)],
+    )
+    .with_aliases(&["leg", "foot", "ножка", "опора"]),
+    ClassRow::class(
+        501_300,
+        "fastener",
+        Message::ClassFastener,
+        traits(Level::Fitting, Supply::BuyPiece, Measure::Count, Nesting::Never, Extent::None, &[], None, None, None),
+        &[ClassPrefix::of(1010, 4), ClassPrefix::of(1011, 4), ClassPrefix::of(1012, 4), ClassPrefix::of(102, 3)],
+    )
+    .with_aliases(&["screw", "confirmat", "dowel", "biscuit", "винт", "конфирмат", "шкант"]),
     // 60 — appliances
     ClassRow::family(600_000, "appliances", Message::ClassFamilyAppliances),
     ClassRow::class(
@@ -2010,6 +2026,30 @@ mod tests {
         assert!(hinge.is_hosted_in(class("10.20")), "10.2 covers every facade");
         assert!(hinge.is_hosted_in(class("10.10")));
         assert!(!hinge.is_hosted_in(class("10.30")));
+    }
+
+    #[test]
+    fn a_fastener_is_one_row_and_a_screw_is_a_word_for_it() {
+        // §5: a behaviour the program reads earns a row, an article does not. A screw, a confirmat,
+        // a dowel and a biscuit drill the same run and are bought the same way, so one row carries
+        // them and the record's own name gives the purchase line (O35).
+        let fastener = class("50.13");
+        let row = fastener.row().expect("the fastener row");
+        assert_eq!(row.slug(), "fastener");
+        for word in ["screw", "confirmat", "dowel", "biscuit", "винт", "конфирмат", "шкант"] {
+            assert!(row.aliases().contains(&word), "`{word}` finds the fastener row");
+        }
+        let traits = fastener.traits().expect("a fastener is a class");
+        assert_eq!(traits.level(), Level::Fitting, "a fastener is bought, never made here");
+        assert_eq!(traits.supply(), Supply::BuyPiece);
+        assert_eq!(traits.measure(), Measure::Count, "a row is counted, not measured");
+        assert_eq!(traits.extent(), Extent::None, "a fitting is never resized");
+        assert_eq!(traits.operations(), OperationSet::NONE, "the bore goes into its host, not itself");
+        for host in ["10.10", "10.11", "10.12", "10.20"] {
+            assert!(fastener.is_hosted_in(class(host)), "a fastener is hosted by {host}");
+        }
+        assert!(!fastener.is_hosted_in(class("10.01")), "a fastener sits in a board, not in a cabinet");
+        assert!(!class("50.05").row().is_some_and(|cam| cam.aliases().contains(&"screw")), "the cam keeps its own row");
     }
 
     #[test]

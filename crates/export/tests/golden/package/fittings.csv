@@ -1,2 +1,2 @@
-node_id,host_id,product_id,class,article,qty
-10,5,5,50.02.01,,1
+node_id,machining_id,host_id,product_id,class,article,qty,material_id,price_minor
+10,0,5,5,50.02.01,,1,,0

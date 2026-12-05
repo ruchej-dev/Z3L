@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 use std::fmt;
 
-use model::{ItemId, MaterialRef};
+use model::{ClassCode, ItemId, MaterialRef};
 use serde::{Deserialize, Serialize};
 
 use crate::catalogue::Catalogue;
@@ -83,6 +83,14 @@ impl ExternalKey {
 pub struct NomenclatureItem {
     id: ItemId,
     kind: KindCode,
+    /// What the record *is*, in the registry that carries meaning (`docs/domain/classes.md`).
+    ///
+    /// The class is the record's own entity and not a reading of its part document: a leg is a
+    /// support wherever it is drawn, and it is the class that tells a build, an order package and an
+    /// insertion what may be done with the thing (ADR 0094, ADR 0267). A package whose class this
+    /// build does not know is refused by name rather than guessed at ([`CatalogError`], §16).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    class: Option<ClassCode>,
     /// The folder the record is filed under, when a workshop filed it (`§4.2`).
     #[serde(default)]
     folder: Option<crate::folder::FolderCode>,
@@ -144,6 +152,7 @@ impl NomenclatureItem {
         Ok(Self {
             id,
             kind,
+            class: None,
             folder: None,
             name,
             slug,
@@ -156,6 +165,20 @@ impl NomenclatureItem {
             render_material: None,
             part: None,
         })
+    }
+
+    /// What the record is, when the package classes it.
+    ///
+    /// A record without a class is a row this build counts and prices but cannot reason about: nothing
+    /// refuses it, and every surface that needs the class says so in words rather than guessing.
+    pub const fn class(&self) -> Option<ClassCode> {
+        self.class
+    }
+
+    /// The same record, classed as `class`.
+    pub fn classed_as(mut self, class: ClassCode) -> Self {
+        self.class = Some(class);
+        self
     }
 
     /// The folder the record is filed under, when a workshop filed it.
@@ -305,6 +328,13 @@ impl NomenclatureItem {
     pub fn check(&self, directory: &Catalogue) -> Result<(), CatalogError> {
         let kind =
             directory.kinds().get(self.kind).ok_or(CatalogError::UnknownKind { item: self.id, kind: self.kind })?;
+        // A class this build's registry does not assign is a package mistake: the code is a meaning,
+        // and an unknown meaning is a sentence and never a silent reinterpretation (§4.5, ADR 0094).
+        if let Some(class) = self.class
+            && !class.is_assignable()
+        {
+            return Err(CatalogError::UnknownClass { item: self.id, class });
+        }
         for code in self.props.keys() {
             let row = directory
                 .properties()

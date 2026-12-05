@@ -246,6 +246,16 @@ pub enum CatalogError {
         /// The kind it names.
         kind: KindCode,
     },
+    /// An item carries a class the semantic registry does not assign.
+    #[error(
+        "item `{item}` is classed `{class}`, which this build's registry does not assign; the rows are `docs/domain/classes.md`"
+    )]
+    UnknownClass {
+        /// The item.
+        item: ItemId,
+        /// The class it names.
+        class: model::ClassCode,
+    },
     /// An item carries a property the registries do not declare.
     #[error("item `{item}` carries property `{property}`, which no connected package declares")]
     UnknownProperty {
@@ -665,5 +675,25 @@ pub enum CatalogError {
     RuleUnanswered {
         /// The table.
         table: String,
+    },
+    /// A table of a family that derives a row omits the result that family must answer.
+    #[error("rule table `{table}` is {family} and does not answer `{field}`")]
+    RuleFamilyField {
+        /// The table.
+        table: String,
+        /// The family, in the words a sentence uses.
+        family: &'static str,
+        /// The result the family requires.
+        field: String,
+    },
+    /// A table of a family that derives a row is not keyed by the axis the derivation knows.
+    #[error("rule table `{table}` is {family} and has no `{axis}` axis")]
+    RuleFamilyAxis {
+        /// The table.
+        table: String,
+        /// The family, in the words a sentence uses.
+        family: &'static str,
+        /// The axis the family requires.
+        axis: String,
     },
 }

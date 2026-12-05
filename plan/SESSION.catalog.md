@@ -5,10 +5,10 @@ task: O35
 goal: a fastener is a bought record and a treatment of the panel it crosses, and the domain says where and how far
 
 steps:
-  [ ] starting the task
+  [x] the five checks a described domain answers go into classes.md
 
-now: starting the task
+now: both refusals are in; the holes wait on the part document (O13)
 blocked: nothing
 run: cargo xtask task O35
-resume: read the first `files:` path and its callers
+resume: hand the connection and the free line to the primary to file; O35's domain is complete
 ```

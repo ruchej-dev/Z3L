@@ -2,7 +2,7 @@
 //!
 //! A person can draw a carcass; a shelf four millimetres too wide, a rail through a door and a part
 //! longer than the sheet are the mistakes that cost a workshop money, and a model that "looks" at the
-//! scene cannot be trusted to see them (ADR 0191). This module is the rules: seven codes, each
+//! scene cannot be trusted to see them (ADR 0191). This module is the rules: eight codes, each
 //! reading the derivation that already owns its answer — the product's authored envelope, the
 //! contact port's own-surface overlap, the class registry, the panel banding and the catalogue's
 //! stock sheet — so the report and the editor cannot disagree about a number.
@@ -49,7 +49,7 @@ const PARALLEL: f64 = 1.0e-6;
 /// apart are two openings and are measured alone.
 const ROW_GAP_MM: f64 = 50.0;
 
-/// The numeric field of a rule, in the order the record lists the seven codes.
+/// The numeric field of a rule, in the order the record lists the codes.
 ///
 /// The id is the stable English identifier a client reads, and the order is the stable order of the
 /// report: severity first, then this order (ADR 0191).
@@ -69,11 +69,14 @@ pub enum Code {
     DoorGap,
     /// A part does not fit the sheet it is cut from.
     SheetFit,
+    /// A run of fasteners does not fit the board it crosses: a bore leaves no wall, or the fastener
+    /// is longer than the stack it goes through.
+    FastenFit,
 }
 
 impl Code {
     /// Every code, in the report's stable order.
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::EnvelopeOut,
         Self::BodyOverlap,
         Self::ShelfFit,
@@ -81,6 +84,7 @@ impl Code {
         Self::EdgeBand,
         Self::DoorGap,
         Self::SheetFit,
+        Self::FastenFit,
     ];
 
     /// The stable id a client and a fixture name.
@@ -93,6 +97,7 @@ impl Code {
             Self::EdgeBand => "edge_band",
             Self::DoorGap => "door_gap",
             Self::SheetFit => "sheet_fit",
+            Self::FastenFit => "fasten_fit",
         }
     }
 
@@ -106,6 +111,7 @@ impl Code {
             Self::EdgeBand => 4,
             Self::DoorGap => 5,
             Self::SheetFit => 6,
+            Self::FastenFit => 7,
         }
     }
 }
@@ -188,7 +194,7 @@ impl Finding {
     }
 }
 
-/// Runs the seven rules over the document and returns the findings in the report's stable order.
+/// Runs the rules over the document and returns the findings in the report's stable order.
 ///
 /// The pass reads the project, the catalogue, the profile and the contact adapter and writes
 /// nothing; a product with no authored envelope, or a node the document cannot measure, is skipped
@@ -218,6 +224,7 @@ pub fn inspect(
         edge_band(project, product, &parts, &mut findings);
         door_gap(project, product, &envelope, &parts, profile, &mut findings);
         sheet_fit(project, directory, &parts, profile, &mut findings);
+        fasten_fit(project, product, directory, &parts, &mut findings);
     }
     findings.sort_by(|first, second| {
         (first.severity.rank(), first.code.rank(), first.nodes.first().copied()).cmp(&(
@@ -228,6 +235,158 @@ pub fn inspect(
     });
     findings.dedup();
     findings
+}
+
+/// `fasten_fit`: a run of fasteners does not fit the board it crosses.
+///
+/// Two sentences share one code because they answer one question — does the run fit the stack it is
+/// drilled into? — and both compute from the record's own rule table, never from a number in code
+/// (`docs/domain/fasteners.md` §4, ADR 0260):
+///
+/// * **a bore leaves no wall**: the record's diameter plus the least wall the workshop allows on each
+///   side, against the thickness of the board that carries it;
+/// * **the fastener is longer than the stack**: the record's length against the host's thickness plus
+///   the depth the workshop bites into the panel behind it — the owner's rule of 2026-12-05. The
+///   mating panel is named when its box meets the edge, and when the bite is deeper than that panel
+///   the panel's own thickness is what the length may reach.
+///
+/// A board the table has no cell for is silence: the workshop has not said what it drills there, and
+/// silence is not "it fits".
+fn fasten_fit(project: &Project, product: Id, directory: &Catalogue, parts: &[Id], out: &mut Vec<Finding>) {
+    for id in parts {
+        let Some(panel) = project.panel(*id) else {
+            continue;
+        };
+        let thickness = panel
+            .material()
+            .and_then(|material| directory.board(material))
+            .map_or_else(|| panel.last_known_thickness(), |board| board.thickness);
+        for machining in panel.machining() {
+            let Some(fastening) = machining.fastening() else {
+                continue;
+            };
+            let record = fastening.fastener();
+            let Some(item) = directory.item(record) else {
+                continue;
+            };
+            let (Some(diameter), Some(wall)) =
+                (directory.length(item, catalog::DIAMETER_SLUG), directory.fastener_wall(record, thickness))
+            else {
+                continue;
+            };
+            let needed = diameter.millimetres_f64() + 2.0 * wall.millimetres_f64();
+            if needed > thickness.millimetres_f64() + TOLERANCE_MM {
+                push(
+                    out,
+                    Code::FastenFit,
+                    Severity::Error,
+                    vec![*id],
+                    Message::FindingFastenBore,
+                    vec![
+                        item.name().to_owned(),
+                        mm_text(diameter.millimetres_f64()),
+                        node_name(project, *id),
+                        mm_text(thickness.millimetres_f64()),
+                        mm_text(wall.millimetres_f64()),
+                        mm_text(needed),
+                    ],
+                    Vec::new(),
+                );
+            }
+            // The length: the record's own reach against the stack the run goes through, which is the
+            // host plus the depth the workshop bites into the panel behind it.
+            let (Some(length), Some(bite)) =
+                (directory.length(item, catalog::LENGTH_SLUG), directory.fastener_engagement(record, thickness))
+            else {
+                continue;
+            };
+            let behind = machining
+                .anchor()
+                .as_edge()
+                .and_then(|edge| box_in(project, product, *id).map(|host| (edge, host)))
+                .and_then(|(edge, host)| panel_behind(project, product, parts, *id, host, edge, fastening));
+            let bite = match behind {
+                Some((_, behind_thickness)) => bite.millimetres_f64().min(behind_thickness),
+                None => bite.millimetres_f64(),
+            };
+            let stack = thickness.millimetres_f64() + bite;
+            if length.millimetres_f64() > stack + TOLERANCE_MM {
+                let mut nodes = vec![*id];
+                nodes.extend(behind.map(|(id, _)| id));
+                push(
+                    out,
+                    Code::FastenFit,
+                    Severity::Error,
+                    nodes,
+                    Message::FindingFastenLength,
+                    vec![
+                        item.name().to_owned(),
+                        mm_text(length.millimetres_f64()),
+                        node_name(project, *id),
+                        mm_text(stack),
+                        mm_text(bite),
+                    ],
+                    Vec::new(),
+                );
+            }
+        }
+    }
+}
+
+/// The panel a run's edge is drilled into, and how thick it is along the edge's normal.
+///
+/// The run is anchored to one edge of the host, so the joining panel is the one whose box meets that
+/// edge's plane over the stretch the run covers. Exactly one answer is the panel; none or several is
+/// silence, because a director nobody found must not be turned into a number.
+fn panel_behind(
+    project: &Project,
+    product: Id,
+    parts: &[Id],
+    host_id: Id,
+    host: (DVec3, DVec3),
+    edge: EdgeRef,
+    fastening: &model::Fastening,
+) -> Option<(Id, f64)> {
+    let EdgeRef::Rect { edge: edge_id } = edge else {
+        return None;
+    };
+    // Edge `i` joins vertex `i` to `i + 1` counter-clockwise from the zero corner, so the odd edges
+    // run along the product's X at the near and far Y, and the even ones along Y at the far and near X.
+    let (along, normal, plane) = match edge_id.get() {
+        1 => (Axis::X, 1, host.0.y),
+        3 => (Axis::X, 1, host.1.y),
+        2 => (Axis::Y, 0, host.1.x),
+        4 => (Axis::Y, 0, host.0.x),
+        _ => return None,
+    };
+    let available = span(host, along);
+    let (start, finish) = fastening.span().along(micrometres(available.1 - available.0)?)?;
+    let low = available.0 + start.millimetres_f64();
+    let high = available.0 + finish.millimetres_f64();
+    let (axis, norm) = match along {
+        Axis::X => (0, normal),
+        Axis::Y => (1, normal),
+    };
+    let mut found: Option<(Id, f64)> = None;
+    for id in parts {
+        if *id == host_id {
+            continue;
+        }
+        let Some(other) = box_in(project, product, *id) else {
+            continue;
+        };
+        let touches = (other.0[norm] - plane).abs() <= TOLERANCE_MM || (other.1[norm] - plane).abs() <= TOLERANCE_MM;
+        let runs = other.0[axis] < high && other.1[axis] > low;
+        if !touches || !runs {
+            continue;
+        }
+        if found.is_some() {
+            // Two candidates are two directors: silence, never a pick.
+            return None;
+        }
+        found = Some((*id, other.1[norm] - other.0[norm]));
+    }
+    found
 }
 
 /// One surface as a box in the product's own frame: the world box of the node, carried back.
@@ -1028,8 +1187,12 @@ mod tests {
 
     use std::sync::Arc;
 
+    use catalog::Catalogue;
     use geom::DQuat;
-    use model::{EdgeBanding, PanelNominalSize, Placement, PropertyValue, SYSTEM_CLASS, WorkshopProfile};
+    use model::{
+        EdgeBanding, FastenSpan, Fastening, ItemId, MachiningAnchor, MachiningParams, PanelNominalSize, Placement,
+        PropertyValue, SYSTEM_CLASS, WorkshopProfile,
+    };
     use testkit::{
         sample_band_thickness, sample_band_width, sample_catalog, sample_edge_material_id, sample_material_id,
         sample_project,
@@ -1155,6 +1318,150 @@ mod tests {
         fn codes(&self) -> Vec<&'static str> {
             self.findings().iter().map(|finding| finding.code.id()).collect()
         }
+    }
+
+    /// A directory whose side-panel row answers a 12 mm board as well as an 18 mm one.
+    ///
+    /// The starter's own table stops at 16 mm, so a test that wants a bore to split a thin board
+    /// names its own grid — which is the point: the number is the workshop's (ADR 0260).
+    fn thin_board_catalogue() -> Catalogue {
+        use catalog::{AxisDomain, AxisKey, AxisType, RuleCell, RuleField, RuleOwner, RuleTable, RuleTableParts};
+        let length = |value: i64| Length::from_micrometres(value * 1_000);
+        let key = |text: &str| catalog::Slug::new(text).expect("a slug");
+        let mut cells = Vec::new();
+        for thickness in [12, 14, 16, 18, 20, 22] {
+            cells.push(RuleCell::new(
+                [AxisKey::point(catalog::AxisValue::Length(length(thickness)))],
+                [
+                    (key("length"), catalog::RuleValue::Length(length(thickness + 2))),
+                    (
+                        key("pattern"),
+                        catalog::RuleValue::Positions(catalog::Pattern::new(
+                            length(32),
+                            length(37),
+                            length(32),
+                            catalog::PatternCount::Fit,
+                        )),
+                    ),
+                    (key("min-wall"), catalog::RuleValue::Length(length(4))),
+                    (key("engagement"), catalog::RuleValue::Length(length(12))),
+                ],
+            ));
+        }
+        let table = RuleTable::new(RuleTableParts {
+            id: key("side-panel-pattern"),
+            label: "A side panel row".to_owned(),
+            family: catalog::RuleFamily::Fastener,
+            rule: key("side-panel-pattern"),
+            owner: RuleOwner::Standard,
+            axes: vec![catalog::RuleAxis::of(
+                key("thickness"),
+                AxisType::Length,
+                AxisDomain::Steps {
+                    min: length(12).micrometres(),
+                    max: length(22).micrometres(),
+                    step: length(2).micrometres(),
+                },
+            )],
+            fields: vec![
+                RuleField::new(key("length"), catalog::FieldType::Length, true),
+                RuleField::new(key("pattern"), catalog::FieldType::Positions, true),
+                RuleField::new(key("min-wall"), catalog::FieldType::Length, true),
+                RuleField::new(key("engagement"), catalog::FieldType::Length, true),
+            ],
+            cells,
+        })
+        .expect("a complete table");
+        catalog::Starter::new()
+            .board("chipboard", 1, "Board 18", "chipboard", mm(18))
+            .decor("white")
+            .board("chipboard", 2, "Board 12", "chipboard", mm(12))
+            .decor("white")
+            .fastener(302, "Dowel 8 x 30", mm(30), mm(8), "side-panel-pattern")
+            .fastener(303, "Dowel 8 x 45", mm(45), mm(8), "side-panel-pattern")
+            .currency(catalog::Currency::new("RUB", 100).ok())
+            .catalogue()
+            .expect("the package builds")
+            .with_rules([table])
+            .expect("the table names the directory's own rule")
+    }
+
+    #[test]
+    fn a_bore_that_leaves_no_wall_in_a_thin_board_is_an_error() {
+        // A Ø7 confirmat and four millimetres of wall on each side need fifteen; a twelve-millimetre
+        // board has twelve (O35, `docs/domain/fasteners.md` §4). The numbers come from the record and
+        // from the workshop's own rule table, never from a constant in code.
+        let mut project = sample_project();
+        let root = project.root().id();
+        let envelope = Envelope::new(mm(600), mm(560), mm(720)).expect("an envelope");
+        let product = project
+            .add_product(root, "Cabinet", ClassCode::GENERAL_PRODUCT, envelope, Placement::IDENTITY)
+            .expect("a product");
+        let board = ItemId::new(1, 2).expect("the thin board");
+        let side = project
+            .add_panel(product, "Side", size(700, 500), Some(board), mm(12), post(600.0, 4.0, 18.0))
+            .expect("a side");
+        project.set_property(side, SYSTEM_CLASS, PropertyValue::class(ClassCode::VERTICAL_PANEL)).expect("a class");
+        let record = ItemId::new(1, 302).expect("the confirmat");
+        let anchor = MachiningAnchor::edge(EdgeRef::Rect { edge: RectEdge::Top.id() });
+        project
+            .add_machining(side, anchor, MachiningParams::Fasten(Fastening::new(record, FastenSpan::Whole)))
+            .expect("a run along the side's edge");
+        let session = Session::with_directory(project, thin_board_catalogue());
+        let finding = session
+            .inspect()
+            .into_iter()
+            .find(|finding| finding.code == Code::FastenFit)
+            .expect("the bore would split the board");
+        assert_eq!(finding.severity, Severity::Error);
+        assert_eq!(finding.nodes, vec![side], "the panel that carries the bore is the one blamed");
+        let text = finding.text(text::Lang::En);
+        assert!(text.contains("Dowel 8 x 30") && text.contains("Side"), "{text}");
+        assert!(text.contains("16") && text.contains("12"), "both numbers are in the sentence: {text}");
+    }
+
+    /// One panel with a run of `record` along its top edge, and the findings of that scene.
+    fn findings_of_a_run(record: ItemId) -> Vec<Finding> {
+        let mut project = sample_project();
+        let root = project.root().id();
+        let envelope = Envelope::new(mm(600), mm(560), mm(720)).expect("an envelope");
+        let product = project
+            .add_product(root, "Cabinet", ClassCode::GENERAL_PRODUCT, envelope, Placement::IDENTITY)
+            .expect("a product");
+        let board = ItemId::new(1, 1).expect("the 18 mm board");
+        let side = project
+            .add_panel(product, "Side", size(700, 500), Some(board), mm(18), post(600.0, 4.0, 18.0))
+            .expect("a side");
+        project.set_property(side, SYSTEM_CLASS, PropertyValue::class(ClassCode::VERTICAL_PANEL)).expect("a class");
+        let anchor = MachiningAnchor::edge(EdgeRef::Rect { edge: RectEdge::Top.id() });
+        project
+            .add_machining(side, anchor, MachiningParams::Fasten(Fastening::new(record, FastenSpan::Whole)))
+            .expect("a run along the side's edge");
+        Session::with_directory(project, thin_board_catalogue()).inspect()
+    }
+
+    #[test]
+    fn a_fastener_longer_than_the_stack_it_crosses_is_an_error() {
+        // The owner's rule, 2026-12-05: the stack a run reaches into is the host's thickness plus the
+        // depth the workshop bites into the panel behind it — eighteen and twelve here. A 30 mm dowel
+        // reaches exactly that far; a 45 mm one would go through and out the other side.
+        let fits: Vec<&'static str> = findings_of_a_run(ItemId::new(1, 302).expect("the 30 mm dowel"))
+            .iter()
+            .filter(|finding| finding.code == Code::FastenFit)
+            .map(|finding| finding.code.id())
+            .collect();
+        assert!(fits.is_empty(), "a dowel that stops inside the stack is not a FastenFit finding");
+        let long = findings_of_a_run(ItemId::new(1, 303).expect("the 45 mm dowel"));
+        assert!(
+            long.iter().any(|finding| finding.code == Code::FastenFit),
+            "the 45 mm dowel is longer than the stack: {:?}",
+            long.iter().map(|finding| (finding.code.id(), finding.text(text::Lang::En))).collect::<Vec<_>>()
+        );
+        let finding = long.into_iter().find(|finding| finding.code == Code::FastenFit).expect("the finding");
+        assert_eq!(finding.severity, Severity::Error);
+        let text = finding.text(text::Lang::En);
+        assert!(text.contains("Dowel 8 x 45") && text.contains("Side"), "it names the record and the panel: {text}");
+        assert!(text.contains("30"), "and the stack it cannot fit: {text}");
     }
 
     #[test]

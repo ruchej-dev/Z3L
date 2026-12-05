@@ -12,7 +12,7 @@
 
 use std::collections::BTreeMap;
 
-use model::ItemId;
+use model::{ClassCode, ItemId};
 use units::Length;
 
 use crate::catalogue::{Catalogue, Registries};
@@ -31,8 +31,8 @@ use crate::set::{Set, SetCode, SetEntry, SetRegistry};
 use crate::slug::Slug;
 use crate::unit::{Quantity, Unit, UnitCode, UnitRegistry};
 use crate::view::{
-    COLOR_SLUG, CUTTING_LENGTH_SLUG, DIAMETER_SLUG, KERF_SLUG, LENGTH_SLUG, SHEET_LENGTH_SLUG, SHEET_WIDTH_SLUG,
-    THICKNESS_SLUG, WIDTH_SLUG,
+    COLOR_SLUG, CUT_MULTIPLE_SLUG, CUTTING_LENGTH_SLUG, DEPTH_SLUG, DIAMETER_SLUG, KERF_SLUG, LAYOUT_RULE_SLUG,
+    LENGTH_SLUG, SHEET_LENGTH_SLUG, SHEET_WIDTH_SLUG, THICKNESS_SLUG, WIDTH_SLUG,
 };
 
 /// The package number the starter package owns.
@@ -58,6 +58,10 @@ pub const ASSEMBLY_KIND_CODE: u16 = 8;
 pub const SAW_KIND_CODE: u16 = 9;
 /// The kind code of a router bit.
 pub const ROUTER_KIND_CODE: u16 = 10;
+/// The kind code of a bar: a pipe bought by the metre, sized by a diameter.
+pub const BAR_KIND_CODE: u16 = 11;
+/// The kind code of a fastener: a screw, a dowel or a connector bought by the piece.
+pub const FASTENER_KIND_CODE: u16 = 12;
 
 /// The property naming what a record is made of, in the workshop's words: `chipboard`, `abs`.
 pub const MATERIAL_SLUG: &str = "material";
@@ -89,6 +93,8 @@ struct Row {
     prefix: &'static str,
     name: String,
     props: BTreeMap<PropertyCode, PropertyValue>,
+    /// What the record is, in the class registry: a support, a rail, a board (`ADR 0267`).
+    class: Option<ClassCode>,
     group: Option<String>,
     price: Option<Money>,
 }
@@ -120,6 +126,14 @@ fn unit_code(value: u16) -> UnitCode {
 
 fn set_code(value: u16) -> SetCode {
     SetCode::new(value).unwrap_or(SetCode::MIN)
+}
+
+/// A class a record of this package is, read from the registry's own text form.
+///
+/// A typo falls back to unclassified and never to a wrong class, and the tests below name every
+/// class the starter carries, so a typo is a failing test rather than a record nobody classed.
+fn class(text: &str) -> ClassCode {
+    text.parse().unwrap_or(ClassCode::UNCLASSIFIED)
 }
 
 /// A length written in whole millimetres, which is the only unit a package of ours types.
@@ -155,6 +169,7 @@ impl Starter {
             prefix: "board",
             name: name.to_owned(),
             props,
+            class: None,
             group: None,
             price: None,
         });
@@ -176,6 +191,7 @@ impl Starter {
             prefix: "band",
             name: name.to_owned(),
             props,
+            class: None,
             group: None,
             price: None,
         });
@@ -197,6 +213,67 @@ impl Starter {
             prefix: "profile",
             name: name.to_owned(),
             props,
+            class: None,
+            group: None,
+            price: None,
+        });
+        self
+    }
+
+    /// Adds a support: a leg the shop buys whole, sized by length, width and depth.
+    ///
+    /// It is classed `50.12`, so a build that names it gets one counted and priced line rather than a
+    /// solid nobody counts (`docs/domain/classes.md` §7.5, ADR 0267). The seat of a leg is the
+    /// horizontal panel it bolts to, which is the class's host.
+    pub fn support(mut self, serial: u32, name: &str, size: (Length, Length, Length)) -> Self {
+        let props = BTreeMap::from([
+            (code(LENGTH), PropertyValue::Length(size.0)),
+            (code(WIDTH), PropertyValue::Length(size.1)),
+            (code(DEPTH), PropertyValue::Length(size.2)),
+        ]);
+        self.rows.push(Row {
+            serial,
+            kind: "component".to_owned(),
+            folder: folder_code(COMPONENTS),
+            unit: unit_code(UNIT_PIECE),
+            prefix: "support",
+            name: name.to_owned(),
+            props,
+            class: Some(class("50.12")),
+            group: None,
+            price: None,
+        });
+        self
+    }
+
+    /// Adds a bar: a pipe or a rod the shop buys by the metre and cuts to length.
+    ///
+    /// The cut multiple is the shortest run it is bought in, so a 0.6 m rail costs a whole metre
+    /// (`docs/domain/nomenclature.md` §11). A bar is classed `20.06` when it hangs clothes; the kind
+    /// and the class are separate answers, which is why the caller names the class it wants.
+    pub fn bar(
+        mut self,
+        serial: u32,
+        name: &str,
+        length: Length,
+        diameter: Length,
+        cut_multiple: Length,
+        class_text: &str,
+    ) -> Self {
+        let props = BTreeMap::from([
+            (code(LENGTH), PropertyValue::Length(length)),
+            (code(DIAMETER), PropertyValue::Length(diameter)),
+            (code(CUT_MULTIPLE), PropertyValue::Length(cut_multiple)),
+        ]);
+        self.rows.push(Row {
+            serial,
+            kind: "bar".to_owned(),
+            folder: folder_code(PROFILES),
+            unit: unit_code(UNIT_METRE),
+            prefix: "bar",
+            name: name.to_owned(),
+            props,
+            class: Some(class(class_text)),
             group: None,
             price: None,
         });
@@ -220,6 +297,7 @@ impl Starter {
             prefix: "blade",
             name: name.to_owned(),
             props,
+            class: None,
             group: None,
             price: None,
         });
@@ -240,6 +318,33 @@ impl Starter {
             prefix: "bit",
             name: name.to_owned(),
             props,
+            class: None,
+            group: None,
+            price: None,
+        });
+        self
+    }
+
+    /// Adds a fastener: a screw, a dowel or a connector, classed `50.13` and laid by `rule`.
+    ///
+    /// The catalogue holds one record per *size* and never one per joint: the length and the
+    /// diameter are the part's, the pattern is the rule table's, and a double connector's longer rod
+    /// is another record of the same kind rather than another fastener type (`fasteners.md` §2).
+    pub fn fastener(mut self, serial: u32, name: &str, length: Length, diameter: Length, rule: &str) -> Self {
+        let props = BTreeMap::from([
+            (code(LENGTH), PropertyValue::Length(length)),
+            (code(DIAMETER), PropertyValue::Length(diameter)),
+            (code(LAYOUT_RULE), PropertyValue::Text(rule.to_owned())),
+        ]);
+        self.rows.push(Row {
+            serial,
+            kind: "fastener".to_owned(),
+            folder: folder_code(COMPONENTS),
+            unit: unit_code(UNIT_PIECE),
+            prefix: "fastener",
+            name: name.to_owned(),
+            props,
+            class: Some(class("50.13")),
             group: None,
             price: None,
         });
@@ -310,6 +415,10 @@ impl Starter {
             )?
             .filed_in(row.folder)
             .measured_in(row.unit);
+            let item = match row.class {
+                Some(class) => item.classed_as(class),
+                None => item,
+            };
             items.push(item);
         }
         Catalogue::new(items, Registries { kinds, properties, sets, units, folders, ..Registries::default() })
@@ -329,6 +438,9 @@ const LENGTH: u16 = 9;
 const KERF: u16 = 10;
 const DIAMETER: u16 = 11;
 const CUTTING_LENGTH: u16 = 12;
+const DEPTH: u16 = 13;
+const CUT_MULTIPLE: u16 = 14;
+const LAYOUT_RULE: u16 = 15;
 
 /// The set codes of the starter package.
 const SET_SHEET: u16 = 1;
@@ -339,6 +451,9 @@ const SET_PRICE: u16 = 5;
 const SET_PURCHASE: u16 = 6;
 const SET_BLADE: u16 = 7;
 const SET_BIT: u16 = 8;
+const SET_SOLID: u16 = 9;
+const SET_BAR: u16 = 10;
+const SET_FASTENER: u16 = 11;
 
 /// The unit codes of the starter package.
 const UNIT_MILLIMETRE: u16 = 1;
@@ -378,6 +493,9 @@ fn properties() -> Result<PropertyRegistry, CatalogError> {
             "Cutting length",
             millimetre_range(MAX_SIZE_MM),
         )?,
+        Property::new(code(DEPTH), slug(DEPTH_SLUG)?, "Depth", millimetre_range(MAX_SIZE_MM))?,
+        Property::new(code(CUT_MULTIPLE), slug(CUT_MULTIPLE_SLUG)?, "Cut multiple", millimetre_range(MAX_SHEET_MM))?,
+        Property::new(code(LAYOUT_RULE), slug(LAYOUT_RULE_SLUG)?, "Layout rule", PropertyType::Text { max_chars: 64 })?,
     ])
 }
 
@@ -426,6 +544,44 @@ fn sets() -> Result<SetRegistry, CatalogError> {
                 SetEntry::new(code(LENGTH), true).defaulting(PropertyValue::Length(millimetres(2_780))),
                 SetEntry::new(code(WIDTH), true),
                 SetEntry::new(code(THICKNESS), false),
+                SetEntry::new(code(MATERIAL), false),
+                SetEntry::new(code(COLOR), false),
+            ],
+        )?,
+        Set::new(
+            set_code(SET_BAR),
+            slug("bar")?,
+            "Bar",
+            [
+                SetEntry::new(code(LENGTH), true).defaulting(PropertyValue::Length(millimetres(2_000))),
+                SetEntry::new(code(DIAMETER), true),
+                SetEntry::new(code(CUT_MULTIPLE), false),
+                SetEntry::new(code(MATERIAL), false),
+                SetEntry::new(code(COLOR), false),
+            ],
+        )?,
+        // A fastener names the rule its line is laid by, and nothing of the rule's own numbers: the
+        // diameter and the length are the part's, the pattern is the workshop's (`fasteners.md` §2).
+        Set::new(
+            set_code(SET_FASTENER),
+            slug("fastener")?,
+            "Fastener",
+            [
+                SetEntry::new(code(LENGTH), true),
+                SetEntry::new(code(DIAMETER), false),
+                SetEntry::new(code(LAYOUT_RULE), true),
+                SetEntry::new(code(MATERIAL), false),
+                SetEntry::new(code(COLOR), false),
+            ],
+        )?,
+        Set::new(
+            set_code(SET_SOLID),
+            slug("solid")?,
+            "Solid",
+            [
+                SetEntry::new(code(LENGTH), true),
+                SetEntry::new(code(WIDTH), true),
+                SetEntry::new(code(DEPTH), true),
                 SetEntry::new(code(MATERIAL), false),
                 SetEntry::new(code(COLOR), false),
             ],
@@ -486,6 +642,8 @@ fn kinds() -> Result<KindRegistry, CatalogError> {
         assembly_kind()?,
         saw_kind()?,
         router_kind()?,
+        bar_kind()?,
+        fastener_kind()?,
     ])
 }
 
@@ -539,7 +697,20 @@ fn component_kind() -> Result<Kind, CatalogError> {
         [],
         [Trait::Piece, Trait::Bought, Trait::PricePiece],
     )?;
-    Ok(row.with_sets([slug("price")?, slug("purchase")?]))
+    Ok(row.with_sets([slug("solid")?, slug("price")?, slug("purchase")?]))
+}
+
+/// A bar: a pipe or a rod the shop buys by the metre, its section a diameter and never a width.
+fn bar_kind() -> Result<Kind, CatalogError> {
+    let row = Kind::new(
+        kind_code(BAR_KIND_CODE),
+        slug("bar")?,
+        "Bar",
+        [],
+        [],
+        [Trait::Linear, Trait::Bought, Trait::PriceMetre],
+    )?;
+    Ok(row.with_sets([slug("bar")?, slug("price")?, slug("purchase")?]))
 }
 
 fn assembly_kind() -> Result<Kind, CatalogError> {
@@ -584,6 +755,22 @@ fn router_kind() -> Result<Kind, CatalogError> {
     Ok(row.with_sets([slug("bit")?, slug("price")?, slug("purchase")?]))
 }
 
+/// A fastener: a screw, a dowel or a connector the shop buys by the piece.
+///
+/// The kind's schema asks for the layout rule's *name* and never its numbers, so one record serves a
+/// workshop whose pitch differs from the starter's (`docs/domain/fasteners.md` §2, ADR 0260).
+fn fastener_kind() -> Result<Kind, CatalogError> {
+    let row = Kind::new(
+        kind_code(FASTENER_KIND_CODE),
+        slug("fastener")?,
+        "Fastener",
+        [],
+        [],
+        [Trait::Piece, Trait::Bought, Trait::PricePiece],
+    )?;
+    Ok(row.with_sets([slug("fastener")?, slug("price")?, slug("purchase")?]))
+}
+
 /// The directory a workspace opens with: an oak and a white carcass board, the thin sheet a back is
 /// cut from, the two edges and the cornice a top is finished with.
 ///
@@ -614,6 +801,19 @@ pub fn default_catalogue() -> Result<Catalogue, CatalogError> {
         .profile(103, "Oak cornice", millimetres(2_780), millimetres(40), millimetres(20))
         .decor("oak")
         .stocked("cornice-oak", Money::from_minor(45_000))
+        // A leg a workshop buys whole: three numbers, no diameter, and the class that counts it.
+        .support(301, "Adjustable leg 60 x 60 x 50", (millimetres(60), millimetres(60), millimetres(50)))
+        .stocked("leg-60", Money::from_minor(18_000))
+        // The rail's pipe, bought by the metre and never in the 0.6 m a build asks for.
+        .bar(104, "Chrome hanging pipe 25", millimetres(2_000), millimetres(25), millimetres(1_000), "20.06")
+        .stocked("pipe-25", Money::from_minor(32_000))
+        // The shop's dowel, laid by the System 32 rule the same package carries: one record per size,
+        // and the pattern is the table's, so a workshop's own pitch needs no new record. A dowel has
+        // no head, so its `length` *is* the reach the length refusal compares with the stack — an
+        // article that counts its head inside the nominal declares the reach it buys
+        // (`docs/domain/fasteners.md` §4).
+        .fastener(302, "Dowel 8 x 30", millimetres(30), millimetres(8), "side-panel-pattern")
+        .stocked("dowel-8x30", Money::from_minor(450))
         .saw(201, "4 mm kerf blade", millimetres(4), millimetres(30))
         .router(202, "6 mm straight bit", millimetres(6), millimetres(18))
         .router(203, "3 mm straight bit", millimetres(3), millimetres(12))
@@ -637,6 +837,12 @@ fn default_rules() -> Result<Vec<RuleTable>, CatalogError> {
     let fields = [
         RuleField::new(slug("length")?, FieldType::Length, true),
         RuleField::new(slug("pattern")?, FieldType::Positions, true),
+        // The least wall a bore may leave: four millimetres each side, so a Ø8 dowel in an 18 mm side
+        // is a fit and in a 12 mm board is not. The number is the workshop's, not ours (ADR 0260, O35).
+        RuleField::new(slug("min-wall")?, FieldType::Length, true),
+        // How deep the fastener bites into the panel behind the host: the depth the length refusal
+        // adds to the host's own thickness (owner's answer, 2026-12-05; `fasteners.md` §4).
+        RuleField::new(slug("engagement")?, FieldType::Length, true),
     ];
     let pattern = Pattern::new(millimetres(32), millimetres(37), millimetres(32), PatternCount::Fit);
     let mut cells = Vec::new();
@@ -646,6 +852,8 @@ fn default_rules() -> Result<Vec<RuleTable>, CatalogError> {
             [
                 (slug("length")?, RuleValue::Length(millimetres(value.saturating_add(2)))),
                 (slug("pattern")?, RuleValue::Positions(pattern.clone())),
+                (slug("min-wall")?, RuleValue::Length(millimetres(4))),
+                (slug("engagement")?, RuleValue::Length(millimetres(12))),
             ],
         ));
     }
@@ -669,6 +877,25 @@ mod tests {
     use crate::price::{PriceSource, PriceUnit};
 
     #[test]
+    fn the_starter_classes_a_support_and_a_pipe_and_sizes_them_as_a_build_reads_them() {
+        let directory = default_catalogue().expect("the starter package");
+        let support = directory.item(ItemId::new(STARTER_PACKAGE, 301).expect("an item id")).expect("the leg");
+        assert_eq!(support.class(), Some(class("50.12")), "a leg is a support, and the class is the record's");
+        assert_eq!(directory.length(support, DEPTH_SLUG), Some(millimetres(50)), "the leg's depth is the third number");
+        assert_eq!(directory.length(support, LENGTH_SLUG), Some(millimetres(60)));
+        assert_eq!(directory.length(support, WIDTH_SLUG), Some(millimetres(60)));
+        assert!(directory.length(support, DIAMETER_SLUG).is_none(), "a leg is not a cylinder with a diameter");
+        let pipe = directory.item(ItemId::new(STARTER_PACKAGE, 104).expect("an item id")).expect("the pipe");
+        assert_eq!(pipe.class(), Some(class("20.06")), "a pipe that hangs clothes is the hanging rail's class");
+        assert_eq!(directory.length(pipe, DIAMETER_SLUG), Some(millimetres(25)));
+        assert_eq!(
+            directory.length(pipe, CUT_MULTIPLE_SLUG),
+            Some(millimetres(1_000)),
+            "the workshop buys the pipe in whole metres"
+        );
+    }
+
+    #[test]
     fn the_default_directory_carries_the_shop_s_fastener_pattern() {
         let directory = default_catalogue().expect("the starter package");
         let table = directory.rule("system-32-side").expect("the starter's own table");
@@ -690,6 +917,27 @@ mod tests {
             Some(table.id()),
             "the standard answers when the item has no table of its own"
         );
+    }
+
+    #[test]
+    fn the_starter_ships_one_fastener_and_the_rule_its_line_is_laid_by() {
+        let directory = default_catalogue().expect("the starter package");
+        let id = ItemId::new(STARTER_PACKAGE, 302).expect("an item id");
+        let confirmat = directory.item(id).expect("the confirmat");
+        assert_eq!(confirmat.class(), Some(class("50.13")), "a confirmat is a fastener, and the class is the record's");
+        assert_eq!(directory.length(confirmat, LENGTH_SLUG), Some(millimetres(30)), "a dowel's length is its reach");
+        assert_eq!(directory.length(confirmat, DIAMETER_SLUG), Some(millimetres(8)));
+        // The record names the rule and never its numbers (O35, `docs/domain/fasteners.md` §2): the
+        // name is what the owner chain is asked, so a workshop's own table answers for the same record.
+        let rule = directory.text(confirmat, LAYOUT_RULE_SLUG).expect("the record names its layout rule");
+        let rule = Slug::new(rule).expect("the rule's name is a slug");
+        let table = directory
+            .rule_for(&rule, RuleFamily::Fastener, id, None)
+            .expect("the shipped table answers the record's rule");
+        assert_eq!(table.id().to_string(), "system-32-side");
+        assert_eq!(table.family(), RuleFamily::Fastener);
+        let price = directory.price(confirmat).expect("the confirmat is priced");
+        assert_eq!(price.unit, PriceUnit::Piece, "a fastener is bought by the piece");
     }
 
     #[test]

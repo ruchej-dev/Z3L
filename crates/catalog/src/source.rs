@@ -1137,7 +1137,9 @@ mod tests {
                 serde_json::json!({
                     "keys": [thickness * 1_000],
                     "result": {
-                        "pattern": { "pitch": 32000, "setback": 37000, "min_corner": 32000, "count": { "kind": "fit" } }
+                        "pattern": { "pitch": 32000, "setback": 37000, "min_corner": 32000, "count": { "kind": "fit" } },
+                        "min-wall": 4000,
+                        "engagement": 12000
                     }
                 })
             })
@@ -1150,7 +1152,11 @@ mod tests {
             "family": "fastener",
             "owner": { "kind": "standard" },
             "axes": [{ "kind": "steps", "key": "thickness", "type": "length", "min": 16000, "max": 22000, "step": 2000 }],
-            "result": [{ "key": "pattern", "type": "positions", "required": true }],
+            "result": [
+                { "key": "pattern", "type": "positions", "required": true },
+                { "key": "min-wall", "type": "length", "required": true },
+                { "key": "engagement", "type": "length", "required": true }
+            ],
             "cells": cells,
         })
     }

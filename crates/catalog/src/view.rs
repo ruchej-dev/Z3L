@@ -6,7 +6,7 @@
 //! readers share; a kind declares them like any other property, so a workshop's own sheet kind
 //! answers the same query.
 
-use model::{ItemId, MaterialRef};
+use model::{Bounds, ItemId, MaterialRef};
 use units::Length;
 
 use crate::catalogue::Catalogue;
@@ -20,12 +20,26 @@ use crate::slug::Slug;
 pub const THICKNESS_SLUG: &str = "thickness";
 /// The property naming an edge band's width, and a profile's section width.
 pub const WIDTH_SLUG: &str = "width";
+/// The property naming a bought thing's third dimension, measured front to back.
+///
+/// A support is length by width by depth and never a cylinder with a diameter: a leg may lean, and a
+/// bracket has three numbers of its own (ADR 0267).
+pub const DEPTH_SLUG: &str = "depth";
+/// The property naming the shortest run a linear record is bought in: a bar sold by the metre cannot
+/// be bought as the 0.6 m a build asks for, so a purchase is a whole multiple of this length.
+pub const CUT_MULTIPLE_SLUG: &str = "cut-multiple";
 /// The property naming the bar a profile is bought in.
 pub const LENGTH_SLUG: &str = "length";
 /// The property naming the width of material a blade removes.
 pub const KERF_SLUG: &str = "kerf";
-/// The property naming the diameter a bit cuts with.
+/// The property naming the diameter a bit cuts with, and a fastener's shank.
 pub const DIAMETER_SLUG: &str = "diameter";
+/// The property naming the layout rule a record's fasteners are laid by.
+///
+/// The name of a rule table the package carries — `side-panel-pattern` — never its numbers: a
+/// workshop overrides the pattern in its own table, and the record keeps naming the rule
+/// (`docs/domain/fasteners.md` §2).
+pub const LAYOUT_RULE_SLUG: &str = "layout-rule";
 /// The property naming how deep a tool reaches in one pass.
 pub const CUTTING_LENGTH_SLUG: &str = "cutting-length";
 /// The property naming what a record looks like, as the decor's own name: `oak`, `white`.
@@ -357,6 +371,20 @@ impl Catalogue {
             PropertyValue::Length(length) => Some(*length),
             _ => None,
         }
+    }
+
+    /// The box a record's own numbers describe: what a scene draws when the library holds no model.
+    ///
+    /// A bought thing is length by width by depth, and a bar's section is a diameter; a record that
+    /// names no length has no box. The length runs along `+Z` and the section across the other two, so
+    /// which way the thing stands is the placement's turn and never a number the catalogue guesses
+    /// (ADR 0267).
+    pub fn footprint(&self, item: &NomenclatureItem) -> Option<Bounds> {
+        let length = self.length(item, LENGTH_SLUG)?;
+        let diameter = self.length(item, DIAMETER_SLUG);
+        let width = self.length(item, WIDTH_SLUG).or(diameter)?;
+        let depth = self.length(item, DEPTH_SLUG).or(diameter).or(Some(width))?;
+        Bounds::new([Length::ZERO, Length::ZERO, Length::ZERO], [width, depth, length]).ok()
     }
 
     /// A text property of `item`, looked up by the row's slug and read only when it is a text.
@@ -736,5 +764,19 @@ mod tests {
         let id = ItemId::new(712, 34).expect("an item id");
         let directory = directory(item(id, 1, BTreeMap::new()), [kind]);
         assert!(directory.board(id).is_none(), "the caller keeps its own fallback");
+    }
+
+    #[test]
+    fn a_record_without_a_model_draws_the_box_its_own_numbers_describe() {
+        // A leg is three numbers and a bar is a length and a diameter, so the phantom is the box the
+        // record's dimensions make and never a guess: the length runs along `+Z` (ADR 0267).
+        let directory = crate::starter::default_catalogue().expect("the starter package");
+        let leg = directory.item(ItemId::new(1, 301).expect("an item id")).expect("the leg");
+        let box_ = directory.footprint(leg).expect("a leg has three numbers");
+        assert_eq!(box_.max(), [millimetres(60), millimetres(50), millimetres(60)], "width, depth, length");
+        assert_eq!(box_.min(), [Length::ZERO, Length::ZERO, Length::ZERO], "the record's zero corner is its own");
+        let pipe = directory.item(ItemId::new(1, 104).expect("an item id")).expect("the pipe");
+        let box_ = directory.footprint(pipe).expect("a bar has a length and a diameter");
+        assert_eq!(box_.max(), [millimetres(25), millimetres(25), millimetres(2_000)], "a bar's section is round");
     }
 }

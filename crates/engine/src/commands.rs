@@ -390,6 +390,17 @@ pub enum CommandError {
         /// The instance that names a record the session could not resolve.
         node: Id,
     },
+    /// The record carries no model and the caller asked for one.
+    #[error(
+        "`{command}` cannot place record {item}: the library holds no model for it, so there is no shape \
+         to draw — the record's own dimensions can stand in when a phantom is asked for"
+    )]
+    MissingModel {
+        /// The stable command id.
+        command: &'static str,
+        /// The record that names no model.
+        item: model::ItemId,
+    },
     /// The document rejected the change.
     #[error(transparent)]
     Model(#[from] ProjectError),

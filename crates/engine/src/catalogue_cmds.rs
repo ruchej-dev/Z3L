@@ -13,7 +13,7 @@
 //! through [`Deps`] and never opens a file itself. One act is one undo entry, which the session
 //! takes around the dispatch.
 
-use model::{Id, ItemId, Placement, Project, ProjectError};
+use model::{Id, ItemId, Placement, Project, ProjectError, PropertyValue, SYSTEM_CLASS};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -44,6 +44,24 @@ pub struct CatalogueInsert {
     pub item: ItemId,
     /// Placement relative to the parent container: the instance's own origin sits on it.
     pub placement: Placement,
+    /// What to do when the library holds no model for the record (ADR 0267).
+    #[serde(default)]
+    pub on_missing_model: OnMissingModel,
+}
+
+/// What an insertion does when the record names a model the library does not hold.
+///
+/// A hardware model lives in the workshop's own library and a record may have none, so the two
+/// answers are both ordinary: a caller that needs geometry asks for a refusal, and one that prices a
+/// build takes the box the record's own dimensions describe.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum OnMissingModel {
+    /// Draw the record's own numbers as a box, and place it.
+    #[default]
+    Phantom,
+    /// Refuse the insertion with a sentence naming the record.
+    Refuse,
 }
 
 /// The registry entry for `catalogue.insert`.
@@ -73,8 +91,25 @@ fn insert_enabled(session: &Session, params: &Value) -> bool {
 fn insert_run(project: &mut Project, deps: &Deps<'_>, params: &Value) -> Result<CommandOutcome, CommandError> {
     let params = parse::<CatalogueInsert>(params, CATALOGUE_INSERT_ID)?;
     let record = deps.catalogue.item(params.item).ok_or(CommandError::UnknownRecord { item: params.item })?;
-    let bounds = record.part().and_then(|part| part.bounds());
+    // The box the node falls back to while the record is unresolved: the one its own part document
+    // was measured at, or — when the library holds no model — the one its dimensions describe.
+    let bounds = match record.part() {
+        Some(part) => part.bounds(),
+        None => match params.on_missing_model {
+            OnMissingModel::Phantom => deps.catalogue.footprint(record),
+            OnMissingModel::Refuse => {
+                return Err(CommandError::MissingModel { command: CATALOGUE_INSERT_ID, item: params.item });
+            }
+        },
+    };
+    let class = record.class();
     let id = project.add_instance(params.parent, record.name(), params.item, params.placement, bounds)?;
+    // The record's class becomes the node's, so the tree, an inspector finding and the order package
+    // read the same meaning a catalogue card shows; a record the package classes not at all leaves the
+    // node unclassified (ADR 0267).
+    if let Some(class) = class {
+        project.set_property(id, SYSTEM_CLASS, PropertyValue::class(class))?;
+    }
     Ok(CommandOutcome::created(id))
 }
 
@@ -225,6 +260,22 @@ mod tests {
     }
 
     #[test]
+    fn an_inserted_record_puts_its_class_on_the_node_so_the_package_and_the_tree_agree() {
+        let item = ItemId::new(2, 7).expect("an item");
+        let class = "50.12".parse::<model::ClassCode>().expect("a class code");
+        let leg = record(item, "parts/hinge.z3l").classed_as(class);
+        let mut session = Session::with_directory(sample_project(), directory([leg]));
+        let root = session.project().root().id();
+        let params = serde_json::json!({ "parent": root, "item": item, "placement": Placement::IDENTITY });
+        let id = session
+            .dispatch(CATALOGUE_INSERT_ID, &params)
+            .expect("insert")
+            .created_id()
+            .expect("the insert created a node");
+        assert_eq!(session.project().class(id), Some(class), "the record's class is the node's");
+    }
+
+    #[test]
     fn inserting_a_record_places_one_instance_that_carries_the_records_box_and_undo_takes_it_away() {
         let item = ItemId::new(2, 7).expect("an item");
         let bounds = Bounds::of_micrometres([0, 0, 0], [35_000, 60_000, 18_000]).expect("a box");
@@ -270,6 +321,49 @@ mod tests {
         let params = serde_json::json!({ "parent": shelf, "item": item, "placement": Placement::IDENTITY });
         assert!(!INSERT.enabled(&session, &params));
         assert!(matches!(session.dispatch(CATALOGUE_INSERT_ID, &params), Err(CommandError::Model(_))));
+    }
+
+    #[test]
+    fn a_record_the_library_holds_no_model_for_is_a_phantom_or_a_refusal_by_the_callers_word() {
+        let item = ItemId::new(2, 7).expect("an item");
+        let modeless = NomenclatureItem::new(
+            item,
+            KindCode::new(1).expect("a kind code"),
+            "Hinge 35",
+            Slug::new("hinge-35").expect("a slug"),
+            Default::default(),
+        )
+        .expect("a record");
+        let mut session = Session::with_directory(sample_project(), directory([modeless]));
+        let root = session.project().root().id();
+
+        // The default is the phantom: the record's own numbers stand in, so a build that prices a
+        // wardrobe still runs while the workshop's library holds no model of the hinge.
+        let params = serde_json::json!({ "parent": root, "item": item, "placement": Placement::IDENTITY });
+        let id = session
+            .dispatch(CATALOGUE_INSERT_ID, &params)
+            .expect("a phantom is placed")
+            .created_id()
+            .expect("the insert created a node");
+        assert!(session.project().is_instance(id));
+        assert_eq!(
+            session.project().class(id),
+            Some(model::ClassCode::UNCLASSIFIED),
+            "an unclassed record stays unclassed"
+        );
+        session.undo().expect("undo");
+
+        // A caller that needs geometry names the refusal, and the sentence names the record.
+        let params = serde_json::json!({
+            "parent": root,
+            "item": item,
+            "placement": Placement::IDENTITY,
+            "on_missing_model": "refuse"
+        });
+        let refusal = session.dispatch(CATALOGUE_INSERT_ID, &params).expect_err("there is no model to draw");
+        assert!(matches!(refusal, CommandError::MissingModel { item: named, .. } if named == item), "{refusal}");
+        let sentence = refusal.to_string();
+        assert!(sentence.contains("2-7") && sentence.contains("no model"), "{sentence}");
     }
 
     #[test]
