@@ -165,7 +165,7 @@ checks pass, and the checks are the order the work is done in, not a report writ
 1. **Its classes carry the rules.** Every behaviour the domain differs in is a trait value on a row,
    and a row with no rule behind it is speculation (§5). A fastener is bought by the piece, measured
    by the count, never nested, never resized, admits no machining on itself, and is hosted by the
-   panels it crosses.
+   panels it crosses; it attaches to an end as a row and to a face as a free line (§7.5).
 2. **Each act is one command and one undo entry.** A row of fasteners is placed, moved and removed
    as the row it is, never as a list of holes: the positions and the bores are derived from the record
    every time (ADR 0150), so replacing the fastener re-drills the row and the panel is not edited.
@@ -487,6 +487,7 @@ distinguishes one from another, and one of them is bought by the metre rather th
 | `50.10` | Accessory / «Аксессуар» | `accessory` | fitting | piece | count | never | none | — | `10.01` | — | — | — |
 | `50.11` | Sliding door system / «Система раздвижных дверей» | `sliding-system` | fitting | piece | count | never | none | — | `10.22`, `10.23`, `10.01.03` | — | — | — |
 | `50.12` | Support / «Опора» | `support` | fitting | piece | count | never | none | — | `10.11` | — | — | — |
+| `50.13` | Fastener / «Крепёж» | `fastener` | fitting | piece | count | never | none | — | `10.10`, `10.11`, `10.12`, `10.2` | — | — | — |
 
 The hinge is the worked case. A card hinge and a cup hinge are two types: the first is screwed flat
 and the second bores a 35 mm cup through a mounting pattern, and the shop buys them as separate
@@ -498,6 +499,16 @@ differs and the article names the shape.
 The light profile is the family's exception that proves the axes independent: `level = fitting` puts
 its line with the bought parts, `supply = linear` puts it in the linear cut list, because the shop
 buys it by the metre and cuts it.
+
+The fastener is the worked case of a *domain* (§5.1): a screw, a confirmat, a dowel and a biscuit
+differ in an article, a length, a diameter and a pitch, and in nothing the editor does, so they are
+one row and the record's own name gives the purchase line. The cam connector stays `50.05`: its two
+bores are a mounting pattern, not a row along an end. A fastener is placed in one of two ways, and
+the difference is what it is anchored to — a **row on an end**, along one edge of a panel's contour,
+where the run's stretch is that edge's; or a **free line**, placed in space with no edge behind it,
+which bores whatever panel's face it names — the way a hinge cup's screws are named, or a drawer
+runner's. The first is document data today (`Fastening` under an edge anchor), the second is not:
+where a free line lives is the open question K10 carries.
 
 ### 7.6 Appliances — `60`
 

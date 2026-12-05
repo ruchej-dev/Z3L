@@ -787,6 +787,7 @@ messages! {
     ClassAccessory = ["Accessory", "Аксессуар"],
     ClassSupport = ["Support", "Опора"],
     ClassSlidingSystem = ["Sliding door system", "Система раздвижных дверей"],
+    ClassFastener = ["Fastener", "Крепёж"],
     ClassSink = ["Sink", "Мойка"],
     ClassHob = ["Hob", "Варочная панель"],
     ClassOven = ["Oven", "Духовой шкаф"],
