@@ -340,10 +340,10 @@ project says it holds, never what one node is. A node's type is reached in two o
 
   | code | K3 calls it | classifier | our class |
   |---:|---|---|---|
-  | 11 | стойка — an upright | `0102` = `010200` | `10.10` |
-  | 12 | полка — a shelf | `0101` = `010100` | `10.11` |
-  | 13 | стенка накладная — a face-mounted wall | `0104` = `010400` | `10.12` |
-  | 14 | стенка врезная — an inset wall | `0103` = `010300` | `10.12` |
+  | 11 | стойка — an upright | `010200` | `10.10` |
+  | 12 | полка — a shelf | `010100` | `10.11` |
+  | 13 | стенка накладная — a face-mounted wall | `010400` | `10.12` |
+  | 14 | стенка врезная — an inset wall | `010300` | `10.12` |
 
   **Checked on every sample this build has.** `214.k3`: eleven twice (the two 720 × 298 × 16 uprights),
   twelve three times (the shelf and the top and bottom boards), fourteen twice (the 3 mm back).
