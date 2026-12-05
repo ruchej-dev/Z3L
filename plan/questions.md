@@ -102,3 +102,11 @@ this file only when a task touches the question.
   that a table of *our* keyed by the file's kind — `68` → `50.02`, `72` → ?, `69`/`70`/`71` → `50.05`
   or unclassified, `65` → `20.06`, `66` → unclassified — is what the import should use for the units
   that are not boards, or that they stay unclassified until the catalogue is read.
+- Is `72.k3` a scene or a catalogue? Measured 2026-12-05: it carries three pools of 64 blocks, 2860
+  element names, 1077 prototype recipes, 163 catalogue links and a 4.3 MB tail of element definitions
+  with their toolpaths, while the only node stream that ends on section six is a table of 43 element
+  models whose leaves name no block in the pools. So no scene tree was found, and K3's own export
+  tool refuses the file the same way. If it is a catalogue, the task is to read it as one (and say so
+  in the file manager); if it is a scene the owner works in, the cheapest decode is a small 7.4 scene
+  — one board, or this cabinet saved from the 7.4 build — to differentiate against the 7.6 fixtures
+  (K12).
