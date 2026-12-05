@@ -428,7 +428,7 @@ fn group_with(
     let Ok(count) = usize::try_from(count) else {
         return Err(malformed(count_at, "a group's child count does not fit"));
     };
-    if count == 0 || count > MAX_NODES {
+    if count > MAX_NODES {
         return Err(malformed(count_at, format!("a group declares {count} children")));
     }
     let mut raw_box = [0.0f64; 6];
@@ -592,5 +592,33 @@ mod tests {
             Some("hinge"),
             "the kind the header states is named"
         );
+    }
+
+    #[test]
+    fn a_group_may_stand_for_a_unit_with_no_children() {
+        // A unit that is its own whole part — a coordinate system, a bought fitting, a board a
+        // catalogue export stores without a blank — declares no children: its attribute block and
+        // its matrix are the payload, and a group with zero children is still a group. Refusing the
+        // count made the reader skip the real matrix of every such unit and take a candidate that
+        // happened to frame, which is how a project's tree came out as another stream.
+        let mut node = Vec::new();
+        node.extend_from_slice(&7u16.to_le_bytes());
+        node.extend_from_slice(&300u32.to_le_bytes());
+        node.resize(6 + 120, 0); // a node header and the prefix its matrix follows
+        for value in [1.0f64, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0] {
+            node.extend_from_slice(&value.to_le_bytes());
+        }
+        node.resize(node.len() + 48, 0); // the group's own box
+        node.extend_from_slice(&0u32.to_le_bytes()); // no children
+        assert_eq!(node.len(), 306, "the node ends where its matrix's child list would begin");
+        let (read, end) = read_node(&node, 0, 0, &[]).expect("a childless group is a group");
+        assert_eq!(end, node.len(), "the node ends on its payload");
+        match read.kind {
+            Kind::Group { children, panel, .. } => {
+                assert!(children.is_empty(), "no children, and none invented");
+                assert!(!panel, "a type 7 node is a plain group");
+            }
+            other => panic!("a type 7 node is a group, not {other:?}"),
+        }
     }
 }
