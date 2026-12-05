@@ -46,21 +46,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
 
-- `[~]` **K14** a K3 project saved with a catalogue export is read by its own scene, and the tail after it is not the tree
-  Why: The owner's report, 2026-12-05: «1.k3 там панели в разных сторонах». Measured on that
-   file (788 762 B, SHA-256 05867ff7…4ffa, title 7.6.1289, 192 blocks, 721 meshes, 349
-   elements, section 2 box 8973.7 x 1700 x 2700 mm): the reader returns the stream at 560 730 —
-   six roots, twelve instances, no unit, a world box of 16..5750 mm — while the section's own
-   nodes are a list of thirteen that ends exactly on the section end: a count of 6 at 504 523
-   and six nodes (four type-7 units of 500 B with no children, two type-6 leaves) ending at 507
-   033, then seven type-7 unit groups of 25-39 KB, each a product with 14-28 children, running
-   507 033..726 176. So the roots the file states end in the middle of the section and the
-   locator's rule ('the roots end on the end of section six') picks an inner stream instead.
-   The research package's own locator refuses this file too ('scene root stream not found'),
-   because it requires one stream to account for every validated instance and there are 254 of
-   them in the section.
-  `files: crates/import/src/k3/scene.rs,crates/import/tests/fixtures/k3,docs/domain/k3-file.md`
-
 - `[ ]` **K12** a K3 project is read by the version its own title states, or refused by that name
   Why: The owner's report, 2026-12-04: `/home/alx/Downloads/Telegram Desktop/72.k3` would not
    import. It is not a defect in the reader but a second dialect: its own title says `Система
@@ -581,6 +566,21 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/model/src/project,crates/engine/src/inspect.rs,crates/export/src/rows.rs,crates/ui/src/panel_card.rs,docs/domain/fasteners.md`
 
 ## Done
+
+- `[x]` **K14** a K3 project saved with a catalogue export is read by its own scene, and the tail after it is not the tree
+  Why: The owner's report, 2026-12-05: «1.k3 там панели в разных сторонах». Measured on that
+   file (788 762 B, SHA-256 05867ff7…4ffa, title 7.6.1289, 192 blocks, 721 meshes, 349
+   elements, section 2 box 8973.7 x 1700 x 2700 mm): the reader returns the stream at 560 730 —
+   six roots, twelve instances, no unit, a world box of 16..5750 mm — while the section's own
+   nodes are a list of thirteen that ends exactly on the section end: a count of 6 at 504 523
+   and six nodes (four type-7 units of 500 B with no children, two type-6 leaves) ending at 507
+   033, then seven type-7 unit groups of 25-39 KB, each a product with 14-28 children, running
+   507 033..726 176. So the roots the file states end in the middle of the section and the
+   locator's rule ('the roots end on the end of section six') picks an inner stream instead.
+   The research package's own locator refuses this file too ('scene root stream not found'),
+   because it requires one stream to account for every validated instance and there are 254 of
+   them in the section.
+  `files: crates/import/src/k3/scene.rs,crates/import/tests/fixtures/k3,docs/domain/k3-file.md` — `4bc772d`
 
 - `[x]` **K9** a K3 project opens in Z3L: its mesh objects as bodies, its boards as panels, its guides as paths
   Why: The owner's request, 2026-12-04: a maker arrives from K3-Mebel and cannot retype a
