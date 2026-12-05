@@ -22,6 +22,11 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Added
 
+- A board can be named by its thickness when no catalogue record exists: the program ships its own
+  plain boards — chipboard 10/16/18/22/25 mm, MDF 10/16/18, HDF 3, fibreboard 4 and plywood
+  4/6/8/10 — with no decor, price or stock, so they can never be sold, priced or written into an
+  order package, and every board list offers them after the workshop's own (O36).
+
 - A fastener — a screw, a confirmat, a dowel or a biscuit — is a class of its own, «Крепёж», while
   the cam connector keeps its row and its two bores. The starter ships one fastener record laid by the
   shop's 32 mm side pattern, and a workshop's own rule table replaces that pitch without a code change
