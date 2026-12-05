@@ -278,3 +278,117 @@ mod tests {
         assert!(hinge.furn_types().is_empty(), "the hinge is a part, not a product with a type list");
     }
 }
+
+/// A board's position code: the number K3's macro interface takes as a panel's type, and the number
+/// the same unit block carries at its own `+31`.
+///
+/// It is not the classifier's six-digit code, and it is not a free choice of the shop: the four
+/// values are fixed by the programme's own constructor, and the classifier's code is derived from
+/// one of them by [`PanelType::furn_type`]. A board whose block states another number is not a board
+/// this build can class.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PanelType {
+    /// `11` — a post or a side: the panel that carries the vertical extent of what it stands in.
+    Upright,
+    /// `12` — a shelf, a bottom or a top: a panel spanning between uprights.
+    Shelf,
+    /// `13` — a face-mounted wall, fixed over the carcass rather than into it.
+    OverlayWall,
+    /// `14` — an inset wall, let into a groove.
+    InsetWall,
+}
+
+impl PanelType {
+    /// The position code the unit block states, or `None` when it states none of the four.
+    pub const fn from_code(code: u32) -> Option<Self> {
+        match code {
+            11 => Some(Self::Upright),
+            12 => Some(Self::Shelf),
+            13 => Some(Self::OverlayWall),
+            14 => Some(Self::InsetWall),
+            _ => None,
+        }
+    }
+
+    /// The code the file writes.
+    pub const fn code(self) -> u32 {
+        match self {
+            Self::Upright => 11,
+            Self::Shelf => 12,
+            Self::OverlayWall => 13,
+            Self::InsetWall => 14,
+        }
+    }
+
+    /// The classifier's code for this position, as `FurnType` writes it.
+    pub const fn furn_type(self) -> &'static str {
+        match self {
+            Self::Upright => "010200",
+            Self::Shelf => "010100",
+            Self::OverlayWall => "010400",
+            Self::InsetWall => "010300",
+        }
+    }
+
+    /// The class of ours this position becomes.
+    pub fn class(self) -> Option<ClassCode> {
+        class_of(self.furn_type())
+    }
+}
+
+/// What a unit's own block states at `+25` about the kind of thing the unit is.
+///
+/// The kinds are the programme's internal ones and come from the block, not from a name; only a
+/// board has a class this build can read (its position code, see [`PanelType`]), so the rest are
+/// named here for the diagnostic that counts what an import leaves unclassified.
+pub const fn unit_kind(code: u16) -> Option<&'static str> {
+    match code {
+        61 => Some("board"),
+        65 => Some("rail"),
+        66 => Some("profile"),
+        68 => Some("hinge"),
+        69..=71 => Some("fixing"),
+        72 => Some("hanger"),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod position_tests {
+    #![allow(clippy::expect_used)]
+
+    use super::*;
+
+    #[test]
+    fn a_boards_position_names_its_classifier_code_and_our_class() {
+        // The four numbers the file writes at +31 of a board's unit block, each with the classifier
+        // code it stands for and the registry row that code names.
+        let expected = [
+            (11_u32, "010200", 101_000_u32),
+            (12, "010100", 101_100),
+            (13, "010400", 101_200),
+            (14, "010300", 101_200),
+        ];
+        for (code, furn, class) in expected {
+            let panel = PanelType::from_code(code).unwrap_or_else(|| panic!("{code} is a position code"));
+            assert_eq!(panel.code(), code, "the code round-trips");
+            assert_eq!(panel.furn_type(), furn, "position {code} is classifier {furn}");
+            assert_eq!(panel.class(), ClassCode::from_code(class), "position {code} is class {class}");
+        }
+        for other in [0_u32, 1, 2, 10, 15, 61] {
+            assert_eq!(PanelType::from_code(other), None, "{other} is not a position code");
+        }
+    }
+
+    #[test]
+    fn the_measured_unit_kinds_are_named_and_others_are_not() {
+        for (code, name) in [(61_u16, "board"), (65, "rail"), (66, "profile"), (68, "hinge"), (72, "hanger")] {
+            assert_eq!(unit_kind(code), Some(name), "kind {code}");
+        }
+        assert_eq!(unit_kind(69), Some("fixing"));
+        assert_eq!(unit_kind(71), Some("fixing"));
+        for other in [0_u16, 1, 60, 64, 67, 73, 100] {
+            assert_eq!(unit_kind(other), None, "{other} is not a kind this build names");
+        }
+    }
+}

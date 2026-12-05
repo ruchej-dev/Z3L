@@ -130,6 +130,24 @@ its reals. So the reals are filtered out of the record list and paired by their 
 element past the end of a size array has no size rather than a zero. A hardware element the shop
 never sized reads as `0, 0, 0`.
 
+### The set a project made with a database export carries
+
+A project saved after the programme linked it to its own catalogues writes more chunks than the
+cabinet sample does. `1.k3` (7.6.1289, 788 762 B, 349 elements, 159 units, 55 chunks) adds:
+
+| Chunk | What it holds |
+|---|---|
+| `UnitPos`, `ParentPos`, `TopParentPos`, `DetailPos`, `CommonPos`, `LevelPos` | the element tree by number: 283, 82, 8, 27, 241 and 4 values, each the ordinal of a unit or a part |
+| `VirtID`, `VirtClass` | 36 values each — the programme's virtual objects, not document units |
+| `ObjType`, `PlaceType`, `AngleType` | one value each, zero in this file |
+| `FurnKind`, `UnitName`, `CutType`, `PrimM`, `Article` | present and **empty**: the newer attribute set, unused by this project |
+| `FixOnInfo`, `BandOnInfo`, `GapValue`, `Selobj`, `ProtoMdf` | the fixing and banding requests, as strings |
+
+The one thing it does **not** add is a type per element: its `FurnType` chunk holds ten codes, each
+appearing once, except `350100` (a longitudinal profile rail) which appears three more times as the
+key of three recipe records in `ProtoParams`. So the classifier stays a dictionary here too, and the
+board's position code in its unit block remains the only per-board type the file states.
+
 The chunk lengths are **not** a framing rule: a chunk's payload has no declared length, so what
 bounds it is the next chunk's name and the scan that finds the names is a heuristic. That is why the
 geometry pool is located by its own framing, why a chunk name only says where to start looking, and
@@ -309,11 +327,41 @@ project says it holds, never what one node is. A node's type is reached in two o
   `110101` recipe is `w=300 d=298 h=720`, so that group is a chipboard carcass and no other reading of
   the file produces those three numbers. A box that matches two recipes, or none, gets no type rather
   than the nearest one.
-- **A part is named by the element list**, and the words the list uses are the classifier's own type
-  words: `Полка` is the classifier's shelf, `Стойка` its upright, `Стенка` its wall, `Фасад` its solid
-  front, `Петля` its hinge, `Ручка` its handle. A product's own role words — `Дно`, `Крышка` — are the
-  horizontal panel our registry already lists under that class's aliases, so the class of a named part
-  comes from the classifier and never from a guess about its size.
+- **A *unit* states its kind, and a panel states its position.** Every unit K3's own constructors
+  made is a type-7 node whose payload opens with `ff f2 ff 00` and carries a fixed header:
+
+  | +0…+22 | +23 u16 | +25 u16 | +27 u32 | +31 u32 | +35 u32 |
+  |---|---|---|---|---|---|
+  | the `ff f2 ff 00` marker and zeros | the length of the unit's own block (the prefix is `25 + this`) | the unit's **kind** | the material, or the bought record it names | the panel's **position code**, or `0`/`1`/`2` for a kind that is not a board | `100` on a board |
+
+  The kinds measured in three projects are `61` a board, `65` a rail, `66` a profile, `68` a hinge,
+  `69`/`70`/`71` the parts of a fixing, and `72` a hanger. The position code on a board is the one
+  K3's macro interface calls a panel's type, and it is exactly the value `setpan6par` takes:
+
+  | code | K3 calls it | classifier | our class |
+  |---:|---|---|---|
+  | 11 | стойка — an upright | `01|02` = `010200` | `10.10` |
+  | 12 | полка — a shelf | `01|01` = `010100` | `10.11` |
+  | 13 | стенка накладная — a face-mounted wall | `01|04` = `010400` | `10.12` |
+  | 14 | стенка врезная — an inset wall | `01|03` = `010300` | `10.12` |
+
+  **Checked on every sample this build has.** `214.k3`: eleven twice (the two 720 × 298 × 16 uprights),
+  twelve three times (the shelf and the top and bottom boards), fourteen twice (the 3 mm back).
+  `110.k3`: eleven twice, twelve three times, **thirteen once** (a face-mounted wall), fourteen twice.
+  `1.k3`: eleven 35 times, twelve 26 times, fourteen 25 times — including two 4 mm hardboard backs.
+  The panel's own box confirms the reading: an upright is taller than it is wide, a shelf is not, and
+  the inset wall is the thin one. So a board's class is read from the file's own number, and no name
+  is consulted.
+
+  The search, in the order a reader does it: take a type-7 node, require the `ff f2 ff 00` marker at
+  the start of its payload, read the `u16` at +23 and accept the node when `25 + that` is the length
+  of the prefix (the payload up to its matrix); read `+25` for the kind; on kind `61` read the `u32`
+  at +31 and take the class from the table above. A node without the marker is a plain group or a
+  panel container, not a unit.
+
+  A unit of another kind keeps its kind and its material and gets no class from this file: its
+  `FurnType` lives in the shop's catalogue, which the project references by number and does not
+  carry. The kinds are named here so a diagnostic can say *what* the import left unclassified.
 
 A code outside the table is not classified: the edge band, the profiles, the fastener parts, the
 machining runs and the niches have no class in this build, and the import counts them.

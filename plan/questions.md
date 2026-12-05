@@ -95,12 +95,10 @@ this file only when a task touches the question.
   holes of its own (O10). The node is the shape a maker can move, copy and see; a property on the
   fastener would keep the tree quiet but would make "drill here, no fastener" unwriteable, which is
   the «по месту» case the wiki names (K10).
-- K9: a K3 board carries no class code in the file. The `FurnType` chunk is a dictionary of the
-  types the project uses — 18 codes in `214.k3`, sorted, with no node, block or element pointing into
-  it — and a type-14 container's prefix states its thickness and its outline but no type. A
-  prototype-created object is reached by its `ProtoParams` recipe (the carcass group's own
-  300 × 298 × 720 mm is the `110101` recipe's `w=300 d=298 h=720`), but a board is not. Confirm that
-  the element-list word (`Полка`, `Стойка`, `Стенка`, `Фасад`, `Петля`, `Ручка`) is the accepted
-  bridge — it is the classifier's own type word, and the registry's aliases already say `Дно` and
-  `Крышка` are the horizontal panel — or that a board stays unclassified until the container prefix
-  is decoded.
+- K9: a K3 unit's kind is in the file, its `FurnType` is not (unless it is a board, whose position
+  code 11/12/13/14 gives it). Every unit block states `+25` = 61 board, 65 rail, 66 profile, 68 hinge,
+  69/70/71 fixing, 72 hanger, and `+27` = the material or the bought record; the shop's catalogue,
+  where a unit type carries its `FurnType`, is not in the project and no export of it exists. Confirm
+  that a table of *our* keyed by the file's kind — `68` → `50.02`, `72` → ?, `69`/`70`/`71` → `50.05`
+  or unclassified, `65` → `20.06`, `66` → unclassified — is what the import should use for the units
+  that are not boards, or that they stay unclassified until the catalogue is read.

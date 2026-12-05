@@ -35,7 +35,7 @@ pub(crate) mod topology;
 use crate::error::ImportError;
 
 pub use body::Body;
-pub use class::{FurnType, class_of};
+pub use class::{FurnType, PanelType, class_of, unit_kind};
 pub use element::Element;
 pub use plan::{Guide, Plan, Planned};
 pub use pool::{Block, MeshRecord};
