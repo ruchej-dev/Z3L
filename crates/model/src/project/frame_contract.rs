@@ -300,7 +300,7 @@ fn a_group_puts_the_children_centre_in_its_translation_and_keeps_their_world_pla
 fn a_duplicate_copies_the_local_frame_exactly() {
     let mut project = sample_project();
     let root = project.root().id();
-    let object = project.add_object(root, "Block", parent_frame(), Geometry::Mesh(box_mesh())).expect("add an object");
+    let object = project.add_object(root, "Block", parent_frame(), Geometry::mesh(box_mesh())).expect("add an object");
     let pivot = PivotLocal::new(millimetres(5), millimetres(-7), millimetres(3));
     project.set_node_pivot(object, pivot).expect("author the pivot");
 
@@ -398,7 +398,7 @@ fn a_move_changes_only_the_translation() {
     let pivot = PivotLocal::new(millimetres(8), millimetres(-2), millimetres(4));
     let mut project = sample_project();
     let root = project.root().id();
-    let id = project.add_object(root, "Block", frame, Geometry::Mesh(box_mesh())).expect("add an object");
+    let id = project.add_object(root, "Block", frame, Geometry::mesh(box_mesh())).expect("add an object");
     project.set_node_pivot(id, pivot).expect("author the pivot");
     let before_pivot = project.pivot_world(id).expect("world pivot");
     let delta = DVec3::new(30.0, -12.0, 5.0);
@@ -418,7 +418,7 @@ fn a_turn_about_the_pivot_keeps_the_pivot_world_fixed() {
     let pivot = PivotLocal::new(millimetres(8), millimetres(-2), millimetres(4));
     let mut project = sample_project();
     let root = project.root().id();
-    let id = project.add_object(root, "Block", frame, Geometry::Mesh(box_mesh())).expect("add an object");
+    let id = project.add_object(root, "Block", frame, Geometry::mesh(box_mesh())).expect("add an object");
     project.set_node_pivot(id, pivot).expect("author the pivot");
     let centre = project.pivot_world(id).expect("world pivot");
     let turn = DQuat::from_rotation_z(0.7);
@@ -550,7 +550,7 @@ fn rebasing_a_baked_mesh_keeps_its_world_vertices_and_pivot() {
     let frame = parent_frame();
     let mut project = sample_project();
     let root = project.root().id();
-    let id = project.add_object(root, "Block", frame, Geometry::Mesh(box_mesh())).expect("add a mesh");
+    let id = project.add_object(root, "Block", frame, Geometry::mesh(box_mesh())).expect("add a mesh");
     let pivot = PivotLocal::new(millimetres(5), millimetres(-7), millimetres(3));
     project.set_node_pivot(id, pivot).expect("author the pivot");
     let mesh_world = |project: &Project| {

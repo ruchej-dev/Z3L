@@ -193,7 +193,7 @@ mod tests {
         let mut project = sample_project();
         let root = project.root().id();
         let mesh = testkit::cube_mesh(Length::from_millimetres(100).expect("length"));
-        let id = project.add_object(root, "Cube", Placement::IDENTITY, Geometry::Mesh(mesh)).expect("object");
+        let id = project.add_object(root, "Cube", Placement::IDENTITY, Geometry::mesh(mesh)).expect("object");
         (project, id)
     }
 

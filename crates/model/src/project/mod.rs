@@ -5,7 +5,7 @@
 //! errors in `error` and the read-only lookups in `query`. Commands are grouped by the value family
 //! they mutate.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 use serde::Serialize;
 
@@ -15,6 +15,7 @@ mod error;
 pub(crate) mod fill;
 #[cfg(test)]
 mod frame_contract;
+mod instance_cmds;
 mod move_query;
 mod niche;
 mod node_cmds;
@@ -69,7 +70,7 @@ impl Project {
     /// A file with any other number is refused with one readable sentence, older and newer alike:
     /// before the first release the format has no past, so there is no migration and no alias for a
     /// field an earlier layout used (ADR 0096). Bumping this number is the whole procedure.
-    pub const CURRENT_SCHEMA_VERSION: u32 = 37;
+    pub const CURRENT_SCHEMA_VERSION: u32 = 42;
 
     /// Maximum nesting depth of containers, including the root at depth one.
     pub const MAX_ASSEMBLY_DEPTH: u32 = 64;
@@ -174,6 +175,17 @@ impl Project {
         Ok(next_revision)
     }
 
+    /// Every mesh asset the document names, once each, by its digest.
+    ///
+    /// A scene writes what its nodes reference: two nodes that share a mesh contribute one entry,
+    /// and an asset no node names any more is not written. The walk is bounded by the tree's own
+    /// depth limit and allocates one map, not one entry per node.
+    pub fn mesh_assets(&self) -> BTreeMap<AssetHash, &MeshAsset> {
+        let mut assets = BTreeMap::new();
+        collect_assets(&self.root, &mut assets, 1);
+        assets
+    }
+
     /// Compares user-visible content, ignoring the revision and the id allocator.
     pub fn same_content(&self, other: &Project) -> bool {
         self.schema_version == other.schema_version
@@ -274,6 +286,12 @@ fn scan_tree(root: &Container) -> Result<u64, ProjectError> {
                     }
                     max_id = max_id.max(light.id().get());
                 }
+                Node::Instance(instance) => {
+                    if !seen.insert(instance.id().get()) {
+                        return Err(ProjectError::DuplicateId(instance.id()));
+                    }
+                    max_id = max_id.max(instance.id().get());
+                }
             }
         }
     }
@@ -284,6 +302,70 @@ fn scan_tree(root: &Container) -> Result<u64, ProjectError> {
 fn next_id_after(max_id: u64) -> Result<Id, ProjectError> {
     let next = max_id.checked_add(1).ok_or(ProjectError::IdSpaceExhausted)?;
     Id::new(next).ok_or(ProjectError::IdSpaceExhausted)
+}
+
+/// Collects the mesh assets of one container and its children, bounded by the tree's depth limit.
+fn collect_assets<'a>(container: &'a Container, assets: &mut BTreeMap<AssetHash, &'a MeshAsset>, depth: u32) {
+    if depth > Project::MAX_ASSEMBLY_DEPTH {
+        return;
+    }
+    for child in container.children() {
+        match child {
+            Node::Container(inner) => collect_assets(inner, assets, depth.saturating_add(1)),
+            Node::Object(object) => collect_geometry_assets(object.geometry(), assets, 0),
+            Node::Panel(_) | Node::Camera(_) | Node::Light(_) | Node::Instance(_) => {}
+        }
+    }
+}
+
+/// Every mesh asset one geometry names, the frozen tools of its history included.
+///
+/// A step stores the shape it cut with, and that shape may be a baked mesh — an imported supplier's
+/// part, or a mesh the maker used as a cutter — so the asset a step names is the scene's to write
+/// exactly as a mesh object's own payload is (ADR 0197, ADR 0263). The walk is bounded by the
+/// document's own boolean depth, so a hostile file cannot make it recurse.
+fn collect_geometry_assets<'a>(geometry: &'a Geometry, assets: &mut BTreeMap<AssetHash, &'a MeshAsset>, depth: usize) {
+    if depth > MAX_BOOLEAN_DEPTH {
+        return;
+    }
+    match geometry {
+        Geometry::Mesh(asset) => {
+            assets.insert(asset.hash(), asset);
+        }
+        Geometry::Constructive(body) => {
+            for boolean in body.booleans() {
+                collect_tool_assets(boolean.tool().body(), assets, depth.saturating_add(1));
+            }
+        }
+        Geometry::Primitive(body) => {
+            for boolean in body.steps() {
+                collect_tool_assets(boolean.tool().body(), assets, depth.saturating_add(1));
+            }
+        }
+        Geometry::Path(_) | Geometry::Contours(_) => {}
+    }
+}
+
+/// The mesh assets one frozen tool body names, its own nested steps included.
+fn collect_tool_assets<'a>(body: &'a ToolBody, assets: &mut BTreeMap<AssetHash, &'a MeshAsset>, depth: usize) {
+    if depth > MAX_BOOLEAN_DEPTH {
+        return;
+    }
+    match body {
+        ToolBody::Mesh(asset) => {
+            assets.insert(asset.hash(), asset);
+        }
+        ToolBody::Constructive(body) => {
+            for boolean in body.booleans() {
+                collect_tool_assets(boolean.tool().body(), assets, depth.saturating_add(1));
+            }
+        }
+        ToolBody::Primitive(body) => {
+            for boolean in body.steps() {
+                collect_tool_assets(boolean.tool().body(), assets, depth.saturating_add(1));
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -448,5 +530,53 @@ mod tests {
             Err(ProjectError::TooDeep { max: Project::MAX_ASSEMBLY_DEPTH })
         );
         assert_eq!(project.revision(), Revision::ZERO);
+    }
+
+    #[test]
+    fn two_nodes_that_carry_one_mesh_hold_one_asset() {
+        let root = Container::new(Id::new(1).expect("id"), "Root", Placement::IDENTITY, Vec::new());
+        let mut project = Project::new(root).expect("a document");
+        let parent = project.root().id();
+        let mesh = box_mesh();
+        let first =
+            project.add_object(parent, "Beam", Placement::IDENTITY, Geometry::mesh(mesh.clone())).expect("a beam");
+        let second =
+            project.add_object(parent, "Beam mirror", Placement::IDENTITY, Geometry::mesh(mesh)).expect("a beam");
+
+        let one = project.object(first).expect("the beam").geometry().mesh_hash().expect("a mesh");
+        let two = project.object(second).expect("the mirror").geometry().mesh_hash().expect("a mesh");
+        assert_eq!(one, two, "one mesh is one name");
+        assert_eq!(project.mesh_assets().len(), 1, "and one asset the scene stores");
+        assert_eq!(
+            project.mesh_assets().get(&one).expect("the asset").asset_bytes(),
+            box_mesh().asset_bytes(),
+            "the asset is the payload, kept once"
+        );
+    }
+
+    #[test]
+    fn a_vertex_edit_names_a_new_asset_and_leaves_the_shared_one_alone() {
+        // Two nodes share one mesh; editing one is copy on write, because a content-addressed asset
+        // may never change under a node that still names it (K8, ADR 0263).
+        let root = Container::new(Id::new(1).expect("id"), "Root", Placement::IDENTITY, Vec::new());
+        let mut project = Project::new(root).expect("a document");
+        let parent = project.root().id();
+        let mesh = box_mesh();
+        let edited =
+            project.add_object(parent, "Beam", Placement::IDENTITY, Geometry::mesh(mesh.clone())).expect("a beam");
+        let kept =
+            project.add_object(parent, "Beam mirror", Placement::IDENTITY, Geometry::mesh(mesh)).expect("a beam");
+        let before = project.object(kept).expect("the mirror").geometry().mesh_hash().expect("a mesh");
+
+        let target = [millimetres(3), millimetres(3), millimetres(3)];
+        project.move_mesh_vertices(edited, &[(0, target)]).expect("the vertex moves");
+
+        let after = project.object(edited).expect("the beam").geometry().mesh_hash().expect("a mesh");
+        assert_ne!(after, before, "the edit names different bytes");
+        assert_eq!(project.mesh_assets().len(), 2, "and the scene holds both assets until a save drops one");
+        let mirror = project.object(kept).expect("the mirror").geometry().as_mesh().expect("a mesh");
+        assert_eq!(mirror.positions().first().copied(), Some([Length::ZERO; 3]), "the other node is untouched");
+        let beam = project.object(edited).expect("the beam").geometry().as_mesh().expect("a mesh");
+        assert_eq!(beam.positions().first().copied(), Some(target));
     }
 }

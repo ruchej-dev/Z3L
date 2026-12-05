@@ -3,12 +3,13 @@
 use std::collections::BTreeSet;
 use std::fmt;
 
-use model::ItemId;
+use model::{ClassCode, ItemId, MaterialRef};
 use serde::{Deserialize, Serialize};
 
-use crate::directory::Directory;
+use crate::catalogue::Catalogue;
 use crate::error::CatalogError;
 use crate::kind::KindCode;
+use crate::part::PartRef;
 use crate::property::{PropertyCode, PropertySet};
 use crate::slug::Slug;
 
@@ -75,18 +76,33 @@ impl ExternalKey {
 /// One nomenclature record: an item of the directory.
 ///
 /// The envelope is deliberately small (`§3`): an id, a kind, a name, a slug, an archived flag, typed
-/// properties and the foreign keys an importer fills. Appearance, finish and the part document join
-/// it with their readers, so no field exists here that nothing reads.
+/// properties, the material of the render's library it is made of and the foreign keys an importer
+/// fills. Finish and the part document join it with their readers, so no field exists here that
+/// nothing reads.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NomenclatureItem {
     id: ItemId,
     kind: KindCode,
+    /// What the record *is*, in the registry that carries meaning (`docs/domain/classes.md`).
+    ///
+    /// The class is the record's own entity and not a reading of its part document: a leg is a
+    /// support wherever it is drawn, and it is the class that tells a build, an order package and an
+    /// insertion what may be done with the thing (ADR 0094, ADR 0267). A package whose class this
+    /// build does not know is refused by name rather than guessed at ([`CatalogError`], §16).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    class: Option<ClassCode>,
+    /// The folder the record is filed under, when a workshop filed it (`§4.2`).
+    #[serde(default)]
+    folder: Option<crate::folder::FolderCode>,
     name: String,
     slug: Slug,
     #[serde(default)]
     archived: bool,
     #[serde(default)]
     props: PropertySet,
+    /// The unit a stock count is read in, when the record names one (`§5.4`).
+    #[serde(default)]
+    unit: Option<crate::unit::UnitCode>,
     #[serde(default)]
     external: Vec<ExternalKey>,
     /// The family the record stands in for its kin in, when it belongs to one (`§6`).
@@ -95,6 +111,25 @@ pub struct NomenclatureItem {
     /// Where the record sits inside its family, from the reference sample outwards.
     #[serde(default)]
     rank: Option<u16>,
+    /// The material of the render's library this record is made of (`§7`).
+    ///
+    /// A reference and never a description: the library is the render's own (`crates/materials`),
+    /// the record only points at one of its numbers, and one edit to a material reaches every record
+    /// that names it (ADR 0244). A board, an edge band and a handle speak the same way, because a
+    /// material is a material whatever the kind is called.
+    ///
+    /// It is called `render_material` because a workshop's own "material" is a *property* — chipboard,
+    /// abs — and the render's is the picture the surface wears; the two words must not become one.
+    #[serde(default)]
+    render_material: Option<MaterialRef>,
+    /// The part document the record carries: a scene file inside its package, the hash it was linked
+    /// against and the box it was measured at (`§8`, ADR 0149).
+    ///
+    /// A reference, never the geometry: the file is the package's, the reader is whoever holds the
+    /// folder, and the record only says which version it was linked to. A hinge whose cup bore moved
+    /// is a *notice* and a re-link, not a silent new version.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    part: Option<PartRef>,
 }
 
 impl NomenclatureItem {
@@ -114,7 +149,86 @@ impl NomenclatureItem {
         if length > MAX_ITEM_NAME_CHARS {
             return Err(CatalogError::TooLong { text: name, length, limit: MAX_ITEM_NAME_CHARS });
         }
-        Ok(Self { id, kind, name, slug, archived: false, props, external: Vec::new(), family: None, rank: None })
+        Ok(Self {
+            id,
+            kind,
+            class: None,
+            folder: None,
+            name,
+            slug,
+            archived: false,
+            props,
+            unit: None,
+            external: Vec::new(),
+            family: None,
+            rank: None,
+            render_material: None,
+            part: None,
+        })
+    }
+
+    /// What the record is, when the package classes it.
+    ///
+    /// A record without a class is a row this build counts and prices but cannot reason about: nothing
+    /// refuses it, and every surface that needs the class says so in words rather than guessing.
+    pub const fn class(&self) -> Option<ClassCode> {
+        self.class
+    }
+
+    /// The same record, classed as `class`.
+    pub fn classed_as(mut self, class: ClassCode) -> Self {
+        self.class = Some(class);
+        self
+    }
+
+    /// The folder the record is filed under, when a workshop filed it.
+    pub const fn folder(&self) -> Option<crate::folder::FolderCode> {
+        self.folder
+    }
+
+    /// The same record filed in `folder` (`§4.2`).
+    pub fn filed_in(mut self, folder: crate::folder::FolderCode) -> Self {
+        self.folder = Some(folder);
+        self
+    }
+
+    /// The unit the record's stock count is read in, when it names one.
+    pub const fn unit(&self) -> Option<crate::unit::UnitCode> {
+        self.unit
+    }
+
+    /// The same record measured in `unit` (`§5.4`).
+    pub fn measured_in(mut self, unit: crate::unit::UnitCode) -> Self {
+        self.unit = Some(unit);
+        self
+    }
+
+    /// The same record made of `material` of the render's library (`§7`).
+    pub const fn with_render_material(mut self, material: MaterialRef) -> Self {
+        self.render_material = Some(material);
+        self
+    }
+
+    /// The render material the record is made of, when it names one.
+    ///
+    /// The directory answers whether a record *has* the reference; whether the library still carries
+    /// that number is not this crate's question, because the library is the render's (ADR 0244).
+    pub const fn render_material(&self) -> Option<MaterialRef> {
+        self.render_material
+    }
+
+    /// The same record carrying a part document (`§8`).
+    ///
+    /// The caller has already checked the path and the hash when it built the [`PartRef`]; nothing
+    /// here reads the file, because a snapshot holds no files.
+    pub fn with_part(mut self, part: PartRef) -> Self {
+        self.part = Some(part);
+        self
+    }
+
+    /// The part document the record carries, when it carries one.
+    pub const fn part(&self) -> Option<&PartRef> {
+        self.part.as_ref()
     }
 
     /// The same item marked out of production: it still resolves, and every card says so.
@@ -211,9 +325,16 @@ impl NomenclatureItem {
     /// A package's reader hands every row through this: an unknown kind, an unknown property, a
     /// missing required property, a property the kind does not accept, a value outside its range and
     /// a repeated foreign system are each refused with the row named.
-    pub fn check(&self, directory: &Directory) -> Result<(), CatalogError> {
+    pub fn check(&self, directory: &Catalogue) -> Result<(), CatalogError> {
         let kind =
             directory.kinds().get(self.kind).ok_or(CatalogError::UnknownKind { item: self.id, kind: self.kind })?;
+        // A class this build's registry does not assign is a package mistake: the code is a meaning,
+        // and an unknown meaning is a sentence and never a silent reinterpretation (§4.5, ADR 0094).
+        if let Some(class) = self.class
+            && !class.is_assignable()
+        {
+            return Err(CatalogError::UnknownClass { item: self.id, class });
+        }
         for code in self.props.keys() {
             let row = directory
                 .properties()
@@ -223,11 +344,7 @@ impl NomenclatureItem {
                 return Err(CatalogError::PropertyNotAccepted { item: self.id, kind: self.kind, property: *code });
             }
             let value = self.props.get(code).ok_or(CatalogError::UnknownProperty { item: self.id, property: *code })?;
-            row.ty().check(value).map_err(|reason| CatalogError::Property {
-                item: self.id,
-                property: *code,
-                reason,
-            })?;
+            row.check(value).map_err(|reason| CatalogError::Property { item: self.id, property: *code, reason })?;
             if let crate::property::PropertyValue::Ref(target) = value
                 && directory.item(*target).is_none()
             {
@@ -252,6 +369,34 @@ impl NomenclatureItem {
             && directory.families().get(family).is_none()
         {
             return Err(CatalogError::UnknownFamily { code: family });
+        }
+        // Filing is data, so a folder no package declares is a row a card cannot draw: the record is
+        // refused here rather than listed under a branch that has no name (`§4.2`).
+        if let Some(folder) = self.folder
+            && directory.folders().get(folder).is_none()
+        {
+            return Err(CatalogError::UnknownItemFolder { item: self.id, folder });
+        }
+        // A unit says what a stock count is read in, and a price is computed from the kind's own
+        // trait: a length unit on a per-metre kind agrees, and a length unit on a per-sheet kind is
+        // two readings of one number (§5.4).
+        if let Some(unit) = self.unit {
+            let row = directory
+                .units()
+                .get(unit)
+                .ok_or(CatalogError::UnknownItemUnit { item: self.id, unit: unit.to_string() })?;
+            let agrees = match kind.price_unit() {
+                Some(crate::price::PriceUnit::Metre) => row.quantity() == crate::unit::Quantity::Length,
+                Some(_) => row.quantity() != crate::unit::Quantity::Length,
+                None => true,
+            };
+            if !agrees {
+                return Err(CatalogError::UnitPriceDisagreement {
+                    item: self.id,
+                    kind: self.kind,
+                    unit: row.slug().to_string(),
+                });
+            }
         }
         let mut systems: BTreeSet<&str> = BTreeSet::new();
         for key in &self.external {

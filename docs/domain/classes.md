@@ -157,6 +157,33 @@ with one label and an alias.
 - `50.11` sliding door system is a fitting and not a door variant: two wardrobes with different
   systems have the same door class and different articles.
 
+### 5.1 A whole domain, not one row
+
+§5 decides when one row exists. A *domain* — fasteners, edges, runners — is described when five
+checks pass, and the checks are the order the work is done in, not a report written after it.
+
+1. **Its classes carry the rules.** Every behaviour the domain differs in is a trait value on a row,
+   and a row with no rule behind it is speculation (§5). A fastener is bought by the piece, measured
+   by the count, never nested, never resized, admits no machining on itself, and is hosted by the
+   panels it crosses; it attaches to an end as a row and to a face as a free line (§7.5).
+2. **Each act is one command and one undo entry.** A row of fasteners is placed, moved and removed
+   as the row it is, never as a list of holes: the positions and the bores are derived from the record
+   every time (ADR 0150), so replacing the fastener re-drills the row and the panel is not edited.
+3. **The impossible is refused in words.** A domain is half description and half refusal: a span that
+   runs past the end of the edge, a diameter the panel cannot carry, a fastener that does not reach
+   the panel behind it, an article nobody stocks. A refusal names both objects and the number, and it
+   is computed from the same derivation the report reads, so the editor and the order package cannot
+   disagree about what was refused.
+4. **Every report answers without guessing.** Each line the shop asks — parts, cutting list, purchase
+   list, fittings, price — selects the domain's objects by a trait (§6), never by a label or a digit,
+   and the package carries the class with the row.
+5. **The catalogue slice is thin and comes last.** A kind, a property set and one record a test can
+   place: the domain answers with no package loaded, and a package adds no rule (ADR 0268).
+
+A domain that passes 1–4 is described even with an empty directory. A directory that ships before its
+domain is a second ontology, which is what K3's `FurnType`, its material type, its folder and its
+scope are: one fact, four places.
+
 ## 6. Why the rows exist: three scenarios
 
 A row earns its code by being *used*: by a behaviour the program must apply, or by a line that a
@@ -390,15 +417,21 @@ holds two supplies on purpose: a worktop is linear, a wall panel is sheet and is
 |---|---|---|---|---|---|---|---|---|---|---|---|---|
 | `20.01` | Worktop / «Столешница» | `worktop` | part | linear | length | never | length | C X | `10.01.01`, `10.01.03` | — | — | — |
 | `20.02` | Plinth / «Цоколь» | `plinth` | part | linear | length | never | length | C | `10.01.01`, `10.01.03` | — | — | — |
-| `20.03` | Cornice / «Карниз» | `cornice` | part | linear | length | never | length | C | `10.01.02`, `10.01.03`, `10.02` | — | — | — |
+| `20.03` | Cornice / «Карниз» | `cornice` | part | linear | length | never | length | C | `10.01.02`, `10.01.03` | — | — | — |
 | `20.04` | Wall panel / «Стеновая панель» | `wall-panel` | part | sheet | area | member | free | C X E | — | — | — | — |
 | `20.05` | Edge profile / «Кромочный профиль» | `edge-profile` | part | linear | length | never | length | C | — | — | — | — |
-| `20.06` | Hanging rail / «Штанга» | `hanging-rail` | part | linear | length | never | length | H | `10.02` | — | — | — |
+| `20.06` | Hanging rail / «Штанга» | `hanging-rail` | part | linear | length | never | length | H | `10.01.03` | — | — | — |
 | `20.07` | Filler strip / «Добор» | `filler` | part | linear | length | never | length | C | `10.01.01`, `10.01.02`, `10.01.03` | — | — | — |
 
 The worktop admits a cutout and the plinth does not; that one operation difference plus the report
 line earns both codes. A straight and an L-shaped worktop are one class: the shape is geometry, not
 a rule, and the report line is the same.
+
+The trim of a case goes with the case and not with what a table carries: the worktop lies on the
+base and tall cabinets, the cornice caps the wall and tall ones — a table has an edge, not a cornice
+— and the rail hangs inside the wardrobe, which is the tall cabinet (§6.2). Every code in a host
+cell is a row of this table: the registry test refuses a prefix that covers no class, because such a
+row is hosted nowhere and `is_hosted_in` then answers false for every container (X144).
 
 ### 7.3 Work and dining surfaces — `30`
 
@@ -453,6 +486,8 @@ distinguishes one from another, and one of them is bought by the metre rather th
 | `50.09` | Light profile / «Профиль подсветки» | `light-profile` | fitting | linear | length | never | length | C | `10.01.02` | — | — | — |
 | `50.10` | Accessory / «Аксессуар» | `accessory` | fitting | piece | count | never | none | — | `10.01` | — | — | — |
 | `50.11` | Sliding door system / «Система раздвижных дверей» | `sliding-system` | fitting | piece | count | never | none | — | `10.22`, `10.23`, `10.01.03` | — | — | — |
+| `50.12` | Support / «Опора» | `support` | fitting | piece | count | never | none | — | `10.11` | — | — | — |
+| `50.13` | Fastener / «Крепёж» | `fastener` | fitting | piece | count | never | none | — | `10.10`, `10.11`, `10.12`, `10.2` | — | — | — |
 
 The hinge is the worked case. A card hinge and a cup hinge are two types: the first is screwed flat
 and the second bores a 35 mm cup through a mounting pattern, and the shop buys them as separate
@@ -464,6 +499,18 @@ differs and the article names the shape.
 The light profile is the family's exception that proves the axes independent: `level = fitting` puts
 its line with the bought parts, `supply = linear` puts it in the linear cut list, because the shop
 buys it by the metre and cuts it.
+
+The fastener is the worked case of a *domain* (§5.1): a screw, a confirmat, a dowel and a biscuit
+differ in an article, a length, a diameter and a pitch, and in nothing the editor does, so they are
+one row and the record's own name gives the purchase line. The cam connector stays `50.05`: its two
+bores are a mounting pattern, not a row along an end. A fastener is placed in one of two ways, and
+the difference is what it is anchored to — a **row on an end**, along one edge of a panel's contour,
+where the run's stretch is that edge's; or a **free line**, placed in space with no edge behind it,
+which bores whatever panel's face it names — the way a hinge cup's screws are named, or a drawer
+runner's. The first is document data today (`Fastening` under an edge anchor), the second is not:
+where a free line lives is the open question K10 carries. The domain itself — the type, its
+series, the connection a joint is authored as, and what the reports read — is
+[Fasteners](fasteners.md).
 
 ### 7.6 Appliances — `60`
 

@@ -878,6 +878,17 @@ pub const ROWS: &[Row] = &[
         applies: Applies::Context(ActsOn::Object),
         icon: None,
     },
+    // A mesh is made by importing a supplier's file, and the import is the shell's: the File menu's
+    // row asks the system file manager for it and the answer becomes this command (H1). The closed
+    // list of places has no row for a file operation — *Open* and *Save as* are shell actions too —
+    // so the capability declares `Api` and `plan/debt.md` carries the gap.
+    Row {
+        id: "object.mesh.create",
+        label: Message::CmdCreateMesh,
+        places: &[Place::Api],
+        applies: Applies::Always,
+        icon: None,
+    },
     Row {
         id: "mesh.vertices.move",
         label: Message::CmdMoveVertices,
@@ -975,6 +986,28 @@ pub const ROWS: &[Row] = &[
         places: &[Place::Ribbon],
         applies: Applies::Always,
         icon: Some(crate::icons::view::DECOR_GRID),
+    },
+    // Inserting is the door a catalogue record reaches the scene by (O14): one node that names the
+    // record and stores nothing the record owns, so a change to the item reaches every door at once
+    // (ADR 0149). The container's own menu arms the tool and the card that opens with it offers the
+    // records, so this command has no button of its own — the click on the scene writes it, exactly
+    // as `panel.fill` is written by the click of the empty-space tool (N37).
+    Row {
+        id: "catalogue.insert",
+        label: Message::CmdInsertRecord,
+        places: &[Place::Api],
+        applies: Applies::Always,
+        icon: None,
+    },
+    // Detaching is the deliberate copy of one instance into the document (O13). Its gesture is
+    // designed with insertion (O14), because a person can place an instance only from there; until
+    // then a command line or the assistant is the door that reaches this id (ADR 0117, ADR 0149).
+    Row {
+        id: "catalogue.detach",
+        label: Message::CmdDetach,
+        places: &[Place::Api],
+        applies: Applies::Context(ActsOn::Node),
+        icon: None,
     },
 ];
 

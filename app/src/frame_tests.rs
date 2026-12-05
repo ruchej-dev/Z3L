@@ -73,7 +73,23 @@ impl Harness {
 
     /// A headless application around one session, for a test that wants a document of its own.
     fn with_session(name: &str, session: engine::Session) -> Self {
-        let path = testkit::scratch_dir(name).join("settings.json");
+        Self::in_folder(name, session, |_| {})
+    }
+
+    /// The same, with `plant` called on the fresh workspace folder before the shell reads it.
+    ///
+    /// A scratch folder is wiped when it is named, so a file the shell must find at start — the
+    /// workshop's standards — has to be written after the folder exists and before the app is built.
+    fn with_standards(name: &str, session: engine::Session, body: &str) -> Self {
+        Self::in_folder(name, session, |folder| {
+            std::fs::write(folder.join("standards.json"), body).expect("the standards file a workshop edits");
+        })
+    }
+
+    fn in_folder(name: &str, session: engine::Session, plant: impl FnOnce(&std::path::Path)) -> Self {
+        let folder = testkit::scratch_dir(name);
+        plant(&folder);
+        let path = folder.join("settings.json");
         let ctx = egui::Context::default();
         // The accessible tree names every ribbon face with the rectangle it took, which is how a test
         // aims at a caret without repeating the strip's layout.
@@ -1163,10 +1179,10 @@ fn board_beside_a_wall() -> (model::Project, Id) {
         model::Mesh::cuboid(half.map(|value| mm(-value)), half.map(mm)).expect("a box")
     };
     let board = project
-        .add_object(root_id, "Board", place(250, 10, 350), model::Geometry::Mesh(cuboid((500, 20, 700))))
+        .add_object(root_id, "Board", place(250, 10, 350), model::Geometry::mesh(cuboid((500, 20, 700))))
         .expect("a board");
     project
-        .add_object(root_id, "Wall", place(0, 210, 350), model::Geometry::Mesh(cuboid((3000, 20, 700))))
+        .add_object(root_id, "Wall", place(0, 210, 350), model::Geometry::mesh(cuboid((3000, 20, 700))))
         .expect("a wall");
     (project, board)
 }
@@ -2225,7 +2241,7 @@ fn collect_panels<'a>(children: &'a [model::Node], panels: &mut Vec<&'a model::P
         match child {
             model::Node::Panel(panel) => panels.push(panel),
             model::Node::Container(container) => collect_panels(container.children(), panels),
-            model::Node::Object(_) | model::Node::Camera(_) | model::Node::Light(_) => {}
+            model::Node::Object(_) | model::Node::Camera(_) | model::Node::Light(_) | model::Node::Instance(_) => {}
         }
     }
 }
@@ -4017,28 +4033,88 @@ fn the_hand_names_the_count_and_a_zero_gives_it_back() {
 
 #[test]
 fn an_escape_leaves_the_live_row_and_writes_nothing() {
-    // U128: a row that was never clicked into being has no draft to drop. Escape leaves the tool, and
-    // the ghosts it drew wrote nothing — no node, no revision, no undo entry.
+    // U128, X143: a row that was never clicked into being has no draft to drop. The plate took the
+    // keyboard from the pointer but no number was typed, so it is not a promise: one Escape leaves
+    // the tool, and the ghosts it drew wrote nothing — no node, no revision, no undo entry.
     let (mut harness, pointer, _higher) = evenly_harness("frame-fill-row-escape");
     let before = harness.revision();
     harness.hover(pointer);
     harness.settle();
     assert!(harness.app.tabs.active().fill_gizmo.row().is_some(), "the pointer spread a live row");
-    // The low gap's field owns the keyboard while the pointer is near it, and the first Escape is the
-    // field's: it hands the number back to the pointer (ADR 0103). The second is the tool's.
-    harness.press(egui::Key::Escape, egui::Modifiers::NONE);
-    harness.settle();
     harness.press(egui::Key::Escape, egui::Modifiers::NONE);
     harness.settle();
 
     let document = harness.app.tabs.active();
-    assert!(document.editor.fill_arm().is_none(), "Escape leaves the tool");
+    assert!(document.editor.fill_arm().is_none(), "one Escape leaves the tool");
+    assert!(document.distances.is_none(), "and drops the field it took the keyboard in");
     assert_eq!(harness.revision(), before, "a cancelled row writes no revision");
     let product = document.session.active_product().expect("the frame is still open");
     assert!(
         document.session.project().container(product).expect("the frame").children().is_empty(),
         "a cancelled row leaves no node"
     );
+}
+
+#[test]
+fn the_panel_tools_menu_offers_finish_and_the_row_leaves_the_tool() {
+    // X143: the panel cell keeps the tool armed after a board, so a maker who is done needs a way
+    // out that is not the keyboard. The fill's own menu carries it as its last row, and the press
+    // leaves the tool exactly as Escape does: no node, no revision, no undo entry.
+    let (mut harness, pointer, _higher) = evenly_harness("frame-fill-menu-finish");
+    let before = harness.revision();
+    let undo = harness.app.tabs.active().can_undo();
+    harness.hover(pointer);
+    harness.settle();
+    assert!(harness.app.tabs.active().editor.fill_arm().is_some(), "the fill is armed");
+
+    harness.click(pointer, egui::PointerButton::Secondary);
+    let menu = harness.app.tabs.active().menu_rect().expect("a right click opens the operation's menu");
+    let finish = harness
+        .drawn_rects
+        .iter()
+        .find(|(rect, text)| menu.contains_rect(*rect) && *text == Message::FillFinish.text(Lang::En))
+        .map(|(rect, _)| rect.center())
+        .expect("the menu draws the way out");
+
+    harness.click(finish, egui::PointerButton::Primary);
+    let document = harness.app.tabs.active();
+    assert!(document.editor.fill_arm().is_none(), "the row leaves the tool");
+    assert!(document.distances.is_none(), "and takes the plates and the ghost with it");
+    assert!(document.menu_rect().is_none(), "the press closes the menu it was chosen from");
+    assert_eq!(harness.revision(), before, "leaving the tool writes nothing");
+    assert_eq!(document.can_undo(), undo, "and adds no undo entry");
+}
+
+#[test]
+fn a_typed_gap_returns_to_the_pointer_before_escape_leaves_the_panel_tool() {
+    // ADR 0103 keeps its order for a number the maker typed: it is a promise, so the first Escape
+    // gives that direction back and the tool stays armed; the second Escape leaves it, whether or
+    // not the hand moved in between (X143). Nothing was written on either press.
+    let (mut harness, pointer, _higher) = evenly_harness("frame-fill-typed-escape");
+    let before = harness.revision();
+    let undo = harness.app.tabs.active().can_undo();
+    harness.hover(pointer);
+    harness.settle();
+    type_into_field(&mut harness, "80");
+    assert!(
+        harness.app.tabs.active().distances.as_ref().is_some_and(|measured| measured.has_number()),
+        "the typed air is pinned"
+    );
+
+    harness.press(egui::Key::Escape, egui::Modifiers::NONE);
+    harness.settle();
+    let document = harness.app.tabs.active();
+    assert!(document.editor.fill_arm().is_some(), "the typed number goes back to the pointer first");
+    assert!(
+        document.distances.as_ref().is_some_and(|measured| !measured.has_number()),
+        "and the pin is gone, so the hand drives the row again"
+    );
+
+    harness.press(egui::Key::Escape, egui::Modifiers::NONE);
+    harness.settle();
+    assert!(harness.app.tabs.active().editor.fill_arm().is_none(), "the next Escape leaves the tool");
+    assert_eq!(harness.revision(), before, "neither press wrote anything");
+    assert_eq!(harness.app.tabs.active().can_undo(), undo, "and neither added an undo entry");
 }
 
 #[test]
@@ -4873,6 +4949,103 @@ fn the_ruler_answers_the_candidate_the_eye_sees_in_either_snap_mode() {
         answers.push((hover.point, hover.kind));
     }
     assert_eq!(answers[0], answers[1], "one point in both modes: the ruler has no plane to drop a foot onto");
+}
+
+/// A scene holding one baked body — a 200 mm cube at the world origin — and nothing else.
+///
+/// A supplier's model lands in the scene as a baked mesh (H1), and the body's own corners are what
+/// U130 made a place a pointer can catch: the box around a body is not.
+fn baked_body_session() -> (engine::Session, Id) {
+    let mm = testkit::millimetres;
+    let root = model::Container::new(Id::new(1).expect("a root id"), "Root", model::Placement::IDENTITY, Vec::new());
+    let mut project = model::Project::new(root).expect("an empty project");
+    let root = project.root().id();
+    let cube = model::Mesh::cuboid([mm(-100), mm(-100), mm(-100)], [mm(100), mm(100), mm(100)]).expect("a cube");
+    let body =
+        project.add_object(root, "Hinge", model::Placement::IDENTITY, model::Geometry::mesh(cube)).expect("a hinge");
+    (engine::Session::with_directory(project, testkit::sample_catalog()), body)
+}
+
+/// The screen point of a baked body's own vertex, and that vertex in world micrometres.
+///
+/// The vertex nearest the eye is taken, because a ruler's capture must not be a corner hidden behind
+/// the body: the test aims at the corner the person would point at.
+fn baked_body_vertex(harness: &Harness, node: Id) -> (egui::Pos2, [Length; 3]) {
+    let document = harness.app.tabs.active();
+    let project = document.session.project();
+    let object = project.object(node).expect("the body");
+    let mesh = object.geometry().as_mesh().expect("a baked mesh");
+    let world = project.world_placement(node).expect("the body has a world frame");
+    let eye = document.camera().eye();
+    let corner = mesh
+        .positions()
+        .iter()
+        .map(|position| {
+            world.transform_point(geom::DVec3::new(
+                position[0].millimetres_f64(),
+                position[1].millimetres_f64(),
+                position[2].millimetres_f64(),
+            ))
+        })
+        .min_by(|left, right| (*left - eye).length().total_cmp(&(*right - eye).length()))
+        .expect("a mesh has a vertex");
+    let rect = document.scene_rect().expect("a settled frame gives the scene a rectangle");
+    let at = gizmo_math::screen_point(document.camera(), rect, corner).expect("the corner is on screen");
+    let point = [corner.x, corner.y, corner.z].map(|value| Length::from_micrometres((value * 1_000.0).round() as i64));
+    (at, point)
+}
+
+#[test]
+fn the_ruler_lands_on_a_vertex_of_a_baked_body() {
+    // U130: an imported body answers its own corners, so the ruler's click names the corner of the
+    // part and not the work plane behind it or a corner of the box around it.
+    let (session, body) = baked_body_session();
+    let mut harness = Harness::with_session("frame-mesh-ruler", session);
+    harness.settle();
+    harness.app.tabs.active_mut().frame_all();
+    harness.settle();
+    let (at, corner) = baked_body_vertex(&harness, body);
+
+    harness.press(egui::Key::M, egui::Modifiers::NONE);
+    harness.hover(at);
+    let hover = harness.app.tabs.active().measure_gizmo.hover().expect("the pointer resolves a point");
+    assert_eq!(hover.kind, Some(SnapKind::Vertex), "the corner captures the pointer");
+    assert_eq!(hover.point, corner, "the point stored is the corner of the material");
+    assert!(!hover.coarse, "a body inside the budget offers every place and says nothing");
+
+    let revision = harness.revision();
+    harness.click(at, egui::PointerButton::Primary);
+    let document = harness.app.tabs.active();
+    let first = document.editor.measure().and_then(ui::Measure::first).expect("the click places the point");
+    assert_eq!(first, corner, "the ruler measured from the corner of the body");
+    assert_eq!(harness.revision(), revision, "measuring writes nothing");
+}
+
+#[test]
+fn the_by_points_board_lands_on_a_vertex_of_a_baked_body() {
+    // U130: the board drawn by points names the same places the ruler does — a baked body's own
+    // corner — so a board can be started from the corner of an imported part.
+    let (session, body) = baked_body_session();
+    let mut harness = Harness::with_session("frame-mesh-points", session);
+    harness.settle();
+    harness.app.tabs.active_mut().frame_all();
+    harness.settle();
+    {
+        let document = harness.app.tabs.active_mut();
+        let kinds = document.snaps();
+        document.set_snaps(crate::document::SnapChoice { kinds, mode: model::SnapMode::Space });
+        document.editor.start_points(ui::PanelPoints::Three);
+    }
+    harness.settle();
+    let (at, corner) = baked_body_vertex(&harness, body);
+
+    harness.run(vec![egui::Event::PointerMoved(at)]);
+    let document = harness.app.tabs.active();
+    let point = document.points_gizmo.hover_point().expect("the pointer names a place");
+    assert_eq!(point, corner, "the board starts from the corner of the material");
+    assert_eq!(document.points_gizmo.snap_kind(), Some(SnapKind::Vertex), "a corner, not the plane's grid");
+    let marker = document.points_gizmo.hover_screen().expect("the marker draws where the click lands");
+    assert!((marker - at).length() < 0.5, "the marker stands on the corner: {marker:?} against {at:?}");
 }
 
 #[test]
@@ -6339,11 +6512,11 @@ fn a_board_changed_in_the_directory_reaches_the_open_scene() {
 
     // Another application writes the workshop's folder while the window is open.
     let folder =
-        harness.path.parent().expect("the settings file has a folder").join(crate::directory_watch::DIRECTORY_DIR);
+        harness.path.parent().expect("the settings file has a folder").join(crate::catalogue_watch::CATALOGUE_DIR);
     crate::test_support::write_sample_folder(&folder, testkit::millimetres(25), "Graphite oak");
     let board = testkit::sample_material_id();
     let reloaded = harness
-        .until(|app| app.tabs.active().session.directory().board(board).is_some_and(|row| row.name == "Graphite oak"));
+        .until(|app| app.tabs.active().session.catalogue().board(board).is_some_and(|row| row.name == "Graphite oak"));
     assert!(reloaded, "the window reads the new rows without a restart");
 
     harness.settle();
@@ -7159,6 +7332,53 @@ fn the_area_pull_creates_the_face_under_the_pointer_in_one_undo_step() {
     assert!(document.session.project().object(drawing).is_some(), "and leaves the drawing");
     assert!(!document.session.can_undo(), "the pull was one entry, not two");
     let _ = rect;
+}
+
+#[test]
+fn the_frame_between_two_nested_rings_pulls_into_one_body_carrying_the_hole() {
+    // The frame is material, not the outline of an opening: pointing at it pulls the frame, and the
+    // opening is the body's hole, so dragging the body taller keeps the opening open (G5, ADR 0206).
+    let (mut harness, drawing) =
+        drawing_session("frame-area-hole", vec![frame_ring(0, 0, 100, 50), frame_ring(20, 10, 60, 30)]);
+    harness.settle();
+    let pointer = {
+        let document = harness.app.tabs.active_mut();
+        document.editor.select_node(Some(drawing));
+        document.editor.arm_area_pull(drawing);
+        let rect = document.scene_rect().expect("a drawn frame gives the scene a rectangle");
+        gizmo_math::screen_point(document.camera(), rect, geom::DVec3::new(5.0, 5.0, 0.0))
+            .expect("the frame is on screen")
+    };
+
+    harness.hover(pointer);
+    let frame = harness.app.tabs.active().editor.area().region().cloned().expect("the pointer rests on the frame");
+    assert_eq!(frame.holes().len(), 1, "the opening is the face's hole");
+    assert!((frame.area() - 4_200.0).abs() < 1e-3, "the frame's material, got {}", frame.area());
+    assert!(
+        harness.drawn.iter().any(|text| text.contains("Pull an area")),
+        "the status bar offers the pull instead of a refusal"
+    );
+
+    harness.press_at(pointer, egui::PointerButton::Primary);
+    harness.release_at(pointer, egui::PointerButton::Primary);
+    harness.settle();
+
+    let document = harness.app.tabs.active();
+    let created = document.editor.selected_node().expect("the new body is selected");
+    let body = document
+        .session
+        .project()
+        .object(created)
+        .and_then(|object| object.geometry().as_constructive())
+        .expect("the click created a body");
+    assert_eq!(
+        body.contour().expect("a ring").bounds_micrometres(),
+        ([0, 0], [100_000, 50_000]),
+        "the body's outline is the outer ring of the frame"
+    );
+    assert_eq!(body.holes().len(), 1, "the opening travels with the body as its hole");
+    assert!(document.extrude_gizmo.is_active(), "the pull arrow took the body");
+    assert!(document.last_error.is_none(), "the preview drew the frame: {:?}", document.last_error);
 }
 
 #[test]
@@ -9182,4 +9402,237 @@ fn a_deleted_record_leaves_the_reference_and_the_window_names_the_id_it_left_beh
     );
     let missing = Message::MaterialMissing.with(Lang::En, [1]);
     assert!(harness.drew(&missing), "the id the scene still names is listed: {:?}", harness.drawn);
+}
+
+#[test]
+fn the_standards_file_seeds_the_profile_of_the_session_the_window_opens() {
+    let body =
+        format!(r#"{{"version": {}, "profile": {{"door_gap": 3000, "rail_drop": 45000}}}}"#, model::STANDARDS_VERSION);
+    let harness = Harness::with_standards(
+        "frame-standards-seed",
+        crate::scene_build::demo_session().expect("the sample session builds"),
+        &body,
+    );
+    let profile = harness.app.tabs.active().session.profile();
+    assert_eq!(
+        profile.door_gap,
+        Length::from_millimetres(3).expect("a gap"),
+        "the session measures by the shop's file, not by the record"
+    );
+    assert_eq!(profile.rail_drop, Length::from_millimetres(45).expect("a drop"));
+    assert_eq!(harness.app.standards.profile, *profile, "and the shell keeps the same value for the next tab");
+}
+
+#[test]
+fn a_stale_standards_file_is_a_sentence_in_the_status_bar_and_the_record_numbers_stay() {
+    let body = format!(r#"{{"version": {}, "profile": {{"door_gap": 3000}}}}"#, model::STANDARDS_VERSION + 1);
+    let mut harness = Harness::with_standards(
+        "frame-standards-stale",
+        crate::scene_build::demo_session().expect("the sample session builds"),
+        &body,
+    );
+    assert_eq!(
+        harness.app.tabs.active().session.profile(),
+        &model::WorkshopProfile::default(),
+        "a file this build does not read moves nothing"
+    );
+    assert!(
+        matches!(harness.app.settings_notice, Some(crate::settings_store::Notice::StandardsUnusable(_))),
+        "a stale file is a fact the shop must see, not a silent start"
+    );
+    harness.settle();
+    let bar = recolorless(&harness.drawn);
+    assert!(
+        bar.iter().any(|line| line.contains("workshop standards") && line.contains("version")),
+        "the status bar says which version it found and which it reads: {:?}",
+        harness.drawn
+    );
+}
+
+/// The drawn text with its whitespace kept as one space, so a sentence that wraps still matches.
+fn recolorless(drawn: &[String]) -> Vec<String> {
+    drawn.iter().map(|line| line.split_whitespace().collect::<Vec<_>>().join(" ")).collect()
+}
+
+/// The ASCII spelling of one triangle 40 x 30 mm, the way a supplier's program writes it.
+const HINGE_STL: &str = "solid hinge
+  facet normal 0 0 1
+    outer loop
+      vertex 0 0 0
+      vertex 40 0 0
+      vertex 40 30 0
+    endloop
+  endfacet
+endsolid hinge
+";
+
+#[test]
+fn a_supplier_model_lands_in_the_scene_as_one_object_and_one_undo_entry() {
+    // H1: the File menu asks the system file manager for a model, the shell reads it, and the scene
+    // in front gains the objects the file holds. The whole import is one entry, so a person who
+    // imported the wrong hinge presses Ctrl+Z once and the scene is what it was.
+    let mut harness = Harness::new("frame-import-model");
+    harness.settle();
+    let directory = testkit::scratch_dir("frame-import-model-file");
+    let model = directory.join("hinge.stl");
+    std::fs::write(&model, HINGE_STL).expect("the fixture is written");
+    let before = harness.app.tabs.active().session.project().root().children().len();
+    let revision = harness.revision();
+
+    let ctx = harness.ctx.clone();
+    let order = Order { mode: PickMode::Model, folder: Some(directory.clone()), name: None, lang: Lang::En };
+    harness.app.handle_file_action(FileAction::Pick(order), &ctx);
+    assert!(harness.app.picker.answer(Some(model.clone())), "the person chose the file");
+    harness.settle();
+
+    let document = harness.app.tabs.active();
+    assert!(document.last_error.is_none(), "a good model imports: {:?}", document.last_error);
+    assert_eq!(harness.revision().get(), revision.get() + 1, "one import, one revision");
+    let project = document.session.project();
+    let children = project.root().children();
+    assert_eq!(children.len(), before + 1, "one file, one object");
+    let node = children.last().and_then(model::Node::as_object).expect("the imported object is last");
+    assert_eq!(node.name(), "hinge", "the object is named by the file when the file names nothing else");
+    let mesh = node.geometry().as_mesh().expect("the object is a baked mesh");
+    assert_eq!(mesh.faces().len(), 1);
+    let first = mesh.positions().first().copied().expect("a vertex");
+    assert_eq!(first.map(Length::micrometres), [0, 0, 0]);
+    assert_eq!(harness.selected(), vec![node.id()], "the object that was imported is what the card acts on");
+
+    // The scene is one container file and the mesh is one asset inside it, named by its own digest:
+    // the hinge is written once, and opening the file again gives the object its surface back (K7,
+    // K8). A hinge in twenty doors would still be one entry.
+    let scene = directory.join("hinge.z3l");
+    harness.app.handle_file_action(FileAction::Save(scene.clone()), &harness.ctx.clone());
+    harness.settle();
+    assert!(scene.is_file(), "the scene is on disk");
+    let reopened = project::SceneFile::read(&scene).expect("the file this build wrote");
+    let saved = reopened.document();
+    let hinge = saved
+        .root()
+        .children()
+        .iter()
+        .filter_map(model::Node::as_object)
+        .find(|object| object.name() == "hinge")
+        .expect("the imported object survives the file");
+    assert_eq!(hinge.geometry().as_mesh().expect("and its mesh").faces().len(), 1);
+
+    harness.app.tabs.active_mut().undo();
+    harness.settle();
+    let children = harness.app.tabs.active().session.project().root().children().len();
+    assert_eq!(children, before, "one press takes the whole import back");
+}
+
+#[test]
+fn a_model_that_is_not_a_model_is_a_sentence_in_the_status_bar_and_writes_nothing() {
+    // The other half of H1: a file with the right name and the wrong insides is refused in words,
+    // and the scene it was aimed at is exactly what it was.
+    let mut harness = Harness::new("frame-import-broken");
+    harness.settle();
+    let directory = testkit::scratch_dir("frame-import-broken-file");
+    let model = directory.join("hinge.stl");
+    std::fs::write(&model, b"solid hinge\n  facet normal 0 0 1\n    outer loop\n      vertex 0 0\n")
+        .expect("the fixture is written");
+    let revision = harness.revision();
+
+    let ctx = harness.ctx.clone();
+    let order = Order { mode: PickMode::Model, folder: Some(directory.clone()), name: None, lang: Lang::En };
+    harness.app.handle_file_action(FileAction::Pick(order), &ctx);
+    assert!(harness.app.picker.answer(Some(model)));
+    harness.settle();
+
+    let document = harness.app.tabs.active();
+    assert!(document.last_error.is_some(), "a broken model is a sentence");
+    assert_eq!(harness.revision(), revision, "and writes no document");
+}
+
+#[test]
+fn an_armed_record_places_one_instance_where_the_click_lands_and_keeps_the_tool() {
+    // O14: the insertion is one gesture — a record chosen on the card, a click on the scene, one
+    // `catalogue.insert` — and the tool stays in the hand, because a workshop hangs four hinges in a
+    // run. The ghost the pointer draws is the box the directory measured, and the node keeps it.
+    let mut harness = Harness::new("frame-insert-record");
+    harness.settle();
+    let pointer = {
+        let document = harness.app.tabs.active_mut();
+        let rect = document.scene_rect().expect("the scene has a rectangle");
+        let item = document.session.catalogue().items().next().expect("the sample directory carries a record").id();
+        document.editor.arm_insertion();
+        document.editor.set_insert_item(item);
+        assert!(document.editor.insert_arm().is_some_and(|arm| arm.item == Some(item)), "the arm holds the record");
+        rect.center()
+    };
+    let before = harness.revision();
+    harness.hover(pointer);
+    harness.settle();
+    let ghost = harness.app.tabs.active().insert_gizmo.ghost().expect("the pointer names a place");
+    harness.press_at(pointer, egui::PointerButton::Primary);
+    harness.release_at(pointer, egui::PointerButton::Primary);
+    harness.settle();
+
+    let document = harness.app.tabs.active();
+    let root = document.session.project().root().id();
+    let placed: Vec<Id> = document
+        .session
+        .project()
+        .root()
+        .children()
+        .iter()
+        .map(|child| child.id())
+        .filter(|id| document.session.project().is_instance(*id))
+        .collect();
+    assert_eq!(placed.len(), 1, "one click places one instance");
+    let instance = document.session.project().instance(placed[0]).expect("an instance");
+    assert_eq!(Some(instance.item()), Some(ghost.item), "the node is the record the ghost showed");
+    assert_eq!(instance.placement(), ghost.placement, "and it stands exactly where the ghost stood");
+    assert_eq!(document.session.project().parent_of(placed[0]), Some(root), "it lands in the armed container");
+    assert_eq!(harness.revision().get(), before.get() + 1, "one click, one revision");
+    assert!(document.editor.insert_arm().is_some(), "the tool stays in the hand for the next one");
+
+    // One press of undo takes it away, and Escape is what ends the tool.
+    harness.app.tabs.active_mut().undo();
+    harness.settle();
+    let document = harness.app.tabs.active();
+    assert!(!document.session.project().is_instance(placed[0]), "one undo removes the instance");
+    harness.press(egui::Key::Escape, egui::Modifiers::NONE);
+    harness.settle();
+    assert!(harness.app.tabs.active().editor.insert_arm().is_none(), "Escape leaves the insertion");
+}
+
+#[test]
+fn a_click_with_no_record_chosen_says_so_and_writes_nothing() {
+    // O14: the tool is armed before the card has a record — the arm is what opens the card — so the
+    // first click has nothing to place. It says so in words instead of writing a node or a revision.
+    let mut harness = Harness::new("frame-insert-no-record");
+    harness.settle();
+    let pointer = {
+        let document = harness.app.tabs.active_mut();
+        let rect = document.scene_rect().expect("the scene has a rectangle");
+        document.editor.arm_insertion();
+        assert!(document.editor.insert_arm().is_some_and(|arm| arm.item.is_none()), "the arm holds no record");
+        rect.center()
+    };
+    let before = harness.revision();
+    harness.hover(pointer);
+    harness.settle();
+    harness.press_at(pointer, egui::PointerButton::Primary);
+    harness.release_at(pointer, egui::PointerButton::Primary);
+    harness.settle();
+
+    let document = harness.app.tabs.active();
+    assert_eq!(harness.revision(), before, "an empty arm writes nothing");
+    assert!(document.insert_gizmo.ghost().is_none(), "and draws no ghost");
+    let instances = document
+        .session
+        .project()
+        .root()
+        .children()
+        .iter()
+        .filter(|child| document.session.project().is_instance(child.id()));
+    assert_eq!(instances.count(), 0, "no instance appeared");
+    assert_eq!(
+        document.last_error.as_deref(),
+        Some(Message::InsertNothingToPlace.text(Lang::En)),
+        "the click says what it waits for instead of refusing quietly"
+    );
 }

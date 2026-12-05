@@ -86,6 +86,14 @@ pub enum NodeAction {
     AddChild {
         parent: Id,
     },
+    /// Arms the insertion tool in this container, so the next click places a catalogue record (O14).
+    ///
+    /// The record itself is chosen on the tool card, which is what the armed tool draws: the menu
+    /// only says where the instance lands and that the gesture is a placement, not a creation. The
+    /// arm writes nothing — no field, no revision and no undo entry.
+    ArmInsert {
+        parent: Id,
+    },
     /// Makes this product the session's one open working product.
     OpenProduct {
         node: Id,
@@ -140,6 +148,12 @@ pub enum NodeAction {
     /// The choice is the operation's, not the document's: it lives in the editor's build, so the
     /// entry writes no field, no revision and no undo entry.
     Fill(FillPick),
+    /// Leaves the fill the window has armed (X143).
+    ///
+    /// The menu's second way out of the mode: the class, the build, the spread and the mounting
+    /// choose what the next click makes, and this row ends the tool the way Escape does, writing
+    /// nothing. The choice is view state, so no field, no revision and no undo entry.
+    FinishFill,
     /// Arms one of the window's four transform gestures.
     ///
     /// The mode is the window's view state and not the document's, so the entry names it and the
@@ -353,6 +367,17 @@ pub fn entries(subject: Subject, source: &MenuSource<'_>) -> Vec<Entry> {
             section: true,
             mark: Mark::None,
         });
+        // A catalogue record is the other thing a container receives: a part the shop makes, and a
+        // hinge it buys, land in the same place (O14, ADR 0149).
+        entries.push(Entry {
+            id: None,
+            label: Message::CmdInsertRecord,
+            action: NodeAction::ArmInsert { parent: id },
+            enabled: true,
+            reason: Some(Message::InsertRecordHint),
+            section: false,
+            mark: Mark::None,
+        });
         if container.is_product() {
             let active = source.active_product == Some(id);
             entries.push(Entry {
@@ -468,6 +493,18 @@ fn fill_entries(build: PanelBuild) -> Vec<Entry> {
             });
         }
     }
+    // The last row is the way out of the mode, in its own section: a maker who is done with the
+    // niche should not have to find the cell that armed it, and a right click is where the
+    // operation's own choices already live (X143).
+    entries.push(Entry {
+        id: None,
+        label: Message::FillFinish,
+        action: NodeAction::FinishFill,
+        enabled: true,
+        reason: None,
+        section: true,
+        mark: Mark::None,
+    });
     entries
 }
 
@@ -774,14 +811,22 @@ mod tests {
                 Message::FillMethodFit,
                 Message::FillMethodShape,
                 Message::FillSpreadEven,
+                Message::FillFinish,
             ],
-            "a post's menu: the three classes, the two builds, the spread"
+            "a post's menu: the three classes, the two builds, the spread and the way out"
         );
         assert!(entries.iter().all(|entry| entry.id.is_none()), "no row of the operation names a command");
         assert!(
             entries.iter().all(|entry| entry.section
-                == (entry.label == Message::FillMethodFit || entry.label == Message::FillSpreadEven)),
-            "the classes open the menu, the build and the spread each open a section"
+                == (entry.label == Message::FillMethodFit
+                    || entry.label == Message::FillSpreadEven
+                    || entry.label == Message::FillFinish)),
+            "the classes open the menu, the build, the spread and the way out each open a section"
+        );
+        assert_eq!(
+            entries.last().map(|entry| entry.action.clone()),
+            Some(NodeAction::FinishFill),
+            "the way out is the menu's last row"
         );
     }
 
@@ -905,6 +950,7 @@ mod tests {
                 Message::Rotate,
                 Message::ObjectRotate,
                 Message::TreeAddChild,
+                Message::CmdInsertRecord,
                 Message::CmdDuplicate,
                 Message::CmdConvertToGroup,
                 Message::CmdDelete,

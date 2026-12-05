@@ -28,12 +28,13 @@ use std::sync::Arc;
 use geom::{Aabb, DVec3, MeshData, triangulate_face};
 use kernel::{BodyId, KernelError, SolidKernel, TessOptions};
 use model::{
-    BandingSpec, Constructive, CornerBanding, DerivedHoles, Drilling, EdgeBanding, EdgeBevel, HoleError, Id, Machining,
-    Mesh, Object, Panel, PanelGeometry, PanelNominalSize, PanelOutline, PanelTrims, Path, Placement, Primitive,
-    Revision, RingBanding, SegmentSource, derive_holes,
+    BandingSpec, Constructive, CornerBanding, DerivedHoles, Drilling, EdgeBanding, EdgeBevel, HoleError, Id, ItemId,
+    Machining, Mesh, Object, Panel, PanelGeometry, PanelNominalSize, PanelOutline, PanelTrims, Path, Placement,
+    Primitive, Revision, RingBanding, SegmentSource, derive_holes,
 };
 use param::{EdgeBandProfile, ParamError, build_constructive_mesh, build_panel_parts_with};
 use thiserror::Error;
+use units::Length;
 
 /// The viewport's chord tolerance when a stored path becomes a line chain, in millimetres.
 ///
@@ -76,7 +77,17 @@ pub fn tessellate_panel(kernel: &dyn SolidKernel, body: BodyId, options: &TessOp
 ///
 /// This is the one definition of the mesh a feature history produces: the viewport draws it and
 /// `object.collapse` bakes it, so a collapsed object keeps exactly the shape the user saw.
+///
+/// A body whose outline carries a hole has no analytic mesh, exactly as a body with a step has
+/// none: the caps are two rings of the same face, and answering with the outer one would bake a
+/// solid block in place of the frame on screen (G5).
 pub fn evaluate_constructive(constructive: &Constructive) -> Result<Mesh, MeshError> {
+    if !constructive.holes().is_empty() {
+        return Err(KernelError::Unsupported(
+            "a body whose outline carries a hole is built by the geometry kernel, not from its outline",
+        )
+        .into());
+    }
     Ok(build_constructive_mesh(constructive)?)
 }
 
@@ -433,12 +444,18 @@ struct PanelInputs {
     bevels: Vec<EdgeBevel>,
     thickness: units::Length,
     profiles: Vec<(BandingSpec, EdgeBandProfile)>,
+    cutters: Vec<(ItemId, Option<Length>)>,
 }
 
 impl PanelInputs {
-    /// Captures the derivation inputs of a panel, resolving every band profile through the same
-    /// closure the evaluation uses.
-    fn capture(panel: &Panel, geometry: &PanelGeometry, profile: &dyn Fn(&BandingSpec) -> EdgeBandProfile) -> Self {
+    /// Captures the derivation inputs of a panel, resolving every band profile and every milling's
+    /// cutter radius through the same closures the evaluation uses.
+    fn capture(
+        panel: &Panel,
+        geometry: &PanelGeometry,
+        profile: &dyn Fn(&BandingSpec) -> EdgeBandProfile,
+        cutter: &dyn Fn(ItemId) -> Option<Length>,
+    ) -> Self {
         let profiles = panel
             .edge_banding()
             .iter()
@@ -447,6 +464,14 @@ impl PanelInputs {
             .chain(panel.ring_banding().iter().map(|band| band.spec()))
             .map(|spec| (spec, profile(&spec)))
             .collect();
+        // A milling names its cutter and the radius the part is trimmed by comes from the catalogue,
+        // so a park whose bit changed its diameter rebuilds the panel without the panel changing.
+        let mut cutters: Vec<(ItemId, Option<Length>)> = Vec::new();
+        for milling in panel.machining().iter().filter_map(|record| record.milling()) {
+            if !cutters.iter().any(|(cutter, _)| *cutter == milling.cutter()) {
+                cutters.push((milling.cutter(), cutter(milling.cutter())));
+            }
+        }
         Self {
             outline: panel.outline().clone(),
             nominal_size: panel.nominal_size(),
@@ -459,6 +484,7 @@ impl PanelInputs {
             bevels: panel.bevels().to_vec(),
             thickness: geometry.thickness(),
             profiles,
+            cutters,
         }
     }
 
@@ -468,6 +494,7 @@ impl PanelInputs {
         panel: &Panel,
         geometry: &PanelGeometry,
         profile: &dyn Fn(&BandingSpec) -> EdgeBandProfile,
+        cutter: &dyn Fn(ItemId) -> Option<Length>,
     ) -> bool {
         self.outline == *panel.outline()
             && self.nominal_size == panel.nominal_size()
@@ -480,6 +507,7 @@ impl PanelInputs {
             && self.bevels.as_slice() == panel.bevels()
             && self.thickness == geometry.thickness()
             && self.profiles.iter().all(|(spec, known)| profile(spec) == *known)
+            && self.cutters.iter().all(|(wanted, radius)| cutter(*wanted) == *radius)
     }
 }
 
@@ -490,7 +518,7 @@ impl PanelInputs {
 #[derive(Clone, Debug)]
 enum Payload {
     Panel(Box<PanelInputs>),
-    Mesh(Mesh),
+    Mesh(model::MeshAsset),
     Constructive(Constructive),
     Primitive(Primitive),
     Path(Path),
@@ -507,7 +535,7 @@ fn constructive_mesh_with(
     kernel: &mut dyn SolidKernel,
     options: &TessOptions,
 ) -> Result<MeshData, MeshError> {
-    if body.features().len() == 1 {
+    if body.features().len() == 1 && body.holes().is_empty() {
         return object_mesh(&build_constructive_mesh(body)?);
     }
     let handle = param::evaluate_constructive_body(kernel, body)?;
@@ -529,18 +557,23 @@ pub struct PanelEval<'a> {
     placement: Placement,
     drillings: &'a [Drilling],
     profile: &'a dyn Fn(&BandingSpec) -> EdgeBandProfile,
+    cutter: &'a dyn Fn(ItemId) -> Option<Length>,
 }
 
 impl<'a> PanelEval<'a> {
     /// Builds one request from a resolved panel.
+    ///
+    /// `profile` resolves a band's cross-section and `cutter` resolves a milling's cutter radius;
+    /// both come from the session catalogue, because the mesh never reads one.
     pub const fn new(
         panel: &'a Panel,
         geometry: &'a PanelGeometry,
         placement: Placement,
         drillings: &'a [Drilling],
         profile: &'a dyn Fn(&BandingSpec) -> EdgeBandProfile,
+        cutter: &'a dyn Fn(ItemId) -> Option<Length>,
     ) -> Self {
-        Self { panel, geometry, placement, drillings, profile }
+        Self { panel, geometry, placement, drillings, profile, cutter }
     }
 }
 
@@ -592,6 +625,29 @@ impl HoleInputs {
     }
 }
 
+/// Which document a cached node belongs to.
+///
+/// The scene's own nodes are keyed by their id; a part document's nodes are keyed by the record that
+/// brings them and their own id, because two part documents may use the same numbers and one record
+/// is one mesh however many instances place it (ADR 0149). A catalogue record is the owner and not
+/// the instance, so two doors with the same hinge share the evaluation.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum CacheOwner {
+    /// The document the frame is drawing.
+    #[default]
+    Scene,
+    /// A catalogue record's part document.
+    Part(ItemId),
+}
+
+/// One node on its way into the cache: what it was derived from and what came out.
+struct Derived {
+    payload: Payload,
+    geometry: NodeGeometry,
+    holes: DerivedHoles,
+    hole_inputs: Option<HoleInputs>,
+}
+
 /// One cached node: the payload it was derived from, the mesh, the holes and the pass that last saw it.
 #[derive(Clone, Debug)]
 struct Entry {
@@ -616,7 +672,7 @@ struct Entry {
 /// mesh.
 #[derive(Debug, Default)]
 pub struct EvaluationCache {
-    nodes: HashMap<Id, Entry>,
+    nodes: HashMap<(CacheOwner, Id), Entry>,
     pass: u64,
 }
 
@@ -663,12 +719,12 @@ impl EvaluationCache {
     /// A node whose inputs did not change keeps the earlier revision, which is what "a rebuild
     /// touches only changed nodes" means in observable terms.
     pub fn built_at(&self, id: Id) -> Option<Revision> {
-        self.nodes.get(&id).map(|entry| entry.revision)
+        self.nodes.get(&(CacheOwner::Scene, id)).map(|entry| entry.revision)
     }
 
     /// The cached geometry of one node, without evaluating it.
     pub fn cached(&self, id: Id) -> Option<&NodeGeometry> {
-        self.nodes.get(&id).map(|entry| &entry.geometry)
+        self.nodes.get(&(CacheOwner::Scene, id)).map(|entry| &entry.geometry)
     }
 
     /// The holes one panel received in its last evaluation.
@@ -676,7 +732,7 @@ impl EvaluationCache {
     /// A node that is not a panel answers an empty set. The value is read by the panel card, the
     /// report, the drawing and the CNC program — one list, so they cannot disagree (ADR 0150).
     pub fn holes(&self, id: Id) -> Option<&DerivedHoles> {
-        self.nodes.get(&id).map(|entry| &entry.holes)
+        self.nodes.get(&(CacheOwner::Scene, id)).map(|entry| &entry.holes)
     }
 
     /// The revision that last derived one panel's holes.
@@ -684,7 +740,7 @@ impl EvaluationCache {
     /// A panel whose mesh was reused but whose holes were re-derived — a hinge that moved — keeps
     /// its old mesh revision and reports this one. A frame that derives nothing advances neither.
     pub fn holes_built_at(&self, id: Id) -> Option<Revision> {
-        self.nodes.get(&id).map(|entry| entry.holes_revision)
+        self.nodes.get(&(CacheOwner::Scene, id)).map(|entry| entry.holes_revision)
     }
 
     /// Evaluates one panel, reusing the cached mesh and holes when their inputs are unchanged.
@@ -701,9 +757,25 @@ impl EvaluationCache {
         kernel: &mut dyn SolidKernel,
         options: &TessOptions,
     ) -> Result<NodeGeometry, MeshError> {
+        self.panel_of(CacheOwner::Scene, revision, request, kernel, options)
+    }
+
+    /// Evaluates one panel of `owner` — the scene, or the part document of a catalogue record.
+    ///
+    /// A part document's panel is cached under its record, not the id alone: two part documents may
+    /// name the same node number, and one hinge's boards are one evaluation however many doors place
+    /// them (ADR 0149, O13).
+    pub fn panel_of(
+        &mut self,
+        owner: CacheOwner,
+        revision: Revision,
+        request: &PanelEval<'_>,
+        kernel: &mut dyn SolidKernel,
+        options: &TessOptions,
+    ) -> Result<NodeGeometry, MeshError> {
         let panel = request.panel;
         let geometry = request.geometry;
-        let id = panel.id();
+        let id = (owner, panel.id());
         let pass = self.pass;
 
         // The holes are a second derivation with a second key, so a moved hinge costs a clip and no
@@ -715,7 +787,7 @@ impl EvaluationCache {
 
         if let Some(entry) = self.nodes.get_mut(&id)
             && let Payload::Panel(inputs) = &entry.payload
-            && inputs.matches(panel, geometry, request.profile)
+            && inputs.matches(panel, geometry, request.profile, request.cutter)
         {
             entry.pass = pass;
             if let Some(holes) = holes {
@@ -730,8 +802,8 @@ impl EvaluationCache {
             Some(holes) => holes,
             None => self.nodes.get(&id).map(|entry| entry.holes.clone()).unwrap_or_default(),
         };
-        let inputs = PanelInputs::capture(panel, geometry, request.profile);
-        let parts = build_panel_parts_with(kernel, panel, geometry, request.profile)?;
+        let inputs = PanelInputs::capture(panel, geometry, request.profile, request.cutter);
+        let parts = build_panel_parts_with(kernel, panel, geometry, request.profile, request.cutter)?;
         let body = tessellate_panel(&*kernel, parts.body(), options)?;
         let body_bounds = body.local_bounds();
         let body_edges: Arc<[u32]> = mesh_edges(&body).into();
@@ -764,12 +836,15 @@ impl EvaluationCache {
             polylines: Vec::new(),
         };
         self.store(
-            id,
+            id.0,
+            id.1,
             revision,
-            Payload::Panel(Box::new(inputs)),
-            geometry.clone(),
-            holes,
-            Some(HoleInputs::capture(request)),
+            Derived {
+                payload: Payload::Panel(Box::new(inputs)),
+                geometry: geometry.clone(),
+                holes,
+                hole_inputs: Some(HoleInputs::capture(request)),
+            },
         );
         Ok(geometry)
     }
@@ -787,7 +862,19 @@ impl EvaluationCache {
         kernel: &mut dyn SolidKernel,
         options: &TessOptions,
     ) -> Result<NodeGeometry, MeshError> {
-        self.object_with(revision, object.id(), object.geometry(), kernel, options)
+        self.object_in(CacheOwner::Scene, revision, object, kernel, options)
+    }
+
+    /// Evaluates one object of `owner`, reusing its cached mesh while its payload is unchanged.
+    pub fn object_in(
+        &mut self,
+        owner: CacheOwner,
+        revision: Revision,
+        object: &Object,
+        kernel: &mut dyn SolidKernel,
+        options: &TessOptions,
+    ) -> Result<NodeGeometry, MeshError> {
+        self.object_with_in(owner, revision, object.id(), object.geometry(), kernel, options)
     }
 
     /// Evaluates one object's geometry, which the caller may have substituted.
@@ -808,6 +895,20 @@ impl EvaluationCache {
         kernel: &mut dyn SolidKernel,
         options: &TessOptions,
     ) -> Result<NodeGeometry, MeshError> {
+        self.object_with_in(CacheOwner::Scene, revision, id, geometry, kernel, options)
+    }
+
+    /// Evaluates one object's geometry of `owner`, which the caller may have substituted.
+    pub fn object_with_in(
+        &mut self,
+        owner: CacheOwner,
+        revision: Revision,
+        id: Id,
+        geometry: &model::Geometry,
+        kernel: &mut dyn SolidKernel,
+        options: &TessOptions,
+    ) -> Result<NodeGeometry, MeshError> {
+        let id = (owner, id);
         let pass = self.pass;
         if let Some(entry) = self.nodes.get_mut(&id) {
             let unchanged = match (&entry.payload, geometry) {
@@ -826,7 +927,7 @@ impl EvaluationCache {
 
         let (payload, evaluated) = match geometry {
             model::Geometry::Mesh(mesh) => {
-                let data = object_mesh(mesh)?;
+                let data = object_mesh(mesh.as_mesh())?;
                 (Payload::Mesh(mesh.clone()), solid_geometry(data))
             }
             model::Geometry::Constructive(constructive) => {
@@ -849,23 +950,28 @@ impl EvaluationCache {
                 (Payload::Contours(contours.clone()), NodeGeometry { polylines, ..NodeGeometry::default() })
             }
         };
-        self.store(id, revision, payload, evaluated.clone(), DerivedHoles::default(), None);
+        self.store(
+            id.0,
+            id.1,
+            revision,
+            Derived { payload, geometry: evaluated.clone(), holes: DerivedHoles::default(), hole_inputs: None },
+        );
         Ok(evaluated)
     }
 
     /// Stores one freshly derived node, tagged with the current pass.
-    fn store(
-        &mut self,
-        id: Id,
-        revision: Revision,
-        payload: Payload,
-        geometry: NodeGeometry,
-        holes: DerivedHoles,
-        hole_inputs: Option<HoleInputs>,
-    ) {
+    fn store(&mut self, owner: CacheOwner, id: Id, revision: Revision, derived: Derived) {
         self.nodes.insert(
-            id,
-            Entry { revision, payload, geometry, holes, hole_inputs, holes_revision: revision, pass: self.pass },
+            (owner, id),
+            Entry {
+                revision,
+                payload: derived.payload,
+                geometry: derived.geometry,
+                holes: derived.holes,
+                hole_inputs: derived.hole_inputs,
+                holes_revision: revision,
+                pass: self.pass,
+            },
         );
     }
 }
@@ -1391,7 +1497,7 @@ mod tests {
         let panel = Panel::new(Id::new(1).expect("id"), "Panel", size, None, millimetres(18), Placement::IDENTITY)
             .expect("valid panel");
         let geometry = panel.geometry_with_fallbacks().expect("resolved geometry");
-        let body = build_panel(&mut kernel, &panel, &geometry).expect("panel body");
+        let body = build_panel(&mut kernel, &panel, &geometry, &no_cutter).expect("panel body");
         let mesh = tessellate_panel(&kernel, body, &TessOptions::default()).expect("panel mesh");
 
         assert!(mesh.triangle_count() >= 12, "triangles: {}", mesh.triangle_count());
@@ -1415,9 +1521,14 @@ mod tests {
         EdgeBandProfile::from_spec(spec)
     }
 
+    /// No cutter is resolved: the mesh tests carry no milling.
+    fn no_cutter(_cutter: ItemId) -> Option<Length> {
+        None
+    }
+
     /// A request for one panel at the world origin, with no drilling object reaching it.
     fn plain<'a>(panel: &'a Panel, geometry: &'a PanelGeometry) -> PanelEval<'a> {
-        PanelEval::new(panel, geometry, Placement::IDENTITY, &[], &panel_profile)
+        PanelEval::new(panel, geometry, Placement::IDENTITY, &[], &panel_profile, &no_cutter)
     }
 
     fn band(material: u64, thickness: i64, width: i64) -> EdgeBanding {
@@ -1429,6 +1540,116 @@ mod tests {
             millimetres(width),
         )
         .expect("band")
+    }
+
+    #[test]
+    fn a_panel_is_rebuilt_when_the_park_changes_the_cutter_it_is_trimmed_by() {
+        // The document stores the cutter, not its radius, so the cache must remember the radius it
+        // derived with: a workshop that edits the bit's diameter changes the part without touching it.
+        let mut kernel = TruckKernel::new();
+        let mut cache = EvaluationCache::new();
+        let root = model::Container::new(Id::new(1).expect("id"), "Root", Placement::IDENTITY, Vec::new());
+        let mut project = model::Project::new(root).expect("project");
+        let root_id = project.root().id();
+        let cutter = ItemId::new(1, 202).expect("a cutter");
+        let panel_id = project
+            .add_panel(
+                root_id,
+                "Front",
+                PanelNominalSize::new(millimetres(700), millimetres(500)).expect("size"),
+                None,
+                millimetres(18),
+                Placement::IDENTITY,
+            )
+            .expect("panel");
+        project
+            .add_machining(
+                panel_id,
+                model::MachiningAnchor::face(model::FaceSide::A),
+                model::MachiningParams::Milling(model::Milling::new(cutter, Length::ZERO)),
+            )
+            .expect("a milling");
+        let panel = project.panel(panel_id).expect("panel").clone();
+        let geometry = panel.geometry_with_fallbacks().expect("geometry");
+
+        let three = |id: ItemId| (id == cutter).then(|| millimetres(3));
+        let six = |id: ItemId| (id == cutter).then(|| millimetres(6));
+        cache.start();
+        cache
+            .panel(
+                Revision::ZERO,
+                &PanelEval::new(&panel, &geometry, Placement::IDENTITY, &[], &panel_profile, &three),
+                &mut kernel,
+                &TessOptions::default(),
+            )
+            .expect("panel");
+        cache.finish();
+        assert_eq!(cache.built_at(panel.id()), Some(Revision::ZERO));
+
+        // The same document against the same radius is reused.
+        let later = Revision::ZERO.checked_next().expect("revision");
+        cache.start();
+        cache
+            .panel(
+                later,
+                &PanelEval::new(&panel, &geometry, Placement::IDENTITY, &[], &panel_profile, &three),
+                &mut kernel,
+                &TessOptions::default(),
+            )
+            .expect("panel");
+        cache.finish();
+        assert_eq!(cache.built_at(panel.id()), Some(Revision::ZERO), "an unchanged park rebuilds nothing");
+
+        // A 6 mm bit trims six millimetres off every side instead of three, so the panel is rebuilt.
+        let wider = later.checked_next().expect("revision");
+        cache.start();
+        cache
+            .panel(
+                wider,
+                &PanelEval::new(&panel, &geometry, Placement::IDENTITY, &[], &panel_profile, &six),
+                &mut kernel,
+                &TessOptions::default(),
+            )
+            .expect("panel");
+        cache.finish();
+        assert_eq!(cache.built_at(panel.id()), Some(wider), "a wider cutter rebuilds the panel");
+    }
+
+    #[test]
+    fn two_documents_hold_their_own_node_number_and_the_scene_reports_only_its_own() {
+        let mut kernel = TruckKernel::new();
+        let mut cache = EvaluationCache::new();
+        let panel = sample_panel();
+        let geometry = panel.geometry_with_fallbacks().expect("geometry");
+        let item = ItemId::new(2, 7).expect("an item");
+
+        // The scene's panel and a catalogue record's panel carry one number and are two nodes.
+        cache.start();
+        cache
+            .panel(Revision::ZERO, &plain(&panel, &geometry), &mut kernel, &TessOptions::default())
+            .expect("the scene's panel");
+        cache
+            .panel_of(
+                CacheOwner::Part(item),
+                Revision::ZERO,
+                &plain(&panel, &geometry),
+                &mut kernel,
+                &TessOptions::default(),
+            )
+            .expect("the record's panel");
+        cache.finish();
+        assert_eq!(cache.len(), 2, "one entry per document, not one per number");
+        assert_eq!(cache.built_at(panel.id()), Some(Revision::ZERO), "the scene answers its own node");
+        assert!(cache.cached(panel.id()).is_some());
+
+        // The record's entry is pruned with the rest when nothing visits it: a part no instance
+        // places this frame holds no mesh.
+        cache.start();
+        cache
+            .panel(Revision::ZERO, &plain(&panel, &geometry), &mut kernel, &TessOptions::default())
+            .expect("the scene's panel");
+        cache.finish();
+        assert_eq!(cache.len(), 1, "the record's entry left with the pass that visited it");
     }
 
     #[test]
@@ -1486,7 +1707,7 @@ mod tests {
         let first = cache
             .panel(
                 Revision::ZERO,
-                &PanelEval::new(&panel, &geometry, placement, &first_drillings, &panel_profile),
+                &PanelEval::new(&panel, &geometry, placement, &first_drillings, &panel_profile, &no_cutter),
                 &mut kernel,
                 &TessOptions::default(),
             )
@@ -1505,7 +1726,7 @@ mod tests {
         let second = cache
             .panel(
                 second_revision,
-                &PanelEval::new(&panel, &geometry, placement, &first_drillings, &panel_profile),
+                &PanelEval::new(&panel, &geometry, placement, &first_drillings, &panel_profile, &no_cutter),
                 &mut kernel,
                 &TessOptions::default(),
             )
@@ -1524,7 +1745,7 @@ mod tests {
         let third = cache
             .panel(
                 third_revision,
-                &PanelEval::new(&panel, &geometry, placement, &moved_drillings, &panel_profile),
+                &PanelEval::new(&panel, &geometry, placement, &moved_drillings, &panel_profile, &no_cutter),
                 &mut kernel,
                 &TessOptions::default(),
             )
@@ -1694,7 +1915,7 @@ mod tests {
     fn an_object_is_reused_until_its_payload_changes() {
         let cube = testkit::cube_mesh(millimetres(100));
         let object =
-            Object::new(Id::new(3).expect("id"), "Cube", Placement::IDENTITY, model::Geometry::Mesh(cube.clone()));
+            Object::new(Id::new(3).expect("id"), "Cube", Placement::IDENTITY, model::Geometry::mesh(cube.clone()));
         let mut cache = EvaluationCache::new();
         cache.start();
         let first = evaluated(&mut cache, Revision::ZERO, &object).expect("cube mesh");
@@ -1708,7 +1929,7 @@ mod tests {
         assert!(Arc::ptr_eq(first.body().expect("body"), second.body().expect("body")));
 
         let scaled = testkit::cube_mesh(millimetres(200));
-        let changed = Object::new(object.id(), "Cube", Placement::IDENTITY, model::Geometry::Mesh(scaled));
+        let changed = Object::new(object.id(), "Cube", Placement::IDENTITY, model::Geometry::mesh(scaled));
         cache.start();
         let third =
             evaluated(&mut cache, Revision::ZERO.checked_next().expect("revision"), &changed).expect("cube mesh");
@@ -1792,6 +2013,42 @@ mod tests {
         // A 50 x 50 square is taken through the slab: 100 x 100 x 18 less 50 x 50 x 18.
         let volume = mesh_volume(geometry.body().expect("a body"));
         assert!((volume - 135_000.0).abs() < 1.0, "volume was {volume}, expected 135000");
+    }
+
+    #[test]
+    fn a_body_whose_outline_has_a_hole_draws_the_frame_and_never_the_block() {
+        use model::{Constructive, Container, Path, Project};
+
+        // A 100 x 100 frame with a 40 x 40 opening, one extrusion and no step: the shape a maker
+        // pulls out of a drawing of two nested rings (G5).
+        let body = Constructive::extrude_profile(
+            Path::rectangle([Length::ZERO, Length::ZERO], [millimetres(100), millimetres(100)]).expect("a frame"),
+            vec![
+                Path::rectangle([millimetres(30), millimetres(30)], [millimetres(70), millimetres(70)])
+                    .expect("a hole"),
+            ],
+            millimetres(18),
+        )
+        .expect("a frame");
+        let root = Container::new(
+            Id::new(1).expect("id"),
+            "Root",
+            Placement::IDENTITY,
+            vec![Object::new(id(3), "Frame", Placement::IDENTITY, model::Geometry::Constructive(body.clone())).into()],
+        );
+        let project = Project::new(root).expect("a project");
+
+        let mut cache = EvaluationCache::new();
+        cache.start();
+        let geometry = evaluate_bodies(&mut cache, &project, id(3));
+        cache.finish();
+        let volume = mesh_volume(geometry.body().expect("the frame draws"));
+        assert!((volume - 151_200.0).abs() < 1.0, "the frame's material, opening taken out: {volume}");
+
+        // A collapse bakes through the analytic backend, which has no cap with a hole: it says so
+        // in words instead of baking the block the outline encloses.
+        let error = evaluate_constructive(&body).expect_err("no analytic cap for a hole");
+        assert!(error.to_string().contains("hole"), "the sentence names the hole: {error}");
     }
 
     #[test]
@@ -1913,7 +2170,7 @@ mod tests {
     #[test]
     fn a_cached_mesh_carries_the_box_it_was_measured_with() {
         let cube = testkit::cube_mesh(millimetres(100));
-        let object = Object::new(Id::new(3).expect("id"), "Cube", Placement::IDENTITY, model::Geometry::Mesh(cube));
+        let object = Object::new(Id::new(3).expect("id"), "Cube", Placement::IDENTITY, model::Geometry::mesh(cube));
         let mut cache = EvaluationCache::new();
         cache.start();
         let first = evaluated(&mut cache, Revision::ZERO, &object).expect("cube mesh");

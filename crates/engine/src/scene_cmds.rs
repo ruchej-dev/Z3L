@@ -6,14 +6,12 @@
 //!
 //! [ADR 0036]: ../docs/decisions/0036-cameras-and-lights-are-scene-objects.md
 
-use catalog::Directory;
-use geom::Contact;
 use model::{CameraLens, CameraProjection, Id, LightKind, LightNode, LightSize, LightSpec, Placement, Project};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::commands::{CommandError, CommandOutcome, CommandSpec};
+use crate::commands::{CommandError, CommandOutcome, CommandSpec, Deps};
 use crate::node_cmds::{parse, validate_name};
 use crate::session::Session;
 use text::Message;
@@ -49,12 +47,7 @@ fn camera_create_enabled(session: &Session, params: &Value) -> bool {
     session.project().is_container(params.parent) && !params.name.trim().is_empty() && params.projection.is_valid()
 }
 
-fn camera_create_run(
-    project: &mut Project,
-    _catalog: &Directory,
-    params: &Value,
-    _contact: &dyn Contact,
-) -> Result<CommandOutcome, CommandError> {
+fn camera_create_run(project: &mut Project, _deps: &Deps<'_>, params: &Value) -> Result<CommandOutcome, CommandError> {
     let params = parse::<CameraCreate>(params, CAMERA_CREATE_ID)?;
     validate_name(&params.name, CAMERA_CREATE_ID)?;
     let id = project.add_camera(params.parent, params.name, params.placement, params.projection)?;
@@ -102,12 +95,7 @@ fn light_create_enabled(session: &Session, params: &Value) -> bool {
         && valid_size(params.size)
 }
 
-fn light_create_run(
-    project: &mut Project,
-    _catalog: &Directory,
-    params: &Value,
-    _contact: &dyn Contact,
-) -> Result<CommandOutcome, CommandError> {
+fn light_create_run(project: &mut Project, _deps: &Deps<'_>, params: &Value) -> Result<CommandOutcome, CommandError> {
     let params = parse::<LightCreate>(params, LIGHT_CREATE_ID)?;
     validate_name(&params.name, LIGHT_CREATE_ID)?;
     if !valid_color(params.color) {
@@ -164,9 +152,8 @@ fn scene_active_camera_set_enabled(session: &Session, params: &Value) -> bool {
 
 fn scene_active_camera_set_run(
     project: &mut Project,
-    _catalog: &Directory,
+    _deps: &Deps<'_>,
     params: &Value,
-    _contact: &dyn Contact,
 ) -> Result<CommandOutcome, CommandError> {
     let params = parse::<SceneActiveCameraSet>(params, SCENE_ACTIVE_CAMERA_SET_ID)?;
     project.set_active_camera(params.camera)?;
@@ -206,9 +193,8 @@ fn camera_lens_set_enabled(session: &Session, params: &Value) -> bool {
 
 fn camera_lens_set_run(
     project: &mut Project,
-    _catalog: &Directory,
+    _deps: &Deps<'_>,
     params: &Value,
-    _contact: &dyn Contact,
 ) -> Result<CommandOutcome, CommandError> {
     let params = parse::<CameraLensSet>(params, CAMERA_LENS_SET_ID)?;
     if !lens_is_valid(params.lens) {
@@ -261,9 +247,8 @@ fn camera_projection_set_enabled(session: &Session, params: &Value) -> bool {
 
 fn camera_projection_set_run(
     project: &mut Project,
-    _catalog: &Directory,
+    _deps: &Deps<'_>,
     params: &Value,
-    _contact: &dyn Contact,
 ) -> Result<CommandOutcome, CommandError> {
     let params = parse::<CameraProjectionSet>(params, CAMERA_PROJECTION_SET_ID)?;
     project.set_camera_projection(params.camera, params.projection)?;
@@ -312,9 +297,8 @@ fn light_params_set_enabled(session: &Session, params: &Value) -> bool {
 
 fn light_params_set_run(
     project: &mut Project,
-    _catalog: &Directory,
+    _deps: &Deps<'_>,
     params: &Value,
-    _contact: &dyn Contact,
 ) -> Result<CommandOutcome, CommandError> {
     let params = parse::<LightParamsSet>(params, LIGHT_PARAMS_SET_ID)?;
     if !valid_color(params.color) {

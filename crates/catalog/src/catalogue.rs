@@ -1,0 +1,1270 @@
+//! The loaded directory: every registry row and every item, validated as one value.
+//!
+//! A reader holds one `Catalogue` of one revision and the shell swaps it whole (`§13`): there is no
+//! half-loaded directory, and a package that fails validation leaves the previous value in place.
+
+use std::collections::BTreeMap;
+
+use model::ItemId;
+use units::Length;
+
+use crate::error::CatalogError;
+use crate::external::ExternalSystemRegistry;
+use crate::family::FamilyRegistry;
+use crate::folder::FolderRegistry;
+use crate::item::NomenclatureItem;
+use crate::kind::{KindCode, KindRegistry};
+use crate::overlay::{OnHand, StockOverlay};
+use crate::property::{PropertyRegistry, PropertyType};
+use crate::rule::{AxisValue, RuleFamily, RuleOwner, RuleRegistry, RuleTable, RuleValue};
+use crate::rule::{ENGAGEMENT_FIELD, MIN_WALL_FIELD};
+use crate::set::SetRegistry;
+use crate::slug::Slug;
+use crate::unit::UnitRegistry;
+use crate::view::LAYOUT_RULE_SLUG;
+
+/// Every registry the connected packages declare, as one value.
+///
+/// The bundle exists so a caller cannot build a directory with six of the seven tables and find out
+/// at the first refusal: `Default` is an empty directory, and a package's rows are added to it
+/// (`§13`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Registries {
+    /// What a record is: its traits and the schema its card shows.
+    pub kinds: KindRegistry,
+    /// Every attribute a record may carry.
+    pub properties: PropertyRegistry,
+    /// The grouping records stand in for each other in.
+    pub families: FamilyRegistry,
+    /// The systems a foreign key names.
+    pub systems: ExternalSystemRegistry,
+    /// The property sets a kind composes its schema from (`§4.1`).
+    pub sets: SetRegistry,
+    /// What a measured value is read in (`§5.4`).
+    pub units: UnitRegistry,
+    /// Where a workshop files a record (`§4.2`).
+    pub folders: FolderRegistry,
+}
+
+/// Everything the connected packages declare, indexed for the queries consumers use.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Catalogue {
+    items: BTreeMap<ItemId, NomenclatureItem>,
+    /// The program's own plain boards, by id, when [`Catalogue::with_plain_boards`] installed them.
+    ///
+    /// They are not package rows: they are absent from [`Catalogue::items`], from the by-kind and
+    /// by-slug indexes and from [`Catalogue::len`], so nothing lists, prices, writes or exports them
+    /// as a record of the directory. A scene that names one still resolves it, because
+    /// [`Catalogue::item`] answers the two maps together (O36).
+    pub(crate) plain: BTreeMap<ItemId, NomenclatureItem>,
+    kinds: KindRegistry,
+    properties: PropertyRegistry,
+    families: FamilyRegistry,
+    systems: ExternalSystemRegistry,
+    sets: SetRegistry,
+    units: UnitRegistry,
+    folders: FolderRegistry,
+    rules: RuleRegistry,
+    by_kind: BTreeMap<KindCode, Vec<ItemId>>,
+    by_slug: BTreeMap<KindCode, BTreeMap<String, ItemId>>,
+    by_external: BTreeMap<(String, String), ItemId>,
+    by_family: BTreeMap<crate::family::FamilyCode, Vec<ItemId>>,
+    overlays: Vec<StockOverlay>,
+    on_hand: BTreeMap<ItemId, OnHand>,
+    pub(crate) currency: Option<crate::money::Currency>,
+}
+
+impl Catalogue {
+    /// Validates the rows and builds the indexes, refusing the first row that breaks a rule.
+    ///
+    /// The order is the checklist of `§16`: the sets name rows that exist, a property's unit exists,
+    /// a kind's schema is expanded from its sets, then each item against the registries, then a slug
+    /// two items claim inside one kind. Every refusal names the row, because a package arrives from a
+    /// supplier and a person has to find the line.
+    pub fn new(
+        items: impl IntoIterator<Item = NomenclatureItem>,
+        registries: Registries,
+    ) -> Result<Self, CatalogError> {
+        let Registries { properties, families, systems, sets, units, folders, .. } = registries.clone();
+        // A set names property rows the connected packages must declare, and a default it carries is
+        // a value of that row: a card that starts a record at a value the row refuses is a package
+        // mistake, not a person's.
+        for set in sets.iter() {
+            for entry in set.entries() {
+                let row = properties
+                    .get(entry.property())
+                    .ok_or(CatalogError::UnknownSetProperty { set: set.code(), property: entry.property() })?;
+                if let Some(default) = entry.default() {
+                    row.check(default).map_err(|reason| CatalogError::SetDefault {
+                        set: set.code(),
+                        property: entry.property(),
+                        reason,
+                    })?;
+                }
+            }
+        }
+        // A measured number names its unit by slug, and one no package declares is a value a reader
+        // cannot scale (`§5.4`).
+        for property in properties.iter() {
+            if let PropertyType::Number { unit, .. } = property.ty()
+                && units.by_slug(unit.as_str()).is_none()
+            {
+                return Err(CatalogError::UnknownUnit { property: property.code(), unit: unit.to_string() });
+            }
+        }
+        // A kind's schema is its own rows plus every cited set's, folded once here: no query walks a
+        // chain, and `accepts`/`required` keep answering the question a consumer asks (`§4.1`).
+        let kinds = registries.kinds.expanded(&sets)?;
+        let mut directory = Self { kinds, properties, families, systems, sets, units, folders, ..Self::default() };
+        for item in items {
+            let id = item.id();
+            if directory.items.contains_key(&id) {
+                return Err(CatalogError::DuplicateItem { id });
+            }
+            let kind = item.kind();
+            if let Some(other) = directory.by_slug.get(&kind).and_then(|slugs| slugs.get(item.slug().as_str())).copied()
+            {
+                return Err(CatalogError::DuplicateItemSlug { item: id, other, kind, slug: item.slug().to_string() });
+            }
+            directory.by_slug.entry(kind).or_default().insert(item.slug().to_string(), id);
+            directory.by_kind.entry(kind).or_default().push(id);
+            directory.items.insert(id, item);
+        }
+        // A family orders its members by rank, so two members of one family cannot hold one rank:
+        // a substitution would answer whichever came first in the file (`§6`).
+        let mut ranks: BTreeMap<(crate::family::FamilyCode, u16), ItemId> = BTreeMap::new();
+        for item in directory.items.values() {
+            if let (Some(family), Some(rank)) = (item.family(), item.rank())
+                && let Some(other) = ranks.insert((family, rank), item.id())
+            {
+                return Err(CatalogError::DuplicateRank { family, rank, item: item.id(), other });
+            }
+        }
+        let ids: Vec<ItemId> = directory.items.keys().copied().collect();
+        for id in ids {
+            let Some(item) = directory.items.get(&id).cloned() else {
+                continue;
+            };
+            item.check(&directory)?;
+            directory.index_external(&item)?;
+            if let Some(family) = item.family() {
+                directory.by_family.entry(family).or_default().push(item.id());
+            }
+        }
+        // A family read against a record that is not one of its members is a mistake in the package: the
+        // rank it would order by belongs to another family.
+        for family in directory.families.iter() {
+            if let Some(sample) = family.sample()
+                && !directory.items.get(&sample).is_some_and(|item| item.family() == Some(family.code()))
+            {
+                return Err(CatalogError::SampleNotMember { family: family.code(), sample });
+            }
+        }
+        for members in directory.by_family.values_mut() {
+            members.sort_by_key(|id| {
+                let Some(item) = directory.items.get(id) else {
+                    return (u16::MAX, *id);
+                };
+                (item.rank().unwrap_or(u16::MAX), *id)
+            });
+        }
+        // Prices outlive the rows that wrote them: the currency is the one every record agrees on, and
+        // a second one is a package mistake rather than a reader's guess (`§11`).
+        directory.currency = directory.declared_currency()?;
+        Ok(directory)
+    }
+
+    /// The record with `id`, when the connected packages carry it or the program ships it.
+    ///
+    /// A plain board is a record a scene may name, so it is answered here beside the directory's own
+    /// rows: a panel cut from it resolves, an order package names it, and a parts table reads its
+    /// name. It is still not one of [`Catalogue::items`], because it belongs to no package (O36).
+    pub fn item(&self, id: ItemId) -> Option<&NomenclatureItem> {
+        self.items.get(&id).or_else(|| self.plain.get(&id))
+    }
+
+    /// Every record of `kind`, in id order.
+    pub fn items_of_kind(&self, kind: KindCode) -> impl Iterator<Item = &NomenclatureItem> {
+        self.by_kind.get(&kind).into_iter().flatten().filter_map(|id| self.items.get(id))
+    }
+
+    /// The record of `kind` whose slug is `slug`, when one carries it.
+    pub fn item_by_slug(&self, kind: KindCode, slug: &str) -> Option<&NomenclatureItem> {
+        self.by_slug.get(&kind).and_then(|slugs| slugs.get(slug)).and_then(|id| self.items.get(id))
+    }
+
+    /// Every record the connected packages carry, in id order.
+    ///
+    /// The program's plain boards are not among them: they are not a package's rows, so a listing, a
+    /// price import and a package write never see one. [`Catalogue::plain_boards`] answers them.
+    pub fn items(&self) -> impl Iterator<Item = &NomenclatureItem> {
+        self.items.values()
+    }
+
+    /// The same directory with the program's plain boards beside its own records (O36).
+    ///
+    /// A plain board is offered for each material and thickness the connected packages can express:
+    /// the kind is read by its slug and the thickness by its own property, so a directory that names
+    /// neither carries no such board rather than a row whose kind it never declared. The set carries
+    /// no decor, price, stock or folder, so a board can never be sold, priced, ordered or written
+    /// into a package, and it lives in the reserved package
+    /// [`ItemId::BUILT_IN_PACKAGE`](model::ItemId::BUILT_IN_PACKAGE) no manifest may claim.
+    ///
+    /// Installing twice is installing once: a row already present is replaced by the same row.
+    #[must_use]
+    pub fn with_plain_boards(mut self) -> Self {
+        for row in crate::plain::PLAIN_BOARDS {
+            if let Some(item) = row.record(&self) {
+                self.plain.insert(item.id(), item);
+            }
+        }
+        self
+    }
+
+    /// The kind registry.
+    pub const fn kinds(&self) -> &KindRegistry {
+        &self.kinds
+    }
+
+    /// The property registry.
+    pub const fn properties(&self) -> &PropertyRegistry {
+        &self.properties
+    }
+
+    /// The family registry.
+    pub const fn families(&self) -> &FamilyRegistry {
+        &self.families
+    }
+
+    /// The property set registry.
+    pub const fn sets(&self) -> &SetRegistry {
+        &self.sets
+    }
+
+    /// The unit registry.
+    pub const fn units(&self) -> &UnitRegistry {
+        &self.units
+    }
+
+    /// The folder tree.
+    pub const fn folders(&self) -> &FolderRegistry {
+        &self.folders
+    }
+
+    /// The overlays whose counts the directory carries, in name order.
+    pub fn overlays(&self) -> &[StockOverlay] {
+        &self.overlays
+    }
+
+    /// How many of `id` are on hand, with the overlay that measured it.
+    ///
+    /// A record with no overlay answers `None` and not a zero: a workshop may know a material it does
+    /// not stock, and a zero is a count somebody measured.
+    pub fn on_hand(&self, id: ItemId) -> Option<&OnHand> {
+        self.on_hand.get(&id)
+    }
+
+    /// The same directory with the stock overlays a package carries, refusing a record counted twice.
+    ///
+    /// Stock is an overlay and not a property (`§11`): it resolves beside the records, it survives a
+    /// record being absent, and removing the file leaves every other query answering as before.
+    pub fn with_overlays(mut self, overlays: impl IntoIterator<Item = StockOverlay>) -> Result<Self, CatalogError> {
+        let mut counted: BTreeMap<ItemId, OnHand> = BTreeMap::new();
+        let mut names: BTreeMap<ItemId, String> = BTreeMap::new();
+        let mut held: Vec<StockOverlay> = Vec::new();
+        for overlay in overlays {
+            for (id, count) in overlay.rows() {
+                if let Some(other) = names.get(&id) {
+                    return Err(CatalogError::StockClaimed {
+                        item: id,
+                        overlay: overlay.name().to_owned(),
+                        other: other.clone(),
+                    });
+                }
+                names.insert(id, overlay.name().to_owned());
+                counted.insert(id, OnHand::of(&overlay, count));
+            }
+            held.push(overlay);
+        }
+        held.sort_by(|left, right| left.name().cmp(right.name()));
+        self.overlays = held;
+        self.on_hand = counted;
+        Ok(self)
+    }
+
+    /// The rule tables the connected packages declare.
+    pub const fn rules(&self) -> &RuleRegistry {
+        &self.rules
+    }
+
+    /// The rule table with `id`, when a package declares it.
+    pub fn rule(&self, id: &str) -> Option<&RuleTable> {
+        self.rules.get(id)
+    }
+
+    /// The table that answers `rule` for `item`, walked down the owner chain (`§5`).
+    ///
+    /// The item's own table answers first, the prototype's next, the workshop standard's last. The
+    /// prototype step answers nothing while no prototype record exists; a table may already name
+    /// its prototype, so the chain needs no change when one does (Q1, Q2).
+    pub fn rule_for(
+        &self,
+        rule: &Slug,
+        family: RuleFamily,
+        item: ItemId,
+        prototype: Option<&Slug>,
+    ) -> Option<&RuleTable> {
+        if let Some(table) = self.rules.of(rule, family, &RuleOwner::Item(item)) {
+            return Some(table);
+        }
+        if let Some(prototype) = prototype
+            && let Some(table) = self.rules.of(rule, family, &RuleOwner::Prototype(prototype.clone()))
+        {
+            return Some(table);
+        }
+        self.rules.of(rule, family, &RuleOwner::Standard)
+    }
+
+    /// The positions of a fastener run on a host panel `thickness` thick, across a stretch `span` long.
+    ///
+    /// The record names its layout rule and the chain answers whose numbers apply, so a workshop's
+    /// table replaces the shipped pitch with no change to the record (`docs/domain/fasteners.md`
+    /// §2, ADR 0260). The table's own axis picks the cell and its pattern yields the row.
+    ///
+    /// `None` is a record that is not a fastener, names no rule, names one nobody declares, or a
+    /// thickness outside the table's grid: a caller that reports a count says nothing rather than
+    /// guessing one (§4.5 — a number nobody derived is worse than an absent line).
+    pub fn fastener_positions(&self, item: ItemId, thickness: Length, span: Length) -> Option<Vec<Length>> {
+        let cell = self.fastener_cell(item, thickness)?;
+        let field = Slug::new(RuleFamily::Fastener.pattern_field()?).ok()?;
+        match cell.value(&field)? {
+            RuleValue::Positions(pattern) => Some(pattern.positions(span)),
+            _ => None,
+        }
+    }
+
+    /// The least wall the record's own rule leaves beside one of its bores on a host `thickness` thick.
+    ///
+    /// The number is the workshop's, carried by the same table the pattern comes from, so a package
+    /// that drills deeper above and below its boards says so once (ADR 0260, `fasteners.md` §4).
+    pub fn fastener_wall(&self, item: ItemId, thickness: Length) -> Option<Length> {
+        self.fastener_number(item, thickness, MIN_WALL_FIELD)
+    }
+
+    /// How deep the record bites into the panel behind the host it is drilled into.
+    ///
+    /// A fastener's own record says how long it is; this says how much of the panel behind it that
+    /// length may reach, which is the workshop's habit and not the article's (ADR 0260,
+    /// `fasteners.md` §4).
+    pub fn fastener_engagement(&self, item: ItemId, thickness: Length) -> Option<Length> {
+        self.fastener_number(item, thickness, ENGAGEMENT_FIELD)
+    }
+
+    /// One length a fastener's rule answers by name for a host `thickness` thick.
+    fn fastener_number(&self, item: ItemId, thickness: Length, field: &str) -> Option<Length> {
+        let cell = self.fastener_cell(item, thickness)?;
+        match cell.value(&Slug::new(field).ok()?)? {
+            RuleValue::Length(value) => Some(*value),
+            _ => None,
+        }
+    }
+
+    /// The cell a fastener's rule answers for a host `thickness` thick.
+    ///
+    /// The record names its layout rule and the chain answers whose numbers apply, so a workshop's
+    /// table replaces the shipped pitch, wall and bite with no change to the record (ADR 0260).
+    fn fastener_cell(&self, item: ItemId, thickness: Length) -> Option<&crate::rule::RuleCell> {
+        let family = RuleFamily::Fastener;
+        let record = self.item(item)?;
+        let rule = Slug::new(self.text(record, LAYOUT_RULE_SLUG)?).ok()?;
+        let table = self.rule_for(&rule, family, item, None)?;
+        let axis = Slug::new(family.key_axis()?).ok()?;
+        table.apply(&BTreeMap::from([(axis, AxisValue::Length(thickness))])).ok()
+    }
+
+    /// The same directory with the rule tables a package carries, refusing one that names a record
+    /// the directory does not hold.
+    ///
+    /// A table is checked for its shape in [`RuleTable::new`]; this is the first point that holds a
+    /// table and the records it names together, so an item reference is checked here once instead of
+    /// at every lookup.
+    pub fn with_rules(mut self, tables: impl IntoIterator<Item = RuleTable>) -> Result<Self, CatalogError> {
+        let rules = RuleRegistry::new(tables)?;
+        for table in rules.iter() {
+            let id = table.id().to_string();
+            if let RuleOwner::Item(item) = table.owner()
+                && self.item(*item).is_none()
+            {
+                return Err(CatalogError::RuleUnknownOwner { table: id, item: *item });
+            }
+            for cell in table.cells() {
+                for (field, value) in cell.values() {
+                    if let RuleValue::Item(item) = value
+                        && self.item(*item).is_none()
+                    {
+                        return Err(CatalogError::RuleUnknownItem {
+                            table: id.clone(),
+                            field: field.to_string(),
+                            item: *item,
+                        });
+                    }
+                }
+            }
+        }
+        self.rules = rules;
+        Ok(self)
+    }
+
+    /// The registry of the foreign systems an item's keys name.
+    pub const fn systems(&self) -> &ExternalSystemRegistry {
+        &self.systems
+    }
+
+    /// The records of `family`, nearest the reference sample first.
+    ///
+    /// Ordered by rank and then by id, so a substitution that walks the list is stable across two
+    /// loads of one directory: a file written in another order still answers the same member (`§10`).
+    pub fn family_members(&self, family: crate::family::FamilyCode) -> impl Iterator<Item = &NomenclatureItem> {
+        self.by_family.get(&family).into_iter().flatten().filter_map(|id| self.items.get(id))
+    }
+
+    /// How many records the family holds.
+    pub fn family_size(&self, family: crate::family::FamilyCode) -> usize {
+        self.by_family.get(&family).map_or(0, Vec::len)
+    }
+
+    /// The record a foreign system knows by `key`, when one claims it.
+    ///
+    /// An import matches its columns through this and never by a record's name (`§5.3`).
+    pub fn by_external(&self, system: &str, key: &str) -> Option<&NomenclatureItem> {
+        let id = self.by_external.get(&(system.to_owned(), key.to_owned()))?;
+        self.items.get(id)
+    }
+
+    /// Files one record's foreign keys under the pair an import asks by, refusing a pair two claim.
+    fn index_external(&mut self, item: &NomenclatureItem) -> Result<(), CatalogError> {
+        for external in item.external() {
+            let pair = (external.system.as_str().to_owned(), external.key.clone());
+            if let Some(other) = self.by_external.get(&pair) {
+                return Err(CatalogError::ExternalKeyClaimed {
+                    item: item.id(),
+                    other: *other,
+                    system: pair.0,
+                    key: pair.1,
+                });
+            }
+            self.by_external.insert(pair, item.id());
+        }
+        Ok(())
+    }
+
+    /// The currency the directory's prices are written in, when any record is priced.
+    pub const fn currency(&self) -> Option<&crate::money::Currency> {
+        self.currency.as_ref()
+    }
+
+    /// Reads the one currency the priced records agree on, refusing a directory priced in two.
+    fn declared_currency(&self) -> Result<Option<crate::money::Currency>, CatalogError> {
+        let mut found: Option<(ItemId, &crate::money::Currency)> = None;
+        for item in self.items.values() {
+            for value in item.props().values() {
+                let crate::property::PropertyValue::Money(price) = value else {
+                    continue;
+                };
+                match found {
+                    Some((other, other_currency)) if other_currency != price.currency() => {
+                        return Err(CatalogError::MixedCurrency {
+                            item: item.id(),
+                            currency: price.currency().code().to_owned(),
+                            other,
+                            other_currency: other_currency.code().to_owned(),
+                        });
+                    }
+                    Some(_) => {}
+                    None => found = Some((item.id(), price.currency())),
+                }
+            }
+        }
+        Ok(found.map(|(_, currency)| currency.clone()))
+    }
+
+    /// How many records the directory carries.
+    pub fn len(&self) -> usize {
+        self.items.len()
+    }
+
+    /// Whether no package carries a record.
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::expect_used)]
+
+    use std::collections::BTreeMap;
+
+    use units::Length;
+
+    use super::*;
+    use crate::external::ExternalSystemRegistry;
+    use crate::family::{Family, FamilyCode};
+    use crate::kind::{Kind, Trait};
+    use crate::money::{Currency, Money};
+    use crate::price::Price;
+    use crate::property::{Property, PropertyCode, PropertyType, PropertyValue};
+    use crate::rule::{
+        AxisDomain, AxisKey, AxisType, AxisValue, FieldType, RuleAxis, RuleCell, RuleFamily, RuleField, RuleOwner,
+        RuleTable, RuleTableParts, RuleValue,
+    };
+    use crate::slug::Slug;
+
+    fn id(package: u32, serial: u32) -> ItemId {
+        ItemId::new(package, serial).expect("a non-zero item id")
+    }
+
+    fn kind() -> Kind {
+        Kind::new(
+            KindCode::new(1).expect("a kind code"),
+            Slug::new("sheet-material").expect("a slug"),
+            "Sheet material",
+            [PropertyCode::new(1).expect("a property code")],
+            [PropertyCode::new(1).expect("a property code")],
+            [Trait::Sheet, Trait::Nestable],
+        )
+        .expect("a kind")
+    }
+
+    fn thickness() -> Property {
+        Property::new(
+            PropertyCode::new(1).expect("a property code"),
+            Slug::new("thickness").expect("a slug"),
+            "Thickness",
+            PropertyType::Length { min: Length::from_micrometres(1_000), max: Length::from_micrometres(60_000) },
+        )
+        .expect("a property")
+    }
+
+    fn board(serial: u32, name: &str, slug: &str) -> NomenclatureItem {
+        let props = BTreeMap::from([(
+            PropertyCode::new(1).expect("a property code"),
+            PropertyValue::Length(Length::from_micrometres(18_000)),
+        )]);
+        NomenclatureItem::new(
+            id(712, serial),
+            KindCode::new(1).expect("a kind code"),
+            name,
+            Slug::new(slug).expect("a slug"),
+            props,
+        )
+        .expect("an item")
+    }
+
+    fn directory(items: impl IntoIterator<Item = NomenclatureItem>) -> Result<Catalogue, CatalogError> {
+        directory_with(items, ExternalSystemRegistry::default())
+    }
+
+    fn directory_with(
+        items: impl IntoIterator<Item = NomenclatureItem>,
+        systems: ExternalSystemRegistry,
+    ) -> Result<Catalogue, CatalogError> {
+        Catalogue::new(
+            items,
+            Registries {
+                kinds: KindRegistry::new([kind()]).expect("one kind"),
+                properties: PropertyRegistry::new([thickness()]).expect("one property"),
+                families: FamilyRegistry::new([Family::new(
+                    FamilyCode::new(1).expect("a family code"),
+                    Slug::new("oak").expect("a slug"),
+                    "Oak",
+                )
+                .expect("a family")])
+                .expect("one family"),
+                systems,
+                ..Registries::default()
+            },
+        )
+    }
+
+    fn system(text: &str) -> crate::item::ExternalSystemId {
+        crate::item::ExternalSystemId::new(text).expect("a system id")
+    }
+
+    fn declared_systems() -> ExternalSystemRegistry {
+        ExternalSystemRegistry::new([crate::external::ExternalSystem::new(system("erp"), "ERP").expect("a row")])
+            .expect("one system")
+    }
+
+    /// A table of one cell, answering the board it names (or `id(712, 34)` when it names none).
+    fn rule(id_text: &str, owner: RuleOwner, plate: Option<ItemId>) -> RuleTable {
+        let thickness = Length::from_micrometres(18_000);
+        let field = Slug::new("plate").expect("a slug");
+        RuleTable::new(RuleTableParts {
+            id: Slug::new(id_text).expect("a slug"),
+            label: format!("Table {id_text}"),
+            family: RuleFamily::Hardware,
+            rule: Slug::new("cup-hinge").expect("a slug"),
+            owner,
+            axes: vec![RuleAxis::of(
+                Slug::new("thickness").expect("a slug"),
+                AxisType::Length,
+                AxisDomain::Values(vec![AxisValue::Length(thickness)]),
+            )],
+            fields: vec![RuleField::new(field.clone(), FieldType::Item, true)],
+            cells: vec![RuleCell::new(
+                [AxisKey::point(AxisValue::Length(thickness))],
+                [(field, RuleValue::Item(plate.unwrap_or_else(|| id(712, 34))))],
+            )],
+        })
+        .expect("a complete table")
+    }
+
+    #[test]
+    fn a_fastener_run_is_derived_from_the_record_s_rule_and_the_host_s_thickness() {
+        // The record names the rule and nothing of the rule's numbers, so the derivation is the
+        // chain plus the host: the starter's confirmat on an 18 mm side is a 32 mm row, 37 mm in
+        // (O35, `docs/domain/fasteners.md` §2).
+        let directory = crate::starter::default_catalogue().expect("the starter package");
+        let confirmat = id(crate::starter::STARTER_PACKAGE, 302);
+        let millimetres = |value: i64| Length::from_micrometres(value * 1_000);
+        let positions = directory
+            .fastener_positions(confirmat, millimetres(18), millimetres(200))
+            .expect("the 18 mm cell of the record's rule");
+        let widths: Vec<i64> = positions.iter().map(|position| position.micrometres() / 1_000).collect();
+        assert_eq!(widths, vec![37, 69, 101, 133, 165], "37 mm in, a 32 mm pitch, 32 mm kept from the far edge");
+        assert!(
+            directory.fastener_positions(confirmat, millimetres(12), millimetres(200)).is_none(),
+            "a 12 mm board is off the table's grid"
+        );
+    }
+
+    #[test]
+    fn a_fastener_table_without_its_family_s_results_is_refused_by_name() {
+        let thickness = Length::from_micrometres(18_000);
+        let field = Slug::new("length").expect("a slug");
+        let refusal = RuleTable::new(RuleTableParts {
+            id: Slug::new("no-pattern").expect("a slug"),
+            label: "A row without a pattern".to_owned(),
+            family: RuleFamily::Fastener,
+            rule: Slug::new("side-panel-pattern").expect("a slug"),
+            owner: RuleOwner::Standard,
+            axes: vec![RuleAxis::of(
+                Slug::new("thickness").expect("a slug"),
+                AxisType::Length,
+                AxisDomain::Values(vec![AxisValue::Length(thickness)]),
+            )],
+            fields: vec![RuleField::new(field.clone(), FieldType::Length, true)],
+            cells: vec![RuleCell::new(
+                [AxisKey::point(AxisValue::Length(thickness))],
+                [(field, RuleValue::Length(thickness))],
+            )],
+        })
+        .expect_err("a fastener table answers a pattern or it is not one");
+        let sentence = refusal.to_string();
+        assert!(sentence.contains("pattern") && sentence.contains("fastener pattern"), "{sentence}");
+    }
+
+    #[test]
+    fn a_rule_that_names_a_record_the_directory_lacks_is_refused() {
+        let refusal = directory([board(34, "White melamine", "white")])
+            .expect("a directory")
+            .with_rules([rule("orphan", RuleOwner::Standard, Some(id(712, 99)))])
+            .expect_err("no package carries 712-99");
+        let sentence = refusal.to_string();
+        assert!(sentence.contains("712-99") && sentence.contains("orphan"), "{sentence}");
+    }
+
+    #[test]
+    fn a_rule_belonging_to_a_record_the_directory_lacks_is_refused() {
+        let refusal = directory([board(34, "White melamine", "white")])
+            .expect("a directory")
+            .with_rules([rule("orphan", RuleOwner::Item(id(712, 99)), None)])
+            .expect_err("the owner is absent");
+        let sentence = refusal.to_string();
+        assert!(sentence.contains("belongs to item `712-99`"), "{sentence}");
+    }
+
+    #[test]
+    fn the_item_s_table_answers_before_the_prototype_s_and_the_standard_s() {
+        let owner = id(712, 34);
+        let prototype = Slug::new("wardrobe").expect("a slug");
+        let rule_name = Slug::new("cup-hinge").expect("a slug");
+        let directory = directory([board(34, "White melamine", "white")])
+            .expect("a directory")
+            .with_rules([
+                rule("standard", RuleOwner::Standard, None),
+                rule("prototype", RuleOwner::Prototype(prototype.clone()), None),
+                rule("item", RuleOwner::Item(owner), None),
+            ])
+            .expect("three owners, one rule");
+        let answer = |item: ItemId, prototype: Option<&Slug>| {
+            directory.rule_for(&rule_name, RuleFamily::Hardware, item, prototype).map(|table| table.id().to_string())
+        };
+        assert_eq!(answer(owner, Some(&prototype)).as_deref(), Some("item"), "the record's own table wins");
+        assert_eq!(answer(id(712, 35), Some(&prototype)).as_deref(), Some("prototype"), "then the prototype's");
+        assert_eq!(answer(id(712, 35), None).as_deref(), Some("standard"), "and the standard is the fallback");
+    }
+
+    #[test]
+    fn a_record_is_found_by_id_by_kind_and_by_slug() {
+        let directory = directory([board(34, "White melamine", "chipboard-18-white")]).expect("a directory");
+        let item = directory.item(id(712, 34)).expect("the record");
+        assert_eq!(item.name(), "White melamine");
+
+        let kind = KindCode::new(1).expect("a kind code");
+        assert_eq!(directory.items_of_kind(kind).count(), 1);
+        assert_eq!(directory.item_by_slug(kind, "chipboard-18-white").map(NomenclatureItem::id), Some(id(712, 34)));
+        assert!(directory.item(id(712, 35)).is_none());
+        assert!(directory.item_by_slug(kind, "chipboard-18-oak").is_none());
+        assert_eq!(directory.len(), 1);
+    }
+
+    #[test]
+    fn a_missing_required_property_names_the_item_and_the_row() {
+        let bare = NomenclatureItem::new(
+            id(712, 34),
+            KindCode::new(1).expect("a kind code"),
+            "White melamine",
+            Slug::new("white").expect("a slug"),
+            BTreeMap::new(),
+        )
+        .expect("an item");
+        let refusal = directory([bare]).expect_err("a sheet without a thickness");
+        let sentence = refusal.to_string();
+        assert!(
+            sentence.contains("712-34") && sentence.contains("`1`"),
+            "the item and the property are named: {sentence}"
+        );
+    }
+
+    #[test]
+    fn a_value_outside_its_range_is_refused_with_the_item_and_the_property() {
+        let props = BTreeMap::from([(
+            PropertyCode::new(1).expect("a property code"),
+            PropertyValue::Length(Length::from_micrometres(200_000)),
+        )]);
+        let too_thick = NomenclatureItem::new(
+            id(712, 34),
+            KindCode::new(1).expect("a kind code"),
+            "Fat board",
+            Slug::new("fat").expect("a slug"),
+            props,
+        )
+        .expect("an item");
+        let refusal = directory([too_thick]).expect_err("200 mm is not a board");
+        let sentence = refusal.to_string();
+        assert!(sentence.contains("712-34") && sentence.contains("200 mm"), "{sentence}");
+    }
+
+    #[test]
+    fn an_item_id_and_a_slug_inside_one_kind_are_claimed_once() {
+        let refusal = directory([board(34, "One", "white"), board(34, "Two", "oak")]).expect_err("one id, one record");
+        assert!(refusal.to_string().contains("declared twice"), "{refusal}");
+
+        let refusal = directory([board(34, "One", "white"), board(35, "Two", "white")]).expect_err("one slug per kind");
+        let sentence = refusal.to_string();
+        assert!(sentence.contains("712-35") && sentence.contains("712-34"), "both records are named: {sentence}");
+    }
+
+    #[test]
+    fn an_unknown_kind_is_refused_before_its_properties_are_read() {
+        let item = NomenclatureItem::new(
+            id(712, 34),
+            KindCode::new(9).expect("a kind code"),
+            "Mystery",
+            Slug::new("mystery").expect("a slug"),
+            BTreeMap::new(),
+        )
+        .expect("an item");
+        let refusal = directory([item]).expect_err("no package declares kind 9");
+        assert!(refusal.to_string().contains("kind `9`"), "{refusal}");
+    }
+
+    /// A kind priced by the sheet, with one price row.
+    fn priced_kind(traits: impl IntoIterator<Item = Trait>) -> Kind {
+        Kind::new(
+            KindCode::new(2).expect("a kind code"),
+            Slug::new("sheet-material-priced").expect("a slug"),
+            "Sheet material",
+            [PropertyCode::new(2).expect("a property code")],
+            [],
+            traits,
+        )
+        .expect("a kind")
+    }
+
+    fn price_row() -> Property {
+        Property::new(
+            PropertyCode::new(2).expect("a property code"),
+            Slug::new("price").expect("a slug"),
+            "Price",
+            PropertyType::Money,
+        )
+        .expect("a property")
+    }
+
+    fn priced(serial: u32, currency: &str) -> NomenclatureItem {
+        let currency = Currency::new(currency, 100).expect("a currency");
+        let props = BTreeMap::from([(
+            PropertyCode::new(2).expect("a property code"),
+            PropertyValue::Money(Price::typed(Money::from_minor(320_000), currency)),
+        )]);
+        NomenclatureItem::new(
+            id(712, serial),
+            KindCode::new(2).expect("a kind code"),
+            "Oak veneered chipboard",
+            Slug::new(format!("priced-{serial}")).expect("a slug"),
+            props,
+        )
+        .expect("an item")
+    }
+
+    fn priced_directory(
+        items: impl IntoIterator<Item = NomenclatureItem>,
+        kind: Kind,
+    ) -> Result<Catalogue, CatalogError> {
+        Catalogue::new(
+            items,
+            Registries {
+                kinds: KindRegistry::new([kind]).expect("one kind"),
+                properties: PropertyRegistry::new([price_row()]).expect("one property"),
+                ..Registries::default()
+            },
+        )
+    }
+
+    #[test]
+    fn a_priced_record_needs_a_kind_that_says_what_one_price_buys() {
+        // The unit is a trait, so a price on a kind with none can never be read: the load refuses it
+        // instead of leaving a consumer to guess.
+        let refusal = priced_directory([priced(34, "EUR")], priced_kind([Trait::Sheet]))
+            .expect_err("the kind names no price unit");
+        let sentence = refusal.to_string();
+        assert!(sentence.contains("712-34") && sentence.contains("no price unit"), "{sentence}");
+    }
+
+    #[test]
+    fn a_directory_is_priced_in_one_currency_and_a_second_one_names_both_records() {
+        let directory = priced_directory([priced(34, "EUR")], priced_kind([Trait::PriceSheet])).expect("one currency");
+        assert_eq!(
+            directory.currency().map(Currency::code),
+            Some("EUR"),
+            "the directory reads the money its records carry"
+        );
+
+        let refusal = priced_directory([priced(34, "EUR"), priced(35, "RUB")], priced_kind([Trait::PriceSheet]))
+            .expect_err("one directory, one money");
+        let sentence = refusal.to_string();
+        assert!(sentence.contains("712-35") && sentence.contains("712-34"), "both records are named: {sentence}");
+        assert!(sentence.contains("EUR") && sentence.contains("RUB"), "and both currencies: {sentence}");
+    }
+
+    /// A family registry with one `oak` family, optionally read against `sample`.
+    fn oak_family(sample: Option<ItemId>) -> FamilyRegistry {
+        let row = Family::new(FamilyCode::new(1).expect("a family code"), Slug::new("oak").expect("a slug"), "Oak")
+            .expect("a family");
+        let row = match sample {
+            Some(sample) => row.sampled(sample),
+            None => row,
+        };
+        FamilyRegistry::new([row]).expect("one family")
+    }
+
+    fn ranked(serial: u32, rank: Option<u16>) -> NomenclatureItem {
+        board(serial, "White melamine", &format!("white-{serial}"))
+            .in_family(FamilyCode::new(1).expect("a family code"), rank)
+    }
+
+    #[test]
+    fn a_family_orders_its_members_by_rank_and_then_by_id() {
+        let directory = Catalogue::new(
+            [ranked(35, Some(2)), ranked(34, None), ranked(36, Some(1))],
+            Registries {
+                kinds: KindRegistry::new([kind()]).expect("one kind"),
+                properties: PropertyRegistry::new([thickness()]).expect("one property"),
+                families: oak_family(None),
+                ..Registries::default()
+            },
+        )
+        .expect("a directory");
+        let family = FamilyCode::new(1).expect("a family code");
+        let order: Vec<ItemId> = directory.family_members(family).map(NomenclatureItem::id).collect();
+        assert_eq!(order, vec![id(712, 36), id(712, 35), id(712, 34)], "rank one, rank two, then the unranked");
+        assert_eq!(directory.family_size(family), 3);
+        assert_eq!(directory.family_members(FamilyCode::new(2).expect("a code")).count(), 0);
+    }
+
+    #[test]
+    fn two_members_of_one_family_cannot_hold_one_rank() {
+        let refusal = Catalogue::new(
+            [ranked(34, Some(1)), ranked(35, Some(1))],
+            Registries {
+                kinds: KindRegistry::new([kind()]).expect("one kind"),
+                properties: PropertyRegistry::new([thickness()]).expect("one property"),
+                families: oak_family(None),
+                ..Registries::default()
+            },
+        )
+        .expect_err("a family ranks each member once");
+        let sentence = refusal.to_string();
+        assert!(
+            sentence.contains("712-35") && sentence.contains("712-34") && sentence.contains("rank 1"),
+            "{sentence}"
+        );
+    }
+
+    #[test]
+    fn a_family_read_against_a_record_of_another_family_is_refused() {
+        let refusal = Catalogue::new(
+            [ranked(34, Some(1))],
+            Registries {
+                kinds: KindRegistry::new([kind()]).expect("one kind"),
+                properties: PropertyRegistry::new([thickness()]).expect("one property"),
+                families: oak_family(Some(id(712, 99))),
+                ..Registries::default()
+            },
+        )
+        .expect_err("712-99 is not an oak member");
+        assert!(refusal.to_string().contains("712-99"), "{refusal}");
+    }
+
+    #[test]
+    fn a_foreign_key_reads_its_record_and_an_undeclared_system_is_refused() {
+        let key = crate::item::ExternalKey::new(system("erp"), "A-1200").expect("a key");
+        let anchored = board(34, "White melamine", "white").with_external(key).expect("a key");
+        let directory = directory_with([anchored], declared_systems()).expect("a directory");
+        assert_eq!(directory.by_external("erp", "A-1200").map(NomenclatureItem::id), Some(id(712, 34)));
+        assert!(directory.by_external("erp", "A-1201").is_none(), "nothing is matched by name");
+
+        // A system is a registry row: a key written with a word nobody declared is refused, so `1C`
+        // and `1с` cannot become two worlds for one supplier.
+        let stranger = crate::item::ExternalKey::new(system("1c"), "K-1").expect("a key");
+        let stray = board(35, "Oak", "oak").with_external(stranger).expect("a key");
+        let refusal = directory_with([stray], declared_systems()).expect_err("no package declares `1c`");
+        let sentence = refusal.to_string();
+        assert!(sentence.contains("`1c`") && sentence.contains("712-35"), "{sentence}");
+    }
+
+    #[test]
+    fn two_records_claiming_one_foreign_key_are_refused() {
+        let key = || crate::item::ExternalKey::new(system("erp"), "A-1200").expect("a key");
+        let first = board(34, "White melamine", "white").with_external(key()).expect("a key");
+        let second = board(35, "Oak", "oak").with_external(key()).expect("a key");
+        let refusal = directory_with([first, second], declared_systems()).expect_err("one key, one record");
+        let sentence = refusal.to_string();
+        assert!(
+            sentence.contains("712-35") && sentence.contains("712-34") && sentence.contains("A-1200"),
+            "{sentence}"
+        );
+    }
+
+    #[test]
+    fn a_reference_must_resolve_to_a_record_of_the_directory() {
+        let property = Property::new(
+            PropertyCode::new(2).expect("a property code"),
+            Slug::new("plug").expect("a slug"),
+            "Plug",
+            PropertyType::Ref,
+        )
+        .expect("a property");
+        let kind = Kind::new(
+            KindCode::new(2).expect("a kind code"),
+            Slug::new("fastener").expect("a slug"),
+            "Fastener",
+            [PropertyCode::new(2).expect("a property code")],
+            [],
+            [Trait::Piece],
+        )
+        .expect("a kind");
+        let item = NomenclatureItem::new(
+            id(712, 40),
+            KindCode::new(2).expect("a kind code"),
+            "Dowel",
+            Slug::new("dowel").expect("a slug"),
+            BTreeMap::from([(PropertyCode::new(2).expect("a property code"), PropertyValue::Ref(id(712, 41)))]),
+        )
+        .expect("an item");
+        let refusal = Catalogue::new(
+            [item],
+            Registries {
+                kinds: KindRegistry::new([kind]).expect("one kind"),
+                properties: PropertyRegistry::new([property]).expect("one property"),
+                ..Registries::default()
+            },
+        )
+        .expect_err("712-41 is absent");
+        assert!(refusal.to_string().contains("712-41"), "{refusal}");
+    }
+
+    fn set_code(value: u16) -> crate::set::SetCode {
+        crate::set::SetCode::new(value).expect("a set code")
+    }
+
+    fn entry(value: u16, required: bool) -> crate::set::SetEntry {
+        crate::set::SetEntry::new(PropertyCode::new(value).expect("a property code"), required)
+    }
+
+    fn density() -> Property {
+        Property::new(
+            PropertyCode::new(3).expect("a property code"),
+            Slug::new("density").expect("a slug"),
+            "Density",
+            PropertyType::Number { unit: Slug::new("kg-m3").expect("a slug"), min: 0, max: 2_000 },
+        )
+        .expect("a property")
+    }
+
+    fn density_unit() -> crate::unit::Unit {
+        crate::unit::Unit::new(
+            crate::unit::UnitCode::new(1).expect("a unit code"),
+            Slug::new("kg-m3").expect("a slug"),
+            "Kilogram per cubic metre",
+            crate::unit::Quantity::Density,
+            1,
+            0,
+        )
+        .expect("a unit")
+    }
+
+    fn decorated_row() -> Property {
+        Property::new(
+            PropertyCode::new(2).expect("a property code"),
+            Slug::new("decor").expect("a slug"),
+            "Decor",
+            PropertyType::Text { max_chars: 48 },
+        )
+        .expect("a property")
+    }
+
+    fn chipboard_kind() -> Kind {
+        Kind::new(
+            KindCode::new(1).expect("a kind code"),
+            Slug::new("chipboard").expect("a slug"),
+            "Chipboard",
+            [],
+            [],
+            [Trait::Sheet],
+        )
+        .expect("a kind")
+        .with_sets([Slug::new("sheet").expect("a slug"), Slug::new("board").expect("a slug")])
+    }
+
+    fn two_sets() -> crate::set::SetRegistry {
+        crate::set::SetRegistry::new([
+            crate::set::Set::new(set_code(1), Slug::new("sheet").expect("a slug"), "Sheet", [entry(1, true)])
+                .expect("a set"),
+            crate::set::Set::new(
+                set_code(2),
+                Slug::new("board").expect("a slug"),
+                "Board",
+                [entry(3, true), entry(2, false)],
+            )
+            .expect("a set"),
+        ])
+        .expect("two sets")
+    }
+
+    fn composed() -> Registries {
+        Registries {
+            kinds: KindRegistry::new([chipboard_kind()]).expect("one kind"),
+            properties: PropertyRegistry::new([thickness(), decorated_row(), density()]).expect("three rows"),
+            sets: two_sets(),
+            units: crate::unit::UnitRegistry::new([density_unit()]).expect("one unit"),
+            ..Registries::default()
+        }
+    }
+
+    #[test]
+    fn a_kind_composing_two_sets_accepts_their_union_and_still_requires_a_row() {
+        let directory = Catalogue::new([], composed()).expect("a directory");
+        let kind = directory.kinds().get(KindCode::new(1).expect("a kind code")).expect("the kind");
+        assert_eq!(kind.accepts().len(), 3, "its own rows plus every set's");
+        assert!(kind.required().contains(&PropertyCode::new(1).expect("a code")));
+        assert!(
+            kind.required().contains(&PropertyCode::new(3).expect("a code")),
+            "the second set's required row is required too"
+        );
+        assert!(!kind.required().contains(&PropertyCode::new(2).expect("a code")), "an optional row stays optional");
+
+        // The record carries the first set's required row and the optional one, and misses the second
+        // set's required row: the schema expansion is what refuses it.
+        let props = BTreeMap::from([
+            (PropertyCode::new(1).expect("a code"), PropertyValue::Length(Length::from_micrometres(18_000))),
+            (PropertyCode::new(2).expect("a code"), PropertyValue::Text("oak".to_owned())),
+        ]);
+        let board = NomenclatureItem::new(
+            id(712, 40),
+            KindCode::new(1).expect("a kind code"),
+            "Chipboard",
+            Slug::new("chipboard-18-oak").expect("a slug"),
+            props,
+        )
+        .expect("an item");
+        let refusal = Catalogue::new([board], composed()).expect_err("density is required by the second set");
+        assert!(
+            matches!(refusal, CatalogError::MissingProperty { property, .. } if property == PropertyCode::new(3).expect("a code")),
+            "{refusal}"
+        );
+    }
+
+    #[test]
+    fn a_kind_that_cites_a_set_no_package_declares_is_refused() {
+        let kind = Kind::new(
+            KindCode::new(1).expect("a kind code"),
+            Slug::new("chipboard").expect("a slug"),
+            "Chipboard",
+            [],
+            [],
+            [],
+        )
+        .expect("a kind")
+        .with_sets([Slug::new("lumber").expect("a slug")]);
+        let registries = Registries { kinds: KindRegistry::new([kind]).expect("one kind"), ..Registries::default() };
+        let refusal = Catalogue::new([], registries).expect_err("no such set");
+        assert!(matches!(refusal, CatalogError::UnknownSet { .. }), "{refusal}");
+        assert!(refusal.to_string().contains("lumber"), "{refusal}");
+    }
+
+    #[test]
+    fn a_set_names_a_property_the_packages_declare_and_a_default_its_row_accepts() {
+        let unknown = crate::set::SetRegistry::new([crate::set::Set::new(
+            set_code(1),
+            Slug::new("sheet").expect("a slug"),
+            "Sheet",
+            [entry(9, true)],
+        )
+        .expect("a set")])
+        .expect("one set");
+        let refusal = Catalogue::new([], Registries { sets: unknown, ..Registries::default() })
+            .expect_err("property 9 is not declared");
+        assert!(matches!(refusal, CatalogError::UnknownSetProperty { .. }), "{refusal}");
+
+        let wrong = crate::set::SetRegistry::new([crate::set::Set::new(
+            set_code(1),
+            Slug::new("sheet").expect("a slug"),
+            "Sheet",
+            [entry(1, true).defaulting(PropertyValue::Text("18".to_owned()))],
+        )
+        .expect("a set")])
+        .expect("one set");
+        let refusal = Catalogue::new(
+            [],
+            Registries {
+                properties: PropertyRegistry::new([thickness()]).expect("one row"),
+                sets: wrong,
+                ..Registries::default()
+            },
+        )
+        .expect_err("a text is not a thickness");
+        assert!(matches!(refusal, CatalogError::SetDefault { .. }), "{refusal}");
+    }
+
+    #[test]
+    fn a_measured_number_in_an_undeclared_unit_is_refused() {
+        let refusal = Catalogue::new(
+            [],
+            Registries { properties: PropertyRegistry::new([density()]).expect("one row"), ..Registries::default() },
+        )
+        .expect_err("kg-m3 is not declared");
+        assert!(matches!(refusal, CatalogError::UnknownUnit { .. }), "{refusal}");
+        assert!(refusal.to_string().contains("kg-m3"), "{refusal}");
+    }
+
+    #[test]
+    fn a_list_property_refuses_a_repeated_value_and_a_single_one_a_list() {
+        let applications = Property::new(
+            PropertyCode::new(1).expect("a property code"),
+            Slug::new("applications").expect("a slug"),
+            "Applications",
+            PropertyType::Enum(vec!["kitchen".to_owned(), "office".to_owned()]),
+        )
+        .expect("a row")
+        .repeated();
+        let kind = Kind::new(
+            KindCode::new(1).expect("a kind code"),
+            Slug::new("board").expect("a slug"),
+            "Board",
+            [PropertyCode::new(1).expect("a property code")],
+            [],
+            [],
+        )
+        .expect("a kind");
+        let registries = |row: Property| Registries {
+            kinds: KindRegistry::new([kind.clone()]).expect("one kind"),
+            properties: PropertyRegistry::new([row]).expect("one row"),
+            ..Registries::default()
+        };
+        let twice = PropertyValue::Set(vec![
+            PropertyValue::Enum("kitchen".to_owned()),
+            PropertyValue::Enum("kitchen".to_owned()),
+        ]);
+        let board = |value: PropertyValue| {
+            NomenclatureItem::new(
+                id(712, 41),
+                KindCode::new(1).expect("a kind code"),
+                "Board",
+                Slug::new("board-41").expect("a slug"),
+                BTreeMap::from([(PropertyCode::new(1).expect("a code"), value)]),
+            )
+            .expect("an item")
+        };
+        let refusal =
+            Catalogue::new([board(twice)], registries(applications)).expect_err("a list holds one of each value");
+        assert!(refusal.to_string().contains("repeats"), "{refusal}");
+
+        let single = Property::new(
+            PropertyCode::new(1).expect("a property code"),
+            Slug::new("applications").expect("a slug"),
+            "Applications",
+            PropertyType::Enum(vec!["kitchen".to_owned()]),
+        )
+        .expect("a row");
+        let refusal = Catalogue::new(
+            [board(PropertyValue::Set(vec![PropertyValue::Enum("kitchen".to_owned())]))],
+            registries(single),
+        )
+        .expect_err("a single-value row refuses a list");
+        assert!(refusal.to_string().contains("not a list"), "{refusal}");
+    }
+
+    #[test]
+    fn a_record_filed_in_a_folder_the_tree_lacks_is_refused() {
+        let folder = crate::folder::FolderCode::new(5).expect("a folder code");
+        let item = board(42, "Filed board", "filed-board").filed_in(folder);
+        let refusal = directory([item]).expect_err("the tree is empty");
+        assert!(matches!(refusal, CatalogError::UnknownItemFolder { .. }), "{refusal}");
+    }
+
+    #[test]
+    fn a_record_measured_in_a_unit_the_packages_lack_is_refused() {
+        let unit = crate::unit::UnitCode::new(5).expect("a unit code");
+        let item = board(43, "Measured board", "measured-board").measured_in(unit);
+        let refusal = directory([item]).expect_err("no unit is declared");
+        assert!(matches!(refusal, CatalogError::UnknownItemUnit { .. }), "{refusal}");
+    }
+
+    #[test]
+    fn a_record_says_what_it_is_in_its_own_file() {
+        let class = "10.11".parse::<model::ClassCode>().expect("a class code");
+        let classed = board(44, "Oak shelf", "oak-shelf").classed_as(class);
+        assert_eq!(classed.class(), Some(class));
+        assert_eq!(board(45, "Bare board", "bare-board").class(), None, "a record need not be classed");
+        let text = serde_json::to_string(&classed).expect("the record writes");
+        assert!(text.contains("\"class\""), "the class is written beside the kind: {text}");
+        let read: NomenclatureItem = serde_json::from_str(&text).expect("the record reads");
+        assert_eq!(read.class(), Some(class), "the class travels in the record's own file");
+        let unclassed = serde_json::to_string(&board(45, "Bare board", "bare-board")).expect("the record writes");
+        assert!(!unclassed.contains("\"class\""), "an unclassed record writes no field: {unclassed}");
+    }
+
+    #[test]
+    fn a_class_the_registry_does_not_assign_is_refused_with_the_item_and_the_code() {
+        let class = "99.99.99".parse::<model::ClassCode>().expect("a class code");
+        let item = board(46, "Classed board", "classed-board").classed_as(class);
+        let refusal = directory([item]).expect_err("no registry row carries 99.99.99");
+        assert!(matches!(refusal, CatalogError::UnknownClass { .. }), "{refusal}");
+        let sentence = refusal.to_string();
+        assert!(sentence.contains("712-46") && sentence.contains("99.99.99"), "the item and the code: {sentence}");
+    }
+}

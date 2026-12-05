@@ -1,0 +1,408 @@
+//! Commands of the catalogue link: a record becoming one node, and an instance becoming ordinary
+//! nodes.
+//!
+//! An instance is a reference (`docs/domain/document.md` §2.3): its placement, pivot, properties and
+//! machining are the document's, and its contents are the item's part document, derived on demand.
+//! Placing one is `catalogue.insert` — the node that stores the reference and nothing the record
+//! owns; editing one copy means owning it, and `catalogue.detach` is that single act — the link is
+//! dropped, the contents become this document's nodes, and a later change to the item no longer
+//! reaches this copy (ADR 0149).
+//!
+//! Both commands write what this document owns and nothing else: an insert names the record and the
+//! placement, and a detach copies the part document the session resolved — the command reads it
+//! through [`Deps`] and never opens a file itself. One act is one undo entry, which the session
+//! takes around the dispatch.
+
+use model::{Id, ItemId, Placement, Project, ProjectError, PropertyValue, SYSTEM_CLASS};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use text::Message;
+
+use crate::commands::{CommandError, CommandOutcome, CommandSpec, Deps};
+use crate::node_cmds::parse;
+use crate::session::Session;
+
+/// Stable id of the insert command.
+pub const CATALOGUE_INSERT_ID: &str = "catalogue.insert";
+
+/// User-facing label of the insert command.
+pub const CATALOGUE_INSERT_LABEL: Message = Message::CmdInsertRecord;
+
+/// Parameters for `catalogue.insert`.
+///
+/// The record and the place are the whole request: the node's name and its placeholder box are the
+/// record's, so a caller that had to send them could disagree with the directory it inserts from.
+/// The parent is the container the node lands in — the armed container or the scene root, exactly
+/// as every creation command reads it (ADR 0056).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CatalogueInsert {
+    /// Id of the container that receives the instance.
+    pub parent: Id,
+    /// The catalogue record the new node is an instance of.
+    pub item: ItemId,
+    /// Placement relative to the parent container: the instance's own origin sits on it.
+    pub placement: Placement,
+    /// What to do when the library holds no model for the record (ADR 0267).
+    #[serde(default)]
+    pub on_missing_model: OnMissingModel,
+}
+
+/// What an insertion does when the record names a model the library does not hold.
+///
+/// A hardware model lives in the workshop's own library and a record may have none, so the two
+/// answers are both ordinary: a caller that needs geometry asks for a refusal, and one that prices a
+/// build takes the box the record's own dimensions describe.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum OnMissingModel {
+    /// Draw the record's own numbers as a box, and place it.
+    #[default]
+    Phantom,
+    /// Refuse the insertion with a sentence naming the record.
+    Refuse,
+}
+
+/// The registry entry for `catalogue.insert`.
+///
+/// It declares no [`Creation`](crate::commands::Creation) because what it builds is the record's: a
+/// hinge is a fitting and a drawer box is a component, and the command cannot know which it was
+/// handed — the level is the record's class, read by whoever offers the insertion.
+pub(crate) const INSERT: CommandSpec =
+    CommandSpec::new::<CatalogueInsert>(CATALOGUE_INSERT_ID, CATALOGUE_INSERT_LABEL, insert_enabled, insert_run);
+
+/// Whether the parent can receive a node and the directory holds the record.
+///
+/// An archived record is still a record, so it is insertable here: whether a surface offers it is
+/// that surface's question, not the document's (ADR 0226).
+fn insert_enabled(session: &Session, params: &Value) -> bool {
+    let Ok(params) = parse::<CatalogueInsert>(params, CATALOGUE_INSERT_ID) else {
+        return false;
+    };
+    session.project().is_container(params.parent) && session.catalogue().item(params.item).is_some()
+}
+
+/// Places one instance of the record as one change.
+///
+/// The box the record was measured at travels with the node as its fallback (`Instance`), so a
+/// scene whose package went away still draws the placeholder where the part stood; an unmeasured
+/// record leaves the box empty and the frame draws nothing until a resolve measures it.
+fn insert_run(project: &mut Project, deps: &Deps<'_>, params: &Value) -> Result<CommandOutcome, CommandError> {
+    let params = parse::<CatalogueInsert>(params, CATALOGUE_INSERT_ID)?;
+    let record = deps.catalogue.item(params.item).ok_or(CommandError::UnknownRecord { item: params.item })?;
+    // The box the node falls back to while the record is unresolved: the one its own part document
+    // was measured at, or — when the library holds no model — the one its dimensions describe.
+    let bounds = match record.part() {
+        Some(part) => part.bounds(),
+        None => match params.on_missing_model {
+            OnMissingModel::Phantom => deps.catalogue.footprint(record),
+            OnMissingModel::Refuse => {
+                return Err(CommandError::MissingModel { command: CATALOGUE_INSERT_ID, item: params.item });
+            }
+        },
+    };
+    let class = record.class();
+    let id = project.add_instance(params.parent, record.name(), params.item, params.placement, bounds)?;
+    // The record's class becomes the node's, so the tree, an inspector finding and the order package
+    // read the same meaning a catalogue card shows; a record the package classes not at all leaves the
+    // node unclassified (ADR 0267).
+    if let Some(class) = class {
+        project.set_property(id, SYSTEM_CLASS, PropertyValue::class(class))?;
+    }
+    Ok(CommandOutcome::created(id))
+}
+
+/// Stable id of the detach command.
+pub const CATALOGUE_DETACH_ID: &str = "catalogue.detach";
+
+/// User-facing label of the detach command.
+pub const CATALOGUE_DETACH_LABEL: Message = Message::CmdDetach;
+
+/// Parameters for `catalogue.detach`.
+///
+/// The node is the instance; its contents are not parameters, because they are the record's.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CatalogueDetach {
+    /// The instance node to turn into ordinary nodes.
+    pub node: Id,
+}
+
+/// The registry entry for `catalogue.detach`.
+pub(crate) const DETACH: CommandSpec =
+    CommandSpec::new::<CatalogueDetach>(CATALOGUE_DETACH_ID, CATALOGUE_DETACH_LABEL, detach_enabled, detach_run);
+
+/// Whether the node is an instance whose part document the session resolved.
+///
+/// A record that is not in the directory, a file that is gone or one whose hash moved leaves the
+/// node a placeholder: there is nothing to copy, so the act is offered only when there is.
+fn detach_enabled(session: &Session, params: &Value) -> bool {
+    let Ok(params) = parse::<CatalogueDetach>(params, CATALOGUE_DETACH_ID) else {
+        return false;
+    };
+    session.project().is_instance(params.node) && session.instances().document(params.node).is_some()
+}
+
+/// Copies the instance's part document into the scene as one change.
+fn detach_run(project: &mut Project, deps: &Deps<'_>, params: &Value) -> Result<CommandOutcome, CommandError> {
+    let params = parse::<CatalogueDetach>(params, CATALOGUE_DETACH_ID)?;
+    if project.instance(params.node).is_none() {
+        // A node that carries no record has nothing to detach, and the document says so itself.
+        return Err(ProjectError::NotAnInstance { id: params.node }.into());
+    }
+    let contents = deps
+        .instances
+        .document(params.node)
+        .ok_or(CommandError::Unresolved { command: CATALOGUE_DETACH_ID, node: params.node })?;
+    project.detach_instance(params.node, contents)?;
+    Ok(CommandOutcome::changed())
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::expect_used)]
+
+    use std::collections::BTreeMap;
+    use std::sync::Arc;
+
+    use catalog::{
+        Catalogue, ContentHash, Kind, KindCode, KindRegistry, NomenclatureItem, PartPath, PartRef, Registries, Slug,
+    };
+    use model::{Bounds, Container, ItemId, Node, NodeQuery, Panel, PanelNominalSize, Placement, Project};
+    use testkit::{millimetres, sample_project};
+
+    use super::*;
+    use crate::parts::{PartRead, PartSource};
+
+    /// A reader over one part document, keyed by the record that carries it.
+    #[derive(Debug)]
+    struct PartMap {
+        documents: BTreeMap<ItemId, PartRead>,
+    }
+
+    impl PartSource for PartMap {
+        fn read(&self, item: ItemId, _part: &PartRef) -> PartRead {
+            self.documents.get(&item).cloned().unwrap_or(PartRead::Missing)
+        }
+    }
+
+    /// A record of the test's one kind, linked to the part document at `path`.
+    fn record(item: ItemId, path: &str) -> NomenclatureItem {
+        NomenclatureItem::new(
+            item,
+            KindCode::new(1).expect("a kind code"),
+            "Hinge 35",
+            Slug::new("hinge-35").expect("a slug"),
+            Default::default(),
+        )
+        .expect("a record")
+        .with_part(PartRef::new(
+            PartPath::new(path).expect("a part path"),
+            ContentHash::of_bytes(b"hinge"),
+            None,
+        ))
+    }
+
+    /// A directory of the test's one kind carrying `items`.
+    fn directory(items: impl IntoIterator<Item = NomenclatureItem>) -> Catalogue {
+        let kinds = KindRegistry::new([Kind::new(
+            KindCode::new(1).expect("a kind code"),
+            Slug::new("hinge").expect("a slug"),
+            "Hinge",
+            [],
+            [],
+            [],
+        )
+        .expect("a kind")])
+        .expect("one kind");
+        Catalogue::new(items, Registries { kinds, ..Registries::default() }).expect("a directory")
+    }
+
+    /// A part document with one board, in the part's own frame.
+    fn part() -> Project {
+        let panel = Panel::new(
+            Id::new(2).expect("id"),
+            "Body",
+            PanelNominalSize::new(millimetres(35), millimetres(60)).expect("a size"),
+            None,
+            millimetres(18),
+            Placement::IDENTITY,
+        )
+        .expect("a panel");
+        let root = Container::new(Id::new(1).expect("id"), "Hinge 35", Placement::IDENTITY, vec![panel.into()]);
+        Project::new(root).expect("a part document")
+    }
+
+    /// A session whose scene holds one instance of `item`, resolved through `parts`.
+    fn session_with(item: ItemId, read: PartRead) -> (Session, Id) {
+        let catalog = directory([record(item, "parts/hinge.z3l")]);
+        let mut project = sample_project();
+        let root = project.root().id();
+        let hinge = project.add_instance(root, "Left hinge", item, Placement::IDENTITY, None).expect("an instance");
+        let source: Arc<dyn PartSource> = Arc::new(PartMap { documents: BTreeMap::from([(item, read)]) });
+        let mut session = Session::with_directory(project, catalog).with_parts(source);
+        session.resolve_instances();
+        (session, hinge)
+    }
+
+    fn resolved() -> PartRead {
+        PartRead::Document { document: Box::new(part()), hash: ContentHash::of_bytes(b"hinge") }
+    }
+
+    /// The record of [`record`], measured at `bounds` as a linked part document is.
+    fn measured(item: ItemId, bounds: Bounds) -> NomenclatureItem {
+        record(item, "parts/hinge.z3l").with_part(PartRef::new(
+            PartPath::new("parts/hinge.z3l").expect("a part path"),
+            ContentHash::of_bytes(b"hinge"),
+            Some(bounds),
+        ))
+    }
+
+    #[test]
+    fn an_inserted_record_puts_its_class_on_the_node_so_the_package_and_the_tree_agree() {
+        let item = ItemId::new(2, 7).expect("an item");
+        let class = "50.12".parse::<model::ClassCode>().expect("a class code");
+        let leg = record(item, "parts/hinge.z3l").classed_as(class);
+        let mut session = Session::with_directory(sample_project(), directory([leg]));
+        let root = session.project().root().id();
+        let params = serde_json::json!({ "parent": root, "item": item, "placement": Placement::IDENTITY });
+        let id = session
+            .dispatch(CATALOGUE_INSERT_ID, &params)
+            .expect("insert")
+            .created_id()
+            .expect("the insert created a node");
+        assert_eq!(session.project().class(id), Some(class), "the record's class is the node's");
+    }
+
+    #[test]
+    fn inserting_a_record_places_one_instance_that_carries_the_records_box_and_undo_takes_it_away() {
+        let item = ItemId::new(2, 7).expect("an item");
+        let bounds = Bounds::of_micrometres([0, 0, 0], [35_000, 60_000, 18_000]).expect("a box");
+        let mut session = Session::with_directory(sample_project(), directory([measured(item, bounds)]));
+        let root = session.project().root().id();
+        let at = Placement::IDENTITY
+            .with_translation(millimetres(100), millimetres(0), millimetres(0))
+            .expect("a placement");
+        let params = serde_json::json!({ "parent": root, "item": item, "placement": at });
+        assert!(INSERT.enabled(&session, &params), "the root takes an insert and the record is there");
+
+        let created = session.dispatch(CATALOGUE_INSERT_ID, &params).expect("insert").created_id();
+        let id = created.expect("the insert created a node");
+
+        let instance = session.project().instance(id).expect("an instance");
+        assert_eq!(instance.item(), item, "the node names the record and copies nothing of it");
+        assert_eq!(instance.placement(), at);
+        assert_eq!(instance.last_known_bounds(), Some(bounds), "the box is the placeholder a resolve measures");
+        assert_eq!(session.project().node(id).map(Node::name), Some("Hinge 35"));
+        assert_eq!(session.project().parent_of(id), Some(root));
+
+        session.undo().expect("undo the insert");
+        assert!(session.project().node(id).is_none(), "one press takes the node away");
+    }
+
+    #[test]
+    fn an_insert_of_a_record_the_directory_does_not_hold_or_into_a_panel_is_refused() {
+        let item = ItemId::new(2, 7).expect("an item");
+        let mut session = Session::with_directory(sample_project(), directory([record(item, "parts/hinge.z3l")]));
+        let root = session.project().root().id();
+
+        // A record the directory does not hold is not offered and is refused with its id.
+        let absent = ItemId::new(9, 9).expect("an item");
+        let params = serde_json::json!({ "parent": root, "item": absent, "placement": Placement::IDENTITY });
+        assert!(!INSERT.enabled(&session, &params));
+        assert!(matches!(
+            session.dispatch(CATALOGUE_INSERT_ID, &params),
+            Err(CommandError::UnknownRecord { item: id }) if id == absent
+        ));
+
+        // A panel cannot own a node, so it is not a parent an insertion lands in.
+        let shelf = Id::new(2).expect("the sample shelf");
+        let params = serde_json::json!({ "parent": shelf, "item": item, "placement": Placement::IDENTITY });
+        assert!(!INSERT.enabled(&session, &params));
+        assert!(matches!(session.dispatch(CATALOGUE_INSERT_ID, &params), Err(CommandError::Model(_))));
+    }
+
+    #[test]
+    fn a_record_the_library_holds_no_model_for_is_a_phantom_or_a_refusal_by_the_callers_word() {
+        let item = ItemId::new(2, 7).expect("an item");
+        let modeless = NomenclatureItem::new(
+            item,
+            KindCode::new(1).expect("a kind code"),
+            "Hinge 35",
+            Slug::new("hinge-35").expect("a slug"),
+            Default::default(),
+        )
+        .expect("a record");
+        let mut session = Session::with_directory(sample_project(), directory([modeless]));
+        let root = session.project().root().id();
+
+        // The default is the phantom: the record's own numbers stand in, so a build that prices a
+        // wardrobe still runs while the workshop's library holds no model of the hinge.
+        let params = serde_json::json!({ "parent": root, "item": item, "placement": Placement::IDENTITY });
+        let id = session
+            .dispatch(CATALOGUE_INSERT_ID, &params)
+            .expect("a phantom is placed")
+            .created_id()
+            .expect("the insert created a node");
+        assert!(session.project().is_instance(id));
+        assert_eq!(
+            session.project().class(id),
+            Some(model::ClassCode::UNCLASSIFIED),
+            "an unclassed record stays unclassed"
+        );
+        session.undo().expect("undo");
+
+        // A caller that needs geometry names the refusal, and the sentence names the record.
+        let params = serde_json::json!({
+            "parent": root,
+            "item": item,
+            "placement": Placement::IDENTITY,
+            "on_missing_model": "refuse"
+        });
+        let refusal = session.dispatch(CATALOGUE_INSERT_ID, &params).expect_err("there is no model to draw");
+        assert!(matches!(refusal, CommandError::MissingModel { item: named, .. } if named == item), "{refusal}");
+        let sentence = refusal.to_string();
+        assert!(sentence.contains("2-7") && sentence.contains("no model"), "{sentence}");
+    }
+
+    #[test]
+    fn detaching_copies_the_record_into_the_scene_and_undo_brings_the_link_back() {
+        let item = ItemId::new(2, 7).expect("an item");
+        let (mut session, hinge) = session_with(item, resolved());
+        let nodes_before = session.project().query(&NodeQuery::any()).len();
+
+        session.dispatch(CATALOGUE_DETACH_ID, &serde_json::json!({ "node": hinge })).expect("detach");
+
+        let project = session.project();
+        assert!(!project.is_instance(hinge), "the link is gone");
+        let group = project.container(hinge).expect("the instance became an ordinary group");
+        assert_eq!(group.name(), "Left hinge");
+        assert_eq!(group.children().len(), 1, "the record's root came with its board");
+        assert!(project.query(&NodeQuery::any()).len() > nodes_before, "the scene owns the contents now");
+
+        // One undo entry, which is what a deliberate copy costs a person who changes their mind.
+        session.undo().expect("undo the detach");
+        assert!(session.project().is_instance(hinge), "the instance is back");
+        assert!(session.project().container(hinge).is_none());
+    }
+
+    #[test]
+    fn a_detach_without_a_resolved_part_or_of_another_node_is_refused() {
+        let item = ItemId::new(2, 7).expect("an item");
+        // The record is there and the file is not: there is nothing to copy.
+        let (mut session, hinge) = session_with(item, PartRead::Missing);
+        let params = serde_json::json!({ "node": hinge });
+        assert!(!DETACH.enabled(&session, &params), "a placeholder has nothing to detach");
+        assert!(matches!(
+            session.dispatch(CATALOGUE_DETACH_ID, &params),
+            Err(CommandError::Unresolved { node, .. }) if node == hinge
+        ));
+        assert!(session.project().is_instance(hinge), "a refusal leaves the instance where it stood");
+
+        let shelf = Id::new(2).expect("the sample shelf");
+        let params = serde_json::json!({ "node": shelf });
+        assert!(!DETACH.enabled(&session, &params), "a shelf carries no record");
+        assert!(matches!(session.dispatch(CATALOGUE_DETACH_ID, &params), Err(CommandError::Model(_))));
+    }
+}

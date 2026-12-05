@@ -464,7 +464,7 @@ mod tests {
             Id::new(3).expect("id"),
             "Cube",
             Placement::new(DVec3::new(1000.0, 0.0, 0.0), DQuat::IDENTITY).expect("placement"),
-            Geometry::Mesh(box_mesh()),
+            Geometry::mesh(box_mesh()),
         )
         .into();
         let children = vec![panel, cube];

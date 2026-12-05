@@ -92,8 +92,7 @@ fn compile_cutter(
     let Some(extrude) = constructive.extrude_feature() else {
         return Err(ParamError::UnsupportedConstructive);
     };
-    let contour = constructive.contour()?;
-    let profile = profile::profile_of_document_contour(&contour)?;
+    let profile = profile::profile_of_document_outline(constructive)?;
     let (frame, height) = if cutter {
         (
             Frame { origin: frame.origin - frame.z * CUTTER_OVERSHOOT_MM, ..frame },
@@ -120,6 +119,12 @@ pub(crate) fn compile_tool(tool: &model::BooleanTool, parent: Frame, depth: usiz
     match tool.body() {
         model::ToolBody::Constructive(body) => compile_cutter(body, frame, depth, true),
         model::ToolBody::Primitive(body) => crate::primitive::primitive_plan(body, frame, depth, true),
+        // A baked mesh is already a closed surface, so it needs no plan of its own: it is placed
+        // where the step stored it and grown past its own skin like every other cutter (ADR 0197).
+        model::ToolBody::Mesh(asset) => {
+            let body = crate::primitive::mesh_body(asset.as_mesh(), frame, CUTTER_OVERSHOOT_MM)?;
+            Ok(PlanBuilder::new().mesh(body)?.build()?)
+        }
     }
 }
 
@@ -232,6 +237,7 @@ mod tests {
     use units::Length;
 
     use super::*;
+    use crate::NO_CUTTERS;
     use crate::build_panel;
 
     fn rectangle(size: i64, height: i64) -> Contour {
@@ -286,6 +292,25 @@ mod tests {
     }
 
     #[test]
+    fn an_outline_with_a_hole_is_one_extrusion_whose_profile_keeps_it() {
+        let outer = rectangle(100, 50);
+        let hole = model::Path::rectangle([millimetres(20), millimetres(10)], [millimetres(60), millimetres(30)])
+            .expect("a hole ring");
+        let constructive = Constructive::extrude_profile(outer.into(), vec![hole], millimetres(18)).expect("a frame");
+
+        let plan = constructive_plan(&constructive).expect("the plan");
+        let extrusion = plan.base().extrude().expect("one base extrusion");
+        assert_eq!(extrusion.profile().holes.len(), 1, "the plan sweeps the frame, hole included");
+        assert!(plan.steps().is_empty(), "a hole is the outline, never a subtraction step");
+        assert!((volume_of(&constructive) - 4_200.0 * 18.0).abs() < 1.0e-6, "the frame's material, swept");
+
+        // The analytic backend has one cap per ring and no hole, so it refuses the outline rather
+        // than answering with a solid block in the frame's place.
+        let error = build_constructive_mesh(&constructive).expect_err("the hole has no analytic cap");
+        assert!(matches!(error, ParamError::Kernel(KernelError::Unsupported(_))), "{error}");
+    }
+
+    #[test]
     fn the_analytic_object_matches_the_kernel_panel_volume() {
         let constructive = Constructive::extrude(rectangle(700, 500).into(), millimetres(18)).expect("constructive");
         let mesh = build_constructive_mesh(&constructive).expect("mesh");
@@ -296,7 +321,7 @@ mod tests {
         let panel = Panel::new(Id::new(1).expect("id"), "Panel", size, None, millimetres(18), Placement::IDENTITY)
             .expect("panel");
         let geometry = panel.geometry_with_fallbacks().expect("geometry");
-        let body = build_panel(&mut kernel, &panel, &geometry).expect("kernel body");
+        let body = build_panel(&mut kernel, &panel, &geometry, NO_CUTTERS).expect("kernel body");
         let kernel_volume = kernel.measure(body).expect("measure").volume;
         assert!((analytic - kernel_volume).abs() < 1.0, "analytic {analytic} vs kernel {kernel_volume}");
     }
@@ -323,6 +348,7 @@ mod tests {
         let extrude = model::Extrude::new(millimetres(5)).expect("extrude");
         let constructive = Constructive::new(
             rectangle(10, 10).into(),
+            Vec::new(),
             vec![Feature::Extrude(extrude.clone()), Feature::Extrude(extrude)],
         )
         .expect("two features are valid data");

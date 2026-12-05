@@ -8,10 +8,17 @@
 //!
 //! A missing, unreadable or unknown-version file is not a failure the user has to solve: [`load`]
 //! returns the defaults together with a one-line reason the shell shows in the status bar.
+//!
+//! The workshop's own numbers are the second file of the folder, `standards.json`
+//! ([`StandardsStore`], O2): it sits beside `settings.json` for the same reason — a shop moves its
+//! workspace by copying one folder — and is read through the same writer. It is its own file rather
+//! than a section of the settings because the two have their own lives: the numbers a workshop
+//! builds by do not change when the interface does, so they carry their own schema version.
 
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use text::{Lang, Message};
 use ui::settings::Settings;
@@ -20,6 +27,9 @@ use crate::APP_ID;
 
 /// The name of the settings file inside the application's config directory.
 const FILE_NAME: &str = "settings.json";
+
+/// The name of the workshop standards file, beside the settings file (O2).
+const STANDARDS_FILE: &str = "standards.json";
 
 /// A settings location, resolved once when the application starts.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -40,6 +50,11 @@ pub(crate) enum Notice {
     Unusable(String),
     /// The file was read, but one value in it is not one this build knows.
     UnknownPalette(String),
+    /// The workshop standards could not be read; the reason is the detail.
+    StandardsReadFailed(String),
+    /// The workshop standards are not ones this build reads: another version, an unknown key or a
+    /// number outside its range. The detail is the model's own sentence.
+    StandardsUnusable(String),
 }
 
 impl Notice {
@@ -53,6 +68,8 @@ impl Notice {
             Self::UnknownPalette(name) => {
                 Message::NoticeUnknownPalette.with(lang, [name, Message::PaletteGraphiteCopper.text(lang)])
             }
+            Self::StandardsReadFailed(detail) => Message::NoticeStandardsReadFailed.with(lang, [detail]),
+            Self::StandardsUnusable(detail) => Message::NoticeStandardsUnusable.with(lang, [detail]),
         }
     }
 }
@@ -101,8 +118,20 @@ impl SettingsStore {
     /// Settings and the directory sit beside each other in the application's config folder, so a
     /// workshop moves both by copying one folder — and a test that hands the shell a scratch settings
     /// file hands it a scratch directory too, instead of reaching into the developer's own.
-    pub(crate) fn directory_root(&self) -> Option<PathBuf> {
-        self.path().and_then(Path::parent).map(|folder| folder.join(crate::directory_watch::DIRECTORY_DIR))
+    pub(crate) fn catalogue_root(&self) -> Option<PathBuf> {
+        self.path().and_then(Path::parent).map(|folder| folder.join(crate::catalogue_watch::CATALOGUE_DIR))
+    }
+
+    /// The reader that opens the part documents the directory's records carry (O13).
+    ///
+    /// `engine` resolves an instance through a port and never opens a file; this hands it the folder
+    /// the catalogue is read from, and a workspace with no folder behind it keeps answering that
+    /// every part document is missing.
+    pub(crate) fn parts(&self) -> Option<Arc<dyn engine::PartSource>> {
+        self.catalogue_root().map(|root| {
+            let source: Arc<dyn engine::PartSource> = Arc::new(crate::part_source::PackageParts::at(root));
+            source
+        })
     }
 
     /// Reads the settings, or returns defaults with the reason they were used.
@@ -143,6 +172,108 @@ impl SettingsStore {
 fn notice(repair: ui::settings::Repair) -> Notice {
     match repair {
         ui::settings::Repair::UnknownPalette(name) => Notice::UnknownPalette(name),
+    }
+}
+
+/// A standards location: `standards.json` beside the settings file (O2).
+///
+/// The path is taken from the settings store rather than from [`config_dir`] again, so a test that
+/// hands the shell a scratch settings file hands it a scratch standards file too, and the two can
+/// never point at different folders.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct StandardsStore {
+    path: Option<PathBuf>,
+}
+
+/// The standards read from disk and the reason the record's numbers were used, if they were.
+///
+/// A workshop that never stated its numbers has no file, and that is the ordinary state until the
+/// card that edits them lands (J12): the record's numbers are the expected answer, so a missing
+/// file says nothing in the status bar. A file that is there and cannot be used is a sentence.
+#[derive(Debug)]
+pub(crate) struct StandardsLoaded {
+    pub(crate) standards: model::Standards,
+    pub(crate) notice: Option<Notice>,
+}
+
+impl StandardsStore {
+    /// The store beside `settings`: `standards.json` in the same folder.
+    ///
+    /// A workspace with no config directory at all answers `None` here, and the settings store has
+    /// already said so in the status bar in that case, so this loader stays quiet instead of
+    /// repeating it.
+    pub(crate) fn beside(settings: &SettingsStore) -> Self {
+        Self { path: settings.folder().map(|folder| folder.join(STANDARDS_FILE)) }
+    }
+
+    /// A store at an explicit path, for tests.
+    #[cfg(test)]
+    pub(crate) fn at(path: PathBuf) -> Self {
+        Self { path: Some(path) }
+    }
+
+    /// The file this store reads and writes.
+    pub(crate) fn path(&self) -> Option<&Path> {
+        self.path.as_deref()
+    }
+
+    /// Reads the standards, or returns the record's numbers with the reason they were used.
+    ///
+    /// A first run has no file yet; that is the ordinary case, not an error. A file from another
+    /// version, a key this build does not read and a number outside its range each answer one
+    /// sentence naming what is wrong, and the shop keeps measuring by the record's numbers rather
+    /// than by a value it never chose.
+    pub(crate) fn load(&self) -> StandardsLoaded {
+        let Some(path) = self.path() else {
+            return StandardsLoaded { standards: model::Standards::default(), notice: None };
+        };
+        let text = match fs::read_to_string(path) {
+            Ok(text) => text,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                return StandardsLoaded { standards: model::Standards::default(), notice: None };
+            }
+            Err(error) => {
+                let detail = reason(&error);
+                return StandardsLoaded {
+                    standards: model::Standards::default(),
+                    notice: Some(Notice::StandardsReadFailed(detail)),
+                };
+            }
+        };
+        match model::Standards::read_json(&text) {
+            Ok(standards) => StandardsLoaded { standards, notice: None },
+            Err(error) => StandardsLoaded {
+                standards: model::Standards::default(),
+                notice: Some(Notice::StandardsUnusable(error.to_string())),
+            },
+        }
+    }
+
+    /// Writes the record's numbers when the file is not there yet, so a workshop can edit them.
+    ///
+    /// An existing file is never touched, not even one this build refused: the status bar already
+    /// says what is wrong with it, and overwriting it would throw away the numbers the shop typed.
+    pub(crate) fn ensure_file(&self) -> Result<(), String> {
+        let Some(path) = self.path() else {
+            return Ok(());
+        };
+        if path.exists() {
+            return Ok(());
+        }
+        self.save(&model::Standards::default())
+    }
+
+    /// Writes the standards atomically, creating the config directory if it is missing.
+    ///
+    /// The card that edits the numbers writes here (J12); until it lands, a workshop states its
+    /// numbers by editing the file it already has.
+    pub(crate) fn save(&self, standards: &model::Standards) -> Result<(), String> {
+        let Some(path) = self.path() else {
+            return Ok(());
+        };
+        let text = standards.to_json().map_err(|error| error.to_string())?;
+        write_atomically(path, text.as_bytes())
+            .map_err(|error| format!("Could not save the workshop standards: {error}"))
     }
 }
 
@@ -213,6 +344,7 @@ mod tests {
 
     use testkit::scratch_dir;
     use ui::settings::{SETTINGS_VERSION, ThemeChoice};
+    use units::Length;
 
     use super::*;
 
@@ -351,5 +483,124 @@ mod tests {
         let store = SettingsStore::at(path);
         assert!(store.save(&Settings::default()).is_err());
         assert!(!directory.join(format!("{FILE_NAME}.tmp")).exists());
+    }
+
+    /// A standards store in a scratch directory this test owns.
+    fn standards(name: &str) -> StandardsStore {
+        StandardsStore::at(scratch(name).join(STANDARDS_FILE))
+    }
+
+    fn standards_path(store: &StandardsStore) -> PathBuf {
+        store.path().expect("a scratch path").to_path_buf()
+    }
+
+    #[test]
+    fn the_standards_file_sits_beside_the_settings_file() {
+        let directory = scratch("beside");
+        let settings = SettingsStore::at(directory.join(FILE_NAME));
+        let store = StandardsStore::beside(&settings);
+        assert_eq!(
+            store.path(),
+            Some(directory.join(STANDARDS_FILE).as_path()),
+            "one folder holds the settings, the standards, the library and the directory"
+        );
+    }
+
+    #[test]
+    fn a_standards_file_is_read_number_by_number() {
+        let store = standards("standards-read");
+        let text = format!(
+            r#"{{"version": {}, "profile": {{"door_gap": 3000, "sheet": {{"length": 2750000, "width": 1830000}}}}}}"#,
+            model::STANDARDS_VERSION
+        );
+        fs::write(standards_path(&store), text).expect("write");
+        let loaded = store.load();
+        assert_eq!(loaded.notice, None, "the file is one this build reads");
+        assert_eq!(loaded.standards.profile.door_gap, Length::from_micrometres(3_000));
+        assert_eq!(loaded.standards.profile.sheet.length, Length::from_micrometres(2_750_000));
+        assert_eq!(
+            loaded.standards.profile.rail_drop,
+            model::WorkshopProfile::default().rail_drop,
+            "a number the file leaves out keeps the record's"
+        );
+    }
+
+    #[test]
+    fn a_missing_standards_file_is_the_record_numbers_and_nothing_to_say() {
+        let loaded = standards("standards-missing").load();
+        assert_eq!(loaded.standards, model::Standards::default());
+        assert_eq!(loaded.notice, None, "a shop that never stated its numbers is not a failure");
+    }
+
+    #[test]
+    fn a_stale_standards_file_is_a_notice_and_the_record_numbers_stay() {
+        let store = standards("standards-stale");
+        let text = model::Standards::default().to_json().expect("serialise");
+        let stale = text.replace(
+            &format!("\"version\": {}", model::STANDARDS_VERSION),
+            &format!("\"version\": {}", model::STANDARDS_VERSION + 1),
+        );
+        fs::write(standards_path(&store), stale).expect("write");
+        let loaded = store.load();
+        assert_eq!(loaded.standards, model::Standards::default(), "the shop measures by the record's numbers");
+        let notice = loaded.notice.expect("a stale file is a notice, not a silent start");
+        let Notice::StandardsUnusable(detail) = &notice else { panic!("a stale file is unusable: {notice:?}") };
+        assert!(detail.contains("version"), "the detail is the model's sentence: {detail}");
+        assert!(notice.text(Lang::En).contains("version"), "{notice:?}");
+    }
+
+    #[test]
+    fn a_standards_number_out_of_range_is_a_notice_naming_the_field() {
+        let store = standards("standards-range");
+        let text = format!(r#"{{"version": {}, "profile": {{"shelf_gap": 200000}}}}"#, model::STANDARDS_VERSION);
+        fs::write(standards_path(&store), text).expect("write");
+        let loaded = store.load();
+        assert_eq!(loaded.standards, model::Standards::default(), "an out-of-range number is not clamped into use");
+        let notice = loaded.notice.expect("the refusal is a sentence");
+        let text = notice.text(Lang::En);
+        assert!(text.contains("shelf_gap"), "the sentence names the field a workshop must fix: {text}");
+        assert!(text.contains("100 mm"), "and the range it must fall in: {text}");
+    }
+
+    #[test]
+    fn the_first_run_writes_the_file_a_workshop_then_edits() {
+        let directory = scratch("standards-first-run");
+        let store = StandardsStore::at(directory.join(STANDARDS_FILE));
+        store.ensure_file().expect("the first run writes the file");
+        let written = fs::read_to_string(directory.join(STANDARDS_FILE)).expect("the file is there");
+        assert!(
+            written.contains(&format!("\"version\": {}", model::STANDARDS_VERSION)),
+            "the file a shop opens names its version: {written}"
+        );
+        assert_eq!(store.load().notice, None, "and the shell reads back what it wrote");
+    }
+
+    #[test]
+    fn an_existing_standards_file_is_never_overwritten_even_when_it_is_refused() {
+        let directory = scratch("standards-kept");
+        let path = directory.join(STANDARDS_FILE);
+        // A file this build cannot use is still the shop's numbers: the notice says what is wrong,
+        // and a start that overwrote it would throw the typing away.
+        let shop = r#"{"version": 1, "profile": {"shelf_gap": 200000}}"#;
+        fs::write(&path, shop).expect("write");
+        let store = StandardsStore::at(path.clone());
+        store.ensure_file().expect("a later start writes nothing");
+        assert_eq!(fs::read_to_string(&path).expect("the file reads"), shop);
+    }
+
+    #[test]
+    fn saved_standards_round_trip_and_leave_no_temporary_file() {
+        let directory = scratch("standards-save");
+        let store = StandardsStore::at(directory.join(STANDARDS_FILE));
+        let standards = model::Standards {
+            profile: model::WorkshopProfile {
+                shelf_gap: Length::from_millimetres(3).expect("a gap"),
+                ..model::WorkshopProfile::default()
+            },
+            ..model::Standards::default()
+        };
+        store.save(&standards).expect("save");
+        assert_eq!(store.load().standards, standards, "the file the card writes is the file the build reads");
+        assert!(!directory.join(format!("{STANDARDS_FILE}.tmp")).exists(), "the temporary file is renamed away");
     }
 }

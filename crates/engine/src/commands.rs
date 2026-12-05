@@ -1,6 +1,6 @@
 //! Command metadata, the static registry and dispatch errors.
 
-use catalog::Directory;
+use catalog::Catalogue;
 use geom::Contact;
 use model::{FillRefusal, Id, ItemId, Level, MachiningId, Project, ProjectError, Resting};
 use schemars::JsonSchema;
@@ -9,6 +9,7 @@ use text::Message;
 use thiserror::Error;
 
 use crate::area_cmds;
+use crate::catalogue_cmds;
 use crate::class_rules::ClassRefusal;
 use crate::contour_cmds;
 use crate::mesh_cmds;
@@ -83,6 +84,27 @@ impl Creation {
 /// costs nothing to a command dispatch or a frame (ADR 0185).
 type ParamsSchema = fn() -> Value;
 
+/// What a command may read besides the document it writes.
+///
+/// The directory, the instances the session resolved and the contact adapter are session state, not
+/// document data, and a command reaches them through one value rather than three parameters: the
+/// resolve is what `catalogue.detach` copies into the document, and a command that needs none of them
+/// still names the same context (ADR 0149).
+pub struct Deps<'a> {
+    /// The catalogue snapshot the session holds.
+    pub catalogue: &'a Catalogue,
+    /// What the session resolved its instances to, empty until a resolve ran.
+    pub instances: &'a crate::parts::Resolve,
+    /// The session's contact adapter.
+    pub contact: &'a dyn Contact,
+    /// The session's geometry kernel service: what a body no parameter describes is cut with.
+    ///
+    /// A baked mesh has no feature history to append a step to, so the operation is applied once and
+    /// the result becomes the body; that work needs the kernel, and the kernel is the service the
+    /// shell installs beside the contact adapter (ADR 0266, W2).
+    pub mesh_boolean: &'a dyn param::MeshBoolean,
+}
+
 /// Metadata and implementation of one document command.
 ///
 /// The id is lowercase `<area>.<verb>` and stable forever. The label is a [`Message`], so the
@@ -95,7 +117,7 @@ pub struct CommandSpec {
     label: Message,
     schema: ParamsSchema,
     enabled_fn: fn(&Session, &Value) -> bool,
-    run_fn: fn(&mut Project, &Directory, &Value, &dyn Contact) -> Result<CommandOutcome, CommandError>,
+    run_fn: fn(&mut Project, &Deps<'_>, &Value) -> Result<CommandOutcome, CommandError>,
     creation: Option<Creation>,
 }
 
@@ -109,7 +131,7 @@ impl CommandSpec {
         id: &'static str,
         label: Message,
         enabled_fn: fn(&Session, &Value) -> bool,
-        run_fn: fn(&mut Project, &Directory, &Value, &dyn Contact) -> Result<CommandOutcome, CommandError>,
+        run_fn: fn(&mut Project, &Deps<'_>, &Value) -> Result<CommandOutcome, CommandError>,
     ) -> Self {
         Self { id, label, schema: params_schema::<P>, enabled_fn, run_fn, creation: None }
     }
@@ -179,17 +201,17 @@ impl CommandSpec {
 
     /// Runs the command on a working copy of the document.
     ///
-    /// `contact` is the session's contact adapter: the placement guard measures a body by its own
-    /// surface through it, and the drag's rule is handed the same one, so a release never refuses a
-    /// place the preview showed (ADR 0166, ADR 0179).
+    /// `deps` is what the session knows besides the document: the directory, the contact adapter —
+    /// the placement guard measures a body by its own surface through it, and the drag's rule is
+    /// handed the same one, so a release never refuses a place the preview showed (ADR 0166,
+    /// ADR 0179) — and the instances it resolved.
     pub(crate) fn run(
         self,
         project: &mut Project,
-        catalog: &Directory,
+        deps: &Deps<'_>,
         params: &Value,
-        contact: &dyn Contact,
     ) -> Result<CommandOutcome, CommandError> {
-        (self.run_fn)(project, catalog, params, contact)
+        (self.run_fn)(project, deps, params)
     }
 }
 
@@ -306,6 +328,7 @@ static COMMANDS: &[CommandSpec] = &[
     object_cmds::OBJECT_BOOLEAN_SET,
     object_cmds::OBJECT_BOOLEAN_REMOVE,
     object_cmds::OBJECT_COLLAPSE,
+    object_cmds::OBJECT_MESH_CREATE,
     area_cmds::OBJECT_AREA_EXTRUDE,
     contour_cmds::CONTOUR_UNION,
     contour_cmds::CONTOUR_SUBTRACT,
@@ -317,6 +340,8 @@ static COMMANDS: &[CommandSpec] = &[
     scene_cmds::CAMERA_PROJECTION_SET,
     scene_cmds::CAMERA_LENS_SET,
     scene_cmds::LIGHT_PARAMS_SET,
+    catalogue_cmds::INSERT,
+    catalogue_cmds::DETACH,
 ];
 
 /// A lookup table for the compiled command specs.
@@ -356,6 +381,25 @@ pub enum CommandError {
         command: &'static str,
         /// A human-readable parse or validation message.
         message: String,
+    },
+    /// The instance's part document is not resolved, so there is nothing to copy.
+    #[error("`{command}` cannot detach node {node}: its record or its part document is not there")]
+    Unresolved {
+        /// The stable command id.
+        command: &'static str,
+        /// The instance that names a record the session could not resolve.
+        node: Id,
+    },
+    /// The record carries no model and the caller asked for one.
+    #[error(
+        "`{command}` cannot place record {item}: the library holds no model for it, so there is no shape \
+         to draw — the record's own dimensions can stand in when a phantom is asked for"
+    )]
+    MissingModel {
+        /// The stable command id.
+        command: &'static str,
+        /// The record that names no model.
+        item: model::ItemId,
     },
     /// The document rejected the change.
     #[error(transparent)]
@@ -401,6 +445,12 @@ pub enum CommandError {
     UnknownMaterial {
         /// The missing material id.
         material: ItemId,
+    },
+    /// The catalogue does not contain the record a command was handed.
+    #[error("unknown catalogue record {item}")]
+    UnknownRecord {
+        /// The missing record id.
+        item: ItemId,
     },
     /// The placement would put a part inside one that stays behind.
     #[error("`{command}`: `{moved}` would come to rest inside `{standing}`")]
@@ -689,7 +739,15 @@ mod tests {
         // assistant all take one undo entry per assignment (U129, ADR 0245).
         let slot = registry.get("node.material.set").expect("node.material.set is registered");
         assert_eq!(slot.label().text(Lang::En), "Assign material");
-        assert_eq!(registry.specs().len(), 72);
+        // An imported model becomes a mesh object of its own: the payload is the file's triangles,
+        // which the shell bakes once and one command stores (H1).
+        let mesh = registry.get("object.mesh.create").expect("object.mesh.create is registered");
+        assert_eq!(mesh.label().text(Lang::En), "Create mesh object");
+        // A record becomes a node of its own: the insert names the record and the place, and the
+        // node stores the reference rather than a copy (O14, ADR 0149).
+        let insert = registry.get("catalogue.insert").expect("catalogue.insert is registered");
+        assert_eq!(insert.label().text(Lang::En), "Insert from the catalogue");
+        assert_eq!(registry.specs().len(), 75);
     }
 
     #[test]

@@ -65,6 +65,28 @@ mod tests {
     use serde_json::json;
     use testkit::{sample_project, scratch_dir};
 
+    /// Adds one top-level section to the container's envelope, as a newer build would have left it.
+    fn add_section(path: &std::path::Path, key: &str, value: serde_json::Value) {
+        let bytes = std::fs::read(path).expect("the fixture reads");
+        let container = project::Container::parse(&bytes).expect("a scene container");
+        let mut envelope: serde_json::Value = serde_json::from_slice(container.scene()).expect("a scene envelope");
+        if let Some(object) = envelope.as_object_mut() {
+            object.insert(key.to_owned(), value);
+        }
+        let mut rebuilt = project::Container::new(serde_json::to_vec(&envelope).expect("the envelope serializes"));
+        for (digest, blob) in container.assets() {
+            rebuilt = rebuilt.with_asset(digest, blob.clone()).expect("a digest");
+        }
+        std::fs::write(path, rebuilt.to_bytes().expect("a container")).expect("the fixture is written");
+    }
+
+    /// The envelope of the scene on disk, as a value.
+    fn envelope_of(path: &std::path::Path) -> serde_json::Value {
+        let bytes = std::fs::read(path).expect("the scene reads back");
+        let container = project::Container::parse(&bytes).expect("a scene container");
+        serde_json::from_slice(container.scene()).expect("a scene envelope")
+    }
+
     #[test]
     fn a_section_this_build_does_not_know_rides_back_on_the_next_write() {
         // ADR 0096: an older build never silently destroys a newer build's data.
@@ -72,25 +94,14 @@ mod tests {
         let path = directory.join("scene.z3l");
         let writer = SceneWriter::new(path.clone(), PreservedSections::new());
         writer.write(&sample_project()).expect("the fixture is written");
-
-        let mut envelope: serde_json::Value =
-            serde_json::from_str(&std::fs::read_to_string(&path).expect("the fixture reads"))
-                .expect("a scene envelope");
-        if let Some(object) = envelope.as_object_mut() {
-            object.insert("future_section".to_owned(), json!({"kept": true}));
-        }
-        std::fs::write(&path, serde_json::to_string(&envelope).expect("the envelope serializes"))
-            .expect("the fixture is written");
+        add_section(&path, "future_section", json!({"kept": true}));
 
         let mut extra = PreservedSections::new();
         extra.insert("future_section".to_owned(), json!({"kept": true}));
         let writer = SceneWriter::new(path.clone(), extra);
         writer.write(&sample_project()).expect("the scene is written again");
 
-        let written: serde_json::Value =
-            serde_json::from_str(&std::fs::read_to_string(&path).expect("the scene reads back"))
-                .expect("a scene envelope");
-        assert_eq!(written["future_section"], json!({"kept": true}), "the unknown section rode back");
+        assert_eq!(envelope_of(&path)["future_section"], json!({"kept": true}), "the unknown section rode back");
     }
 
     #[test]

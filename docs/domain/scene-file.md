@@ -16,44 +16,69 @@ Related decisions: [0005](../decisions/0005-material-catalogue.md),
 [0031](../decisions/0031-external-resources-keep-their-own-system-of-record.md),
 [0032](../decisions/0032-an-order-keeps-its-versions-as-folders.md),
 [0036](../decisions/0036-cameras-and-lights-are-scene-objects.md) and
-[0037](../decisions/0037-a-geometry-object-is-a-mesh-or-a-feature-history.md).
+[0037](../decisions/0037-a-geometry-object-is-a-mesh-or-a-feature-history.md) and
+[0262](../decisions/0262-a-scene-is-one-container-file.md).
 
 ## 1. Terms
 
 - **Scene** — everything the editor shows and saves: objects, camera objects, light objects, the
   active camera and scene settings. A scene does not know whether it is part of an order.
-- **Scene file** — a saved scene, in the envelope described here.
+- **Scene file** — a saved scene: one binary container holding the envelope and the meshes the
+  document owns.
+- **Container** — the file's bytes: a header, an entry table and the entries it names.
+- **Entry** — one named byte stream in a container. `scene.json` is the envelope; `assets/<digest>`
+  is a mesh.
+- **Asset** — a baked mesh stored once and named by the SHA-256 of its own bytes.
 - **Document** — the part of the scene that commands change, undo covers and `Revision` counts: the
   serialized `Project`.
-- **Envelope** — the top-level framing that owns the format version and protects data it does not
-  understand.
-- **Format version** — the version of the envelope.
+- **Envelope** — the JSON entry that owns the format version and protects top-level sections it does
+  not understand.
+- **Format version** — the version of the envelope and its container framing.
 - **Schema** — the version of the document's own layout, carried inside the document.
 - **Session** — runtime state of an open editor; it is not saved.
 
-## 2. The file is an envelope around the document
+## 2. The file is one container around the document
 
-A scene file is UTF-8 JSON with the extension `.z3l`:
+A scene file is a binary container with the extension `.z3l`:
+
+```text
++0   magic      8 bytes  "Z3LSCENE"
++8   layout     1 byte   the container layout version, 2
++9   entries    4 bytes  u32, little-endian
++13  table      per entry: u16 name length, the name as UTF-8, u64 offset, u64 length
+     blobs      the entries themselves, in table order, to the end of the file
+```
+
+- The table describes the file exactly: offsets are absolute, the blobs follow one another without a
+  gap, and the last one ends at the end of the file. A foreign or truncated file is a readable
+  refusal at the first check it fails.
+- A name is either `scene.json` or `assets/<digest>`, where the digest is the SHA-256 of the entry's
+  own bytes in lowercase hexadecimal. An asset whose bytes do not hash to its name is a corrupt
+  container, and a name that is neither is refused.
+- There is no compression, no alignment and no native endianness: the same file opens on Windows,
+  Linux and macOS, and reading it needs no C code.
+
+The `scene.json` entry is the envelope:
 
 ```json
 {
-  "format": "furniture.scene",
-  "format_version": 1,
   "document": {
-    "schema": 11,
-    "revision": 42,
+    "active_camera": 17,
     "next_id": 120,
+    "revision": 42,
     "root": {},
-    "active_camera": 17
+    "schema_version": 41
   },
+  "format": "furniture.scene",
+  "format_version": 2,
   "settings": { "overlay_lap": 14000 }
 }
 ```
 
 - `format` is the constant `furniture.scene`. A file without it is not a scene file, and the reader
   says so instead of guessing.
-- `format_version` versions the framing: the envelope keys, the document key and the top-level
-  layout.
+- `format_version` versions the framing: the container, the envelope keys, the document key and the
+  top-level layout.
 - `settings` holds the factory's numbers the piece was built with — today the lap an overlay front
   takes past the opening, in micrometres. They are the *scene's* and not the workspace's: the theme
   and the language belong to a person, a lap belongs to the furniture, and a command reads it from
@@ -62,13 +87,19 @@ A scene file is UTF-8 JSON with the extension `.z3l`:
   does not move for it. A file written before the section existed answers the build's default
   ([`DEFAULT_OVERLAY_LAP`](../../crates/project/src/lib.rs)), which is the gap the workshop's
   standards file (O2) closes.
-- `document` holds the document exactly as the model defines it. It is the only payload the file has;
-  cameras and lights are nodes inside it, not a second section ([0036](../decisions/0036-cameras-and-lights-are-scene-objects.md)).
-- The two versions are independent. A new geometry feature bumps `schema`; only a change to the
-  framing bumps `format_version`.
-- `project` implements this envelope and the atomic writer; check its goldens under
+- `document` holds the document exactly as the model defines it. It is the only document payload the
+  file has; cameras and lights are nodes inside it, not a second section
+  ([0036](../decisions/0036-cameras-and-lights-are-scene-objects.md)).
+- JSON keys are written sorted, so the same document always yields the same envelope bytes.
+- A baked mesh's geometry names the asset that holds it — `{"kind": "mesh", "asset": "<digest>"}` —
+  and never carries its vertices: the payload is the `assets/<digest>` entry, the model's own binary
+  form, named by its digest ([0263](../decisions/0263-a-mesh-is-an-asset-the-scene-names.md)).
+- The three numbers are independent: a change to the container bumps `layout`; a change to the
+  envelope bumps `format_version`; a change to the document layout bumps `schema`.
+- `project` implements the container, the envelope and the atomic writer; check its golden under
   `crates/project/tests/golden/` when a schema bump lands
-  ([ADR 0038](../decisions/0038-the-scene-file-lives-in-its-own-crate.md)).
+  ([ADR 0038](../decisions/0038-the-scene-file-lives-in-its-own-crate.md),
+  [ADR 0262](../decisions/0262-a-scene-is-one-container-file.md)).
 
 ## 3. What the file stores
 
@@ -79,6 +110,11 @@ A scene file is UTF-8 JSON with the extension `.z3l`:
 - geometry objects: a baked mesh, the parameters of a primitive or the ordered features of a
   constructive object ([0037](../decisions/0037-a-geometry-object-is-a-mesh-or-a-feature-history.md),
   [0054](../decisions/0054-a-primitive-keeps-the-parameters-that-built-it.md));
+- the baked meshes themselves, each stored once in the container's `assets/` and named by the digest
+  of its own bytes, so two nodes that carry one mesh share one entry and a copied scene keeps its
+  bodies. The payload is the model's binary form — a magic, a version, the two counts, then every
+  position as three `i64` micrometres and every face as its `u32` indices — so one mesh has exactly
+  one spelling and its digest does not depend on a serializer;
 - camera and light parameters, and the active camera;
 - scene settings: the factory's numbers (today the overlay lap) and, later, world ambient and render
   settings;
@@ -92,7 +128,8 @@ A scene file is UTF-8 JSON with the extension `.z3l`:
   [0032](../decisions/0032-an-order-keeps-its-versions-as-folders.md)); a scene inside an order
   version folder is an ordinary scene file;
 - the material catalogue ([0005](../decisions/0005-material-catalogue.md));
-- derived geometry: the evaluated mesh of a constructive object, tessellation, bounds, caches;
+- derived geometry: the evaluated mesh of a constructive object, tessellation, bounds, caches — a
+  *baked* mesh is document data and is stored, a derived one never is;
 - diagnostics and problem states;
 - the undo and redo history;
 - selection, hover, open containers, viewport navigation, grid, shading, projection and the work
@@ -102,18 +139,26 @@ A scene file is UTF-8 JSON with the extension `.z3l`:
 
 ## 5. Loading
 
-1. Read the bytes and parse the envelope.
-2. Reject a missing or different `format`, and a `format_version` newer than this build, with a
-   readable error.
-3. Refuse a document `schema` that is not the current one (section 7). The document's own reader
+1. Read the container: the magic, the layout number and the entry table, before any blob is sliced.
+2. Refuse a foreign file, an unsupported layout, a table that names bytes the file does not hold, a
+   name that is neither the envelope nor an asset, and a truncated or padded file, with a readable
+   error.
+3. Parse the `scene.json` entry and check the envelope: a missing or different `format`, and a
+   `format_version` newer than this build, are readable errors.
+4. Refuse a document `schema` that is not the current one (section 7). The document's own reader
    makes this check before it parses a single field, so the envelope and any other door into a
    document answer with the same sentence.
-4. Validate the document: ids, placements, `pivot_local` offsets, finite values, mesh and feature limits.
-5. Resolve materials and banding against the catalogue; a missing material is a diagnostic, never a
+5. Resolve the mesh assets: each `{"kind": "mesh", "asset": "<digest>"}` is given the payload of the
+   entry that names it, decoded by the model's own reader. A reference the file does not carry,
+   bytes that do not hash to their name, and a mesh written inline are readable refusals, never a
+   body that silently disappears.
+6. Validate the document: ids, placements, `pivot_local` offsets, finite values, mesh and feature
+   limits.
+7. Resolve materials and banding against the catalogue; a missing material is a diagnostic, never a
    load failure ([document.md](document.md) §4–5).
-6. Build the session: the document, its camera and light nodes, the built-in defaults for anything
+8. Build the session: the document, its camera and light nodes, the built-in defaults for anything
    absent.
-7. Build diagnostics and the scene.
+9. Build diagnostics and the scene.
 
 Rules:
 
@@ -122,16 +167,19 @@ Rules:
   loads with that parameter reset to the built-in default and a diagnostic; one bad lamp never makes
   the file unreadable;
 - an unknown field inside `document` is a readable error, not a silent drop (`AGENTS.md` §4.5);
-- unknown **top-level** sections are preserved verbatim and written back unchanged, so an older build
-  does not destroy data a newer build added.
+- unknown **top-level** sections of the envelope are preserved verbatim and written back unchanged,
+  so an older build does not destroy data a newer build added.
 
 ## 6. Saving
 
-- Writing is atomic: the new content goes to `<name>.z3l.tmp` in the target directory, is flushed,
-  and is renamed over `<name>.z3l`. A failure at any point leaves the previous file intact; the file
-  is never truncated before the new content exists.
-- Only the envelope and the document are written. Derived geometry is not recomputed into the file;
-  `last_known_*` fallbacks are refreshed from the catalogue when a material resolves
+- Writing is atomic: the new bytes go to `<name>.z3l.tmp` in the target directory, are flushed, and
+  are renamed over `<name>.z3l`. A failure at any point leaves the previous file intact; the file is
+  never truncated before the new content exists.
+- Every baked mesh the document names is written as an asset named by the digest of its own bytes,
+  and the document keeps only the name. Two nodes that carry one mesh write one entry; an asset no
+  node names any more is not written.
+- Only the container, the envelope and the document are written. Derived geometry is not recomputed
+  into the file; `last_known_*` fallbacks are refreshed from the catalogue when a material resolves
   ([document.md](document.md) §8).
 - Saving marks the session's saved content. The document is dirty when its user-visible content
   differs from that snapshot — the revision counter and the id allocator are ignored, so undoing back
@@ -148,8 +196,9 @@ the layout and deletes the old loader in the same change: there is no migration 
 field an earlier layout used and no golden file for an older schema. The tree carries none of them —
 one loader, one golden, one error.
 
-- Bump `document.schema` when the document layout changes; bump `format_version` only when the
-  framing changes.
+- Bump `document.schema` when the document layout changes; bump `format_version` when the envelope
+  or the container framing changes; bump the container's `layout` when the header, the entry table
+  or an asset's payload form changes.
 - A `schema` that is not the current one — older or newer — is one readable error that names both
   numbers. It is never a partial load and never a second code path.
 - The number is read before the body is parsed: the document is read into a value, the number is
@@ -158,7 +207,10 @@ one loader, one golden, one error.
   version — and every schema bump makes that answer worse. A body that carries the current number
   and is still broken answers with the field that is missing, because its layout is genuinely wrong.
 - One golden file per current schema proves that the writer and the reader agree with each other. A
-  schema move regenerates it and deletes the previous one; older goldens are not kept.
+  schema move regenerates it and deletes the previous one; older goldens are not kept. It is a
+  container, so the golden also proves the layout, the table and the asset of a shared mesh.
+- The checked-in recipe fixtures under `app/tests/recipes/` are regenerated in the same way:
+  `cargo test -p app --test scenarios -- --ignored regenerate_the_recipe_scenes`.
 - Unknown top-level sections survive a load and save cycle, so a newer build's extra data is not
   destroyed by an older one.
 - The version-by-version history of pre-release schemas is not documented and not kept; `git log`
@@ -183,7 +235,13 @@ one loader, one golden, one error.
 
 At minimum:
 
-- the golden file for the current schema loads and re-saves to the same document;
+- the golden file for the current schema loads and re-saves to the same bytes;
+- a truncated container, a foreign file, an entry table that claims bytes the file does not hold and
+  a name that is neither the envelope nor an asset are readable refusals;
+- a mesh is one asset no matter how many nodes carry it, an asset the document does not name is not
+  written, and a missing or altered asset is a refusal naming the digest;
+- a mesh asset's bytes round-trip the mesh, and a payload that is cut short, carries another version
+  or another magic, or has trailing bytes is a readable refusal;
 - a round trip of a scene with a container, a panel, a geometry object, a camera and a light;
 - an unknown top-level section survives a load and save cycle;
 - an unknown field inside `document` is a readable error;
@@ -196,8 +254,7 @@ At minimum:
 
 ## 10. Open questions
 
-- Whether the file moves to a binary or compressed form once meshes make it large.
 - Autosave and crash recovery: how often, where the copy lives, and how a recovered file is offered.
 - Whether the envelope gains a `generator` field with the application version, for bug reports.
-- Whether assets — textures and imported meshes — get a section with paths relative to the file, or
-  stay outside the scene.
+- Whether an asset ever needs a form the container cannot hold — a compressed blob, a picture, a
+  shared library — and if so, whether that is a new entry kind or a package beside the file.

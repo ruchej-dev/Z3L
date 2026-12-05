@@ -35,6 +35,14 @@ replaces it.
 
 Answering the next step has its own procedure (§1.1); it never re-derives the state from the code.
 
+**Prior art is one command.** K3-Mebel is the program whose behaviour our domain follows, and its
+documentation answers what the tree cannot: what a groove is in a workshop, which operation stores a
+tool, what an end treatment's numbers mean. `cargo xtask k3 <words…>` searches that documentation,
+`k3 --titles [word]` lists its pages and `k3 --page <title>` prints one. The corpus lives **outside**
+this repository (`K3_WIKI_PATH`, or a `k3Wiki` folder within a few levels of the checkout), and §4.6
+still rules: study the behaviour and the look, cite the page in `plan/notes/<ID>.md`, and never copy
+its text or assets into the tree.
+
 **Writing the plan is a command too.** The agent changes `plan/BACKLOG.md`, `plan/STATUS.md`,
 `plan/SESSION.md` and `plan/notes/<ID>.md` with `cargo xtask task add|start|set|step|note|close|
 reopen|take|defer|unstart|drop|phase` and `cargo xtask state set`, never with a text edit. The commands splice only the lines
@@ -359,6 +367,8 @@ Then check by hand:
 - [ ] Public items have doc comments; a crate's `//!` comment still describes what it does.
 - [ ] Keep the tree building at every step: a half-finished workspace blocks everyone.
 - [ ] The plan is updated (see 6.1) and `cargo xtask plan` passes.
+- [ ] A change a person using the program can see has its `CHANGELOG.md` line in the same commit, and
+      a refactor, a test or a plan edit has none (§6.3).
 - [ ] The completed operation is committed; that commit is a working checkpoint.
 
 While iterating, run less: `cargo test -p <crate> --lib --tests` and `cargo clippy -p <crate> --all-targets`. The gate above is the final check.
@@ -438,6 +448,22 @@ checkout — which is how a plan line and a source file were lost once.
 - The lock file lives inside a checkout; what holds the one-writer rule across worktrees is the tool: in a checkout whose branch is a declared `stream/<key>` it refuses every plan write except the stream's own two files, and says which checkout to run the verb in (P26).
 - A stream's live task is written down even though only this checkout writes `plan/`: the primary runs `cargo xtask task start J1`, which marks the `[~]` entry and writes `plan/SESSION.<key>.md`, so three checkouts do not hide behind an idle state line (P17, ADR 0176); the stream keeps that note true from its own worktree with `task step`, which writes the note from the entry when the primary's start left it out of this branch, and records what it measured with `task note`.
 
+### 6.3 The changelog is written with the change
+
+`CHANGELOG.md` says what a person using Z3L notices, and the primary checkout writes it alone, by the
+same one-writer rule as `plan/` (§6.2): a stream commits code, and the integration session adds the
+line in the commit that closes the task after the merge.
+
+- One line per thing that person can see: a feature, a behaviour that now differs, a defect fixed. A
+  refactor, a test, a plan edit and a dependency nobody sees add no line — a changelog that lists
+  everything is a second `git log`, and nobody reads one of those.
+- The line says what the user can now do, and names the task and the decision when there is one
+  (`Y10, ADR 0243`). It carries no module, no command id and no account of the session.
+- A file-format change is its own line and names the files that stop opening: before `1.0` a schema
+  bump deletes the old loader (ADR 0096), so that line is the only warning the user gets.
+- The shape — `## Unreleased`, one dated section per release, the five groups — is the file's own
+  preamble (ADR 0258). Write inside it; do not restructure it to fit one entry.
+
 ## 7. Anti-patterns
 
 - Business logic inside an egui event handler; writing to the document without a command.
@@ -481,6 +507,8 @@ checkout — which is how a plan line and a source file were lost once.
 
 - `PROJECT.md` — product, domain vocabulary, crate map, milestones, open model questions.
 - `README.md` — the product and how to build it. Development status lives only in `plan/STATUS.md`; README must not repeat it. If they disagree, `STATUS.md` wins and README is wrong.
+- `CHANGELOG.md` — what a person using the program notices, newest first, one line per change with
+  the task and the decision it came from; the primary checkout writes it with the change (§6.3).
 - `AGENTS.md` — this file: the rules.
 - `BRIEF.md` — the owner's original brief; do not edit it to match the code.
 - `ATTRIBUTION.md` — vendored and bundled third-party components, their licenses and modifications.

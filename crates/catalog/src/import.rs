@@ -5,7 +5,7 @@
 //! rules make that safe:
 //!
 //! - **nothing is matched by name.** A row names the foreign `system` and the `key` that system uses,
-//!   and the item is resolved through `Directory::by_external`; a row whose key no record claims is
+//!   and the item is resolved through `Catalogue::by_external`; a row whose key no record claims is
 //!   refused with the pair in the sentence, so a mistyped export cannot overwrite the wrong price.
 //! - **a row is applied or refused, and the reason is a sentence.** A price that is not a number of
 //!   minor units, a currency that is not a usable ISO 4217 code, a date the calendar does not have and
@@ -21,7 +21,7 @@ use std::collections::BTreeMap;
 
 use model::ItemId;
 
-use crate::directory::Directory;
+use crate::catalogue::Catalogue;
 use crate::item::{ExternalKey, NomenclatureItem};
 use crate::money::{Currency, Money};
 use crate::price::Price;
@@ -61,7 +61,7 @@ impl PriceBatch {
     ///
     /// The header is required and fixed, because a file whose column order changed is a different
     /// file: reading it by position would write a currency where a price belongs.
-    pub fn read(text: &str, directory: &Directory) -> Self {
+    pub fn read(text: &str, directory: &Catalogue) -> Self {
         let mut rows = Vec::new();
         let mut lines =
             text.lines().enumerate().map(|(index, line)| (index + 1, line.trim())).filter(|(_, line)| !line.is_empty());
@@ -90,7 +90,7 @@ impl PriceBatch {
     }
 
     /// One row, applied when it resolves and refused with its reason when it does not.
-    fn read_row(line: usize, text: &str, directory: &Directory, money: &mut Option<Currency>) -> Applied {
+    fn read_row(line: usize, text: &str, directory: &Catalogue, money: &mut Option<Currency>) -> Applied {
         let fields: Vec<&str> = text.split(',').map(str::trim).collect();
         let [system, key, minor, currency, date] = fields.as_slice() else {
             return Applied::Refused {
@@ -180,7 +180,7 @@ impl PriceBatch {
     /// A record the batch does not name is not returned, so a caller writes only what changed. The
     /// price lands in the property row the directory's `price` slug names, because a card and an
     /// export read it by that slug and never by a code.
-    pub fn records(&self, directory: &Directory) -> Vec<NomenclatureItem> {
+    pub fn records(&self, directory: &Catalogue) -> Vec<NomenclatureItem> {
         let mut written: BTreeMap<ItemId, NomenclatureItem> = BTreeMap::new();
         for (id, price) in self.applied() {
             let Some(item) = directory.item(id) else { continue };
@@ -231,7 +231,6 @@ mod tests {
 
     use super::*;
     use crate::external::{ExternalSystem, ExternalSystemRegistry};
-    use crate::family::FamilyRegistry;
     use crate::kind::{Kind, KindCode, KindRegistry, Trait};
     use crate::property::{Property, PropertyCode, PropertyRegistry, PropertyType};
     use crate::slug::Slug;
@@ -249,7 +248,7 @@ mod tests {
     }
 
     /// Two priced boards, known to `erp` as `A-1` and `A-2`, in red and in white.
-    fn directory(currency: Option<&str>) -> Directory {
+    fn directory(currency: Option<&str>) -> Catalogue {
         let properties = PropertyRegistry::new([
             Property::new(
                 code(1),
@@ -289,12 +288,14 @@ mod tests {
         };
         let systems = ExternalSystemRegistry::new([ExternalSystem::new(system("erp"), "ERP").expect("a row")])
             .expect("one system");
-        Directory::new(
+        Catalogue::new(
             [board(1, 100), board(2, 200)],
-            KindRegistry::new([kind]).expect("one kind"),
-            properties,
-            FamilyRegistry::default(),
-            systems,
+            crate::catalogue::Registries {
+                kinds: KindRegistry::new([kind]).expect("one kind"),
+                properties,
+                systems,
+                ..crate::catalogue::Registries::default()
+            },
         )
         .expect("a directory")
     }

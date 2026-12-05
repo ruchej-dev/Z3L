@@ -1,0 +1,22 @@
+[package]
+name = "import"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+geom = { workspace = true }
+model = { workspace = true }
+units = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+# The welded shell is proved to be what a boolean takes: the kernel port's own closure check, which
+# is the gate the reader's tolerance has to pass (W2).
+kernel = { workspace = true }

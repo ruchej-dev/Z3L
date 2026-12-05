@@ -18,7 +18,7 @@
 
 use std::collections::BTreeSet;
 
-use geom::{Contact, Contour as GeometryContour, DVec2, DVec3, Region, RegionError};
+use geom::{Contour as GeometryContour, DVec2, DVec3, Region, RegionError};
 use model::{ContourSegment, Contours, Geometry, Id, Path, Placement, PlacementError, Project, ProjectError};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -26,7 +26,7 @@ use serde_json::Value;
 use text::Message;
 use thiserror::Error;
 
-use crate::commands::{CommandError, CommandOutcome, CommandSpec};
+use crate::commands::{CommandError, CommandOutcome, CommandSpec, Deps};
 use crate::node_cmds::{parse, validate_name};
 use crate::session::Session;
 
@@ -378,30 +378,15 @@ fn intersect_enabled(session: &Session, params: &Value) -> bool {
     operands_ready(session, params, CONTOUR_INTERSECT_ID)
 }
 
-fn union_run(
-    project: &mut Project,
-    _catalog: &catalog::Directory,
-    params: &Value,
-    _contact: &dyn Contact,
-) -> Result<CommandOutcome, CommandError> {
+fn union_run(project: &mut Project, _deps: &Deps<'_>, params: &Value) -> Result<CommandOutcome, CommandError> {
     run(project, params, ContourOp::Union)
 }
 
-fn subtract_run(
-    project: &mut Project,
-    _catalog: &catalog::Directory,
-    params: &Value,
-    _contact: &dyn Contact,
-) -> Result<CommandOutcome, CommandError> {
+fn subtract_run(project: &mut Project, _deps: &Deps<'_>, params: &Value) -> Result<CommandOutcome, CommandError> {
     run(project, params, ContourOp::Subtract)
 }
 
-fn intersect_run(
-    project: &mut Project,
-    _catalog: &catalog::Directory,
-    params: &Value,
-    _contact: &dyn Contact,
-) -> Result<CommandOutcome, CommandError> {
+fn intersect_run(project: &mut Project, _deps: &Deps<'_>, params: &Value) -> Result<CommandOutcome, CommandError> {
     run(project, params, ContourOp::Intersect)
 }
 
@@ -880,7 +865,7 @@ mod tests {
         let ball = model::Primitive::sphere(millimetres(20), 16, 8).expect("a sphere");
         let sphere = project.add_object(root, "Ball", Placement::IDENTITY, Geometry::Primitive(ball)).expect("a ball");
         let mesh = project
-            .add_object(root, "Baked", Placement::IDENTITY, Geometry::Mesh(testkit::cube_mesh(millimetres(10))))
+            .add_object(root, "Baked", Placement::IDENTITY, Geometry::mesh(testkit::cube_mesh(millimetres(10))))
             .expect("a mesh object");
         let set = Contours::new(vec![
             Path::rectangle([millimetres(0), millimetres(0)], [millimetres(10), millimetres(10)]).expect("a ring"),

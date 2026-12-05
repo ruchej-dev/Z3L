@@ -1,0 +1,178 @@
+# Changelog
+
+What a person using Z3L notices, newest first: the feature that arrived, the behaviour that changed,
+the thing that is gone and the defect that is fixed. A line says what that person can now do — not
+which module changed — and cites the task that delivered it and its decision when there is one, so
+the sentence leads to the record: `(Y10, ADR 0243)`.
+
+The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). `## Unreleased` stays on top,
+then one section per release, each grouped `Added`, `Changed`, `Removed`, `Fixed` and `Security`. A
+release replaces `## Unreleased` with `## <version> — <YYYY-MM-DD>` and the version the workspace
+carries; a released heading is never rewritten and no line moves under a released one.
+
+A file-format change is its own line and names the files that stop opening. Before `1.0` a schema
+bump deletes the old loader (ADR 0096), so a reader who misses that line loses the day's work: the
+entry is the warning.
+
+`AGENTS.md` §6.3 says who writes a line and when — the primary checkout, in the change that delivers
+it. A refactor, a test, a plan edit and a dependency nobody sees add no line, because the commit
+already says what happened; history before this file is `git log --oneline`.
+
+## Unreleased
+
+### Added
+
+- A board can be named by its thickness when no catalogue record exists: the program ships its own
+  plain boards — chipboard 10/16/18/22/25 mm, MDF 10/16/18, HDF 3, fibreboard 4 and plywood
+  4/6/8/10 — with no decor, price or stock, so they can never be sold, priced or written into an
+  order package, and every board list offers them after the workshop's own (O36).
+
+- A fastener — a screw, a confirmat, a dowel or a biscuit — is a class of its own, «Крепёж», while
+  the cam connector keeps its row and its two bores. The starter ships one fastener record laid by the
+  shop's 32 mm side pattern, and a workshop's own rule table replaces that pitch without a code change
+  (O35, ADR 0260, ADR 0268).
+
+- A fastener the panel cannot hold is a sentence in the inspector instead of a silent line: a bore
+  that leaves less than the workshop's wall beside it, and a screw or a dowel longer than the stack it
+  crosses — the panel's own thickness plus the depth its rule bites into the panel behind, both named
+  in the sentence (O35).
+
+- The order package's `fittings` table now names a run of fasteners beside a classed node: `node_id`
+  is the panel that carries the run, a new `machining_id` column names the record, and the count is
+  derived from the record's own rule, so a shop installing eighteen confirmats is told to buy
+  eighteen. **A reader of `fittings.csv` or `fittings.jsonl` written by an earlier build stops at the
+  new column** and has to read the published table again (O35, ADR 0095, ADR 0150).
+
+- *File › Import* is split by what a file is: **3D model…** reads a supplier's STL or glTF as it
+  always did, and **K3 project…** reads a K3-Mebel project into the scene in front — its parts as
+  welded bodies at their own world placements, named by the file's element list, and its guides as
+  chains — all as one undo entry (K9).
+
+- An imported K3 project keeps the tree the shop designed in: the project becomes one product whose
+  frame is the box of its carcass, its groups become nested components in the file's own order, and
+  a board carries the class the file states for it — an upright, a shelf or a back — so the tree,
+  the inspector and the reports read a cabinet the way they read one drawn here (K9).
+
+- A K3 project's boards arrive as **panels**, not as meshes: each keeps its own outline and thickness,
+  a hole that goes through it is cut out, and it is cut from the program's own plain board of that
+  thickness, so a shelf, a side or a back is edited, measured and ordered like a board drawn here —
+  while the banded edges and the blind bores the file drew are counted and left behind (K9, O36).
+
+- A catalogue record — a hinge, a leg, a rail — is put into the piece by pointing at it: the tree's
+  row arms the tool, the card lists the records, and one click hangs the chosen record on the face
+  under the pointer as a single undo entry, with the tool still in hand for the next one (O14,
+  ADR 0149).
+
+- A panel's card has its own fasteners section: a line names the end it runs along — any of a
+  rectangular board's four ends, or a contour's segments — the record it screws in and the stretch
+  of that end it covers, and it removes nothing from the board (O14, ADR 0150).
+
+- A snap catches an imported body's own corners, edge middles and face middles, so a hinge can be
+  lined up with a shelf by the places its material really stands at instead of by the corners of a
+  box drawn around it. A body with more places than a snap answers in full offers the ones the eye
+  can see, keeps its box beside them, and the status bar says so rather than letting a place it did
+  not offer go missing quietly (U130, ADR 0265).
+
+- A supplier's 3D model — an STL, ASCII or binary, or a binary glTF — imports into the scene in front
+  as a mesh object: *File › Import model…* asks for the file and the hinge appears at its real size,
+  stored once in the scene however many objects carry it, and the whole import is one undo entry. A
+  file that is not a model, or one that would sit outside the document's range, is a sentence in the
+  status bar instead of a change (H1, ADR 0264).
+
+- A catalogue record can carry a part document, and every object that places it draws that
+  document's contents: a hinge appears inside each door, the hinge is one object to select, move and
+  delete, and editing the record reaches every door that places it without a rebuild of the scene. A
+  record whose file is gone or whose hash moved since the link is drawn as the plain box it was last
+  measured at, so the project still opens and the thing still stands where it stood (O13, ADR 0149).
+
+- A placed record can be detached into nodes the document owns, as one undo entry: the object keeps
+  its name, place, pivot, properties and machining, the record's contents become the scene's own,
+  and a later change to the catalogue no longer reaches that copy. A command reaches it today; the
+  gesture arrives with insertion (O13, ADR 0149).
+
+- A workshop's fastener pattern and a supplier's hinge table are records a package carries, and the
+  catalogue checks them when it loads: a combination no row answers is a sentence naming the axis and
+  the value, two rows claiming one combination are refused, and the row that answers a rule is the
+  record's own, then its prototype's, then the workshop standard's. A System 32 row already answers a
+  side panel's thickness with the positions it drills (O11, ADR 0260).
+
+- `z3l --version` and the first line of the log name the build that is running: the version, the
+  commit it was compiled from and the scene file format it reads, so a report says which build
+  produced it while every development build still calls itself `0.1.0` (K6).
+
+- A panel can be milled along its outline: the cutter chosen from the workshop's park shapes the part
+  and leaves its own radius at every corner, so the same document reaches a second machine without
+  its geometry changing (O12).
+
+- A groove says who cuts it: the panel card answers, before anything is sent to the shop, whether one
+  pass of a blade whose kerf is the slot's width will do, how many passes of which bit otherwise, and
+  which width no tool in the park can cut at all (O12).
+
+- A panel whose cutter left the workshop's park — or whose pass would stop short of the outline and
+  cut the outer band free — says so on its card, and the body keeps the numbers the maker wrote
+  instead of a guessed radius or a quietly narrowed cut (O12).
+
+- An imported supplier's model is welded into one closed body as it comes in: corners a file spelled
+  once per facet become one vertex, and the status bar says how many it joined. How far apart two
+  corners may be is a workshop's answer and not the document's, so it is a number in the settings
+  under *File import*, clamped to its range; a body whose shell stays open is refused with the count
+  of open edges instead of arriving as a surface that draws as nothing (W2, ADR 0264).
+
+- An imported body is a body: Subtract, Unite and Intersect apply to a hinge the way they apply to a
+  drawn one, and the hinge itself can be the cutter — a panel standing beside it is refused in words
+  instead of by a cell that appears to work. The cut is stored as the body, so a saved scene reopens
+  with it and one undo entry takes it back; what cut it is not listed on the card, because a mesh
+  keeps no history (W2, ADR 0266).
+
+### Changed
+
+- A scene file written by an earlier build no longer opens: a panel's machining stores a fastener
+  line, so the document carries schema 42, and the scene the tests keep and the recipe scenes that
+  ship with the program were re-saved (O14, ADR 0096).
+
+- A scene is one file: a saved `.z3l` is a container that carries its meshes inside it, so a
+  cabinet with imported hinges is a single file you can copy or mail, and two objects that share
+  a mesh store it once. A scene file written by an earlier build no longer opens: the container
+  is format version 2 and the document carries schema 41, and the recipe scenes that ship with
+  the program were re-saved. A mesh is held once per scene, so twenty doors that place one imported
+  hinge no longer carry twenty copies of it (K7, K8, ADR 0262, ADR 0263).
+
+- A scene file written by an earlier build no longer opens: a node can place a catalogue record, so
+  the file carries schema 40 (O13, ADR 0096).
+
+- A scene file written by an earlier build no longer opens: a milling is a pass through the board, so
+  the record stores the cutter and the offset and no depth. The file carries schema 39, and the
+  recipes that ship with the program were re-saved (O12, ADR 0096).
+
+- A catalogue package's `manifest.json` moved to schema 2 so it can name the rule tables the package
+  carries. A `nomenclature/` written by an earlier build no longer loads: each package's
+  `manifest.json` names the schema it was written with, and setting it to `2` is the whole edit,
+  because a schema 1 manifest had no table to keep (O11, ADR 0096, ADR 0260).
+- The numbers a workshop builds by — the clearance around a shelf, the gap between fronts, the drop
+  of a hanging rail and the sheet a part is cut from — live in `standards.json` beside the settings,
+  which the first start writes with the commonest numbers so a shop can edit it; the inspector
+  measures by that file, and one this build cannot read is a sentence in the status bar while the
+  record's numbers stay (O2, ADR 0259).
+
+### Fixed
+
+- Zooming in an orthographic view — the axonometric one included — now scales the picture and leaves
+  the camera where it stands. It used to walk the eye into the cabinet, and everything the eye had
+  passed dropped out of the picture, so the model appeared cut open with its inside showing (X146).
+
+- Zooming in no longer slices the model open: the near clip plane sits a thousandth of the view
+distance from the eye instead of one millimetre always, so a board a person has zoomed into keeps its
+face and its inside stays inside (X145).
+
+- A K3 project that holds node types Z3L does not model — a room, or a board's own machining — now
+  imports whole: the room is skipped and counted, and every board of every product arrives as a
+  panel instead of one panel per product, which is what a mis-framed tree gave (K14).
+
+- A hanging rail can be classed in the wardrobe it hangs in, and a cornice no longer names a table
+  as the thing it caps: both rows pointed at a furniture code the registry no longer carries, so the
+  rail could be given its class nowhere at all (X144).
+
+- The panel tool no longer traps the maker in it: Escape leaves on the first press when no
+  distance was typed, a typed one returns to the pointer before the next press leaves, and the
+  tool's right-click menu offers *Finish*, so a run of shelves ends without reaching for the cell
+  that armed it (X143, ADR 0261).

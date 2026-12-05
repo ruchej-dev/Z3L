@@ -37,6 +37,10 @@ pub(crate) enum PickMode {
     Image,
     /// Read a decor picture for a material: a PNG the library copies beside its file.
     Picture,
+    /// Read a model a person has: an STL or a binary glTF, imported into the open document.
+    Model,
+    /// Read a K3-Mebel project: a whole furniture project, imported into the open document.
+    Project,
 }
 
 /// The order one gesture gives the system file manager.
@@ -65,6 +69,8 @@ impl Order {
             PickMode::Prices => Message::PriceListTitle,
             PickMode::Image => Message::SaveImageAsTitle,
             PickMode::Picture => Message::ChoosePictureTitle,
+            PickMode::Model => Message::ImportModelTitle,
+            PickMode::Project => Message::ImportProjectTitle,
         }
         .text(self.lang)
     }
@@ -74,17 +80,24 @@ impl Order {
         match self.mode {
             PickMode::Prices => Message::PriceListFiles,
             PickMode::Image | PickMode::Picture => Message::ImageFiles,
+            PickMode::Model => Message::ModelFiles,
+            PickMode::Project => Message::ProjectFiles,
             PickMode::Open | PickMode::Save => Message::SceneFiles,
         }
         .text(self.lang)
     }
 
-    /// The one extension the dialog lists, so a picker never offers a scene where a price list goes.
-    pub(crate) fn extension(&self) -> &'static str {
+    /// The extensions the dialog lists, so a picker never offers a scene where a price list goes.
+    ///
+    /// A model reaches the editor in more than one spelling — an STL and a binary glTF are the two
+    /// a supplier ships — so the answer is a list, and one kind of file keeps a list of one.
+    pub(crate) fn extensions(&self) -> &'static [&'static str] {
         match self.mode {
-            PickMode::Prices => PRICE_LIST_EXTENSION,
-            PickMode::Image | PickMode::Picture => IMAGE_EXTENSION,
-            PickMode::Open | PickMode::Save => EXTENSION,
+            PickMode::Prices => &[PRICE_LIST_EXTENSION],
+            PickMode::Image | PickMode::Picture => &[IMAGE_EXTENSION],
+            PickMode::Model => import::EXTENSIONS,
+            PickMode::Project => import::k3::EXTENSIONS,
+            PickMode::Open | PickMode::Save => &[EXTENSION],
         }
     }
 }
@@ -230,7 +243,7 @@ impl Picker {
 #[cfg(not(test))]
 fn ask(order: &Order) -> Option<PathBuf> {
     let mut dialog =
-        rfd::AsyncFileDialog::new().set_title(order.title()).add_filter(order.filter(), &[order.extension()]);
+        rfd::AsyncFileDialog::new().set_title(order.title()).add_filter(order.filter(), order.extensions());
     if let Some(folder) = &order.folder {
         dialog = dialog.set_directory(folder);
     }
@@ -238,7 +251,9 @@ fn ask(order: &Order) -> Option<PathBuf> {
         dialog = dialog.set_file_name(name);
     }
     let picked = match order.mode {
-        PickMode::Open | PickMode::Prices | PickMode::Picture => pollster::block_on(dialog.pick_file()),
+        PickMode::Open | PickMode::Prices | PickMode::Picture | PickMode::Model | PickMode::Project => {
+            pollster::block_on(dialog.pick_file())
+        }
         PickMode::Save | PickMode::Image => pollster::block_on(dialog.save_file()),
     };
     picked.map(|handle| handle.path().to_owned())
@@ -265,10 +280,10 @@ mod tests {
         // export belongs would hand the directory a scene to read as prices.
         let prices = Order { mode: PickMode::Prices, ..open_order() };
         assert_eq!(prices.filter(), Message::PriceListFiles.text(Lang::En));
-        assert_eq!(prices.extension(), PRICE_LIST_EXTENSION);
+        assert_eq!(prices.extensions(), &[PRICE_LIST_EXTENSION]);
         assert_eq!(prices.title(), Message::PriceListTitle.text(Lang::En));
         let scene = open_order();
-        assert_eq!(scene.extension(), EXTENSION);
+        assert_eq!(scene.extensions(), &[EXTENSION]);
         assert_ne!(scene.filter(), prices.filter(), "one dialog name per file kind");
     }
 

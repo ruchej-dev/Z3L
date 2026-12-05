@@ -5,7 +5,11 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use model::Project;
+use catalog::{Currency, Money, Starter};
+use model::{
+    Bounds, ClassCode, EdgeId, EdgeRef, FastenEnd, FastenSpan, Fastening, ItemId, MachiningAnchor, MachiningParams,
+    PanelNominalSize, Placement, Project, PropertyValue, SYSTEM_CLASS,
+};
 use serde_json::Value;
 use testkit::{millimetres, sample_edge_material_id, sample_material_id};
 
@@ -222,12 +226,64 @@ fn a_csv_copy_quotes_text_that_needs_it() {
 fn a_glass_material_makes_its_facade_read_as_glass() {
     let (project, _) = fixture();
     let catalog = catalog::Starter::new()
-        .board(1, "Glass", "glass", millimetres(18), "clear", None)
-        .directory()
+        .board("glass", 1, "Glass", "glass", millimetres(18))
+        .decor("clear")
+        .catalogue()
         .expect("a package whose board is glass");
     let package = OrderPackage::build(&project, &catalog, golden_options(&project)).expect("the package");
     let facades = package.table("facades").expect("the facades table");
     assert_eq!(facades.rows().first().and_then(|row| row.get(8)), Some(&Cell::Boolean(true)));
+}
+
+#[test]
+fn a_support_and_a_rail_are_counted_against_their_records_and_priced_from_them() {
+    // A record is what the order counts and pays for: a support by the piece, a bar by the metre it is
+    // bought in, so a 600 mm rail costs the metre (O17, ADR 0267).
+    let catalogue = Starter::new()
+        .support(301, "Leg 60 x 60 x 50", (millimetres(60), millimetres(60), millimetres(50)))
+        .stocked("leg-60", Money::from_minor(18_000))
+        .bar(104, "Chrome pipe 25", millimetres(2_000), millimetres(25), millimetres(1_000), "20.06")
+        .stocked("pipe-25", Money::from_minor(32_000))
+        .currency(Currency::new("RUB", 100).ok())
+        .catalogue()
+        .expect("the package builds");
+    let (mut project, product) = testkit::sample_product_project();
+    let leg = ItemId::new(1, 301).expect("an item");
+    let pipe = ItemId::new(1, 104).expect("an item");
+    let leg_box = Bounds::of_micrometres([0, 0, 0], [60_000, 50_000, 60_000]).expect("a box");
+    let leg_id =
+        project.add_instance(product, "Front left leg", leg, Placement::IDENTITY, Some(leg_box)).expect("a leg");
+    project
+        .set_property(leg_id, SYSTEM_CLASS, PropertyValue::class("50.12".parse::<ClassCode>().expect("a class")))
+        .expect("the leg is a support");
+    let rail_box = Bounds::of_micrometres([0, 0, 0], [25_000, 25_000, 600_000]).expect("a box");
+    let rail_id = project.add_instance(product, "Rail", pipe, Placement::IDENTITY, Some(rail_box)).expect("a rail");
+    project
+        .set_property(rail_id, SYSTEM_CLASS, PropertyValue::class("20.06".parse::<ClassCode>().expect("a class")))
+        .expect("the rail hangs clothes");
+
+    let package = OrderPackage::build(&project, &catalogue, golden_options(&project)).expect("the package");
+
+    let fittings = package.table("fittings").expect("the fittings table");
+    let row = fittings
+        .rows()
+        .iter()
+        .find(|row| matches!(row.first(), Some(Cell::Integer(id)) if *id == leg_id.get() as i64))
+        .expect("the leg is a fitting");
+    assert_eq!(row.get(1), Some(&Cell::Integer(0)), "a node classed as a fitting names no machining record");
+    assert_eq!(row.get(7), Some(&Cell::Text(leg.to_string())), "the fitting is its record");
+    assert_eq!(row.get(8), Some(&Cell::Integer(18_000)), "one leg costs what the record says a piece costs");
+
+    let parts = package.table("parts").expect("the parts table");
+    let row = parts
+        .rows()
+        .iter()
+        .find(|row| matches!(row.first(), Some(Cell::Integer(id)) if *id == rail_id.get() as i64))
+        .expect("the rail is a part of the cut list");
+    assert_eq!(row.get(3), Some(&Cell::Text(pipe.to_string())), "the part names the record it is cut from");
+    assert_eq!(row.get(5), Some(&Cell::Integer(600_000)), "the length is the longest extent it stands in");
+    assert_eq!(row.get(6), Some(&Cell::Integer(25_000)), "the section is the narrowest");
+    assert_eq!(row.get(13), Some(&Cell::Integer(32_000)), "600 mm of a metre-priced bar is charged a metre");
 }
 
 #[test]
@@ -361,8 +417,9 @@ fn the_manifest_declares_the_rules_and_the_currency() {
 fn a_catalogue_without_stock_writes_no_sheet_row_and_no_currency() {
     let (project, _) = fixture();
     let catalog = catalog::Starter::new()
-        .board(1, "Chipboard", "chipboard", millimetres(18), "white", None)
-        .directory()
+        .board("chipboard", 1, "Chipboard", "chipboard", millimetres(18))
+        .decor("white")
+        .catalogue()
         .expect("a package with no stock block");
     let package = OrderPackage::build(&project, &catalog, golden_options(&project)).expect("the package");
     assert!(package.table("sheets").expect("the sheets table").rows().is_empty());
@@ -496,4 +553,100 @@ fn has_float(value: &Value) -> bool {
         Value::Object(values) => values.values().any(has_float),
         _ => false,
     }
+}
+
+#[test]
+fn a_plain_board_cuts_a_panel_at_its_thickness_and_never_enters_a_price_or_a_sheet() {
+    // O36: the program's own boards are what an imported project names, so a panel made from one is
+    // 16 mm thick and the package names the record it came from. It carries no sheet and no price, so
+    // it appears in no sheet row and adds no money to the order, and the package is never read back.
+    let (mut project, product) = testkit::sample_product_project();
+    let catalog = catalog::default_catalogue().expect("the starter package");
+    let board = catalog.plain_board(millimetres(16)).expect("the plain 16 mm board");
+    let shelf = project
+        .add_panel(
+            product,
+            "Shelf",
+            PanelNominalSize::new(millimetres(700), millimetres(500)).expect("a valid size"),
+            Some(board.id),
+            millimetres(16),
+            Placement::IDENTITY,
+        )
+        .expect("a shelf is added");
+
+    let package = OrderPackage::build(&project, &catalog, golden_options(&project)).expect("the package");
+    let parts = package.table("parts").expect("the parts table");
+    let row = parts
+        .rows()
+        .iter()
+        .find(|row| matches!(row.first(), Some(Cell::Integer(id)) if *id == shelf.get() as i64))
+        .expect("the shelf is a part");
+    assert_eq!(row.get(3), Some(&Cell::Text(board.id.to_string())), "the part names the record it is cut from");
+    assert_eq!(row.get(4), Some(&Cell::Integer(16_000)), "and is as thick as that record says");
+    assert_eq!(row.get(13), Some(&Cell::Integer(0)), "a plain board is never priced");
+
+    let materials = package.table("materials").expect("the materials table");
+    let material = materials
+        .rows()
+        .iter()
+        .find(|row| row.first() == Some(&Cell::Text(board.id.to_string())))
+        .expect("the board is a material the order uses");
+    assert_eq!(material.get(1), Some(&Cell::Text("Chipboard 16 mm".to_owned())), "by the name a person reads");
+    assert_eq!(material.get(2), Some(&Cell::Text("chipboard".to_owned())), "and what it is made of");
+    assert_eq!(material.get(6), Some(&Cell::Integer(0)), "no sheet is bought for it");
+    assert_eq!(material.get(9), Some(&Cell::Integer(0)), "and no price is written into the package");
+    assert!(
+        package
+            .table("sheets")
+            .expect("the sheets table")
+            .rows()
+            .iter()
+            .all(|sheet| sheet.first() != Some(&Cell::Text(board.id.to_string()))),
+        "nothing nests a part into a sheet of a board nobody stocks"
+    );
+}
+
+#[test]
+fn a_run_of_fasteners_is_a_purchase_line_of_the_panel_it_is_drilled_into() {
+    // The prior art counts a run nowhere but in the panel's machining row, so a shop that installs
+    // confirmats is told to buy none (K3, `docs/domain/fasteners.md` §6, O35). Here the run is a
+    // `fittings` row: the panel that carries it, the record, the count its rule yields and the price
+    // of that many pieces.
+    let (mut project, product) = testkit::sample_product_project();
+    let catalog = catalog::default_catalogue().expect("the starter package");
+    let board = catalog.boards().next().map(|board| board.id).expect("the starter's board");
+    let confirmat = ItemId::new(1, 302).expect("the confirmat");
+    let side = project
+        .add_panel(
+            product,
+            "Side",
+            PanelNominalSize::new(millimetres(700), millimetres(500)).expect("a valid size"),
+            Some(board),
+            millimetres(18),
+            Placement::IDENTITY,
+        )
+        .expect("a side is added");
+    let edge = MachiningAnchor::edge(EdgeRef::Rect { edge: EdgeId::new(1).expect("edge 1") });
+    let fastening = Fastening::new(
+        confirmat,
+        FastenSpan::Cleared { from: FastenEnd::Start, inset: millimetres(37), clearance: millimetres(32) },
+    );
+    let machining = project
+        .add_machining(side, edge, MachiningParams::Fasten(fastening))
+        .expect("a run of confirmats along the side's bottom edge");
+
+    let package = OrderPackage::build(&project, &catalog, golden_options(&project)).expect("the package");
+    let fittings = package.table("fittings").expect("the fittings table");
+    let row = fittings
+        .rows()
+        .iter()
+        .find(|row| matches!(row.first(), Some(Cell::Integer(id)) if *id == side.get() as i64))
+        .expect("the run is a purchase line of the panel");
+    assert_eq!(row.get(1), Some(&Cell::Integer(machining.get() as i64)), "the row names the run it counts");
+    assert_eq!(row.get(4), Some(&Cell::Text("50.13".to_owned())), "a fastener is a fastener's class");
+    assert_eq!(row.get(7), Some(&Cell::Text(confirmat.to_string())), "and the record is the fastener's");
+    // A 700 mm edge, 37 mm in and 32 mm kept: the run is 631 mm, and the pattern lays 37 + 17 x 32 =
+    // 581 mm of it, the last position keeping 50 mm from the far end.
+    assert_eq!(row.get(6), Some(&Cell::Integer(18)), "the count is the rule's positions over the run");
+    assert_eq!(row.get(8), Some(&Cell::Integer(18 * 450)), "the price is the record's price times the count");
 }

@@ -6,17 +6,16 @@
 //! hit. So an area has no id, and the command names it by a point inside it, in the set's own plane,
 //! exactly as the pointer named it.
 //!
-//! The body is born beside the drawing in the drawing's own frame and takes the area's outer ring as
-//! its profile, so every point of the new body stands where the area stood. The set itself is left
-//! untouched: the maker pulled one area out of a drawing, not the drawing.
+//! The body is born beside the drawing in the drawing's own frame and takes the area's own outline
+//! as its profile — the outer ring and the holes the material leaves — so every point of the new body
+//! stands where the area stood. The set itself is left untouched: the maker pulled one area out of a
+//! drawing, not the drawing.
 //!
-//! A face with a hole is refused with a sentence rather than widened: a body carries one ring until
-//! the document stores a profile with holes (G5), and a body with the hole drawn as a subtraction
-//! would stop matching its area the moment its height changed.
-//!
-//! [G5]: ../plan/BACKLOG.md
+//! A face with a hole is one body carrying that hole, never a subtraction cut into a solid block: a
+//! step's tool is frozen at the height it was applied, so the hole would stop matching the area the
+//! moment the body was pulled taller (ADR 0206, G5).
 
-use geom::{Contact, DVec2};
+use geom::DVec2;
 use model::{AreaError, Constructive, ConstructiveError, Geometry, Id, Path, PathError, Placement, Project};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -25,7 +24,7 @@ use text::Message;
 use thiserror::Error;
 use units::Length;
 
-use crate::commands::{CommandError, CommandOutcome, CommandSpec};
+use crate::commands::{CommandError, CommandOutcome, CommandSpec, Deps};
 use crate::node_cmds::{parse, validate_name};
 use crate::object_cmds::valid_extrusion_height;
 use crate::session::Session;
@@ -73,9 +72,8 @@ fn object_area_extrude_enabled(session: &Session, params: &Value) -> bool {
 
 fn object_area_extrude_run(
     project: &mut Project,
-    _catalog: &catalog::Directory,
+    _deps: &Deps<'_>,
     params: &Value,
-    _contact: &dyn Contact,
 ) -> Result<CommandOutcome, CommandError> {
     let params = parse::<ObjectAreaExtrude>(params, OBJECT_AREA_EXTRUDE_ID)?;
     validate_name(&params.name, OBJECT_AREA_EXTRUDE_ID)?;
@@ -108,11 +106,12 @@ impl AreaBodyPlan {
         let [x, y] = params.area;
         let point = DVec2::new(x.millimetres_f64(), y.millimetres_f64());
         let area = set.area_at(point).map_err(AreaExtrudeError::Area)?.ok_or(AreaExtrudeError::NoArea)?;
-        if !area.holes().is_empty() {
-            return Err(AreaExtrudeError::AreaWithHole);
-        }
         let path = Path::from_geometry(area.outer()).map_err(AreaExtrudeError::Ring)?;
-        let body = Constructive::extrude(path, params.height).map_err(AreaExtrudeError::Body)?;
+        let mut holes = Vec::with_capacity(area.holes().len());
+        for (index, hole) in area.holes().iter().enumerate() {
+            holes.push(Path::from_geometry(hole).map_err(|error| AreaExtrudeError::Hole { index, error })?);
+        }
+        let body = Constructive::extrude_profile(path, holes, params.height).map_err(AreaExtrudeError::Body)?;
         let parent = project.parent_of(params.object).ok_or(AreaExtrudeError::NotAContourSet { id: params.object })?;
         let placement = node.placement();
         Ok(Self { parent, placement, body })
@@ -146,15 +145,20 @@ pub enum AreaExtrudeError {
     /// The point falls outside every area of the drawing.
     #[error("the point is not inside any area of the drawing")]
     NoArea,
-    /// The area under the point has a hole, which a body does not carry yet.
-    #[error("the area under the pointer has a hole, and a body carries one ring yet")]
-    AreaWithHole,
     /// The drawing's areas cannot be derived.
     #[error("{0}")]
     Area(AreaError),
     /// The area's ring cannot become a document path.
     #[error("the area's outline cannot be stored: {0}")]
     Ring(PathError),
+    /// One hole of the area's outline cannot become a document path.
+    #[error("hole {index} of the area cannot be stored: {error}")]
+    Hole {
+        /// Position of the hole in the area's own outline.
+        index: usize,
+        /// The rule the hole's ring broke.
+        error: PathError,
+    },
     /// The body cannot be built from the area.
     #[error("{0}")]
     Body(ConstructiveError),
@@ -251,17 +255,48 @@ mod tests {
     }
 
     #[test]
-    fn an_area_with_a_hole_is_refused_and_writes_nothing() {
+    fn the_frame_between_two_nested_rings_is_one_body_carrying_the_hole() {
+        // The area under a point in the frame is the material *between* the rings: the body takes
+        // the outer ring as its outline and the opening as a hole of it, so dragging the body taller
+        // keeps the opening open (G5, ADR 0206).
         let (mut session, set) = drawing(vec![ring(0, 0, 100, 50), ring(20, 10, 60, 30)]);
         let revision = session.project().revision();
 
-        let error = session.dispatch(OBJECT_AREA_EXTRUDE_ID, &params(set, 5, 5, 120)).expect_err("a hole is refused");
+        let outcome = session.dispatch(OBJECT_AREA_EXTRUDE_ID, &params(set, 5, 5, 120)).expect("the frame is pulled");
 
-        assert!(error.to_string().contains("hole"), "the sentence names the hole: {error}");
-        assert_eq!(session.project().revision(), revision, "nothing was written");
-        assert!(!session.can_undo(), "a refused command makes no entry");
-        let spec = CommandRegistry.get(OBJECT_AREA_EXTRUDE_ID).expect("a registered command");
-        assert!(!spec.enabled(&session, &params(set, 5, 5, 120)), "the cell is off over a hole");
+        let id = outcome.created_id().expect("the command returns the new body");
+        let project = session.project();
+        let body = project
+            .object(id)
+            .expect("the new body exists")
+            .geometry()
+            .as_constructive()
+            .expect("a body, not a drawing")
+            .clone();
+        assert_eq!(
+            body.contour().expect("a ring").bounds_micrometres(),
+            ([0, 0], [100_000, 50_000]),
+            "the outline is the outer ring of the area"
+        );
+        assert_eq!(body.holes().len(), 1, "the opening is the body's hole");
+        assert_eq!(
+            body.holes().first().expect("one hole").to_contour().expect("a hole ring").bounds_micrometres(),
+            ([20_000, 10_000], [60_000, 30_000]),
+            "the hole stands where the opening stood"
+        );
+        assert!((body.profile_region().expect("a region").area() - 4_200.0).abs() < 1.0e-6, "the frame's material");
+        assert_eq!(project.revision().get(), revision.get() + 1, "one revision");
+
+        // A body with a hole is one solid the kernel sweeps: the analytic backend has one cap per
+        // ring, so the profile with its hole is what the plan carries.
+        let plan = param::constructive_plan(&body).expect("the plan of the frame");
+        let extrusion = plan.base().extrude().expect("the extrusion");
+        assert_eq!(extrusion.profile().holes.len(), 1, "the plan keeps the hole");
+
+        session.undo().expect("one undo entry");
+        assert!(session.project().object(id).is_none(), "undo takes the body away");
+        assert!(session.project().object(set).is_some(), "undo leaves the drawing");
+        assert!(!session.can_undo(), "the whole pull was one entry");
     }
 
     #[test]

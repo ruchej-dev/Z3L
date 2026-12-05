@@ -26,7 +26,11 @@ use eframe::egui_wgpu;
 use eframe::wgpu;
 use engine::mesh_cmds::MESH_VERTICES_MOVE_ID;
 use engine::node_cmds::{NODE_DELETE_MANY_ID, NODE_PLACEMENT_SET_MANY_ID};
-use engine::{MeshVertexMove, MeshVerticesMove, NodeDeleteMany, NodePlacement, NodePlacementSetMany, Session};
+use engine::{
+    CATALOGUE_INSERT_ID, CatalogueInsert, MeshVertexMove, MeshVerticesMove, NodeDeleteMany, NodePlacement,
+    NodePlacementSetMany, OnMissingModel, Session,
+};
+use geom::{DQuat, DVec3};
 use kernel_truck::TruckKernel;
 use mesh::{EvaluationCache, object_mesh};
 use model::{ClassCode, CornerMove, Geometry, Id, NodeQuery, Placement, Project, Revision, StructuralKind};
@@ -54,6 +58,7 @@ use crate::fill_gizmo::{self, FillAsk, FillGhost, FillGizmo};
 use crate::gizmo;
 use crate::gizmo_math;
 use crate::gizmo_math::{MoveKind, PlacementCommit, Preview, PreviewKey, RotateKind, WorkPlane};
+use crate::insert_gizmo::{InsertGizmo, InsertInput};
 use crate::measure_gizmo::{MeasureGizmo, MeasureInput, MeasureModifiers};
 use crate::mesh_pick;
 use crate::open_frame;
@@ -74,6 +79,22 @@ use crate::view_cluster::{ClusterAction, ClusterView, NavigationMode, ViewCluste
 use crate::view_layout::{Layout, LayoutKind, LeafId};
 use crate::void_gizmo::{self, VoidGizmo};
 use crate::{Shell, Transform, theme};
+
+/// What a tab opens a scene with: the workshop's snapshots and the folders that carry the files.
+///
+/// A document is built from the workspace and never from a path of its own: the catalogue, the
+/// material library and the reader for the part documents a record names all belong to the workshop,
+/// so a tab opened beside another one opens on the same ones (Y7, Y8, O13).
+pub(crate) struct Workspace {
+    /// The directory snapshot every tab shares.
+    pub(crate) directory: Arc<catalog::Catalogue>,
+    /// The render's material library every tab shares.
+    pub(crate) library: Arc<materials::Library>,
+    /// The folder a record's picture lives in, when the workspace has one.
+    pub(crate) pictures: Option<materials::Store>,
+    /// The reader for the part documents the directory's records carry (O13).
+    pub(crate) parts: Option<Arc<dyn engine::PartSource>>,
+}
 
 /// Orbit sensitivity in radians per point dragged.
 const ORBIT_RADIANS_PER_POINT: f64 = 0.008;
@@ -267,6 +288,12 @@ pub(crate) const SLOW_REBUILD: Duration = Duration::from_millis(250);
 /// leave the row to the tool that comes next.
 pub(crate) const FIT_NOTICE: Duration = Duration::from_secs(6);
 
+/// How long the bar says what an import made, and what it left behind.
+///
+/// A K3 project lands a hundred nodes at once, so the sentence that says how many is worth reading
+/// for longer than a camera's apology, and it leaves the row to the next tool on its own.
+pub(crate) const IMPORT_NOTICE: Duration = Duration::from_secs(8);
+
 /// A sentence the bar owes about a view that moved under no hand, and when it started owing it.
 ///
 /// Two things make a view move by itself and both have to say so: a view nobody framed follows the
@@ -278,6 +305,15 @@ struct FitNotice {
     since: Instant,
     /// What the bar says about it.
     message: Message,
+}
+
+/// What the last import made, and when the bar started saying so.
+#[derive(Clone, Copy, Debug)]
+struct ImportNotice {
+    /// When the import landed, so [`IMPORT_NOTICE`] can expire the sentence.
+    since: Instant,
+    /// How many nodes the project made, counted so the sentence agrees with the number.
+    landed: text::Counted,
 }
 
 /// What the last rebuild cost, and whether the pending one has announced itself yet.
@@ -402,6 +438,8 @@ pub(crate) struct Document {
     /// fitted by the switch (X120). A camera that moved with no hand on it has to say so: the bar
     /// carries the sentence for [`FIT_NOTICE`] after the fit, then drops it.
     fit_notice: Option<FitNotice>,
+    /// What the last import made, while the bar still owes the sentence.
+    import_notice: Option<ImportNotice>,
     scene_revision: Revision,
     /// The editor's visibility revision the frame was built from. A hidden subtree changes the
     /// frame without touching the document revision, so the rebuild watches both (ADR 0065).
@@ -501,6 +539,8 @@ pub(crate) struct Document {
     pub(crate) extrude_gizmo: ExtrudeGizmo,
     /// The empty-space tool's ghost; armed by the ribbon, it follows the pointer and creates a part.
     pub(crate) fill_gizmo: FillGizmo,
+    /// The insertion tool's ghost: the box of the catalogue record the next click places (O14).
+    pub(crate) insert_gizmo: InsertGizmo,
     /// The ruler's snapped point; the measurement itself lives in the editor (ADR 0118).
     pub(crate) measure_gizmo: MeasureGizmo,
     /// The by-points tool's snapped place; the points themselves live in the editor (U126).
@@ -569,6 +609,12 @@ pub(crate) struct Document {
     /// How a snap reads a corner above the drawing plane: the workspace's mode, live here for the
     /// same reason the kinds are (U119).
     snap_mode: model::SnapMode,
+    /// How far apart two corners of an imported model may be and still be one corner.
+    ///
+    /// The workshop's number, not the document's: the reader is handed it when a file is imported and
+    /// the scene carries none of it, so two shops read one supplier's file by their own tolerance
+    /// (W2, ADR 0264).
+    weld: units::Length,
     /// Whether the kinds or the mode changed since the shell last wrote the workspace settings.
     snaps_changed: bool,
     /// This tab's assistant: the conversation, the backend that answers it and the turn in flight.
@@ -607,7 +653,15 @@ impl Document {
         session: Session,
         extra: PreservedSections,
         pictures: Option<materials::Store>,
+        parts: Option<Arc<dyn engine::PartSource>>,
     ) -> Result<Self, String> {
+        // The workshop's part documents are read before the first frame, so a hinge is drawn where
+        // its record puts it instead of appearing a frame later (O13).
+        let mut session = match parts {
+            Some(source) => session.with_parts(source),
+            None => session,
+        };
+        session.resolve_instances();
         let mut kernel = TruckKernel::new();
         let mut cache = EvaluationCache::new();
         // The folder is known at construction, so the first frame already shows the decors a scene
@@ -675,6 +729,7 @@ impl Document {
             layout,
             scene_bounds,
             fit_notice: None,
+            import_notice: None,
             target,
             file: FileMenu::new(),
             extra,
@@ -687,6 +742,7 @@ impl Document {
             draw_gizmo: DrawGizmo::new(),
             extrude_gizmo: ExtrudeGizmo::default(),
             fill_gizmo: FillGizmo::default(),
+            insert_gizmo: InsertGizmo::default(),
             measure_gizmo: MeasureGizmo::default(),
             points_gizmo: PointsGizmo::new(),
             void_gizmo: VoidGizmo,
@@ -712,6 +768,7 @@ impl Document {
             snaps: settings.snaps.kinds(),
             snap_mode: settings.snaps.mode,
             snaps_changed: false,
+            weld: settings.files.weld(),
             chat: Chat::new(),
         })
     }
@@ -726,21 +783,30 @@ impl Document {
         settings: &Settings,
         shell: &Shell,
         path: &Path,
-        directory: Arc<catalog::Directory>,
-        library: Arc<materials::Library>,
-        pictures: Option<materials::Store>,
+        workspace: Workspace,
     ) -> Result<Self, String> {
         let scene = SceneFile::read(path).map_err(|error| error.to_string())?;
         let extra = scene.extra().clone();
         let scene_settings = scene.settings();
         let project = scene.into_document();
-        let session = Session::with_directory(project, directory)
-            .with_materials(library)
-            .with_contact(crate::scene_build::contact_engine());
-        let mut document = Self::new(render_state, settings, shell, session, extra, pictures)?;
+        let session = Session::with_directory(project, workspace.directory)
+            .with_materials(workspace.library)
+            .with_contact(crate::scene_build::contact_engine())
+            .with_mesh_boolean(crate::mesh_boolean::mesh_boolean_engine());
+        let mut document =
+            Self::new(render_state, settings, shell, session, extra, workspace.pictures, workspace.parts)?;
         document.settings = scene_settings;
         document.file.set_path(Some(path.to_owned()));
         Ok(document)
+    }
+
+    /// Installs the workshop's numbers the shell read at start (O2).
+    ///
+    /// The profile is session state and never document data (ADR 0191), so every document the
+    /// window builds — the first, a new tab, a scene opened from disk — is measured by the shop
+    /// that opened it, and a scene written in another shop is measured by this one.
+    pub(crate) fn use_standards(&mut self, standards: &model::Standards) {
+        self.session.set_profile(standards.profile);
     }
 
     /// Writes the scene and marks the document as saved.
@@ -760,6 +826,306 @@ impl Document {
     pub(crate) fn save_sink(&self) -> Option<SceneWriter> {
         let path = self.file.path()?;
         Some(SceneWriter::new(path, self.extra.clone()).with_settings(self.settings))
+    }
+
+    /// Imports a supplier's model into this scene as mesh objects, in one undo entry.
+    ///
+    /// The file is read and parsed before the document is touched, so a model the reader refuses
+    /// leaves the scene exactly as it was; what it holds then lands as one object per mesh, inside
+    /// the container a creation tool would use, and the whole import is one edit scope — a glTF of
+    /// three parts is one undo step, not three ([ADR 0003] for the units, [ADR 0263] for the asset).
+    ///
+    /// The object is named by the file when the file names it and by the file's own name otherwise,
+    /// which is what a person reads in the tree; the mesh keeps the file's own coordinates, because
+    /// the origin a model has is the one its author chose.
+    ///
+    /// [ADR 0003]: ../docs/decisions/0003-length-is-integer-micrometres.md
+    /// [ADR 0263]: ../docs/decisions/0263-a-mesh-is-an-asset-the-scene-names.md
+    pub(crate) fn import_model(&mut self, path: &Path) -> Result<usize, String> {
+        let bytes = std::fs::read(path).map_err(|error| format!("{}: {error}", path.display()))?;
+        // The tolerance is the workspace's, and the reader is the one place it reaches the file.
+        let options = import::ImportOptions::new(self.weld);
+        let imported = import::read_with(&bytes, &options).map_err(|error| error.to_string())?;
+        if imported.welded() > 0 {
+            log::info!(
+                "{}: the weld joined {} corners at {} µm",
+                path.display(),
+                imported.welded(),
+                self.weld.micrometres()
+            );
+        }
+        let parent = self.editor.creation_target(self.session.project());
+        // The file's own name, without its extension, is what an unnamed mesh is called in the tree.
+        let fallback = path.file_stem().map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_default();
+        let scope = self.session.edit_scope();
+        let mut created = Vec::new();
+        for mesh in imported.meshes() {
+            let name = mesh
+                .name()
+                .map(str::to_owned)
+                .filter(|name| !name.trim().is_empty())
+                .unwrap_or_else(|| fallback.clone());
+            let name = if name.trim().is_empty() { "Imported model".to_owned() } else { name };
+            let params = engine::ObjectMeshCreate {
+                parent,
+                name,
+                positions: mesh.mesh().positions().to_vec(),
+                faces: mesh.mesh().faces().to_vec(),
+                placement: Placement::IDENTITY,
+            };
+            let params = serde_json::to_value(params).map_err(|error| error.to_string())?;
+            let outcome = self
+                .session
+                .dispatch_in(scope, engine::OBJECT_MESH_CREATE_ID, &params)
+                .map_err(|error| error.to_string())?;
+            if let Some(id) = outcome.created_id() {
+                created.push(id);
+            }
+        }
+        // The scope closes with the whole import in it, and the objects it made are what the person
+        // is looking at: a selected object is what the card, the gizmos and the next gesture act on.
+        self.session.end_edit();
+        self.editor.select_nodes(created.clone());
+        self.refresh()?;
+        Ok(created.len())
+    }
+
+    /// Imports a K3-Mebel project into this scene, in one undo entry.
+    ///
+    /// The file's own reader answers what it proved — one welded body per prototype, one placement
+    /// per leaf, the guides, and the element list the parts are named by — and the shell turns that
+    /// into the document's objects with the commands that already exist: one `object.mesh.create`
+    /// per placed body and one `object.path.create` per guide, all inside one edit scope, so a
+    /// whole cabinet is one undo step. The file is read before the document is touched, so a project
+    /// the reader refuses leaves the scene exactly as it was ([ADR 0264] is the model reader's own
+    /// decision about a supplier's part; a K3 project is the shop's own work).
+    ///
+    /// A part the document's model cannot hold yet — the machining, the material, the UV — is not
+    /// invented: the reader counts it and the shell says how many things it placed.
+    pub(crate) fn import_project(&mut self, path: &Path) -> Result<usize, String> {
+        let bytes = std::fs::read(path).map_err(|error| format!("{}: {error}", path.display()))?;
+        if !import::k3::starts(&bytes) {
+            return Err(format!("{}: the file is not a K3 project", path.display()));
+        }
+        let project = import::k3::read(&bytes).map_err(|error| error.to_string())?;
+        let plan = project.plan().map_err(|error| error.to_string())?;
+        // The file's own name is what a product it did not name is called in the tree.
+        let fallback = path
+            .file_stem()
+            .map(|stem| stem.to_string_lossy().into_owned())
+            .filter(|stem| !stem.trim().is_empty())
+            .unwrap_or_else(|| "K3 project".to_owned());
+        let root = self.editor.creation_target(self.session.project());
+        let scope = self.session.edit_scope();
+        let mut ids: Vec<Option<model::Id>> = vec![None; plan.nodes().len()];
+        let mut created = Vec::new();
+        for (index, node) in plan.nodes().iter().enumerate() {
+            let parent = node.parent.and_then(|parent| ids.get(parent).copied().flatten()).unwrap_or(root);
+            let name = node.name.clone().unwrap_or_else(|| match node.kind {
+                import::k3::PlannedKind::Product { .. } => fallback.clone(),
+                import::k3::PlannedKind::Component => format!("Group {}", index.saturating_add(1)),
+                _ => format!("Part {}", index.saturating_add(1)),
+            });
+            let created_node = self.create_planned(scope, parent, name, node).and_then(|id| match (id, node) {
+                // A board's class is written by the command that creates its panel, so the file's
+                // own pair of writes is one create and not a create followed by a property.
+                (Some(id), import::k3::Planned { kind: import::k3::PlannedKind::Panel { .. }, .. }) => Ok(Some(id)),
+                (Some(id), import::k3::Planned { class: Some(class), .. }) => {
+                    self.import_class(scope, id, *class).map(|()| Some(id))
+                }
+                (id, _) => Ok(id),
+            });
+            let id = match created_node {
+                Ok(id) => id,
+                // A refusal half way through would leave a quarter of a cabinet in the scene, so the
+                // whole import is taken back and the person reads the one sentence that says why.
+                Err(error) => {
+                    self.session.cancel_edit(scope);
+                    return Err(error);
+                }
+            };
+            if let Some(slot) = ids.get_mut(index) {
+                *slot = id;
+            }
+            if let Some(id) = id {
+                created.push(id);
+            }
+        }
+        // The parts the document cannot hold are counted rather than invented, and the count goes to
+        // the log: the status bar owes one sentence and a shop can read the rest when it asks.
+        let skipped = plan.skipped();
+        if skipped.panels > 0 {
+            log::info!(
+                "{}: {} boards became panels, with {} banded edges and {} bores left behind",
+                path.display(),
+                skipped.panels,
+                skipped.bands,
+                skipped.bores
+            );
+        }
+        if skipped.boxed > 0 {
+            log::warn!(
+                "{}: {} boards did not state the whole outline of their blank and were laid down as their box",
+                path.display(),
+                skipped.boxed
+            );
+        }
+        // The scope closes with the whole import in it, and the objects it made are what the person
+        // is looking at: a selected object is what the card, the gizmos and the next gesture act on.
+        self.session.end_edit();
+        self.editor.select_nodes(created.clone());
+        self.refresh()?;
+        self.import_notice = Some(ImportNotice {
+            since: Instant::now(),
+            landed: Message::counted(
+                created.len(),
+                Message::StatusImportedOne,
+                Message::StatusImportedFew,
+                Message::StatusImportedMany,
+            ),
+        });
+        Ok(created.len())
+    }
+
+    /// Creates one planned node with the command its kind calls for.
+    fn create_planned(
+        &mut self,
+        scope: engine::EditScope,
+        parent: model::Id,
+        name: String,
+        node: &import::k3::Planned,
+    ) -> Result<Option<model::Id>, String> {
+        use import::k3::PlannedKind;
+        let outcome = match &node.kind {
+            PlannedKind::Product { envelope } => {
+                let params = engine::ProductCreate {
+                    parent,
+                    name,
+                    class: node.class,
+                    envelope: envelope.clone(),
+                    placement: node.placement,
+                };
+                let params = serde_json::to_value(params).map_err(|error| error.to_string())?;
+                self.session.dispatch_in(scope, engine::product_cmds::PRODUCT_CREATE_ID, &params)
+            }
+            PlannedKind::Component => {
+                let params = engine::AssemblyCreate { parent, name, placement: node.placement };
+                let params = serde_json::to_value(params).map_err(|error| error.to_string())?;
+                self.session.dispatch_in(scope, engine::node_cmds::ASSEMBLY_CREATE_ID, &params)
+            }
+            PlannedKind::Body { mesh, .. } => {
+                let params = engine::ObjectMeshCreate {
+                    parent,
+                    name,
+                    positions: mesh.positions().to_vec(),
+                    faces: mesh.faces().to_vec(),
+                    placement: node.placement,
+                };
+                let params = serde_json::to_value(params).map_err(|error| error.to_string())?;
+                self.session.dispatch_in(scope, engine::OBJECT_MESH_CREATE_ID, &params)
+            }
+            PlannedKind::Guide { from, to } => {
+                let Some((path_of_guide, placement)) = guide_path(*from, *to) else {
+                    return Ok(None);
+                };
+                let params = engine::ObjectPathCreate { parent, name, path: path_of_guide, placement };
+                let params = serde_json::to_value(params).map_err(|error| error.to_string())?;
+                self.session.dispatch_in(scope, engine::OBJECT_PATH_CREATE_ID, &params)
+            }
+            // A panel is one command and the holes it carries are its own machining, in the same
+            // scope: a click on a file is still one undo entry.
+            PlannedKind::Panel { outline, size, thickness, holes } => {
+                return self.create_panel(scope, parent, name, node, *size, *thickness, outline, holes);
+            }
+        };
+        let outcome = outcome.map_err(|error| error.to_string())?;
+        Ok(outcome.created_id())
+    }
+
+    /// Creates one board as a panel, cut from the plain board of its own thickness, and drills the
+    /// holes that go through it.
+    ///
+    /// The material is the program's own plain board of that thickness (O36), because a panel's
+    /// thickness is its material's and no command can set it otherwise. A thickness the set does not
+    /// carry takes the nearest row and says so in the log, naming the number the file asked for: a
+    /// board is never assumed thicker than the file measured.
+    #[allow(clippy::too_many_arguments)]
+    fn create_panel(
+        &mut self,
+        scope: engine::EditScope,
+        parent: model::Id,
+        name: String,
+        node: &import::k3::Planned,
+        size: model::PanelNominalSize,
+        thickness: Length,
+        outline: &model::PanelOutline,
+        holes: &[model::Contour],
+    ) -> Result<Option<model::Id>, String> {
+        let Some(board) = self.board_for(thickness, &name) else {
+            return Err(format!("{name}: the program carries no plain board to cut it from"));
+        };
+        let params = engine::PanelCreate {
+            parent,
+            name,
+            nominal_size: size,
+            material: board.id,
+            placement: node.placement,
+            class: node.class,
+            outline: Some(outline.clone()),
+            bevels: Vec::new(),
+            trims: model::PanelTrims::ZERO,
+        };
+        let params = serde_json::to_value(params).map_err(|error| error.to_string())?;
+        let outcome = self
+            .session
+            .dispatch_in(scope, engine::panel_cmds::CREATE_ID, &params)
+            .map_err(|error| error.to_string())?;
+        let Some(panel) = outcome.created_id() else { return Ok(None) };
+        for hole in holes {
+            let params = engine::PanelMachiningAdd {
+                panel,
+                anchor: model::MachiningAnchor::Face { side: model::FaceSide::A },
+                params: model::MachiningParams::Cutout(model::Cutout::new(
+                    model::CutoutShape::Contour(hole.clone()),
+                    model::CutoutDepth::Through,
+                )),
+            };
+            let params = serde_json::to_value(params).map_err(|error| error.to_string())?;
+            self.session
+                .dispatch_in(scope, engine::panel_cmds::MACHINING_ADD_ID, &params)
+                .map_err(|error| error.to_string())?;
+        }
+        Ok(Some(panel))
+    }
+
+    /// The plain board a panel of `thickness` is cut from: the exact row, or the nearest one with a
+    /// sentence in the log naming the number the file asked for.
+    fn board_for(&self, thickness: Length, name: &str) -> Option<catalog::BoardView> {
+        let catalogue = self.session.catalogue();
+        if let Some(board) = catalogue.plain_board(thickness) {
+            return Some(board);
+        }
+        let nearest = catalogue.nearest_plain_board(thickness)?;
+        log::warn!(
+            "{name}: the file states a {} mm board, the program carries no row of that thickness, and the panel takes {} mm",
+            thickness.millimetres_f64(),
+            nearest.thickness.millimetres_f64()
+        );
+        Some(nearest)
+    }
+
+    /// Stores the class the file states about a node it just created.
+    fn import_class(&mut self, scope: engine::EditScope, node: model::Id, class: ClassCode) -> Result<(), String> {
+        let params = engine::NodePropertySet {
+            node,
+            key: model::SYSTEM_CLASS.to_owned(),
+            value: model::PropertyValue::class(class),
+        };
+        let params = serde_json::to_value(params).map_err(|error| error.to_string())?;
+        self.session
+            .dispatch_in(scope, engine::node_cmds::NODE_PROPERTY_SET_ID, &params)
+            .map(|_| ())
+            .map_err(|error| error.to_string())
     }
 
     /// Marks the document as saved, which is what a file that holds it means.
@@ -1118,6 +1484,11 @@ impl Document {
         self.snaps_changed = false;
     }
 
+    /// Installs the workspace's import tolerance: a settings section that changed under this tab.
+    pub(crate) fn set_weld(&mut self, weld: units::Length) {
+        self.weld = weld;
+    }
+
     /// Removes nodes in one `node.delete.many`, so the whole batch is one undo entry.
     ///
     /// The refusal lands in the status bar like every other failure, and a valid batch leaves the
@@ -1179,6 +1550,11 @@ impl Document {
         self.fit_notice.map(|notice| notice.message)
     }
 
+    /// What the last import made, while the bar still owes the sentence.
+    pub(crate) fn import_sentence(&self) -> Option<text::Counted> {
+        self.import_notice.map(|notice| notice.landed)
+    }
+
     /// The world bounds of the latest evaluation, for a test that checks what a fit framed.
     #[cfg(test)]
     pub(crate) fn scene_bounds(&self) -> Bounds {
@@ -1212,8 +1588,8 @@ impl Document {
     /// thicknesses they were built from, so only the panels of a changed board are rebuilt. The
     /// selection, the tools and the undo history are the document's, which a directory never
     /// touches (ADR 0148, `docs/domain/nomenclature.md` §13).
-    pub(crate) fn set_directory(&mut self, directory: Arc<catalog::Directory>) {
-        self.session.set_directory(directory);
+    pub(crate) fn set_catalogue(&mut self, directory: Arc<catalog::Catalogue>) {
+        self.session.set_catalogue(directory);
     }
 
     /// Installs a newer snapshot of the workshop's render material library in this tab's session.
@@ -1323,14 +1699,21 @@ impl Document {
     /// The bar is drawn every frame, so the notice needs no repaint of its own to disappear — but a
     /// window that idles would keep it on screen, so the frame after the expiry is asked for here.
     fn age_fit_notice(&mut self, ctx: &egui::Context) {
-        let Some(notice) = self.fit_notice else {
-            return;
-        };
-        let elapsed = notice.since.elapsed();
-        if elapsed >= FIT_NOTICE {
-            self.fit_notice = None;
-        } else {
-            ctx.request_repaint_after(FIT_NOTICE - elapsed);
+        if let Some(notice) = self.fit_notice {
+            let elapsed = notice.since.elapsed();
+            if elapsed >= FIT_NOTICE {
+                self.fit_notice = None;
+            } else {
+                ctx.request_repaint_after(FIT_NOTICE - elapsed);
+            }
+        }
+        if let Some(notice) = self.import_notice {
+            let elapsed = notice.since.elapsed();
+            if elapsed >= IMPORT_NOTICE {
+                self.import_notice = None;
+            } else {
+                ctx.request_repaint_after(IMPORT_NOTICE - elapsed);
+            }
         }
     }
 
@@ -1364,6 +1747,9 @@ impl Document {
         // A moved library drops the pictures this tab decoded, so a scan a shop replaced reaches
         // the frame under a new id (Y8), and every drawable is painted from its node's material.
         self.decors.follow(materials);
+        // The resolve is the session's: a new instance, a moved one or a reloaded directory is one
+        // comparison here and a walk only when something moved (O13).
+        self.session.resolve_instances();
         let materials_source =
             crate::scene_build::FrameMaterials::new(self.session.materials(), self.pictures.as_ref(), &mut self.decors);
         let evaluated = crate::scene_build::evaluate_with(
@@ -2537,7 +2923,7 @@ impl Document {
         let anchor = row.anchor.clone();
         let material = self
             .session
-            .directory()
+            .catalogue()
             .boards()
             .next()
             .map(|board| board.id)
@@ -2573,6 +2959,81 @@ impl Document {
     }
 
     /// Drops the empty-space ghost and the exact-distance card that measured it.
+    /// Follows the pointer with the insertion tool's ghost and writes the one instance a click asks for.
+    ///
+    /// The record in hand is resolved through the session catalogue, so the ghost draws the box the
+    /// directory measured and the command stores the same box as the node's fallback. A record whose
+    /// part document is gone from the package still places: the node keeps the reference and the
+    /// resolver's diagnostic is what names the loss (ADR 0149). The arm survives its own commit — a
+    /// workshop hangs four hinges in a run — and Escape is what ends it.
+    fn update_insert(
+        &mut self,
+        ui: &egui::Ui,
+        response: &egui::Response,
+        rect: egui::Rect,
+        pointer_over_widget: bool,
+        opacity: u32,
+    ) {
+        let _ = opacity;
+        let Some(arm) = self.editor.insert_arm() else {
+            self.insert_gizmo.reset();
+            return;
+        };
+        let parent = self.editor.creation_target(self.session.project());
+        let record = arm.item.and_then(|item| {
+            self.session.catalogue().item(item).map(|record| (item, record.part().and_then(|part| part.bounds())))
+        });
+        let input = InsertInput { contact: self.session.contact(), pointer_over_widget };
+        let sight = self.editor.flags().sight();
+        let clicked = self.insert_gizmo.update(
+            ui,
+            response,
+            rect,
+            self.scene.camera,
+            self.session.project(),
+            parent,
+            record,
+            input,
+            sight,
+        );
+        // A click with no record chosen is the card's own question, not a refusal from the engine:
+        // the person picks a record and clicks again, and nothing is written meanwhile.
+        if arm.item.is_none() && response.clicked() {
+            self.last_error = Some(ui::Message::InsertNothingToPlace.text(ui::language(ui.ctx())).to_owned());
+            return;
+        }
+        let Some(ghost) = self.insert_gizmo.ghost() else {
+            return;
+        };
+        if !clicked {
+            return;
+        }
+        // A record whose model the library does not hold is stood in for by the box its own numbers
+        // describe: a workshop hangs the hinge it bought and says so when the model is missing.
+        let params = CatalogueInsert {
+            parent,
+            item: ghost.item,
+            placement: ghost.placement,
+            on_missing_model: OnMissingModel::Phantom,
+        };
+        let Ok(params) = serde_json::to_value(&params) else {
+            return;
+        };
+        match self.session.dispatch(CATALOGUE_INSERT_ID, &params) {
+            Ok(_) => {
+                // The tool stays armed: the next click is the next hinge.
+                ui.ctx().request_repaint();
+            }
+            Err(error) => self.last_error = Some(error.to_string()),
+        }
+    }
+
+    /// Leaves the insertion tool and drops its ghost; nothing was written.
+    pub(crate) fn cancel_insert(&mut self) {
+        self.editor.cancel_insertion();
+        self.insert_gizmo.reset();
+    }
+
     fn reset_fill(&mut self, ctx: &egui::Context) {
         self.fill_gizmo.reset();
         self.fill_carriage = None;
@@ -2905,7 +3366,7 @@ impl Document {
 
     /// The thickness a filled part takes: the catalogue's first panel material.
     fn fill_thickness(&self) -> Option<Length> {
-        self.session.directory().boards().next().map(|board| board.thickness)
+        self.session.catalogue().boards().next().map(|board| board.thickness)
     }
 
     /// Creates the ghost's part through one `panel.create`, class included.
@@ -3023,6 +3484,22 @@ impl Document {
             // alone, and a refused click leaves its sentence under the row (U126, ADR 0239).
             return Some(Self::points_view(draft, lang));
         }
+        if let Some(arm) = self.editor.insert_arm() {
+            // The insertion's card is the record it places: chosen once, the click places it, and the
+            // arm keeps it for the next one (O14). A record whose box the directory never measured is
+            // still a record, so the row draws and the ghost is the point alone.
+            let options: Vec<(model::ItemId, String)> =
+                self.session.catalogue().items().map(|item| (item.id(), item.name().to_owned())).collect();
+            return Some(ToolView {
+                title: Some(Message::CmdInsertRecord),
+                choices: Vec::new(),
+                records: Some(ui::ToolRecordRow { label: Message::FieldRecord, options, chosen: arm.item }),
+                rows: Vec::new(),
+                toggle: None,
+                commit: ui::ToolCommit::Gesture,
+                note: None,
+            });
+        }
         if let Some(draft) = self.editor.drawing() {
             // A draft the commit would refuse draws no card: a check that answers with a refusal is
             // worse than no check, and the bar still says what the tool waits for. The draft's own
@@ -3057,6 +3534,7 @@ impl Document {
         Some(ToolView {
             title: Some(Message::ContourEdit),
             choices: Vec::new(),
+            records: None,
             rows: Vec::new(),
             toggle: Some(ui::ToolToggle {
                 words: if along { Message::AlongContour } else { Message::FreeMove },
@@ -3079,6 +3557,7 @@ impl Document {
         ToolView {
             title: Some(Message::ToolPanelPoints),
             choices: vec![Self::points_class_row(draft)],
+            records: None,
             rows: Vec::new(),
             toggle: None,
             commit: if finish {
@@ -3136,6 +3615,21 @@ impl Document {
         if let Some(draft) = self.editor.points() {
             return Some(Self::points_view(draft, lang));
         }
+        if let Some(arm) = self.editor.insert_arm() {
+            // The record in hand is the card's own question: the catalogue is the list, and the
+            // chosen one is what the click places (O14). No number: a record knows its own size.
+            let options: Vec<(model::ItemId, String)> =
+                self.session.catalogue().items().map(|item| (item.id(), item.name().to_owned())).collect();
+            return Some(ToolView {
+                title: Some(Message::CmdInsertRecord),
+                choices: Vec::new(),
+                records: Some(ui::ToolRecordRow { label: Message::FieldRecord, options, chosen: arm.item }),
+                rows: Vec::new(),
+                toggle: None,
+                commit: ui::ToolCommit::Gesture,
+                note: None,
+            });
+        }
         if self.editor.fill_arm().is_some() {
             // A front laid over the frame decides its own depth, so it has no number at all; the
             // fill's choices are the operation's own menu and never a row of this card (U128).
@@ -3153,6 +3647,7 @@ impl Document {
             return Some(ToolView {
                 title: Some(Message::ToolPanel),
                 choices: Vec::new(),
+                records: None,
                 rows,
                 toggle: None,
                 commit: ui::ToolCommit::Gesture,
@@ -3163,6 +3658,7 @@ impl Document {
         Some(ToolView {
             title: None,
             choices: Vec::new(),
+            records: None,
             rows: measured.distances.rows(),
             toggle: None,
             commit: ui::ToolCommit::Gesture,
@@ -3178,6 +3674,14 @@ impl Document {
     /// own `finish_*`/`cancel_*` paths, so the commit is one command either way.
     pub(crate) fn apply_tool_outcome(&mut self, ctx: &egui::Context, reported: ToolOutcome) {
         let mut repull = false;
+        // The insertion card's record row is the tool's own question: the next click places the record
+        // the person chose, and the arm keeps it until another one is picked (O14).
+        if let Some(item) = reported.record
+            && self.editor.insert_arm().is_some()
+        {
+            self.editor.set_insert_item(item);
+            ctx.request_repaint();
+        }
         // A press on the by-points card's class row chooses the role the board will carry; the card
         // has one choice row, so row 0 is the class (U126, ADR 0239).
         if let Some(pick) = reported.pick
@@ -3666,6 +4170,13 @@ impl Document {
             None
         };
         let filling = fill_arm.is_some() && !pointer_on_chrome;
+        // The insertion tool owns the pointer the same way: the next click places the record the card
+        // holds, never a selection (O14). It yields to a live contour or sub-object edit, as a fill does.
+        let inserting = interactive
+            && !pointer_on_chrome
+            && self.editor.insert_arm().is_some()
+            && self.editor.contour_edit().is_none()
+            && self.editor.mesh_edit().is_none();
         // The ruler owns the next click without creating anything: two clicks set a length and the
         // document is never touched (ADR 0118). It yields to no other mode, because arming it left
         // them all.
@@ -3688,6 +4199,7 @@ impl Document {
             && !boxing
             && !pulling
             && !filling
+            && !inserting
             && !measuring
             && !voiding
             && !area_pulling;
@@ -3906,6 +4418,7 @@ impl Document {
             && !boxing
             && !pulling
             && !filling
+            && !inserting
             && !measuring
             && !voiding
             && !area_pulling
@@ -3945,6 +4458,12 @@ impl Document {
             }
         } else {
             self.reset_fill(ui.ctx());
+        }
+
+        if inserting {
+            self.update_insert(ui, &response, rect, pointer_over_widget, opacity);
+        } else if self.editor.insert_arm().is_none() {
+            self.insert_gizmo.reset();
         }
 
         let target = gizmo_math::Target {
@@ -4051,6 +4570,7 @@ impl Document {
             || boxing
             || pulling
             || filling
+            || inserting
             || measuring
             || voiding
             || area_pulling
@@ -4160,6 +4680,7 @@ impl Document {
             && !boxing
             && !pulling
             && !filling
+            && !inserting
             && !measuring
             && !voiding
             && !area_pulling
@@ -4612,8 +5133,14 @@ impl Document {
             return;
         };
         let lang = ui::language(ui.ctx());
+        let filling = self.editor.fill_arm().is_some();
         if let Err(error) = self.editor.apply_node_action(&mut self.session, action, lang) {
             self.last_error = Some(error);
+        }
+        // The menu can end the fill (X143): its ghost, its plates and the keyboard they took go
+        // with the arm on this press, so nothing of the mode outlives the row that closed it.
+        if filling && self.editor.fill_arm().is_none() {
+            self.reset_fill(ui.ctx());
         }
         ui.ctx().request_repaint();
     }
@@ -5172,10 +5699,16 @@ impl Document {
             && !self.rotate_gizmo.is_dragging()
             && !self.vertex_gizmo.is_dragging()
             && !ui.ctx().text_edit_focused()
-            // The exact-distance field owns Escape while it is active: the key returns that
-            // direction to the pointer, and the armed tool stays armed (ADR 0103).
-            && !self.distances.as_ref().is_some_and(Distances::is_active)
-            && !self.distance_fields.owns_the_keyboard(ui.ctx())
+            // The exact-distance field owns Escape only while it holds a number the maker typed:
+            // the key returns that direction to the pointer and the armed tool stays armed
+            // (ADR 0103). A plate that merely took the keyboard from the pointer is not a promise,
+            // so the panel tool leaves on the first press and drops the preview numbers with it —
+            // two presses, one of them swallowed again whenever the hand moved, was a mode the
+            // maker could not get out of (X143).
+            && !self
+                .distances
+                .as_ref()
+                .is_some_and(|measured| measured.is_active() && measured.has_number())
         {
             if modals {
                 // The modal owns Escape for this frame and closes itself.
@@ -5203,6 +5736,10 @@ impl Document {
                 // and the highlight it holds are view state, and a pull that already created its
                 // body is handled above, where its scope is rolled back (G4).
                 self.editor.cancel_area_pull();
+            } else if self.editor.insert_arm().is_some() {
+                // Escape leaves the insertion before it leaves a container level: the record in hand
+                // and the ghost are view state, so nothing was written and nothing is undone (O14).
+                self.cancel_insert();
             } else if self.editor.creation_parent().is_some() {
                 // The arm outranks leaving a container level: it is the mode the next creation uses,
                 // and the chip names it until Escape or ✕ clears it (ADR 0056).
@@ -5717,6 +6254,27 @@ fn offers_grips(project: &Project, node: Id, active_product: Option<Id>) -> bool
     crate::box_gizmo::is_box(project, node)
 }
 
+/// A K3 guide line as the document draws a chain: an open path on the line's own plane.
+///
+/// The two ends are world millimetres, and the document's path lives in the node's own plane, so the
+/// node stands at the first end with its local +X turned along the line and the path is one segment
+/// of its length. A line of no length is not a chain and is skipped by the caller.
+fn guide_path(from: [f64; 3], to: [f64; 3]) -> Option<(model::Path, Placement)> {
+    let from = DVec3::new(from[0], from[1], from[2]);
+    let to = DVec3::new(to[0], to[1], to[2]);
+    let direction = to - from;
+    let length = direction.length();
+    if !length.is_finite() || length <= 0.0 {
+        return None;
+    }
+    let rotation = DQuat::from_rotation_arc(DVec3::X, direction.normalize());
+    let placement = Placement::new(from, rotation).ok()?;
+    let before = units::Length::from_micrometres((length * 1_000.0).round() as i64);
+    let path =
+        model::Path::polyline(vec![[units::Length::ZERO, units::Length::ZERO], [before, units::Length::ZERO]], false)
+            .ok()?;
+    Some((path, placement))
+}
 #[cfg(test)]
 mod tests {
     #![allow(clippy::expect_used)]
@@ -5980,7 +6538,7 @@ mod tests {
         let revision = session.project().revision();
         let settings = Settings::default();
         let shell = Shell::default();
-        let mut document = Document::new(None, &settings, &shell, session, PreservedSections::new(), None)
+        let mut document = Document::new(None, &settings, &shell, session, PreservedSections::new(), None, None)
             .expect("a headless document");
         let area = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
         document.layout.set_kind(crate::view_layout::LayoutKind::TwoColumns);
@@ -6009,7 +6567,7 @@ mod tests {
         let shell = Shell::default();
         let open = || {
             let session = crate::scene_build::demo_session().expect("the sample scene");
-            Document::new(None, &settings, &shell, session, PreservedSections::new(), None)
+            Document::new(None, &settings, &shell, session, PreservedSections::new(), None, None)
                 .expect("a headless document")
         };
         let mut tabs = crate::tabs::Tabs::new(open());
@@ -6091,18 +6649,21 @@ mod tests {
         let session = crate::scene_build::demo_session().expect("the sample scene");
         let settings = Settings::default();
         let shell = Shell::default();
-        let mut document = Document::new(None, &settings, &shell, session, PreservedSections::new(), None)
+        let mut document = Document::new(None, &settings, &shell, session, PreservedSections::new(), None, None)
             .expect("a headless document");
 
         document.toggle_view_projection();
         assert!(matches!(document.camera().projection(), Projection::Orthographic { .. }), "the view is orthographic");
         document.zoom_active_view(1.0e12);
         // The wheel writes the view and not the frame's snapshot of it, so the test reads the view.
+        // An orthographic zoom scales the frame, not the eye, so the cap is the widest height the
+        // farthest perspective distance could show (X146).
         let wide = document.layout.active_camera();
+        let cap = 2.0 * scene::MAX_DISTANCE_MM * (scene::DEFAULT_FOV_Y * 0.5).tan();
         assert!(
-            (wide.distance() - scene::MAX_DISTANCE_MM).abs() < 1.0e-6,
+            (wide.visible_height() - cap).abs() <= cap * 1.0e-9,
             "the view stands at the cap: {}",
-            wide.distance()
+            wide.visible_height()
         );
         let height = wide.visible_height();
 
@@ -6128,7 +6689,7 @@ mod tests {
         let revision = session.project().revision();
         let settings = Settings::default();
         let shell = Shell::default();
-        let mut document = Document::new(None, &settings, &shell, session, PreservedSections::new(), None)
+        let mut document = Document::new(None, &settings, &shell, session, PreservedSections::new(), None, None)
             .expect("a headless document");
         let active = document.layout.active();
         let wide = document.layout.active_camera().with_projection(Projection::Orthographic { height: 2_200_000.0 });
@@ -6407,5 +6968,274 @@ mod tests {
             panic!("a locked node must refuse the gesture, got {request:?}");
         };
         assert!(sentence.contains("Shelf") && sentence.contains("locked"), "the sentence names it: {sentence}");
+    }
+}
+
+#[cfg(test)]
+mod import_tests {
+    #![allow(clippy::expect_used)]
+
+    use super::*;
+    use units::Length;
+
+    const CABINET: &str = "../crates/import/tests/fixtures/k3/214.k3";
+
+    /// A headless document over the sample catalogue, which carries the program's plain boards.
+    fn document() -> Document {
+        let session = crate::scene_build::demo_session().expect("the sample scene");
+        let settings = Settings::default();
+        let shell = Shell::default();
+        Document::new(None, &settings, &shell, session, PreservedSections::new(), None, None)
+            .expect("a headless document")
+    }
+
+    /// Every panel of a document, in tree order.
+    fn panels(project: &model::Project) -> Vec<&model::Panel> {
+        fn walk<'a>(nodes: &'a [model::Node], into: &mut Vec<&'a model::Panel>) {
+            for node in nodes {
+                match node {
+                    model::Node::Container(container) => walk(container.children(), into),
+                    model::Node::Panel(panel) => into.push(panel),
+                    _ => {}
+                }
+            }
+        }
+        let mut found = Vec::new();
+        walk(project.root().children(), &mut found);
+        found
+    }
+
+    /// The document's classes, in tree order: a container's and a panel's own.
+    fn count_classes(project: &model::Project) -> Vec<ClassCode> {
+        fn walk(project: &model::Project, nodes: &[model::Node], into: &mut Vec<ClassCode>) {
+            for node in nodes {
+                match node {
+                    model::Node::Container(container) => {
+                        into.push(container.class());
+                        walk(project, container.children(), into);
+                    }
+                    model::Node::Panel(panel) => {
+                        into.push(project.class(panel.id()).unwrap_or(ClassCode::UNCLASSIFIED));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let mut classes = Vec::new();
+        walk(project, project.root().children(), &mut classes);
+        classes.into_iter().filter(|class| !class.is_unclassified()).collect()
+    }
+
+    /// One micrometre length, for a figure a test states in whole numbers.
+    fn length(micrometres: i64) -> Length {
+        Length::from_micrometres(micrometres)
+    }
+
+    #[test]
+    fn a_k3_project_lands_as_one_product_whose_boards_are_panels() {
+        // K9: the whole project is one product whose frame is its carcass, the groups the file nests
+        // are components under it, its seven boards are panels cut from the program's own plain
+        // boards, and the whole import is one undo entry.
+        let mut document = document();
+        let before = document.session.project().root().children().len();
+        let before_panels = panels(document.session.project()).len();
+        let created = document.import_project(std::path::Path::new(CABINET)).expect("the cabinet imports");
+        assert_eq!(created, 131, "the product, its 55 groups, 7 panels, 36 bodies and 32 guides");
+        let landed = document.import_sentence().map(|landed| landed.text(Lang::En)).unwrap_or_default();
+        assert!(landed.contains("131"), "the bar says what the import made: {landed}");
+
+        let project = document.session.project();
+        let product = project
+            .root()
+            .children()
+            .iter()
+            .find(|node| node.name().ends_with("214"))
+            .expect("the product is the file's own name");
+        let model::Node::Container(product_node) = product else { panic!("the product is a container") };
+        assert!(product_node.is_product(), "the top node is the product");
+        assert_eq!(
+            product_node.class(),
+            ClassCode::from_code(100_100).expect("cabinet"),
+            "a chipboard carcass names it"
+        );
+        let envelope = product_node.envelope().expect("a product reserves a frame");
+        assert_eq!(
+            (envelope.x().micrometres(), envelope.y().micrometres(), envelope.z().micrometres()),
+            (300_000, 298_000, 720_000),
+            "the frame is the carcass, and the door stands outside it"
+        );
+        assert_eq!(product_node.children().len(), 7, "the project's own top group holds seven nodes");
+
+        // The seven boards are panels, each named by the file's element list, sized as its own blank
+        // and cut from the program's plain board of that thickness. The sample scene the project was
+        // imported into has panels of its own, so only the created ones are read here.
+        let all = panels(project);
+        let boards = &all[before_panels..];
+        assert_eq!(boards.len(), 7, "the cabinet is seven boards and no other panel");
+        let mut names: Vec<&str> = boards.iter().map(|panel| panel.name()).collect();
+        names.sort_unstable();
+        assert_eq!(
+            names,
+            vec!["Дно", "Задняя стенка", "Крышка", "Полка", "Стойка", "Стойка", "фсГл"],
+            "the element list names every part, the door by its own short word"
+        );
+        let catalogue = document.session.catalogue();
+        let sixteen = catalogue.plain_board(length(16_000)).expect("the program carries a 16 mm board");
+        let three = catalogue.plain_board(length(3_000)).expect("and a 3 mm back");
+        for panel in boards {
+            let thickness = panel.last_known_thickness().micrometres();
+            let want = if thickness == 3_000 { three.id } else { sixteen.id };
+            assert_eq!(panel.material(), Some(want), "{} is a plain board of its own thickness", panel.name());
+            let size = panel.nominal_size();
+            let (low, high) = project.bounds_local(panel.id()).expect("a panel has a box");
+            assert_eq!((low.x, low.y, low.z), (0.0, 0.0, 0.0), "a panel's own zero is its base corner");
+            assert_eq!(
+                (high.x, high.y, high.z),
+                (
+                    size.length().millimetres_f64(),
+                    size.width().millimetres_f64(),
+                    panel.last_known_thickness().millimetres_f64()
+                ),
+                "the board is the size its blank states, with the thickness along its own z"
+            );
+        }
+        // K3's hinge cup is a blind bore and is not drilled through: no board carries machining.
+        assert!(
+            boards.iter().all(|panel| panel.machining().is_empty()),
+            "the file's one bore stops inside the door, so nothing is cut through a board"
+        );
+
+        // The boards state their position in the file, and the position is their class: two uprights,
+        // the shelf with the top and the bottom, and the two backs.
+        let classes = count_classes(project);
+        let class = |code: u32| ClassCode::from_code(code).expect("a class code");
+        assert_eq!(classes.iter().filter(|held| **held == class(101_000)).count(), 2, "the uprights");
+        assert_eq!(classes.iter().filter(|held| **held == class(101_100)).count(), 3, "the horizontal boards");
+        assert_eq!(classes.iter().filter(|held| **held == class(101_200)).count(), 2, "the backs");
+        assert_eq!(classes.iter().filter(|held| **held == class(100_100)).count(), 1, "the product alone");
+
+        // A scene written and read again keeps the cabinet: the panels and the plain boards they
+        // are cut from are the document's own data, so nothing is re-imported and nothing is lost.
+        let bytes = project::SceneFile::new(project.clone()).to_bytes().expect("the cabinet is written");
+        let reopened = project::SceneFile::parse(&bytes).expect("the saved scene reads").into_document();
+        let again = panels(&reopened);
+        assert_eq!(again.len(), all.len(), "the saved scene reads back with every panel it held");
+        let reopened_names: Vec<&str> = again.iter().map(|panel| panel.name()).collect();
+        for name in &names {
+            assert!(reopened_names.contains(name), "{name} reads back as a panel");
+        }
+        for panel in &again {
+            let Some(material) = panel.material() else { panic!("{} names a board", panel.name()) };
+            assert!(
+                document.session.catalogue().item(material).is_some(),
+                "{} resolves its plain board without the directory",
+                panel.name()
+            );
+        }
+
+        // One undo entry takes the whole cabinet back out.
+        assert!(document.session.can_undo(), "the import is one step");
+        document.session.undo().expect("undo the import");
+        assert_eq!(
+            document.session.project().root().children().len(),
+            before,
+            "one undo takes the whole cabinet back out and leaves the scene it was imported into"
+        );
+        assert!(
+            !document.session.project().root().children().iter().any(|node| node.name().ends_with("214")),
+            "nothing of the cabinet is left"
+        );
+    }
+
+    #[test]
+    fn a_room_of_products_imports_with_every_board_a_panel() {
+        // K14: 1.k3 is a room and seven products in it, and each product's own children are its
+        // boards — 86 in all. The room is one node of a type this build does not model, and reading
+        // it as opaque is what lets the stream frame; the trees that were read instead gave one
+        // panel per product because the products' own children were mis-framed.
+        const ROOM: &str = "../crates/import/tests/fixtures/k3/1.k3";
+        let mut document = document();
+        let before = document.session.project().root().children().len();
+        let before_panels = panels(document.session.project()).len();
+        let created = document.import_project(std::path::Path::new(ROOM)).expect("the room imports");
+        assert_eq!(created, 392, "the room, seven products with their groups, 86 boards and their guides");
+        let project = document.session.project();
+        let all = panels(project);
+        let boards = &all[before_panels..];
+        assert_eq!(boards.len(), 86, "every board of the seven products is a panel");
+        for panel in boards {
+            let at = project.world_placement(panel.id()).expect("a board stands somewhere").translation();
+            // The file's numbers are whole millimetres with a rounded turn, so a board on a wall
+            // can read a picometre outside it; the room's own box is the bound.
+            assert!(
+                at.x >= -1.0 && at.x <= 8874.0 && at.y >= -1.0 && at.y <= 1601.0 && at.z >= -1.0 && at.z <= 2701.0,
+                "{} stands inside the room at {at:?}",
+                panel.name()
+            );
+        }
+        document.session.undo().expect("undo the room");
+        assert_eq!(document.session.project().root().children().len(), before, "one undo takes it back out");
+    }
+
+    /// One board as the reader would plan it, for a figure the fixtures do not carry.
+    fn board(size: (i64, i64), thickness: i64, holes: Vec<model::Contour>) -> import::k3::Planned {
+        import::k3::Planned {
+            parent: None,
+            name: Some("Board".to_owned()),
+            class: None,
+            placement: Placement::IDENTITY,
+            kind: import::k3::PlannedKind::Panel {
+                outline: model::PanelOutline::default(),
+                size: model::PanelNominalSize::new(length(size.0), length(size.1)).expect("a panel's size"),
+                thickness: length(thickness),
+                holes,
+            },
+        }
+    }
+
+    /// Creates one planned board through the same door the import uses, and answers its id.
+    fn create(document: &mut Document, board: &import::k3::Planned) -> model::Id {
+        let root = document.editor.creation_target(document.session.project());
+        let scope = document.session.edit_scope();
+        let id = document
+            .create_planned(scope, root, "Board".to_owned(), board)
+            .expect("the board is created")
+            .expect("the command names what it made");
+        document.session.end_edit();
+        id
+    }
+
+    #[test]
+    fn a_board_the_set_does_not_carry_takes_the_nearest_plain_board() {
+        // O36's other half: a file that states 15.5 mm is a board nobody sells at that thickness, and
+        // the panel takes the nearest row the program carries rather than losing its board.
+        let mut document = document();
+        let id = create(&mut document, &board((300_000, 200_000), 15_500, Vec::new()));
+        let project = document.session.project();
+        let panel = project.panel(id).expect("the board is a panel");
+        let sixteen =
+            document.session.catalogue().plain_board(length(16_000)).expect("the program carries a 16 mm board");
+        assert_eq!(panel.material(), Some(sixteen.id), "the nearest plain board, and not the file's number");
+        assert_eq!(panel.last_known_thickness(), length(16_000), "the panel is the board it was cut from");
+    }
+
+    #[test]
+    fn a_through_hole_lands_as_a_cutout() {
+        // A ring on both caps of a blank is material missing through the board: the panel carries it,
+        // and one create plus one cutout is still one undo entry.
+        let mut document = document();
+        let hole = model::Contour::from_polygon(vec![
+            [length(100_000), length(100_000)],
+            [length(140_000), length(100_000)],
+            [length(140_000), length(140_000)],
+            [length(100_000), length(140_000)],
+        ])
+        .expect("a ring");
+        let id = create(&mut document, &board((300_000, 200_000), 16_000, vec![hole]));
+        let project = document.session.project();
+        let panel = project.panel(id).expect("the board is a panel");
+        assert_eq!(panel.machining().len(), 1, "the hole is one machining record");
+        let cutout = panel.machining().first().and_then(model::Machining::cutout).expect("a cutout");
+        assert_eq!(cutout.depth(), model::CutoutDepth::Through, "a hole through the board goes all the way");
     }
 }

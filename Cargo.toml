@@ -25,6 +25,7 @@ param = { path = "crates/param" }
 mesh = { path = "crates/mesh" }
 project = { path = "crates/project" }
 export = { path = "crates/export" }
+import = { path = "crates/import" }
 final = { path = "crates/final" }
 scene = { path = "crates/scene" }
 render = { path = "crates/render" }
@@ -76,6 +77,9 @@ getrandom = "0.3"
 schemars = { version = "1.2", features = ["derive"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = { version = "1.0", features = ["float_roundtrip"] }
+# The digest is a part document's version, and a package record names it as text: SHA-256 is the
+# algorithm, MIT OR Apache-2.0, pure Rust, and already resolved in this tree through `rmcp`.
+sha2 = "0.11"
 syn = { version = "2.0", features = ["full", "visit"] }
 thiserror = "2.0"
 truck-meshalgo = { version = "0.4", default-features = false, features = ["tessellation"] }

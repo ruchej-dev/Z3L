@@ -26,11 +26,11 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-use crate::directory::Directory;
+use crate::catalogue::Catalogue;
 use crate::error::CatalogError;
 use crate::item::NomenclatureItem;
-use crate::source::{DirectorySource, DirectoryWire, FolderSource, LoadError, Revision};
-use crate::wire::{DIRECTORY_VERSION, ItemWire, MANIFEST_VERSION, ManifestWire, RegistryWire};
+use crate::source::{CatalogueSource, CatalogueWire, FolderSource, LoadError, Revision};
+use crate::wire::{CATALOGUE_VERSION, ItemWire, MANIFEST_VERSION, ManifestWire, RegistryWire};
 
 /// The lock file one writer holds, in the directory's root.
 const LOCK_FILE: &str = "lock";
@@ -166,7 +166,7 @@ impl FolderWriter {
     }
 
     /// The directory as it stands, read through the same port the editor uses.
-    pub fn snapshot(&self) -> Result<Directory, WriteError> {
+    pub fn snapshot(&self) -> Result<Catalogue, WriteError> {
         Ok(FolderSource::at(&self.root).snapshot()?)
     }
 
@@ -219,9 +219,12 @@ impl FolderWriter {
         let properties = crate::property::PropertyRegistry::new(rows.properties)?;
         let families = crate::family::FamilyRegistry::new(rows.families)?;
         let systems = crate::external::ExternalSystemRegistry::new(rows.systems)?;
+        let sets = crate::set::SetRegistry::new(rows.sets)?;
+        let units = crate::unit::UnitRegistry::new(rows.units)?;
+        let folders = crate::folder::FolderRegistry::new(rows.folders)?;
         let saved = items
             .iter()
-            .map(|item| Ok((item, ItemWire::from_item(item, &kinds, &properties, &families)?)))
+            .map(|item| Ok((item, ItemWire::from_item(item, &kinds, &properties, &families, &folders, &units)?)))
             .collect::<Result<Vec<(&NomenclatureItem, ItemWire)>, CatalogError>>()?;
 
         // The candidate: every record this folder carries, the batch in place of its old selves.
@@ -234,12 +237,15 @@ impl FolderWriter {
                 replaced.push(path.clone());
                 continue;
             }
-            records.push(wire.to_item(&kinds, &properties, &families)?);
+            records.push(wire.to_item(&kinds, &properties, &families, &folders, &units)?);
         }
         records.extend(items.iter().cloned());
         // The cheapest gate there is: the directory the reader would build decides, so a save and a
         // reload cannot disagree about what a valid record is — for the whole batch, not per record.
-        Directory::new(records, kinds, properties, families, systems)?;
+        Catalogue::new(
+            records,
+            crate::catalogue::Registries { kinds, properties, families, systems, sets, units, folders },
+        )?;
 
         let mut paths = Vec::with_capacity(items.len());
         for (item, wire) in &saved {
@@ -365,7 +371,7 @@ impl FolderWriter {
         }
         // The set was validated with the loader's own rows a line ago, and the copy is in place, so
         // this is the one write that makes the package visible.
-        let listing = DirectoryWire { version: DIRECTORY_VERSION, packages: candidate };
+        let listing = CatalogueWire { version: CATALOGUE_VERSION, packages: candidate };
         write_json(&self.root.join(DIRECTORY_FILE), &listing)?;
         Ok(landing)
     }
@@ -385,7 +391,7 @@ impl FolderWriter {
     /// Connects `candidate` after the loader has accepted it, and answers the moved stamp.
     fn write_listing(&mut self, candidate: Vec<String>) -> Result<Revision, WriteError> {
         crate::source::load(&self.root, &candidate)?;
-        let listing = DirectoryWire { version: DIRECTORY_VERSION, packages: candidate };
+        let listing = CatalogueWire { version: CATALOGUE_VERSION, packages: candidate };
         write_json(&self.root.join(DIRECTORY_FILE), &listing)?;
         self.revision()
     }
@@ -604,6 +610,7 @@ mod tests {
                 label: "Sheet material".to_owned(),
                 accepts: vec![1, 2],
                 required: vec![1],
+                sets: Vec::new(),
                 traits: Vec::new(),
             }],
             properties: vec![
@@ -611,15 +618,20 @@ mod tests {
                     code: 1,
                     slug: "thickness".to_owned(),
                     label: "Thickness".to_owned(),
+                    mode: crate::property::PropertyMode::Single,
                     ty: PropertyTypeWire::Length { min_um: 1_000, max_um: 100_000 },
                 },
                 PropertyWire {
                     code: 2,
                     slug: "decor".to_owned(),
                     label: "Decor".to_owned(),
+                    mode: crate::property::PropertyMode::Single,
                     ty: PropertyTypeWire::Text { max_chars: 48 },
                 },
             ],
+            sets: Vec::new(),
+            units: Vec::new(),
+            folders: Vec::new(),
             families: Vec::new(),
             systems: Vec::new(),
         };
@@ -661,7 +673,7 @@ mod tests {
             if !names.iter().any(|connected| connected == name) {
                 names.push(name.to_owned());
             }
-            let listing = DirectoryWire { version: DIRECTORY_VERSION, packages: names };
+            let listing = CatalogueWire { version: CATALOGUE_VERSION, packages: names };
             write_json(&root.join(DIRECTORY_FILE), &listing).expect("write the list");
         }
         package
@@ -673,12 +685,12 @@ mod tests {
         fs::create_dir_all(package.join(ITEMS_DIR)).expect("create the package");
         write_json(
             &root.join("directory.json"),
-            &DirectoryWire { version: DIRECTORY_VERSION, packages: vec!["starter".to_owned()] },
+            &CatalogueWire { version: CATALOGUE_VERSION, packages: vec!["starter".to_owned()] },
         )
         .expect("write the connected list");
         write_json(&package.join(MANIFEST_FILE), &ManifestWire::new(1, "Starter")).expect("write the manifest");
         let registry = serde_json::json!({
-            "version": 1,
+            "version": 2,
             "kinds": [{
                 "code": 1, "slug": "sheet-material", "label": "Sheet material",
                 "accepts": [1, 2], "required": [1], "traits": ["sheet", "price-sheet"]
@@ -743,6 +755,28 @@ mod tests {
         let price = reread.price(priced).expect("the price the batch wrote");
         assert_eq!(price.value().minor(), 320_000);
         assert_eq!(price.price.source().system().map(|system| system.as_str()), Some("erp"));
+    }
+
+    #[test]
+    fn a_written_record_matches_the_golden() {
+        // The checked-in file is the schema's witness (ADR 0096): the render material is written as
+        // the number the library handed out, beside the workshop's own `material` property.
+        let temp = TempDir::new("golden");
+        package_folder(temp.path());
+        let mut writer = FolderWriter::open(temp.path()).expect("the lock");
+        let material = model::MaterialRef::new(4).expect("a material");
+        let item = an_item(7, "Oak shelf", 18_000).with_render_material(material);
+        let path = writer.save_item("starter", &item).expect("the write");
+        drop(writer);
+
+        let written = fs::read(&path).expect("the written record");
+        let golden = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden/items/sheet-material-7.json");
+        if std::env::var_os("Z3L_UPDATE_GOLDEN").is_some() {
+            fs::create_dir_all(golden.parent().expect("a folder")).expect("create the golden folder");
+            fs::write(&golden, &written).expect("update the golden");
+            return;
+        }
+        assert_eq!(written, fs::read(&golden).expect("the golden file"), "`{}` matches the golden", path.display());
     }
 
     #[test]
@@ -864,7 +898,7 @@ mod tests {
     /// A directory of its own: one package named `shop` and nothing else.
     fn shop_folder(root: &Path) -> PathBuf {
         let package = package_of(root, "shop", 3, false);
-        let listing = DirectoryWire { version: DIRECTORY_VERSION, packages: vec!["shop".to_owned()] };
+        let listing = CatalogueWire { version: CATALOGUE_VERSION, packages: vec!["shop".to_owned()] };
         write_json(&root.join(DIRECTORY_FILE), &listing).expect("write the list");
         package
     }
@@ -905,6 +939,61 @@ mod tests {
             FolderSource::at(into.path()).packages().expect("the list").iter().any(|name| name == "starter"),
             "the package is connected in its new home"
         );
+    }
+
+    #[test]
+    fn an_export_carries_the_package_s_rule_tables() {
+        let from = TempDir::new("export-rules");
+        let package = package_folder(from.path());
+        {
+            let mut writer = FolderWriter::open(from.path()).expect("the lock");
+            writer.save_item("starter", &an_item(7, "Oak shelf", 18_000)).expect("the write");
+        }
+        let rules = package.join("rules");
+        fs::create_dir_all(&rules).expect("the rules folder");
+        let table = serde_json::json!({
+            "version": crate::wire::RULE_VERSION,
+            "id": "system-32-side",
+            "rule": "side-panel-pattern",
+            "label": "System 32 row on a side panel",
+            "family": "fastener",
+            "owner": { "kind": "standard" },
+            "axes": [{ "kind": "values", "key": "thickness", "type": "length", "values": [18000] }],
+            "result": [
+                { "key": "length", "type": "length", "required": true },
+                { "key": "pattern", "type": "positions", "required": true },
+                { "key": "min-wall", "type": "length", "required": true },
+                { "key": "engagement", "type": "length", "required": true },
+            ],
+            "cells": [{
+                "keys": [18000],
+                "result": {
+                    "length": 20000,
+                    "pattern": { "pitch": 32000, "setback": 37000, "min_corner": 32000, "count": { "kind": "fit" } },
+                    "min-wall": 4000,
+                    "engagement": 12000,
+                },
+            }],
+        });
+        write_json(&rules.join("system-32-side.json"), &table).expect("write the table");
+        let mut manifest: ManifestWire = read_json(&package.join(MANIFEST_FILE)).expect("the manifest");
+        manifest.rules.push("system-32-side".to_owned());
+        write_json(&package.join(MANIFEST_FILE), &manifest).expect("write the manifest");
+        assert!(FolderSource::at(from.path()).snapshot().expect("the source reads").rule("system-32-side").is_some());
+
+        let handover = from.path().join("handover").join("starter");
+        let writer = FolderWriter::open(from.path()).expect("the lock");
+        writer.export_package("starter", &handover).expect("the export");
+        drop(writer);
+        assert!(handover.join("rules").join("system-32-side.json").is_file(), "the table travels with the package");
+
+        let into = TempDir::new("import-rules");
+        shop_folder(into.path());
+        let mut writer = FolderWriter::open(into.path()).expect("the lock");
+        writer.import_package(&handover).expect("the import accepts the table it brings");
+        drop(writer);
+        let target = FolderSource::at(into.path()).snapshot().expect("the target reads");
+        assert!(target.rule("system-32-side").is_some(), "and the copy answers it");
     }
 
     #[test]

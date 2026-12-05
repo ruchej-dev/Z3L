@@ -70,7 +70,7 @@ fn through_a_hole() -> Project {
             root_id,
             "Plate with a hole",
             Placement::IDENTITY.with_translation(Length::ZERO, Length::ZERO, millimetres(200)).expect("a place"),
-            Geometry::Mesh(plate_with_a_hole(400.0, 140.0, 10.0)),
+            Geometry::mesh(plate_with_a_hole(400.0, 140.0, 10.0)),
         )
         .expect("the plate");
     project
@@ -91,7 +91,7 @@ fn through_a_hole() -> Project {
                     Placement::new(place.translation(), geom::DQuat::from_rotation_z(std::f64::consts::FRAC_PI_4))
                 })
                 .expect("a place"),
-            Geometry::Mesh(Mesh::cuboid([millimetres(-100); 3], [millimetres(100); 3]).expect("a cube")),
+            Geometry::mesh(Mesh::cuboid([millimetres(-100); 3], [millimetres(100); 3]).expect("a cube")),
         )
         .expect("the board");
     project.validate().expect("a valid scene");
@@ -117,7 +117,7 @@ fn plate_in_a_case() -> (Project, Id) {
             Placement::IDENTITY
                 .with_translation(millimetres(300), millimetres(300), millimetres(300))
                 .expect("a place"),
-            Geometry::Mesh(plate_with_a_hole(400.0, 140.0, 10.0)),
+            Geometry::mesh(plate_with_a_hole(400.0, 140.0, 10.0)),
         )
         .expect("the plate");
     project.validate().expect("a valid scene");
@@ -148,8 +148,8 @@ fn the_scene_carries_a_ball_through_the_hole_and_no_further_than_a_face() {
     // the temporary file is removed with the test process and never enters the repository.
     let path = scene_path();
     SceneFile::from_document(through_a_hole()).write(&path).expect("the scene is written");
-    let text = std::fs::read_to_string(&path).expect("the scene is readable");
-    let scene = SceneFile::parse(&text).expect("a readable scene");
+    let bytes = std::fs::read(&path).expect("the scene is readable");
+    let scene = SceneFile::parse(&bytes).expect("a readable scene");
     let project = scene.document();
     let ball = ball(project);
     let measured = MoveSettings { snaps: None, ..MoveSettings::default() };

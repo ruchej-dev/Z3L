@@ -20,6 +20,8 @@ workspace = true
 eframe = { workspace = true }
 engine = { workspace = true }
 export = { workspace = true }
+# A supplier's model — an STL or a binary glTF — read as the mesh an object is baked from (H1).
+import = { workspace = true }
 # The final render: `z3l render` hands it the evaluated frame and takes one PNG back (ADR 0208). The
 # crate is named `final`, a Rust keyword, so its paths are written `r#final::` — the package name stays
 # bare for the layer map and the plan (ADR 0135).

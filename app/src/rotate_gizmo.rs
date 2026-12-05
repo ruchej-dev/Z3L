@@ -283,9 +283,12 @@ fn ring_basis(normal: DVec3) -> Option<(DVec3, DVec3)> {
     Some((u, normal.cross(u)))
 }
 
-/// World radius that keeps a ring `factor` of the camera distance, never below one millimetre.
+/// World radius that keeps a ring `factor` of the view's own height, never below one millimetre.
+///
+/// `visible_height` is the number both projections agree on, so a ring keeps its size on screen
+/// after an orthographic zoom, which moves the height and not the eye (X120, X146).
 fn world_radius(camera: Camera, factor: f64) -> f64 {
-    (camera.distance() * factor.max(0.0)).max(1.0)
+    (camera.visible_height() * factor.max(0.0)).max(1.0)
 }
 
 /// The projected ring, closed by repeating its first point.
@@ -614,10 +617,10 @@ mod tests {
             Mesh::cuboid(half.map(|value| length(-value)), half.map(length)).expect("a box")
         };
         let board = project
-            .add_object(root, "Board", at(DVec3::new(250.0, 10.0, 350.0)), Geometry::Mesh(box_mesh((500, 20, 700))))
+            .add_object(root, "Board", at(DVec3::new(250.0, 10.0, 350.0)), Geometry::mesh(box_mesh((500, 20, 700))))
             .expect("a board");
         let wall = project
-            .add_object(root, "Wall", at(DVec3::new(0.0, 210.0, 350.0)), Geometry::Mesh(box_mesh((3000, 20, 700))))
+            .add_object(root, "Wall", at(DVec3::new(0.0, 210.0, 350.0)), Geometry::mesh(box_mesh((3000, 20, 700))))
             .expect("a wall");
         (project, board, wall)
     }

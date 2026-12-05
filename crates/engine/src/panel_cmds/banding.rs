@@ -13,8 +13,8 @@
 //! It does not do: derive the trimmed size, the outline ring or a mesh — `param` owns
 //! that.
 
-use catalog::Directory;
-use geom::Contact;
+use catalog::Catalogue;
+
 use model::{
     ContourSegmentId, CornerBanding, CornerFeature, CornerFeatureKind, EdgeBanding, EdgeBow, EdgeId, Id, ItemId,
     Operation, Project, ProjectError, RingBanding, VertexId,
@@ -25,7 +25,7 @@ use serde_json::Value;
 use units::Length;
 
 use crate::class_rules::NodeRules;
-use crate::commands::{CommandError, CommandOutcome, CommandSpec};
+use crate::commands::{CommandError, CommandOutcome, CommandSpec, Deps};
 use crate::session::Session;
 use text::Message;
 
@@ -55,7 +55,7 @@ impl PanelEdgeBandingSet {
             .map_err(|error| CommandError::InvalidParams { command: EDGE_BANDING_SET_ID, message: error.to_string() })
     }
 
-    fn band(&self, catalog: &Directory) -> Option<EdgeBanding> {
+    fn band(&self, catalog: &Catalogue) -> Option<EdgeBanding> {
         let material = catalog.banding(self.material)?;
         EdgeBanding::new(self.edge, self.material, self.included_in_size, material.thickness, material.width).ok()
     }
@@ -73,7 +73,7 @@ fn edge_banding_set_enabled(session: &Session, params: &Value) -> bool {
     let Ok(params) = PanelEdgeBandingSet::parse(params) else {
         return false;
     };
-    let Some(band) = params.band(session.directory()) else {
+    let Some(band) = params.band(session.catalogue()) else {
         return false;
     };
     class_allows(session.project(), params.panel, EDGE_BANDING_SET_ID, Operation::EdgeBand).is_ok()
@@ -82,13 +82,12 @@ fn edge_banding_set_enabled(session: &Session, params: &Value) -> bool {
 
 fn edge_banding_set_run(
     project: &mut Project,
-    catalog: &Directory,
+    deps: &Deps<'_>,
     params: &Value,
-    _contact: &dyn Contact,
 ) -> Result<CommandOutcome, CommandError> {
     let params = PanelEdgeBandingSet::parse(params)?;
     class_allows(project, params.panel, EDGE_BANDING_SET_ID, Operation::EdgeBand)?;
-    let Some(material) = catalog.banding(params.material) else {
+    let Some(material) = deps.catalogue.banding(params.material) else {
         return Err(CommandError::UnknownMaterial { material: params.material });
     };
     let band =
@@ -141,9 +140,8 @@ fn edge_banding_clear_enabled(session: &Session, params: &Value) -> bool {
 
 fn edge_banding_clear_run(
     project: &mut Project,
-    _catalog: &Directory,
+    _deps: &Deps<'_>,
     params: &Value,
-    _contact: &dyn Contact,
 ) -> Result<CommandOutcome, CommandError> {
     let params = PanelEdgeBandingClear::parse(params)?;
     project.clear_edge_banding(params.panel, params.edge)?;
@@ -176,7 +174,7 @@ impl PanelCornerBandingSet {
             .map_err(|error| CommandError::InvalidParams { command: CORNER_BANDING_SET_ID, message: error.to_string() })
     }
 
-    fn band(&self, catalog: &Directory) -> Option<CornerBanding> {
+    fn band(&self, catalog: &Catalogue) -> Option<CornerBanding> {
         let material = catalog.banding(self.material)?;
         CornerBanding::new(self.corner, self.material, self.included_in_size, material.thickness, material.width).ok()
     }
@@ -194,7 +192,7 @@ fn corner_banding_set_enabled(session: &Session, params: &Value) -> bool {
     let Ok(params) = PanelCornerBandingSet::parse(params) else {
         return false;
     };
-    let Some(band) = params.band(session.directory()) else {
+    let Some(band) = params.band(session.catalogue()) else {
         return false;
     };
     class_allows(session.project(), params.panel, CORNER_BANDING_SET_ID, Operation::EdgeBand).is_ok()
@@ -203,13 +201,12 @@ fn corner_banding_set_enabled(session: &Session, params: &Value) -> bool {
 
 fn corner_banding_set_run(
     project: &mut Project,
-    catalog: &Directory,
+    deps: &Deps<'_>,
     params: &Value,
-    _contact: &dyn Contact,
 ) -> Result<CommandOutcome, CommandError> {
     let params = PanelCornerBandingSet::parse(params)?;
     class_allows(project, params.panel, CORNER_BANDING_SET_ID, Operation::EdgeBand)?;
-    let Some(material) = catalog.banding(params.material) else {
+    let Some(material) = deps.catalogue.banding(params.material) else {
         return Err(CommandError::UnknownMaterial { material: params.material });
     };
     let band =
@@ -261,9 +258,8 @@ fn corner_banding_clear_enabled(session: &Session, params: &Value) -> bool {
 
 fn corner_banding_clear_run(
     project: &mut Project,
-    _catalog: &Directory,
+    _deps: &Deps<'_>,
     params: &Value,
-    _contact: &dyn Contact,
 ) -> Result<CommandOutcome, CommandError> {
     let params = PanelCornerBandingClear::parse(params)?;
     project.clear_corner_banding(params.panel, params.corner)?;
@@ -296,7 +292,7 @@ impl PanelRingBandingSet {
             .map_err(|error| CommandError::InvalidParams { command: RING_BANDING_SET_ID, message: error.to_string() })
     }
 
-    fn band(&self, catalog: &Directory) -> Option<RingBanding> {
+    fn band(&self, catalog: &Catalogue) -> Option<RingBanding> {
         let material = catalog.banding(self.material)?;
         RingBanding::new(self.segment, self.material, self.included_in_size, material.thickness, material.width).ok()
     }
@@ -314,7 +310,7 @@ fn ring_banding_set_enabled(session: &Session, params: &Value) -> bool {
     let Ok(params) = PanelRingBandingSet::parse(params) else {
         return false;
     };
-    let Some(band) = params.band(session.directory()) else {
+    let Some(band) = params.band(session.catalogue()) else {
         return false;
     };
     class_allows(session.project(), params.panel, RING_BANDING_SET_ID, Operation::EdgeBand).is_ok()
@@ -323,13 +319,12 @@ fn ring_banding_set_enabled(session: &Session, params: &Value) -> bool {
 
 fn ring_banding_set_run(
     project: &mut Project,
-    catalog: &Directory,
+    deps: &Deps<'_>,
     params: &Value,
-    _contact: &dyn Contact,
 ) -> Result<CommandOutcome, CommandError> {
     let params = PanelRingBandingSet::parse(params)?;
     class_allows(project, params.panel, RING_BANDING_SET_ID, Operation::EdgeBand)?;
-    let Some(material) = catalog.banding(params.material) else {
+    let Some(material) = deps.catalogue.banding(params.material) else {
         return Err(CommandError::UnknownMaterial { material: params.material });
     };
     let band =
@@ -379,9 +374,8 @@ fn ring_banding_clear_enabled(session: &Session, params: &Value) -> bool {
 
 fn ring_banding_clear_run(
     project: &mut Project,
-    _catalog: &Directory,
+    _deps: &Deps<'_>,
     params: &Value,
-    _contact: &dyn Contact,
 ) -> Result<CommandOutcome, CommandError> {
     let params = PanelRingBandingClear::parse(params)?;
     project.clear_ring_banding(params.panel, params.segment)?;
@@ -439,12 +433,7 @@ fn corner_set_enabled(session: &Session, params: &Value) -> bool {
         && session.project().validate_corner_feature(params.panel, feature).is_ok()
 }
 
-fn corner_set_run(
-    project: &mut Project,
-    _catalog: &Directory,
-    params: &Value,
-    _contact: &dyn Contact,
-) -> Result<CommandOutcome, CommandError> {
+fn corner_set_run(project: &mut Project, _deps: &Deps<'_>, params: &Value) -> Result<CommandOutcome, CommandError> {
     let params = PanelCornerSet::parse(params)?;
     class_allows(project, params.panel, CORNER_SET_ID, Operation::Contour)?;
     project.set_corner_feature(params.panel, params.feature()?)?;
@@ -485,12 +474,7 @@ fn corner_clear_enabled(session: &Session, params: &Value) -> bool {
     session.project().panel(params.panel).is_some_and(|panel| panel.corner_feature(params.corner).is_some())
 }
 
-fn corner_clear_run(
-    project: &mut Project,
-    _catalog: &Directory,
-    params: &Value,
-    _contact: &dyn Contact,
-) -> Result<CommandOutcome, CommandError> {
+fn corner_clear_run(project: &mut Project, _deps: &Deps<'_>, params: &Value) -> Result<CommandOutcome, CommandError> {
     let params = PanelCornerClear::parse(params)?;
     project.clear_corner_feature(params.panel, params.corner)?;
     Ok(CommandOutcome::changed())
@@ -546,12 +530,7 @@ fn bow_set_enabled(session: &Session, params: &Value) -> bool {
         && session.project().validate_edge_bow(params.panel, bow).is_ok()
 }
 
-fn bow_set_run(
-    project: &mut Project,
-    _catalog: &Directory,
-    params: &Value,
-    _contact: &dyn Contact,
-) -> Result<CommandOutcome, CommandError> {
+fn bow_set_run(project: &mut Project, _deps: &Deps<'_>, params: &Value) -> Result<CommandOutcome, CommandError> {
     let params = PanelBowSet::parse(params)?;
     class_allows(project, params.panel, BOW_SET_ID, Operation::Contour)?;
     project.set_edge_bow(params.panel, params.bow()?)?;
@@ -592,12 +571,7 @@ fn bow_clear_enabled(session: &Session, params: &Value) -> bool {
     session.project().panel(params.panel).is_some_and(|panel| panel.edge_bow(params.edge).is_some())
 }
 
-fn bow_clear_run(
-    project: &mut Project,
-    _catalog: &Directory,
-    params: &Value,
-    _contact: &dyn Contact,
-) -> Result<CommandOutcome, CommandError> {
+fn bow_clear_run(project: &mut Project, _deps: &Deps<'_>, params: &Value) -> Result<CommandOutcome, CommandError> {
     let params = PanelBowClear::parse(params)?;
     project.clear_edge_bow(params.panel, params.edge)?;
     Ok(CommandOutcome::changed())

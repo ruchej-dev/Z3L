@@ -9,11 +9,10 @@
 //! [ADR 0037]: ../docs/decisions/0037-a-geometry-object-is-a-mesh-or-a-feature-history.md
 //! [ADR 0054]: ../docs/decisions/0054-a-primitive-keeps-the-parameters-that-built-it.md
 
-use geom::Contact;
 use mesh::{evaluate_constructive, evaluate_primitive};
 use model::{
-    Boolean, BooleanOp, BooleanTool, Constructive, Contour, FrameAnchor, Geometry, Id, Path, Placement, Primitive,
-    PrimitiveShape, Project, ProjectError, ToolBody, rebase_origin_at,
+    Boolean, BooleanOp, BooleanTool, Constructive, Contour, FrameAnchor, Geometry, Id, Mesh, MeshAsset, Path,
+    Placement, Primitive, PrimitiveShape, Project, ProjectError, ToolBody, rebase_origin_at,
 };
 use param::validate_extrusion_contour;
 use schemars::JsonSchema;
@@ -21,7 +20,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use units::Length;
 
-use crate::commands::{CommandError, CommandOutcome, CommandSpec};
+use crate::commands::{CommandError, CommandOutcome, CommandSpec, Deps};
 use crate::node_cmds::{parse, validate_name};
 use crate::session::Session;
 use text::Message;
@@ -79,9 +78,8 @@ fn object_primitive_create_enabled(session: &Session, params: &Value) -> bool {
 
 fn object_primitive_create_run(
     project: &mut Project,
-    _catalog: &catalog::Directory,
+    _deps: &Deps<'_>,
     params: &Value,
-    _contact: &dyn Contact,
 ) -> Result<CommandOutcome, CommandError> {
     let params = parse::<ObjectPrimitiveCreate>(params, OBJECT_PRIMITIVE_CREATE_ID)?;
     validate_name(&params.name, OBJECT_PRIMITIVE_CREATE_ID)?;
@@ -117,9 +115,8 @@ fn object_primitive_replace_enabled(session: &Session, params: &Value) -> bool {
 
 fn object_primitive_replace_run(
     project: &mut Project,
-    _catalog: &catalog::Directory,
+    _deps: &Deps<'_>,
     params: &Value,
-    _contact: &dyn Contact,
 ) -> Result<CommandOutcome, CommandError> {
     let params = parse::<ObjectPrimitiveReplace>(params, OBJECT_PRIMITIVE_REPLACE_ID)?;
     project.set_object_primitive(params.object, params.primitive)?;
@@ -173,9 +170,8 @@ fn object_extrude_create_enabled(session: &Session, params: &Value) -> bool {
 
 fn object_extrude_create_run(
     project: &mut Project,
-    _catalog: &catalog::Directory,
+    _deps: &Deps<'_>,
     params: &Value,
-    _contact: &dyn Contact,
 ) -> Result<CommandOutcome, CommandError> {
     let params = parse::<ObjectExtrudeCreate>(params, OBJECT_EXTRUDE_CREATE_ID)?;
     validate_name(&params.name, OBJECT_EXTRUDE_CREATE_ID)?;
@@ -276,9 +272,8 @@ fn object_cuboid_create_enabled(session: &Session, params: &Value) -> bool {
 
 fn object_cuboid_create_run(
     project: &mut Project,
-    _catalog: &catalog::Directory,
+    _deps: &Deps<'_>,
     params: &Value,
-    _contact: &dyn Contact,
 ) -> Result<CommandOutcome, CommandError> {
     let params = parse::<ObjectCuboidCreate>(params, OBJECT_CUBOID_CREATE_ID)?;
     validate_name(&params.name, OBJECT_CUBOID_CREATE_ID)?;
@@ -341,9 +336,8 @@ fn object_contour_replace_enabled(session: &Session, params: &Value) -> bool {
 
 fn object_contour_replace_run(
     project: &mut Project,
-    _catalog: &catalog::Directory,
+    _deps: &Deps<'_>,
     params: &Value,
-    _contact: &dyn Contact,
 ) -> Result<CommandOutcome, CommandError> {
     let params = parse::<ObjectContourReplace>(params, OBJECT_CONTOUR_REPLACE_ID)?;
     // Validate the new ring before the document changes: a path that is not a ring or whose cap
@@ -404,9 +398,8 @@ fn object_path_extrude_enabled(session: &Session, params: &Value) -> bool {
 
 fn object_path_extrude_run(
     project: &mut Project,
-    _catalog: &catalog::Directory,
+    _deps: &Deps<'_>,
     params: &Value,
-    _contact: &dyn Contact,
 ) -> Result<CommandOutcome, CommandError> {
     let params = parse::<ObjectPathExtrude>(params, OBJECT_PATH_EXTRUDE_ID)?;
     if !valid_extrusion_height(params.height) {
@@ -492,9 +485,8 @@ fn object_extrude_height_set_enabled(session: &Session, params: &Value) -> bool 
 
 fn object_extrude_height_set_run(
     project: &mut Project,
-    _catalog: &catalog::Directory,
+    _deps: &Deps<'_>,
     params: &Value,
-    _contact: &dyn Contact,
 ) -> Result<CommandOutcome, CommandError> {
     let params = parse::<ObjectExtrudeHeightSet>(params, OBJECT_EXTRUDE_HEIGHT_SET_ID)?;
     if !valid_extrusion_height(params.height) {
@@ -556,15 +548,17 @@ fn object_boolean_set_enabled(session: &Session, params: &Value) -> bool {
         && cutter_shape(project, params).is_ok()
 }
 
-/// Whether a node is a solid body: a drawn body or a primitive, and nothing else.
+/// Whether a node is a solid body: a drawn body, a primitive or a baked mesh, and nothing else.
 ///
-/// Both are bodies: a drawn one is a ring swept on Z with a history of steps, a primitive is a
-/// shape's parameters with the steps cut from it. A baked mesh and a panel are solids the document
-/// holds for other reasons and neither takes a step (ADR 0197).
+/// All three are bodies: a drawn one is a ring swept on Z with a history of steps, a primitive is a
+/// shape's parameters with the steps cut from it, and a mesh is a closed triangle surface — a
+/// supplier's imported hinge among them — which is the application's own body like the other two
+/// (ADR 0197, ADR 0208, ADR 0264). A panel is not one of them: it is a board with an outline,
+/// banding and machining, and it never joins a boolean.
 fn is_solid_body(project: &Project, id: Id) -> bool {
     project.object(id).is_some_and(|object| {
         let geometry = object.geometry();
-        geometry.as_constructive().is_some() || geometry.as_primitive().is_some()
+        geometry.as_constructive().is_some() || geometry.as_primitive().is_some() || geometry.as_mesh().is_some()
     })
 }
 
@@ -574,7 +568,10 @@ fn tool_body(project: &Project, id: Id) -> Option<ToolBody> {
     if let Some(body) = geometry.as_constructive() {
         return Some(ToolBody::Constructive(body.clone()));
     }
-    geometry.as_primitive().map(|body| ToolBody::Primitive(body.clone()))
+    if let Some(body) = geometry.as_primitive() {
+        return Some(ToolBody::Primitive(body.clone()));
+    }
+    geometry.as_mesh_asset().map(|asset| ToolBody::Mesh(asset.clone()))
 }
 
 /// The cutter's shape as the step freezes it, in the target's own frame, named as the source is.
@@ -603,9 +600,8 @@ fn cutter_shape(project: &Project, params: ObjectBooleanSet) -> Result<BooleanTo
 
 fn object_boolean_set_run(
     project: &mut Project,
-    _catalog: &catalog::Directory,
+    deps: &Deps<'_>,
     params: &Value,
-    _contact: &dyn Contact,
 ) -> Result<CommandOutcome, CommandError> {
     let params = parse::<ObjectBooleanSet>(params, OBJECT_BOOLEAN_SET_ID)?;
     let tool = cutter_shape(project, params)?;
@@ -613,7 +609,24 @@ fn object_boolean_set_run(
     // body rather than a body and the shape that cut it.
     let keep = project.object(params.tool).is_some_and(|object| object.is_tool());
     let consume = if keep { None } else { Some(params.tool) };
-    project.apply_boolean(params.object, Boolean::new(params.op, tool), consume)?;
+    let boolean = Boolean::new(params.op, tool);
+    // A baked body has no history to append the step to: the operation is applied once through the
+    // session's kernel service and the result becomes the body, so the document holds the cut
+    // payload and no parameter (W2, ADR 0266). Every other body keeps the step.
+    let baked =
+        project.object(params.object).and_then(|object| object.geometry().as_mesh_asset()).map(|asset| asset.to_mesh());
+    match baked {
+        Some(base) => {
+            let cut = deps.mesh_boolean.boolean(&base, &boolean).map_err(|error| CommandError::Evaluation {
+                command: OBJECT_BOOLEAN_SET_ID,
+                message: error.to_string(),
+            })?;
+            project.replace_mesh_body(params.object, cut, consume)?;
+        }
+        None => {
+            project.apply_boolean(params.object, boolean, consume)?;
+        }
+    }
     Ok(CommandOutcome::changed())
 }
 
@@ -653,9 +666,8 @@ fn object_tool_set_enabled(session: &Session, params: &Value) -> bool {
 
 fn object_tool_set_run(
     project: &mut Project,
-    _catalog: &catalog::Directory,
+    _deps: &Deps<'_>,
     params: &Value,
-    _contact: &dyn Contact,
 ) -> Result<CommandOutcome, CommandError> {
     let params = parse::<ObjectToolSet>(params, OBJECT_TOOL_SET_ID)?;
     project.set_object_tool(params.object, params.tool)?;
@@ -702,9 +714,8 @@ fn object_boolean_remove_enabled(session: &Session, params: &Value) -> bool {
 
 fn object_boolean_remove_run(
     project: &mut Project,
-    _catalog: &catalog::Directory,
+    _deps: &Deps<'_>,
     params: &Value,
-    _contact: &dyn Contact,
 ) -> Result<CommandOutcome, CommandError> {
     let params = parse::<ObjectBooleanRemove>(params, OBJECT_BOOLEAN_REMOVE_ID)?;
     project.remove_object_boolean(params.object, params.index)?;
@@ -749,9 +760,8 @@ fn object_path_create_enabled(session: &Session, params: &Value) -> bool {
 
 fn object_path_create_run(
     project: &mut Project,
-    _catalog: &catalog::Directory,
+    _deps: &Deps<'_>,
     params: &Value,
-    _contact: &dyn Contact,
 ) -> Result<CommandOutcome, CommandError> {
     let params = parse::<ObjectPathCreate>(params, OBJECT_PATH_CREATE_ID)?;
     validate_name(&params.name, OBJECT_PATH_CREATE_ID)?;
@@ -794,9 +804,8 @@ fn object_path_replace_enabled(session: &Session, params: &Value) -> bool {
 
 fn object_path_replace_run(
     project: &mut Project,
-    _catalog: &catalog::Directory,
+    _deps: &Deps<'_>,
     params: &Value,
-    _contact: &dyn Contact,
 ) -> Result<CommandOutcome, CommandError> {
     let params = parse::<ObjectPathReplace>(params, OBJECT_PATH_REPLACE_ID)?;
     project.set_object_path(params.object, params.path)?;
@@ -839,9 +848,8 @@ fn object_collapse_enabled(session: &Session, params: &Value) -> bool {
 
 fn object_collapse_run(
     project: &mut Project,
-    _catalog: &catalog::Directory,
+    _deps: &Deps<'_>,
     params: &Value,
-    _contact: &dyn Contact,
 ) -> Result<CommandOutcome, CommandError> {
     let params = parse::<ObjectCollapse>(params, OBJECT_COLLAPSE_ID)?;
     let geometry = project
@@ -864,12 +872,99 @@ fn object_collapse_run(
     Ok(CommandOutcome::changed())
 }
 
+/// Stable id of the imported mesh creation command.
+pub const OBJECT_MESH_CREATE_ID: &str = "object.mesh.create";
+
+/// User-facing label of the imported mesh creation command.
+pub const OBJECT_MESH_CREATE_LABEL: Message = Message::CmdCreateMesh;
+
+/// Parameters for `object.mesh.create`.
+///
+/// The payload is the mesh itself — its vertices and its polygons — and not a path: a document owns
+/// its geometry, so a scene copied to another machine still holds the hinge it was built with
+/// ([ADR 0262]). A reader of a supplier's file bakes it into this shape once
+/// (`import::read`), and the command stores it as the one asset every node that names it shares
+/// ([ADR 0263]).
+///
+/// The vertices are already in the object's local frame — an STL's own coordinates, or a glTF's
+/// turned to Z-up and to the document's micrometres — so the placement is the node's, exactly as it
+/// is for a primitive whose own origin is its local zero ([ADR 0082]).
+///
+/// [ADR 0082]: ../docs/decisions/0082-the-local-zero-is-the-creation-anchor.md
+/// [ADR 0262]: ../docs/decisions/0262-a-scene-is-one-container-file.md
+/// [ADR 0263]: ../docs/decisions/0263-a-mesh-is-an-asset-the-scene-names.md
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ObjectMeshCreate {
+    /// Id of the container that receives the new object.
+    pub parent: Id,
+    /// User-visible name; it must contain a non-whitespace character.
+    pub name: String,
+    /// The vertices, in the object's own frame.
+    pub positions: Vec<[Length; 3]>,
+    /// The polygons, as indices into `positions`, three or more to a face.
+    pub faces: Vec<Vec<u32>>,
+    /// Placement relative to the parent container.
+    pub placement: Placement,
+}
+
+/// The `object.mesh.create` command.
+pub(crate) const OBJECT_MESH_CREATE: CommandSpec = CommandSpec::new::<ObjectMeshCreate>(
+    OBJECT_MESH_CREATE_ID,
+    OBJECT_MESH_CREATE_LABEL,
+    object_mesh_create_enabled,
+    object_mesh_create_run,
+);
+
+/// Whether every vertex of a payload stands where the document can hold it.
+fn vertices_in_range(positions: &[[Length; 3]]) -> bool {
+    let max = model::MAX_CONTOUR_COORDINATE.micrometres();
+    positions.iter().flatten().all(|coordinate| coordinate.micrometres().abs() <= max)
+}
+
+fn object_mesh_create_enabled(session: &Session, params: &Value) -> bool {
+    let Ok(params) = parse::<ObjectMeshCreate>(params, OBJECT_MESH_CREATE_ID) else {
+        return false;
+    };
+    !params.name.trim().is_empty()
+        && !params.positions.is_empty()
+        && !params.faces.is_empty()
+        && params.positions.len() <= model::MAX_MESH_VERTICES
+        && params.faces.len() <= model::MAX_MESH_FACES
+        && vertices_in_range(&params.positions)
+        && session.project().is_container(params.parent)
+}
+
+fn object_mesh_create_run(
+    project: &mut Project,
+    _deps: &Deps<'_>,
+    params: &Value,
+) -> Result<CommandOutcome, CommandError> {
+    let params = parse::<ObjectMeshCreate>(params, OBJECT_MESH_CREATE_ID)?;
+    validate_name(&params.name, OBJECT_MESH_CREATE_ID)?;
+    if !vertices_in_range(&params.positions) {
+        return Err(CommandError::InvalidParams {
+            command: OBJECT_MESH_CREATE_ID,
+            message: format!(
+                "every vertex must stand within {} micrometres",
+                model::MAX_CONTOUR_COORDINATE.micrometres()
+            ),
+        });
+    }
+    // The mesh's own rules are the document's: one vertex and one face at least, a bounded number of
+    // both, no face that repeats a vertex and no index outside the vertices.
+    let mesh = Mesh::new(params.positions, params.faces)
+        .map_err(|error| CommandError::InvalidParams { command: OBJECT_MESH_CREATE_ID, message: error.to_string() })?;
+    let id = project.add_object(params.parent, params.name, params.placement, Geometry::Mesh(MeshAsset::new(mesh)))?;
+    Ok(CommandOutcome::created(id))
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::expect_used)]
 
     use model::{ContourSegment, Contours, DEFAULT_BANDS, DEFAULT_SEGMENTS, EulerAngles, PivotLocal, Revision};
-    use testkit::{millimetres, open_path, sample_catalog, sample_project};
+    use testkit::{cube_mesh, millimetres, open_path, sample_catalog, sample_project};
     use units::Degrees;
 
     use crate::CommandRegistry;
@@ -2052,5 +2147,219 @@ mod tests {
 
         assert_eq!(session.project().revision().get(), 1, "the sphere's own revision is the only one");
         assert!(session.project().object_path(sphere).is_err(), "a primitive object stores no drawing");
+    }
+    /// Two triangles of a hinge as a reader hands them over: a 40 x 30 mm plate, in micrometres.
+    fn hinge_params(session: &Session, name: &str) -> Value {
+        serde_json::to_value(ObjectMeshCreate {
+            parent: session.project().root().id(),
+            name: name.to_owned(),
+            positions: vec![
+                [Length::ZERO, Length::ZERO, Length::ZERO],
+                [millimetres(40), Length::ZERO, Length::ZERO],
+                [millimetres(40), millimetres(30), Length::ZERO],
+                [Length::ZERO, millimetres(30), Length::ZERO],
+            ],
+            faces: vec![vec![0, 1, 2], vec![0, 2, 3]],
+            placement: Placement::IDENTITY,
+        })
+        .expect("params serialize")
+    }
+
+    #[test]
+    fn an_imported_mesh_becomes_one_object_and_two_nodes_share_one_asset() {
+        // The clause the task turns on: a supplier's hinge is one object in the document, and the
+        // second door that carries it holds the same payload rather than a second copy (K8).
+        let mut session = Session::with_directory(sample_project(), sample_catalog());
+        let params = hinge_params(&session, "Hinge");
+        let revision = session.project().revision();
+        let id = session
+            .dispatch(OBJECT_MESH_CREATE_ID, &params)
+            .expect("the mesh is stored")
+            .created_id()
+            .expect("the command created an object");
+        assert_eq!(session.project().revision().get(), revision.get() + 1, "one command, one revision");
+        let object = session.project().object(id).expect("the object is in the document");
+        assert_eq!(object.name(), "Hinge");
+        let mesh = object.geometry().as_mesh().expect("the payload is a mesh");
+        assert_eq!(mesh.faces().len(), 2, "both triangles are stored");
+        let asset = object.geometry().as_mesh_asset().expect("an asset");
+        assert_eq!(asset.hash(), model::AssetHash::of_mesh(mesh), "the asset is named by its own bytes");
+
+        let second = session
+            .dispatch(OBJECT_MESH_CREATE_ID, &hinge_params(&session, "Hinge again"))
+            .expect("the same mesh under another name")
+            .created_id()
+            .expect("the second object");
+        let first_asset =
+            session.project().object(id).and_then(|object| object.geometry().as_mesh_asset()).expect("an asset");
+        let second_asset =
+            session.project().object(second).and_then(|object| object.geometry().as_mesh_asset()).expect("an asset");
+        assert_eq!(first_asset.hash(), second_asset.hash(), "one payload, two nodes");
+
+        session.undo().expect("undo the second object");
+        assert!(session.project().object(second).is_none());
+        assert!(session.project().object(id).is_some(), "the first object stays");
+    }
+
+    #[test]
+    fn a_mesh_the_document_cannot_hold_is_refused_in_words() {
+        let mut session = Session::with_directory(sample_project(), sample_catalog());
+        // A face that repeats a vertex is the document's own refusal, said by its own sentence.
+        let mut params = hinge_params(&session, "Broken");
+        params["faces"] = serde_json::json!([[0, 0, 1]]);
+        let refusal = session.dispatch(OBJECT_MESH_CREATE_ID, &params).expect_err("a folded face is not a mesh");
+        assert!(refusal.to_string().contains("repeats vertex"), "{refusal}");
+        // A coordinate past the document's range is refused before the mesh is built, and neither
+        // refusal writes a node or moves the revision.
+        let revision = session.project().revision();
+        let children = session.project().root().children().len();
+        let mut params = hinge_params(&session, "Far");
+        params["positions"][0] = serde_json::json!([2_000_000_000i64, 0, 0]);
+        assert!(session.dispatch(OBJECT_MESH_CREATE_ID, &params).is_err(), "two kilometres is not a hinge");
+        assert_eq!(session.project().revision(), revision, "a refusal writes nothing");
+        assert_eq!(session.project().root().children().len(), children, "and creates no node");
+    }
+
+    /// A kernel service that answers a fixed body.
+    ///
+    /// What these tests measure is the command's own rule — that a baked body is replaced rather
+    /// than given a history, that its cutter is spent, that undo is one entry — so the kernel is a
+    /// stub. The real engine is measured where the shell installs it (`app/src/mesh_boolean.rs`).
+    #[derive(Debug)]
+    struct StubKernel {
+        answer: Mesh,
+    }
+
+    impl param::MeshBoolean for StubKernel {
+        fn boolean(&self, _base: &Mesh, _boolean: &Boolean) -> Result<Mesh, param::ParamError> {
+            Ok(self.answer.clone())
+        }
+    }
+
+    /// A scene of two baked cubes, one drawn slab and one panel, with a kernel service that
+    /// answers `answer`.
+    ///
+    /// The panel is the fourth node because the rule being measured is a pair: a baked body takes a
+    /// boolean and a board beside it does not.
+    fn baked_scene(answer: Mesh) -> (Session, Id, Id, Id) {
+        let panel = model::Panel::new(
+            Id::new(2).expect("id"),
+            "Shelf",
+            model::PanelNominalSize::new(millimetres(700), millimetres(500)).expect("a legal panel"),
+            None,
+            millimetres(18),
+            Placement::IDENTITY,
+        )
+        .expect("a valid panel");
+        let hinge = Id::new(3).expect("id");
+        let other = Id::new(4).expect("id");
+        let slab = Id::new(5).expect("id");
+        let slab_body = Constructive::extrude(
+            Path::rectangle([Length::ZERO, Length::ZERO], [millimetres(100), millimetres(100)]).expect("a slab"),
+            millimetres(18),
+        )
+        .expect("a slab");
+        let root = model::Container::new(
+            Id::new(1).expect("id"),
+            "Root",
+            Placement::IDENTITY,
+            vec![
+                model::Object::new(hinge, "Hinge", Placement::IDENTITY, Geometry::mesh(cube_mesh(millimetres(20))))
+                    .into(),
+                model::Object::new(
+                    other,
+                    "Cutter mesh",
+                    Placement::new(geom::DVec3::new(5.0, 5.0, 0.0), geom::DQuat::IDENTITY).expect("a placement"),
+                    Geometry::mesh(cube_mesh(millimetres(10))),
+                )
+                .into(),
+                model::Object::new(slab, "Slab", Placement::IDENTITY, Geometry::Constructive(slab_body)).into(),
+                panel.into(),
+            ],
+        );
+        let project = Project::new(root).expect("a valid project");
+        let session = Session::with_directory(project, sample_catalog())
+            .with_mesh_boolean(std::sync::Arc::new(StubKernel { answer }));
+        (session, hinge, other, slab)
+    }
+
+    #[test]
+    fn a_boolean_on_a_baked_body_replaces_the_mesh_in_one_revision_and_one_undo_entry() {
+        // W2: a baked body has no history to append the step to, so the operation is applied once
+        // and the result is the body. The document keeps the cut payload and no parameter.
+        let answer = cube_mesh(millimetres(15));
+        let (mut session, hinge, cutter, _slab) = baked_scene(answer.clone());
+        let before = session
+            .project()
+            .object(hinge)
+            .and_then(|object| object.geometry().as_mesh_asset())
+            .map(|asset| asset.hash())
+            .expect("a baked body");
+
+        session.dispatch(OBJECT_BOOLEAN_SET_ID, &boolean_params(hinge, "difference", cutter)).expect("the cut");
+
+        assert_eq!(session.project().revision().get(), 1, "one command, one revision");
+        let cut = session.project().object(hinge).expect("the hinge").geometry().clone();
+        let asset = cut.as_mesh_asset().expect("the body is still one baked mesh");
+        assert_eq!(asset.as_mesh(), &answer, "the document holds the operation's own result");
+        assert!(cut.as_constructive().is_none(), "and no history");
+        assert_ne!(asset.hash(), before, "a new asset, so a node that shared the old one keeps it");
+        assert!(session.project().object(cutter).is_none(), "the cutter is spent by the operation");
+
+        session.undo().expect("undo");
+        let restored = session
+            .project()
+            .object(hinge)
+            .and_then(|object| object.geometry().as_mesh_asset())
+            .map(|asset| asset.hash())
+            .expect("a baked body");
+        assert_eq!(restored, before, "one undo takes the whole cut back");
+        assert!(session.project().object(cutter).is_some(), "and brings the cutter with it");
+    }
+
+    #[test]
+    fn union_and_intersection_of_two_baked_bodies_each_leave_one_body() {
+        for op in ["union", "intersection"] {
+            let answer = cube_mesh(millimetres(25));
+            let (mut session, hinge, cutter, _slab) = baked_scene(answer.clone());
+            session.dispatch(OBJECT_BOOLEAN_SET_ID, &boolean_params(hinge, op, cutter)).expect("the operation");
+            assert!(session.project().object(cutter).is_none(), "{op} spends its cutter");
+            assert_eq!(
+                session.project().object(hinge).and_then(|object| object.geometry().as_mesh()),
+                Some(&answer),
+                "{op} leaves one body: the target, holding the result"
+            );
+        }
+    }
+
+    #[test]
+    fn a_baked_body_cuts_a_drawn_one_and_is_frozen_into_the_step() {
+        // The other direction: a mesh is a cutter for a drawn body, and the step stores the mesh
+        // itself so a later edit to the source changes nothing (ADR 0197).
+        let (mut session, hinge, _other, slab) = baked_scene(cube_mesh(millimetres(25)));
+        session.dispatch(OBJECT_BOOLEAN_SET_ID, &boolean_params(slab, "difference", hinge)).expect("the step");
+        let body = session.project().object(slab).expect("the slab").geometry().as_constructive().expect("a body");
+        let step = body.booleans().next().expect("one step");
+        assert!(
+            matches!(step.tool().body(), ToolBody::Mesh(_)),
+            "the step froze the baked body, not a parameter: {:?}",
+            step.tool().body()
+        );
+        assert!(session.project().object(hinge).is_none(), "the cutter is spent like any other");
+    }
+
+    #[test]
+    fn a_panel_is_refused_as_a_body_and_the_same_rule_names_the_mesh() {
+        // A panel is a board with an outline, banding and machining, and it never joins a boolean;
+        // a baked mesh does, which is what the two tests above show.
+        let (mut session, hinge, cutter, _slab) = baked_scene(cube_mesh(millimetres(25)));
+        let panel = Id::new(2).expect("id");
+        assert!(session.project().panel(panel).is_some(), "the fixture holds a board");
+        let refused = session.dispatch(OBJECT_BOOLEAN_SET_ID, &boolean_params(panel, "difference", hinge));
+        assert!(refused.is_err(), "a panel takes no step");
+        assert_eq!(session.project().revision(), Revision::ZERO, "a refusal writes nothing");
+        let set = CommandRegistry::new().get(OBJECT_BOOLEAN_SET_ID).expect("the command");
+        assert!(!set.enabled(&session, &boolean_params(panel, "difference", hinge)));
+        assert!(set.enabled(&session, &boolean_params(hinge, "difference", cutter)), "a baked body is a target");
     }
 }

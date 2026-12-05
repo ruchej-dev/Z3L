@@ -201,7 +201,7 @@ session note without `now:` turns a resume into a rewrite.
 | files hints | an unfinished task without a `files:` hint, or a hint naming a path that does not exist |
 | session note | a stream with two `[~]` entries in `## Now`; the plan's own stream `doing` without a `[~]` task, without a `plan/SESSION.md`, or with a note about another task; a declared stream working a task without its `plan/SESSION.<key>.md`; a note missing `task`, `goal`, `now` or `run`; a note no stream is working under, or one whose path names no declared stream |
 | stream line | a `STREAMS:` line that is not one `key=letters` pair per stream, a key that is not lowercase, `app` declared again, a phase owned twice, or a stream that owns no phase |
-| notes | a `plan/notes/` file that is not `<task id>.md`, one named after a task the backlog does not have, an empty note, or a note over 150 lines |
+| notes | a `plan/notes/` file that is not `<task id>.md`, one named after a task the backlog does not have, an empty note, or a note over 250 lines |
 | next paragraph | the `## Next` section of `plan/STATUS.md` names another task than `STATE: task=`, or names none while the section exists |
 | feature map | a `plan/map.md` row names a path that does not exist |
 | debt tags | a `plan/debt.md` entry carries a tag the `Tags:` line does not declare, or tags without a `Tags:` line |

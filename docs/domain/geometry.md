@@ -70,15 +70,35 @@ primitive is described in section 5.
   they render nothing.
 - v1 has no smoothing groups, no UVs and no per-object material: an object is shaded with the default
   surface colour and the selection tint.
+- A baked mesh is a **body**: a closed triangle surface, an imported hinge among them, and it takes a
+  body boolean in both directions like a drawn body and a primitive
+  ([0266](../decisions/0266-a-baked-body-takes-a-boolean-once.md)). It has no feature list to append
+  a step to, so an operation against it is evaluated once and the result replaces the payload — the
+  document keeps the cut mesh and no history, and undo is the only way back. A mesh that is still an
+  open surface after the import weld is a refusal naming the count of open edges, never a body the
+  frame draws as nothing.
 
 ## 4. Constructive payload
 
 - `path`: the closed drawing the body grew from, with its segment ids and its optional shape tag.
+- `holes`: the closed rings the body's material leaves open, in the order they were stored. A body
+  without a hole writes no key at all, so every body drawn before this field existed is written and
+  read exactly as it was; a hole is a ring the document accepts, judged by the same rules as the
+  outer one, and one outline carries at most `MAX_PROFILE_HOLES` of them.
 - `features`: an ordered list. The first feature is `Extrude`.
-- `Extrude { height }` extrudes the body's own path in its local XY plane along `+Z` from `z = 0` by
-  `height`. The path is stored once, at the body; the ring the extrusion sweeps is derived on read
-  (`Constructive::contour`). A body that has a second extrusion feature repeats the same path with
-  its own height.
+- `Extrude { height }` extrudes the body's own outline in its local XY plane along `+Z` from `z = 0`
+  by `height`. The path is stored once, at the body; the ring the extrusion sweeps is derived on read
+  (`Constructive::contour`), and the outline as a whole — the outer ring with its holes, in
+  millimetres — is `Constructive::profile_region`. A body that has a second extrusion feature
+  repeats the same outline with its own height.
+- An outline with a hole is **one body**, never the frame plus a subtraction step and never two
+  bodies: a step's tool is frozen at the height it was applied, so the hole would stop matching the
+  outline the moment the body was pulled taller (G5, [0206](../decisions/0206-a-hole-stays-inside-one-body.md)).
+  `object.area.extrude` hands the area under the pointer over as it stands there, holes included.
+- The analytic mesh backend answers exactly one extrusion **without holes**: two caps and one quad
+  per edge cannot bound a face with a hole, so a body whose outline carries one is evaluated by the
+  geometry kernel, exactly as a body with a boolean step is, and `object.collapse` refuses it with a
+  sentence rather than baking the block its outer ring encloses (the `[object]` debt entry).
 - The constructor requires a closed path that passes `Path::to_contour`; an open chain is refused
   before the document changes. Extruding a path object converts that node into the body in place and
   keeps its id, name, placement, pivot_local and properties, so the drawing is not left behind as a
@@ -344,7 +364,7 @@ in one viewport mode. Its state is view state, not document data
 | `object.contour.replace` | object, path | replaces the body's path and rebuilds |
 | `object.path.create` | parent, name, path, placement | creates a path object, returns its id |
 | `object.path.replace` | object, path | replaces the drawing and keeps the node |
-| `object.boolean.set` | object, operation, tool | appends a boolean step that freezes the tool's shape, then spends the tool's node unless it is marked a tool |
+| `object.boolean.set` | object, operation, tool | appends a boolean step that freezes the tool's shape — or, on a baked mesh, replaces the body with the evaluated result — then spends the tool's node unless it is marked a tool |
 | `object.tool.set` | object, tool | marks or unmarks a body as a tool: it survives a boolean and may pass through parts |
 | `object.boolean.remove` | object, index | removes one step from the history and keeps the extrusion |
 | `object.collapse` | object | replaces the payload with the evaluated mesh (an analytic extrusion only) |
@@ -359,7 +379,8 @@ fills the session overlay while the person decides (ADR 0093). Enter dispatches
 `object.boolean.set` once and Escape writes nothing, so one cut — the step and the spent cutter
 together — is one undo entry however long it was looked at. The object card lists each step with its
 operation and the cutter's name, its − dispatches `object.boolean.remove`, and the tool mark has its
-box there.
+box there. A baked mesh keeps no step, so its card lists none and the cut is taken back by undo
+alone ([0266](../decisions/0266-a-baked-body-takes-a-boolean-once.md)).
 
 ## 12. Tests
 
@@ -421,8 +442,9 @@ At minimum:
 
 - Arcs in a profile: the kernel profile is a polyline, so an arc is sampled; the document keeps the arc.
 - Holes in a profile.
-- What a boolean result looks like as a *tool*: a cutter may be a primitive or a mesh, not only a
-  constructive body, and today only a body can be one.
+- Whether a cut mesh should show what cut it: the operation is stored as the body and the history is
+  the undo log, so a readout would need a session-side step list
+  ([0266](../decisions/0266-a-baked-body-takes-a-boolean-once.md)).
 - Fillet and chamfer: they need a face or an edge of the result, so they wait for a naming design.
 - Multi-body objects versus one object per solid.
 - Normals and shading: flat now; smooth shading and hard edges are undecided.

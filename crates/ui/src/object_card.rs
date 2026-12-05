@@ -374,8 +374,8 @@ fn object_summary(project: &Project, id: Id) -> Option<ObjectSummary> {
             name: object.name().to_owned(),
             kind: Message::PrimitiveBadgeMesh,
             is_mesh: true,
-            vertices: mesh.positions().len(),
-            faces: mesh.faces().len(),
+            vertices: mesh.as_mesh().positions().len(),
+            faces: mesh.as_mesh().faces().len(),
             contour: None,
             path: None,
             height: None,
@@ -829,11 +829,6 @@ impl ObjectCard {
         (Some(draft.parse(lang)), report)
     }
 
-    /// Draws the boolean steps of a body, one row each, and names the one the − pressed.
-    ///
-    /// A step is a reference, not a copy: the row names the operation and the tool body, and
-    /// removing the step leaves the tool in the tree where it still serves whatever names it next
-    /// (W1). A body with no step draws nothing here, so the card of an extrusion is unchanged.
     /// Draws the mark that says this body is a tool, and the new mark when the box changed.
     ///
     /// A tool passes through parts — the placement guard and the drags let it — survives the boolean
@@ -1432,7 +1427,7 @@ mod tests {
         let mut project = sample_project();
         let root = project.root().id();
         let mesh = cube_mesh(Length::from_millimetres(100).expect("length"));
-        let id = project.add_object(root, "Cube", Placement::IDENTITY, Geometry::Mesh(mesh)).expect("add object");
+        let id = project.add_object(root, "Cube", Placement::IDENTITY, Geometry::mesh(mesh)).expect("add object");
         (project, id)
     }
 

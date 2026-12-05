@@ -143,14 +143,17 @@ Holes are derived from the objects that cause them and are never a panel paramet
 
 ### Scene file
 
-A saved scene is a UTF-8 JSON envelope with the extension `.z3l`: `format` (`furniture.scene`),
-`format_version` for the framing, and one `document` payload that carries its own `schema`. The
-envelope owns the versions, protects unknown top-level sections and lets the document layout change
-without touching the framing. The file holds the scene — objects, camera and light objects, the active
-camera, settings — and never the directory of nomenclature or the part documents it carries, derived
-meshes and holes, diagnostics, undo history,
-selection, viewport state or any order data. Saving is atomic: a temporary file replaces the target
-only after it is complete. See [`docs/domain/scene-file.md`](docs/domain/scene-file.md).
+A saved scene is one container file with the extension `.z3l`: a header and an entry table in front
+of a JSON envelope and the baked meshes the document owns. The envelope holds `format`
+(`furniture.scene`), `format_version` for the framing and one `document` payload that carries its own
+`schema`; a mesh is an asset named by the digest of its own bytes, so a scene keeps its bodies when it
+is copied and two nodes that share a mesh store it once. The envelope owns the versions, protects
+unknown top-level sections and lets the document layout change without touching the framing. The file
+holds the scene — objects, camera and light objects, the active camera, settings — and never the
+directory of nomenclature or the part documents it carries, derived meshes and holes, diagnostics,
+undo history, selection, viewport state or any order data. Saving is atomic: a temporary file replaces
+the target only after it is complete. See
+[`docs/domain/scene-file.md`](docs/domain/scene-file.md).
 
 ## Domain specifications
 
@@ -285,6 +288,7 @@ layer is renumbered. The crate, its row in the crate map, the layer table in `xt
 | L2 | `param` | Compiles document features into kernel operations: panel features, placements, panel machining | model, kernel, geom, units |
 | L2 | `project` | Scene file envelope: format identity and version, read, atomic write, preserved unknown sections | model, serde, serde_json, thiserror |
 | L3 | `export` | Order package writer: one manifest and twelve flat JSON Lines tables, with CSV copies and a single-file form, for programs we do not control | model, text, units, geom, serde, serde_json, thiserror |
+| L3 | `import` | Model reader: an ASCII or binary STL and a binary glTF (`.glb`) baked into `model::Mesh`, with the file's units and up axis (millimetres for an STL, metres and Y-up for a glTF) normalised once, so an imported hinge is a mesh the document owns. No file I/O, no window, no kernel | model, units, geom, serde, serde_json, thiserror |
 | L3 | `mesh` | Evaluation cache: `(Revision, PartId)` to solid and triangle mesh, and a panel to the holes its drilling objects cause; tessellation policy | model, param, kernel, geom, units |
 | L4 | `scene` | Renderer-agnostic frame description: drawables, world transforms, materials, selection highlight, camera, lights, grid | model, mesh, geom |
 | L5 | `render` | `wgpu` renderer: pipelines, buffers, depth, camera. No `egui`, no window creation | scene, geom, wgpu, bytemuck |

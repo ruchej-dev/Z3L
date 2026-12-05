@@ -297,6 +297,19 @@ impl Appearance {
     }
 }
 
+/// The most a supplier's file may be out by, in micrometres.
+///
+/// One millimetre is a whole edge of a small fitting: past it the weld would join corners that are
+/// different points of the model, so the field stops there and a file further out is the file's own
+/// defect rather than the shop's tolerance.
+pub const MAX_WELD_UM: u32 = 1_000;
+
+/// The tolerance a fresh workspace welds an imported body with, in micrometres.
+///
+/// One micrometre is the document's own resolution: a corner a supplier's exporter rounded by less
+/// than that is the same corner at the size a panel is built to.
+pub const DEFAULT_WELD_UM: u32 = 1;
+
 /// The *Viewport* section: what a new viewport opens with.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -870,6 +883,33 @@ impl AssistantSettings {
     }
 }
 
+/// The *File import* section: how a supplier's model is read into the document.
+///
+/// The one number is the weld: how far apart two corners of a file may be and still be one corner.
+/// It is the workshop's answer and never the document's — a shop that buys from an exporter whose
+/// facets round harder raises it, a shop that wants the file exactly as written sets it to zero —
+/// so it is saved here and handed to the reader, and a scene built in one shop opens unchanged in
+/// another (ADR 0264, W2).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FilesSettings {
+    /// How close two corners of an imported body must be to become one, in micrometres.
+    pub weld_um: u32,
+}
+
+impl Default for FilesSettings {
+    fn default() -> Self {
+        Self { weld_um: DEFAULT_WELD_UM }
+    }
+}
+
+impl FilesSettings {
+    /// The tolerance the reader is handed, in the unit the document stores lengths in.
+    pub fn weld(&self) -> units::Length {
+        units::Length::from_micrometres(i64::from(self.weld_um.min(MAX_WELD_UM)))
+    }
+}
+
 /// Everything the workspace remembers between runs.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -892,6 +932,8 @@ pub struct Settings {
     pub ribbon: RibbonSettings,
     /// The visibility and fold of the two side panels.
     pub panels: PanelsSettings,
+    /// How an imported model is read: the weld tolerance.
+    pub files: FilesSettings,
     /// The local control channel an agent attaches to.
     pub assistant: AssistantSettings,
 }
@@ -908,6 +950,7 @@ impl Default for Settings {
             recent: Vec::new(),
             ribbon: RibbonSettings::default(),
             panels: PanelsSettings::default(),
+            files: FilesSettings::default(),
             assistant: AssistantSettings::default(),
         }
     }
@@ -998,6 +1041,7 @@ impl Settings {
         self.gizmo.ring_percent = self.gizmo.ring_percent.clamp(MIN_RING_PERCENT, MAX_RING_PERCENT);
         self.snaps.tolerance_mm = self.snaps.tolerance_mm.clamp(MIN_SNAP_MM, MAX_SNAP_MM);
         self.pointer.cursor_size = self.pointer.cursor_size.clamp(MIN_CURSOR_POINTS, MAX_CURSOR_POINTS);
+        self.files.weld_um = self.files.weld_um.min(MAX_WELD_UM);
         let mut seen = Vec::new();
         self.recent.retain(|path| {
             let fresh = !seen.contains(path);
@@ -1069,6 +1113,8 @@ pub enum SettingsSection {
     Viewport,
     /// Which side panels are shown and how opaque the chrome is.
     Panels,
+    /// How an imported model is read.
+    Files,
     /// The shortcut table.
     Shortcuts,
     /// The assistant: the local control channel an agent attaches to.
@@ -1077,7 +1123,8 @@ pub enum SettingsSection {
 
 impl SettingsSection {
     /// Every section in the order the window lists them.
-    pub const ALL: [Self; 5] = [Self::Appearance, Self::Viewport, Self::Panels, Self::Shortcuts, Self::Assistant];
+    pub const ALL: [Self; 6] =
+        [Self::Appearance, Self::Viewport, Self::Panels, Self::Files, Self::Shortcuts, Self::Assistant];
 
     /// The user-visible name.
     pub const fn label(self) -> Message {
@@ -1085,6 +1132,7 @@ impl SettingsSection {
             Self::Appearance => Message::SectionAppearance,
             Self::Viewport => Message::SectionViewport,
             Self::Panels => Message::SectionPanels,
+            Self::Files => Message::SectionFiles,
             Self::Shortcuts => Message::SectionShortcuts,
             Self::Assistant => Message::SectionAssistant,
         }
@@ -1147,6 +1195,7 @@ pub fn show(
                     SettingsSection::Appearance => appearance_ui(ui, settings, lang),
                     SettingsSection::Viewport => viewport_ui(ui, settings, lang),
                     SettingsSection::Panels => panels_ui(ui, settings, lang),
+                    SettingsSection::Files => files_ui(ui, settings, lang),
                     SettingsSection::Shortcuts => shortcuts_ui(ui, lang),
                     SettingsSection::Assistant => assistant_ui(ui, settings, models, lang, &mut outcome.list_models),
                 };
@@ -1476,6 +1525,26 @@ fn panels_ui(ui: &mut Ui, settings: &mut Settings, lang: Lang) -> bool {
 }
 
 /// The *Viewport* page: the defaults a new viewport opens with.
+/// The *File import* page: the one number a reader of another program's model is given.
+fn files_ui(ui: &mut Ui, settings: &mut Settings, lang: Lang) -> bool {
+    let mut changed = false;
+    ui.heading(Message::SectionFiles.text(lang));
+    ui.horizontal(|ui| {
+        ui.label(Message::WeldTolerance.text(lang));
+        changed |= ui
+            .add(Scrub::new(&mut settings.files.weld_um).range(0..=MAX_WELD_UM).unit("µm").speed(0.2))
+            .on_hover_text(Message::WeldToleranceHint.text(lang))
+            .changed();
+    });
+    ui.label(egui::RichText::new(Message::FilesHint.text(lang)).small().color(theme::text_dim(ui)));
+    ui.add_space(theme::STEP * 2.0);
+    if ui.button(Message::ResetFiles.text(lang)).clicked() {
+        settings.files = FilesSettings::default();
+        changed = true;
+    }
+    changed
+}
+
 fn viewport_ui(ui: &mut Ui, settings: &mut Settings, lang: Lang) -> bool {
     let mut changed = false;
     ui.heading(Message::SectionViewport.text(lang));
@@ -1811,6 +1880,7 @@ mod tests {
                 scene: PanelState { visible: false, expanded: true },
                 inspector: PanelState { visible: true, expanded: false },
             },
+            files: FilesSettings { weld_um: 4 },
             assistant: AssistantSettings {
                 attach: false,
                 agent: String::new(),
@@ -2100,6 +2170,23 @@ mod tests {
         assert!(matches!(Settings::from_json(&newer), Err(SettingsError::Version { found: 99, .. })));
         let older = json.replace("\"version\": 1", "\"version\": 0");
         assert!(matches!(Settings::from_json(&older), Err(SettingsError::Version { found: 0, .. })));
+    }
+
+    #[test]
+    fn the_weld_tolerance_defaults_to_one_micrometre_and_is_clamped_on_read() {
+        // The number a reader is handed is the workshop's, so a fresh workspace welds at the
+        // document's own resolution and a hand-edited file cannot weld two different points.
+        assert_eq!(FilesSettings::default().weld_um, DEFAULT_WELD_UM);
+        assert_eq!(FilesSettings::default().weld(), units::Length::from_micrometres(1));
+        let settings = Settings::from_json(r#"{"version":1,"files":{"weld_um":9000}}"#).expect("parse and repair");
+        assert_eq!(settings.files.weld_um, MAX_WELD_UM);
+        assert_eq!(settings.files.weld(), units::Length::from_micrometres(i64::from(MAX_WELD_UM)));
+        // A file written before the section existed welds with the default, not with zero.
+        let older = Settings::from_json(r#"{"version":1}"#).expect("load");
+        assert_eq!(older.files.weld_um, DEFAULT_WELD_UM);
+        // Zero is a real answer: the file is read exactly as it was written.
+        let zero = Settings::from_json(r#"{"version":1,"files":{"weld_um":0}}"#).expect("load");
+        assert_eq!(zero.files.weld(), units::Length::ZERO);
     }
 
     #[test]

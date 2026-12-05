@@ -21,14 +21,16 @@
 
 mod area_gizmo;
 mod box_gizmo;
+/// Which build is running: version, commit and file format, printed by the log and `--version` (K6).
+mod build_info;
+/// The workshop's directory, read again when another application changes it (O5).
+mod catalogue_app;
+mod catalogue_watch;
 /// The assistant panel: the conversation the turn appends to, and the person's two modes (J7).
 mod chat;
 /// The command line: `z3l export` runs before the window exists (K3).
 mod cli;
 mod contour_gizmo;
-/// The workshop's directory, read again when another application changes it (O5).
-mod directory_app;
-mod directory_watch;
 mod document;
 mod draw_gizmo;
 mod extrude_gizmo;
@@ -42,14 +44,18 @@ mod frame_tests;
 mod gizmo;
 mod gizmo_math;
 mod header;
+mod insert_gizmo;
 mod logging;
 mod materials_watch;
 mod measure_gizmo;
+mod mesh_boolean;
 mod mesh_pick;
 mod model_list;
 mod open_frame;
 /// The on-screen display: the diagnostic block in the free corner (U106).
 mod osd;
+/// Reading a record's part document out of the package folder (O13).
+mod part_source;
 mod points_gizmo;
 mod preview;
 mod render_place;
@@ -101,7 +107,7 @@ use crate::scene_build::empty_session_with;
 /// `~/.config/z3l` — and because the project owns no domain to name. A `.desktop`, Flatpak or Wayland
 /// identity that wants reverse DNS takes its own line here and changes nothing else (ADR 0135).
 pub(crate) const APP_ID: &str = "z3l";
-use crate::settings_store::SettingsStore;
+use crate::settings_store::{SettingsStore, StandardsStore};
 use crate::shortcuts::{take_assistant_key, take_shortcuts};
 use crate::side_panels::{
     ANIMATION_SECONDS, Chrome, EXPANDED_WIDTH, PanelEvent, PanelHead, PanelRects, PanelSide, PanelSlot, Panels,
@@ -281,7 +287,7 @@ enum Gesture {
 /// test's workspace is read exactly as a workshop's is.
 struct Watching {
     /// The packages a shop connects, and the rows a panel is cut from.
-    directory: directory_watch::Watch,
+    catalogue: catalogue_watch::Watch,
     /// The materials a facade is drawn with, and the pictures beside them (Y8).
     materials: materials_watch::Watch,
 }
@@ -325,6 +331,11 @@ struct App {
     product_card: ProductCard,
     /// Why the defaults were used instead of the saved workspace, shown in the status bar.
     settings_notice: Option<crate::settings_store::Notice>,
+    /// The workshop's own numbers, as `standards.json` holds them (O2).
+    ///
+    /// Every tab's session is seeded from this one value: a scene opened later measures by the same
+    /// gaps and sheet as the first, and a scene carries none of them (ADR 0191).
+    standards: model::Standards,
     /// The pick the system file manager is answering, if one is in flight (ADR 0182).
     picker: Picker,
     /// The tab that asked for the pick in flight, so its answer lands there and not in whichever tab
@@ -387,7 +398,9 @@ impl App {
         let (preference, preset, accent) = loaded.settings.install_args();
         theme::install_with(&cc.egui_ctx, preference, preset, accent);
         cc.egui_ctx.set_zoom_factor(ui_scale::factor(loaded.settings.appearance.ui_scale));
-        Self::compose(&cc.egui_ctx, Some(render_state), settings_store, loaded)
+        let standards_store = StandardsStore::beside(&settings_store);
+        let standards = standards_store.load();
+        Self::compose(&cc.egui_ctx, Some(render_state), settings_store, loaded, standards_store, standards)
     }
 
     /// Composes the window around the workshop's directory: the rows a session starts from, and the
@@ -402,16 +415,25 @@ impl App {
         render_state: Option<egui_wgpu::RenderState>,
         settings_store: SettingsStore,
         loaded: crate::settings_store::Loaded,
+        standards_store: StandardsStore,
+        standards: crate::settings_store::StandardsLoaded,
     ) -> Result<Self, String> {
-        let root = settings_store.directory_root();
-        let start = directory_watch::open(root.as_deref());
-        let directory_watch = directory_watch::Watch::start(root, start.revision);
+        // The first run writes the file a workshop then edits by hand: a shop that never stated its
+        // numbers has no other place to find out that they are a file at all (O2).
+        if let Err(reason) = standards_store.ensure_file() {
+            log::warn!("the workshop standards could not be written beside the settings: {reason}");
+        }
+        let root = settings_store.catalogue_root();
+        let start = catalogue_watch::open(root.as_deref());
+        let catalogue_watch = catalogue_watch::Watch::start(root, start.revision);
         let store = settings_store.materials();
         let materials = materials_watch::open(store.as_ref());
         let materials_watch = materials_watch::Watch::start(store, materials.revision);
-        let session = empty_session_with(start.directory)?.with_materials(materials.library);
-        let watching = Watching { directory: directory_watch, materials: materials_watch };
-        let mut app = Self::build(ctx, render_state, settings_store, loaded, session, watching)?;
+        let session = empty_session_with(start.catalogue)?
+            .with_materials(materials.library)
+            .with_profile(standards.standards.profile);
+        let watching = Watching { catalogue: catalogue_watch, materials: materials_watch };
+        let mut app = Self::build(ctx, render_state, settings_store, loaded, standards, session, watching)?;
         app.apply_channel(ctx);
         if let Some(refusal) = start.refusal {
             log::warn!("the workshop directory could not be read; the starter rows are in use: {refusal}");
@@ -457,16 +479,29 @@ impl App {
         ctx.set_zoom_factor(ui_scale::factor(settings.appearance.ui_scale));
         let loaded = crate::settings_store::Loaded { settings, notice: None };
         let settings_store = SettingsStore::at(settings_path);
+        // The standards beside the test's own settings file: a test plants the file it wants the
+        // shell to read, and never touches the developer's own (O2).
+        let standards_store = StandardsStore::beside(&settings_store);
+        let standards = standards_store.load();
+        let session = session.with_profile(standards.standards.profile);
         // A test drives the same worker the window drives, over the folder beside its own settings
         // file. The stamp is taken now, so the folder the test wrote before it built the shell is
         // the state the shell starts from and only a later write is a reload (O5).
-        let root = settings_store.directory_root();
-        let directory = directory_watch::Watch::start(root.clone(), directory_watch::open(root.as_deref()).revision);
+        let root = settings_store.catalogue_root();
+        let directory = catalogue_watch::Watch::start(root.clone(), catalogue_watch::open(root.as_deref()).revision);
         // The library beside the test's own settings file, watched the same way the window watches
         // the workshop's: a test that replaces a picture drives the same reload path (Y8).
         let store = settings_store.materials();
         let materials = materials_watch::Watch::start(store.clone(), materials_watch::open(store.as_ref()).revision);
-        Self::build(ctx, render_state, settings_store, loaded, session, Watching { directory, materials })
+        Self::build(
+            ctx,
+            render_state,
+            settings_store,
+            loaded,
+            standards,
+            session,
+            Watching { catalogue: directory, materials },
+        )
     }
 
     /// Composes the shell around one document, one workspace and, when the window has one, its GPU.
@@ -478,6 +513,7 @@ impl App {
         render_state: Option<egui_wgpu::RenderState>,
         settings_store: SettingsStore,
         loaded: crate::settings_store::Loaded,
+        standards: crate::settings_store::StandardsLoaded,
         session: engine::Session,
         watching: Watching,
     ) -> Result<Self, String> {
@@ -494,6 +530,7 @@ impl App {
             plan_mode(session),
             PreservedSections::new(),
             settings_store.materials(),
+            settings_store.parts(),
         )?;
         Ok(Self {
             tabs: Tabs::new(document),
@@ -510,7 +547,8 @@ impl App {
             render_place: render_place::RenderPlace::new(),
             palette: Palette::new(),
             product_card: ProductCard::new(),
-            settings_notice: loaded.notice,
+            settings_notice: standards.notice.or(loaded.notice),
+            standards: standards.standards,
             picker: Picker::new(),
             pick_tab: None,
             pending_question: None,
@@ -754,15 +792,15 @@ impl App {
     /// a directory update is not an edit, and a scene that was dirty before it is dirty after it
     /// (`docs/domain/nomenclature.md` §13). A revision that could not be read keeps the rows in use
     /// and says why in the status bar.
-    fn take_directory(&mut self) {
-        while let Some(reload) = self.watching.directory.take() {
+    fn take_catalogue(&mut self) {
+        while let Some(reload) = self.watching.catalogue.take() {
             match reload {
-                directory_watch::Reload::Loaded(directory) => {
+                catalogue_watch::Reload::Loaded(directory) => {
                     for (_, document) in self.tabs.iter_mut() {
-                        document.set_directory(Arc::clone(&directory));
+                        document.set_catalogue(Arc::clone(&directory));
                     }
                 }
-                directory_watch::Reload::Refused(refusal) => {
+                catalogue_watch::Reload::Refused(refusal) => {
                     log::warn!("the workshop directory could not be read; the rows in use stay: {refusal}");
                     self.failed(refusal);
                 }
@@ -831,6 +869,12 @@ impl App {
         self.tabs.activate(asking);
         let action = match order.mode {
             PickMode::Open => FileAction::Open(path),
+            // A supplier's model joins the scene in front of the person rather than opening a tab:
+            // an import is an edit of this document, and undo takes it back like any other.
+            PickMode::Model => FileAction::Import(path),
+            // A K3 project is an import too: it lands as an edit of this document in one undo entry,
+            // so the person can take it back, and saving as a scene is what keeps it.
+            PickMode::Project => FileAction::ImportProject(path),
             // The dialog filters by the scene extension but does not append it, so a name typed
             // without one becomes a file the next *Open* can see.
             PickMode::Save => FileAction::Save(scene_file(path)),
@@ -904,12 +948,21 @@ impl App {
         self.tabs.active_mut().last_error = None;
         let recorded = match &action {
             FileAction::Open(path) | FileAction::Save(path) => Some(path.clone()),
-            FileAction::New | FileAction::Pick(_) | FileAction::Close | FileAction::Quit => None,
+            FileAction::New
+            | FileAction::Pick(_)
+            | FileAction::Import(_)
+            | FileAction::ImportProject(_)
+            | FileAction::Close
+            | FileAction::Quit => None,
         };
         let result = match action {
             FileAction::New => self.new_tab(),
             FileAction::Open(path) => self.open_tab(&path),
             FileAction::Save(path) => self.tabs.active_mut().save(&path),
+            // The import is an edit of the scene in front, so it is the active tab's and one undo
+            // entry; a file the reader refuses is a sentence in the status bar.
+            FileAction::Import(path) => self.tabs.active_mut().import_model(&path).map(|_| ()),
+            FileAction::ImportProject(path) => self.tabs.active_mut().import_project(&path).map(|_| ()),
             // The file manager is asked, not waited for: the window keeps drawing and the answer
             // lands at the next frame boundary (ADR 0182).
             FileAction::Pick(order) => match self.picker.start(ctx, order) {
@@ -951,13 +1004,16 @@ impl App {
             self.tabs.activate(id);
             return Ok(());
         }
-        let catalog = self.tabs.active().session.directory_shared();
         // A tab opened beside another one opens on the same shared snapshots: the directory the
         // window holds and the materials every tab is drawn with (Y8, Y7).
-        let library = self.tabs.active().session.materials_shared();
-        let pictures = self.settings_store.materials();
-        let document =
-            Document::open(self.render_state.as_ref(), &self.settings, &self.shell, path, catalog, library, pictures)?;
+        let workspace = crate::document::Workspace {
+            directory: self.tabs.active().session.catalogue_shared(),
+            library: self.tabs.active().session.materials_shared(),
+            pictures: self.settings_store.materials(),
+            parts: self.settings_store.parts(),
+        };
+        let mut document = Document::open(self.render_state.as_ref(), &self.settings, &self.shell, path, workspace)?;
+        document.use_standards(&self.standards);
         self.tabs.add(document);
         Ok(())
     }
@@ -965,12 +1021,21 @@ impl App {
     /// Opens an empty *Untitled* scene in a new tab.
     fn new_tab(&mut self) -> Result<(), String> {
         let library = self.tabs.active().session.materials_shared();
-        let session = empty_session_with(self.tabs.active().session.directory_shared())?.with_materials(library);
+        let session = empty_session_with(self.tabs.active().session.catalogue_shared())?
+            .with_materials(library)
+            .with_profile(self.standards.profile);
         let settings = &self.settings;
         let shell = &self.shell;
         let pictures = self.settings_store.materials();
-        let document =
-            Document::new(self.render_state.as_ref(), settings, shell, session, PreservedSections::new(), pictures)?;
+        let document = Document::new(
+            self.render_state.as_ref(),
+            settings,
+            shell,
+            session,
+            PreservedSections::new(),
+            pictures,
+            self.settings_store.parts(),
+        )?;
         self.tabs.add(document);
         Ok(())
     }
@@ -1075,7 +1140,7 @@ impl App {
 
     /// Replaces the last tab with an empty *Untitled* scene.
     fn empty_tab(&mut self, id: TabId) {
-        let directory = self.tabs.active().session.directory_shared();
+        let directory = self.tabs.active().session.catalogue_shared();
         let library = self.tabs.active().session.materials_shared();
         let pictures = self.settings_store.materials();
         let built = empty_session_with(directory).and_then(|session| {
@@ -1083,9 +1148,10 @@ impl App {
                 self.render_state.as_ref(),
                 &self.settings,
                 &self.shell,
-                plan_mode(session.with_materials(library)),
+                plan_mode(session.with_materials(library).with_profile(self.standards.profile)),
                 PreservedSections::new(),
                 pictures,
+                self.settings_store.parts(),
             )
         });
         match built {
@@ -1682,6 +1748,14 @@ impl App {
                 document.set_snaps(choice);
             }
         }
+        // The weld tolerance is read when a file is imported, so it reaches every tab at once and
+        // nothing already in a document moves.
+        if self.settings.files != before.files {
+            let weld = self.settings.files.weld();
+            for (_, document) in self.tabs.iter_mut() {
+                document.set_weld(weld);
+            }
+        }
     }
 
     /// Writes the snap choice a tab switched into the workspace settings, and into every other tab.
@@ -1891,7 +1965,7 @@ impl App {
         // A directory another application finished writing is swapped in here, at the frame
         // boundary, before anything this frame derives from it: the tree, the cards, the meshes and
         // the diagnostics all read the one snapshot, and the undo history never sees it (O5).
-        self.take_directory();
+        self.take_catalogue();
         self.take_materials();
         // The file manager answers on its own schedule, so its path is taken at the same boundary
         // and becomes the open or the save the gesture would have been (ADR 0182).
@@ -2095,7 +2169,9 @@ fn main() -> eframe::Result {
     if let Some(path) = logging::install() {
         log::info!(target: "z3l::shell", "log file {}", path.display());
     }
-    log::info!(target: "z3l::shell", "{} starts", theme::PRODUCT_NAME);
+    // The line names the build, not just the product: every development build calls itself `0.1.0`,
+    // so a bug report needs the commit and the format to say which one ran (K6).
+    log::info!(target: "z3l::shell", "{} starts", build_info::line());
     let args: Vec<String> = std::env::args().skip(1).collect();
     let command = match cli::parse(&args) {
         Ok(command) => command,
@@ -2105,7 +2181,7 @@ fn main() -> eframe::Result {
         Some(code) => exit_with(code),
         None => match command {
             cli::Command::Scene(path) => run_window(Some(path)),
-            cli::Command::Directory(folder) => directory_app::run(folder),
+            cli::Command::Catalogue(folder) => catalogue_app::run(folder),
             _ => run_window(None),
         },
     }

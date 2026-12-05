@@ -1,0 +1,484 @@
+# The K3 project file
+
+What a `.k3` file holds, as this build reads it — and what it does not hold yet. The grammar below
+was measured on three projects made by K3-Mebel PKM 7.6.1289 (1 June 2021), and every number in it
+is checked by the reader's own tests (`crates/import/src/k3/`) against the fixtures in
+`crates/import/tests/fixtures/k3/`. The original research is kept in `docs/research/k3/`; this file
+is the source of truth, that folder is the evidence.
+
+The programme is not a dependency, not a format we write, and nothing here is copied from its
+sources: the numbers below are observations of its output, and its parametric layer is described in
+our words where we could prove what it means.
+
+## Why it matters
+
+A cabinet that a workshop built in K3 cannot be retyped by hand. The file keeps the geometry, the
+tree of objects and the parts' names and sizes; a reader turns that into a Z3L document, so the first
+day in this program starts from the shop's own work. What the file does **not** keep in a form we can
+prove is everything a shop would edit next: the panel's machining, the material of a board, the UV
+map. Those are counted and refused rather than guessed.
+
+## Versions
+
+A K3 file states its version in exactly one place: the title sentence in the header, in CP1251, as
+`sentence … Версия 7.6.1289 1 июня 2021г.`. The header's version byte is not it — every sample
+carries `01`. The numbers in this document, and every test behind them, were measured on
+**7.6.1289 (1 June 2021)**.
+
+A file from another version is a different dialect, and the difference is not cosmetic. Measured on
+a 7.4.2295 project (July 2020): the container, the eight sections and the geometry all read — three
+prototype pools of 64 blocks each — but the scene tree does not. The root stream that satisfies "the
+nodes end on the end of section six" holds 43 nodes instead of one, and the placed instances name
+prototypes 268, 322 and 359 where the pools hold 192. So a 7.4 project is **refused today**, and the
+refusal names the title the file carries rather than a byte offset that means nothing to the person
+holding it (K12).
+
+Reading a second dialect means a layout table keyed by the version the title states, and one set of
+constants per layout — never a second copy of the reader.
+
+## Container
+
+```text
++0    bytes[7]   CA 33 53 63 65 6E 65        # 0xCA + "3Scene"
++7    u8         marker (FF in every sample)
++8    u8         version byte (01 in every sample)
++9    u8         title length
++10   bytes[n]   title, CP1251 with a NUL
+then  TLV records, then section 0
+```
+
+A TLV is `u8 tag`, and — unless the tag is 0 — `u8 length` and `length` bytes of value. **Tag 0 is a
+one-byte terminator**: the section table follows immediately, with no length byte. `tag=4` with
+length 80 is the section table:
+
+```text
++0    bytes[12]  unknown
++12   u32        heap or service value
++16   Section[8] { u32 absolute offset; u32 byte length }
+```
+
+Every section is bounds-checked against the file before it is read: an offset past the end, or a
+length past the end, is a refusal naming the byte. What the eight sections are:
+
+| Section | What it holds |
+|---:|---|
+| 0 | a preview bitmap and its palette; nothing the editor reads |
+| 1 | a short service block |
+| 2 | the product's world box as six `f64` (`xmin, ymin, zmin, xmax, ymax, zmax`, millimetres), then the platform name and a catalogue of classes and records |
+| 3 | the user's coordinate system (a name like `ArtUcs…` and one 4×4 matrix) — a frame, never a placement |
+| 4 | a short service block |
+| 5 | a flat parameter table with colours and material ids |
+| 6 | the named attribute chunks, the geometry pool, and the scene tree |
+| 7 | service data and settings |
+
+Sections 0, 1, 4, 5 and 7 are not decoded; they are kept as bytes when a caller asks for a dump.
+Section 2's box is the reader's final check: the world box of everything it placed must equal it, or
+the file is refused.
+
+## Section 5: the parameter table
+
+```text
+record = u32 length, u16 type, u16 name_length, bytes[name_length] name, bytes[length - 4 - name_length] value
+```
+
+The type chooses the reading: `2, 5, 7, 8, 0x0C` are `f64`, `1, 6, 10, 13, 14, 15, 16, 17` are
+`i32`, `3` is a byte and `4, 0x12` are CP1251 text. A record whose length does not fit its type is
+kept raw. This table carries the file's colours and the ids of its materials; no consumer reads it
+yet.
+
+## Section 6: the attribute chunks
+
+The section opens with named chunks, each a name, a description and a payload:
+
+```text
+chunk = u8 name_length, bytes[name_length] name_ascii_with_NUL,
+        u8 desc_length, bytes[desc_length] description_cp1251_with_NUL,
+        payload
+```
+
+A payload is a 5-byte header followed by records of `u8 type`, `u32 length`, `length` bytes:
+
+| type | length | value |
+|---:|---:|---|
+| 1 | 8 | an `f64` |
+| 1 | other | a CP1251 string, up to its NUL |
+| 2 | 8 | an `i64` — a service record, skipped |
+
+The chunks that carry meaning for a conversion:
+
+| Chunk | Meaning |
+|---|---|
+| `ElemName` | the strings of the element list — a part's name, in the order the parts are stored |
+| `XUnit`, `YUnit`, `ZUnit` | three `f64` arrays parallel to `ElemName`: a part's size on each axis |
+| `Length` | the fourth parallel array of the same list |
+| `ProtoParams` | recipes as `key=value` strings, keyed by code (`110101`, `111101`) |
+| `ProtoAtNm`, `FixHole`, `Komplekt` | which chunk holds the geometry pool; any of the three may be the one, and the reader takes the pool where the framing proves it, not by the name |
+| `$ProtoInfo`, `$Cinema`, `ObjType`, `PlaceType`, `PriceID`, `FixID`, `KBID`, `KCID`, `KDID`, `KEID`, `KID` | a factory's own metadata |
+| `FurnType` | the furniture types the project states, as the classifier's six-digit codes |
+| `ProtoParams` | one parameter recipe per prototype-created object, keyed by its `FurnType` code |
+
+The three size arrays are what makes a name useful: entry `i` of `ElemName` is the part whose size is
+entry `i` of each array. For a cabinet this list is the parts and their edges in storage order — a
+panel blank (`Полотно панели`), then one entry per banded edge (`Кромка`), then the named element
+itself (`Полка`, `Стойка`, `Дно`, `Крышка`, `Задняя стенка`, `Фасад 'Глухой'`). A banded edge's
+entry carries the edge length in `XUnit`; the band's material and colour are the product's own
+constants (7230 and 260 in the cabinet sample) and are not read by this build.
+
+The arrays are not the same length, which is the one trap in this layer: the cabinet's name list has
+74 entries and each size array has 36, and a size array opens with one `type 2` service record before
+its reals. So the reals are filtered out of the record list and paired by their own position, and an
+element past the end of a size array has no size rather than a zero. A hardware element the shop
+never sized reads as `0, 0, 0`.
+
+### The set a project made with a database export carries
+
+A project saved after the programme linked it to its own catalogues writes more chunks than the
+cabinet sample does. `1.k3` (7.6.1289, 788 762 B, 349 elements, 159 units, 55 chunks) adds:
+
+| Chunk | What it holds |
+|---|---|
+| `UnitPos`, `ParentPos`, `TopParentPos`, `DetailPos`, `CommonPos`, `LevelPos` | the element tree by number: 283, 82, 8, 27, 241 and 4 values, each the ordinal of a unit or a part |
+| `VirtID`, `VirtClass` | 36 values each — the programme's virtual objects, not document units |
+| `ObjType`, `PlaceType`, `AngleType` | one value each, zero in this file |
+| `FurnKind`, `UnitName`, `CutType`, `PrimM`, `Article` | present and **empty**: the newer attribute set, unused by this project |
+| `FixOnInfo`, `BandOnInfo`, `GapValue`, `Selobj`, `ProtoMdf` | the fixing and banding requests, as strings |
+
+The one thing it does **not** add is a type per element: its `FurnType` chunk holds ten codes, each
+appearing once, except `350100` (a longitudinal profile rail) which appears three more times as the
+key of three recipe records in `ProtoParams`. So the classifier stays a dictionary here too, and the
+board's position code in its unit block remains the only per-board type the file states.
+
+The chunk lengths are **not** a framing rule: a chunk's payload has no declared length, so what
+bounds it is the next chunk's name and the scan that finds the names is a heuristic. That is why the
+geometry pool is located by its own framing, why a chunk name only says where to start looking, and
+why the number of chunks a section appears to hold is a scan result and not a promise — the cabinet
+sample yields 48 candidates.
+
+## The geometry pool
+
+One continuous pool of prototype blocks lives in section 6:
+
+```text
+u32 block_count
+repeat block_count times:
+    u16 separator (0)
+    u32 mesh_count
+    repeat mesh_count times:
+        MeshRecord
+```
+
+Given the offset `p` of the first mesh of the pool: `block_count = u32(p - 10)`, the separator is at
+`p - 6`, the first block's count at `p - 4`. Between two blocks there are exactly six bytes;
+between two records of one block there are none.
+
+A mesh record:
+
+| Field | Type | Size |
+|---|---|---:|
+| vertices, edges, faces, contours, code | `u16` × 5 | 10 |
+| reserved (0) | `u32` | 4 |
+| vertices | `f64[3]` | 24 each |
+| edges | `u16 v0, v1, flag` | 6 each |
+| edge topology | `i16` × 4 | 8 each |
+| faces | `i16 first_contour, flags` | 4 each |
+| contours | `i16 first_signed_edge, next_contour` | 4 each |
+| edge angles | `f32` | 4 each |
+| tail | see below | 4, or 12 + 20·nv |
+
+The code's high bit is set and its low fifteen bits are the mesh's **block-local id**, which is
+unique inside its block and repeats freely across blocks. Indices on disk are 1-based. The tail's
+`u16` type decides the record's length — 4 bytes for type 0, `12 + 20·nv` for types 1 and 2 — and
+nothing else does: a wrong length shifts every following record. An unknown tail type is a refusal.
+What types 1 and 2 hold (a UV-like and a vector-like array) is not proven and is kept as bytes.
+
+## Local topology
+
+Each edge `i` has two oriented sides, and the topology array says which face owns each and which side
+continues the walk:
+
+```text
+side(+i) = (face_plus, next_plus, v0, v1)      # v0 -> v1
+side(-i) = (face_minus, next_minus, v1, v0)    # v1 -> v0
+```
+
+The first and third fields are **face numbers**, not edge numbers. A face record names its first
+contour; each contour names its first side and the next contour of the same face. Contours are walked
+until the start side comes back, and the walk must agree with its owner on every step: an owner that
+is not the face being built, a side used twice, a chain that does not close or a contour never
+reached is a refusal. The first contour of a face is the outer one and the rest are its holes.
+
+Sides whose owner is 0 are open boundaries — an open shell is a legitimate object, and nothing closes
+it. A side whose owner is `-i` is external: its `next` field read as `u16` is `0x8000 | neighbour`,
+where the neighbour is a mesh id **inside the same block**. Two external sides that name each other
+and whose endpoints meet in reverse order at a tolerance of a micrometre are welded, and only those:
+a shared position without a mutual reference is two different points.
+
+## The scene tree
+
+The tree sits at the end of section 6:
+
+```text
+u32 root_count
+SceneNode roots[root_count]
+SceneNode = u16 type, u32 payload_size, bytes[payload_size]
+```
+
+A node's end is `start + 6 + payload_size`. The types this build knows:
+
+| Type | What it is | What it ends with |
+|---:|---|---|
+| 2 | a line | 25 unknown bytes, then two world points as `f64[3]` |
+| 6 | one instance of a prototype | a fixed 184-byte suffix |
+| 7 | a group | a matrix, a raw box, a child count, then its children |
+| 14 | a panel container | the same as type 7, with a longer unknown prefix |
+
+A type-6 suffix, counted from `node_end - 184`: the `f64[16]` world matrix (row-major), two unknown
+bytes, a `u16` block code, six `f64` of the block's local box, and a `u32` block index. The prefix in
+front of it is 25 to 67 bytes and varies, so the matrix is found from the end and never from the
+start. The block code equals `0x8000 | (highest block-local mesh id + 1)` and is a check, not a
+reference; the block index is the reference.
+
+A type-7 or type-14 node's children follow a matrix, a raw box and a `u32` child count at the fixed
+place from the matrix. The prefix before the matrix is not decoded: the reader finds a candidate by
+its last matrix row `[0, 0, 0, 1]`, checks that exactly `child_count` length-delimited nodes fill the
+rest of the node, and prefers the earliest candidate whose later ones are its own descendants.
+
+Every matrix in the tree is **world**, leaves included: a leaf's matrix alone reproduces section 2's
+box, and multiplying a parent's matrix into a leaf breaks it. A group's child is therefore
+`inverse(parent) * child` in our terms. A determinant of −1 is a mirror; it is baked into that
+instance's vertices, because a placement is rigid.
+
+Lines are world points already, and are guides rather than bodies: nothing is drilled or extruded
+from them without a decision of the maker's.
+
+## Reading the tree
+
+The tree is found by trying: the file's roots must end exactly on the end of section six, and the
+count in front of them may also be a nested group's child count, so the first position whose stream
+accounts for the whole section is the one.
+
+**A node type this build does not model is opaque.** The three fixtures use types 2, 6, 7 and 14,
+while `1.k3` also writes a type 16 — its room, one node holding the four walls, the floor and the
+ceiling — and types 0 and 8 among a board's machining. Such a node is read by its own declared size
+and nothing is made of it: its type is kept, the conversion counts it, and its framing advances the
+cursor like any other. Refusing it would refuse a whole file over one record, and `1.k3` proved how
+much that costs: the type-16 room is what makes its root stream frame, so without the rule the scan
+skipped the true tree and read a false candidate inside a product — one panel per product instead of
+the eighty-six boards the seven products hold. A type-6 node is read from its end — the fixed 184-byte
+suffix — and a group is read from its matrix, which is found by its last row `[0, 0, 0, 1]` and then
+proved by exactly `child_count` nodes filling the rest of the group. A node of a type this build does
+not know, and a group whose children do not reach its end, are refusals.
+
+The box a leaf states beside its matrix is the *prototype's* box, not the part's: the hinge carries
+one that is seven millimetres wider than the plate it draws. So a world box is measured from the
+triangulated bodies and their placements, never from those local boxes — which is also the check the
+research used to prove the tree.
+
+## From a matrix to a placement
+
+A matrix becomes a `Placement`: the translation is its fourth column and the rotation is the 3×3 that
+is left. A determinant of −1 is a mirror, and a placement cannot carry one, so the reflection is baked
+into that instance's vertices — every z negated and every face wound the other way — and the
+placement keeps the proper turn `R · diag(1, 1, −1)`. The pair still draws exactly the world the file
+did, and the body stays a rigid mesh the document can move and boolean.
+
+A matrix with scale or shear is not a rotation and is refused rather than approximated; none of the
+three samples has one.
+
+## Which element names a part
+
+The tree carries no names, so a name comes from the element list, and the list writes a panel as three
+things in a row: its blank (`Полотно панели`), one `Кромка` per banded edge carrying that edge's
+length, and then the part itself — `Полка`, `Стойка`, `Дно`, `Крышка`, `Задняя стенка`, `Фасад`. The
+body the file draws is the *blank*, with its size, so a body is matched to a blank by its size and
+named after the part that follows that blank's bands; each element is used once, so seven shelves are
+named by seven shelf entries. A body that is not a blank is named by its own element, and a body whose
+size matches nothing keeps a name built from its block. A banded edge is never a part.
+
+The match is by size, so it is a guess where two elements are the same size — the element list keeps
+that ambiguity and a wrong name is a defect worth seeing, not one worth hiding behind a default.
+
+## The furniture classifier
+
+The programme states what a furniture element *is* as six digits, and the file carries that
+classifier in two places: the `FurnType` chunk of section six, and the *key* of every recipe in
+`ProtoParams`. The digits are a **base** pair, a **type** pair inside that base and a **form** pair;
+`000000` is the classifier's own "not classified". The bases a conversion meets are
+
+| Base | What it names | Types that matter here |
+|---:|---|---|
+| `01` | a panel | `01` shelf, `02` upright, `03` wall, `04` face-mounted wall, `10` figured worktop |
+| `02` | a profile | none this build classes |
+| `03` | a length of kitchen stock | `01` worktop, `02` cornice, `03` wall panel, `06` bottom profile, `08` plinth |
+| `04` | a bought fitting | `01` handle, `03` runner, `06` hinge and its cup, `08` lifting mechanism, `13` lock, `14` light, `24` an accessory with no family |
+| `05`, `06` | an edge band, a fastener part | none: a band is a panel's property and a fastener is its own domain |
+| `10`–`13` | a product and its carcass | `1000` a product with no stated kind, `1001`/`1101`/`1201`/`1301` a carcass, `1013` sofa, `1023` chair, `1033` armchair, and the kitchen appliances `1014` sink, `1024` hob, `1034` extractor, `1044` refrigerator, `1015` dishwasher, `1025` washing machine, `1055` basin |
+| `20`–`23` | a door system and its leaves | `2000`–`2002` a sliding system, `2100`–`2102` a sliding leaf, `2301`–`2305` a hinged door |
+| `30`, `31` | drawer systems and boxes | `3000` an extension system, `3101` a joiner's drawer, `3102`–`3107`, `3110` a bought box |
+| `40` | a railing system | `4000` a hanging rail |
+| `50` | a facade | `5001` a solid front; the display, combined and framed fronts are not named here |
+| `51`, `60`–`63`, `70`, `80`, `90` | a decorative element, a facade's parts, a column system, a machining operation, a drawer section | none: a machining run is not a part |
+| `00` | the classifier's own "not classified" | — |
+
+The **form** pair never changes what a thing is: a bent shelf is a shelf, an inset door is a door. So
+a code is looked up by its first four digits, and the table in `crates/import/src/k3/class.rs` has one
+row per base and type. A form pair this build does not know is still the same kind of thing; the form
+is where K3's own detail lives, and a shop's machining reads it, not a class.
+
+The `FurnType` chunk is a **dictionary, not an array**: it holds each type the project uses once, in
+ascending order (eighteen codes for the cabinet sample), and nothing in the file points into it — no
+scene node, no pool block, no element of the list carries its index. So the chunk answers what the
+project says it holds, never what one node is. A node's type is reached in two other ways:
+
+- **A prototype-created object is known by its recipe.** `ProtoParams` keys a recipe by the type code
+  and states the object's own lengths, so a group whose box is those lengths (in any axis order, to a
+  micrometre) *is* an object of that type. The cabinet's carcass group is 300 × 298 × 720 mm and the
+  `110101` recipe is `w=300 d=298 h=720`, so that group is a chipboard carcass and no other reading of
+  the file produces those three numbers. A box that matches two recipes, or none, gets no type rather
+  than the nearest one.
+- **A *unit* states its kind, and a panel states its position.** Every unit K3's own constructors
+  made is a type-7 node whose payload opens with `ff f2 ff 00` and carries a fixed header:
+
+  | +0…+22 | +23 u16 | +25 u16 | +27 u32 | +31 u32 | +35 u32 |
+  |---|---|---|---|---|---|
+  | the `ff f2 ff 00` marker and zeros | the length of the unit's own block (the prefix is `25 + this`) | the unit's **kind** | the material, or the bought record it names | the panel's **position code**, or `0`/`1`/`2` for a kind that is not a board | `100` on a board |
+
+  The kinds measured in three projects are `61` a board, `65` a rail, `66` a profile, `68` a hinge,
+  `69`/`70`/`71` the parts of a fixing, and `72` a hanger. The position code on a board is the one
+  K3's macro interface calls a panel's type, and it is exactly the value `setpan6par` takes:
+
+  | code | K3 calls it | classifier | our class |
+  |---:|---|---|---|
+  | 11 | стойка — an upright | `010200` | `10.10` |
+  | 12 | полка — a shelf | `010100` | `10.11` |
+  | 13 | стенка накладная — a face-mounted wall | `010400` | `10.12` |
+  | 14 | стенка врезная — an inset wall | `010300` | `10.12` |
+
+  **Checked on every sample this build has.** `214.k3`: eleven twice (the two 720 × 298 × 16 uprights),
+  twelve three times (the shelf and the top and bottom boards), fourteen twice (the 3 mm back).
+  `110.k3`: eleven twice, twelve three times, **thirteen once** (a face-mounted wall), fourteen twice.
+  `1.k3`: eleven 35 times, twelve 26 times, fourteen 25 times — including two 4 mm hardboard backs.
+  The panel's own box confirms the reading: an upright is taller than it is wide, a shelf is not, and
+  the inset wall is the thin one. So a board's class is read from the file's own number, and no name
+  is consulted.
+
+  The search, in the order a reader does it: take a type-7 node, require the `ff f2 ff 00` marker at
+  the start of its payload, read the `u16` at +23 and accept the node when `25 + that` is the length
+  of the prefix (the payload up to its matrix); read `+25` for the kind; on kind `61` read the `u32`
+  at +31 and take the class from the table above. A node without the marker is a plain group or a
+  panel container, not a unit.
+
+  A unit of another kind keeps its kind and its material and gets no class from this file: its
+  `FurnType` lives in the shop's catalogue, which the project references by number and does not
+  carry. The kinds are named here so a diagnostic can say *what* the import left unclassified.
+
+A code outside the table is not classified: the edge band, the profiles, the fastener parts, the
+machining runs and the niches have no class in this build, and the import counts them.
+
+## From a solid to a panel
+
+A board is a *unit* whose kind is 61, and its parametric solid is the type-14 container under it: its
+children are the sub-meshes of one board — the blank, one part per banded edge, the front or back it
+carries. The conversion makes a panel of it (`crates/import/src/k3/board.rs`):
+
+- **The blank is the board.** The largest sub-mesh whose smallest side is at least a millimetre is
+  the blank; a part thinner than that is a band and belongs to the board, not beside it.
+- **The cap is the outline.** The blank's thickness is its smallest side, and the two faces square to
+  that side are its caps. The largest cap whose bounds cover the blank's whole box is the outline:
+  a four-corner ring whose bounds equal the box is a rectangle, anything else keeps its ring. A
+  blank whose cap does not cover it — a board split into pieces, or an end this build did not read —
+  is laid down as its box and counted, because half a ring is not a board.
+- **A hole goes through.** An inner contour that appears on both caps is material missing through
+  the whole board and becomes a cutout. A ring on one cap alone is a bore that stops inside the
+  board — the hinge cup of 214's door is exactly that — and it is counted and not drilled.
+- **The frame is the blank's.** A panel's zero corner is its outline's base corner (ADR 0083), so the
+  placement is the blank's own matrix moved to that corner and turned by the axes its cap was read
+  in; no world matrix enters the document and the panel is a rigid turn of the board the file drew.
+- **The name is the element's.** The part's own entry in the attribute list follows its blank's and
+  its bands' entries, so the import skips the blank and the bands and takes the part: `Полка`,
+  `Стойка`, `Дно`, `Крышка`, `Задняя стенка`, `Фасад`. The list states sizes and no centres, so two
+  parts of one size are told apart by their order alone.
+- **The thickness picks the material.** A panel's thickness is its material's record and no command
+  can set it otherwise, so the board is cut from the program's own plain board of exactly that
+  thickness (`chipboard 16 mm`, `HDF 3 mm`, O36). A thickness no row carries takes the nearest row
+  with a sentence naming the number the file asked for.
+
+**An object whose class we do not carry is a primitive when its shape is one.** A unit whose
+`FurnType` or position code has no row in the table stays unclassified, and its body is read for what
+it is: a surface that is a box, a sphere, a cone or a cylinder within the document's tolerance is
+created by the command that builds that shape from its numbers (`object.cuboid.create`,
+`object.primitive.create`), so a plinth or a spacer arrives with three typed sides rather than a
+triangle soup; anything else is the mesh it is, and the import counts both (ADR 0270).
+
+What the panel cannot hold yet — the banded edges as geometry, the blind bores, the milling profile,
+the material and the UV — is counted rather than invented (`Plan::skipped`), and `plan/debt.md` names
+each one. A board never becomes sixteen triangles of nothing.
+
+A hinge, a handle or a rail beside a board stays a body in the group the file put it in: the board's
+own unit is not a container in the document, so whatever K3 nested under the board is created in the
+container the board stands in, after it.
+
+## Drilling as K3 authors it
+
+K3 has no "hole" that stands alone. The maker draws a **segment** whose first point is the centre of
+a hole, and sets the drilling parameters on that segment — the axis is the segment's direction. A
+closed line with a `Depth` attribute is a cutout instead, where a depth of zero is a through cut.
+
+The parameter string a fastener carries is
+
+```text
+FixHole = [h1],d1,[h2],d2,{x|y|z}
+```
+
+— a main hole of depth `h1` and diameter `d1`, a response hole of depth `h2` and diameter `d2` in the
+neighbouring part, and the axis the pair lies on. A zero length means that hole is not wanted, which
+is how a one-sided bore is written.
+
+So the same sentence is written twice: the fastener's own record names the hole, and the segment
+places it. Our document derives a hole from a drilling object that crosses a panel and keeps the
+hardware that caused it (O10); a drilling object authored from a segment — one axis, two diameters
+and two depths, one fastener record — is the shape this file needs and the editor does not have yet.
+
+## A face becomes triangles
+
+The topology walk gives each face as contours — the first is the outer one and the rest are holes.
+Ear clipping takes one simple ring, so every hole is first bridged into the outer ring through a
+zero-width cut: the ring is spliced through the hole's rightmost vertex and the nearest outer vertex
+that can see it, and the two coincident bridge edges become the cut. A diagonal that would pass
+through another vertex of the same face is then split at that vertex, so the body carries no
+T-junction and no corner of the file is left out of every triangle. That last repair is why the
+reader's triangle counts are a few above the kit's Blender importer, which allows such a diagonal:
+the cube matches it exactly at 112, the hinge and the cabinet read 2548 and 6794 where it reports
+2534 and 6760.
+
+## What the fixtures hold
+
+The numbers below are the reader's expectations; a change in the reader that moves one of them is a
+defect, not a new baseline.
+
+| | `215.k3` | `Накладная.k3` | `214.k3` | `1.k3` |
+|---|---:|---:|---:|---:|
+| What it is | a cube with a through hole | a hinge | a kitchen cabinet | a room and seven products in it |
+| Bytes | 69 491 | 171 288 | 546 343 | 788 762 |
+| Mesh records | 2 | 120 | 340 | 721 |
+| Faces, contours | 30, 32 | 727, 743 | 2745, 2765 | 1716, 1736 |
+| Prototype blocks | 1 | 7 | 31 | 192 |
+| Instances | 1 | 8 | 55 | 248 |
+| World box, mm | 0…100 on each axis | −18.1…18.9, −56.6…12.5, −30.25…30.25 | 230…530, 450…799, 1438…2158 | −100…8973.7, −100…1700, −60…2701 |
+| Root nodes | 1 | 2 | 1 | 8 (one room, seven products) |
+| Lines | 0 | 3 | 32 | 146 |
+| Groups | 0 | 2 | 63 | 204 |
+| Panel containers | 0 | 0 | 7 | 86 |
+| Opaque nodes | 0 | 0 | 0 | 50 |
+
+The cube's body is 112 triangles, closed (every edge in two triangles, no orientation conflict),
+genus 1, and its volume is 875 766.858 mm³ — the polygon of twenty-four segments, not a cylinder. The
+hinge's and the cabinet's products are open in places the source is open; nothing is capped.
+
+## What is not decoded
+
+Sections 0, 1, 4, 5 and 7; the tail's two arrays; the `edge_flag`, `edge_extra` and `face.flags`
+values; the prefix of a group or a panel container; materials and UV; the products' machining; the
+chunk payload grammar beyond its record list; a matrix with scale or shear; and every object class
+the samples do not contain. None of these is guessed: a reader that meets one reports it with its
+byte offset and imports what it proved.

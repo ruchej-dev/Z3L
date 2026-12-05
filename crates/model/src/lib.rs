@@ -18,6 +18,7 @@ use std::collections::HashSet;
 
 use units::Length;
 
+mod asset;
 mod camera;
 mod class;
 mod container;
@@ -30,6 +31,7 @@ mod fixtures;
 mod footprint;
 mod frame;
 mod ids;
+mod instance;
 mod light;
 mod mesh;
 mod node;
@@ -48,6 +50,7 @@ mod side;
 pub mod testing;
 mod tree;
 
+pub use asset::{ASSET_HASH_BYTES, ASSET_HASH_CHARS, AssetHash, AssetHashError};
 pub use camera::{CameraError, CameraLens, CameraNode, CameraProjection};
 pub use class::{
     CLASS_MAX_CODE, ClassCode, ClassCodeError, ClassPrefix, ClassRow, Extent, Fill, Level, Measure, Mount, Nesting,
@@ -64,8 +67,11 @@ pub use decor::{DecorMapping, DecorMappingError, MAX_DECOR_EXTENT, Turns};
 pub use footprint::{Footprint, FootprintError};
 pub use frame::{Anchored, FrameAnchor, FrameError, Rebased, rebase_origin_at};
 pub use ids::{ContourSegmentId, EdgeId, Id, ItemId, ItemIdError, MachiningId, MaterialRef, Revision, VertexId};
+pub use instance::{Bounds, BoundsError, Instance, MAX_BOUNDS_COORDINATE};
 pub use light::{LightError, LightKind, LightNode, LightSize, LightSpec};
-pub use mesh::{MAX_FACE_VERTICES, MAX_MESH_FACES, MAX_MESH_VERTICES, Mesh, MeshError};
+pub use mesh::{
+    MAX_FACE_VERTICES, MAX_MESH_FACES, MAX_MESH_VERTICES, MAX_SNAP_PLACES, Mesh, MeshAsset, MeshError, MeshPlaces,
+};
 pub use node::Node;
 pub use object::{
     AreaError, Boolean, BooleanError, BooleanOp, BooleanTool, Constructive, ConstructiveError, Contours, ContoursError,
@@ -73,12 +79,13 @@ pub use object::{
 };
 pub use panel::{
     BakedOutline, BandingSpec, ContourPath, CoreViolation, CornerBanding, Cutout, CutoutDepth, CutoutShape,
-    DerivedHoles, Drilling, EdgeBanding, EdgeRef, EntryFace, FaceSide, Hole, HoleDiagnostic, HoleError,
-    MACHINING_DESCRIPTORS, Machining, MachiningAnchor, MachiningCapabilities, MachiningCategory, MachiningDescriptor,
-    MachiningKind, MachiningParams, MachiningStage, Panel, PanelContourError, PanelDimensionError, PanelError,
-    PanelGeometry, PanelGeometryError, PanelNominalSize, PanelOutline, PanelRect, PanelRectError, PointsBoard,
-    PointsError, PointsPlane, PointsRing, RING_TOLERANCE_MM, RectCorner, RectEdge, RingBanding, SegmentSource,
-    board_from_three, classify_outline, derive_holes, ring_from_points, role_of_plane,
+    DerivedHoles, Drilling, EdgeBanding, EdgeRef, EntryFace, FaceSide, FastenEnd, FastenSpan, Fastening, Groove,
+    GrooveSpan, Hole, HoleDiagnostic, HoleError, MACHINING_DESCRIPTORS, Machining, MachiningAnchor,
+    MachiningCapabilities, MachiningCategory, MachiningDescriptor, MachiningKind, MachiningParams, MachiningStage,
+    Milling, Panel, PanelContourError, PanelDimensionError, PanelError, PanelGeometry, PanelGeometryError,
+    PanelNominalSize, PanelOutline, PanelRect, PanelRectError, PointsBoard, PointsError, PointsPlane, PointsRing,
+    RING_TOLERANCE_MM, RectCorner, RectEdge, RingBanding, SegmentSource, board_from_three, classify_outline,
+    derive_holes, ring_from_points, role_of_plane,
 };
 pub use panel_features::{
     BevelError, CornerFeature, CornerFeatureKind, EdgeBevel, EdgeBow, MAX_BEVEL_ANGLE, MAX_TRIM, PanelTrims, TrimError,
@@ -89,7 +96,10 @@ pub use primitive::{
     Cone, DEFAULT_BANDS, DEFAULT_SEGMENTS, MAX_BANDS, MAX_PRIMITIVE_SIZE, MAX_SEGMENTS, MIN_BANDS, MIN_PRIMITIVE_SIZE,
     MIN_SEGMENTS, Primitive, PrimitiveError, PrimitiveKind, PrimitiveShape, Sphere,
 };
-pub use profile::{Sheet, WorkshopProfile};
+pub use profile::{
+    MAX_GAP, MAX_RAIL_DROP, MAX_SHEET_SIDE, MIN_SHEET_SIDE, STANDARDS_VERSION, Sheet, Standards, StandardsError,
+    WorkshopProfile,
+};
 pub use project::{
     Capture, FillMode, FillMount, FillPlan, FillRefusal, FillRequest, FillRowAsk, FillRowPlan, FillRowRefusal,
     MoveAxes, MoveAxis, MoveLimit, MoveRule, MoveSettings, Niche, NichePlane, NicheRefusal, NicheShape, Probe,

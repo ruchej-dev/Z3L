@@ -12,6 +12,9 @@ workspace = true
 model = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+# The digest that names a mesh asset: SHA-256, pure Rust, and the same algorithm a catalogue part
+# document is linked by.
+sha2 = { workspace = true }
 thiserror = { workspace = true }
 units = { workspace = true }
 

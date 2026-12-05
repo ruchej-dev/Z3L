@@ -5,9 +5,11 @@
 //!
 //! The contract is millimetres and radians: the target, `distance`, the orthographic visible height
 //! and the near and far planes are millimetres, the yaw, pitch, roll and field of view radians. The
-//! near plane starts at 1 mm and the far plane is [`MAX_DISTANCE_MM`], both along the view axis, so
-//! [`Camera::project_ndc`] refuses a point at or behind the near plane. Navigation is total: a
-//! hostile delta is ignored, the pitch stays inside [`MIN_PITCH`]..=[`MAX_PITCH`], the distance
+//! near plane is a share of the orbit distance ([`Camera::near`]) and the far plane is
+//! [`MAX_DISTANCE_MM`], both along the view axis, so [`Camera::project_ndc`] refuses a point at or
+//! behind the near plane. A fixed near plane sliced the boards a person zoomed into, because a
+//! pointer-anchored zoom can leave the eye less than a millimetre from a face (X145). Navigation is
+//! total: a hostile delta is ignored, the pitch stays inside [`MIN_PITCH`]..=[`MAX_PITCH`], the distance
 //! inside [`MIN_DISTANCE_MM`]..=[`MAX_DISTANCE_MM`], and the yaw and roll wrap into `0..TAU`.
 //!
 //! It refuses a non-finite target or a distance outside the supported range ([`CameraError`]), and
@@ -65,6 +67,36 @@ pub const MIN_DISTANCE_MM: f64 = 10.0;
 
 /// Farthest camera distance from its target, in millimetres.
 pub const MAX_DISTANCE_MM: f64 = 1.0e6;
+
+/// How far in front of the eye the near plane sits, as a share of the orbit distance.
+///
+/// A thousandth is 10 µm at [`MIN_DISTANCE_MM`] and 1.2 mm at the default 1200 mm: close enough that
+/// the boards a person zooms into are never sliced by the clip plane, and far enough that the depth
+/// buffer keeps its resolution at the far side of the same view. A constant near plane was the slice
+/// (X145).
+const NEAR_RATIO: f64 = 1.0e-3;
+
+/// The closest the near plane may sit to the eye, in millimetres.
+///
+/// A distance is validated on construction and clamped on every zoom, so the floor only ever answers
+/// a broken value: no view this program can make stands at it.
+const MIN_NEAR_MM: f64 = 1.0e-3;
+
+/// The smallest height an orthographic view may show, in millimetres.
+///
+/// An orthographic zoom scales the visible height alone, so it needs its own floor: a view that
+/// shows nothing at all is not a closer look at anything.
+const MIN_HEIGHT_MM: f64 = 1.0e-3;
+
+/// The tangent of half the default field of view: the one number a height and the distance that
+/// shows it are a multiplication apart by ([`Camera::toggle_projection`]).
+const HALF_FOV_TAN: f64 = 0.414_213_562_373_095_1;
+
+/// The largest height an orthographic view may show, in millimetres.
+///
+/// The height the farthest camera shows at the default field of view, so a view wound out to the
+/// widest frame still has a distance to stand at when it switches to perspective (X120, X146).
+const MAX_HEIGHT_MM: f64 = 2.0 * MAX_DISTANCE_MM * HALF_FOV_TAN;
 
 /// The distance a lens focuses at until a render names its own, in millimetres.
 ///
@@ -185,10 +217,6 @@ pub struct Camera {
     roll: f64,
     distance: f64,
     projection: Projection,
-    /// Near plane in millimetres along the forward axis; the picking tests build clip planes from it.
-    pub(crate) near: f64,
-    /// Far plane in millimetres along the forward axis, [`MAX_DISTANCE_MM`] by default.
-    pub(crate) far: f64,
     fixed: Option<FixedBasis>,
     /// Lens radius in millimetres, zero for a pinhole.
     aperture: f64,
@@ -205,8 +233,6 @@ impl Default for Camera {
             roll: 0.0,
             distance: 1200.0,
             projection: Projection::Perspective { fov_y: DEFAULT_FOV_Y },
-            near: 1.0,
-            far: MAX_DISTANCE_MM,
             fixed: None,
             // The default camera is a pinhole: a viewport has no film, and a sharp picture is what a
             // catalogue image usually wants. A lens is the camera's own and the document's — this is
@@ -255,6 +281,36 @@ impl Camera {
     /// The distance from the target in millimetres.
     pub const fn distance(self) -> f64 {
         self.distance
+    }
+
+    /// How close to the eye the view volume begins, in millimetres along the forward axis.
+    ///
+    /// A perspective view begins a thousandth of the orbit distance in front of the eye rather than at
+    /// a constant, so a zoom into a board never slices it: a pointer-anchored zoom slides the target
+    /// across the view plane, which can leave the eye half a millimetre from a face, and a plane fixed
+    /// at one millimetre cut the model open there (X145). The share also keeps the depth buffer's
+    /// resolution proportional to the zoom, because the far plane is a constant and the near plane
+    /// sets that resolution.
+    ///
+    /// A navigable orthographic view begins a kilometre *behind* the eye. A parallel image has no eye
+    /// to speak of — a point's depth along the view axis changes nothing on screen — so clipping at
+    /// the eye would hide geometry that belongs in the picture: a view that a zoom or a projection
+    /// switch left with its eye inside the cabinet lost the near half of it (X146). A pinned camera
+    /// is a picture taken from a point and keeps its own planes.
+    pub(crate) fn near(self) -> f64 {
+        match self.projection {
+            Projection::Orthographic { .. } if self.fixed.is_none() => -MAX_DISTANCE_MM,
+            _ => (self.distance * NEAR_RATIO).max(MIN_NEAR_MM),
+        }
+    }
+
+    /// How far from the eye the view volume ends, in millimetres along the forward axis.
+    ///
+    /// The far plane is the largest distance a camera may stand at, so no scene this program can
+    /// show is beyond it. It does not follow the distance: a view zoomed into one detail would
+    /// otherwise lose the rest of the scene, and the near plane alone sets the depth resolution.
+    pub(crate) const fn far(self) -> f64 {
+        MAX_DISTANCE_MM
     }
 
     /// How the camera projects the scene.
@@ -470,6 +526,7 @@ impl Camera {
     /// A broken aspect ratio falls back to `1.0` instead of producing NaNs.
     pub fn projection_matrix(self, aspect: f64) -> DMat4 {
         let aspect = if aspect.is_finite() && aspect > 0.0 { aspect.clamp(1.0e-4, 1.0e4) } else { 1.0 };
+        let (near, far) = (self.near(), self.far());
         match self.projection {
             Projection::Perspective { fov_y } => {
                 let f = 1.0 / (fov_y * 0.5).tan();
@@ -484,11 +541,11 @@ impl Camera {
                     0.0,
                     0.0,
                     0.0,
-                    self.far / (self.near - self.far),
+                    far / (near - far),
                     -1.0,
                     0.0,
                     0.0,
-                    self.far * self.near / (self.near - self.far),
+                    far * near / (near - far),
                     0.0,
                 ])
             }
@@ -506,11 +563,11 @@ impl Camera {
                     0.0,
                     0.0,
                     0.0,
-                    1.0 / (self.near - self.far),
+                    1.0 / (near - far),
                     0.0,
                     0.0,
                     0.0,
-                    self.near / (self.near - self.far),
+                    near / (near - far),
                     1.0,
                 ])
             }
@@ -595,7 +652,7 @@ impl Camera {
         // finite clip position. The view-space depth rejects it explicitly.
         if matches!(self.projection, Projection::Orthographic { .. }) {
             let view = self.view_matrix() * point.extend(1.0);
-            if !view.is_finite() || view.z > -self.near {
+            if !view.is_finite() || view.z > -self.near() {
                 return None;
             }
         }
@@ -702,21 +759,27 @@ impl Camera {
         self.yaw = (-right.x).atan2(right.y).rem_euclid(TAU);
     }
 
-    /// Scales the orbit distance by `factor`.
+    /// Scales the view by `factor`.
     ///
-    /// A factor below one moves closer; values outside the supported range are clamped and invalid
-    /// factors are ignored. An orthographic view scales its visible height with the distance, so
-    /// zooming works there too and a later toggle back shows the same frame.
+    /// A factor below one zooms in; values outside the supported range are clamped and invalid
+    /// factors are ignored. A perspective view zooms by moving the eye along its orbit distance. An
+    /// orthographic view scales the height it shows and leaves the eye where it stands: a parallel
+    /// image has no perspective, so walking the eye into the model changed nothing on screen and
+    /// only moved the clip planes, which cut the near half of a cabinet away behind the camera
+    /// (X146).
     pub fn zoom(&mut self, factor: f64) {
         if self.fixed.is_some() || !factor.is_finite() || factor <= 0.0 {
             return;
         }
-        let previous = self.distance;
-        self.distance = (previous * factor).clamp(MIN_DISTANCE_MM, MAX_DISTANCE_MM);
-        if let Projection::Orthographic { height } = self.projection {
-            let scaled = height * (self.distance / previous);
-            if scaled.is_finite() && scaled > 0.0 {
-                self.projection = Projection::Orthographic { height: scaled };
+        match self.projection {
+            Projection::Perspective { .. } => {
+                self.distance = (self.distance * factor).clamp(MIN_DISTANCE_MM, MAX_DISTANCE_MM);
+            }
+            Projection::Orthographic { height } => {
+                let scaled = height * factor;
+                if scaled.is_finite() {
+                    self.projection = Projection::Orthographic { height: scaled.clamp(MIN_HEIGHT_MM, MAX_HEIGHT_MM) };
+                }
             }
         }
     }
@@ -740,9 +803,9 @@ impl Camera {
         if self.fixed.is_some() || !factor.is_finite() || factor <= 0.0 {
             return;
         }
-        let previous = self.distance;
+        let previous = self.visible_height();
         self.zoom(factor);
-        let applied = self.distance / previous;
+        let applied = self.visible_height() / previous;
         if !applied.is_finite() || applied <= 0.0 {
             return;
         }

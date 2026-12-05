@@ -1,13 +1,16 @@
-//! Derived panel diagnostics.
+//! Derived diagnostics.
 //!
 //! Problems that a document can keep — a missing material, a non-positive core or machining that
 //! no longer fits — are computed from the project and catalogue on demand. They are never stored in
-//! the document and never make a scene unreadable.
+//! the document and never make a scene unreadable. A catalogue record whose render material the
+//! workshop's library no longer carries is read the same way (`§7`): the record still resolves and
+//! only its picture is gone.
 
-use catalog::Directory;
+use catalog::Catalogue;
+use materials::{Library, MaterialId};
 use model::{
-    ContourSegmentId, CoreViolation, CutoutDepth, EdgeId, Id, ItemId, MachiningId, PanelGeometryError, Project,
-    ProjectError, VertexId,
+    ContourSegmentId, CoreViolation, CutoutDepth, EdgeId, Id, ItemId, MachiningId, MaterialRef, PanelGeometryError,
+    Project, ProjectError, VertexId,
 };
 use units::Length;
 
@@ -64,13 +67,38 @@ pub enum PanelDiagnostic {
         /// The resolved panel thickness.
         thickness: Length,
     },
+    /// A milling's axis runs further inside the outline than its cutter reaches.
+    ///
+    /// The band the pass takes stops short of the outline, so everything outside it would be cut free
+    /// as a ring of its own. The record keeps its numbers and the panel still draws; the cutter is
+    /// never moved to cover the gap and the pass is never narrowed to hide it.
+    MillingMissesOutline {
+        /// The machining record that runs too far in.
+        machining: MachiningId,
+        /// The offset its axis runs at.
+        offset: Length,
+        /// The radius its cutter reaches, which the offset exceeds.
+        radius: Length,
+    },
+    /// A milling names a cutter the catalogue no longer carries.
+    ///
+    /// The record keeps its numbers and the panel still draws; the cut it describes is the one thing
+    /// that is lost, and the offset the pass was to run at is what the person has to replace.
+    MissingCutter {
+        /// The machining record whose cutter is gone.
+        machining: MachiningId,
+        /// The catalogue record it names.
+        cutter: ItemId,
+        /// The offset the pass was to run at, kept so the report says what was lost.
+        offset: Length,
+    },
 }
 
 /// Resolves the issues of one panel against a catalogue.
 ///
 /// A missing panel has no issues to report and yields an empty list. The function is read-only and
 /// can run on every rebuild.
-pub fn diagnose_panel(project: &Project, catalog: &Directory, panel_id: Id) -> Vec<PanelDiagnostic> {
+pub fn diagnose_panel(project: &Project, catalog: &Catalogue, panel_id: Id) -> Vec<PanelDiagnostic> {
     let Some(panel) = project.panel(panel_id) else {
         return Vec::new();
     };
@@ -121,6 +149,26 @@ pub fn diagnose_panel(project: &Project, catalog: &Directory, panel_id: Id) -> V
     };
 
     for machining in panel.machining() {
+        // A milling is the one operation whose tool the document stores, because the cutter's radius
+        // *is* the radius the cut comes back with. A tool that left the park is a diagnostic that
+        // names it and keeps the record's own numbers (`docs/domain/technology.md` §4).
+        if let Some(milling) = machining.milling() {
+            match catalog.tool(milling.cutter()).and_then(|tool| tool.radius()) {
+                None => diagnostics.push(PanelDiagnostic::MissingCutter {
+                    machining: machining.id(),
+                    cutter: milling.cutter(),
+                    offset: milling.offset(),
+                }),
+                Some(radius) if milling.offset() > radius => {
+                    diagnostics.push(PanelDiagnostic::MillingMissesOutline {
+                        machining: machining.id(),
+                        offset: milling.offset(),
+                        radius,
+                    });
+                }
+                Some(_) => {}
+            }
+        }
         let Some(cutout) = machining.cutout() else {
             continue;
         };
@@ -159,6 +207,36 @@ pub fn diagnose_panel(project: &Project, catalog: &Directory, panel_id: Id) -> V
     diagnostics
 }
 
+/// One catalogue record whose render material the workshop's library does not carry.
+///
+/// The record is not broken: it keeps its id, its kind, its numbers and every query that answers
+/// it, exactly as a panel whose catalogue material is absent keeps working from its fallback
+/// (`§9.3`). Only the picture its surfaces would wear is gone, so this is reported beside the
+/// record and never as a load refusal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RecordMaterialGap {
+    /// The record that names the material.
+    pub record: ItemId,
+    /// The number it names.
+    pub material: MaterialRef,
+}
+
+/// Every record whose render material `library` does not carry, in catalogue id order.
+///
+/// The directory and the library are two values with one reader (`§7`, ADR 0244): the catalogue
+/// never sees the library, so the comparison happens here, in the one place that holds both. A
+/// record that names no material is complete and is not reported.
+pub fn record_material_gaps(directory: &Catalogue, library: &Library) -> Vec<RecordMaterialGap> {
+    directory
+        .items()
+        .filter_map(|item| {
+            let material = item.render_material()?;
+            let wanted = MaterialId::new(material.get())?;
+            library.get(wanted).is_none().then_some(RecordMaterialGap { record: item.id(), material })
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::expect_used)]
@@ -167,7 +245,7 @@ mod tests {
 
     use model::{
         Contour, CornerBanding, CornerFeature, CornerFeatureKind, CutoutShape, EdgeBanding, EdgeId, FaceSide, ItemId,
-        Placement, RectCorner, RingBanding,
+        MachiningAnchor, MachiningId, MachiningParams, Milling, Placement, Project, RectCorner, RingBanding,
     };
     use testkit::{
         sample_blind_depth, sample_catalog, sample_material_id, sample_panel_thickness, sample_project,
@@ -176,6 +254,76 @@ mod tests {
 
     fn panel_id() -> Id {
         Id::new(2).expect("id")
+    }
+
+    /// A 700 x 500 x 18 mm panel with one milling record naming `cutter` at a 3 mm offset.
+    fn panel_with_milling(cutter: ItemId) -> (Project, MachiningId) {
+        let mut project = sample_project();
+        let milling = Milling::new(cutter, Length::from_millimetres(3).expect("offset"));
+        let id = project
+            .add_machining(panel_id(), MachiningAnchor::face(FaceSide::A), MachiningParams::Milling(milling))
+            .expect("a milling on face A");
+        (project, id)
+    }
+
+    /// A catalogue that carries one 6 mm router bit, so the plane it was built from is a park.
+    fn park() -> Catalogue {
+        let millimetres = |value: i64| Length::from_micrometres(value * 1_000);
+        catalog::Starter::new()
+            .router(202, "6 mm straight bit", millimetres(6), millimetres(18))
+            .currency(catalog::Currency::new("RUB", 100).ok())
+            .catalogue()
+            .expect("a park")
+    }
+
+    #[test]
+    fn a_milling_that_runs_deeper_than_its_cutter_reaches_is_a_diagnostic() {
+        let cutter = ItemId::new(1, 202).expect("cutter id");
+        let (project, machining) = panel_with_milling(cutter);
+        // The park carries a 6 mm bit, so a 3 mm offset sits exactly on its radius — the pass reaches
+        // the outline — and 4 mm runs past it.
+        assert_eq!(diagnose_panel(&project, &park(), panel_id()), vec![PanelDiagnostic::NoMaterial]);
+
+        let mut project = project;
+        project
+            .update_machining(
+                panel_id(),
+                machining,
+                MachiningAnchor::face(FaceSide::A),
+                MachiningParams::Milling(Milling::new(cutter, Length::from_millimetres(4).expect("offset"))),
+            )
+            .expect("a milling at 4 mm");
+        let diagnostics = diagnose_panel(&project, &park(), panel_id());
+        assert!(
+            diagnostics.contains(&PanelDiagnostic::MillingMissesOutline {
+                machining,
+                offset: Length::from_millimetres(4).expect("offset"),
+                radius: Length::from_millimetres(3).expect("radius"),
+            }),
+            "a pass the cutter cannot reach is named: {diagnostics:?}"
+        );
+    }
+
+    #[test]
+    fn a_milling_whose_cutter_left_the_park_names_the_tool_and_keeps_its_numbers() {
+        let cutter = ItemId::new(1, 202).expect("cutter id");
+        let (project, machining) = panel_with_milling(cutter);
+        let absent = diagnose_panel(&project, &sample_catalog(), panel_id());
+        assert!(
+            absent.contains(&PanelDiagnostic::MissingCutter {
+                machining,
+                cutter,
+                offset: Length::from_millimetres(3).expect("offset"),
+            }),
+            "a catalogue with no tools answers that the cutter is gone: {absent:?}"
+        );
+
+        let carried = diagnose_panel(&project, &park(), panel_id());
+        assert_eq!(
+            carried,
+            vec![PanelDiagnostic::NoMaterial],
+            "a park that carries the bit reports nothing about the cutter: {carried:?}"
+        );
     }
 
     #[test]
@@ -310,10 +458,19 @@ mod tests {
         )));
     }
 
+    /// A stored document built from a test's own JSON, at the schema this build writes.
+    ///
+    /// A fixture that named a number would be a second place the schema is written, and a bump
+    /// would edit a test that has nothing to do with the change (ADR 0096).
+    fn project_of(mut value: serde_json::Value) -> Project {
+        value["schema_version"] = serde_json::json!(Project::CURRENT_SCHEMA_VERSION);
+        serde_json::from_value(value).expect("project loads")
+    }
+
     #[test]
     fn a_broken_banding_is_a_diagnostic_not_a_load_error() {
         let broken = r#"{
-            "schema_version": 37,
+            "schema_version": 0,
             "revision": 0,
             "next_id": 20,
             "root": {
@@ -338,7 +495,7 @@ mod tests {
                 }}]
             }
         }"#;
-        let project: Project = serde_json::from_str(broken).expect("broken project loads");
+        let project = project_of(serde_json::from_str(broken).expect("the fixture is JSON"));
         assert!(project.validate().is_ok());
         let diagnostics = diagnose_panel(&project, &sample_catalog(), panel_id());
         assert!(diagnostics.contains(&PanelDiagnostic::InvalidOutline));
@@ -347,7 +504,7 @@ mod tests {
     #[test]
     fn machining_outside_the_core_is_a_diagnostic() {
         let broken = r#"{
-            "schema_version": 37,
+            "schema_version": 0,
             "revision": 0,
             "next_id": 20,
             "root": {
@@ -374,7 +531,7 @@ mod tests {
                 }}]
             }
         }"#;
-        let project: Project = serde_json::from_str(broken).expect("broken project loads");
+        let project = project_of(serde_json::from_str(broken).expect("the fixture is JSON"));
         assert!(project.validate().is_ok());
         let diagnostics = diagnose_panel(&project, &sample_catalog(), panel_id());
         assert!(
@@ -386,7 +543,7 @@ mod tests {
 
     fn project_with_through_cutout(x: i64, y: i64, width: i64, height: i64) -> Project {
         let value = serde_json::json!({
-            "schema_version": 37,
+            "schema_version": Project::CURRENT_SCHEMA_VERSION,
             "revision": 0,
             "next_id": 20,
             "root": {
@@ -431,7 +588,7 @@ mod tests {
 
     fn project_with_contour_cutout(points: &[[i64; 2]], depth: serde_json::Value) -> Project {
         let value = serde_json::json!({
-            "schema_version": 37,
+            "schema_version": Project::CURRENT_SCHEMA_VERSION,
             "revision": 0,
             "next_id": 20,
             "root": {
@@ -520,5 +677,67 @@ mod tests {
     fn missing_panels_have_no_diagnostics() {
         let project = sample_project();
         assert!(diagnose_panel(&project, &sample_catalog(), Id::new(999).expect("id")).is_empty());
+    }
+
+    /// A one-record catalogue: a sheet that names `material` when it names one.
+    fn record_catalog(material: Option<MaterialRef>) -> Catalogue {
+        let kind = catalog::Kind::new(
+            catalog::KindCode::new(1).expect("a kind code"),
+            catalog::Slug::new("sheet-material").expect("a slug"),
+            "Sheet material",
+            [],
+            [],
+            [catalog::Trait::Sheet],
+        )
+        .expect("a kind");
+        let record = catalog::NomenclatureItem::new(
+            ItemId::new(1, 1).expect("a record id"),
+            kind.code(),
+            "Oak board",
+            catalog::Slug::new("oak").expect("a slug"),
+            std::collections::BTreeMap::new(),
+        )
+        .expect("a record");
+        let record = match material {
+            Some(material) => record.with_render_material(material),
+            None => record,
+        };
+        Catalogue::new(
+            [record],
+            catalog::Registries {
+                kinds: catalog::KindRegistry::new([kind]).expect("one kind"),
+                ..catalog::Registries::default()
+            },
+        )
+        .expect("a directory")
+    }
+
+    /// A library holding the materials `ids` name, each a plain base.
+    fn library_of(ids: &[u32]) -> Library {
+        let records = ids.iter().filter_map(|id| {
+            let id = MaterialId::new(*id)?;
+            let base = materials::Base::new([0.5, 0.4, 0.3], None, 0.4, 0.0, 1.5, 0.0, [0.0; 3]).ok()?;
+            materials::Material::of_base(id, format!("Material {id}"), base).ok()
+        });
+        Library::new(records).expect("a library")
+    }
+
+    #[test]
+    fn a_record_whose_material_is_gone_is_a_gap_and_the_record_still_resolves() {
+        let gone = MaterialRef::new(9).expect("a material");
+        let kept = MaterialRef::new(4).expect("a material");
+        let library = library_of(&[4]);
+
+        let gaps = record_material_gaps(&record_catalog(Some(gone)), &library);
+        assert_eq!(gaps, vec![RecordMaterialGap { record: ItemId::new(1, 1).expect("a record id"), material: gone }]);
+        let directory = record_catalog(Some(gone));
+        assert!(directory.item(ItemId::new(1, 1).expect("a record id")).is_some(), "the record still resolves");
+        assert_eq!(directory.items().count(), 1, "and stays the one record the package carries");
+
+        assert!(record_material_gaps(&record_catalog(Some(kept)), &library).is_empty(), "the library carries it");
+        assert!(
+            record_material_gaps(&record_catalog(None), &library).is_empty(),
+            "a record that names none is complete"
+        );
     }
 }

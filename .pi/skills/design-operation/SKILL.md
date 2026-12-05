@@ -71,8 +71,9 @@ idle --arm--> armed --pointer--> collecting --commit--> idle
 - One field: the shared scrub (`crates/ui/src/scrub.rs`, ADR 0092). A bespoke drag arithmetic is a
   second numeric field and a defect.
 - The unit is outside the box; the term is the glossary's; Enter commits the field and then the
-  operation, once. Escape while the field is active returns that direction to the pointer instead of
-  dropping the tool (ADR 0103, `crates/ui/src/distance.rs`).
+  operation, once. Escape returns a typed distance to the pointer instead of dropping the tool; with
+  nothing typed the key is the tool's and leaves the mode at once (ADR 0103, ADR 0261,
+  `crates/ui/src/distance.rs`).
 - A typed value and the pointer must agree: typing moves the preview, and moving the pointer updates
   the field. Neither is the source of truth for the other.
 

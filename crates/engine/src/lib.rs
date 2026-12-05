@@ -16,6 +16,7 @@
 
 mod area_cmds;
 mod batch;
+mod catalogue_cmds;
 mod class_rules;
 mod commands;
 mod contour_cmds;
@@ -28,6 +29,7 @@ mod no_contact;
 pub mod node_cmds;
 pub mod object_cmds;
 pub mod panel_cmds;
+pub mod parts;
 mod preview;
 pub mod product_cmds;
 mod read;
@@ -39,6 +41,10 @@ pub use area_cmds::{
     AreaBodyPlan, AreaExtrudeError, OBJECT_AREA_EXTRUDE_ID, OBJECT_AREA_EXTRUDE_LABEL, ObjectAreaExtrude,
 };
 pub use batch::{BatchEffect, BatchOptions, BatchReport, BatchStep, StepOutcome, StepReport};
+pub use catalogue_cmds::{
+    CATALOGUE_DETACH_ID, CATALOGUE_DETACH_LABEL, CATALOGUE_INSERT_ID, CATALOGUE_INSERT_LABEL, CatalogueDetach,
+    CatalogueInsert, OnMissingModel,
+};
 pub use class_rules::{
     ClassRefusal, CreationRefusal, Dimension, NodeRules, allow_creation, is_furniture, operation_of,
 };
@@ -48,7 +54,7 @@ pub use contour_cmds::{
     CONTOUR_UNION_ID, CONTOUR_UNION_LABEL, ContourBoolean, ContourBooleanPlan, ContourOp, MAX_BOOLEAN_OPERANDS,
     is_contour_operand,
 };
-pub use diagnostics::{PanelDiagnostic, diagnose_panel};
+pub use diagnostics::{PanelDiagnostic, RecordMaterialGap, diagnose_panel, record_material_gaps};
 pub use family::Family;
 pub use guide::{EXAMPLE_CORNER_RADIUS, SCENE_BRIEF_NODES, Stance, example_frame, guide, scene_brief};
 pub use inspect::{Code, Finding, Severity, SuggestedCommand, inspect};
@@ -60,9 +66,10 @@ pub use node_cmds::{
     NodeProperty, NodePropertyClear, NodePropertySet, NodePropertySetMany, NodeRename, NodeUngroup,
 };
 pub use object_cmds::{
-    OBJECT_BOOLEAN_REMOVE_ID, OBJECT_BOOLEAN_SET_ID, OBJECT_TOOL_SET_ID, ObjectBooleanRemove, ObjectBooleanSet,
-    ObjectCollapse, ObjectContourReplace, ObjectExtrudeCreate, ObjectExtrudeHeightSet, ObjectPathCreate,
-    ObjectPathExtrude, ObjectPathReplace, ObjectPrimitiveCreate, ObjectPrimitiveReplace, ObjectToolSet, PrimitiveKind,
+    OBJECT_BOOLEAN_REMOVE_ID, OBJECT_BOOLEAN_SET_ID, OBJECT_MESH_CREATE_ID, OBJECT_PATH_CREATE_ID, OBJECT_TOOL_SET_ID,
+    ObjectBooleanRemove, ObjectBooleanSet, ObjectCollapse, ObjectContourReplace, ObjectExtrudeCreate,
+    ObjectExtrudeHeightSet, ObjectMeshCreate, ObjectPathCreate, ObjectPathExtrude, ObjectPathReplace,
+    ObjectPrimitiveCreate, ObjectPrimitiveReplace, ObjectToolSet, PrimitiveKind,
 };
 pub use panel_cmds::{
     PanelBevelClear, PanelBevelSet, PanelBowClear, PanelBowSet, PanelCornerBandingClear, PanelCornerBandingSet,
@@ -72,6 +79,10 @@ pub use panel_cmds::{
     PanelTrimSet,
 };
 pub use panel_cmds::{TRIM_SET_ID, TRIM_SET_LABEL};
+pub use parts::{
+    InstanceResolve, InstanceState, MAX_PART_BUDGET, MAX_PART_DEPTH, NoParts, PartCache, PartRead, PartSource, Resolve,
+    resolve,
+};
 pub use preview::Preview;
 pub use product_cmds::{ProductCreate, ProductEnvelopeSet};
 pub use read::{Query, QueryError};

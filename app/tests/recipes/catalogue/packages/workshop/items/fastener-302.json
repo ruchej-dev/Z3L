@@ -1,0 +1,3 @@
+{ "id": "1-302", "kind": "fastener", "name": "Dowel 8 x 30", "slug": "fastener-302",
+  "props": { "length": { "type": "length", "value": 30000 }, "diameter": { "type": "length", "value": 8000 },
+             "layout-rule": { "type": "text", "value": "side-panel-pattern" } } }

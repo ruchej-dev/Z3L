@@ -62,12 +62,51 @@ this file only when a task touches the question.
   selection, and it changes what the cell means for every other payload; confirm the narrower reading
   or ask for the pointer-driven one.
 
-- The hanging rail's registry row `20.06` names `10.02` as its host, and `10.02` is not a class of
-  the registry (the cornice row `20.03` names it too), so `node.property.set` refuses to class a
-  rail in a cabinet. Confirm the fix: give `20.06` and `20.03` the cabinet family `10.01` as their
-  host, or add the `10.02` row the registry expects (J9).
-
 - A front's mounting form — overlay, inset, half-overlay — is not document data: the hinge class
   carries it and the door does not, so the inspector cannot tell a flush overlay door from an inset
   one and `door_gap` reads every front as an overlay. Confirm whether the mounting form belongs on
   the door (a reserved property or a class variant) before the rule stops guessing (J9).
+- A catalogue of a million records: does the directory keep one file per record with a package
+  index beside them (O30's shape, and ADR 0158's diffable folder), or move to one table per
+  package once the load of a million records is measured? The index keeps the folder diffable and
+  the poll cheap; a table would make the load cheap too and the diff unreadable (ADR 0257).
+
+- A baked mesh keeps no history, so a cut body cannot say what cut it and `object.boolean.remove` has
+  nothing to take: the operation is the body and undo is the way back (ADR 0266). A readout would need
+  a session-side step list and a place to draw it. Confirm whether a workshop needs to see the cuts a
+  mesh carries, or whether a cut body reading as a plain body is the answer (W2).
+- A hanging rail is a `20.06` part cut from linear stock, while K3 sells it as a `сборочная единица`:
+  a bought profile and its fastener, one assembly with a price, installed between a panel and a
+  profile or into a niche of a wardrobe rather than into "a cabinet" (X144's note). Two shapes follow
+  from that and they are not the same change: the rail becomes a fitting-level row counted and priced
+  as one bought set, or it stays a cut length whose fastener is a catalogue record the way a hinge's
+  is. Its `host` also names a container class because that is all the registry can say today, while
+  K3 attaches it to a panel, a profile or a niche — the `attachment` trait of O31 would say that
+  instead. Confirm which shape prices and checks a rail before a build reports one.
+
+- A K3 project: does `File > Import` add it to the open document as a model does (one undo entry,
+  the document keeps what was there), or is it `File > Open`, which replaces the document and asks to
+  save first? The import path is cheaper and stays undoable; the open path is what a maker holding a
+  project file reaches for, and it would have to answer for the scene file's own settings (K9).
+- A drilling object's home in the document: a node kind of its own in the tree, placed and turned
+  like any object, or a mounting segment stored on the fastener it belongs to? K3 authors the first —
+  a segment names the axis and its attributes name the bores, and the same segment drills a shelf and
+  the side behind it — while our `Drilling` is resolved from a source node and our panel keeps no
+  holes of its own (O10). The node is the shape a maker can move, copy and see; a property on the
+  fastener would keep the tree quiet but would make "drill here, no fastener" unwriteable, which is
+  the «по месту» case the wiki names (K10).
+- K9: a K3 unit's kind is in the file, its `FurnType` is not (unless it is a board, whose position
+  code 11/12/13/14 gives it). Every unit block states `+25` = 61 board, 65 rail, 66 profile, 68 hinge,
+  69/70/71 fixing, 72 hanger, and `+27` = the material or the bought record; the shop's catalogue,
+  where a unit type carries its `FurnType`, is not in the project and no export of it exists. Confirm
+  that a table of *our* keyed by the file's kind — `68` → `50.02`, `72` → ?, `69`/`70`/`71` → `50.05`
+  or unclassified, `65` → `20.06`, `66` → unclassified — is what the import should use for the units
+  that are not boards, or that they stay unclassified until the catalogue is read.
+- Is `72.k3` a scene or a catalogue? Measured 2026-12-05: it carries three pools of 64 blocks, 2860
+  element names, 1077 prototype recipes, 163 catalogue links and a 4.3 MB tail of element definitions
+  with their toolpaths, while the only node stream that ends on section six is a table of 43 element
+  models whose leaves name no block in the pools. So no scene tree was found, and K3's own export
+  tool refuses the file the same way. If it is a catalogue, the task is to read it as one (and say so
+  in the file manager); if it is a scene the owner works in, the cheapest decode is a small 7.4 scene
+  — one board, or this cabinet saved from the 7.4 build — to differentiate against the 7.6 fixtures
+  (K12).

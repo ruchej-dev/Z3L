@@ -1,4 +1,4 @@
-//! Acceptance tests for the scene-file envelope, its golden file and atomic saving.
+//! Acceptance tests for the scene file: its container, its golden file and atomic saving.
 //!
 //! One golden file carries the current schema: it is written by this build and must keep loading
 //! after a change to the code. A file with any other schema number is a readable error, never a
@@ -13,12 +13,16 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use model::{
-    Container, CutoutDepth, EdgeBevel, EdgeId, EdgeRef, Id, LightKind, NodeQuery, Placement, Project, StructuralKind,
+    Boolean, BooleanOp, BooleanTool, Constructive, Container as TreeContainer, CutoutDepth, EdgeBevel, EdgeId, EdgeRef,
+    Geometry, Id, ItemId, LightKind, Mesh, MeshAsset, NodeQuery, Object, Path as ModelPath, Placement, Project,
+    StructuralKind, ToolBody,
 };
-use project::{DEFAULT_OVERLAY_LAP, FORMAT, FORMAT_VERSION, MAX_SCENE_BYTES, SceneFile, SceneFileError, SceneSettings};
+use project::{
+    Container, DEFAULT_OVERLAY_LAP, FORMAT, FORMAT_VERSION, MAX_SCENE_BYTES, SceneFile, SceneFileError, SceneSettings,
+};
 use units::{Degrees, Length};
 
-const GOLDEN: &str = include_str!("golden/scene.z3l");
+const GOLDEN: &[u8] = include_bytes!("golden/scene.z3l");
 
 /// A unique directory under the system temporary directory, removed on drop.
 struct TempDir(PathBuf);
@@ -49,9 +53,34 @@ fn id(value: u64) -> Id {
     Id::new(value).expect("a non-zero id")
 }
 
-/// A scene text whose document is the body given, so a test names nothing but the body.
-fn envelope_with(body: String) -> String {
-    format!("{{\"format\": \"{FORMAT}\", \"format_version\": {FORMAT_VERSION}, \"document\": {body}}}\n")
+/// The golden's container, parsed.
+fn golden() -> Container {
+    Container::parse(GOLDEN).expect("the golden is a scene container")
+}
+
+/// The golden's envelope, as the text a test can rewrite.
+fn golden_envelope() -> String {
+    String::from_utf8(golden().scene().to_vec()).expect("the envelope is UTF-8")
+}
+
+/// A container rebuilt around an edited envelope, carrying the golden's assets unchanged.
+///
+/// A test that changes one field of the envelope must not have to rebuild a mesh, so this is the one
+/// helper the whole file shares.
+fn rebuild(edit: impl FnOnce(String) -> String) -> Vec<u8> {
+    let parsed = golden();
+    let text = edit(golden_envelope());
+    let mut rebuilt = Container::new(text.into_bytes());
+    for (digest, blob) in parsed.assets() {
+        rebuilt = rebuilt.with_asset(digest, blob.clone()).expect("a digest");
+    }
+    rebuilt.to_bytes().expect("a container")
+}
+
+/// A scene whose document is the body given, so a test names nothing but the body.
+fn envelope_with(body: String) -> Vec<u8> {
+    let text = format!("{{\"format\": \"{FORMAT}\", \"format_version\": {FORMAT_VERSION}, \"document\": {body}}}\n");
+    Container::new(text.into_bytes()).to_bytes().expect("a container")
 }
 
 #[test]
@@ -63,11 +92,11 @@ fn the_golden_file_loads_at_the_current_schema_and_round_trips() {
         "the golden is written by this build"
     );
 
-    let rewritten = scene.to_json().expect("serialize");
-    let again = SceneFile::parse(&rewritten).expect("the rewritten scene loads");
+    let written = scene.to_bytes().expect("serialize");
+    let again = SceneFile::parse(&written).expect("the rewritten scene loads");
     assert_eq!(again.document(), scene.document(), "the document survives a round trip");
     assert_eq!(again.extra(), scene.extra(), "the unknown section survives a round trip");
-    assert_eq!(rewritten, GOLDEN, "the golden is exactly what this build writes");
+    assert_eq!(written, GOLDEN, "the golden is exactly what this build writes");
 }
 
 #[test]
@@ -81,17 +110,18 @@ fn a_scene_without_the_settings_answers_the_builds_factory_numbers() {
     let scene = SceneFile::new(bare.document().clone())
         .with_settings(SceneSettings { overlay_lap: Length::from_millimetres(20).expect("a lap") })
         .with_extra(bare.extra().clone());
-    let text = scene.to_json().expect("a scene serializes");
-    let again = SceneFile::parse(&text).expect("the scene reads back");
+    let bytes = scene.to_bytes().expect("a scene serializes");
+    let again = SceneFile::parse(&bytes).expect("the scene reads back");
     assert_eq!(again.settings().overlay_lap, Length::from_millimetres(20).expect("a lap"), "the number rides back");
-    assert_eq!(again.to_json().expect("a scene serializes"), text, "a save gives the same bytes");
+    assert_eq!(again.to_bytes().expect("a scene serializes"), bytes, "a save gives the same bytes");
 }
 
 #[test]
 fn a_settings_section_this_build_cannot_read_is_a_sentence() {
     // The section is denied unknown fields, so a misspelling is not silently ignored: a scene whose
     // lap nobody can read would build parts with one number and say they carry another.
-    let text = GOLDEN.replace("\"document\":", "\"settings\": { \"overlay_lapp\": 20000 },\n  \"document\":");
+    let text =
+        rebuild(|text| text.replace("\"document\":", "\"settings\": { \"overlay_lapp\": 20000 },\n  \"document\":"));
     let refused = SceneFile::parse(&text).expect_err("a misspelt key is refused");
     assert!(matches!(refused, SceneFileError::Json(_)), "the envelope names the bad section: {refused}");
 }
@@ -102,13 +132,17 @@ fn the_golden_file_carries_every_node_kind() {
     let document = scene.document();
 
     let panel = document.panel(id(2)).expect("the shelf loads");
-    assert_eq!(panel.machining().len(), 1, "the shelf carries one machining record");
+    assert_eq!(panel.machining().len(), 2, "the shelf carries a cutout and a fastener row");
     let cutout = panel.machining().first().and_then(|record| record.cutout()).expect("the shelf's cutout");
     assert_eq!(
         cutout.depth(),
         CutoutDepth::Blind { depth: Length::from_millimetres(8).expect("a depth") },
         "the golden keeps a blind cutout, which the split rule never touches"
     );
+    // A fastener row is the one record that places hardware and cuts nothing: it rides in the same
+    // list, so a reader that knows only cuts still names the kind before it skips it.
+    let row = panel.machining().get(1).and_then(|record| record.fastening()).expect("the shelf's fastener row");
+    assert_eq!(row.fastener(), ItemId::new(21, 3).expect("the golden's fastener"));
     assert_eq!(panel.edge_banding().len(), 1, "the shelf carries one banding strip");
     assert_eq!(panel.bevels().len(), 1, "the shelf carries one end bevel");
     assert_eq!(
@@ -122,6 +156,17 @@ fn the_golden_file_carries_every_node_kind() {
     let constructive = top.geometry().as_constructive().expect("a constructive payload");
     assert_eq!(constructive.contour().expect("the ring").segments().len(), 4);
     assert_eq!(constructive.height(), Some(Length::from_millimetres(18).expect("height")));
+    assert!(constructive.holes().is_empty(), "a plain extrusion writes no hole and reads none back");
+
+    let frame = document.object(id(14)).expect("the frame loads");
+    let outline = frame.geometry().as_constructive().expect("a constructive payload");
+    assert_eq!(outline.holes().len(), 1, "the outline of a frame keeps its opening");
+    assert_eq!(
+        outline.holes().first().expect("one hole").to_contour().expect("a ring").segments().len(),
+        4,
+        "the hole is a ring of its own, written and read as one"
+    );
+    assert!((outline.profile_region().expect("a region").area() - 70_400.0).abs() < 1.0e-6, "the frame's material");
 
     let sketch = document.object(id(4)).expect("the drawn path loads");
     let path = sketch.geometry().as_path().expect("a path payload");
@@ -136,6 +181,15 @@ fn the_golden_file_carries_every_node_kind() {
     let ball = document.object(id(5)).expect("the primitive loads");
     assert!(ball.geometry().as_primitive().is_some(), "a primitive stores its parameters");
 
+    // A baked mesh is one asset, and the golden carries two nodes that draw the same one (K7).
+    let beam = document.object(id(16)).expect("the beam loads");
+    let mirror = document.object(id(17)).expect("the mirrored beam loads");
+    assert_eq!(
+        beam.geometry().as_mesh().expect("a mesh payload"),
+        mirror.geometry().as_mesh().expect("the same mesh payload"),
+        "two nodes may carry one mesh"
+    );
+
     let camera = document.camera(id(6)).expect("the camera loads");
     assert_eq!(document.active_camera(), Some(camera.id()), "the file names its active camera");
     let light = document.light(id(7)).expect("the light loads");
@@ -147,13 +201,125 @@ fn the_golden_file_carries_every_node_kind() {
 }
 
 #[test]
+fn two_nodes_with_one_mesh_store_it_once() {
+    let scene = SceneFile::parse(GOLDEN).expect("the golden loads");
+    let container = golden();
+    assert_eq!(container.assets().len(), 1, "the golden's two beam nodes share one mesh asset");
+
+    // The document holds a real mesh on both nodes: the reference is the file's form, never the
+    // model's (K7).
+    let beam = scene.document().object(id(16)).expect("the beam");
+    let mirror = scene.document().object(id(17)).expect("the mirrored beam");
+    let mesh = beam.geometry().as_mesh().expect("a mesh");
+    assert_eq!(mesh.faces().len(), 6);
+    assert_eq!(Some(mesh), mirror.geometry().as_mesh(), "both nodes carry the one mesh");
+}
+
+#[test]
+fn a_step_that_froze_a_mesh_writes_that_mesh_and_reopens_with_it() {
+    // A boolean's tool may be a baked mesh (W2), so the asset a step froze is the scene's to write
+    // exactly as a mesh object's own payload is: a scene that dropped it would reopen as a body no
+    // kernel can build (ADR 0197, ADR 0263, ADR 0266).
+    let dir = TempDir::new("frozen-mesh");
+    let target = dir.path().join("scene.z3l");
+    let mm = Length::from_micrometres;
+    let cutter = Mesh::new(
+        vec![
+            [mm(0), mm(0), mm(0)],
+            [mm(10_000), mm(0), mm(0)],
+            [mm(10_000), mm(10_000), mm(0)],
+            [mm(0), mm(10_000), mm(0)],
+        ],
+        vec![vec![0, 1, 2, 3]],
+    )
+    .expect("a quad");
+    let path = ModelPath::rectangle([Length::ZERO, Length::ZERO], [mm(100_000), mm(100_000)]).expect("a slab");
+    let mut slab = Constructive::extrude(path, mm(18_000)).expect("a slab");
+    let tool =
+        BooleanTool::new("Hinge", ToolBody::Mesh(MeshAsset::new(cutter.clone())), Placement::IDENTITY).expect("a tool");
+    slab.push_boolean(Boolean::new(BooleanOp::Difference, tool)).expect("a step");
+    let root = TreeContainer::new(
+        id(1),
+        "Root",
+        Placement::IDENTITY,
+        vec![Object::new(id(2), "Slab", Placement::IDENTITY, Geometry::Constructive(slab)).into()],
+    );
+    let project = Project::new(root).expect("a valid project");
+
+    SceneFile::new(project).write(&target).expect("write");
+    let saved = Container::parse(&fs::read(&target).expect("read the saved file")).expect("a container");
+    assert_eq!(saved.assets().len(), 1, "the mesh the step froze is written, and only once");
+
+    let loaded = SceneFile::read(&target).expect("read");
+    let body = loaded.document().object(id(2)).expect("the slab").geometry().as_constructive().expect("a body");
+    let step = body.booleans().next().expect("one step");
+    let ToolBody::Mesh(asset) = step.tool().body() else {
+        panic!("the step froze a mesh: {:?}", step.tool().body());
+    };
+    assert_eq!(asset.as_mesh(), &cutter, "the tool comes back as the shape it was");
+
+    // A container that dropped the step's asset is a readable refusal, never a body drawn empty.
+    let text = String::from_utf8(saved.scene().to_vec()).expect("UTF-8");
+    let without_assets = Container::new(text.into_bytes()).to_bytes().expect("a container");
+    let refused = SceneFile::parse(&without_assets).expect_err("a missing mesh is refused");
+    assert!(matches!(refused, SceneFileError::MissingAsset { .. }), "error was {refused}");
+}
+
+#[test]
+fn a_mesh_the_container_does_not_carry_is_a_readable_refusal() {
+    let parsed = golden();
+    let text = String::from_utf8(parsed.scene().to_vec()).expect("UTF-8");
+    let without_assets = Container::new(text.into_bytes()).to_bytes().expect("a container");
+    let refused = SceneFile::parse(&without_assets).expect_err("a missing mesh is refused");
+    assert!(matches!(refused, SceneFileError::MissingAsset { .. }), "error was {refused}");
+    assert!(refused.to_string().contains("does not carry it"), "the sentence names the gap: {refused}");
+}
+
+#[test]
+fn a_mesh_whose_bytes_moved_is_a_readable_refusal() {
+    // The asset's name is the digest of its own bytes, so bytes that moved under a kept name are a
+    // corrupt container and never a body drawn from something else (ADR 0263).
+    let parsed = golden();
+    let (digest, _) = parsed.assets().iter().next().expect("the golden carries one mesh");
+    let mut rebuilt = Container::new(parsed.scene().to_vec());
+    rebuilt = rebuilt.with_asset(digest, b"other bytes".to_vec()).expect("a digest");
+    let bytes = rebuilt.to_bytes().expect("a container");
+    let refused = SceneFile::parse(&bytes).expect_err("an altered mesh is refused");
+    assert!(refused.to_string().contains("does not hash its own bytes"), "the sentence names the gap: {refused}");
+}
+
+#[test]
+fn a_mesh_written_inline_is_not_a_layout_this_build_reads() {
+    let parsed = golden();
+    let (digest, _) = parsed.assets().iter().next().expect("the golden carries one mesh");
+    let text = String::from_utf8(parsed.scene().to_vec()).expect("UTF-8");
+    let inline = text.replace(&format!("\"asset\": \"{digest}\""), "\"positions\": [], \"faces\": []");
+    assert_ne!(inline, text, "the fixture must carry the reference");
+    let bytes = Container::new(inline.into_bytes()).to_bytes().expect("a container");
+    let refused = SceneFile::parse(&bytes).expect_err("an inline mesh is refused");
+    assert!(matches!(refused, SceneFileError::MeshWithoutAsset), "error was {refused}");
+}
+
+#[test]
+fn a_truncated_or_foreign_container_is_a_readable_refusal() {
+    let cut = GOLDEN.get(..GOLDEN.len().saturating_sub(1)).expect("the golden is longer than a byte");
+    assert!(SceneFile::parse(cut).is_err(), "a scene cut short is refused");
+
+    // The scene files of the builds before the container were JSON text, and they stop opening.
+    let text = golden_envelope();
+    let refused = SceneFile::parse(text.as_bytes()).expect_err("the old layout is refused");
+    assert!(refused.to_string().contains("not a scene file"), "the sentence says what it is: {refused}");
+}
+
+#[test]
 fn the_golden_file_preserves_an_unknown_top_level_section() {
     let scene = SceneFile::parse(GOLDEN).expect("the golden loads");
     assert!(scene.extra().contains_key("generator"), "an unknown top-level section is preserved");
 
-    let rewritten = scene.to_json().expect("serialize");
-    assert!(rewritten.contains("\"generator\""), "the unknown section is written back");
-    let again = SceneFile::parse(&rewritten).expect("the rewritten scene loads");
+    let written = scene.to_bytes().expect("serialize");
+    let text = String::from_utf8(Container::parse(&written).expect("a container").scene().to_vec()).expect("UTF-8");
+    assert!(text.contains("\"generator\""), "the unknown section is written back");
+    let again = SceneFile::parse(&written).expect("the rewritten scene loads");
     assert_eq!(again.extra(), scene.extra());
 }
 
@@ -163,23 +329,26 @@ fn a_scene_saved_from_a_document_keeps_the_sections_it_was_loaded_with() {
     let saved = SceneFile::new(loaded.document().clone()).with_extra(loaded.extra().clone());
 
     assert_eq!(saved.extra(), loaded.extra());
-    assert!(saved.to_json().expect("serialize").contains("\"generator\""));
+    let written = saved.to_bytes().expect("serialize");
+    let text = String::from_utf8(Container::parse(&written).expect("a container").scene().to_vec()).expect("UTF-8");
+    assert!(text.contains("\"generator\""));
 }
 
 #[test]
 fn an_unknown_field_inside_the_document_is_a_readable_error() {
-    let text = GOLDEN.replacen("\"revision\":", "\"future_field\": 1,\n    \"revision\":", 1);
-    assert_ne!(text, GOLDEN, "the fixture must carry the revision line");
-    let error = SceneFile::parse(&text).expect_err("an unknown document field must be rejected");
+    let bytes = rebuild(|text| text.replacen("\"revision\":", "\"future_field\": 1,\n    \"revision\":", 1));
+    assert_ne!(bytes, GOLDEN, "the fixture must carry the revision line");
+    let error = SceneFile::parse(&bytes).expect_err("an unknown document field must be rejected");
     assert!(error.to_string().contains("unknown field"), "error was {error}");
 }
 
 #[test]
 fn a_newer_format_version_is_a_readable_error() {
-    let text = GOLDEN.replacen("\"format_version\": 1", "\"format_version\": 2", 1);
-    assert_ne!(text, GOLDEN);
-    let error = SceneFile::parse(&text).expect_err("a newer envelope must be rejected");
-    assert!(matches!(error, SceneFileError::UnsupportedFormatVersion { found: 2, .. }), "error was {error}");
+    let bytes =
+        rebuild(|text| text.replacen(&format!("\"format_version\": {FORMAT_VERSION}"), "\"format_version\": 3", 1));
+    assert_ne!(bytes, GOLDEN);
+    let error = SceneFile::parse(&bytes).expect_err("a newer envelope must be rejected");
+    assert!(matches!(error, SceneFileError::UnsupportedFormatVersion { found: 3, .. }), "error was {error}");
 }
 
 #[test]
@@ -188,10 +357,11 @@ fn a_document_from_another_build_names_its_schema_before_its_fields() {
     // read first: "invalid type: integer, expected a struct" says nothing a person can act on, and
     // the version is the one fact that does (ADR 0096).
     let current = Project::CURRENT_SCHEMA_VERSION;
-    let older = GOLDEN
-        .replacen(&format!("\"schema_version\": {current}"), &format!("\"schema_version\": {}", current - 1), 1)
-        .replacen("\"tool\": {", "\"tool\": 7, \"old\": {", 1);
-    let error = SceneFile::parse(&older).expect_err("another schema is refused");
+    let bytes = rebuild(move |text| {
+        text.replacen(&format!("\"schema_version\": {current}"), &format!("\"schema_version\": {}", current - 1), 1)
+            .replacen("\"tool\": {", "\"tool\": 7, \"old\": {", 1)
+    });
+    let error = SceneFile::parse(&bytes).expect_err("another schema is refused");
     assert!(matches!(error, SceneFileError::UnsupportedSchemaVersion { .. }), "error was {error}");
     assert!(error.to_string().contains(&(current - 1).to_string()), "the error names the version found");
 }
@@ -218,10 +388,11 @@ fn an_empty_document_body_answers_with_its_schema_and_never_with_a_field() {
 fn any_other_document_schema_is_the_same_readable_error() {
     let current = Project::CURRENT_SCHEMA_VERSION;
     for other in [current + 1, current - 1] {
-        let text =
-            GOLDEN.replacen(&format!("\"schema_version\": {current}"), &format!("\"schema_version\": {other}"), 1);
-        assert_ne!(text, GOLDEN, "the fixture must carry the schema line");
-        let error = SceneFile::parse(&text).expect_err("another schema is refused");
+        let bytes = rebuild(move |text| {
+            text.replacen(&format!("\"schema_version\": {current}"), &format!("\"schema_version\": {other}"), 1)
+        });
+        assert_ne!(bytes, GOLDEN, "the fixture must carry the schema line");
+        let error = SceneFile::parse(&bytes).expect_err("another schema is refused");
         assert!(error.to_string().contains("unsupported schema version"), "error was {error}");
         assert!(error.to_string().contains(&other.to_string()), "the error names the number found");
     }
@@ -229,28 +400,27 @@ fn any_other_document_schema_is_the_same_readable_error() {
 
 #[test]
 fn a_missing_or_foreign_format_is_a_readable_error() {
-    let present = format!("\"format\": \"{FORMAT}\"");
-    let missing = GOLDEN.replacen(&format!("{present},"), "", 1);
-    assert_ne!(missing, GOLDEN);
-    assert!(matches!(SceneFile::parse(&missing), Err(SceneFileError::MissingFormat)));
+    let bytes = rebuild(|text| text.replacen(&format!("\"format\": \"{FORMAT}\","), "", 1));
+    assert_ne!(bytes, GOLDEN);
+    assert!(matches!(SceneFile::parse(&bytes), Err(SceneFileError::MissingFormat)));
 
-    let foreign = GOLDEN.replacen(&present, "\"format\": \"another.app\"", 1);
-    assert_ne!(foreign, GOLDEN);
+    let bytes = rebuild(|text| text.replacen(&format!("\"format\": \"{FORMAT}\""), "\"format\": \"another.app\"", 1));
+    assert_ne!(bytes, GOLDEN);
     assert!(matches!(
-        SceneFile::parse(&foreign),
+        SceneFile::parse(&bytes),
         Err(SceneFileError::WrongFormat { found, expected }) if found == "another.app" && expected == FORMAT
     ));
 }
 
 #[test]
 fn the_old_pivot_field_and_the_old_container_tags_are_unknown() {
-    let pivot = GOLDEN.replacen("\"pivot_local\"", "\"pivot\"", 1);
-    assert_ne!(pivot, GOLDEN, "the fixture must carry a pivot");
-    assert!(SceneFile::parse(&pivot).is_err(), "the old field name is not accepted");
+    let bytes = rebuild(|text| text.replacen("\"pivot_local\"", "\"pivot\"", 1));
+    assert_ne!(bytes, GOLDEN, "the fixture must carry a pivot");
+    assert!(SceneFile::parse(&bytes).is_err(), "the old field name is not accepted");
 
-    let assembly = GOLDEN.replacen("\"container\": {", "\"assembly\": {", 1);
-    assert_ne!(assembly, GOLDEN, "the fixture must carry a container");
-    assert!(SceneFile::parse(&assembly).is_err(), "the old container tag is not accepted");
+    let bytes = rebuild(|text| text.replacen("\"container\": {", "\"assembly\": {", 1));
+    assert_ne!(bytes, GOLDEN, "the fixture must carry a container");
+    assert!(SceneFile::parse(&bytes).is_err(), "the old container tag is not accepted");
 }
 
 #[test]
@@ -273,7 +443,7 @@ fn a_failed_write_leaves_the_previous_file_intact() {
     let target = dir.path().join("scene.z3l");
     let original = SceneFile::parse(GOLDEN).expect("the golden loads");
     original.write(&target).expect("first write");
-    let before = fs::read_to_string(&target).expect("read the saved file");
+    let before = fs::read(&target).expect("read the saved file");
 
     // A directory on the temporary path makes the write fail after the target already exists.
     fs::create_dir(dir.path().join("scene.z3l.tmp")).expect("create the blocking directory");
@@ -282,13 +452,15 @@ fn a_failed_write_leaves_the_previous_file_intact() {
     let error = SceneFile::new(replacement).write(&target).expect_err("the write must fail");
 
     assert!(matches!(error, SceneFileError::Write { .. }), "error was {error}");
-    assert_eq!(fs::read_to_string(&target).expect("read the old file"), before);
+    assert_eq!(fs::read(&target).expect("read the old file"), before);
 }
 
 #[test]
-fn a_saved_file_holds_only_the_envelope_and_the_document() {
+fn a_saved_file_holds_only_the_envelope_the_document_and_the_meshes() {
     let scene = SceneFile::parse(GOLDEN).expect("the golden loads");
-    let text = scene.to_json().expect("serialize");
+    let bytes = scene.to_bytes().expect("serialize");
+    let container = Container::parse(&bytes).expect("a container");
+    let text = String::from_utf8(container.scene().to_vec()).expect("UTF-8");
     let value: serde_json::Value = serde_json::from_str(&text).expect("valid JSON");
     let object = value.as_object().expect("the envelope is an object");
     let document =
@@ -303,6 +475,9 @@ fn a_saved_file_holds_only_the_envelope_and_the_document() {
             "unexpected top-level section `{key}`"
         );
     }
+    // A mesh lives in the container as an asset and never as a payload inside the document.
+    assert!(!text.contains("\"positions\""), "a baked mesh is not written inline");
+    assert_eq!(container.assets().len(), 1, "one mesh, one asset");
 }
 
 #[test]
@@ -313,17 +488,17 @@ fn a_file_above_the_size_limit_is_rejected_before_it_is_read() {
     file.set_len(MAX_SCENE_BYTES + 1).expect("extend sparsely");
 
     let error = SceneFile::read(&target).expect_err("an oversized file must be rejected");
-    assert!(matches!(error, SceneFileError::TooLarge { .. }), "error was {error}");
+    assert!(matches!(error, SceneFileError::TooLarge { path: Some(_), .. }), "error was {error}");
 }
 
 #[test]
 fn an_empty_scene_has_no_camera_or_light() {
     let mut document =
-        Project::new(Container::new(id(1), "Root", Placement::IDENTITY, Vec::new())).expect("an empty scene");
+        Project::new(TreeContainer::new(id(1), "Root", Placement::IDENTITY, Vec::new())).expect("an empty scene");
     document.set_active_camera(None).expect("no camera");
     let scene = SceneFile::new(document);
-    let text = scene.to_json().expect("serialize");
-    let again = SceneFile::parse(&text).expect("reload");
+    let bytes = scene.to_bytes().expect("serialize");
+    let again = SceneFile::parse(&bytes).expect("reload");
 
     assert_eq!(again.document().active_camera(), None);
     assert!(again.document().query(&NodeQuery::any().with_kind(StructuralKind::Camera)).is_empty());

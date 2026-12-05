@@ -60,7 +60,7 @@ pub(crate) fn box_mesh() -> Mesh {
 }
 
 pub(crate) fn sample_object(id: u64) -> Object {
-    Object::new(Id::new(id).expect("id"), format!("Object {id}"), Placement::IDENTITY, Geometry::Mesh(box_mesh()))
+    Object::new(Id::new(id).expect("id"), format!("Object {id}"), Placement::IDENTITY, Geometry::mesh(box_mesh()))
 }
 
 pub(crate) fn sample_rect(x: i64, y: i64, width: i64, height: i64) -> PanelRect {

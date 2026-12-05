@@ -17,7 +17,7 @@ use units::Length;
 
 use crate::profile;
 use crate::solid::{PlanBuilder, PlanStep, SolidPlan};
-use crate::{ParamError, build_cutout_tool};
+use crate::{CutterRadius, ParamError, build_cutout_tool, build_groove_tool, build_milling_cut};
 
 /// One effect an operation has on the panel body.
 ///
@@ -65,13 +65,15 @@ impl CompiledMachining {
 /// capabilities first, so a record whose anchor the kind does not accept is refused before any
 /// tool is built.
 pub struct CompileMachining<'a> {
+    panel: &'a Panel,
     geometry: &'a PanelGeometry,
+    cutter: CutterRadius<'a>,
 }
 
 impl<'a> CompileMachining<'a> {
-    /// Compiles against one resolved panel geometry.
-    pub const fn new(geometry: &'a PanelGeometry) -> Self {
-        Self { geometry }
+    /// Compiles against one panel, its resolved geometry and the cutters the directory carries.
+    pub const fn new(panel: &'a Panel, geometry: &'a PanelGeometry, cutter: CutterRadius<'a>) -> Self {
+        Self { panel, geometry, cutter }
     }
 
     /// The staged effects of one record.
@@ -88,6 +90,33 @@ impl<'a> CompileMachining<'a> {
                     .ok_or(ParamError::MachiningAnchorUnsupported { machining: machining.id() })?;
                 vec![OpEffect::Subtract(build_cutout_tool(self.geometry, cutout, entry)?)]
             }
+            MachiningParams::Groove(groove) => {
+                let edge = machining
+                    .anchor()
+                    .as_edge()
+                    .ok_or(ParamError::MachiningAnchorUnsupported { machining: machining.id() })?;
+                vec![OpEffect::Subtract(build_groove_tool(self.panel, self.geometry, groove, edge)?)]
+            }
+            MachiningParams::Milling(milling) => {
+                machining
+                    .anchor()
+                    .as_face()
+                    .ok_or(ParamError::MachiningAnchorUnsupported { machining: machining.id() })?;
+                // A cutter the directory no longer carries leaves the record out of the body: the
+                // panel's diagnostic names it, and the numbers stay in the document (technology §4).
+                // The same silence answers a pass whose axis runs further inside the outline than its
+                // own radius: cutting it would free the band outside it, so the diagnostic says so.
+                match (self.cutter)(milling.cutter()) {
+                    Some(radius) => build_milling_cut(self.geometry, milling, radius)?
+                        .map(|band| vec![OpEffect::CutRegion(band)])
+                        .unwrap_or_default(),
+                    None => Vec::new(),
+                }
+            }
+            // A fastener row removes nothing: the fasteners are placed on the panel and their bores
+            // come from each fastener's own part document (ADR 0150). The record is kept in the
+            // panel's list so the card edits it and the order package counts it.
+            MachiningParams::Fasten(_) => Vec::new(),
         };
         Ok(CompiledMachining::new(descriptor.stage(), effects))
     }
@@ -121,8 +150,8 @@ impl PanelPlan {
     /// A bevel is a property of the panel body, not a machining record, but it is cut the same way:
     /// one difference step with a wedge tool after the core extrusion, so the analytic rectangle
     /// path, the core region, the cutouts and the other edges' attachments are untouched.
-    pub fn of_panel(panel: &Panel, geometry: &PanelGeometry) -> Result<Self, ParamError> {
-        let compiler = CompileMachining::new(geometry);
+    pub fn of_panel(panel: &Panel, geometry: &PanelGeometry, cutter: CutterRadius<'_>) -> Result<Self, ParamError> {
+        let compiler = CompileMachining::new(panel, geometry, cutter);
         let mut plan = Self::new(geometry);
         for machining in panel.machining() {
             plan.fold(compiler.compile(machining)?)?;
@@ -216,6 +245,7 @@ mod tests {
     use crate::{TOOL_OVERSHOOT_MM, extrusion_plan};
 
     use super::*;
+    use crate::NO_CUTTERS;
 
     fn panel_size() -> PanelNominalSize {
         PanelNominalSize::new(millimetres(700), millimetres(500)).expect("panel size")
@@ -285,7 +315,8 @@ mod tests {
         let panel = panel();
         let record =
             cutout_record(5, CutoutShape::Rectangle(rectangle(100, 100, 100, 50)), CutoutDepth::Through, FaceSide::A);
-        let compiled = CompileMachining::new(&geometry(&panel)).compile(&record).expect("compiled cutout");
+        let compiled =
+            CompileMachining::new(&panel, &geometry(&panel), NO_CUTTERS).compile(&record).expect("compiled cutout");
         assert_eq!(compiled.stage(), MachiningStage::Post);
         assert_eq!(compiled.effects().len(), 1);
         let [OpEffect::Subtract(tool)] = compiled.effects() else {
@@ -309,7 +340,9 @@ mod tests {
                 CutoutDepth::Through,
             )),
         );
-        let error = CompileMachining::new(&geometry(&panel)).compile(&record).expect_err("an edge cannot cut");
+        let error = CompileMachining::new(&panel, &geometry(&panel), NO_CUTTERS)
+            .compile(&record)
+            .expect_err("an edge cannot cut");
         assert!(matches!(error, ParamError::MachiningAnchorUnsupported { machining } if machining == record.id()));
     }
 
@@ -317,7 +350,7 @@ mod tests {
     fn a_panel_plan_folds_each_cutout_into_one_plan() {
         let panel =
             panel_with_cutout(CutoutShape::Rectangle(rectangle(100, 100, 100, 50)), CutoutDepth::Through, FaceSide::A);
-        let plan = PanelPlan::of_panel(&panel, &geometry(&panel)).expect("panel plan");
+        let plan = PanelPlan::of_panel(&panel, &geometry(&panel), NO_CUTTERS).expect("panel plan");
         assert_eq!(plan.steps().len(), 1);
         assert_eq!(plan.steps()[0].op(), BooleanOp::Difference);
         assert!(plan.attachments().is_empty());
@@ -370,7 +403,7 @@ mod tests {
     fn a_forty_five_degree_bevel_removes_the_wedge_and_keeps_the_nominal_size() {
         let panel = bevelled_panel(&[(RectEdge::Bottom, 45_000)]);
         let geometry = geometry(&panel);
-        let plan = PanelPlan::of_panel(&panel, &geometry).expect("panel plan");
+        let plan = PanelPlan::of_panel(&panel, &geometry, NO_CUTTERS).expect("panel plan");
         assert_eq!(plan.steps().len(), 1, "a bevel is one difference step");
         assert_eq!(plan.steps()[0].op(), BooleanOp::Difference);
 
@@ -387,7 +420,7 @@ mod tests {
     #[test]
     fn a_second_bevel_on_the_opposite_edge_accumulates() {
         let panel = bevelled_panel(&[(RectEdge::Bottom, 45_000), (RectEdge::Top, 45_000)]);
-        let plan = PanelPlan::of_panel(&panel, &geometry(&panel)).expect("panel plan");
+        let plan = PanelPlan::of_panel(&panel, &geometry(&panel), NO_CUTTERS).expect("panel plan");
         assert_eq!(plan.steps().len(), 2, "one step per bevel");
         // The two wedges are on opposite edges of a 50 mm wide panel and do not overlap.
         let expected = 100.0 * 50.0 * 18.0 - 2.0 * (18.0 * 18.0 / 2.0 * 100.0);
@@ -398,7 +431,7 @@ mod tests {
     #[test]
     fn a_bevel_cutter_is_the_wedge_across_its_edge() {
         let panel = bevelled_panel(&[(RectEdge::Bottom, 45_000)]);
-        let plan = PanelPlan::of_panel(&panel, &geometry(&panel)).expect("panel plan");
+        let plan = PanelPlan::of_panel(&panel, &geometry(&panel), NO_CUTTERS).expect("panel plan");
         let tool = plan.steps()[0].tool();
         assert!(tool.steps().is_empty(), "a bevel tool is one extrusion");
         let frame = tool.base().extrude().expect("an extrusion").frame();

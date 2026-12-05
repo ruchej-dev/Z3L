@@ -16,9 +16,9 @@ use std::collections::BTreeMap;
 use std::fs;
 
 use model::{
-    CameraLens, CameraNode, CameraProjection, ClassCode, Constructive, Container, CornerFeatureKind, CutoutDepth,
-    CutoutShape, EdgeBanding, EdgeBevel, EdgeId, EdgeRef, Envelope, FaceSide, Footprint, Geometry, Id, ItemId,
-    LightNode, LightSize, LightSpec, MaterialRef, Object, Panel, PanelNominalSize, PanelRect, Path, Placement,
+    Bounds, CameraLens, CameraNode, CameraProjection, ClassCode, Constructive, Container, CornerFeatureKind,
+    CutoutDepth, CutoutShape, EdgeBanding, EdgeBevel, EdgeId, EdgeRef, Envelope, FaceSide, Footprint, Geometry, Id,
+    ItemId, LightNode, LightSize, LightSpec, MaterialRef, Object, Panel, PanelNominalSize, PanelRect, Path, Placement,
     Primitive, Project,
 };
 use project::SceneFile;
@@ -65,6 +65,13 @@ fn scene() -> SceneFile {
     )
     .expect("a closed ring");
     let constructive = Constructive::extrude(closed.clone(), millimetres(18)).expect("an extrusion");
+    // A body whose outline carries a hole: the frame between two nested rings is one body, so the
+    // golden carries the `holes` key and the round trip keeps the opening open (G5).
+    let framing = Path::rectangle([millimetres(60), millimetres(60)], [millimetres(480), millimetres(280)])
+        .expect("an outer ring");
+    let opening = Path::rectangle([millimetres(160), millimetres(120)], [millimetres(380), millimetres(220)])
+        .expect("a hole ring");
+    let frame = Constructive::extrude_profile(framing, vec![opening], millimetres(18)).expect("a frame");
     let cutter_ring = Path::rectangle([millimetres(200), millimetres(100)], [millimetres(80), millimetres(80)])
         .expect("a cutting ring");
     let cutter = Constructive::extrude(cutter_ring, millimetres(40)).expect("a cutting body");
@@ -85,11 +92,42 @@ fn scene() -> SceneFile {
         vec![
             shelf.into(),
             Object::new(id(3), "Top", Placement::IDENTITY, Geometry::Constructive(constructive.clone())).into(),
+            // A body whose outline carries a hole stands beside a plain extrusion, so the golden
+            // writes the `holes` key on one node and none on the other (G5).
+            Object::new(id(14), "Frame", Placement::IDENTITY, Geometry::Constructive(frame)).into(),
             // A body that is the tool of a boolean step: the step names it and the golden carries the
             // reference, so a file written by this build is a file the next build loads.
             Object::new(id(11), "Cutter", Placement::IDENTITY, Geometry::Constructive(cutter)).into(),
             Object::new(id(4), "Sketch", Placement::IDENTITY, Geometry::Path(drawn)).into(),
             Object::new(id(10), "Union", Placement::IDENTITY, Geometry::Contours(contours)).into(),
+            // A baked mesh is written as an asset the container owns, so the golden carries one and
+            // two nodes that share it: the entry is stored once and both bodies draw it (K7).
+            Object::new(
+                id(16),
+                "Beam",
+                Placement::IDENTITY,
+                Geometry::mesh(
+                    model::Mesh::cuboid(
+                        [Length::ZERO, Length::ZERO, Length::ZERO],
+                        [millimetres(40), millimetres(20), millimetres(120)],
+                    )
+                    .expect("a beam"),
+                ),
+            )
+            .into(),
+            Object::new(
+                id(17),
+                "Beam mirror",
+                Placement::IDENTITY,
+                Geometry::mesh(
+                    model::Mesh::cuboid(
+                        [Length::ZERO, Length::ZERO, Length::ZERO],
+                        [millimetres(40), millimetres(20), millimetres(120)],
+                    )
+                    .expect("the same beam"),
+                ),
+            )
+            .into(),
             Object::new(
                 id(5),
                 "Ball",
@@ -121,6 +159,17 @@ fn scene() -> SceneFile {
             .expect("a window")
             .into(),
             drawer.into(),
+            // An instance of a catalogue record stores the record and the box it was measured at and
+            // nothing the record owns: the golden carries the reference and the fallback, and the
+            // parts inside it stay in the item's part document (ADR 0149).
+            model::Instance::new(
+                id(15),
+                "Hinge",
+                ItemId::new(2, 7).expect("a record"),
+                Placement::IDENTITY,
+                Some(Bounds::of_micrometres([0, 0, 0], [35_000, 60_000, 18_000]).expect("the recorded box")),
+            )
+            .into(),
         ],
     );
     let mut project = Project::new(root).expect("the scene is valid");
@@ -167,6 +216,22 @@ fn scene() -> SceneFile {
             FaceSide::A,
         )
         .expect("a cutout on the shelf");
+    // A fastener row is hardware on an end and removes nothing: the widest panel record the layout
+    // stores, so the golden proves the one kind that compiles to no cut.
+    project
+        .add_machining(
+            id(2),
+            model::MachiningAnchor::edge(EdgeRef::Rect { edge: EdgeId::new(1).expect("edge") }),
+            model::MachiningParams::Fasten(model::Fastening::new(
+                ItemId::new(21, 3).expect("a fastener"),
+                model::FastenSpan::Bounded {
+                    from: model::FastenEnd::Start,
+                    inset: millimetres(37),
+                    length: millimetres(200),
+                },
+            )),
+        )
+        .expect("a fastener row on the shelf");
     project
         .set_panel_bevel(
             id(2),
@@ -233,7 +298,7 @@ fn scene() -> SceneFile {
 #[test]
 #[ignore = "writes the checked-in golden; run it deliberately when the schema changes"]
 fn regenerate_the_golden_file() {
-    let text = scene().to_json().expect("the scene serializes");
+    let bytes = scene().to_bytes().expect("the scene serializes");
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden/scene.z3l");
-    fs::write(&path, text).expect("write the golden file");
+    fs::write(&path, bytes).expect("write the golden file");
 }

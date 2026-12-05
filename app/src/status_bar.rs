@@ -19,7 +19,7 @@
 //! Changes when: what the bar reports changes — not when a tool gains a gesture or a control, which
 //! belongs to the tool's own module or to the surface that now owns it.
 
-use catalog::Directory;
+use catalog::Catalogue;
 use eframe::egui;
 use model::{Geometry, Id, Node, Project};
 use scene::Projection;
@@ -41,6 +41,8 @@ struct StatusInfo {
     notice: Option<crate::settings_store::Notice>,
     /// The sentence a view that moved under no hand still owes the bar, if it owes one.
     fitted: Option<Message>,
+    /// How many nodes the last import made, while the bar still owes that sentence.
+    imported: Option<text::Counted>,
     /// The live contour edit: its segment count, whether it differs from the document and whether
     /// a corner drag follows the contour.
     contour: Option<(usize, bool, bool)>,
@@ -52,6 +54,8 @@ struct StatusInfo {
     measure: Option<(MeasureStage, Option<Length>)>,
     /// The armed niche: the cell's three sides, or the reason the pointer names none.
     void: Option<Result<[Length; 3], VoidRefusal>>,
+    /// The armed insertion: the record it would place, or `None` while the card has chosen none (O14).
+    insert: Option<Option<String>>,
     /// The row an evenly fill is laying: how many boards the second click would make (U125).
     row: Option<usize>,
     /// The armed area pull: what the next click takes, or the reason the pointer names no pullable area.
@@ -62,6 +66,9 @@ struct StatusInfo {
     grid: bool,
     /// What captured the pointer in the last frame, when a snapping tool owns it (U116).
     snap: Option<model::SnapKind>,
+    /// Whether the capture came from a body past the snap budget, which answered only what the eye
+    /// sees (U130).
+    snap_coarse: bool,
     mesh: Option<(MeshElement, usize)>,
     /// The navigation mode armed in the floating cluster, if any.
     navigation: Option<NavigationMode>,
@@ -112,7 +119,7 @@ impl StatusSummary {
     /// no tree walk, no geometry solve and no second look at the document. The warning is the
     /// cheapest one to know — the editor's lock flag and a catalogue lookup; an outline that does not
     /// resolve needs the panel's geometry, which the inspector already computes.
-    fn of(project: &Project, directory: &Directory, selection: &[Id], locked: Option<Id>, lang: Lang) -> Self {
+    fn of(project: &Project, directory: &Catalogue, selection: &[Id], locked: Option<Id>, lang: Lang) -> Self {
         if selection.is_empty() {
             return Self::default();
         }
@@ -170,6 +177,9 @@ impl StatusSummary {
             }
             Node::Camera(_) => summary.kind = Some(Message::ToolCamera.text(lang).to_owned()),
             Node::Light(_) => summary.kind = Some(Message::ToolLight.text(lang).to_owned()),
+            // An instance is a bought record: the row says what it is and the catalogue window is
+            // where its own numbers live (ADR 0149).
+            Node::Instance(_) => summary.kind = Some(Message::TreeBadgeInstance.text(lang).to_owned()),
         }
         summary
     }
@@ -200,7 +210,7 @@ impl StatusSummary {
 /// Every check is a flag or a catalogue lookup, so the frame path stays free of derived geometry.
 /// A missing edge material or an unresolved outline is a panel diagnostic: it needs the resolved
 /// panel, which the inspector computes for its own section and the bar does not repeat per frame.
-fn warning_of(directory: &Directory, node: &Node, locked: Option<Id>, lang: Lang) -> Option<StatusWarning> {
+fn warning_of(directory: &Catalogue, node: &Node, locked: Option<Id>, lang: Lang) -> Option<StatusWarning> {
     if locked == Some(node.id()) {
         return Some(StatusWarning {
             text: Message::LockedStatus.with(lang, [node.name()]),
@@ -256,6 +266,11 @@ fn status_command_ui(ui: &mut egui::Ui, info: &StatusInfo, center: f32) {
         // A workspace that fell back to its defaults is a fact, not a failure: it uses the quiet
         // text colour and keeps the rest of the bar usable.
         hint(ui, &notice.text(lang), center);
+        theme::divider(ui);
+    } else if let Some(landed) = info.imported {
+        // What a file made is a fact about the last few seconds, said once and then gone: the count
+        // agrees with the number, and what the import left behind is in the log (K9).
+        hint(ui, &landed.text(lang), center);
         theme::divider(ui);
     } else if let Some(sentence) = info.fitted {
         // A camera that moved with no hand on it says why (X119, X120). The fit is a fact of the last
@@ -325,6 +340,16 @@ fn status_command_ui(ui: &mut egui::Ui, info: &StatusInfo, center: f32) {
         // The niche is a read with no step and no button: the left zone says what to point at and
         // the centre zone names the space, so the two never compete for the row (ADR 0118).
         hint(ui, Message::VoidHint.text(lang), center);
+        return;
+    }
+    if let Some(record) = &info.insert {
+        // The insertion is one step: the record is chosen on the card and the click hangs it, so the
+        // left zone names the record in hand — or says the card still waits for one (O14).
+        ui.label(match record {
+            Some(name) => Message::InsertStatus.with(lang, [name.as_str()]),
+            None => Message::InsertNothingToPlace.text(lang).to_owned(),
+        });
+        hint(ui, Message::InsertRecordHint.text(lang), center);
         return;
     }
     if let Some(mode) = info.navigation {
@@ -568,7 +593,12 @@ fn status_right_ui(ui: &mut egui::Ui, info: &StatusInfo) {
     let lang = ui::language(ui.ctx());
     // The readout names the kind while a snap holds the pointer and the grid's own step while none
     // does: a capture nobody can name is a jump nobody can explain (U115, U116).
+    // A capture that came from a body past the budget says so in the same readout: the places the
+    // program did not offer are the ones the maker must know it did not offer (U130).
     let (snap_line, snap_ink) = match info.snap {
+        Some(kind) if info.snap_coarse => {
+            (Message::SnapCoarseCaptured.with(lang, [ui::snap::word(kind).text(lang)]), theme::text(ui))
+        }
         Some(kind) => (Message::SnapCaptured.with(lang, [ui::snap::word(kind).text(lang)]), theme::text(ui)),
         None => (
             Message::SnapTenMillimetres.text(lang).to_owned(),
@@ -576,6 +606,7 @@ fn status_right_ui(ui: &mut egui::Ui, info: &StatusInfo) {
         ),
     };
     ui.label(egui::RichText::new(snap_line).color(snap_ink)).on_hover_text(match info.snap {
+        Some(_) if info.snap_coarse => Message::SnapCoarseHint.text(lang),
         Some(kind) => ui::snap::hint(kind).text(lang),
         None => Message::ShortcutGrid.text(lang),
     });
@@ -632,6 +663,7 @@ impl Document {
             error: self.last_error.clone(),
             notice: notice.cloned(),
             fitted: self.fit_sentence(),
+            imported: self.import_sentence(),
             contour: self
                 .editor
                 .contour_edit()
@@ -645,6 +677,16 @@ impl Document {
             void: self.editor.void_armed().then(|| {
                 self.editor.void().size().ok_or_else(|| self.editor.void().refusal().unwrap_or(VoidRefusal::Outside))
             }),
+            // The record in hand, named the way the directory names it; an id the directory lost
+            // reads as the id, because that is the only word left for it (ADR 0149).
+            insert: self.editor.insert_arm().map(|arm| {
+                arm.item.map(|item| {
+                    self.session
+                        .catalogue()
+                        .item(item)
+                        .map_or_else(|| item.to_string(), |record| record.name().to_owned())
+                })
+            }),
             // The row's count is the model's answer, not a second measurement: the bar names what the
             // second click would make (U125).
             row: self.fill_gizmo.row().and_then(|row| row.plan.as_ref().ok()).map(|plan| plan.count),
@@ -655,6 +697,7 @@ impl Document {
                 .snap_kind()
                 .or_else(|| self.measure_gizmo.snap_kind())
                 .or_else(|| self.points_gizmo.snap_kind()),
+            snap_coarse: self.measure_gizmo.snap_coarse() || self.points_gizmo.snap_coarse(),
             mesh: self.editor.mesh_edit().map(|edit| {
                 let count = match edit.element() {
                     MeshElement::Vertex => edit.vertices().len(),
@@ -663,7 +706,7 @@ impl Document {
                 (edit.element(), count)
             }),
             navigation,
-            summary: StatusSummary::of(project, self.session.directory(), selection, locked, lang),
+            summary: StatusSummary::of(project, self.session.catalogue(), selection, locked, lang),
             projection: self.projection(),
             rebuilding,
         }
@@ -686,16 +729,19 @@ mod tests {
             error: None,
             notice: None,
             fitted: None,
+            imported: None,
             contour: None,
             drawing: None,
             preview_error: None,
             measure: None,
             void: None,
+            insert: None,
             row: None,
             area: None,
             holding: false,
             grid: true,
             snap: None,
+            snap_coarse: false,
             mesh: None,
             navigation: None,
             summary: StatusSummary::default(),
@@ -883,7 +929,7 @@ mod tests {
     fn the_summary_reads_only_the_resolved_selection() {
         let session = banded_session();
         let front = Id::new(2).expect("id");
-        let summary = StatusSummary::of(session.project(), session.directory(), &[front], None, Lang::En);
+        let summary = StatusSummary::of(session.project(), session.catalogue(), &[front], None, Lang::En);
         let line = summary.line(Lang::En).expect("a selected panel has context");
         assert_eq!(summary.count, 1);
         assert_eq!(summary.name.as_deref(), Some("Front"));
@@ -903,7 +949,7 @@ mod tests {
     fn a_multi_selection_reports_its_count_and_nothing_more() {
         let session = banded_session();
         let selection = [Id::new(2).expect("id"), Id::new(4).expect("id")];
-        let summary = StatusSummary::of(session.project(), session.directory(), &selection, None, Lang::En);
+        let summary = StatusSummary::of(session.project(), session.catalogue(), &selection, None, Lang::En);
         assert_eq!(summary.count, 2);
         assert_eq!(summary.line(Lang::En).as_deref(), Some("Selected: 2"));
         assert!(summary.name.is_none(), "no single name describes two nodes");
@@ -912,7 +958,7 @@ mod tests {
     #[test]
     fn an_empty_selection_has_no_context() {
         let session = banded_session();
-        let summary = StatusSummary::of(session.project(), session.directory(), &[], None, Lang::En);
+        let summary = StatusSummary::of(session.project(), session.catalogue(), &[], None, Lang::En);
         assert_eq!(summary, StatusSummary::default());
         assert_eq!(summary.line(Lang::En), None);
     }
@@ -921,13 +967,13 @@ mod tests {
     fn the_summary_warns_about_a_lock_before_a_missing_material() {
         let session = banded_session();
         let front = Id::new(2).expect("id");
-        let locked = StatusSummary::of(session.project(), session.directory(), &[front], Some(front), Lang::En);
+        let locked = StatusSummary::of(session.project(), session.catalogue(), &[front], Some(front), Lang::En);
         let warning = locked.warning.expect("a locked node warns");
         assert_eq!(warning.text, "Locked · Front");
         assert!(warning.hint.is_some(), "the chip says what unlocks it");
 
         let shelf = Id::new(4).expect("id");
-        let plain = StatusSummary::of(session.project(), session.directory(), &[shelf], None, Lang::En);
+        let plain = StatusSummary::of(session.project(), session.catalogue(), &[shelf], None, Lang::En);
         assert_eq!(plain.warning.expect("a panel without a material warns").text, "No panel material is assigned.");
 
         // The sample project's panels carry no catalogue material either, and an unlocked node with
@@ -1031,6 +1077,20 @@ mod tests {
             !texts.iter().any(|text| text.contains("Snap 10 mm")),
             "and it does not name the step as well: {texts:?}"
         );
+    }
+
+    #[test]
+    fn the_snap_readout_says_when_a_body_answered_only_what_the_eye_sees() {
+        // U130: a body past the budget offers the places the eye can see and keeps its box beside
+        // them, and the readout says which of the two the capture came from instead of going silent.
+        let ctx = context(Lang::En);
+        let info = StatusInfo { snap: Some(model::SnapKind::Vertex), snap_coarse: true, ..idle_status() };
+        let (output, _) = row_frame(&ctx, &info, 1024.0);
+        let texts = drawn_text(&output.shapes);
+        output.drop_without_applying_deltas();
+        let expected = Message::SnapCoarseCaptured.with(Lang::En, ["Corner"]);
+        assert!(texts.contains(&expected), "the readout says so: {texts:?}");
+        assert!(!texts.iter().any(|text| text == "Snap: Corner"), "and not as a plain capture: {texts:?}");
     }
 
     #[test]

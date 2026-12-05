@@ -23,7 +23,7 @@ use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver};
 
-use catalog::{Currency, Directory, Money, Starter};
+use catalog::{Catalogue, Currency, Money, Starter};
 use model::{Id, ItemId, PanelNominalSize, PanelRect};
 use serde_json::{Value, json};
 use units::Length;
@@ -298,26 +298,31 @@ pub fn sample_narrow_panel_nominal_size() -> PanelNominalSize {
 /// roubles a sheet, so every fixture that exports a package exercises the stock block and the money
 /// columns instead of an empty corner of the contract.
 #[allow(clippy::expect_used)]
-pub fn sample_catalog() -> Directory {
+pub fn sample_catalog() -> Catalogue {
     let millimetres = |value: i64| Length::from_micrometres(value * 1_000);
-    let sheet = Some((millimetres(2_800), millimetres(2_070)));
+    let sheet = (millimetres(2_800), millimetres(2_070));
     Starter::new()
-        .board(1, "Chipboard", "chipboard", sample_panel_thickness(), "white", sheet)
+        .board("chipboard", 1, "Chipboard", "chipboard", sample_panel_thickness())
+        .decor("white")
+        .in_sheet(sheet)
         .stocked("chipboard-18", Money::from_minor(320_000))
-        .banding(101, "PVC edge", "pvc", millimetres(2), millimetres(22), "white")
+        .banding(101, "PVC edge", "pvc", millimetres(2), millimetres(22))
+        .decor("white")
         .currency(Currency::new("RUB", 100).ok())
-        .directory()
+        .catalogue()
         .expect("the sample package is valid")
 }
 
 /// The starter package with a board of `board` thickness and an edge band of `band` by `width`.
 #[allow(clippy::expect_used)]
-pub fn sample_catalog_with(board: Length, band: Length, width: Length) -> Directory {
+pub fn sample_catalog_with(board: Length, band: Length, width: Length) -> Catalogue {
     Starter::new()
-        .board(1, "Thick board", "mdf", board, "white", None)
-        .banding(101, "Thick edge", "abs", band, width, "white")
+        .board("mdf", 1, "Thick board", "mdf", board)
+        .decor("white")
+        .banding(101, "Thick edge", "abs", band, width)
+        .decor("white")
         .currency(Currency::new("RUB", 100).ok())
-        .directory()
+        .catalogue()
         .expect("the fixture package is valid")
 }
 
@@ -326,21 +331,23 @@ pub fn sample_catalog_with(board: Length, band: Length, width: Length) -> Direct
 /// A test that needs a board other than the sample one asks for it here instead of building a
 /// catalogue of its own, so every fixture speaks the directory's language.
 #[allow(clippy::expect_used)]
-pub fn sample_catalog_with_thickness(thickness: Length) -> Directory {
+pub fn sample_catalog_with_thickness(thickness: Length) -> Catalogue {
     Starter::new()
-        .board(1, "Thin board", "mdf", thickness, "white", None)
+        .board("mdf", 1, "Thin board", "mdf", thickness)
+        .decor("white")
         .currency(Currency::new("RUB", 100).ok())
-        .directory()
+        .catalogue()
         .expect("the fixture package is valid")
 }
 
 /// The starter package with one edge band of `thickness` and `width`, and no board.
 #[allow(clippy::expect_used)]
-pub fn sample_catalog_with_band(thickness: Length, width: Length) -> Directory {
+pub fn sample_catalog_with_band(thickness: Length, width: Length) -> Catalogue {
     Starter::new()
-        .banding(101, "Thick edge", "abs", thickness, width, "white")
+        .banding(101, "Thick edge", "abs", thickness, width)
+        .decor("white")
         .currency(Currency::new("RUB", 100).ok())
-        .directory()
+        .catalogue()
         .expect("the fixture package is valid")
 }
 

@@ -25,8 +25,6 @@ use units::Length;
 pub enum AreaRefusal {
     /// The point falls outside every area of the drawing.
     Outside,
-    /// The area under the pointer has a hole, and a body carries one ring yet.
-    Hole,
 }
 
 impl AreaRefusal {
@@ -34,7 +32,6 @@ impl AreaRefusal {
     pub const fn words(self) -> Message {
         match self {
             Self::Outside => Message::AreaOutside,
-            Self::Hole => Message::AreaHole,
         }
     }
 }
@@ -71,10 +68,10 @@ impl Area {
 
     /// Reads the area under `point` in `object`'s own plane, and says whether the value changed.
     ///
-    /// A point that falls in a face with a hole still answers that face: the maker sees what the
-    /// pointer rests on, and the sentence says why the pull is refused. A drawing that is not a
-    /// contour set, or whose areas the geometry layer refuses, leaves the atom empty rather than
-    /// guessing.
+    /// A point inside a face answers that face however many holes the face leaves: the outer ring
+    /// and its holes are one body's outline, so the frame between two nested rings is as pullable as
+    /// the opening inside it (G5). A drawing that is not a contour set, or whose areas the geometry
+    /// layer refuses, leaves the atom empty rather than guessing.
     pub fn measure(&mut self, project: &Project, object: Id, point: [Length; 2]) -> bool {
         let revision = project.revision().get();
         if let Some(measured) = &self.measured
@@ -89,7 +86,6 @@ impl Area {
         let area = match self.cached.as_ref().filter(|(id, _, _)| *id == object) {
             None => return self.clear(),
             Some((_, _, areas)) => match areas.iter().find(|area| area.contains(local)) {
-                Some(face) if !face.holes().is_empty() => Err(AreaRefusal::Hole),
                 Some(face) => Ok(face.clone()),
                 None => Err(AreaRefusal::Outside),
             },
@@ -177,11 +173,14 @@ mod tests {
         let mut area = Area::new();
 
         assert!(area.measure(&project, set, at(5, 5)), "the frame is measured");
-        assert_eq!(area.refusal(), Some(AreaRefusal::Hole), "the frame carries the opening as a hole");
-        assert!(area.region().is_none(), "a hole is not a pullable area yet");
+        assert_eq!(area.refusal(), None, "a face with a hole is a pullable area");
+        let frame = area.region().expect("the frame");
+        assert_eq!(frame.holes().len(), 1, "the frame carries the opening as its hole");
+        assert!((frame.area() - 4_200.0).abs() < 1.0e-6, "the material of the frame, hole taken out");
 
         assert!(area.measure(&project, set, at(40, 20)), "the opening is another area");
         assert_eq!(area.refusal(), None);
+        assert!(area.region().expect("the opening").holes().is_empty(), "the opening is a face on its own");
         assert!((area.region().expect("the opening").area() - 800.0).abs() < 1.0e-6);
 
         assert!(area.measure(&project, set, at(300, 300)), "a point outside every ring");
@@ -217,7 +216,8 @@ mod tests {
         assert!(area.measure(&project, first, at(5, 5)), "the plain drawing is one area");
         assert_eq!(area.refusal(), None);
         assert!(area.measure(&project, second, at(5, 5)), "the nested drawing answers the frame");
-        assert_eq!(area.refusal(), Some(AreaRefusal::Hole));
+        assert_eq!(area.refusal(), None);
+        assert_eq!(area.region().expect("the frame").holes().len(), 1, "the second drawing's frame, not the first's");
         assert_eq!(area.object(), Some(second));
 
         // A moved drawing keeps its faces: they are drawn in its own plane, so the pointer's point is
@@ -229,7 +229,8 @@ mod tests {
             )
             .expect("the drawing moves");
         assert!(area.measure(&project, second, at(5, 5)), "a new revision is measured again");
-        assert_eq!(area.refusal(), Some(AreaRefusal::Hole), "the areas did not move with the node");
+        assert_eq!(area.refusal(), None, "the areas did not move with the node");
+        assert_eq!(area.region().expect("the frame").holes().len(), 1);
     }
 
     #[test]

@@ -15,6 +15,9 @@ use crate::slug::MAX_SLUG_CHARS;
 /// (`docs/domain/nomenclature.md` §16).
 #[derive(Clone, Debug, PartialEq, Eq, Error)]
 pub enum CatalogError {
+    /// A part reference that is not a file inside its package (`§8`).
+    #[error(transparent)]
+    Part(Box<crate::part::PartError>),
     /// A row with an empty name, label or slug.
     #[error("`{row}` is empty; a row that names itself must have one")]
     Empty {
@@ -99,6 +102,142 @@ pub enum CatalogError {
         /// The property row's slug.
         slug: String,
     },
+    /// A unit whose scale is zero, so nothing converts to the base with it.
+    #[error("unit `{slug}` scales by zero, so no value reaches its quantity's base")]
+    UnitScale {
+        /// The unit row's slug.
+        slug: String,
+    },
+    /// A unit asking a field for more decimals than a field may show.
+    #[error("unit `{slug}` asks for {decimals} decimals; the limit is {limit}")]
+    TooManyDecimals {
+        /// The unit row's slug.
+        slug: String,
+        /// How many it asks for.
+        decimals: u8,
+        /// How many a field may show.
+        limit: u8,
+    },
+    /// A set that names no property.
+    #[error("set `{slug}` names no property; a set exists to name some")]
+    EmptySet {
+        /// The set row's slug.
+        slug: String,
+    },
+    /// A set naming one property twice.
+    #[error("set `{slug}` names property `{property}` twice; a set holds one entry per property")]
+    DuplicateSetProperty {
+        /// The set row's slug.
+        slug: String,
+        /// The property it names twice.
+        property: PropertyCode,
+    },
+    /// A kind citing a set no connected package declares.
+    #[error("kind `{kind}` cites set `{slug}`, which no connected package declares")]
+    UnknownSet {
+        /// The kind row.
+        kind: KindCode,
+        /// The set's slug, as the package wrote it.
+        slug: String,
+    },
+    /// A set entry naming a property no package declares.
+    #[error("set `{set}` names property `{property}`, which no connected package declares")]
+    UnknownSetProperty {
+        /// The set row.
+        set: crate::set::SetCode,
+        /// The property row.
+        property: PropertyCode,
+    },
+    /// A set default that does not fit its property row.
+    #[error("set `{set}`, property `{property}`: the default is refused because {reason}")]
+    SetDefault {
+        /// The set row.
+        set: crate::set::SetCode,
+        /// The property row.
+        property: PropertyCode,
+        /// What is wrong with the default, in the words the row supplies.
+        reason: String,
+    },
+    /// A folder whose parent no connected package declares.
+    #[error("folder `{folder}` sits under `{parent}`, which no connected package declares")]
+    UnknownFolderParent {
+        /// The folder row.
+        folder: crate::folder::FolderCode,
+        /// The parent it names.
+        parent: crate::folder::FolderCode,
+    },
+    /// A folder chain that returns to a folder it already held.
+    #[error("folder `{folder}` is its own ancestor; the folder tree has a cycle")]
+    FolderCycle {
+        /// The folder the walk started from.
+        folder: crate::folder::FolderCode,
+    },
+    /// A folder chain deeper than the tree allows.
+    #[error("folder `{folder}` sits deeper than {limit} levels; the folder tree is bounded")]
+    FolderTooDeep {
+        /// The folder the walk started from.
+        folder: crate::folder::FolderCode,
+        /// The limit it passed.
+        limit: u16,
+    },
+    /// A record filed in a folder no connected package declares.
+    #[error("item `{item}` is filed in folder `{folder}`, which no connected package declares")]
+    UnknownItemFolder {
+        /// The item.
+        item: ItemId,
+        /// The folder it names.
+        folder: crate::folder::FolderCode,
+    },
+    /// A record filed in a folder its file names by slug, which none declares.
+    #[error("item `{item}` is filed in folder `{slug}`, which no connected package declares")]
+    UnknownFolderSlug {
+        /// The item.
+        item: ItemId,
+        /// The slug its file wrote.
+        slug: String,
+    },
+    /// A record measured in a unit its file names by slug, which none declares.
+    #[error("item `{item}` is measured in `{slug}`, which no connected package declares")]
+    UnknownUnitSlug {
+        /// The item.
+        item: ItemId,
+        /// The slug its file wrote.
+        slug: String,
+    },
+    /// A property measured in a unit no connected package declares.
+    #[error("property `{property}` is measured in `{unit}`, which no connected package declares")]
+    UnknownUnit {
+        /// The property row.
+        property: PropertyCode,
+        /// The unit's slug.
+        unit: String,
+    },
+    /// A record naming a unit no connected package declares.
+    #[error("item `{item}` is measured in `{unit}`, which no connected package declares")]
+    UnknownItemUnit {
+        /// The item.
+        item: ItemId,
+        /// The unit's slug, as the package wrote it.
+        unit: String,
+    },
+    /// A record whose unit measures what its kind's price is not read in.
+    #[error(
+        "item `{item}` is measured in `{unit}`, and its kind `{kind}` is priced per metre: a length unit and a priced length go together"
+    )]
+    UnitPriceDisagreement {
+        /// The item.
+        item: ItemId,
+        /// The kind row.
+        kind: KindCode,
+        /// The unit's slug.
+        unit: String,
+    },
+    /// A file whose path is absolute, leaves its package or is empty.
+    #[error("`{path}` is not a path inside a package: write it relative to the package's root")]
+    AssetPath {
+        /// The path that was refused.
+        path: String,
+    },
     /// An item names a kind the connected packages do not declare.
     #[error("item `{item}` is of kind `{kind}`, which no connected package declares")]
     UnknownKind {
@@ -106,6 +245,16 @@ pub enum CatalogError {
         item: ItemId,
         /// The kind it names.
         kind: KindCode,
+    },
+    /// An item carries a class the semantic registry does not assign.
+    #[error(
+        "item `{item}` is classed `{class}`, which this build's registry does not assign; the rows are `docs/domain/classes.md`"
+    )]
+    UnknownClass {
+        /// The item.
+        item: ItemId,
+        /// The class it names.
+        class: model::ClassCode,
     },
     /// An item carries a property the registries do not declare.
     #[error("item `{item}` carries property `{property}`, which no connected package declares")]
@@ -286,5 +435,265 @@ pub enum CatalogError {
     Date {
         /// The date as it was written.
         text: String,
+    },
+    /// A rule table id is claimed twice.
+    #[error("rule table `{id}` is declared twice; a table has one id")]
+    DuplicateRule {
+        /// The id both tables wrote.
+        id: String,
+    },
+    /// Two tables answer one rule for one owner, so the chain cannot pick.
+    #[error("two rule tables answer `{rule}` for {owner}; one rule has one table per owner")]
+    RuleOwnerClaimed {
+        /// The rule both tables answer.
+        rule: String,
+        /// The owner they share, in the words a person reads.
+        owner: String,
+    },
+    /// A rule table declares no axis.
+    #[error("rule table `{table}` declares no axis; a table is a lookup over at least one quantity")]
+    RuleAxes {
+        /// The table.
+        table: String,
+    },
+    /// A rule table declares more axes than a lookup may have.
+    #[error("rule table `{table}` declares {count} axes; the limit is {limit}")]
+    RuleTooManyAxes {
+        /// The table.
+        table: String,
+        /// How many axes it declared.
+        count: usize,
+        /// The limit.
+        limit: usize,
+    },
+    /// Two axes of one table share a key.
+    #[error("rule table `{table}` names axis `{axis}` twice; a table has one row per quantity")]
+    RuleDuplicateAxis {
+        /// The table.
+        table: String,
+        /// The key both axes wrote.
+        axis: String,
+    },
+    /// An axis whose declared domain cannot be read.
+    #[error("rule table `{table}`, axis `{axis}`: {reason}")]
+    RuleAxis {
+        /// The table.
+        table: String,
+        /// The axis.
+        axis: String,
+        /// What is wrong with it, in one sentence.
+        reason: String,
+    },
+    /// A rule table declares no result field.
+    #[error("rule table `{table}` declares no result; a cell has to answer something")]
+    RuleFields {
+        /// The table.
+        table: String,
+    },
+    /// A rule table declares more result fields than a cell may carry.
+    #[error("rule table `{table}` declares {count} results; the limit is {limit}")]
+    RuleTooManyFields {
+        /// The table.
+        table: String,
+        /// How many results it declared.
+        count: usize,
+        /// The limit.
+        limit: usize,
+    },
+    /// Two result fields of one table share a key.
+    #[error("rule table `{table}` names result `{field}` twice; a cell answers one value per result")]
+    RuleDuplicateField {
+        /// The table.
+        table: String,
+        /// The key both fields wrote.
+        field: String,
+    },
+    /// A result field's declaration contradicts its own type.
+    #[error("rule table `{table}`, result `{field}`: {reason}")]
+    RuleField {
+        /// The table.
+        table: String,
+        /// The result field.
+        field: String,
+        /// What is wrong with it, in one sentence.
+        reason: String,
+    },
+    /// A rule table declares no cell.
+    #[error("rule table `{table}` declares no cell; a lookup needs one answer per combination")]
+    RuleCells {
+        /// The table.
+        table: String,
+    },
+    /// A rule table declares more cells than a lookup may hold.
+    #[error("rule table `{table}` declares {count} cells; the limit is {limit}")]
+    RuleTooManyCells {
+        /// The table.
+        table: String,
+        /// How many cells it declared.
+        count: usize,
+        /// The limit.
+        limit: usize,
+    },
+    /// A cell's key list does not match the table's axes.
+    #[error("rule table `{table}`, cell {cell}: it names {keys} keys for {axes} axes")]
+    RuleKeyCount {
+        /// The table.
+        table: String,
+        /// The cell's number in the file, one-based.
+        cell: usize,
+        /// How many keys it names.
+        keys: usize,
+        /// How many axes the table declares.
+        axes: usize,
+    },
+    /// A cell key names a value its axis does not hold.
+    #[error("rule table `{table}`, axis `{axis}`: `{value}` is not one of its values")]
+    RuleKeyOutside {
+        /// The table.
+        table: String,
+        /// The axis.
+        axis: String,
+        /// The value the cell wrote.
+        value: String,
+    },
+    /// A cell key covers no value at all.
+    #[error("rule table `{table}`, axis `{axis}`: a span has to cover at least one value")]
+    RuleKeyEmpty {
+        /// The table.
+        table: String,
+        /// The axis.
+        axis: String,
+    },
+    /// A combination no cell answers.
+    #[error(
+        "rule table `{table}` leaves {axis} = {value} uncovered; every combination of its axes has to be in one cell"
+    )]
+    RuleUncovered {
+        /// The table.
+        table: String,
+        /// The axis the gap starts on.
+        axis: String,
+        /// The value nothing answers.
+        value: String,
+    },
+    /// Two cells claim one combination.
+    #[error("rule table `{table}`: two cells claim {axis} = {value}; one combination has one answer")]
+    RuleOverlap {
+        /// The table.
+        table: String,
+        /// The axis the overlap starts on.
+        axis: String,
+        /// The value both cells claim.
+        value: String,
+    },
+    /// A cell names a result the table does not declare.
+    #[error("rule table `{table}`, cell {cell}: `{field}` is not one of its results")]
+    RuleUnknownField {
+        /// The table.
+        table: String,
+        /// The cell's number in the file, one-based.
+        cell: usize,
+        /// The result key the cell wrote.
+        field: String,
+    },
+    /// A cell omits a result its table requires.
+    #[error("rule table `{table}`, cell {cell}: it does not answer `{field}`, which the table requires")]
+    RuleMissingField {
+        /// The table.
+        table: String,
+        /// The cell's number in the file, one-based.
+        cell: usize,
+        /// The result it omits.
+        field: String,
+    },
+    /// A cell's value is not of its result's type.
+    #[error("rule table `{table}`, result `{field}`: {reason}")]
+    RuleValue {
+        /// The table.
+        table: String,
+        /// The result field.
+        field: String,
+        /// Why the value cannot be one, in one sentence.
+        reason: String,
+    },
+    /// A cell names a record the connected packages do not carry.
+    #[error("rule table `{table}`, result `{field}`: item `{item}` is not one of the connected packages' records")]
+    RuleUnknownItem {
+        /// The table.
+        table: String,
+        /// The result field.
+        field: String,
+        /// The record it names.
+        item: ItemId,
+    },
+    /// A rule table belongs to a record the connected packages do not carry.
+    #[error("rule table `{table}` belongs to item `{item}`, which is not one of the connected packages' records")]
+    RuleUnknownOwner {
+        /// The table.
+        table: String,
+        /// The record it belongs to.
+        item: ItemId,
+    },
+    /// A slug result is outside the closed list its field declares.
+    #[error("rule table `{table}`, result `{field}`: `{slug}` is not one of its values")]
+    RuleUnknownSlug {
+        /// The table.
+        table: String,
+        /// The result field.
+        field: String,
+        /// The slug the cell wrote.
+        slug: String,
+    },
+    /// An application names an axis the table does not have.
+    #[error("rule table `{table}` has no axis `{axis}`")]
+    RuleNoAxis {
+        /// The table.
+        table: String,
+        /// The axis it was asked about.
+        axis: String,
+    },
+    /// An application leaves an axis without a value.
+    #[error("rule table `{table}` needs a value for axis `{axis}`")]
+    RuleAxisMissing {
+        /// The table.
+        table: String,
+        /// The axis it was not given.
+        axis: String,
+    },
+    /// An application's value is outside its axis.
+    #[error("rule table `{table}`, axis `{axis}`: `{value}` is not one of its values")]
+    RuleOutside {
+        /// The table.
+        table: String,
+        /// The axis.
+        axis: String,
+        /// The value it was given.
+        value: String,
+    },
+    /// An application's combination no cell answers.
+    #[error("rule table `{table}` answers nothing for the combination it was asked")]
+    RuleUnanswered {
+        /// The table.
+        table: String,
+    },
+    /// A table of a family that derives a row omits the result that family must answer.
+    #[error("rule table `{table}` is {family} and does not answer `{field}`")]
+    RuleFamilyField {
+        /// The table.
+        table: String,
+        /// The family, in the words a sentence uses.
+        family: &'static str,
+        /// The result the family requires.
+        field: String,
+    },
+    /// A table of a family that derives a row is not keyed by the axis the derivation knows.
+    #[error("rule table `{table}` is {family} and has no `{axis}` axis")]
+    RuleFamilyAxis {
+        /// The table.
+        table: String,
+        /// The family, in the words a sentence uses.
+        family: &'static str,
+        /// The axis the family requires.
+        axis: String,
     },
 }

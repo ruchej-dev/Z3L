@@ -158,6 +158,15 @@ pub(crate) fn profile_of_document_contour(contour: &model::Contour) -> Result<Pr
     profile_of_region(&region_of_document_contour(contour)?)
 }
 
+/// The kernel profile of a body's stored outline: the outer ring and its holes, sampled together.
+///
+/// One region for the whole outline is what keeps a hole exactly where the document put it: the
+/// rings are validated and stored together, so the profile a cap is cut from and the profile the
+/// kernel sweeps are the same shape, hole included (G5).
+pub(crate) fn profile_of_document_outline(constructive: &model::Constructive) -> Result<Profile, ParamError> {
+    profile_of_region(&constructive.profile_region()?)
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::expect_used)]

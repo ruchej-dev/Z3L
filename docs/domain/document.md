@@ -1,13 +1,13 @@
 # Scene document
 
-Status: domain specification. This document describes the scene file: what it stores, what it does not store, how a scene is loaded, how it behaves when a material or an instance is missing and which diagnostics it shows. Panel geometry and directory structure are not duplicated here.
+Status: domain specification. This document describes the scene file: what it stores, what it does not store, how a scene is loaded, how it behaves when a material or an instance is missing and which diagnostics it shows. Panel geometry and catalogue structure are not duplicated here.
 
 Related documents:
 
 - [Scene file](scene-file.md) — the envelope that holds the document on disk.
 - [Geometry objects](geometry.md) — objects with a baked mesh, a parametric primitive or a feature history.
 - [Panels and edge banding](panels.md) — panel, its dimensions, banding and commands.
-- [Nomenclature directory](nomenclature.md) — items, kinds, properties, families, packages and part documents.
+- [Nomenclature catalogue](nomenclature.md) — items, kinds, properties, families, packages and part documents.
 - [Processing and rules](technology.md) — machining, tools, placement rules and derived holes.
 
 Related decisions: [0005](../decisions/0005-material-catalogue.md),
@@ -26,11 +26,11 @@ Related decisions: [0005](../decisions/0005-material-catalogue.md),
 ## 1. Terms
 
 - **Document** (scene) — a saved Z3L project: node tree, panels, their placements, properties, machining and material references.
-- **Directory** — the workshop's external directory of nomenclature; it is not part of the scene file.
-- **Instance** — a node that stands for a directory item; its placement is document data, its contents
+- **Catalogue** — the workshop's external catalogue of nomenclature; it is not part of the scene file.
+- **Instance** — a node that stands for a catalogue item; its placement is document data, its contents
   are derived from the item's part document.
 - **Fallback** — the last known value stored in the scene in case a material or an item disappears from
-  the directory.
+  the catalogue.
 - **Diagnostic** — a computed panel or scene state that is not stored as data.
 - **Revision** — a monotonic document change counter.
 - **Schema version** — the version of the scene file format.
@@ -149,22 +149,24 @@ orthographic ([ADR 0049](../decisions/0049-the-viewport-toggles-its-own-projecti
 
 ### 2.3. Catalogue instances
 
-A node may be an **instance** of a directory item: a hinge, a runner, a handle, a fastener, a facade
-([Nomenclature directory](nomenclature.md) §9). The node stores the item's `ItemId`, its own
+A node may be an **instance** of a catalogue item: a hinge, a runner, a handle, a fastener, a facade
+([Nomenclature catalogue](nomenclature.md) §9). The node stores the item's `ItemId`, its own
 placement and pivot, its own properties and any machining a person added to it. The item's contents —
 geometry, anchors, drilling objects and the fasteners nested inside them — are derived from the item's
 part document and are not stored. An instance is one object for picking, for the selection and for the
 gizmos; its internals cannot be renamed or deleted one by one.
 
-`catalogue.detach` replaces the link with ordinary nodes in one undo entry: the detached subtree keeps
-the geometry it had and stops following the item. An instance whose item or part document is absent
-stays in the document, draws a placeholder of the item's recorded bounds and reports a diagnostic
-(§5.4). The dependency graph a part document may form is acyclic; the rule and its guards are in
-[Nomenclature directory](nomenclature.md) §9.2.
+`catalogue.insert` places one instance of a record in one undo entry: the node names the item, takes
+the item's name and keeps the box the record was measured at as its placeholder, and nothing the item
+owns is copied. `catalogue.detach` replaces the link with ordinary nodes in one undo entry: the
+detached subtree keeps the geometry it had and stops following the item. An instance whose item or
+part document is absent stays in the document, draws a placeholder of the item's recorded bounds and
+reports a diagnostic (§5.4). The dependency graph a part document may form is acyclic; the rule and
+its guards are in [Nomenclature catalogue](nomenclature.md) §9.2.
 
 ## 3. What the scene file does not store
 
-- the directory of nomenclature and the part documents it carries: a node stores the item id, never the
+- the catalogue of nomenclature and the part documents it carries: a node stores the item id, never the
   item's contents;
 - meshes and other derived geometry; a constructive object stores its features, and the evaluated
   mesh is rebuilt on load;
@@ -183,7 +185,7 @@ stays in the document, draws a placeholder of the item's recorded bounds and rep
 ## 4. Scene loading
 
 1. Read the scene file.
-2. Read the directory snapshot (see [Nomenclature directory](nomenclature.md) §13).
+2. Read the catalogue snapshot (see [Nomenclature catalogue](nomenclature.md) §13).
 3. For each panel, read `material_id`. If it is `None`, use the fallback and mark `NoMaterial`; otherwise look it up in the catalogue.
 4. If the material is found: panel thickness = the material's nominal thickness; refresh `last_known_thickness`.
 5. If a present id is not found: thickness = `last_known_thickness`; mark `MissingMaterial` and the panel as a problem panel.
@@ -194,10 +196,10 @@ stays in the document, draws a placeholder of the item's recorded bounds and rep
 10. Compute machining diagnostics against the new core; do not reject the file for a fit problem.
 11. Rebuild the panel geometry and group.
 12. Build the scene and UI diagnostics.
-13. Resolve every instance through the directory: contents, anchors, drilling objects and the items
+13. Resolve every instance through the catalogue: contents, anchors, drilling objects and the items
     nested in them. A cycle, the depth limit or the part budget is a diagnostic, not a load error.
 14. Derive the holes of each panel from the resolved drilling objects and cache the result by
-    `(panel revision, instance placements, directory revision)`.
+    `(panel revision, instance placements, catalogue revision)`.
 
 Loading must not fail because a material is missing. A whole-file load error is acceptable only when the scene cannot be read or recovered.
 
@@ -232,7 +234,7 @@ If an edge-banding material is missing:
 
 ### 5.4. An instance whose item or part document is absent
 
-If an instance's item is absent from the directory, its part document is missing, or the file's hash
+If an instance's item is absent from the catalogue, its part document is missing, or the file's hash
 no longer matches the recorded one:
 
 - the node stays in the document with its placement, pivot and properties;
@@ -248,11 +250,12 @@ no longer matches the recorded one:
 - `panel.material.set` rejects an unknown material id or a non-positive resulting core. If the new thickness makes machining invalid, the command is accepted, data is not deleted, and the panel becomes a problem panel with a warning.
 - Changing an edge-banding material changes the profile and may change the core/overall size when the banding is included in the size. The nominal panel length and width are preserved. `panel.edge_banding.set` follows the same rule as a material change: unknown ids and a non-positive core are errors; machining that no longer fits is a diagnostic.
 - `panel.resize` is stricter: it rejects a change that would leave existing machining outside the new core.
-- Changing properties in the directory under the same id is applied on the next scene load or when a
-  new directory revision arrives.
-- A new directory revision is applied to a loaded scene without a restart: the snapshot is swapped at
-  a frame boundary, derived data — thickness, appearance, resolved instances, holes, diagnostics — is
-  recomputed and the undo history is untouched ([Nomenclature directory](nomenclature.md) §13).
+- Changing properties in the catalogue under the same id is applied on the next scene load or when a
+  new catalogue revision arrives.
+- A new catalogue revision is applied to a loaded scene without a restart: the snapshot is swapped at
+  a frame boundary, derived data — thickness, the render material it names, resolved instances, holes,
+  diagnostics — is recomputed and the undo history is untouched
+  ([Nomenclature catalogue](nomenclature.md) §13).
 
 ## 7. Diagnostics
 
@@ -269,7 +272,7 @@ Diagnostics are computed during loading/rebuild and are not stored as data:
 - `MissingItem(item)`, `MissingPart { item, path }`, `PartChanged { item }` — an instance that cannot
   be resolved (§5.4);
 - `CyclicPartReference(chain)`, `PartDepthExceeded(item)`, `PartBudgetExceeded(item)` — a part document
-  graph the resolve path refuses ([Nomenclature directory](nomenclature.md) §9.2);
+  graph the resolve path refuses ([Nomenclature catalogue](nomenclature.md) §9.2);
 - a hole that cannot be derived — a drilling object tangent to a face, grazing it, or larger than the
   panel ([Processing and rules](technology.md) §3).
 
@@ -323,7 +326,8 @@ At minimum:
 
 ## 11. Open questions
 
-1. Binary or compressed form of the scene file, once meshes make it large; the JSON envelope is
-   described in [Scene file](scene-file.md).
+1. Whether the scene file ever needs a compressed form; the container and its JSON envelope are
+   described in [Scene file](scene-file.md), and meshes already travel as assets beside the
+   document.
 2. How to synchronise the scene with a real database when the mock file is replaced by one.
 3. Whether the scene should store a snapshot of the material name for the card when the catalogue is unavailable.

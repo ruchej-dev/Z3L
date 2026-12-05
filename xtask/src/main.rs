@@ -1,6 +1,6 @@
 //! Z3L workspace tasks.
 //!
-//! Usage: `cargo xtask <layers|ui-rules|skills|plan|status|task|next|dashboard|ci>`
+//! Usage: `cargo xtask <layers|ui-rules|skills|plan|status|task|next|dashboard|ci|k3>`
 //!
 //! The crate rules below are the source of truth for architectural layering.
 //! They mirror `PROJECT.md`; a new crate must be registered in both places in
@@ -23,6 +23,7 @@ use std::process::{Command, Stdio};
 use state_contract::{Command as PlanCommand, Config, Global};
 
 mod inventory;
+mod k3;
 mod skills;
 mod ui_rules;
 
@@ -107,6 +108,9 @@ const CRATES: &[CrateRule] = &[
     CrateRule { name: "param", layer: 2, forbidden: UI_GPU_DEPS },
     CrateRule { name: "project", layer: 2, forbidden: UI_GPU_DEPS },
     CrateRule { name: "export", layer: 3, forbidden: UI_GPU_DEPS },
+    // The model reader beside the exporter: a foreign file becomes a `model::Mesh` and never a
+    // document, a kernel body or a window (H1).
+    CrateRule { name: "import", layer: 3, forbidden: UI_GPU_DEPS },
     CrateRule { name: "mesh", layer: 3, forbidden: UI_GPU_DEPS },
     CrateRule { name: "scene", layer: 4, forbidden: UI_GPU_DEPS },
     // The final render borrows the shell's device and draws the frame the viewport shows. It sits
@@ -440,6 +444,12 @@ static HOST: &[PlanCommand] = &[
         usage: "ci",
         summary: "run the whole gate: fmt, clippy, tests, layers, ui-rules, plan, docs, skills",
         run: |global, config, _| run_ci(global, config),
+    },
+    PlanCommand {
+        name: "k3",
+        usage: "k3 <words…> | k3 --titles [word] | k3 --page <title>",
+        summary: "search K3-Mebel's documentation, the prior art of our domain, from a corpus outside the tree",
+        run: |global, _, args| k3::run(global, args),
     },
 ];
 

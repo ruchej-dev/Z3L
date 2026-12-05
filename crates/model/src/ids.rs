@@ -87,7 +87,9 @@ impl fmt::Display for MachiningId {
 /// program assigns one. The document names it by the number the library handed out, and the type
 /// lives here rather than in `materials`: a document may name any material the shop owns, and the
 /// render's own base stays free of the document (`AGENTS.md` §3, ADR 0244). The shell converts one
-/// into a `materials::MaterialId` where the two meet (Y7). Zero is not a material.
+/// into a `materials::MaterialId` where the two meet (Y7). A nomenclature record names its own
+/// material the same way — a board, an edge band and a handle alike — so the two halves of a
+/// shop's vocabulary share one type (`docs/domain/nomenclature.md` §7, O16). Zero is not a material.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(transparent)]
 pub struct MaterialRef(NonZeroU32);
@@ -216,6 +218,18 @@ pub struct ItemId {
 }
 
 impl ItemId {
+    /// The first record of the first package; a new operation may start here, and the catalogue may
+    /// or may not carry it.
+    pub const FIRST: Self = Self { package: 1, serial: 1 };
+
+    /// The package number the program's own records travel in, which no workshop package may claim.
+    ///
+    /// The plain boards are not a directory a workshop edits: they ship with the build, carry no
+    /// decor, price or stock, and are never written into a package, so they need a number outside the
+    /// space a manifest allocates itself. The largest number is reserved here once, and a package
+    /// whose manifest claims it is refused when the directory loads (O36).
+    pub const BUILT_IN_PACKAGE: u32 = u32::MAX;
+
     /// Creates an id from a package number and a serial inside that package.
     ///
     /// Both are non-zero: a package is registered with a number of its own and its records start
@@ -235,6 +249,11 @@ impl ItemId {
     /// The record's serial inside its package.
     pub const fn serial(self) -> u32 {
         self.serial
+    }
+
+    /// Whether the record is the program's own rather than a package's row (O36).
+    pub const fn is_built_in(self) -> bool {
+        self.package == Self::BUILT_IN_PACKAGE
     }
 }
 

@@ -167,7 +167,8 @@ parent.
 
 ### `parts`
 
-One row per panel that is cut, with every number a cutting list or a parts report needs:
+One row per part that is cut — a panel, and a bought linear thing such as a rail or a pipe, with every
+number a cutting list or a parts report needs:
 `node_id`, `product_id` (the nearest product ancestor, computed by one tree walk and never stored — this is what
 makes a per-cabinet report a `GROUP BY`; zero outside every product), `class`, `material_id`,
 `thickness_um`, `length_um`, `width_um` (nominal), `measured_length_um`, `measured_width_um` (with
@@ -181,6 +182,13 @@ without a new table.
 The price share is the part's core area over the nominal sheet area, with no nesting efficiency
 applied: how many parts a sheet really holds is the reader's layout, and a guessed efficiency would
 be a rule the package never declared.
+
+A **linear** part is a node whose class buys by the metre: the row's `length_um` is the longest
+extent of the box the node stands in and `width_um` its narrowest, `thickness_um` and `area_mm2` are
+zero because it is cut from a bar and not nested, and `price_minor` is its record's price per metre
+times the length rounded up to the record's `cut-multiple` — a workshop that sells 0.6 m of a pipe
+buys the metre (ADR 0267). `part_count` in `products` stays the panels, and `price_minor` there sums
+both.
 
 ### `banding`
 
@@ -211,9 +219,21 @@ hardware catalogue (M8), which is where a fitting becomes more than a classed no
 
 ### `fittings`
 
-`node_id` (the fitting), `host_id` (its parent, the object it is mounted in), `product_id`, `class`,
-`article` (empty until the catalogue carries articles), `qty` (one per node in version 1). A fitting
-is a node whose class has `level = Fitting`; the exporter special-cases nothing else.
+A row is one bought thing the order installs, and it comes in two shapes: a **node** classed as a
+fitting, whose `machining_id` is zero, and a **run** of fasteners on a panel, whose `node_id` is the
+panel that carries it and whose `machining_id` names the machining record
+([fasteners](fasteners.md) §6). The table is keyed by `node_id+machining_id`.
+
+`node_id`, `machining_id` (zero for a classed node), `host_id` (the parent, the object it is mounted
+in), `product_id`, `class`, `article` (empty until the catalogue carries articles), `qty`, `material_id`
+(the catalogue record, empty when a node was classed as a fitting by hand) and `price_minor` (that
+record's price per piece times `qty`, zero when the record is absent or priced in another unit).
+
+A node's count is one in version 1. A run's count is **derived**: the positions the record's own
+layout rule yields over the stretch the span covers, so replacing the fastener or a workshop's table
+recounts the line without the panel being edited (ADR 0150, ADR 0260). A run whose rule nobody
+answers writes no line at all — a number the exporter could not derive is a defect the editor
+reports, never a count it invents.
 
 ### `machining`
 
@@ -221,7 +241,10 @@ is a node whose class has `level = Fitting`; the exporter special-cases nothing 
 `x_um`, `y_um`, `diameter_um` (reserved for holes), `depth_um` (zero for a through cut), `params`
 (a JSON object for the operation-specific fields, so a new operation does not need a new table). A
 rectangular cutout carries `shape`, `width_um`, `height_um` and `depth` (`through` or `blind`); a
-contour cutout carries its `segments` in the same shape as the `contours` table.
+contour cutout carries its `segments` in the same shape as the `contours` table. A groove carries
+`width_um`, `offset_um` and its `span`; a milling carries its `cutter` (`package`, `serial`) and
+`offset_um`; a fastener row carries its `fastener` (`package`, `serial`) and its `span` (`whole`, or
+`bounded`/`cleared` with `from`, `inset_um` and a `length_um` or a `clearance_um`).
 
 ### `materials`
 

@@ -1,11 +1,14 @@
 //! Commands that change the tree: placement, naming, duplication, grouping and removal.
 
+use std::collections::BTreeMap;
+
 use geom::DVec3;
 use units::Length;
 
 use crate::frame::children_center;
 use crate::tree::{
-    assign_new_ids, count_nodes, find_container, find_container_mut, find_node_mut, node_height, remove_child,
+    assign_new_ids, count_nodes, find_container, find_container_mut, find_node_mut, node_height, remap_references,
+    remove_child,
 };
 use crate::*;
 
@@ -33,6 +36,7 @@ impl Project {
             Node::Object(object) => object.set_pivot(pivot),
             Node::Camera(camera) => camera.set_pivot(pivot),
             Node::Light(light) => light.set_pivot(pivot),
+            Node::Instance(instance) => instance.set_pivot(pivot),
         }
         self.revision = next_revision;
         Ok(next_revision)
@@ -96,7 +100,7 @@ impl Project {
         match node {
             Node::Panel(panel) => panel.set_render_material(material),
             Node::Object(object) => object.set_render_material(material),
-            Node::Container(_) | Node::Camera(_) | Node::Light(_) => {
+            Node::Container(_) | Node::Camera(_) | Node::Light(_) | Node::Instance(_) => {
                 return Err(ProjectError::NodeHasNoMaterial { id });
             }
         }
@@ -124,7 +128,7 @@ impl Project {
         match node {
             Node::Panel(panel) => panel.set_decor(decor),
             Node::Object(object) => object.set_decor(decor),
-            Node::Container(_) | Node::Camera(_) | Node::Light(_) => {
+            Node::Container(_) | Node::Camera(_) | Node::Light(_) | Node::Instance(_) => {
                 return Err(ProjectError::NodeHasNoDecor { id });
             }
         }
@@ -348,7 +352,9 @@ impl Project {
         let mut copy = original;
         let name = format!("{} copy", copy.name());
         copy.set_name(name);
-        let new_id = assign_new_ids(&mut copy, &mut ids.into_iter())?;
+        let mut map = BTreeMap::new();
+        let new_id = assign_new_ids(&mut copy, &mut ids.into_iter(), &mut map)?;
+        remap_references(&mut copy, &map);
         let Some((_depth, children)) = find_container_mut(&mut self.root, parent_id, 1) else {
             return Err(ProjectError::ContainerNotFound { id: parent_id });
         };
@@ -500,10 +506,11 @@ fn rebase_node_origin(node: Node, strategy: FrameAnchor) -> Result<Node, Project
                     object.set_pivot(pivot);
                     Ok(Node::Object(object))
                 }
-                Geometry::Mesh(mesh) => {
-                    let rebased = rebase_origin_at(mesh.clone(), object.placement(), strategy).map_err(rebase_error)?;
+                Geometry::Mesh(asset) => {
+                    let rebased =
+                        rebase_origin_at(asset.to_mesh(), object.placement(), strategy).map_err(rebase_error)?;
                     let pivot = shift_pivot(pivot, rebased.anchor, id)?;
-                    *object.geometry_mut() = Geometry::Mesh(rebased.content);
+                    *object.geometry_mut() = Geometry::mesh(rebased.content);
                     object.set_placement(rebased.placement);
                     object.set_pivot(pivot);
                     Ok(Node::Object(object))
@@ -529,7 +536,9 @@ fn rebase_node_origin(node: Node, strategy: FrameAnchor) -> Result<Node, Project
             container.set_pivot(pivot);
             Ok(Node::Container(container))
         }
-        Node::Panel(_) | Node::Camera(_) | Node::Light(_) => Err(ProjectError::OriginRebase { id }),
+        // An instance's contents are written by the item's part document, so this document has no
+        // vertex frame to re-base: the anchor arrives with the resolve (`plan/debt.md`, O13).
+        Node::Panel(_) | Node::Camera(_) | Node::Light(_) | Node::Instance(_) => Err(ProjectError::OriginRebase { id }),
     }
 }
 
@@ -720,6 +729,34 @@ mod tests {
     }
 
     #[test]
+    fn a_copied_panel_takes_a_fresh_machining_id() {
+        // Machining ids are scanned for uniqueness together with node ids, so a copy needs one id per
+        // record: a duplicated milled board is a second board and not a second claim on the first one.
+        let mut project = sample_project();
+        let panel = Id::new(2).expect("panel id");
+        let record = project
+            .add_machining(
+                panel,
+                MachiningAnchor::face(FaceSide::A),
+                MachiningParams::Cutout(Cutout::new(
+                    CutoutShape::Rectangle(
+                        PanelRect::new(millimetres(10), millimetres(10), millimetres(50), millimetres(50))
+                            .expect("a cutout inside the board"),
+                    ),
+                    CutoutDepth::Through,
+                )),
+            )
+            .expect("a cutout");
+        let next_before = project.next_id().get();
+
+        let copy = project.duplicate_node(panel).expect("duplicate the board");
+        project.validate().expect("a copy is one more document, not two with one id");
+        let copied = project.panel(copy).expect("the copied board").machining().first().expect("its cutout");
+        assert_ne!(copied.id(), record, "the copy's record is its own");
+        assert!(copied.id().get() >= next_before, "and its id came from the document");
+    }
+
+    #[test]
     fn grouping_siblings_preserves_order_and_world_placements() {
         let mut project = sample_project();
         let panel = Id::new(2).expect("panel id");
@@ -861,7 +898,7 @@ mod tests {
                 root,
                 "Brace",
                 Placement::new(DVec3::new(1200.0, -30.0, 25.0), DQuat::from_rotation_z(0.1)).expect("placement"),
-                Geometry::Mesh(box_mesh()),
+                Geometry::mesh(box_mesh()),
             )
             .expect("add an object");
         project

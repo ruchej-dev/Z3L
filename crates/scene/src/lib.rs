@@ -694,10 +694,11 @@ impl Drawable {
 /// A camera's view volume, as the six half-spaces a view culls the frame against.
 ///
 /// The volume is read from the same view-projection matrix the shader receives, so one rule holds
-/// for a perspective and an orthographic view, and the near and far planes are the camera's own (one
-/// millimetre in front of the eye, [`MAX_DISTANCE_MM`] away). A box that straddles a plane is kept:
-/// a box slightly behind the eye can still reach into the picture, so only a box entirely outside
-/// the volume is dropped (X58).
+/// for a perspective and an orthographic view, and the near and far planes are the camera's own: a
+/// perspective view begins a thousandth of its distance in front of the eye, a navigable
+/// orthographic one a kilometre behind it, and both end [`MAX_DISTANCE_MM`] away. A box that
+/// straddles a plane is kept: a box slightly behind the eye can still reach into the picture, so
+/// only a box entirely outside the volume is dropped (X58).
 ///
 /// The value is derived per view and never stored: a camera move changes it, and it is not document
 /// data (ADR 0029).
@@ -1478,12 +1479,16 @@ mod tests {
                     (after - before).length() < 1.0e-9,
                     "a zoom by {factor} keeps the point: {after:?} from {before:?}"
                 );
-                assert_eq!(zoomed.distance(), camera.distance() * factor, "the wheel still zooms");
+                let expected = camera.visible_height() * factor;
+                assert!(
+                    (zoomed.visible_height() - expected).abs() <= expected * 1.0e-9,
+                    "the wheel still zooms by {factor}"
+                );
             }
             // A point on the view's own axis has nowhere to slide to, and a plain zoom is the answer.
             let mut centred = camera;
             centred.zoom_about(0.5, None);
-            assert_eq!(centred.target(), camera.target(), "a zoom with no anchor moves only the distance");
+            assert_eq!(centred.target(), camera.target(), "a zoom with no anchor keeps the target");
         }
     }
 
@@ -1764,10 +1769,47 @@ mod tests {
         let projection = camera.projection_matrix(16.0 / 9.0);
         assert!(projection.is_finite());
 
-        let near = projection * DVec4::new(0.0, 0.0, -camera.near, 1.0);
-        let far = projection * DVec4::new(0.0, 0.0, -camera.far, 1.0);
+        let near = projection * DVec4::new(0.0, 0.0, -camera.near(), 1.0);
+        let far = projection * DVec4::new(0.0, 0.0, -camera.far(), 1.0);
         assert!((near.z / near.w - 0.0).abs() < 1.0e-9);
         assert!((far.z / far.w - 1.0).abs() < 1.0e-9);
+    }
+
+    #[test]
+    fn the_near_plane_is_a_thousandth_of_the_view_distance() {
+        for distance in [MIN_DISTANCE_MM, 100.0, 1200.0, MAX_DISTANCE_MM] {
+            let camera = Camera::new(DVec3::ZERO, distance).expect("a supported distance");
+            assert!(
+                (camera.near() - distance * 1.0e-3).abs() <= distance * 1.0e-12,
+                "the near plane follows the distance at {distance} mm, got {}",
+                camera.near()
+            );
+            assert_eq!(camera.far(), MAX_DISTANCE_MM, "the far plane does not follow the distance");
+            assert!(camera.near() > 0.0 && camera.near() < camera.far(), "the volume has a depth range");
+        }
+
+        let mut camera = Camera::default();
+        let before = camera.near();
+        camera.zoom(0.5);
+        assert!((camera.near() - before * 0.5).abs() <= before * 1.0e-12, "a zoom brings the near plane in");
+    }
+
+    #[test]
+    fn a_face_half_a_millimetre_from_the_eye_is_inside_the_volume() {
+        // The regression X145: a fixed one-millimetre near plane cut a board open once a
+        // pointer-anchored zoom left the eye less than a millimetre from its face.
+        let mut camera = Camera::new(DVec3::ZERO, MIN_DISTANCE_MM).expect("the closest orbit");
+        camera.look_from(DVec3::X);
+        let aspect = 16.0 / 9.0;
+        for depth in [0.5, 0.05, camera.near() * 2.0] {
+            let face = camera.eye() + camera.forward() * depth;
+            let clip = camera.view_projection(aspect) * face.extend(1.0);
+            let clip_depth = clip.z / clip.w;
+            assert!(
+                (0.0..=1.0).contains(&clip_depth),
+                "a face {depth} mm in front of the eye is inside the volume, depth {clip_depth}"
+            );
+        }
     }
 
     #[test]
@@ -1852,6 +1894,45 @@ mod tests {
     }
 
     #[test]
+    fn a_navigable_orthographic_view_draws_what_stands_behind_its_eye() {
+        // X146: a projection switch can leave the eye inside the cabinet. A parallel view is a window
+        // on the world, so the near half still belongs to the picture; only a pinned camera clips.
+        let mut camera = Camera::default();
+        assert!(camera.toggle_projection().kept());
+        let behind = camera.target() + camera.forward() * 2_000.0;
+        let clip = camera.view_projection(1.0) * behind.extend(1.0);
+        let depth = clip.z / clip.w;
+        assert!((0.0..=1.0).contains(&depth), "the point a kilometre of view behind the eye is drawn: {depth}");
+    }
+
+    #[test]
+    fn an_orthographic_zoom_scales_the_height_and_leaves_the_eye() {
+        // X146, the owner's report: zooming an orthographic view walked the eye into the model, and
+        // the near plane then cut away everything behind it — the cabinet opened as if sliced.
+        let mut camera = Camera::default();
+        assert!(camera.toggle_projection().kept());
+        let fitted = camera;
+        camera.zoom(0.5);
+        let Projection::Orthographic { height: zoomed } = camera.projection() else {
+            panic!("the view is orthographic");
+        };
+        let Projection::Orthographic { height: fit_height } = fitted.projection() else {
+            panic!("the fit is orthographic");
+        };
+        assert!((zoomed - fit_height * 0.5).abs() < 1.0e-9, "zooming in halves the visible height");
+        assert_eq!(camera.distance(), fitted.distance(), "and leaves the eye where it stands");
+        assert!((camera.eye() - fitted.eye()).length() < 1.0e-9, "the eye does not move");
+
+        // A board between the eye and the target stays inside the volume however far the view zooms
+        // in: a parallel image has no perspective, so nothing about it may depend on the eye's depth.
+        let board = camera.target() - camera.forward() * 600.0;
+        camera.zoom(1.0e-4);
+        let clip = camera.view_projection(1.0) * board.extend(1.0);
+        let depth = clip.z / clip.w;
+        assert!((0.0..=1.0).contains(&depth), "the near half of the model is still drawn, depth {depth}");
+    }
+
+    #[test]
     fn an_authored_camera_keeps_its_projection() {
         let authored = Camera::default()
             .looked_from(DVec3::new(0.0, 0.0, 100.0), DVec3::X, DVec3::Y, -DVec3::Z)
@@ -1911,7 +1992,8 @@ mod tests {
         let mut camera = Camera::default();
         assert!(camera.toggle_projection().kept());
         camera.zoom(1.0e12);
-        assert_eq!(camera.distance(), MAX_DISTANCE_MM, "the wheel stops at the cap");
+        let widest = 2.0 * MAX_DISTANCE_MM * (DEFAULT_FOV_Y * 0.5).tan();
+        assert!((camera.visible_height() - widest).abs() <= widest * 1.0e-12, "the wheel stops at the cap");
         let height = camera.visible_height();
 
         assert!(camera.toggle_projection().kept(), "a view at the cap has a distance to stand at");
@@ -1955,11 +2037,19 @@ mod tests {
         assert_close(right.direction(), camera.forward());
         assert!((right.origin() - centre.origin()).dot(camera.right()) > 99.0, "rays are parallel and offset");
 
-        assert!(camera.project_ndc(eye - camera.forward() * 10.0, aspect).is_none(), "behind is rejected");
+        // A parallel view is a window on the world: a point behind the eye is on screen like any
+        // other, because its depth along the view axis changes nothing (X146). Only a pinned camera,
+        // which is a picture taken from a point, rejects what stands behind its near plane.
+        let behind = camera.project_ndc(eye - camera.forward() * 10.0, aspect).expect("behind the eye is still drawn");
+        assert!(behind.x.abs() < 1.0e-9 && behind.y.abs() < 1.0e-9, "and lands where its offset puts it: {behind:?}");
+        let pinned = Camera::default()
+            .looked_from(eye, DVec3::X, DVec3::Y, -DVec3::Z)
+            .with_projection(Projection::Orthographic { height: 100.0 });
+        assert!(pinned.project_ndc(eye - pinned.forward() * 10.0, aspect).is_none(), "a camera rejects it");
 
         let projection = camera.projection_matrix(aspect);
-        let near = projection * DVec4::new(0.0, 0.0, -camera.near, 1.0);
-        let far = projection * DVec4::new(0.0, 0.0, -camera.far, 1.0);
+        let near = projection * DVec4::new(0.0, 0.0, -camera.near(), 1.0);
+        let far = projection * DVec4::new(0.0, 0.0, -camera.far(), 1.0);
         assert!((near.z / near.w - 0.0).abs() < 1.0e-9);
         assert!((far.z / far.w - 1.0).abs() < 1.0e-9);
     }

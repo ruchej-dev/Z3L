@@ -177,6 +177,12 @@ impl Editor {
             NodeAction::AddChild { parent } => {
                 self.arm_creation(session.project(), parent);
             }
+            NodeAction::ArmInsert { parent } => {
+                // The container is armed first, so the instance lands inside the node the menu was
+                // opened on; the record follows from the tool card the arm opens (O14).
+                self.arm_creation(session.project(), parent);
+                self.arm_insertion();
+            }
             NodeAction::OpenProduct { node } => {
                 self.open_product(session, node);
             }
@@ -238,6 +244,9 @@ impl Editor {
             // in the editor, and the class or the build re-arms the tool so the ghost, the pair the
             // class fills and the part the click makes all follow one value (U123, U128).
             NodeAction::Fill(pick) => self.apply_fill_pick(session, pick, lang)?,
+            // The menu's way out of the armed fill is the key's own: the arm and the ghost it drew
+            // are view state, so leaving writes no field, no revision and no undo entry (X143).
+            NodeAction::FinishFill => self.cancel_fill(),
             // View state with no document behind it, so it leaves no revision and no undo entry:
             // the shell writes the mode after the menus have drawn.
             NodeAction::Mode(mode) => self.mode_request = Some(mode),
@@ -304,7 +313,7 @@ mod tests {
         let (mut project, product) = sample_product_project();
         let root = project.root().id();
         let cube = project
-            .add_object(root, "Cube", Placement::IDENTITY, Geometry::Mesh(cube_mesh(millimetres(100))))
+            .add_object(root, "Cube", Placement::IDENTITY, Geometry::mesh(cube_mesh(millimetres(100))))
             .expect("the sample project takes a mesh object");
         let panel = project.root().children()[0].id();
         (Session::with_directory(project, sample_catalog()), panel, cube, product)

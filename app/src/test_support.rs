@@ -24,12 +24,12 @@ pub(crate) fn write_sample_folder(folder: &Path, board: Length, name: &str) {
     write_json(&folder.join("directory.json"), serde_json::json!({ "version": 1, "packages": ["sample"] }));
     write_json(
         &package.join("manifest.json"),
-        serde_json::json!({ "version": 1, "id": 1, "name": "Sample", "package_version": 1 }),
+        serde_json::json!({ "version": catalog::MANIFEST_VERSION, "id": 1, "name": "Sample", "package_version": 1 }),
     );
     write_json(
         &package.join("registry.json"),
         serde_json::json!({
-            "version": 1,
+            "version": catalog::REGISTRY_VERSION,
             "properties": [
                 { "code": 1, "slug": "thickness", "label": "Thickness", "type": "length", "min_um": 1000, "max_um": 1000000 },
                 { "code": 2, "slug": "width", "label": "Width", "type": "length", "min_um": 1000, "max_um": 1000000 },

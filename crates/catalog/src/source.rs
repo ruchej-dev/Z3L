@@ -2,7 +2,7 @@
 //!
 //! The port is what the shell and the tests hold; the folder is the first implementation
 //! (`docs/domain/nomenclature.md` §14). A reader takes one snapshot and never writes, and a snapshot
-//! is a whole `Directory` or an error — there is no half-loaded directory, because the editor runs
+//! is a whole `Catalogue` or an error — there is no half-loaded directory, because the editor runs
 //! on the previous one until a new one validates (§13).
 //!
 //! ```text
@@ -25,12 +25,14 @@ use std::time::UNIX_EPOCH;
 
 use serde::Deserialize;
 
-use crate::directory::Directory;
+use crate::catalogue::Catalogue;
 use crate::family::FamilyRegistry;
 use crate::kind::KindRegistry;
 use crate::property::PropertyRegistry;
+use crate::rule::RuleTable;
 use crate::wire::{
-    DIRECTORY_VERSION, MANIFEST_VERSION, ManifestWire, OVERLAY_VERSION, OverlayWire, REGISTRY_VERSION, RegistryWire,
+    CATALOGUE_VERSION, MANIFEST_VERSION, ManifestWire, OVERLAY_VERSION, OverlayWire, REGISTRY_VERSION, RULE_VERSION,
+    RegistryWire, RuleTableWire,
 };
 
 /// The name of the file that lists the connected packages.
@@ -45,6 +47,8 @@ const REGISTRY_FILE: &str = "registry.json";
 const ITEMS_DIR: &str = "items";
 /// The folder a package's overlays live in: stock on hand, and later other volatile rows (`§14`).
 const OVERLAYS_DIR: &str = "overlays";
+/// The folder a package's rule tables live in (`§12`, `§14`).
+const RULES_DIR: &str = "rules";
 
 /// Why a directory could not be read.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
@@ -137,6 +141,18 @@ pub enum LoadError {
         /// The content version the connected package carries.
         found: u32,
     },
+    /// A package claims the number the program's own plain boards travel in.
+    #[error(
+        "package `{package}`, {path}: number {id} is the program's own, and the plain boards live there; a package may not claim it"
+    )]
+    ReservedPackage {
+        /// The package that claims the reserved number.
+        package: String,
+        /// Its manifest.
+        path: PathBuf,
+        /// The number it claimed.
+        id: u32,
+    },
 }
 
 /// One connected package's manifest, as the loader read it.
@@ -178,11 +194,11 @@ impl Revision {
 /// directory or accidentally depend on a package. The two halves are separate on purpose: a
 /// revision costs one stat of each file, a snapshot parses and validates all of them, so the shell
 /// polls the first far more often than it reads the second (`§13`).
-pub trait DirectorySource {
+pub trait CatalogueSource {
     /// Reads the directory as one validated snapshot.
-    fn snapshot(&self) -> Result<Directory, LoadError>;
+    fn snapshot(&self) -> Result<Catalogue, LoadError>;
 
-    /// The stamp of the files [`DirectorySource::snapshot`] would read, without reading them.
+    /// The stamp of the files [`CatalogueSource::snapshot`] would read, without reading them.
     ///
     /// A file that is not there is part of the stamp too: a folder that gained its first package
     /// and one that lost one both move it, and a reader that cannot tell `NotFound` from a file it
@@ -193,7 +209,7 @@ pub trait DirectorySource {
 /// The names of the packages a directory lists, in the order they load.
 #[derive(Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct DirectoryWire {
+pub(crate) struct CatalogueWire {
     pub(crate) version: u32,
     #[serde(default)]
     pub(crate) packages: Vec<String>,
@@ -243,7 +259,7 @@ impl FolderSource {
         connected(&self.root)
     }
     /// The connected packages, and the schema of the file that lists them.
-    pub(crate) fn listing(&self) -> Result<DirectoryWire, LoadError> {
+    pub(crate) fn listing(&self) -> Result<CatalogueWire, LoadError> {
         read_listing(&self.root)
     }
 }
@@ -278,12 +294,21 @@ impl FolderSource {
             for name in names.unwrap_or_default() {
                 files.push(overlays.join(name));
             }
+            // A rule table is a file a snapshot reads, so a supplier's new table moves the stamp.
+            let rules = folder.join(RULES_DIR);
+            let names = json_names(&rules).map_err(|error| LoadError::Read {
+                path: rules.clone(),
+                reason: format!("package `{package}`: {error}"),
+            })?;
+            for name in names.unwrap_or_default() {
+                files.push(rules.join(name));
+            }
         }
         Ok(files)
     }
 }
 
-impl DirectorySource for FolderSource {
+impl CatalogueSource for FolderSource {
     fn revision(&self) -> Result<Revision, LoadError> {
         let mut hasher = DefaultHasher::new();
         for path in self.watched()? {
@@ -295,7 +320,7 @@ impl DirectorySource for FolderSource {
         Ok(Revision(hasher.finish()))
     }
 
-    fn snapshot(&self) -> Result<Directory, LoadError> {
+    fn snapshot(&self) -> Result<Catalogue, LoadError> {
         load(&self.root, &self.packages()?)
     }
 }
@@ -305,13 +330,17 @@ impl DirectorySource for FolderSource {
 /// [`FolderSource::snapshot`] passes the names `directory.json` lists; the writer passes the list it
 /// is about to write, so a connect, a disconnect and an import meet the loader's own refusals before
 /// a file is touched (`§12`).
-pub(crate) fn load(root: &Path, packages: &[String]) -> Result<Directory, LoadError> {
+pub(crate) fn load(root: &Path, packages: &[String]) -> Result<Catalogue, LoadError> {
     let mut kinds = Vec::new();
     let mut properties = Vec::new();
+    let mut sets = Vec::new();
+    let mut units = Vec::new();
+    let mut folders = Vec::new();
     let mut families = Vec::new();
     let mut systems = Vec::new();
     let mut items = Vec::new();
     let mut overlays: Vec<Loaded<(String, OverlayWire)>> = Vec::new();
+    let mut rules: Vec<Loaded<RuleTable>> = Vec::new();
     let mut connected: Vec<Connected> = Vec::new();
     for name in packages {
         let package = name.clone();
@@ -336,7 +365,13 @@ pub(crate) fn load(root: &Path, packages: &[String]) -> Result<Directory, LoadEr
                 existing: first.package.clone(),
             });
         }
+        // The program's own plain boards live in a package number no folder may claim, so a workshop
+        // record and a built-in one can never share an id (O36).
+        if manifest.id == model::ItemId::BUILT_IN_PACKAGE {
+            return Err(LoadError::ReservedPackage { package, path: manifest_path, id: manifest.id });
+        }
         let owner = manifest.id;
+        let listed = manifest.rules.clone();
         connected.push(Connected { package: package.clone(), path: manifest_path, manifest });
 
         let registry_path = folder.join(REGISTRY_FILE);
@@ -363,6 +398,15 @@ pub(crate) fn load(root: &Path, packages: &[String]) -> Result<Directory, LoadEr
         }
         for row in package_properties {
             properties.push(Loaded { package: package.clone(), path: registry_path.clone(), value: row });
+        }
+        for row in rows.sets {
+            sets.push(Loaded { package: package.clone(), path: registry_path.clone(), value: row });
+        }
+        for row in rows.units {
+            units.push(Loaded { package: package.clone(), path: registry_path.clone(), value: row });
+        }
+        for row in rows.folders {
+            folders.push(Loaded { package: package.clone(), path: registry_path.clone(), value: row });
         }
         for row in package_families {
             families.push(Loaded { package: package.clone(), path: registry_path.clone(), value: row });
@@ -399,6 +443,53 @@ pub(crate) fn load(root: &Path, packages: &[String]) -> Result<Directory, LoadEr
             let name = entry.strip_suffix(".json").unwrap_or(&entry).to_owned();
             overlays.push(Loaded { package: package.clone(), path, value: (name, wire) });
         }
+
+        // A table the package carries is a file, and the manifest names every one: a table the
+        // manifest does not list is a mistake in the package, not a row to ignore (`§12`).
+        let rules_dir = folder.join(RULES_DIR);
+        let names = json_names(&rules_dir).map_err(|error| LoadError::Read {
+            path: rules_dir.clone(),
+            reason: format!("package `{package}`: {error}"),
+        })?;
+        for entry in names.unwrap_or_default() {
+            let path = rules_dir.join(&entry);
+            let wire: RuleTableWire = read_json(&path, &package)?;
+            if wire.version != RULE_VERSION {
+                return Err(LoadError::Version { package, path, found: wire.version, expected: RULE_VERSION });
+            }
+            if !listed.iter().any(|id| id == &wire.id) {
+                return Err(LoadError::File {
+                    package,
+                    path,
+                    reason: format!(
+                        "the manifest does not list rule table `{}`; a package names every table it carries",
+                        wire.id
+                    ),
+                });
+            }
+            let table = wire.to_table().map_err(|error| LoadError::File {
+                package: package.clone(),
+                path: path.clone(),
+                reason: error.to_string(),
+            })?;
+            rules.push(Loaded { package: package.clone(), path, value: table });
+        }
+    }
+
+    // A manifest that lists a table the package does not carry is a promise nothing keeps: the
+    // reader refuses it instead of answering half the tables the package says it has.
+    for package in &connected {
+        for id in &package.manifest.rules {
+            if rules.iter().any(|rule| rule.value.id().as_str() == id.as_str()) {
+                continue;
+            }
+            let path = package.path.parent().map_or_else(|| PathBuf::from(RULES_DIR), |dir| dir.join(RULES_DIR));
+            return Err(LoadError::File {
+                package: package.package.clone(),
+                path: path.join(format!("{id}.json")),
+                reason: format!("the manifest lists rule table `{id}`, and the package carries no such file"),
+            });
+        }
     }
 
     // A requirement is checked against the whole set, never against load order: a package that
@@ -431,15 +522,30 @@ pub(crate) fn load(root: &Path, packages: &[String]) -> Result<Directory, LoadEr
         }
     }
 
-    let kinds = KindRegistry::new(kinds.iter().map(|row| row.value.clone())).map_err(|error| LoadError::File {
-        package: String::new(),
-        path: PathBuf::from(REGISTRY_FILE),
-        reason: error.to_string(),
-    })?;
     let properties = PropertyRegistry::new(properties.iter().map(|row| row.value.clone())).map_err(|error| {
         LoadError::File { package: String::new(), path: PathBuf::from(REGISTRY_FILE), reason: error.to_string() }
     })?;
     let families = FamilyRegistry::new(families.iter().map(|row| row.value.clone())).map_err(|error| {
+        LoadError::File { package: String::new(), path: PathBuf::from(REGISTRY_FILE), reason: error.to_string() }
+    })?;
+    let sets = crate::set::SetRegistry::new(sets.iter().map(|row| row.value.clone())).map_err(|error| {
+        LoadError::File { package: String::new(), path: PathBuf::from(REGISTRY_FILE), reason: error.to_string() }
+    })?;
+    // A kind's schema is its own rows plus the sets it cites, and a record is checked against that
+    // schema and not against the rows the file happened to write beside the kind (`§4.1`, ADR 0255).
+    // The fold happens here as well as in `Catalogue::new` because a record is turned into an item
+    // before the catalogue exists, and a set-provided row would otherwise read as an unaccepted one.
+    let kinds = KindRegistry::new(kinds.iter().map(|row| row.value.clone()))
+        .and_then(|kinds| kinds.expanded(&sets))
+        .map_err(|error| LoadError::File {
+            package: String::new(),
+            path: PathBuf::from(REGISTRY_FILE),
+            reason: error.to_string(),
+        })?;
+    let units = crate::unit::UnitRegistry::new(units.iter().map(|row| row.value.clone())).map_err(|error| {
+        LoadError::File { package: String::new(), path: PathBuf::from(REGISTRY_FILE), reason: error.to_string() }
+    })?;
+    let folders = crate::folder::FolderRegistry::new(folders.iter().map(|row| row.value.clone())).map_err(|error| {
         LoadError::File { package: String::new(), path: PathBuf::from(REGISTRY_FILE), reason: error.to_string() }
     })?;
     let systems =
@@ -449,15 +555,21 @@ pub(crate) fn load(root: &Path, packages: &[String]) -> Result<Directory, LoadEr
 
     let mut records = Vec::with_capacity(items.len());
     for item in &items {
-        let record = item.value.to_item(&kinds, &properties, &families).map_err(|error| LoadError::File {
-            package: item.package.clone(),
-            path: item.path.clone(),
-            reason: error.to_string(),
+        let record = item.value.to_item(&kinds, &properties, &families, &folders, &units).map_err(|error| {
+            LoadError::File { package: item.package.clone(), path: item.path.clone(), reason: error.to_string() }
         })?;
         records.push(record);
     }
-    let directory = Directory::new(records, kinds, properties, families, systems).map_err(|error| {
+    let directory = Catalogue::new(
+        records,
+        crate::catalogue::Registries { kinds, properties, families, systems, sets, units, folders },
+    )
+    .map_err(|error| {
         let (package, path) = attributes(&items, &error);
+        LoadError::File { package, path, reason: error.to_string() }
+    })?;
+    let directory = directory.with_rules(rules.iter().map(|rule| rule.value.clone())).map_err(|error| {
+        let (package, path) = rule_attributes(&rules, &error);
         LoadError::File { package, path, reason: error.to_string() }
     })?;
     let mut stock = Vec::with_capacity(overlays.len());
@@ -469,7 +581,7 @@ pub(crate) fn load(root: &Path, packages: &[String]) -> Result<Directory, LoadEr
             reason: error.to_string(),
         })?);
     }
-    directory.with_overlays(stock).map_err(|error| LoadError::File {
+    directory.with_overlays(stock).map(Catalogue::with_plain_boards).map_err(|error| LoadError::File {
         package: String::new(),
         path: PathBuf::from(OVERLAYS_DIR),
         reason: error.to_string(),
@@ -485,25 +597,25 @@ fn connected(root: &Path) -> Result<Vec<String>, LoadError> {
 ///
 /// A missing file is an empty list at the current schema rather than a refusal: a workspace that has
 /// never connected a package has nothing to read (`§13`).
-fn read_listing(root: &Path) -> Result<DirectoryWire, LoadError> {
+fn read_listing(root: &Path) -> Result<CatalogueWire, LoadError> {
     let path = root.join(DIRECTORY_FILE);
-    let empty = DirectoryWire { version: DIRECTORY_VERSION, packages: Vec::new() };
+    let empty = CatalogueWire { version: CATALOGUE_VERSION, packages: Vec::new() };
     let text = match fs::read_to_string(&path) {
         Ok(text) => text,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(empty),
         Err(error) => return Err(LoadError::Read { path, reason: error.to_string() }),
     };
-    let wire: DirectoryWire = serde_json::from_str(&text).map_err(|error| LoadError::File {
+    let wire: CatalogueWire = serde_json::from_str(&text).map_err(|error| LoadError::File {
         package: DIRECTORY_FILE.to_owned(),
         path: path.clone(),
         reason: error.to_string(),
     })?;
-    if wire.version != DIRECTORY_VERSION {
+    if wire.version != CATALOGUE_VERSION {
         return Err(LoadError::Version {
             package: DIRECTORY_FILE.to_owned(),
             path,
             found: wire.version,
-            expected: DIRECTORY_VERSION,
+            expected: CATALOGUE_VERSION,
         });
     }
     Ok(wire)
@@ -527,6 +639,30 @@ fn attributes(items: &[Loaded<crate::wire::ItemWire>], error: &crate::CatalogErr
         .find(|item| Some(item.value.id) == id)
         .map(|item| (item.package.clone(), item.path.clone()))
         .unwrap_or_else(|| (String::new(), PathBuf::from(ITEMS_DIR)))
+}
+
+/// The package and the file a rule-table refusal belongs to.
+///
+/// A table is checked against the whole directory, so the refusal names the table or the rule it
+/// belongs to; this turns that name back into the file a person has to open.
+fn rule_attributes(rules: &[Loaded<RuleTable>], error: &crate::CatalogError) -> (String, PathBuf) {
+    let id = match error {
+        crate::CatalogError::DuplicateRule { id } => Some(id.clone()),
+        crate::CatalogError::RuleOwnerClaimed { rule, .. } => {
+            rules.iter().find(|loaded| loaded.value.rule().as_str() == rule).map(|loaded| loaded.value.id().to_string())
+        }
+        crate::CatalogError::RuleUnknownOwner { table, .. } | crate::CatalogError::RuleUnknownItem { table, .. } => {
+            Some(table.clone())
+        }
+        _ => None,
+    };
+    id.and_then(|id| {
+        rules
+            .iter()
+            .find(|loaded| loaded.value.id().as_str() == id)
+            .map(|loaded| (loaded.package.clone(), loaded.path.clone()))
+    })
+    .unwrap_or_else(|| (String::new(), PathBuf::from(RULES_DIR)))
 }
 
 /// Reads one JSON file, naming it and its package when it cannot be read or parsed.
@@ -590,11 +726,15 @@ fn stamp(path: &Path) -> Result<(u128, u64), LoadError> {
 mod tests {
     #![allow(clippy::expect_used)]
 
+    use std::collections::BTreeMap;
     use std::time::{SystemTime, UNIX_EPOCH};
 
     use model::ItemId;
+    use units::Length;
 
     use super::*;
+    use crate::rule::AxisValue;
+    use crate::slug::Slug;
 
     /// A directory under the system temporary folder, removed on drop.
     struct TempDir(PathBuf);
@@ -622,13 +762,14 @@ mod tests {
             .expect("write the connected list");
         fs::write(
             package.join(MANIFEST_FILE),
-            serde_json::json!({ "version": 1, "id": 1, "name": "Starter", "package_version": 1 }).to_string(),
+            serde_json::json!({ "version": MANIFEST_VERSION, "id": 1, "name": "Starter", "package_version": 1 })
+                .to_string(),
         )
         .expect("write the manifest");
         fs::write(
             package.join(REGISTRY_FILE),
             serde_json::json!({
-                "version": 1,
+                "version": 2,
                 "properties": [
                     { "code": 1, "slug": "thickness", "label": "Thickness", "type": "length", "min_um": 1000, "max_um": 1000000 },
                     { "code": 2, "slug": "width", "label": "Width", "type": "length", "min_um": 1000, "max_um": 1000000 },
@@ -687,6 +828,119 @@ mod tests {
             (band.thickness, band.width),
             (units::Length::from_micrometres(2_000), units::Length::from_micrometres(22_000))
         );
+    }
+
+    /// A package whose kind is composed from a set, and one record carrying a row the set names.
+    ///
+    /// This is the shape ADR 0255 asks a workshop to write: the kind declares no accepted row of its
+    /// own and cites the sets its schema is composed from.
+    fn set_composed_folder(root: &Path) -> PathBuf {
+        let package = root.join(PACKAGES_DIR).join("workshop");
+        fs::create_dir_all(package.join(ITEMS_DIR)).expect("create the package");
+        fs::write(root.join(DIRECTORY_FILE), serde_json::json!({ "version": 1, "packages": ["workshop"] }).to_string())
+            .expect("write the connected list");
+        fs::write(
+            package.join(MANIFEST_FILE),
+            serde_json::json!({ "version": MANIFEST_VERSION, "id": 1, "name": "Workshop", "package_version": 1 })
+                .to_string(),
+        )
+        .expect("write the manifest");
+        fs::write(
+            package.join(REGISTRY_FILE),
+            serde_json::json!({
+                "version": 2,
+                "properties": [
+                    { "code": 1, "slug": "thickness", "label": "Thickness", "type": "length", "min_um": 400, "max_um": 1000000 },
+                    { "code": 2, "slug": "color", "label": "Decor", "type": "text", "max_chars": 48 }
+                ],
+                "sets": [{
+                    "code": 1, "slug": "sheet-material", "label": "Sheet material",
+                    "entries": [
+                        { "property": 1, "required": true },
+                        { "property": 2, "required": false }
+                    ]
+                }],
+                "kinds": [{
+                    "code": 1, "slug": "chipboard", "label": "Chipboard",
+                    "accepts": [], "required": [], "sets": ["sheet-material"], "traits": ["sheet", "price-sheet"]
+                }],
+                "units": [{ "code": 5, "slug": "sheet", "label": "Sheet", "quantity": "count", "scale": 1, "decimals": 0 }],
+                "families": []
+            })
+            .to_string(),
+        )
+        .expect("write the registry");
+        fs::write(
+            package.join(ITEMS_DIR).join("board-1.json"),
+            serde_json::json!({
+                "id": "1-1", "kind": "chipboard", "name": "Graphite oak", "slug": "board-1",
+                "unit": "sheet",
+                "props": {
+                    "thickness": { "type": "length", "value": 25000 },
+                    "color": { "type": "text", "value": "graphite oak" }
+                }
+            })
+            .to_string(),
+        )
+        .expect("write the record");
+        package
+    }
+
+    #[test]
+    fn a_record_carrying_a_row_its_kind_takes_from_a_set_reads_back() {
+        // The fold that composes a kind's schema happens in `Catalogue::new`, and a record is turned
+        // into an item before the catalogue exists: read against the rows the file wrote beside the
+        // kind alone, a set-provided property looked like an unaccepted one and the package refused.
+        let temp = TempDir::new("set-composed");
+        set_composed_folder(&temp.0);
+        let directory = FolderSource::at(&temp.0).snapshot().expect("a kind composed from its sets loads");
+        let id = ItemId::new(1, 1).expect("an item id");
+        let board = directory.board(id).expect("a board");
+        assert_eq!(board.thickness, units::Length::from_micrometres(25_000));
+        assert_eq!(board.color.as_deref(), Some("graphite oak"), "a row the set names is the record's");
+        let kind = directory.kinds().by_slug("chipboard").expect("the kind");
+        assert_eq!(kind.accepts().len(), 2, "the schema is the set's, once folded in");
+    }
+
+    #[test]
+    fn a_workshop_directory_carries_the_plain_boards_of_the_materials_it_names() {
+        // The set is installed on whatever directory the workshop connects, and it speaks that
+        // directory's own words: the fixture declares a `chipboard` kind with a thickness, so its
+        // five chipboard thicknesses are offered and no other material is, because the directory
+        // never declared one (O36).
+        let temp = TempDir::new("plain");
+        set_composed_folder(&temp.0);
+        let directory = FolderSource::at(&temp.0).snapshot().expect("the package loads");
+        let plain: Vec<_> = directory.plain_boards().collect();
+        assert_eq!(plain.len(), 5, "the workshop names a chipboard, so its thicknesses are offered");
+        assert!(plain.iter().all(|board| board.built_in && board.color.is_none()));
+        assert_eq!(plain.first().map(|board| board.thickness), Some(Length::from_micrometres(10_000)));
+        let sixteen = directory.plain_board(Length::from_micrometres(16_000)).expect("the plain 16 mm board");
+        assert_eq!(sixteen.id.package(), ItemId::BUILT_IN_PACKAGE);
+        assert_eq!(sixteen.name, "Chipboard 16 mm");
+        // The workshop's own record still answers first, and the plain boards come after it.
+        let own = directory.boards().next().expect("a board");
+        assert_eq!(own.id, ItemId::new(1, 1).expect("the fixture's record"));
+        assert!(!own.built_in);
+        assert_eq!(directory.len(), 1, "a plain board is not a row of the directory");
+    }
+
+    #[test]
+    fn a_package_claiming_the_program_s_own_number_is_refused() {
+        // The plain boards live in a package number outside the space a manifest allocates itself,
+        // so a workshop record and a built-in one can never collide: a folder that claims the number
+        // is refused by name instead of quietly owning the same ids (O36).
+        let temp = TempDir::new("reserved");
+        let package = starter_folder(&temp.0);
+        let manifest = package.join(MANIFEST_FILE);
+        let mut row: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&manifest).expect("the manifest")).expect("a manifest");
+        row["id"] = serde_json::json!(ItemId::BUILT_IN_PACKAGE);
+        fs::write(&manifest, row.to_string()).expect("write the manifest");
+        let refusal = FolderSource::at(&temp.0).snapshot().expect_err("the number is the program's own");
+        let sentence = refusal.to_string();
+        assert!(sentence.contains(&ItemId::BUILT_IN_PACKAGE.to_string()), "the number is named: {sentence}");
+        assert!(sentence.contains("the program's own"), "and so is whose it is: {sentence}");
     }
 
     /// Adds the `erp` system to the starter package's registry and writes one overlay beside it.
@@ -865,7 +1119,7 @@ mod tests {
         let package = starter_folder(&temp.0);
         fs::write(
             package.join(REGISTRY_FILE),
-            serde_json::json!({ "version": 1, "kinds": [{ "code": 1, "slug": "sheet-material" }] }).to_string(),
+            serde_json::json!({ "version": 2, "kinds": [{ "code": 1, "slug": "sheet-material" }] }).to_string(),
         )
         .expect("write the registry");
         let refusal = FolderSource::at(&temp.0).snapshot().expect_err("a kind without a label");
@@ -879,12 +1133,12 @@ mod tests {
         let package = starter_folder(&temp.0);
         fs::write(
             package.join(MANIFEST_FILE),
-            serde_json::json!({ "version": 2, "id": 1, "name": "Starter" }).to_string(),
+            serde_json::json!({ "version": 3, "id": 1, "name": "Starter" }).to_string(),
         )
         .expect("write the manifest");
         let refusal = FolderSource::at(&temp.0).snapshot().expect_err("a newer package");
         let sentence = refusal.to_string();
-        assert!(sentence.contains("schema 2") && sentence.contains("reads 1"), "{sentence}");
+        assert!(sentence.contains("schema 3") && sentence.contains("reads 2"), "{sentence}");
     }
 
     /// A package folder of `id` at `package_version`, with an empty registry and no records.
@@ -895,15 +1149,15 @@ mod tests {
         manifest.package_version = package_version;
         fs::write(package.join(MANIFEST_FILE), serde_json::to_string(&manifest).expect("serialize"))
             .expect("write the manifest");
-        fs::write(package.join(REGISTRY_FILE), serde_json::json!({ "version": 1 }).to_string())
+        fs::write(package.join(REGISTRY_FILE), serde_json::json!({ "version": 2 }).to_string())
             .expect("write the registry");
         package
     }
 
     /// Lists `names` as connected, in that order.
     fn connect(root: &Path, names: &[&str]) {
-        let wire = DirectoryWire {
-            version: DIRECTORY_VERSION,
+        let wire = CatalogueWire {
+            version: CATALOGUE_VERSION,
             packages: names.iter().map(|name| (*name).to_owned()).collect(),
         };
         fs::write(root.join(DIRECTORY_FILE), serde_json::to_string(&wire).expect("serialize"))
@@ -916,6 +1170,114 @@ mod tests {
         let mut manifest: ManifestWire = read_json(&path, "the package").expect("the manifest");
         manifest.requires.push(crate::wire::RequiresWire::new(id, name, package_version));
         fs::write(&path, serde_json::to_string(&manifest).expect("serialize")).expect("write the manifest");
+    }
+
+    /// Writes a rule table into a package's `rules/` folder.
+    fn rule_file(package: &Path, id: &str, table: &serde_json::Value) {
+        let rules = package.join(RULES_DIR);
+        fs::create_dir_all(&rules).expect("create the rules folder");
+        fs::write(rules.join(format!("{id}.json")), table.to_string()).expect("write the rule table");
+    }
+
+    /// Names a rule table in a package's manifest, so the table is part of the package.
+    fn list_rule(package: &Path, id: &str) {
+        let path = package.join(MANIFEST_FILE);
+        let mut manifest: ManifestWire = read_json(&path, "the package").expect("the manifest");
+        manifest.rules.push(id.to_owned());
+        fs::write(&path, serde_json::to_string(&manifest).expect("serialize")).expect("write the manifest");
+    }
+
+    /// A System 32 table in written form, answering the thicknesses it is given.
+    fn system_32(thicknesses: &[i64]) -> serde_json::Value {
+        let cells: Vec<serde_json::Value> = thicknesses
+            .iter()
+            .map(|thickness| {
+                serde_json::json!({
+                    "keys": [thickness * 1_000],
+                    "result": {
+                        "pattern": { "pitch": 32000, "setback": 37000, "min_corner": 32000, "count": { "kind": "fit" } },
+                        "min-wall": 4000,
+                        "engagement": 12000
+                    }
+                })
+            })
+            .collect();
+        serde_json::json!({
+            "version": RULE_VERSION,
+            "id": "system-32-side",
+            "rule": "side-panel-pattern",
+            "label": "System 32 row on a side panel",
+            "family": "fastener",
+            "owner": { "kind": "standard" },
+            "axes": [{ "kind": "steps", "key": "thickness", "type": "length", "min": 16000, "max": 22000, "step": 2000 }],
+            "result": [
+                { "key": "pattern", "type": "positions", "required": true },
+                { "key": "min-wall", "type": "length", "required": true },
+                { "key": "engagement", "type": "length", "required": true }
+            ],
+            "cells": cells,
+        })
+    }
+
+    #[test]
+    fn a_package_loads_the_rule_table_its_manifest_names() {
+        let temp = TempDir::new("rule-load");
+        let package = starter_folder(&temp.0);
+        rule_file(&package, "system-32-side", &system_32(&[16, 18, 20, 22]));
+        list_rule(&package, "system-32-side");
+        let directory = FolderSource::at(&temp.0).snapshot().expect("the package and its table load");
+        let table = directory.rule("system-32-side").expect("the table the package carries");
+        let mut inputs = BTreeMap::new();
+        inputs.insert(Slug::new("thickness").expect("a slug"), AxisValue::Length(Length::from_micrometres(18_000)));
+        let cell = table.apply(&inputs).expect("the 18 mm answer");
+        assert!(cell.value(&Slug::new("pattern").expect("a slug")).is_some(), "the cell answers a pattern");
+        assert_eq!(directory.rules().len(), 1);
+    }
+
+    #[test]
+    fn a_table_the_manifest_does_not_list_is_refused_with_its_file() {
+        let temp = TempDir::new("rule-unlisted");
+        let package = starter_folder(&temp.0);
+        rule_file(&package, "system-32-side", &system_32(&[16, 18, 20, 22]));
+        let refusal = FolderSource::at(&temp.0).snapshot().expect_err("the manifest does not name the table");
+        let sentence = refusal.to_string();
+        assert!(sentence.contains("starter") && sentence.contains("manifest does not list"), "{sentence}");
+        assert!(sentence.contains("system-32-side"), "the table is named: {sentence}");
+    }
+
+    #[test]
+    fn a_manifest_that_names_an_absent_table_is_refused() {
+        let temp = TempDir::new("rule-absent");
+        let package = starter_folder(&temp.0);
+        list_rule(&package, "system-32-side");
+        let refusal = FolderSource::at(&temp.0).snapshot().expect_err("the package carries no such file");
+        let sentence = refusal.to_string();
+        assert!(sentence.contains("starter") && sentence.contains("carries no such file"), "{sentence}");
+        assert!(sentence.contains("system-32-side.json"), "and the file it looked for: {sentence}");
+    }
+
+    #[test]
+    fn a_table_with_a_gap_is_refused_with_the_axis_and_the_value() {
+        let temp = TempDir::new("rule-gap");
+        let package = starter_folder(&temp.0);
+        rule_file(&package, "system-32-side", &system_32(&[16, 18, 22]));
+        list_rule(&package, "system-32-side");
+        let refusal = FolderSource::at(&temp.0).snapshot().expect_err("the 20 mm thickness has no cell");
+        let sentence = refusal.to_string();
+        assert!(sentence.contains("thickness") && sentence.contains("20 mm"), "the axis and the value: {sentence}");
+        assert!(sentence.contains("system-32-side.json"), "and the file: {sentence}");
+    }
+
+    #[test]
+    fn a_new_rule_table_moves_the_stamp_a_window_polls() {
+        let temp = TempDir::new("rule-stamp");
+        let package = starter_folder(&temp.0);
+        let source = FolderSource::at(&temp.0);
+        let before = source.revision().expect("a stamp");
+        rule_file(&package, "system-32-side", &system_32(&[16, 18, 20, 22]));
+        list_rule(&package, "system-32-side");
+        let after = source.revision().expect("a stamp");
+        assert_ne!(before, after, "a table is one of the files a snapshot reads");
     }
 
     #[test]

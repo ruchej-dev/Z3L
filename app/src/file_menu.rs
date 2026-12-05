@@ -28,6 +28,10 @@ pub(crate) enum FileAction {
     New,
     /// Read the scene at this path.
     Open(PathBuf),
+    /// Read a supplier's model into the active scene, as mesh objects.
+    Import(PathBuf),
+    /// Read a K3-Mebel project into the active scene, as the project's own objects.
+    ImportProject(PathBuf),
     /// Write the current scene to this path.
     Save(PathBuf),
     /// Ask the system file manager for a path (ADR 0182).
@@ -43,6 +47,10 @@ pub(crate) enum FileAction {
 enum MenuCommand {
     New,
     Open,
+    /// Read a supplier's model into the scene in front of the person.
+    ImportModel,
+    /// Read a K3-Mebel project into the scene in front of the person.
+    ImportProject,
     Save,
     SaveAs,
     Close,
@@ -180,6 +188,19 @@ impl FileMenu {
                 ui.close();
                 action = self.command(MenuCommand::Open, lang);
             }
+            // Import is split by what a file is: a 3D model is a supplier's part, a K3 project is a
+            // whole cabinet from the shop's other program, and the two readers answer different
+            // things. One row that guessed the kind from the bytes would hide which one happened.
+            ui.menu_button(Message::MenuImport.text(lang), |ui| {
+                if ui.button(Message::MenuImportModel.text(lang)).clicked() {
+                    ui.close();
+                    action = self.command(MenuCommand::ImportModel, lang);
+                }
+                if ui.button(Message::MenuImportProject.text(lang)).clicked() {
+                    ui.close();
+                    action = self.command(MenuCommand::ImportProject, lang);
+                }
+            });
             ui.separator();
             if ui.button(Message::MenuSave.text(lang)).clicked() {
                 ui.close();
@@ -237,6 +258,8 @@ impl FileMenu {
         match command {
             MenuCommand::New => Some(FileAction::New),
             MenuCommand::Open => Some(FileAction::Pick(self.order(PickMode::Open, lang))),
+            MenuCommand::ImportModel => Some(FileAction::Pick(self.order(PickMode::Model, lang))),
+            MenuCommand::ImportProject => Some(FileAction::Pick(self.order(PickMode::Project, lang))),
             // Saving over the file the scene came from is not a pick: the person already chose it.
             MenuCommand::Save => match &self.current {
                 Some(path) => Some(FileAction::Save(path.clone())),
@@ -261,7 +284,7 @@ impl FileMenu {
             mode,
             folder: folder_of(current),
             name: match mode {
-                PickMode::Open | PickMode::Prices | PickMode::Picture => None,
+                PickMode::Open | PickMode::Prices | PickMode::Picture | PickMode::Model | PickMode::Project => None,
                 // The render place builds its own order: the image's name comes from the scene's.
                 PickMode::Image => Some(format!("render.{}", crate::file_picker::IMAGE_EXTENSION)),
                 PickMode::Save => Some(name.unwrap_or_else(|| format!("scene.{EXTENSION}"))),
@@ -279,6 +302,37 @@ mod tests {
     #![allow(clippy::expect_used)]
 
     use super::*;
+
+    #[test]
+    fn the_import_row_asks_for_a_model_and_offers_no_name() {
+        // H1: the row reads a supplier's model into the scene in front, so the dialog it raises is
+        // the model one — its own title, its own filter and the two extensions a supplier ships.
+        let mut menu = FileMenu::new();
+        let asked = menu.command(MenuCommand::ImportModel, Lang::En).expect("the row asks for a path");
+        let expected = Order { mode: PickMode::Model, folder: None, name: None, lang: Lang::En };
+        assert_eq!(asked, FileAction::Pick(expected));
+        let FileAction::Pick(order) = asked else {
+            panic!("the row is a pick");
+        };
+        assert_eq!(order.extensions(), import::EXTENSIONS, "an STL and a binary glTF are both offered");
+        assert_eq!(order.title(), Message::ImportModelTitle.text(Lang::En));
+    }
+
+    #[test]
+    fn the_project_row_asks_for_a_k3_project_and_offers_only_that_kind() {
+        // The import is split by what a file is: a K3 project is a whole cabinet from the shop's
+        // other program, so its dialog filters by that one extension and never offers a model.
+        let mut menu = FileMenu::new();
+        let asked = menu.command(MenuCommand::ImportProject, Lang::En).expect("the row asks for a path");
+        let FileAction::Pick(order) = asked else {
+            panic!("the row is a pick");
+        };
+        assert_eq!(order.mode, PickMode::Project);
+        assert_eq!(order.extensions(), import::k3::EXTENSIONS);
+        assert_eq!(order.title(), Message::ImportProjectTitle.text(Lang::En));
+        assert_eq!(order.filter(), Message::ProjectFiles.text(Lang::En));
+        assert_eq!(order.name, None, "a project is picked, never named by the editor");
+    }
 
     #[test]
     fn save_without_a_path_asks_the_file_manager_for_a_name() {

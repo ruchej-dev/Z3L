@@ -1,6 +1,6 @@
 //! The command line: `z3l export` writes an order package without a window, `z3l run` dispatches a
 //! recipe, `z3l query` answers a question about the scene, `z3l mcp serve` serves the tools over the
-//! standard streams, `z3l <scene>` opens one.
+//! standard streams, `z3l --version` names the build this is, `z3l <scene>` opens one.
 //!
 //! A package is useless if producing it needs a window and a person, so the subcommand is read and
 //! performed in [`main`](crate::main) before eframe creates a surface: a headless job over saved
@@ -38,6 +38,8 @@ use export::{DocumentMeta, ExportError, ExportOptions, OrderPackage, now_timesta
 use model::Id;
 use project::{SceneFile, SceneFileError};
 
+use crate::build_info;
+
 /// The exit code of a command that did its job.
 pub const EXIT_OK: i32 = 0;
 
@@ -51,8 +53,9 @@ pub const EXIT_USAGE: i32 = 2;
 pub const USAGE: &str = "\
 usage: z3l                 open the editor
        z3l <scene.z3l>     open the editor on that scene
-       z3l directory [<folder>]  open the nomenclature directory application
+       z3l catalogue [<folder>]  open the catalogue application
        z3l --help          print this text
+       z3l --version       print the version, the commit and the file format this build reads
        z3l export <scene.z3l> --out <path> [--format bundle|single] [--no-timestamp]
                     [--price-max-age <days>]
        z3l render <scene.z3l> --out <path> [--size <w>x<h>] [--samples <n>] [--exposure <stops>]
@@ -161,13 +164,16 @@ pub enum Command {
     /// Whether the file exists is the opener's business, so a mistyped name reaches the status bar
     /// as a sentence instead of ending the process with a usage code.
     Scene(PathBuf),
-    /// Open the directory application: the window that edits a nomenclature folder.
+    /// Open the catalogue application: the window that edits the workshop's catalogue.
     ///
     /// The folder is the one the editor watches unless the line names another, so a workshop can hold
     /// two packages side by side and edit one of them.
-    Directory(Option<PathBuf>),
+    Catalogue(Option<PathBuf>),
     /// Print this text and exit.
     Help(&'static str),
+    /// Print the line this build names itself with and exit: the version, the commit it was compiled
+    /// from and the file format it reads (K6).
+    Version,
     /// Write an order package and exit.
     Export(ExportArgs),
     /// Draw the final image of a saved scene and exit.
@@ -376,6 +382,7 @@ pub fn parse(args: &[String]) -> Result<Command, CliError> {
     match args.first().map(String::as_str) {
         None => Ok(Command::Window),
         Some("-h" | "--help" | "help") => Ok(Command::Help(USAGE)),
+        Some("-V" | "--version" | "version") => Ok(Command::Version),
         Some("export") => export_args(&args[1..]),
         Some("guide") => guide_args(&args[1..]),
         Some("commands") => commands_args(&args[1..]),
@@ -384,7 +391,7 @@ pub fn parse(args: &[String]) -> Result<Command, CliError> {
         Some("query") => query_args(&args[1..]),
         Some("inspect") => inspect_args(&args[1..]),
         Some("render") => render_args(&args[1..]),
-        Some("directory") => directory_args(&args[1..]),
+        Some("catalogue") => catalogue_args(&args[1..]),
         Some(other) if other.starts_with("-psn_") => Ok(Command::Window),
         // One scene path opens the editor on it; the extension is the claim, because a path that
         // does not read yet is the opener's error and not a command-line one.
@@ -398,17 +405,17 @@ fn is_scene_path(word: &str) -> bool {
     std::path::Path::new(word).extension().is_some_and(|extension| extension.eq_ignore_ascii_case("z3l"))
 }
 
-/// Reads the words after `directory`: no folder, or exactly one.
-fn directory_args(args: &[String]) -> Result<Command, CliError> {
+/// Reads the words after `catalogue`: no folder, or exactly one.
+fn catalogue_args(args: &[String]) -> Result<Command, CliError> {
     let mut words = args.iter();
-    let Some(folder) = words.next() else { return Ok(Command::Directory(None)) };
+    let Some(folder) = words.next() else { return Ok(Command::Catalogue(None)) };
     if folder.starts_with('-') {
-        return Err(CliError::Usage(format!("`{folder}` is not a directory option; run `z3l --help`")));
+        return Err(CliError::Usage(format!("`{folder}` is not a catalogue option; run `z3l --help`")));
     }
     if let Some(extra) = words.next() {
-        return Err(CliError::Usage(format!("the directory application opens one folder, so `{extra}` has no place")));
+        return Err(CliError::Usage(format!("the catalogue application opens one folder, so `{extra}` has no place")));
     }
-    Ok(Command::Directory(Some(PathBuf::from(folder))))
+    Ok(Command::Catalogue(Some(PathBuf::from(folder))))
 }
 
 /// Reads the whole line of a window run: exactly one scene path and nothing else.
@@ -779,8 +786,9 @@ pub fn run(command: &Command) -> Option<i32> {
     match command {
         Command::Window => None,
         Command::Scene(_) => None,
-        Command::Directory(_) => None,
+        Command::Catalogue(_) => None,
         Command::Help(text) => Some(print_stdout(text)),
+        Command::Version => Some(print_stdout(&(build_info::line() + "\n"))),
         Command::Export(args) => Some(match export(args) {
             Ok(lines) => print_stdout(&(lines.join("\n") + "\n")),
             Err(error) => fail(&error, EXIT_FAILED),
@@ -989,13 +997,13 @@ mod tests {
     }
 
     #[test]
-    fn the_directory_application_takes_one_folder_or_the_one_the_editor_watches() {
+    fn the_catalogue_application_takes_one_folder_or_the_one_the_editor_watches() {
         // O6: the window that edits a package is a mode of this binary, and the folder is its one
-        // argument — no folder means the directory the editor itself reads.
-        assert_eq!(parse(&words(&["directory"])).expect("no folder"), Command::Directory(None));
-        let named = parse(&words(&["directory", "/tmp/workshop"])).expect("a folder");
-        assert_eq!(named, Command::Directory(Some(PathBuf::from("/tmp/workshop"))));
-        let error = parse(&words(&["directory", "one", "two"])).expect_err("one folder at a time");
+        // argument — no folder means the catalogue the editor itself reads.
+        assert_eq!(parse(&words(&["catalogue"])).expect("no folder"), Command::Catalogue(None));
+        let named = parse(&words(&["catalogue", "/tmp/workshop"])).expect("a folder");
+        assert_eq!(named, Command::Catalogue(Some(PathBuf::from("/tmp/workshop"))));
+        let error = parse(&words(&["catalogue", "one", "two"])).expect_err("one folder at a time");
         assert!(error.to_string().contains("one folder"), "{error}");
         assert!(run(&named).is_none(), "the command asks for a window, so nothing is printed");
     }
@@ -1059,10 +1067,19 @@ mod tests {
             "--at",
             "--resources",
             "tree|box|bounds|parts|diagnostics|niche",
+            "--version",
         ] {
             assert!(USAGE.contains(flag), "the help names `{flag}`: {USAGE}");
         }
         assert_eq!(run(&Command::Window), None, "only the window command asks the caller to open one");
+    }
+
+    #[test]
+    fn the_build_names_itself_on_request() {
+        for flag in ["-V", "--version", "version"] {
+            assert_eq!(parse(&words(&[flag])).expect("the build names itself"), Command::Version, "`{flag}`");
+        }
+        assert_eq!(run(&Command::Version), Some(EXIT_OK), "naming the build is a command that did its job");
     }
 
     #[test]

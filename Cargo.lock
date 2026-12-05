@@ -196,6 +196,7 @@ dependencies = [
  "export",
  "final",
  "geom",
+ "import",
  "kernel",
  "kernel-truck",
  "log",
@@ -664,6 +665,7 @@ dependencies = [
  "model",
  "serde",
  "serde_json",
+ "sha2",
  "text",
  "thiserror 2.0.21",
  "units",
@@ -2141,6 +2143,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "edcd27d72f2f071c64249075f42e205ff93c9a4c5f6c6da53e79ed9f9832c285"
 
 [[package]]
+name = "import"
+version = "0.1.0"
+dependencies = [
+ "geom",
+ "kernel",
+ "model",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "units",
+]
+
+[[package]]
 name = "indexmap"
 version = "2.14.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2542,6 +2557,7 @@ dependencies = [
  "schemars",
  "serde",
  "serde_json",
+ "sha2",
  "text",
  "thiserror 2.0.21",
  "units",
@@ -3573,6 +3589,7 @@ dependencies = [
  "model",
  "serde",
  "serde_json",
+ "sha2",
  "thiserror 2.0.21",
  "units",
 ]

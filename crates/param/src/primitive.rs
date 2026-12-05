@@ -228,7 +228,7 @@ pub fn evaluate_primitive_body(
 /// The document mesh is a set of convex polygon faces in micrometres; the kernel takes triangles in
 /// millimetres. The faces of a primitive are convex by construction, so a fan from the first vertex
 /// keeps the surface closed and every edge shared by two triangles with opposite winding.
-fn mesh_body(mesh: &Mesh, frame: Frame, grow: f64) -> Result<MeshBody, ParamError> {
+pub(crate) fn mesh_body(mesh: &Mesh, frame: Frame, grow: f64) -> Result<MeshBody, ParamError> {
     let mut positions: Vec<DVec3> = Vec::with_capacity(mesh.positions().len());
     for point in mesh.positions() {
         let local = DVec3::new(point[0].millimetres_f64(), point[1].millimetres_f64(), point[2].millimetres_f64());
@@ -310,6 +310,10 @@ mod tests {
         let tool_plan = match &tool {
             ToolBody::Constructive(body) => crate::constructive_plan(body).expect("a tool plan"),
             ToolBody::Primitive(body) => primitive_plan(body, frame_of(at), 0, true).expect("a tool plan"),
+            ToolBody::Mesh(asset) => {
+                let body = mesh_body(asset.as_mesh(), frame_of(at), CUTTER_OVERSHOOT_MM).expect("a mesh tool");
+                crate::solid::PlanBuilder::new().mesh(body).expect("one base").build().expect("a plan")
+            }
         };
         let tool_body = crate::solid::evaluate(&tool_plan, &mut kernel).expect("a tool");
         let result = kernel.boolean(op, target, tool_body).expect("the operation");

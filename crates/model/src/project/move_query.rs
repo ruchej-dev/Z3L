@@ -697,7 +697,10 @@ impl Project {
                     }
                 }
                 Node::Container(inner) => self.body_boxes(inner, targets, boxes, depth.saturating_add(1)),
-                Node::Camera(_) | Node::Light(_) => {}
+                // The instance's own box is the fallback it was measured at, and the parts inside
+                // it are the item's: the drag moves the node and the resolve redraws it, so it
+                // neither blocks nor is blocked here (`plan/debt.md`, O13).
+                Node::Camera(_) | Node::Light(_) | Node::Instance(_) => {}
             }
         }
     }
@@ -1788,7 +1791,7 @@ mod tests {
         )
         .expect("a box mesh");
         let root = project.root().id();
-        project.add_object(root, name, placement, crate::Geometry::Mesh(mesh)).expect("an object")
+        project.add_object(root, name, placement, crate::Geometry::mesh(mesh)).expect("an object")
     }
 
     /// A primitive body: a ball of `radius` millimetres, centred on its own frame.
@@ -2081,7 +2084,7 @@ mod tests {
             vec![3, 0, 4, 7],
         ];
         let mesh = Mesh::new(vertices, faces).expect("a box mesh");
-        project.add_object(parent, name, at, Geometry::Mesh(mesh)).expect("a solid body")
+        project.add_object(parent, name, at, Geometry::mesh(mesh)).expect("a solid body")
     }
 
     /// A placement turned `millidegrees` about Z, its origin at `(x, y, z)` millimetres.

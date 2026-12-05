@@ -1122,7 +1122,7 @@ pub(crate) fn axis_handles(
     origin: Pos2,
     spec: HandleSpec,
 ) -> Vec<AxisHandle> {
-    let step = (camera.distance() * 0.01).max(1.0);
+    let step = (camera.visible_height() * 0.01).max(1.0);
     let mut handles = Vec::with_capacity(Axis::ALL.len());
     for axis in Axis::ALL {
         if !axis_allowed(spec.axes, axis) || axis.direction().dot(camera.forward()).abs() > VIEW_ALIGNMENT_LIMIT {
@@ -1186,7 +1186,7 @@ pub(crate) fn named_axis(
 ) -> Option<AxisHandle> {
     let travel = screen_direction(travel)?;
     let origin = screen_point(camera, viewport, origin_world)?;
-    let step = (camera.distance() * 0.01).max(1.0);
+    let step = (camera.visible_height() * 0.01).max(1.0);
     let mut best: Option<(f32, AxisHandle)> = None;
     for axis in Axis::ALL {
         if !axis_allowed(axes, axis) || axis.direction().dot(camera.forward()).abs() > VIEW_ALIGNMENT_LIMIT {
@@ -1250,7 +1250,7 @@ pub(crate) fn travel_frame(
         return None;
     }
     let origin = screen_point(camera, viewport, origin_world)?;
-    let step = (camera.distance() * 0.01).max(1.0);
+    let step = (camera.visible_height() * 0.01).max(1.0);
     let along = screen_point(camera, viewport, origin_world + axis.direction() * step)?;
     let direction = screen_direction(along - origin)?;
     let on_screen = f64::from((along - origin).length());
@@ -1987,7 +1987,7 @@ mod tests {
         let mut project = sample_project();
         let root = project.root().id();
         let mesh = testkit::cube_mesh(millimetres(100));
-        let object = project.add_object(root, "Cube", Placement::IDENTITY, Geometry::Mesh(mesh)).expect("object");
+        let object = project.add_object(root, "Cube", Placement::IDENTITY, Geometry::mesh(mesh)).expect("object");
         if !code.is_empty() {
             project
                 .set_property(object, SYSTEM_CLASS, PropertyValue::class(code.parse().expect("class code")))

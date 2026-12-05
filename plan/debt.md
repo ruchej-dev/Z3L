@@ -13,10 +13,12 @@ module size, layer arrows and duplicated knowledge, `[plan]` the plan tool and i
 - `[scene]` A scene's factory numbers are one number and a build's default: `overlay_lap` is
   fourteen millimetres in `DEFAULT_OVERLAY_LAP` (`crates/project/src/lib.rs`) and a file written
   before the `settings` section existed answers it, so a scene built on the default does not say
-  which number it was built with. The home of a workshop's own numbers is O2's standards file (the
-  versioned file read through `app/src/settings_store.rs`); the day it lands, a new scene takes its
-  lap from there, an existing file keeps the number it carries, and this constant becomes only the
-  reader's last resort (U124, ADR 0240).
+  which number it was built with. O2 landed the home — `standards.json`, `model::Standards` — but
+  the flip did not: a new scene still takes `SceneSettings::default()`, because the number crosses
+  the `project` layer and the shell's new-scene path rather than the session's profile. What lands
+  it: `Standards` gains the lap, `Document::new` takes the `SceneSettings` to start from, and an
+  existing file keeps the number it carries, so this constant becomes only the reader's last resort
+  (U124, O2, ADR 0240, ADR 0259).
 
 - `[engine]` A front laid over the frame cannot be turned into one inside the opening yet. The two
   are told apart by the placement along the depth and by the trims, so the operation the owner
@@ -444,12 +446,25 @@ module size, layer arrows and duplicated knowledge, `[plan]` the plan tool and i
   a buffer a line can test against.
 
 - `[object]` `object.collapse` builds a body through the analytic backend, which answers exactly one
-  extrusion; a body with a boolean step is refused with `UnsupportedConstructive`, so a maker who
+  extrusion; a body with a boolean step, or an outline with a hole, is refused with
+  `UnsupportedConstructive` (the hole names the kernel in its own sentence, G5), so a maker who
   wants the cut baked as a mesh cannot have it until the command path can reach the geometry kernel.
   The command signature carries the project, the directory, the params and the contact adapter, and
   an evaluation service beside the contact one is the seam that closes it: one factory installed by
   the shell, one ADR, and the same seam serves the CLI, which has no kernel today either (W1,
   ADR 0197).
+
+- `[object]` A contour edit on a body whose outline carries a hole rewrites the outer ring and leaves
+  the holes where they were (`Constructive::set_path`), so a ring pulled smaller than the opening
+  leaves a hole outside the material: the profile's area turns negative and the kernel answers with
+  nothing rather than a sentence. Either the edit moves the holes with the ring it shrinks — a hole
+  that stops fitting is dropped or scaled with it — or the command refuses the edit while a hole
+  would fall outside, naming the ring (G5).
+
+- `[ui]` The object card's measure line names the segments of a body's outer ring and says nothing
+  about the holes the outline carries, so a frame pulled out of a drawing reads as an ordinary ring
+  (G5). The line wants one more part — the hole count, beside the segment count — with its message
+  in both languages.
 
 - `[plan]` `cargo xtask task note` lifts the body's first line into the heading `# <ID> — …` and
   keeps that line in the body, so a note that names its subject in its first line shows the sentence
@@ -504,12 +519,6 @@ module size, layer arrows and duplicated knowledge, `[plan]` the plan tool and i
 - `[assistant]` `sheet_fit` allows both quarter turns of a part because grain is not document data
   (ADR 0216): a material's grain arrives with the decor the shell decides, not with the panel. The
   day grain is stored the rule reads it and drops the turn the grain forbids (J9).
-
-- `[types]` The hanging rail's row `20.06` names `10.02` as its host, and `10.02` is not a class of
-  the registry (the cornice's row `20.03` names it too), so `node.property.set` refuses to class a
-  rail in a cabinet. The inspector reads a rail a loaded scene already carries, and the fixture sets
-  the class on the document directly; fixing the row's host is a registry change and an owner
-  decision (`plan/questions.md`, J9).
 
 - `[assistant]` A front's mounting form — overlay, inset or half-overlay — is carried by the hinge
   class and not by the door, so `door_gap` reads the opening as the product's width and a pair's
@@ -572,3 +581,137 @@ module size, layer arrows and duplicated knowledge, `[plan]` the plan tool and i
   nothing visible to move it against. The entry is `Api` until the card lands, and Y17 is that card; Y15's note
   (`plan/notes/Y15.md`) records the model, the command and the one shared coordinate function it
   would draw, and the card arrives with U129 (Y15, Y17).
+
+- `[types]` A workshop's catalogue still keeps its connected-package list in `directory.json`:
+  O19 renamed the word everywhere the code says it, and this file was left because it is a
+  workshop's own data on its disk rather than a name in our source. Renaming it is a format
+  change the workshop has to make by hand, so it waits for the owner's word; until then the old
+  word lives in `crates/catalog/src/source.rs` and `crates/catalog/src/write.rs` (`DIRECTORY_FILE`).
+
+- `[plan]` `task step` and `task note` refuse in a stream checkout when the id comes after a flag: the
+  ownership check reads `args.get(1)` before the options are parsed, so the documented `cargo xtask
+  task step --now <text> --resume <text>` (AGENTS.md §6.1) is refused as "task --now belongs to the
+  `app` stream" (`state-contract/src/cli/write.rs`, `own_task_refusal`). Writing the id first works,
+  but nothing says the order matters, so a session reads the refusal as a rule and cannot keep its own
+  note true. The fix is to parse the options and take `words.first()`, as `step` itself does (O21).
+
+- `[engine]` A placement rule answers a cell and nothing more: `RuleTable::apply` is a query, and no command
+  writes the hardware instances and the machining the answer causes, because the instance node (O13) and
+  the designed operations (O14) are not in the program. The panel card shows neither the table that
+  answered nor the positions it yields; both land with the instances, as one undo entry (ADR 0150,
+  ADR 0260).
+
+- `[panel]` A milling is a through pass, because a band that stops at a depth leaves material on both
+  sides of it and the kernel cannot subtract a tool with a hole: measured on a 700 x 500 x 18 board
+  with a 6 mm bit, the ring extrudes correctly and `TruckKernel::boolean(Difference, …)` answers
+  `Internal("boolean: This shell is not oriented and closed")` (O12). So a rebate along the edge — a
+  shaped cutter's pass at a depth — has no record: `Milling` keeps the cutter and the offset and no
+  depth. It waits for one of two shapes: a ring tool in `kernel-truck` (`and(target, not(ring))` is
+  where it fails), or a ribbon of hole-free tools cut between the two insets. The card and the order
+  package carry the through pass only, and the cutting parameters stay in the park.
+
+- `[ui]` `catalogue.detach` is reachable only through the API: `Place::Api` is its only place
+  (`crates/ui/src/inventory.rs`), because a person can reach an instance only from an insertion
+  gesture and that gesture is not in the program yet. The command itself is finished — the object
+  keeps its name, place, pivot, properties and machining, the record's contents become the scene's
+  nodes under this document's fresh ids, and one undo entry brings the link back — so only its place
+  is missing: insertion arms a record, previews it and commits the node, and the same context offers
+  the detach with the warning the owner asked for (O13, O14, ADR 0117, ADR 0149).
+
+- `[panel]` A resolved hinge drills nothing: `PanelEval` and `derive_holes` take a panel's drillings
+  (`crates/mesh/src/lib.rs`) and no caller builds one from a part document, because
+  `Drilling::source` names the instance node and the part's own node has to travel beside it, and an
+  object inside a part document becomes a drilling only when a class row says so. That row is the
+  owner's decision (`docs/domain/classes.md`), and the wiring is the resolve handing its drillings
+  to the panel evaluation beside the instance's placement (O13, O10, ADR 0149).
+
+- `[ui]` An instance that cannot resolve says nothing: a missing item, a missing file, a hash that
+  moved, a cycle, the depth and the budget all leave `InstanceState` (`crates/engine/src/parts.rs`)
+  filled while the viewport draws the recorded box, with no sentence and no instance card — the six
+  states are read by the frame and by nothing a person can see. What lands it: the card names the
+  record the instance places, the state it resolved to and the act the state allows, the way a panel
+  card names its own diagnostics (O13, ADR 0149).
+
+- `[render]` An instance's own envelope is never drawn: the frame draws the record's contents and
+  nothing for the instance itself, so an instance whose part document carries nothing drawable has
+  no body of its own to see, pick or measure, although `inspect`, the order package and the tree
+  count it as one object. No decision fixes the shape yet — the recorded box drawn as the instance's
+  envelope, or bounds derived from the resolved contents — and the placeholder tone the frame
+  already uses (`INSTANCE_PLACEHOLDER_COLOR`, `app/src/scene_build.rs`) is the only precedent (O13,
+  ADR 0149).
+
+- `[ui]` `object.mesh.create` declares `Place::Api` although a person reaches it from the File menu's
+  *Import model…* row: the inventory's closed list of places (`crates/ui/src/inventory.rs`,
+  ADR 0117) has no row for a shell file operation — *Open* and *Save as* are shell actions with no
+  row either — so the import declares the API rather than a place the table does not have. The
+  capability itself is reachable and finished: the row asks the system file manager for a model, the
+  answer becomes one object per mesh in one undo entry, and the entry is one undo press. What lands
+  it: a decision that adds the shell's file menu to `Place`, or an insertion gesture that offers a
+  model the way O14 offers a catalogue record (H1, ADR 0264).
+
+- `[mesh]` A baked body whose places pass `MAX_SNAP_PLACES` (twenty thousand, a constant in
+  `crates/model/src/mesh.rs`) answers only the triangles whose winding faces the eye and keeps the box
+  it was baked with beside them, so the box's eight corners still stand in the air around a curved or
+  slanted body, and a supplier's file whose facets are wound inward — a flipped normal, which an STL
+  may carry — answers nothing of its own material and only that box. The budget is not a workspace
+  setting, because a settings row, its store and its reset are a task of their own, and
+  `Project::snap_marks` expands a body inside the budget into one `SceneMark` per place on every ask,
+  which a vertex drag pays per frame while the pointer path does not expand at all (U130, ADR 0265).
+
+- `[ui]` A fastener line is authored in the card and nowhere else, and the card does not yet print
+  what the row would drill: the count and the pitch follow from the fastener's own rule (`FixOrder`
+  on the type in K3; `Pattern::positions` here, ADR 0150, ADR 0260), and the catalogue cannot answer
+  it — `Catalogue::rule_for` is keyed by the rule's slug and `model::Fastening` stores none. The
+  starter package also carries no fastener record with a pattern, so a new row's picker offers
+  boards and bandings. What lands it: a catalogue query "the Fasten table this record answers" over
+  item → prototype → standard, refusing when one owner carries two, and the card's own line of
+  numbers beside the stretch once O17 gives the shop bought records (O14).
+
+- `[ui]` A panel's end is chosen from a list, not pointed at: K3's other way — «укажите торец» in the
+  viewport, or the panel and then its end — is not in the program, so a fastener line costs an add
+  and a remove where a gesture would be one entry with Escape over an unwritten line. The program
+  has neither a panel's outline in world space nor an "end under the ray" query, so the atom comes
+  first: the outline from the node's world placement, the nearest end to the pointer, an arm in
+  `Editor`, a highlight of that end under the hand and one `panel.machining.update` on the click
+  (O14).
+
+- [scene] A K3 project saved with a catalogue export is read as the wrong stream; measured
+  2026-12-05 and filed as K14 rather than left accepted: `1.k3` (7.6.1289, 788 762 B) returns six
+  roots with twelve bodies and no unit, while the file's own roots end at 507 033 and seven product
+  units of 25-39 KB follow them to the section end. A group may also declare no children — a unit
+  that is its own whole part — which the reader now reads instead of skipping its matrix. Also
+  measured: `110.k3` (7.6, 1.4 MB) is refused by the pool locator at byte 0, "a pool needs ten
+  bytes before its first record", so its pool is framed differently from the samples' (K12).
+- `[scene]` A K3 project's boards arrive as panels cut from their blanks, and the banded edges the
+  file glues to them are counted and left behind (`Plan::skipped().bands`): our panel carries banding
+  as a record per edge, and matching K3's 0.4 mm band sub-meshes to the four ends of a ring is a
+  second geometric reading of the same board. A maker sets the banding by hand until the import
+  writes `panel.edge_banding.set` from the file's own band parts (K9).
+- `[scene]` A K3 board's blind machining is not carried: a ring on one cap alone is counted
+  (`Skipped::bores`) and nothing is drilled, because our panel derives a hole from a `Drilling`
+  object and the file's cup bore names no fastener this build writes. A through hole is carried as a
+  cutout; a hinge cup, a groove and the milling profile wait for the drilling object (K9, K10, O10).
+- `[scene]` A K3 board is named by the element whose final size matches it, and the cabinet sample's
+  door matches two entries of that size (`фсГл` and `Фасад 'Глухой'`), so the import keeps the first —
+  the file's own short word. The attribute list states sizes and no centres, so a size is the only
+  key the reader has and two parts of one size are told apart by their order alone (K9).
+- `[scene]` A mirrored K3 board is placed by the proper turn of its blank and not by its reflection:
+  a placement cannot carry a mirror, and the outline is read from the blank's own caps. A board
+  mirrored across one of its in-plane axes would therefore land with the wrong handedness while the
+  bodies beside it bake the mirror into their vertices. No fixture draws one; the day one does, the
+  ring must be reflected and re-wound the way a body's mesh already is (K9).
+- `[plan]` A research note cannot be condensed: `task note` only appends
+  (`state-contract/src/cli/write.rs`, `fn note`), and `cargo xtask file` refuses
+  `plan/notes/<ID>.md` because no `file` command owns it. The budget is now 250 lines, so a long
+  task no longer runs out of room, but a note that grew noisy can only be replaced by a hand edit.
+  The fix is the verb `debt` already has: `task note --replace`, a whole-file rewrite behind the
+  same gate (K9, P29).
+- `[scene]` A K3 scene's *room* is opaque: `1.k3` keeps its four walls, floor and ceiling in one node
+  of type 16, whose own layout this build does not read, so the import skips it and counts it
+  (`Skipped::nodes`) — the products arrive without the shell they stood in. What lands it: read type
+  16 and make its objects bodies, or give the document a room of its own, which it does not have
+  (K14).
+- `[scene]` A K3 *product* arrives as a group, not as our product: `1.k3`'s seven `Изделие` nodes state
+  no class and no unit kind this build reads, so `product.create` is never called and the piece
+  reserves no envelope even though its own box is right there. What lands it: a product predicate for
+  a node whose children are boards and rails, with its raw box as the envelope (K14, K9).

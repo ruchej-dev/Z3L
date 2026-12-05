@@ -495,9 +495,13 @@ fn editor(
             ui.end_row();
             let mut dragged = |ui: &mut Ui, name: Message, value: &mut f32, range: RangeInclusive<f32>| {
                 ui.label(name.text(lang));
-                if number(ui, value, range, "").changed() {
-                    flags.typed(ui);
-                }
+                // The field and its unit are one horizontal: the field draws the air before the
+                // unit, and a grid cell cannot take that space (X139).
+                ui.horizontal(|ui| {
+                    if number(ui, value, range, "").changed() {
+                        flags.typed(ui);
+                    }
+                });
                 ui.end_row();
             };
             dragged(ui, Message::MaterialRoughness, &mut editing.roughness, 0.0..=1.0);
@@ -560,9 +564,13 @@ fn editor(
         egui::Grid::new("material.coat").num_columns(2).spacing([theme::STEP * 3.0, theme::STEP]).show(ui, |ui| {
             let mut dragged = |ui: &mut Ui, name: Message, value: &mut f32, range: RangeInclusive<f32>, unit: &str| {
                 ui.label(name.text(lang));
-                if number(ui, value, range, unit).changed() {
-                    flags.typed(ui);
-                }
+                // The gloss is the one channel with a unit, and the field draws the air before it:
+                // the field and its unit share this cell's horizontal, never the grid's row (X139).
+                ui.horizontal(|ui| {
+                    if number(ui, value, range, unit).changed() {
+                        flags.typed(ui);
+                    }
+                });
                 ui.end_row();
             };
             dragged(ui, Message::MaterialWeight, &mut editing.weight, 0.0..=1.0, "");
@@ -864,6 +872,56 @@ mod tests {
         assert_eq!(fields.turns, Turns::ACROSS.get());
         let rebuilt = fields.record().expect("the fields describe the record they came from");
         assert_eq!(rebuilt, record, "a record the window opened and wrote back is the same record");
+    }
+
+    /// The text shapes a frame drew, nested vectors included.
+    fn drawn_texts(shapes: &[egui::epaint::ClippedShape]) -> Vec<String> {
+        let mut out = Vec::new();
+        for clipped in shapes {
+            collect_texts(&clipped.shape, &mut out);
+        }
+        out
+    }
+
+    fn collect_texts(shape: &egui::Shape, out: &mut Vec<String>) {
+        match shape {
+            egui::Shape::Text(text) => out.push(text.galley.text().to_owned()),
+            egui::Shape::Vec(inner) => {
+                for shape in inner {
+                    collect_texts(shape, out);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    #[test]
+    fn a_coat_draws_its_unit_beside_the_field_inside_the_grid() {
+        // X139: the gloss field carries `%`, and the field asks the layout for the air before its
+        // unit (`crate::scrub`). A grid refuses air, so the window panicked on the frame an editor
+        // opened on a record with a coat. The unit belongs to the same cell as its field.
+        let context = egui::Context::default();
+        crate::set_language(&context, Lang::En);
+        let coat = Coat::new(0.75, 70.0, Coat::IOR).expect("a coat");
+        let record = Material::new(id(1), "Lacquer", None, Some(coat)).expect("a record");
+        let library = Library::new([record]).expect("one record");
+        let mut window = MaterialWindow::new();
+        window.open();
+        let screen = Rect::from_min_size(pos2(0.0, 0.0), egui::vec2(900.0, 700.0));
+        let mut texts = Vec::new();
+        for _ in 0..2 {
+            let output = context.run_pass(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ctx| {
+                assert!(
+                    show(ctx, &mut window, &library, &Use::default(), None).is_none(),
+                    "a fresh draw writes nothing"
+                );
+            });
+            texts = drawn_texts(&output.shapes);
+            output.drop_without_applying_deltas();
+        }
+        assert_eq!(window.editing(), Some(id(1)), "the window opens on the library's record");
+        assert!(texts.iter().any(|text| text == "70"), "the gloss number is drawn: {texts:?}");
+        assert!(texts.iter().any(|text| text == "%"), "and its unit stands beside it: {texts:?}");
     }
 
     #[test]

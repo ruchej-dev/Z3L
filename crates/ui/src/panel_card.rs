@@ -27,7 +27,7 @@ use units::{Degrees, Length};
 
 use crate::command::{dispatch as dispatch_command, json};
 use crate::contour_edit::{ContourEntry, ContourTarget};
-use crate::machining::{MachiningAction, MachiningSection, diagnostic_machining};
+use crate::machining::{Group, MachiningAction, MachiningSection, diagnostic_machining};
 use crate::scrub::{self, CommitPolicy, Scrub};
 use crate::section::section;
 use crate::theme;
@@ -410,22 +410,31 @@ impl PanelCard {
         section(ui, "panel.banding", Message::SectionBanding.text(lang), true, |ui| {
             self.show_bands(ui, session, panel_id, panel, rules, &mut actions);
         });
+        // Two lists of one panel's records, drawn from one context: what is cut out of the board,
+        // and what is screwed into it. A fastener line removes nothing (ADR 0150), and a workshop
+        // reads the bores of a part beside the hardware it carries, not inside it (O14).
         ui.separator();
-        section(ui, "panel.machining", Message::SectionMachining.text(lang), true, |ui| {
-            if let Some(machining) = self.machining.show(
-                ui,
+        {
+            let context = crate::machining::CardContext {
                 panel_id,
                 panel,
                 thickness,
-                &diagnostics,
+                diagnostics: &diagnostics,
+                catalogue: session.catalogue(),
                 contour_target,
                 single_selection,
                 rules,
-                &mut machining_actions,
-            ) {
-                contour_request = PanelAction::StartCutoutContour { panel: panel_id, machining };
-            }
-        });
+            };
+            section(ui, "panel.machining", Message::SectionMachining.text(lang), true, |ui| {
+                if let Some(machining) = self.machining.show(ui, &context, &mut machining_actions, Group::Cuts) {
+                    contour_request = PanelAction::StartCutoutContour { panel: panel_id, machining };
+                }
+            });
+            ui.separator();
+            section(ui, "panel.fasteners", Message::SectionFasteners.text(lang), true, |ui| {
+                self.machining.show(ui, &context, &mut machining_actions, Group::Fasteners);
+            });
+        }
         ui.separator();
         section(ui, "panel.diagnostics", Message::SectionDiagnostics.text(lang), true, |ui| {
             self.show_diagnostics(ui, &diagnostics);
@@ -480,19 +489,19 @@ impl PanelCard {
     ) {
         let lang = crate::language(ui.ctx());
         if let Some(material) = current
-            && session.directory().board(material).is_none()
+            && session.catalogue().board(material).is_none()
         {
             ui.colored_label(theme::danger(ui), Message::PanelMaterialMissingCatalogue.with(lang, [material]));
         }
         let selected_text = match current {
             Some(material) => session
-                .directory()
+                .catalogue()
                 .board(material)
                 .map_or_else(|| Message::MissingMaterial.with(lang, [material]), |material| material.name.to_owned()),
             None => Message::NoMaterial.text(lang).to_owned(),
         };
         ComboBox::from_id_salt(("panel_material", panel_id.get())).selected_text(selected_text).show_ui(ui, |ui| {
-            for material in session.directory().boards().collect::<Vec<_>>() {
+            for material in session.catalogue().boards().collect::<Vec<_>>() {
                 let selected = current == Some(material.id);
                 if ui.selectable_label(selected, material.name).clicked() && !selected {
                     actions.push(Action::SetMaterial { panel: panel_id, material: material.id });
@@ -742,7 +751,7 @@ impl PanelCard {
             }
             return;
         }
-        let bands: Vec<catalog::BandingView> = session.directory().bandings().collect();
+        let bands: Vec<catalog::BandingView> = session.catalogue().bandings().collect();
         let Some(material) = bands.first() else {
             ui.label(Message::AddEdgeMaterial.text(lang));
             return;
@@ -1072,6 +1081,13 @@ pub(crate) fn diagnostic_message(diagnostic: &PanelDiagnostic, lang: crate::Lang
         PanelDiagnostic::BlindDepthNotLessThanThickness { machining, depth, thickness } => Cow::Owned(
             Message::DiagBlindDepth.with(lang, [machining.to_string(), depth.to_string(), thickness.to_string()]),
         ),
+        PanelDiagnostic::MissingCutter { machining, cutter, offset } => Cow::Owned(
+            Message::DiagCutterMissing.with(lang, [machining.to_string(), cutter.to_string(), offset.to_string()]),
+        ),
+        PanelDiagnostic::MillingMissesOutline { machining, offset, radius } => Cow::Owned(
+            Message::DiagMillingMissesOutline
+                .with(lang, [machining.to_string(), offset.to_string(), radius.to_string()]),
+        ),
     }
 }
 
@@ -1177,7 +1193,7 @@ fn band_key(source: SegmentSource) -> u64 {
 
 fn material_name(session: &Session, material: ItemId, lang: crate::Lang) -> String {
     session
-        .directory()
+        .catalogue()
         .banding(material)
         .map_or_else(|| Message::MissingMaterial.with(lang, [material]), |material| material.name.to_owned())
 }
@@ -1196,7 +1212,7 @@ fn show_edge_band_row(
         ComboBox::from_id_salt(("band_material", panel_id.get(), band_key(SegmentSource::Edge(edge))))
             .selected_text(material_name(session, band.material(), lang))
             .show_ui(ui, |ui| {
-                for material in session.directory().bandings().collect::<Vec<_>>() {
+                for material in session.catalogue().bandings().collect::<Vec<_>>() {
                     let chosen = band.material() == material.id;
                     if ui.selectable_label(chosen, material.name).clicked() && !chosen {
                         actions.push(Action::SetBand {
@@ -1209,7 +1225,7 @@ fn show_edge_band_row(
                 }
             });
         let mut included = band.included_in_size();
-        let material_known = session.directory().banding(band.material()).is_some();
+        let material_known = session.catalogue().banding(band.material()).is_some();
         if ui.add_enabled(material_known, egui::Checkbox::new(&mut included, Message::Included.text(lang))).changed() {
             actions.push(Action::SetBand {
                 panel: panel_id,
@@ -1239,7 +1255,7 @@ fn show_corner_band_row(
         ComboBox::from_id_salt(("band_material", panel_id.get(), band_key(SegmentSource::Corner(corner))))
             .selected_text(material_name(session, band.material(), lang))
             .show_ui(ui, |ui| {
-                for material in session.directory().bandings().collect::<Vec<_>>() {
+                for material in session.catalogue().bandings().collect::<Vec<_>>() {
                     let chosen = band.material() == material.id;
                     if ui.selectable_label(chosen, material.name).clicked() && !chosen {
                         actions.push(Action::SetCornerBand {
@@ -1252,7 +1268,7 @@ fn show_corner_band_row(
                 }
             });
         let mut included = band.included_in_size();
-        let material_known = session.directory().banding(band.material()).is_some();
+        let material_known = session.catalogue().banding(band.material()).is_some();
         if ui.add_enabled(material_known, egui::Checkbox::new(&mut included, Message::Included.text(lang))).changed() {
             actions.push(Action::SetCornerBand {
                 panel: panel_id,
@@ -1282,7 +1298,7 @@ fn show_ring_band_row(
         ComboBox::from_id_salt(("band_material", panel_id.get(), band_key(SegmentSource::Ring(segment))))
             .selected_text(material_name(session, band.material(), lang))
             .show_ui(ui, |ui| {
-                for material in session.directory().bandings().collect::<Vec<_>>() {
+                for material in session.catalogue().bandings().collect::<Vec<_>>() {
                     let chosen = band.material() == material.id;
                     if ui.selectable_label(chosen, material.name).clicked() && !chosen {
                         actions.push(Action::SetRingBand {
@@ -1295,7 +1311,7 @@ fn show_ring_band_row(
                 }
             });
         let mut included = band.included_in_size();
-        let material_known = session.directory().banding(band.material()).is_some();
+        let material_known = session.catalogue().banding(band.material()).is_some();
         if ui.add_enabled(material_known, egui::Checkbox::new(&mut included, Message::Included.text(lang))).changed() {
             actions.push(Action::SetRingBand {
                 panel: panel_id,
@@ -1396,6 +1412,24 @@ mod tests {
                 thickness: Length::from_millimetres(18).expect("thickness"),
             }),
             "Machining 9 blind depth 20 mm is not less than thickness 18 mm."
+        );
+        assert_eq!(
+            diagnostic_message_en(&PanelDiagnostic::MissingCutter {
+                machining: MachiningId::new(9).expect("id"),
+                cutter: ItemId::new(1, 202).expect("cutter"),
+                offset: Length::from_millimetres(6).expect("offset"),
+            }),
+            "Machining 9 names cutter 1-202, which the catalogue no longer carries; \
+             the 6 mm offset it was to run at is not cut."
+        );
+        assert_eq!(
+            diagnostic_message_en(&PanelDiagnostic::MillingMissesOutline {
+                machining: MachiningId::new(9).expect("id"),
+                offset: Length::from_millimetres(6).expect("offset"),
+                radius: Length::from_millimetres(3).expect("radius"),
+            }),
+            "Machining 9 runs 6 mm inside the outline, further than the cutter reaches (3 mm), \
+             so the band outside it would come free."
         );
     }
 

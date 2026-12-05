@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use catalog::Directory;
+use catalog::Catalogue;
 use geom::Contact;
 use materials::Library;
 use model::{
@@ -14,12 +14,14 @@ use param::EdgeBandProfile;
 use serde::Serialize;
 use serde_json::Value;
 use thiserror::Error;
+use units::Length;
 
 use crate::batch::{self, BatchEffect, BatchOptions, BatchReport, BatchStep};
 use crate::commands::{CommandError, CommandOutcome, CommandRegistry};
-use crate::diagnostics::{PanelDiagnostic, diagnose_panel};
+use crate::diagnostics::{PanelDiagnostic, RecordMaterialGap, diagnose_panel, record_material_gaps};
 use crate::no_contact::NoContact;
 use crate::panel_cmds::{CREATE_ID as PANEL_CREATE_ID, PanelCreate};
+use crate::parts::{InstanceResolve, PartSource, Resolve};
 use crate::preview::Preview;
 use crate::read::{self, Query, QueryError};
 use crate::resolve;
@@ -132,13 +134,13 @@ pub struct Session {
     undo: Vec<Project>,
     redo: Vec<Project>,
     dirty: bool,
-    /// The workshop's directory, shared with every tab of the window: a reload swaps one `Arc`.
-    directory: Arc<Directory>,
-    /// How often the shell installed a newer directory. The directory is not the document, so a
+    /// The workshop's catalogue, shared with every tab of the window: a reload swaps one `Arc`.
+    catalogue: Arc<Catalogue>,
+    /// How often the shell installed a newer catalogue. The catalogue is not the document, so a
     /// reload moves no document revision; the frame follows this counter instead
     /// (`docs/domain/nomenclature.md` §13).
     directory_version: u64,
-    /// The render's material library, shared with every tab of the window like the directory.
+    /// The render's material library, shared with every tab of the window like the catalogue.
     ///
     /// A frame is built from it and no document field holds it: a shop edits its materials once and
     /// every part that names one follows (ADR 0243, Y8).
@@ -150,12 +152,23 @@ pub struct Session {
     next_scope: u64,
     /// The overlay a previewing operation fills; see [`Preview`].
     preview: Preview,
+    /// What this session resolved its catalogue instances to, and the reader behind them.
+    ///
+    /// Derived data, like a panel's thickness: a resolve runs again when the document's revision or
+    /// the directory moved, and every frame reads the answer without opening a file (ADR 0149, O13).
+    instances: InstanceResolve,
     /// The contact adapter every command and every drag of this session measures a body with.
     ///
     /// The shell installs the real one once ([`Session::with_contact`]); a session that never had it
     /// installed keeps the world-box reading, which is what the document did before the port existed
     /// (ADR 0179).
     contact: Arc<dyn Contact>,
+    /// The geometry kernel service, installed by the shell like the contact adapter.
+    ///
+    /// A baked mesh is cut through it, because applying a step to one is a kernel operation and no
+    /// feature history describes it (ADR 0266, W2). A session that never had it installed refuses in
+    /// a sentence rather than storing a body nobody can draw.
+    mesh_boolean: Arc<dyn param::MeshBoolean>,
     /// The workshop's own numbers the inspector reads.
     ///
     /// Settings and never document data (`PROJECT.md`, §Domain specifications): the scene file does
@@ -208,16 +221,16 @@ impl AgentMode {
 }
 
 impl Session {
-    /// Creates a clean session around a document with an empty directory.
+    /// Creates a clean session around a document with an empty catalogue.
     pub fn new(project: Project) -> Self {
-        Self::with_directory(project, Directory::default())
+        Self::with_directory(project, Catalogue::default())
     }
 
-    /// Creates a clean session around a document and its read-only nomenclature directory.
+    /// Creates a clean session around a document and its read-only nomenclature catalogue.
     ///
-    /// The directory arrives as one value or as an `Arc` of one: a new tab hands over the snapshot
+    /// The catalogue arrives as one value or as an `Arc` of one: a new tab hands over the snapshot
     /// the window is already on rather than copying every record of it.
-    pub fn with_directory(project: Project, directory: impl Into<Arc<Directory>>) -> Self {
+    pub fn with_directory(project: Project, catalogue: impl Into<Arc<Catalogue>>) -> Self {
         let saved_project = project.clone();
         Self {
             project,
@@ -225,14 +238,16 @@ impl Session {
             undo: Vec::new(),
             redo: Vec::new(),
             dirty: false,
-            directory: directory.into(),
+            catalogue: catalogue.into(),
             directory_version: 0,
             materials: Arc::new(Library::default()),
             materials_version: 0,
             edit: None,
             next_scope: 0,
             preview: Preview::new(),
+            instances: InstanceResolve::default(),
             contact: Arc::new(NoContact),
+            mesh_boolean: Arc::new(param::NoMeshBoolean),
             profile: WorkshopProfile::default(),
             active_product: None,
             agent: AgentMode::Build,
@@ -251,6 +266,57 @@ impl Session {
     /// The contact adapter this session measures a body with.
     pub fn contact(&self) -> &dyn Contact {
         &*self.contact
+    }
+
+    /// The same session, cutting baked bodies with the service the shell built.
+    pub fn with_mesh_boolean(mut self, mesh_boolean: Arc<dyn param::MeshBoolean>) -> Self {
+        self.mesh_boolean = mesh_boolean;
+        self
+    }
+
+    /// The geometry kernel service this session cuts a baked body with.
+    pub fn mesh_boolean(&self) -> &dyn param::MeshBoolean {
+        &*self.mesh_boolean
+    }
+
+    /// Cuts a baked body with one boolean step through the installed kernel service.
+    ///
+    /// A mesh has no history to append a step to, so the answer is the body itself and the caller
+    /// stores it as a new asset. The refusal is a sentence because both callers print it as it
+    /// stands: the command in the status bar and the armed boolean under its own preview (W2,
+    /// ADR 0266).
+    pub fn cut_baked(&self, base: &model::Mesh, boolean: &model::Boolean) -> Result<model::Mesh, String> {
+        self.mesh_boolean.boolean(base, boolean).map_err(|error| error.to_string())
+    }
+
+    /// The same session reading the workshop's part documents through `source`.
+    ///
+    /// The reader is the shell's: `engine` never opens a file, and a test hands over a map (ADR 0149,
+    /// `plan/notes/O13.md`). A session built without one answers that every part document is missing,
+    /// so its instances draw placeholders.
+    pub fn with_parts(mut self, source: Arc<dyn PartSource>) -> Self {
+        self.instances.set_source(source);
+        self
+    }
+
+    /// Installs the part reader on a session that already exists.
+    pub fn set_parts(&mut self, source: Arc<dyn PartSource>) {
+        self.instances.set_source(source);
+    }
+
+    /// Resolves every instance now if the document or the directory moved, and answers what they
+    /// resolved to.
+    ///
+    /// The shell calls this once per rebuild, before it evaluates a frame; a command that copies an
+    /// instance's contents calls it too. The walk is cached, so an untouched scene costs one
+    /// comparison and no read (`docs/domain/document.md` §4 step 13).
+    pub fn resolve_instances(&mut self) -> &Resolve {
+        self.instances.resolve(&self.project, &self.catalogue, self.directory_version)
+    }
+
+    /// What the last resolve answered, without resolving anything.
+    pub fn instances(&self) -> &Resolve {
+        self.instances.answer()
     }
 
     /// The workshop's numbers the inspector reads, as the workspace settings will seed them.
@@ -276,7 +342,7 @@ impl Session {
     /// (ADR 0191). It is a derivation like [`Session::panel_diagnostics`]: no revision moves and the
     /// history never sees it.
     pub fn inspect(&self) -> Vec<crate::inspect::Finding> {
-        crate::inspect::inspect(&self.project, &self.directory, &self.profile, &*self.contact)
+        crate::inspect::inspect(&self.project, &self.catalogue, &self.profile, &*self.contact)
     }
 
     /// The one open product, or `None` when every product is closed (ADR 0098).
@@ -373,32 +439,32 @@ impl Session {
         self.preview.geometry(node).or_else(|| self.project.object(node).map(|object| object.geometry()))
     }
 
-    /// The session-scoped, read-only nomenclature directory.
-    pub fn directory(&self) -> &Directory {
-        &self.directory
+    /// The session-scoped, read-only nomenclature catalogue.
+    pub fn catalogue(&self) -> &Catalogue {
+        &self.catalogue
     }
 
-    /// The directory as the one value every tab shares, for a tab that is about to open.
-    pub fn directory_shared(&self) -> Arc<Directory> {
-        Arc::clone(&self.directory)
+    /// The catalogue as the one value every tab shares, for a tab that is about to open.
+    pub fn catalogue_shared(&self) -> Arc<Catalogue> {
+        Arc::clone(&self.catalogue)
     }
 
-    /// How often a newer directory was installed, so the shell knows its frame is stale.
+    /// How often a newer catalogue was installed, so the shell knows its frame is stale.
     pub fn directory_version(&self) -> u64 {
         self.directory_version
     }
 
-    /// Installs a newer snapshot of the directory.
+    /// Installs a newer snapshot of the catalogue.
     ///
-    /// The directory is not the document: this swaps one value, writes no field of the project,
-    /// pushes no undo entry and leaves the saved-content marker alone, so a directory that changed
+    /// The catalogue is not the document: this swaps one value, writes no field of the project,
+    /// pushes no undo entry and leaves the saved-content marker alone, so a catalogue that changed
     /// underneath the editor invalidates nothing a person did (`docs/domain/nomenclature.md` §13,
     /// ADR 0148). What was derived from the old rows is not thrown away either: the panel meshes are
     /// keyed by the thicknesses they were built from, so a rebuild follows the rows that moved. The
     /// preview a running operation filled does not survive, because its geometry was measured
     /// against the rows that are gone.
-    pub fn set_directory(&mut self, directory: Arc<Directory>) {
-        self.directory = directory;
+    pub fn set_catalogue(&mut self, catalogue: Arc<Catalogue>) {
+        self.catalogue = catalogue;
         self.preview.clear();
         self.directory_version = self.directory_version.wrapping_add(1);
     }
@@ -436,31 +502,59 @@ impl Session {
         self
     }
 
-    /// Resolves one panel's geometry against the session directory.
+    /// Resolves one panel's geometry against the session catalogue.
     ///
     /// Catalogue material dimensions take precedence; the stored fallbacks are used only when a
     /// material is missing. This keeps rendering, diagnostics and the panel card on one source of
     /// truth.
     pub fn panel_geometry(&self, panel_id: Id) -> Result<PanelGeometry, ProjectError> {
-        resolve::panel_geometry(&self.project, &self.directory, panel_id)
+        resolve::panel_geometry(&self.project, &self.catalogue, panel_id)
     }
 
-    /// Resolves a banding profile against the session directory.
+    /// Resolves one panel's geometry inside `document`, which may be a part document.
     ///
-    /// The directory supplies both the thickness that widens the core and the visible band width;
-    /// stored fallbacks cover a material that is missing from the directory.
+    /// A part document's panel is not a node of the scene, so the scene's own `panel_geometry` cannot
+    /// answer it: the frame draws the contents of a resolved instance through this door, with the
+    /// document the resolver read (O13).
+    pub fn panel_geometry_of(&self, document: &Project, panel_id: Id) -> Result<PanelGeometry, ProjectError> {
+        resolve::panel_geometry(document, &self.catalogue, panel_id)
+    }
+
+    /// Resolves a banding profile against the session catalogue.
+    ///
+    /// The catalogue supplies both the thickness that widens the core and the visible band width;
+    /// stored fallbacks cover a material that is missing from the catalogue.
     pub fn band_profile(&self, band: &EdgeBanding) -> EdgeBandProfile {
         self.band_spec_profile(&band.spec())
     }
 
     /// Resolves a banding profile for either an edge or a corner owner.
     pub fn band_spec_profile(&self, spec: &BandingSpec) -> EdgeBandProfile {
-        EdgeBandProfile::new(resolve::spec_thickness(spec, &self.directory), resolve::spec_width(spec, &self.directory))
+        EdgeBandProfile::new(resolve::spec_thickness(spec, &self.catalogue), resolve::spec_width(spec, &self.catalogue))
     }
 
-    /// Resolves the derived issues of one panel against the session directory.
+    /// The radius a milling's cutter cuts with, when the catalogue still carries it.
+    ///
+    /// The document stores the cutter's record and never its size: the radius is the catalogue's
+    /// answer, so a tool that leaves the park leaves the record readable and the panel's diagnostic
+    /// names what is missing (`docs/domain/technology.md` §4). A record that is not a router bit — a
+    /// blade, a dowel — answers `None`, because only a bit's radius is a shape on the panel.
+    pub fn cutter_radius(&self, cutter: ItemId) -> Option<Length> {
+        self.catalogue.tool(cutter)?.radius()
+    }
+
+    /// Resolves the derived issues of one panel against the session catalogue.
     pub fn panel_diagnostics(&self, panel_id: Id) -> Vec<PanelDiagnostic> {
-        diagnose_panel(&self.project, &self.directory, panel_id)
+        diagnose_panel(&self.project, &self.catalogue, panel_id)
+    }
+
+    /// Every catalogue record whose render material the session's library does not carry.
+    ///
+    /// The session is the one value that holds both halves (`§7`, ADR 0244): the record still
+    /// resolves and keeps its numbers, and only the picture it names is gone. Read-only, so a card
+    /// can ask on every rebuild.
+    pub fn record_material_gaps(&self) -> Vec<RecordMaterialGap> {
+        record_material_gaps(&self.catalogue, &self.materials)
     }
 
     /// Answers one question about the scene, reading it and writing nothing.
@@ -739,7 +833,7 @@ impl Session {
 
     /// A copy of this session for a batch to run in before anything lands.
     ///
-    /// It shares the directory and the contact adapter (both are `Arc`s) and starts from the same
+    /// It shares the catalogue and the contact adapter (both are `Arc`s) and starts from the same
     /// document, saved marker and open product, with an empty history: a batch measures exactly what
     /// the window measures, and its own history is thrown away with the copy. The copy costs the
     /// document twice — once as content and once as the saved marker the session keeps beside it —
@@ -751,7 +845,7 @@ impl Session {
             undo: Vec::new(),
             redo: Vec::new(),
             dirty: self.dirty,
-            directory: Arc::clone(&self.directory),
+            catalogue: Arc::clone(&self.catalogue),
             directory_version: self.directory_version,
             materials: Arc::clone(&self.materials),
             materials_version: self.materials_version,
@@ -759,7 +853,9 @@ impl Session {
             next_scope: self.next_scope,
             profile: WorkshopProfile::default(),
             preview: Preview::new(),
+            instances: InstanceResolve::with_source(self.instances.source_shared()),
             contact: Arc::clone(&self.contact),
+            mesh_boolean: Arc::clone(&self.mesh_boolean),
             active_product: self.active_product,
             agent: self.agent,
         }
@@ -808,8 +904,18 @@ impl Session {
     /// (ADR 0100, X112).
     fn run(&mut self, id: &str, params: &Value) -> Result<(CommandOutcome, Project), CommandError> {
         let spec = CommandRegistry::new().get(id).ok_or_else(|| CommandError::UnknownCommand { id: id.to_owned() })?;
+        // A command that reads what the instances resolved to must find the answer fresh from any
+        // door — the window resolves before a frame, a batch and the command line before a step —
+        // and the stamp makes this one comparison when nothing moved (O13).
+        self.resolve_instances();
         let mut working = self.project.clone();
-        let outcome = spec.run(&mut working, &self.directory, params, &*self.contact)?;
+        let deps = crate::commands::Deps {
+            catalogue: &self.catalogue,
+            instances: self.instances.answer(),
+            contact: &*self.contact,
+            mesh_boolean: &*self.mesh_boolean,
+        };
+        let outcome = spec.run(&mut working, &deps, params)?;
         let previous = std::mem::replace(&mut self.project, working);
         self.follow_created_product(&outcome);
         Ok((outcome, previous))
@@ -906,6 +1012,30 @@ mod tests {
 
     fn sample_session() -> Session {
         Session::with_directory(sample_project(), sample_catalog())
+    }
+
+    /// A session whose catalogue is a park: one 6 mm bit and one 4 mm kerf blade.
+    fn park_session() -> Session {
+        let millimetres = |value: i64| Length::from_millimetres(value).expect("a length");
+        let directory = catalog::Starter::new()
+            .router(201, "6 mm straight bit", millimetres(6), millimetres(18))
+            .saw(202, "4 mm kerf blade", millimetres(4), millimetres(30))
+            .currency(catalog::Currency::new("RUB", 100).ok())
+            .catalogue()
+            .expect("a park");
+        Session::with_directory(sample_project(), directory)
+    }
+
+    #[test]
+    fn a_cutter_is_a_radius_the_catalogue_answers_and_a_blade_answers_none() {
+        let session = park_session();
+        let millimetres = |value: i64| Length::from_millimetres(value).expect("a length");
+        let bit = ItemId::new(1, 201).expect("a cutter id");
+        assert_eq!(session.cutter_radius(bit), Some(millimetres(3)), "a 6 mm bit leaves a 3 mm corner");
+        let blade = ItemId::new(1, 202).expect("a blade id");
+        assert_eq!(session.cutter_radius(blade), None, "a blade follows no outline");
+        let absent = ItemId::new(1, 999).expect("an absent record");
+        assert_eq!(session.cutter_radius(absent), None, "a record the park does not carry answers nothing");
     }
 
     /// The sample scene with one product open, so a furniture command has somewhere to build.
@@ -1658,7 +1788,7 @@ mod tests {
         let thickness = session.panel_geometry(panel_id).expect("resolved geometry").thickness();
         assert_eq!(thickness, testkit::sample_panel_thickness(), "the fixture board is 18 mm");
 
-        session.set_directory(Arc::new(testkit::sample_catalog_with_thickness(
+        session.set_catalogue(Arc::new(testkit::sample_catalog_with_thickness(
             Length::from_millimetres(25).expect("25 mm"),
         )));
 
@@ -1667,9 +1797,9 @@ mod tests {
             Length::from_millimetres(25).expect("25 mm"),
             "a panel's thickness follows the board its document names"
         );
-        assert!(session.project().same_content(&stored), "the directory writes no field of the document");
+        assert!(session.project().same_content(&stored), "the catalogue writes no field of the document");
         assert!(!session.is_dirty(), "nor does it make a saved scene dirty");
-        assert!(session.can_undo(), "a directory update takes no undo entry away");
+        assert!(session.can_undo(), "a catalogue update takes no undo entry away");
         assert_eq!(session.directory_version(), 1, "the shell is told the frame it holds is stale");
 
         // The three steps the history held before the swap are still the three it holds after it.
@@ -1715,11 +1845,11 @@ mod tests {
         let node = Id::new(2).expect("id");
         session.set_preview_geometry(
             node,
-            Geometry::Mesh(testkit::cube_mesh(Length::from_millimetres(10).expect("10 mm"))),
+            Geometry::mesh(testkit::cube_mesh(Length::from_millimetres(10).expect("10 mm"))),
         );
         assert!(session.drawn_geometry(node).is_some(), "the overlay is what the viewport draws");
 
-        session.set_directory(Arc::new(testkit::sample_catalog_with_thickness(
+        session.set_catalogue(Arc::new(testkit::sample_catalog_with_thickness(
             Length::from_millimetres(25).expect("25 mm"),
         )));
 
@@ -4033,7 +4163,7 @@ mod tests {
                 root,
                 "Cube",
                 Placement::IDENTITY,
-                Geometry::Mesh(testkit::cube_mesh(testkit::millimetres(100))),
+                Geometry::mesh(testkit::cube_mesh(testkit::millimetres(100))),
             )
             .expect("a mesh object beside the sample nodes");
         let mut session = Session::with_directory(project, sample_catalog());
@@ -4339,6 +4469,33 @@ mod tests {
         assert!(set.enabled(&session, &allowed), "a sink sits in a worktop");
         session.dispatch("node.property.set", &allowed).expect("assign the sink");
     }
+
+    #[test]
+    fn a_hanging_rail_is_classed_in_the_wardrobe_it_hangs_in() {
+        // The rail's host was the table's old `10.02`, a code no row carried, so `is_hosted_in`
+        // answered false for every container and a workshop could not class its own rail (X144).
+        let (mut project, product) = sample_product_project();
+        let wardrobe: ClassCode = "10.01.03".parse().expect("the tall cabinet code");
+        project
+            .set_property(product, SYSTEM_CLASS, PropertyValue::class(wardrobe))
+            .expect("a product with an envelope takes the tall cabinet class");
+        let mut session = Session::with_directory(project, sample_catalog());
+        let request = PanelCreate { parent: product, ..panel_create(&session, "Rail") };
+        let rail = session
+            .dispatch("panel.create", &json_params(&request))
+            .expect("a panel in the wardrobe")
+            .created_id()
+            .expect("a panel id");
+
+        let rail_class: ClassCode = "20.06".parse().expect("the rail code");
+        let set = json_params(&NodePropertySet {
+            node: rail,
+            key: SYSTEM_CLASS.to_owned(),
+            value: PropertyValue::class(rail_class),
+        });
+        session.dispatch("node.property.set", &set).expect("a rail hangs in a wardrobe");
+        assert_eq!(session.project().class(rail), Some(rail_class));
+    }
 }
 
 #[cfg(test)]
@@ -4517,7 +4674,7 @@ mod contact_tests {
                 root,
                 "Block",
                 Placement::IDENTITY.with_translation(millimetres(300), millimetres(80), Length::ZERO).expect("a place"),
-                Geometry::Mesh(block_mesh),
+                Geometry::mesh(block_mesh),
             )
             .expect("add the block");
         (Session::with_directory(project, testkit::sample_catalog()).with_contact(contact), ball)

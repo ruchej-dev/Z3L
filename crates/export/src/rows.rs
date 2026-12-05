@@ -7,13 +7,13 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use catalog::{Directory, StockView};
+use catalog::{Catalogue, StockView};
 use geom::DVec3;
 use model::{
-    ClassCode, Contour, ContourSegment, CutoutDepth, CutoutShape, Extent, FaceSide, Fill, Id, ItemId, Level,
-    MachiningParams, Measure, Mount, Nesting, Node, Opening, Panel, PanelGeometry, PanelNominalSize, Placement,
-    Project, PropertyValue, SYSTEM_CLASS, SYSTEM_COMPONENT, SYSTEM_PROTOTYPE_ID, SYSTEM_PROTOTYPE_PARAMETERS,
-    SYSTEM_PROTOTYPE_VERSION, Supply,
+    ClassCode, Contour, ContourSegment, CutoutDepth, CutoutShape, EdgeRef, Extent, FaceSide, FastenSpan, Fill,
+    GrooveSpan, Id, ItemId, Level, Machining, MachiningParams, Measure, Mount, Nesting, Node, Opening, Panel,
+    PanelGeometry, PanelNominalSize, Placement, Project, PropertyValue, SYSTEM_CLASS, SYSTEM_COMPONENT,
+    SYSTEM_PROTOTYPE_ID, SYSTEM_PROTOTYPE_PARAMETERS, SYSTEM_PROTOTYPE_VERSION, Supply,
 };
 use serde_json::{Value, json};
 use text::Lang;
@@ -26,7 +26,7 @@ use crate::manifest::{ROTATION_SCALE, RULES};
 use crate::table::{Cell, Tables};
 
 /// Builds every table of one package, ordered by its key.
-pub fn build(project: &Project, catalog: &Directory, aging: PriceAging) -> Result<Tables, ExportError> {
+pub fn build(project: &Project, catalog: &Catalogue, aging: PriceAging) -> Result<Tables, ExportError> {
     let mut context = Context { aging, ..Context::default() };
     for product in project.products() {
         context.products.insert(product.get(), ProductAgg::default());
@@ -63,7 +63,9 @@ struct Context {
     banding: BTreeMap<(u64, String), Vec<Cell>>,
     contours: BTreeMap<(u64, String, usize), Vec<Cell>>,
     facades: BTreeMap<u64, Vec<Cell>>,
-    fittings: BTreeMap<u64, Vec<Cell>>,
+    /// Keyed by `node_id+machining_id`: a node classed as a fitting carries a zero machining id, and
+    /// a run of fasteners names the record on its panel (`docs/domain/fasteners.md` §6).
+    fittings: BTreeMap<(u64, u64), Vec<Cell>>,
     machining: BTreeMap<u64, Vec<Cell>>,
     properties: BTreeMap<(u64, String), Vec<Cell>>,
     products: BTreeMap<u64, ProductAgg>,
@@ -142,7 +144,7 @@ struct PanelFacts<'a> {
 /// Walks the children of one container, in tree order.
 fn walk(
     project: &Project,
-    catalog: &Directory,
+    catalog: &Catalogue,
     context: &mut Context,
     children: &[Node],
     parent: Id,
@@ -160,21 +162,29 @@ fn walk(
         note_class(context, class);
         note_properties(context, project.properties(id), id);
         if level_of(class) == Some(Level::Fitting) {
-            context.fittings.insert(id.get(), fitting_row(project, id, class));
+            context.fittings.insert((id.get(), 0), fitting_row(project, catalog, id, class));
+        }
+        // A bought bar is cut to length, so it is a row of the cut list even though it is no panel:
+        // the rail the wardrobe hangs clothes on is bought by the metre and priced from that metre.
+        if supply_of(class) == Some(Supply::MadeFromLinear) && !matches!(child, Node::Panel(_)) {
+            linear_row(project, catalog, context, id, class);
         }
         match child {
             Node::Container(container) => {
                 walk(project, catalog, context, container.children(), id, &path, depth.saturating_add(1))?;
             }
             Node::Panel(panel) => panel_rows(project, catalog, context, panel)?,
-            Node::Object(_) | Node::Camera(_) | Node::Light(_) => {}
+            // An instance is a bought record: it already has its node row and its class, and the
+            // quantity, article and price its own row needs arrive with the order package's
+            // hardware tables (`plan/debt.md`, O13).
+            Node::Object(_) | Node::Camera(_) | Node::Light(_) | Node::Instance(_) => {}
         }
     }
     Ok(())
 }
 
 /// Builds the part, banding, contour, machining and facade rows of one panel.
-fn panel_rows(project: &Project, catalog: &Directory, context: &mut Context, panel: &Panel) -> Result<(), ExportError> {
+fn panel_rows(project: &Project, catalog: &Catalogue, context: &mut Context, panel: &Panel) -> Result<(), ExportError> {
     let facts = panel_facts(panel, catalog)?;
     let product = project.product_of(panel.id());
     let product_id = product.map_or(0, Id::get);
@@ -231,6 +241,16 @@ fn panel_rows(project: &Project, catalog: &Directory, context: &mut Context, pan
     }
 
     for machining in panel.machining() {
+        // A run of fasteners is a purchase line of the panel it is drilled into, counted from the
+        // rule it names (`docs/domain/fasteners.md` §6).
+        if let Some(fastening) = machining.fastening()
+            && let Some(row) = fastening_row(project, catalog, panel, machining, fastening, facts.thickness)
+        {
+            context.fittings.insert((panel.id().get(), machining.id().get()), row);
+            if let Some(class) = catalog.item(fastening.fastener()).and_then(catalog::NomenclatureItem::class) {
+                note_class(context, class);
+            }
+        }
         let (op, x_um, y_um, depth_um, params) = machining_facts(machining.params())?;
         context.machining.insert(
             machining.id().get(),
@@ -261,7 +281,7 @@ fn panel_rows(project: &Project, catalog: &Directory, context: &mut Context, pan
 }
 
 /// Resolves a panel once: thickness, geometry, nominal segments and every banding strip.
-fn panel_facts<'a>(panel: &'a Panel, catalog: &Directory) -> Result<PanelFacts<'a>, ExportError> {
+fn panel_facts<'a>(panel: &'a Panel, catalog: &Catalogue) -> Result<PanelFacts<'a>, ExportError> {
     let thickness = panel
         .material()
         .and_then(|material| catalog.board(material))
@@ -323,7 +343,7 @@ fn panel_class(panel: &Panel) -> ClassCode {
 }
 
 /// The catalogue profile of a banding material, or the record's fallback.
-fn edge_profile(catalog: &Directory, material: ItemId, fallback: Length, fallback_width: Length) -> (Length, Length) {
+fn edge_profile(catalog: &Catalogue, material: ItemId, fallback: Length, fallback_width: Length) -> (Length, Length) {
     catalog.banding(material).map_or((fallback, fallback_width), |material| (material.thickness, material.width))
 }
 
@@ -466,15 +486,166 @@ fn facade_row(facts: &PanelFacts<'_>, product_id: u64, glass: bool) -> Vec<Cell>
 }
 
 /// The fitting row of one node whose class names a fitting.
-fn fitting_row(project: &Project, id: Id, class: ClassCode) -> Vec<Cell> {
+///
+/// A fitting bought by the piece is the record an instance names, and its price is that record's price
+/// per piece times the count; a node classed as a fitting by hand, with no record behind it, is one
+/// piece of nothing and costs nothing (`ADR 0267`).
+fn fitting_row(project: &Project, catalog: &Catalogue, id: Id, class: ClassCode) -> Vec<Cell> {
+    let record = project.instance(id).map(|instance| instance.item());
+    let item = record.and_then(|record| catalog.item(record));
+    let material_id = record.map(|record| record.to_string()).unwrap_or_default();
+    let price = item
+        .and_then(|item| catalog.price(item))
+        .filter(|price| price.unit == catalog::PriceUnit::Piece)
+        .map_or(0, |price| rounded_i64(price.value().minor() as f64).unwrap_or(0));
     vec![
         Cell::Integer(id.get() as i64),
+        Cell::Integer(0),
         Cell::Integer(project.parent_of(id).map_or(0, |parent| parent.get() as i64)),
         Cell::Integer(project.product_of(id).map_or(0, Id::get) as i64),
         Cell::Text(class_text(class)),
         Cell::Text(String::new()),
         Cell::Integer(1),
+        Cell::Text(material_id),
+        Cell::Integer(price),
     ]
+}
+
+/// The purchase line of one run of fasteners: the panel that carries it, the record and the count.
+///
+/// A run is hardware the shop installs and never a second line of the parts table (`fasteners.md`
+/// §6). The count is derived from the record's own layout rule over the stretch the run covers, and a
+/// run whose rule nobody answers is left out rather than counted as one — a line the shop cannot
+/// price is a defect the editor reports, never a number the exporter invents.
+fn fastening_row(
+    project: &Project,
+    catalog: &Catalogue,
+    panel: &Panel,
+    machining: &Machining,
+    fastening: &model::Fastening,
+    thickness: Length,
+) -> Option<Vec<Cell>> {
+    let record = fastening.fastener();
+    let span = fastening.span().along(edge_length(panel, machining.anchor().as_edge()?)?)?;
+    let run = span.1.checked_sub(span.0)?;
+    let qty = catalog.fastener_positions(record, thickness, run)?.len();
+    let item = catalog.item(record);
+    // A shared part is one physical screw across two groups; version 1 has no connection to say so,
+    // and a run is one group (`docs/domain/fasteners.md` §3, S2).
+    let count = i64::try_from(qty).unwrap_or(i64::MAX);
+    let each = item
+        .and_then(|item| catalog.price(item))
+        .filter(|price| price.unit == catalog::PriceUnit::Piece)
+        .map_or(0, |price| rounded_i64(price.value().minor() as f64).unwrap_or(0));
+    Some(vec![
+        Cell::Integer(panel.id().get() as i64),
+        Cell::Integer(machining.id().get() as i64),
+        Cell::Integer(project.parent_of(panel.id()).map_or(0, |parent| parent.get() as i64)),
+        Cell::Integer(project.product_of(panel.id()).map_or(0, Id::get) as i64),
+        Cell::Text(item.and_then(|item| item.class()).map_or_else(String::new, class_text)),
+        Cell::Text(String::new()),
+        Cell::Integer(count),
+        Cell::Text(record.to_string()),
+        Cell::Integer(each.saturating_mul(count)),
+    ])
+}
+
+/// The length of the edge a fastener run is anchored to, read from the panel's own outline.
+fn edge_length(panel: &Panel, edge: EdgeRef) -> Option<Length> {
+    let geometry = panel.geometry_with_fallbacks().ok()?;
+    match edge {
+        EdgeRef::Rect { edge } => match edge.get() {
+            1 | 3 => Some(geometry.core_length()),
+            2 | 4 => Some(geometry.core_width()),
+            _ => None,
+        },
+        EdgeRef::Ring { .. } => None,
+    }
+}
+
+/// The part row of a bought linear thing: a rail, a pipe or a bar, cut to length and priced by it.
+///
+/// The length is the longest extent of the box the instance stands in — measured by a resolve, or the
+/// record's own numbers when the library holds no model — and the section is its narrowest. A
+/// workshop buys whole multiples of what a supplier sells, so the charge is the length rounded up to
+/// the record's cut multiple, and a record that names none is charged as asked (`§11`, ADR 0267).
+fn linear_row(project: &Project, catalog: &Catalogue, context: &mut Context, id: Id, class: ClassCode) {
+    let Some(instance) = project.instance(id) else {
+        return;
+    };
+    let Some(bounds) = instance.last_known_bounds() else {
+        return;
+    };
+    let record = catalog.item(instance.item());
+    let product_id = project.product_of(id).map_or(0, Id::get);
+    let min = bounds.min();
+    let max = bounds.max();
+    let extents: Vec<i64> = (0..3)
+        .map(|axis| {
+            let (low, high) = (min.get(axis).copied(), max.get(axis).copied());
+            match (low, high) {
+                (Some(low), Some(high)) => high.micrometres().saturating_sub(low.micrometres()),
+                _ => 0,
+            }
+        })
+        .collect();
+    let length = extents.iter().copied().max().unwrap_or(0).max(0);
+    let section = extents.iter().copied().min().unwrap_or(0).max(0);
+    let multiple = record
+        .and_then(|record| catalog.length(record, catalog::CUT_MULTIPLE_SLUG))
+        .map_or(length, |multiple| multiple.micrometres());
+    let chargeable = chargeable_length(length, multiple);
+    let price = linear_price(catalog, record, chargeable);
+    let material_id = record.map_or(String::new(), |_| instance.item().to_string());
+    context.parts.insert(
+        id.get(),
+        vec![
+            Cell::Integer(id.get() as i64),
+            Cell::Integer(product_id as i64),
+            Cell::Text(class_text(class)),
+            Cell::Text(material_id),
+            Cell::Integer(0),
+            Cell::Integer(length),
+            Cell::Integer(section),
+            Cell::Integer(length),
+            Cell::Integer(section),
+            Cell::Integer(0),
+            Cell::Text("none".to_owned()),
+            Cell::Text(nesting_text(class).to_owned()),
+            Cell::Integer(0),
+            Cell::Integer(price),
+        ],
+    );
+    if let Some(aggregate) = context.products.get_mut(&product_id) {
+        aggregate.price_minor = aggregate.price_minor.saturating_add(price);
+    }
+}
+
+/// The length a workshop is charged for: the ask rounded up to its purchase multiple.
+fn chargeable_length(length: i64, multiple: i64) -> i64 {
+    if multiple <= 0 || length <= 0 {
+        return length.max(0);
+    }
+    let steps = length.saturating_add(multiple - 1) / multiple;
+    steps.saturating_mul(multiple)
+}
+
+/// What a linear record's chargeable length costs, from the price its kind buys in.
+fn linear_price(catalog: &Catalogue, record: Option<&catalog::NomenclatureItem>, length_um: i64) -> i64 {
+    let Some(record) = record else {
+        return 0;
+    };
+    let Some(price) = catalog.price(record) else {
+        return 0;
+    };
+    if price.unit != catalog::PriceUnit::Metre {
+        return 0;
+    }
+    let per_metre = u128::from(price.value().minor());
+    let length = u128::try_from(length_um).unwrap_or(0);
+    // A metre is a million micrometres, and a part of one is still paid for as the whole.
+    let minor = per_metre.saturating_mul(length).saturating_add(999_999) / 1_000_000;
+    i64::try_from(minor).unwrap_or(i64::MAX)
 }
 
 /// One row of the tree table.
@@ -530,7 +701,9 @@ fn contour_row(id: Id, seq: usize, segment: geom::Segment) -> Vec<Cell> {
 
 /// The operation, position, depth and JSON parameters of one machining record.
 fn machining_facts(params: &MachiningParams) -> Result<(&'static str, i64, i64, i64, Value), ExportError> {
-    let MachiningParams::Cutout(cutout) = params;
+    let MachiningParams::Cutout(cutout) = params else {
+        return other_machining_facts(params);
+    };
     let (x_um, y_um, shape) = match cutout.shape() {
         CutoutShape::Rectangle(rect) => (
             rect.x().micrometres(),
@@ -552,6 +725,68 @@ fn machining_facts(params: &MachiningParams) -> Result<(&'static str, i64, i64, 
         object.insert("depth".to_owned(), depth);
     }
     Ok((params.kind().id(), x_um, y_um, depth_um, shape))
+}
+
+/// The operation, position, depth and JSON parameters of a machining record that is not a cutout.
+///
+/// A groove and a milling are one row each: the order package names the operation, where it starts in
+/// the panel's frame and how deep it goes, and carries the rest of the numbers in JSON, so a
+/// program writer reads one table and not a structure.
+fn other_machining_facts(params: &MachiningParams) -> Result<(&'static str, i64, i64, i64, Value), ExportError> {
+    match params {
+        // A cutout is answered by `machining_facts` itself, which keeps its own row shape.
+        MachiningParams::Cutout(_) => Ok((params.kind().id(), 0, 0, 0, Value::Null)),
+        MachiningParams::Groove(groove) => {
+            let span = match groove.span() {
+                GrooveSpan::Through => json!("through"),
+                GrooveSpan::Bounded { length } => json!({ "bounded_um": length.micrometres() }),
+            };
+            let facts = json!({
+                "width_um": groove.width().micrometres(),
+                "offset_um": groove.offset().micrometres(),
+                "span": span,
+            });
+            Ok((params.kind().id(), 0, 0, groove.depth().micrometres(), facts))
+        }
+        MachiningParams::Milling(milling) => {
+            let facts = json!({
+                "cutter": {
+                    "package": milling.cutter().package(),
+                    "serial": milling.cutter().serial(),
+                },
+                "offset_um": milling.offset().micrometres(),
+            });
+            // A milling is a through pass, and a through cut writes a zero depth (order-export §…).
+            Ok((params.kind().id(), 0, 0, 0, facts))
+        }
+        // A fastener row is hardware the shop installs, not a cut: the row names the record and the
+        // stretch of the end it runs along, and the positions follow from the record's own rule.
+        MachiningParams::Fasten(fastening) => {
+            let span = match fastening.span() {
+                FastenSpan::Whole => json!("whole"),
+                FastenSpan::Bounded { from, inset, length } => json!({
+                    "kind": "bounded",
+                    "from": from,
+                    "inset_um": inset.micrometres(),
+                    "length_um": length.micrometres(),
+                }),
+                FastenSpan::Cleared { from, inset, clearance } => json!({
+                    "kind": "cleared",
+                    "from": from,
+                    "inset_um": inset.micrometres(),
+                    "clearance_um": clearance.micrometres(),
+                }),
+            };
+            let facts = json!({
+                "fastener": {
+                    "package": fastening.fastener().package(),
+                    "serial": fastening.fastener().serial(),
+                },
+                "span": span,
+            });
+            Ok((params.kind().id(), 0, 0, 0, facts))
+        }
+    }
 }
 
 /// The segments of a contour cutout, as the operation-specific JSON parameters.
@@ -652,7 +887,7 @@ fn property_json(value: &PropertyValue) -> Value {
 /// Records a material row the order uses, once.
 fn note_material(
     context: &mut Context,
-    catalog: &Directory,
+    catalog: &Catalogue,
     material: ItemId,
     fallback_thickness: Length,
     fallback_width: Length,

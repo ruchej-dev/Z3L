@@ -386,7 +386,7 @@ impl ExtrudeGizmo {
 fn arrow_screen(camera: Camera, viewport: egui::Rect, body: &Body, height: Length) -> Option<(Pos2, Pos2)> {
     let base_world = body.top(height);
     let base = screen_point(camera, viewport, base_world)?;
-    let step = (camera.distance() * 0.01).max(1.0);
+    let step = (camera.visible_height() * 0.01).max(1.0);
     let ahead = screen_point(camera, viewport, base_world + body.axis * step)?;
     let direction = screen_direction(ahead - base)?;
     Some((base, base + direction * ARROW_LENGTH))
@@ -447,8 +447,12 @@ mod tests {
         let root = project.root().id();
         let path = Path::rectangle([millimetres(20), millimetres(10)], [millimetres(120), millimetres(60)])
             .expect("a rectangle");
-        let body = Constructive::new(path, vec![Feature::Extrude(Extrude::new(millimetres(100)).expect("a height"))])
-            .expect("a constructive body");
+        let body = Constructive::new(
+            path,
+            Vec::new(),
+            vec![Feature::Extrude(Extrude::new(millimetres(100)).expect("a height"))],
+        )
+        .expect("a constructive body");
         let id = project.add_object(root, "Body", Placement::IDENTITY, Geometry::Constructive(body)).expect("body");
         (project, id)
     }
@@ -474,7 +478,7 @@ mod tests {
         assert_eq!(body.centre, DVec2::new(25.0, 25.0), "the arrow stands on the ring's bounds centre");
 
         let mesh = testkit::cube_mesh(millimetres(10));
-        let baked = project.add_object(root, "Baked", Placement::IDENTITY, Geometry::Mesh(mesh)).expect("mesh");
+        let baked = project.add_object(root, "Baked", Placement::IDENTITY, Geometry::mesh(mesh)).expect("mesh");
         assert!(Body::read(&project, baked).is_none(), "a baked mesh has no profile to pull");
     }
 
