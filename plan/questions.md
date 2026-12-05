@@ -110,13 +110,3 @@ this file only when a task touches the question.
   in the file manager); if it is a scene the owner works in, the cheapest decode is a small 7.4 scene
   — one board, or this cabinet saved from the 7.4 build — to differentiate against the 7.6 fixtures
   (K12).
-- The K3-Mebel wiki corpus is scraped vendor text — 806 pages, 4.1 MB, taken from
-  `wiki.k3-mebel.ru` and `wikimacro.k3info.ru`, with no licence stated — and it sits outside this
-  repository, in `~/projects/k3Wiki`. The owner asked on 2026-12-05 to bring it into the project so
-  no session depends on a folder elsewhere. §4.6 forbids copying a vendor's text or assets into the
-  tree, §2 requires a permissive licence for anything we ship, and `ruchej-dev/Z3L` is a public
-  repository, so the session did not copy it. Decide: (a) keep it out and add a verb that rebuilds
-  the cache from the public wiki under `$XDG_CACHE_HOME/z3l/k3wiki/`; (b) keep it out and grow
-  `docs/domain/k3/` in our own words, each page citing the wiki title it came from; (c) take the
-  private `k3Wiki` repository as a git submodule at `k3Wiki/`, which `xtask k3` already looks in; or
-  (d) ask K3-Mebel for permission to vendor it with an `ATTRIBUTION.md` row.

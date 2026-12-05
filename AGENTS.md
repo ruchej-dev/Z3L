@@ -38,10 +38,11 @@ Answering the next step has its own procedure (§1.1); it never re-derives the s
 **Prior art is one command.** K3-Mebel is the program whose behaviour our domain follows, and its
 documentation answers what the tree cannot: what a groove is in a workshop, which operation stores a
 tool, what an end treatment's numbers mean. `cargo xtask k3 <words…>` searches that documentation,
-`k3 --titles [word]` lists its pages and `k3 --page <title>` prints one. The corpus lives **outside**
-this repository (`K3_WIKI_PATH`, or a `k3Wiki` folder within a few levels of the checkout), and §4.6
-still rules: study the behaviour and the look, cite the page in `plan/notes/<ID>.md`, and never copy
-its text or assets into the tree.
+`k3 --titles [word]` lists its pages and `k3 --page <title>` prints one. The corpus is the owner's own
+collection of those public pages, checked in at `k3Wiki/k3_wiki_cache.jsonl` so no session depends on
+a folder elsewhere (`K3_WIKI_PATH` and `--path` still point the command at another copy), and §4.6
+still rules: study the behaviour and the look, cite the page in `plan/notes/<ID>.md`, and copy none
+of it into the program, its data files, its tests or its interface text.
 
 **Writing the plan is a command too.** The agent changes `plan/BACKLOG.md`, `plan/STATUS.md`,
 `plan/SESSION.md` and `plan/notes/<ID>.md` with `cargo xtask task add|start|set|step|note|close|
@@ -223,6 +224,8 @@ A furniture project is the user's work; a crash must never be the answer to bad 
 ### 4.6 Clean room
 
 We may study other furniture CAD programs for **behaviour and look only**. Never copy their code, resources, file formats, UI text or assets; never decompile or extract data from them. Implement from public knowledge, published standards and observation. Third-party assets must be permissively licensed, keep their license file next to them, and get a row in `ATTRIBUTION.md` in the same change (create the file with the first asset). Do not add assets at all until a feature needs them.
+
+One corpus is checked in and is not an asset: `k3Wiki/` holds the owner's own collection of K3-Mebel's public documentation, so that prior art needs no folder outside the checkout (ADR 0271). It is read for the domain's behaviour and cited in a note; no crate, test, data file, interface string or shipped artifact may read it, quote it or reuse its wording.
 
 ### 4.7 Tests are the gate
 
