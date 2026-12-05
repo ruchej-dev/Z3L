@@ -37,7 +37,7 @@ use crate::error::ImportError;
 pub use body::Body;
 pub use class::{FurnType, PanelType, Recipe, class_of, unit_kind};
 pub use element::Element;
-pub use plan::{Guide, Plan, Planned};
+pub use plan::{Plan, Planned, PlannedKind};
 pub use pool::{Block, MeshRecord};
 pub use scene::{Counts, Kind, Node, Scene};
 
@@ -117,12 +117,13 @@ impl Project {
         self.blocks.iter().map(|block| block.records().len()).sum()
     }
 
-    /// What a document would create from this project: one placed body per leaf, and the guides.
+    /// What a document would create from this project: the product, its tree, its bodies and guides.
     ///
-    /// The conversion decides the two things a file cannot state for itself: a world matrix becomes
-    /// a rigid placement (with a mirror baked into the vertices, because a placement cannot carry
-    /// one), and a body takes the name of the element whose size it is. Nothing here knows a
-    /// document, a command or an undo entry.
+    /// The conversion decides the things a file cannot state about itself: a world matrix becomes a
+    /// rigid placement (with a mirror baked into the vertices, because a placement cannot carry one),
+    /// the project's top node becomes one product whose frame is its carcass's box, and a node takes
+    /// the class and the name the file states for it. Nothing here knows a document, a command or an
+    /// undo entry.
     pub fn plan(&self) -> Result<Plan, ImportError> {
         plan::plan(self)
     }

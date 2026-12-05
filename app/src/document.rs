@@ -891,47 +891,104 @@ impl Document {
         }
         let project = import::k3::read(&bytes).map_err(|error| error.to_string())?;
         let plan = project.plan().map_err(|error| error.to_string())?;
-        let parent = self.editor.creation_target(self.session.project());
+        // The file's own name is what a product it did not name is called in the tree.
+        let fallback = path
+            .file_stem()
+            .map(|stem| stem.to_string_lossy().into_owned())
+            .filter(|stem| !stem.trim().is_empty())
+            .unwrap_or_else(|| "K3 project".to_owned());
+        let root = self.editor.creation_target(self.session.project());
         let scope = self.session.edit_scope();
+        let mut ids: Vec<Option<model::Id>> = vec![None; plan.nodes().len()];
         let mut created = Vec::new();
-        for node in &plan.nodes {
-            let params = engine::ObjectMeshCreate {
-                parent,
-                name: node.name.clone(),
-                positions: node.mesh.positions().to_vec(),
-                faces: node.mesh.faces().to_vec(),
-                placement: node.placement,
-            };
-            let params = serde_json::to_value(params).map_err(|error| error.to_string())?;
-            let outcome = self
-                .session
-                .dispatch_in(scope, engine::OBJECT_MESH_CREATE_ID, &params)
-                .map_err(|error| error.to_string())?;
-            if let Some(id) = outcome.created_id() {
+        for (index, node) in plan.nodes().iter().enumerate() {
+            let parent = node.parent.and_then(|parent| ids.get(parent).copied().flatten()).unwrap_or(root);
+            let name = node.name.clone().unwrap_or_else(|| match node.kind {
+                import::k3::PlannedKind::Product { .. } => fallback.clone(),
+                import::k3::PlannedKind::Component => format!("Group {}", index.saturating_add(1)),
+                _ => format!("Part {}", index.saturating_add(1)),
+            });
+            let id = self.create_planned(scope, parent, name, node)?;
+            if let (Some(id), Some(class)) = (id, node.class) {
+                self.import_class(scope, id, class)?;
+            }
+            if let Some(slot) = ids.get_mut(index) {
+                *slot = id;
+            }
+            if let Some(id) = id {
                 created.push(id);
             }
         }
-        for guide in &plan.guides {
-            let Some(path_of_guide) = guide_path(guide) else { continue };
-            let params = engine::ObjectPathCreate {
-                parent,
-                name: guide.name.clone(),
-                path: path_of_guide.0,
-                placement: path_of_guide.1,
-            };
-            let params = serde_json::to_value(params).map_err(|error| error.to_string())?;
-            let outcome = self
-                .session
-                .dispatch_in(scope, engine::OBJECT_PATH_CREATE_ID, &params)
-                .map_err(|error| error.to_string())?;
-            if let Some(id) = outcome.created_id() {
-                created.push(id);
-            }
-        }
+        // The scope closes with the whole import in it, and the objects it made are what the person
+        // is looking at: a selected object is what the card, the gizmos and the next gesture act on.
         self.session.end_edit();
         self.editor.select_nodes(created.clone());
         self.refresh()?;
         Ok(created.len())
+    }
+
+    /// Creates one planned node with the command its kind calls for.
+    fn create_planned(
+        &mut self,
+        scope: engine::EditScope,
+        parent: model::Id,
+        name: String,
+        node: &import::k3::Planned,
+    ) -> Result<Option<model::Id>, String> {
+        use import::k3::PlannedKind;
+        let outcome = match &node.kind {
+            PlannedKind::Product { envelope } => {
+                let params = engine::ProductCreate {
+                    parent,
+                    name,
+                    class: node.class,
+                    envelope: envelope.clone(),
+                    placement: node.placement,
+                };
+                let params = serde_json::to_value(params).map_err(|error| error.to_string())?;
+                self.session.dispatch_in(scope, engine::product_cmds::PRODUCT_CREATE_ID, &params)
+            }
+            PlannedKind::Component => {
+                let params = engine::AssemblyCreate { parent, name, placement: node.placement };
+                let params = serde_json::to_value(params).map_err(|error| error.to_string())?;
+                self.session.dispatch_in(scope, engine::node_cmds::ASSEMBLY_CREATE_ID, &params)
+            }
+            PlannedKind::Body { mesh, .. } => {
+                let params = engine::ObjectMeshCreate {
+                    parent,
+                    name,
+                    positions: mesh.positions().to_vec(),
+                    faces: mesh.faces().to_vec(),
+                    placement: node.placement,
+                };
+                let params = serde_json::to_value(params).map_err(|error| error.to_string())?;
+                self.session.dispatch_in(scope, engine::OBJECT_MESH_CREATE_ID, &params)
+            }
+            PlannedKind::Guide { from, to } => {
+                let Some((path_of_guide, placement)) = guide_path(*from, *to) else {
+                    return Ok(None);
+                };
+                let params = engine::ObjectPathCreate { parent, name, path: path_of_guide, placement };
+                let params = serde_json::to_value(params).map_err(|error| error.to_string())?;
+                self.session.dispatch_in(scope, engine::OBJECT_PATH_CREATE_ID, &params)
+            }
+        };
+        let outcome = outcome.map_err(|error| error.to_string())?;
+        Ok(outcome.created_id())
+    }
+
+    /// Stores the class the file states about a node it just created.
+    fn import_class(&mut self, scope: engine::EditScope, node: model::Id, class: ClassCode) -> Result<(), String> {
+        let params = engine::NodePropertySet {
+            node,
+            key: model::SYSTEM_CLASS.to_owned(),
+            value: model::PropertyValue::class(class),
+        };
+        let params = serde_json::to_value(params).map_err(|error| error.to_string())?;
+        self.session
+            .dispatch_in(scope, engine::node_cmds::NODE_PROPERTY_SET_ID, &params)
+            .map(|_| ())
+            .map_err(|error| error.to_string())
     }
 
     /// Marks the document as saved, which is what a file that holds it means.
@@ -6046,9 +6103,9 @@ fn offers_grips(project: &Project, node: Id, active_product: Option<Id>) -> bool
 /// The two ends are world millimetres, and the document's path lives in the node's own plane, so the
 /// node stands at the first end with its local +X turned along the line and the path is one segment
 /// of its length. A line of no length is not a chain and is skipped by the caller.
-fn guide_path(guide: &import::k3::Guide) -> Option<(model::Path, Placement)> {
-    let from = DVec3::new(guide.from[0], guide.from[1], guide.from[2]);
-    let to = DVec3::new(guide.to[0], guide.to[1], guide.to[2]);
+fn guide_path(from: [f64; 3], to: [f64; 3]) -> Option<(model::Path, Placement)> {
+    let from = DVec3::new(from[0], from[1], from[2]);
+    let to = DVec3::new(to[0], to[1], to[2]);
     let direction = to - from;
     let length = direction.length();
     if !length.is_finite() || length <= 0.0 {
