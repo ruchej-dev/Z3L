@@ -10,10 +10,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use catalog::{Catalogue, StockView};
 use geom::DVec3;
 use model::{
-    ClassCode, Contour, ContourSegment, CutoutDepth, CutoutShape, Extent, FaceSide, FastenSpan, Fill, GrooveSpan, Id,
-    ItemId, Level, MachiningParams, Measure, Mount, Nesting, Node, Opening, Panel, PanelGeometry, PanelNominalSize,
-    Placement, Project, PropertyValue, SYSTEM_CLASS, SYSTEM_COMPONENT, SYSTEM_PROTOTYPE_ID,
-    SYSTEM_PROTOTYPE_PARAMETERS, SYSTEM_PROTOTYPE_VERSION, Supply,
+    ClassCode, Contour, ContourSegment, CutoutDepth, CutoutShape, EdgeRef, Extent, FaceSide, FastenSpan, Fill,
+    GrooveSpan, Id, ItemId, Level, Machining, MachiningParams, Measure, Mount, Nesting, Node, Opening, Panel,
+    PanelGeometry, PanelNominalSize, Placement, Project, PropertyValue, SYSTEM_CLASS, SYSTEM_COMPONENT,
+    SYSTEM_PROTOTYPE_ID, SYSTEM_PROTOTYPE_PARAMETERS, SYSTEM_PROTOTYPE_VERSION, Supply,
 };
 use serde_json::{Value, json};
 use text::Lang;
@@ -63,7 +63,9 @@ struct Context {
     banding: BTreeMap<(u64, String), Vec<Cell>>,
     contours: BTreeMap<(u64, String, usize), Vec<Cell>>,
     facades: BTreeMap<u64, Vec<Cell>>,
-    fittings: BTreeMap<u64, Vec<Cell>>,
+    /// Keyed by `node_id+machining_id`: a node classed as a fitting carries a zero machining id, and
+    /// a run of fasteners names the record on its panel (`docs/domain/fasteners.md` §6).
+    fittings: BTreeMap<(u64, u64), Vec<Cell>>,
     machining: BTreeMap<u64, Vec<Cell>>,
     properties: BTreeMap<(u64, String), Vec<Cell>>,
     products: BTreeMap<u64, ProductAgg>,
@@ -160,7 +162,7 @@ fn walk(
         note_class(context, class);
         note_properties(context, project.properties(id), id);
         if level_of(class) == Some(Level::Fitting) {
-            context.fittings.insert(id.get(), fitting_row(project, catalog, id, class));
+            context.fittings.insert((id.get(), 0), fitting_row(project, catalog, id, class));
         }
         // A bought bar is cut to length, so it is a row of the cut list even though it is no panel:
         // the rail the wardrobe hangs clothes on is bought by the metre and priced from that metre.
@@ -239,6 +241,16 @@ fn panel_rows(project: &Project, catalog: &Catalogue, context: &mut Context, pan
     }
 
     for machining in panel.machining() {
+        // A run of fasteners is a purchase line of the panel it is drilled into, counted from the
+        // rule it names (`docs/domain/fasteners.md` §6).
+        if let Some(fastening) = machining.fastening()
+            && let Some(row) = fastening_row(project, catalog, panel, machining, fastening, facts.thickness)
+        {
+            context.fittings.insert((panel.id().get(), machining.id().get()), row);
+            if let Some(class) = catalog.item(fastening.fastener()).and_then(catalog::NomenclatureItem::class) {
+                note_class(context, class);
+            }
+        }
         let (op, x_um, y_um, depth_um, params) = machining_facts(machining.params())?;
         context.machining.insert(
             machining.id().get(),
@@ -488,6 +500,7 @@ fn fitting_row(project: &Project, catalog: &Catalogue, id: Id, class: ClassCode)
         .map_or(0, |price| rounded_i64(price.value().minor() as f64).unwrap_or(0));
     vec![
         Cell::Integer(id.get() as i64),
+        Cell::Integer(0),
         Cell::Integer(project.parent_of(id).map_or(0, |parent| parent.get() as i64)),
         Cell::Integer(project.product_of(id).map_or(0, Id::get) as i64),
         Cell::Text(class_text(class)),
@@ -496,6 +509,58 @@ fn fitting_row(project: &Project, catalog: &Catalogue, id: Id, class: ClassCode)
         Cell::Text(material_id),
         Cell::Integer(price),
     ]
+}
+
+/// The purchase line of one run of fasteners: the panel that carries it, the record and the count.
+///
+/// A run is hardware the shop installs and never a second line of the parts table (`fasteners.md`
+/// §6). The count is derived from the record's own layout rule over the stretch the run covers, and a
+/// run whose rule nobody answers is left out rather than counted as one — a line the shop cannot
+/// price is a defect the editor reports, never a number the exporter invents.
+fn fastening_row(
+    project: &Project,
+    catalog: &Catalogue,
+    panel: &Panel,
+    machining: &Machining,
+    fastening: &model::Fastening,
+    thickness: Length,
+) -> Option<Vec<Cell>> {
+    let record = fastening.fastener();
+    let span = fastening.span().along(edge_length(panel, machining.anchor().as_edge()?)?)?;
+    let run = span.1.checked_sub(span.0)?;
+    let qty = catalog.fastener_positions(record, thickness, run)?.len();
+    let item = catalog.item(record);
+    // A shared part is one physical screw across two groups; version 1 has no connection to say so,
+    // and a run is one group (`docs/domain/fasteners.md` §3, S2).
+    let count = i64::try_from(qty).unwrap_or(i64::MAX);
+    let each = item
+        .and_then(|item| catalog.price(item))
+        .filter(|price| price.unit == catalog::PriceUnit::Piece)
+        .map_or(0, |price| rounded_i64(price.value().minor() as f64).unwrap_or(0));
+    Some(vec![
+        Cell::Integer(panel.id().get() as i64),
+        Cell::Integer(machining.id().get() as i64),
+        Cell::Integer(project.parent_of(panel.id()).map_or(0, |parent| parent.get() as i64)),
+        Cell::Integer(project.product_of(panel.id()).map_or(0, Id::get) as i64),
+        Cell::Text(item.and_then(|item| item.class()).map_or_else(String::new, class_text)),
+        Cell::Text(String::new()),
+        Cell::Integer(count),
+        Cell::Text(record.to_string()),
+        Cell::Integer(each.saturating_mul(count)),
+    ])
+}
+
+/// The length of the edge a fastener run is anchored to, read from the panel's own outline.
+fn edge_length(panel: &Panel, edge: EdgeRef) -> Option<Length> {
+    let geometry = panel.geometry_with_fallbacks().ok()?;
+    match edge {
+        EdgeRef::Rect { edge } => match edge.get() {
+            1 | 3 => Some(geometry.core_length()),
+            2 | 4 => Some(geometry.core_width()),
+            _ => None,
+        },
+        EdgeRef::Ring { .. } => None,
+    }
 }
 
 /// The part row of a bought linear thing: a rail, a pipe or a bar, cut to length and priced by it.

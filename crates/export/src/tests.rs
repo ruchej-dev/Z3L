@@ -6,7 +6,10 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use catalog::{Currency, Money, Starter};
-use model::{Bounds, ClassCode, ItemId, Placement, Project, PropertyValue, SYSTEM_CLASS};
+use model::{
+    Bounds, ClassCode, EdgeId, EdgeRef, FastenEnd, FastenSpan, Fastening, ItemId, MachiningAnchor, MachiningParams,
+    PanelNominalSize, Placement, Project, PropertyValue, SYSTEM_CLASS,
+};
 use serde_json::Value;
 use testkit::{millimetres, sample_edge_material_id, sample_material_id};
 
@@ -267,8 +270,9 @@ fn a_support_and_a_rail_are_counted_against_their_records_and_priced_from_them()
         .iter()
         .find(|row| matches!(row.first(), Some(Cell::Integer(id)) if *id == leg_id.get() as i64))
         .expect("the leg is a fitting");
-    assert_eq!(row.get(6), Some(&Cell::Text(leg.to_string())), "the fitting is its record");
-    assert_eq!(row.get(7), Some(&Cell::Integer(18_000)), "one leg costs what the record says a piece costs");
+    assert_eq!(row.get(1), Some(&Cell::Integer(0)), "a node classed as a fitting names no machining record");
+    assert_eq!(row.get(7), Some(&Cell::Text(leg.to_string())), "the fitting is its record");
+    assert_eq!(row.get(8), Some(&Cell::Integer(18_000)), "one leg costs what the record says a piece costs");
 
     let parts = package.table("parts").expect("the parts table");
     let row = parts
@@ -549,4 +553,49 @@ fn has_float(value: &Value) -> bool {
         Value::Object(values) => values.values().any(has_float),
         _ => false,
     }
+}
+
+#[test]
+fn a_run_of_fasteners_is_a_purchase_line_of_the_panel_it_is_drilled_into() {
+    // The prior art counts a run nowhere but in the panel's machining row, so a shop that installs
+    // confirmats is told to buy none (K3, `docs/domain/fasteners.md` §6, O35). Here the run is a
+    // `fittings` row: the panel that carries it, the record, the count its rule yields and the price
+    // of that many pieces.
+    let (mut project, product) = testkit::sample_product_project();
+    let catalog = catalog::default_catalogue().expect("the starter package");
+    let board = catalog.boards().next().map(|board| board.id).expect("the starter's board");
+    let confirmat = ItemId::new(1, 302).expect("the confirmat");
+    let side = project
+        .add_panel(
+            product,
+            "Side",
+            PanelNominalSize::new(millimetres(700), millimetres(500)).expect("a valid size"),
+            Some(board),
+            millimetres(18),
+            Placement::IDENTITY,
+        )
+        .expect("a side is added");
+    let edge = MachiningAnchor::edge(EdgeRef::Rect { edge: EdgeId::new(1).expect("edge 1") });
+    let fastening = Fastening::new(
+        confirmat,
+        FastenSpan::Cleared { from: FastenEnd::Start, inset: millimetres(37), clearance: millimetres(32) },
+    );
+    let machining = project
+        .add_machining(side, edge, MachiningParams::Fasten(fastening))
+        .expect("a run of confirmats along the side's bottom edge");
+
+    let package = OrderPackage::build(&project, &catalog, golden_options(&project)).expect("the package");
+    let fittings = package.table("fittings").expect("the fittings table");
+    let row = fittings
+        .rows()
+        .iter()
+        .find(|row| matches!(row.first(), Some(Cell::Integer(id)) if *id == side.get() as i64))
+        .expect("the run is a purchase line of the panel");
+    assert_eq!(row.get(1), Some(&Cell::Integer(machining.get() as i64)), "the row names the run it counts");
+    assert_eq!(row.get(4), Some(&Cell::Text("50.13".to_owned())), "a fastener is a fastener's class");
+    assert_eq!(row.get(7), Some(&Cell::Text(confirmat.to_string())), "and the record is the fastener's");
+    // A 700 mm edge, 37 mm in and 32 mm kept: the run is 631 mm, and the pattern lays 37 + 17 x 32 =
+    // 581 mm of it, the last position keeping 50 mm from the far end.
+    assert_eq!(row.get(6), Some(&Cell::Integer(18)), "the count is the rule's positions over the run");
+    assert_eq!(row.get(8), Some(&Cell::Integer(18 * 450)), "the price is the record's price times the count");
 }

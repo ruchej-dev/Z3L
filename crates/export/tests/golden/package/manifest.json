@@ -394,10 +394,14 @@
     {
       "name": "fittings",
       "file": "fittings.jsonl",
-      "key": "node_id",
+      "key": "node_id+machining_id",
       "columns": [
         {
           "name": "node_id",
+          "type": "integer"
+        },
+        {
+          "name": "machining_id",
           "type": "integer"
         },
         {

@@ -183,8 +183,13 @@ pub const FACADE_COLUMNS: &[Column] = &[
 ];
 
 /// The columns of `fittings`.
+///
+/// A row is one bought thing the order installs: a node classed as a fitting, whose `machining_id`
+/// is zero, or a **run** of fasteners on a panel, whose `node_id` is the panel that carries it and
+/// whose `machining_id` names the record (`docs/domain/fasteners.md` §6, O35).
 pub const FITTING_COLUMNS: &[Column] = &[
     Column::integer("node_id"),
+    Column::integer("machining_id"),
     Column::integer("host_id"),
     Column::integer("product_id"),
     Column::text("class"),
@@ -269,7 +274,7 @@ pub const TABLES: &[TableSpec] = &[
     TableSpec { name: "banding", file: "banding.jsonl", key: "node_id+unit", columns: BANDING_COLUMNS },
     TableSpec { name: "contours", file: "contours.jsonl", key: "node_id+ring+seq", columns: CONTOUR_COLUMNS },
     TableSpec { name: "facades", file: "facades.jsonl", key: "node_id", columns: FACADE_COLUMNS },
-    TableSpec { name: "fittings", file: "fittings.jsonl", key: "node_id", columns: FITTING_COLUMNS },
+    TableSpec { name: "fittings", file: "fittings.jsonl", key: "node_id+machining_id", columns: FITTING_COLUMNS },
     TableSpec { name: "machining", file: "machining.jsonl", key: "machining_id", columns: MACHINING_COLUMNS },
     TableSpec { name: "materials", file: "materials.jsonl", key: "material_id", columns: MATERIAL_COLUMNS },
     TableSpec { name: "sheets", file: "sheets.jsonl", key: "material_id", columns: SHEET_COLUMNS },

@@ -219,12 +219,21 @@ hardware catalogue (M8), which is where a fitting becomes more than a classed no
 
 ### `fittings`
 
-`node_id` (the fitting), `host_id` (its parent, the object it is mounted in), `product_id`, `class`,
-`article` (empty until the catalogue carries articles), `qty` (one per node in version 1),
-`material_id` (the catalogue record the instance is, empty when a node was classed as a fitting by
-hand) and `price_minor` (that record's price per piece times `qty`, zero when the record is absent or
-priced in another unit). A fitting is a node whose class has `level = Fitting`; the exporter
-special-cases nothing else.
+A row is one bought thing the order installs, and it comes in two shapes: a **node** classed as a
+fitting, whose `machining_id` is zero, and a **run** of fasteners on a panel, whose `node_id` is the
+panel that carries it and whose `machining_id` names the machining record
+([fasteners](fasteners.md) §6). The table is keyed by `node_id+machining_id`.
+
+`node_id`, `machining_id` (zero for a classed node), `host_id` (the parent, the object it is mounted
+in), `product_id`, `class`, `article` (empty until the catalogue carries articles), `qty`, `material_id`
+(the catalogue record, empty when a node was classed as a fitting by hand) and `price_minor` (that
+record's price per piece times `qty`, zero when the record is absent or priced in another unit).
+
+A node's count is one in version 1. A run's count is **derived**: the positions the record's own
+layout rule yields over the stretch the span covers, so replacing the fastener or a workshop's table
+recounts the line without the panel being edited (ADR 0150, ADR 0260). A run whose rule nobody
+answers writes no line at all — a number the exporter could not derive is a defect the editor
+reports, never a count it invents.
 
 ### `machining`
 
