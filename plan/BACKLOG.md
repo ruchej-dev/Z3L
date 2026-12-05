@@ -592,6 +592,27 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Done
 
+- `[x]` **P30** the K3-Mebel wiki corpus is checked in, read by one command and shipped by nothing
+  Why: The owner's decision, 2026-12-05: the K3-Mebel wiki corpus is his own collection of
+   public pages, taken from wiki.k3-mebel.ru and wikimacro.k3info.ru, and it must live in the
+   project so no session, worktree or second machine depends on a folder beside the checkout.
+   Measured: 806 pages, 4.1 MB, one JSON object per line, no licence stated by the publisher;
+   the corpus sat in a separate repository and cargo xtask k3 found it only through
+   K3_WIKI_PATH or a k3Wiki folder within six levels of the checkout.
+  Shape: The cache is checked in at k3Wiki/k3_wiki_cache.jsonl with a README of our own that
+   says what it is, where its pages came from and how to refresh it whole; the scraper stays
+   outside the tree, because this repository is Rust only (§2). cargo xtask k3 is its only
+   consumer and already looks in k3Wiki/, so no code changes. ATTRIBUTION.md gains the row §4.6
+   requires, AGENTS.md §1 names the checked-in path and §4.6 records the carve-out, and ADR
+   0271 is written because 4.1 MB of third-party text in a public history is not a reversible
+   choice. The entry this raised in plan/questions.md leaves the file in the same change.
+  Done: cargo xtask k3 searches the checked-in corpus with no environment variable and no
+   folder outside the checkout; K3_WIKI_PATH and --path still point it elsewhere;
+   ATTRIBUTION.md carries the row, docs/decisions/0271 is indexed, AGENTS.md §1 and §4.6 name
+   the corpus and its rule, plan/questions.md no longer asks the question; cargo xtask ci is
+   green.
+  `files: k3Wiki,ATTRIBUTION.md,docs/decisions/0271-the-prior-art-corpus-is-checked-in-and-never-shipped.md,AGENTS.md` — `3167e25`
+
 - `[x]` **X146** an orthographic zoom scales the frame and leaves the eye, so the axonometric view never slices the model
   Why: The owner's report, 2026-12-05, after X145 landed: 'ничего не изменилось. Проблема в
    режиме аксонометрии'. The axonometric view is orthographic, and there the defect is not the
