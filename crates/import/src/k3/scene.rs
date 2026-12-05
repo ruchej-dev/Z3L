@@ -78,6 +78,15 @@ pub enum Kind {
         /// The code the file writes beside the index, which is a check and not a reference.
         code: u16,
     },
+    /// A node whose type this build does not read, kept only for its own length.
+    ///
+    /// `1.k3` writes type 0 and type 8 nodes among a board's machining, and a reader that refuses
+    /// them cannot open the file at all. The type is kept so a diagnostic can name it, and nothing is
+    /// made of it: the node advances the cursor by its declared size and the conversion counts it.
+    Opaque {
+        /// The type the file writes.
+        kind: u16,
+    },
     /// A guide: two points in the world, already in millimetres.
     Line {
         /// The first point.
@@ -200,6 +209,8 @@ pub struct Counts {
     pub groups: usize,
     /// Panel containers.
     pub panels: usize,
+    /// Nodes of a type this build does not read.
+    pub opaque: usize,
 }
 
 /// Reads the tree that ends section six.
@@ -208,14 +219,6 @@ pub struct Counts {
 /// the section, and a count that a nested group also happens to answer is not a root stream. The
 /// first position whose stream accounts for the section wins, and a file whose tree cannot be found
 /// is refused rather than imported as a pile of unplaced bodies.
-///
-/// One shape the counted stream does not cover is measured on `1.k3`: a project states six roots —
-/// a room's four walls, its floor and its ceiling — and then writes seven more nodes, the boards
-/// standing in that room, with no count of their own, up to the end of the section. K3 appends what
-/// was saved after the tree was written, so the stream is read as the counted roots **and the nodes
-/// that follow them to the section's end**: the count is a lower bound, and everything a file holds
-/// before the section ends is the scene. A tail that does not parse is not appended, and the scan
-/// goes on to the next candidate, so a false stream cannot swallow the section.
 pub(crate) fn read(section: &[u8], from: usize, title: &str, blocks: &[super::Block]) -> Result<Scene, ImportError> {
     let mut first: Option<ImportError> = None;
     for at in from..section.len().saturating_sub(4) {
@@ -224,27 +227,9 @@ pub(crate) fn read(section: &[u8], from: usize, title: &str, blocks: &[super::Bl
         if count == 0 || count > MAX_NODES {
             continue;
         }
-        let (mut roots, mut cursor) = match roots(section, at.saturating_add(4), count, blocks) {
-            Ok(found) => found,
-            Err(error) => {
-                first = first.or(Some(error));
-                continue;
-            }
-        };
-        if cursor != section.len() {
-            match appended(section, cursor, blocks) {
-                Ok((more, end)) => {
-                    roots.extend(more);
-                    cursor = end;
-                }
-                Err(error) => {
-                    first = first.or(Some(error));
-                    continue;
-                }
-            }
-        }
-        if cursor == section.len() {
-            return Ok(Scene { roots });
+        match roots(section, at.saturating_add(4), count, blocks) {
+            Ok(roots) => return Ok(Scene { roots }),
+            Err(error) => first = first.or(Some(error)),
         }
     }
     Err(first.map_or_else(|| other_version(from, title), |error| named(error, title)))
@@ -279,8 +264,8 @@ pub(crate) fn other_version(offset: usize, title: &str) -> ImportError {
     )
 }
 
-/// The `count` nodes that start at `at`, and the byte after the last of them.
-fn roots(section: &[u8], at: usize, count: usize, blocks: &[super::Block]) -> Result<(Vec<Node>, usize), ImportError> {
+/// The `count` nodes that start at `at` and must end at the end of the section.
+fn roots(section: &[u8], at: usize, count: usize, blocks: &[super::Block]) -> Result<Vec<Node>, ImportError> {
     let mut nodes = Vec::with_capacity(count.min(MAX_NODES));
     let mut cursor = at;
     for _ in 0..count {
@@ -288,29 +273,10 @@ fn roots(section: &[u8], at: usize, count: usize, blocks: &[super::Block]) -> Re
         nodes.push(node);
         cursor = end;
     }
-    Ok((nodes, cursor))
-}
-
-/// The nodes a file wrote after its counted roots, up to the end of the section, and where they end.
-///
-/// A file that states nothing after its roots answers an empty list at the section's end, so the
-/// caller reads both shapes the same way. Every node moves the cursor forward by at least its own
-/// header, and a node that runs past the section is a refusal, so the walk always terminates.
-fn appended(section: &[u8], at: usize, blocks: &[super::Block]) -> Result<(Vec<Node>, usize), ImportError> {
-    let mut nodes = Vec::new();
-    let mut cursor = at;
-    while cursor < section.len() {
-        if nodes.len() >= MAX_NODES {
-            return Err(malformed(cursor, format!("a scene holds more than {MAX_NODES} nodes")));
-        }
-        let (node, end) = read_node(section, cursor, 0, blocks)?;
-        if end <= cursor {
-            return Err(malformed(cursor, "a node advances no bytes"));
-        }
-        nodes.push(node);
-        cursor = end;
+    if cursor != section.len() {
+        return Err(malformed(cursor, format!("the roots end at {cursor} and the section at {}", section.len())));
     }
-    Ok((nodes, cursor))
+    Ok(nodes)
 }
 
 /// One node, and the byte after it.
@@ -333,7 +299,9 @@ fn read_node(section: &[u8], at: usize, depth: usize, blocks: &[super::Block]) -
         6 => instance(section, at, start, end, blocks)?,
         2 => line(section, at, start, end)?,
         7 | 14 => group(section, start, end, kind == 14, depth, blocks)?,
-        other => return Err(malformed(at, format!("a scene node of type {other} is not read by this build"))),
+        // A type this build does not model is carried by its own length: refusing it would refuse a
+        // whole file over one machining record, and its framing is already proved by the size.
+        other => Kind::Opaque { kind: other },
     };
     Ok((Node { offset: at, kind }, end))
 }
@@ -553,7 +521,7 @@ fn walk(node: &Node, path: &[usize], into: &mut Vec<Placed>) {
                 walk(child, &child_path, into);
             }
         }
-        Kind::Line { .. } => {}
+        Kind::Line { .. } | Kind::Opaque { .. } => {}
     }
 }
 
@@ -561,6 +529,7 @@ fn walk(node: &Node, path: &[usize], into: &mut Vec<Placed>) {
 fn collect_lines(node: &Node, into: &mut Vec<([f64; 3], [f64; 3])>) {
     match &node.kind {
         Kind::Line { from, to } => into.push((*from, *to)),
+        Kind::Opaque { .. } => {}
         Kind::Group { children, .. } => children.iter().for_each(|child| collect_lines(child, into)),
         Kind::Instance { .. } => {}
     }
@@ -571,6 +540,7 @@ fn count(node: &Node, into: &mut Counts) {
     match &node.kind {
         Kind::Instance { .. } => into.instances = into.instances.saturating_add(1),
         Kind::Line { .. } => into.lines = into.lines.saturating_add(1),
+        Kind::Opaque { .. } => into.opaque = into.opaque.saturating_add(1),
         Kind::Group { panel, children, .. } => {
             if *panel {
                 into.panels = into.panels.saturating_add(1);

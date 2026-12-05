@@ -10,7 +10,7 @@ time, or treated as a format we write.
 | `215.k3` | `a76d5143eba04b36027e9b190bb18a80a35b4e6e0d45a61db828fab91778b3cb` | a 100 mm cube with a 40 mm through hole — one block, one instance, closed |
 | `Накладная.k3` | `1d96f6d787b3a7f39060fccf0a7112646f62b1de56aae54933236fe21efef9c4` | a furniture hinge — seven blocks, eight instances, open shells |
 | `214.k3` | `cab4182b3b0cdc0d78a1d3c405c1c63bad2e1f17dfaef95157e6db07c29233d3` | a kitchen cabinet — 31 blocks, 55 instances, seven panel containers, 32 guide lines |
-| `1.k3` | `05867ff7e0e42d465b6ab4831c314bef5be2b707cb43d53aacb0123bd2d14ffa` | a room and seven boards in it — the counted stream is six roots (four walls, floor, ceiling) and seven further nodes follow it to the end of section 6 with no count of their own |
+| `1.k3` | `05867ff7e0e42d465b6ab4831c314bef5be2b707cb43d53aacb0123bd2d14ffa` | a room and seven products in it — eight roots, the room a node type this build keeps opaque, the products holding eighty-six boards between them |
 
 The numbers a reader must reproduce from them are in `docs/domain/k3-file.md` › *What the
 fixtures hold*. A change that moves one of those numbers is a defect.

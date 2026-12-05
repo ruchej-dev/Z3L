@@ -77,6 +77,8 @@ pub struct Skipped {
     pub boxed: usize,
     /// The bores drilled into one face of a board and not through it: a cup, a blind hole.
     pub bores: usize,
+    /// The nodes of a type this build does not read, kept counts rather than made into objects.
+    pub nodes: usize,
 }
 
 /// One node the document should hold.
@@ -207,12 +209,9 @@ impl Builder<'_> {
         let placement = placement_of(world, parent_world.turn, parent_world.at)?;
         match &node.kind {
             Kind::Group { unit, children, .. } => {
-                // A unit that states a board's position is a board, and so is the plain wrapper K3
-                // writes around a board saved on its own: the blank's ring and thickness become one
-                // panel, and the solid the file drew for it is replaced rather than made.
-                if (unit.as_ref().is_some_and(Unit::is_board) || Self::wraps_a_board(node, children))
-                    && self.board(node, children, parent, parent_world)?
-                {
+                // A unit that states a board's position is a board: its blank's ring and thickness
+                // become one panel, and the solid the file drew for it is replaced rather than made.
+                if unit.as_ref().is_some_and(Unit::is_board) && self.board(node, children, parent, parent_world)? {
                     return Ok(());
                 }
                 let class = self.class_of(node);
@@ -251,6 +250,12 @@ impl Builder<'_> {
                     placement: Placement::IDENTITY,
                     kind: PlannedKind::Guide { from, to },
                 });
+                Ok(())
+            }
+            // A node of a type this build does not read is counted and left out: it is a board's
+            // machining in the surfaces measured so far, and a part of it is not a node of ours.
+            Kind::Opaque { .. } => {
+                self.skipped.nodes = self.skipped.nodes.saturating_add(1);
                 Ok(())
             }
         }
@@ -351,19 +356,6 @@ impl Builder<'_> {
         let index = self.nodes.len();
         self.nodes.push(node);
         index
-    }
-
-    /// Whether a group is only the wrapper K3 writes around one board.
-    ///
-    /// A board saved on its own — the seven standing in `1.k3`'s room — carries no unit block: the
-    /// node is a plain group whose only child is the type-14 panel container and whose own box is
-    /// that container's. Such a wrapper *is* the board, and a container around a container would put
-    /// a row in the tree that a maker never drew.
-    fn wraps_a_board(node: &Node, children: &[Node]) -> bool {
-        let Kind::Group { unit: None, raw_box, .. } = &node.kind else { return false };
-        let [child] = children else { return false };
-        let Kind::Group { panel: true, raw_box: child_box, .. } = &child.kind else { return false };
-        sides_of(raw_box).zip(sides_of(child_box)).is_some_and(|(own, panel)| agrees(own, panel))
     }
 
     /// The node the file's own classifier calls a product: a recipe-matched box whose class is a
@@ -535,7 +527,9 @@ struct Transform {
 fn world_of(node: &Node) -> Transform {
     let matrix = match &node.kind {
         Kind::Group { matrix, .. } | Kind::Instance { matrix, .. } => *matrix,
-        Kind::Line { .. } => [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0],
+        Kind::Line { .. } | Kind::Opaque { .. } => {
+            [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0]
+        }
     };
     let at = DVec3::new(matrix[3], matrix[7], matrix[11]);
     let turn = DMat3::from_cols(
@@ -649,23 +643,15 @@ mod tests {
     }
 
     #[test]
-    fn a_board_saved_without_a_product_is_still_a_panel() {
-        // 1.k3 is a room and seven boards standing in it, and none of the boards carries a unit
-        // block: each is a plain wrapper whose only child is the type-14 panel container. The
-        // wrapper *is* the board, so the seven arrive as panels and the room's walls as bodies.
+    fn a_room_of_products_lands_as_its_boards_and_its_room() {
+        // 1.k3 is a room and seven products standing in it. The room is one node of a type this
+        // build does not model — read as opaque, it is what lets the stream frame at all — and each
+        // product's own children are its boards, rails and pieces: 86 boards in all.
         let plan = plan_of(ROOM);
         let count = |want: &dyn Fn(&Planned) -> bool| plan.nodes().iter().filter(|node| want(node)).count();
-        assert_eq!(count(&|node| matches!(node.kind, PlannedKind::Panel { .. })), 7, "seven boards");
-        assert_eq!(count(&|node| matches!(node.kind, PlannedKind::Body { .. })), 6, "four walls, floor, ceiling");
+        assert_eq!(count(&|node| matches!(node.kind, PlannedKind::Panel { .. })), 86, "the boards of seven products");
         assert_eq!(count(&|node| matches!(node.kind, PlannedKind::Product { .. })), 0, "no product is stated");
-        assert_eq!(plan.skipped().panels, 7, "seven parametric solids became panels");
-        // Each panel stands where the file put its board, and every board is inside the room.
-        for node in plan.nodes() {
-            let PlannedKind::Panel { .. } = node.kind else { continue };
-            let at = node.placement.translation();
-            assert!(at.x >= 0.0 && at.x <= 8873.0, "a board stands inside the room: {at:?}");
-            assert!(at.z >= 0.0 && at.z <= 2700.0, "and on its floor: {at:?}");
-        }
+        assert_eq!(plan.skipped().nodes, 50, "the nodes of a type this build does not carry are counted");
     }
 
     #[test]

@@ -342,7 +342,7 @@ mod tests {
         assert_eq!(cube.scene().roots.len(), 1, "the cube has one root");
         assert_eq!(
             cube.scene().counts(),
-            Counts { instances: 1, lines: 0, groups: 0, panels: 0 },
+            Counts { instances: 1, lines: 0, groups: 0, panels: 0, opaque: 0 },
             "one placed prototype and nothing else"
         );
         let placed = cube.scene().instances()[0].clone();
@@ -354,21 +354,28 @@ mod tests {
         );
 
         let hinge = read(HINGE).expect("the hinge");
-        assert_eq!(hinge.scene().counts(), Counts { instances: 8, lines: 3, groups: 2, panels: 0 });
+        assert_eq!(hinge.scene().counts(), Counts { instances: 8, lines: 3, groups: 2, panels: 0, opaque: 0 });
 
         let cabinet = read(CABINET).expect("the cabinet");
-        assert_eq!(cabinet.scene().counts(), Counts { instances: 55, lines: 32, groups: 63, panels: 7 });
+        assert_eq!(cabinet.scene().counts(), Counts { instances: 55, lines: 32, groups: 63, panels: 7, opaque: 0 });
         assert_eq!(cabinet.scene().instances().len(), 55, "every leaf names one block");
 
-        // A file whose count is a lower bound: the room's six objects are counted, and the seven
-        // boards standing in it follow with no count of their own, up to the section's end.
+        // A file that holds types this build does not model: the room is one node of type 16 and
+        // the seven products follow it, each with its own boards and rails. Reading the room as an
+        // opaque node is what makes the whole stream frame — and the products then parse with their
+        // fifteen to twenty-eight children instead of a false candidate's one.
         let room = read(ROOM).expect("the room");
-        assert_eq!(room.scene().roots.len(), 13, "six room objects and seven boards");
-        assert_eq!(room.scene().counts(), Counts { instances: 21, lines: 0, groups: 11, panels: 7 });
+        assert_eq!(room.scene().roots.len(), 8, "the room and seven products");
         assert_eq!(
-            room.scene().roots.iter().filter(|root| matches!(root.kind, Kind::Group { panel: true, .. })).count(),
-            0,
-            "a board is the plane wrapper around its panel, not the panel itself"
+            room.scene().counts(),
+            Counts { instances: 248, lines: 146, groups: 204, panels: 86, opaque: 50 },
+            "seven products of ten boards each, with their rails, guides and machining"
+        );
+        assert_eq!(room.scene().roots.len(), 8, "the room and seven products");
+        assert_eq!(
+            room.scene().instances().len(),
+            248,
+            "every leaf names one block, and no leaf was read out of a mis-framed group"
         );
     }
 

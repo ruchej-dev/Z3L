@@ -7145,24 +7145,27 @@ mod import_tests {
     }
 
     #[test]
-    fn a_room_with_its_boards_imports_with_the_boards_in_place() {
-        // K14: the counted roots of 1.k3 are the room, and seven boards follow them with no count
-        // of their own. The boards arrive as panels where the file put them, inside the room, and
-        // the walls, the floor and the ceiling arrive as bodies.
+    fn a_room_of_products_imports_with_every_board_a_panel() {
+        // K14: 1.k3 is a room and seven products in it, and each product's own children are its
+        // boards — 86 in all. The room is one node of a type this build does not model, and reading
+        // it as opaque is what lets the stream frame; the trees that were read instead gave one
+        // panel per product because the products' own children were mis-framed.
         const ROOM: &str = "../crates/import/tests/fixtures/k3/1.k3";
         let mut document = document();
         let before = document.session.project().root().children().len();
         let before_panels = panels(document.session.project()).len();
         let created = document.import_project(std::path::Path::new(ROOM)).expect("the room imports");
-        assert_eq!(created, 17, "six room objects, the four walls with their instances, and seven boards");
+        assert_eq!(created, 392, "the room, seven products with their groups, 86 boards and their guides");
         let project = document.session.project();
         let all = panels(project);
         let boards = &all[before_panels..];
-        assert_eq!(boards.len(), 7, "the seven boards of the room are panels");
+        assert_eq!(boards.len(), 86, "every board of the seven products is a panel");
         for panel in boards {
             let at = project.world_placement(panel.id()).expect("a board stands somewhere").translation();
+            // The file's numbers are whole millimetres with a rounded turn, so a board on a wall
+            // can read a picometre outside it; the room's own box is the bound.
             assert!(
-                at.x >= 0.0 && at.x <= 8873.0 && at.z >= 0.0 && at.z <= 2700.0,
+                at.x >= -1.0 && at.x <= 8874.0 && at.y >= -1.0 && at.y <= 1601.0 && at.z >= -1.0 && at.z <= 2701.0,
                 "{} stands inside the room at {at:?}",
                 panel.name()
             );
