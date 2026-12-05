@@ -675,10 +675,10 @@ module size, layer arrows and duplicated knowledge, `[plan]` the plan tool and i
   `Editor`, a highlight of that end under the hand and one `panel.machining.update` on the click
   (O14).
 
-- [scene] The scene tree of a project saved with a catalogue export is read as the wrong stream:
-  `1.k3` (7.6, 788 KB) yields ten plain groups and no unit, while its panel units (kind 61 with
-  positions 11/12/14) sit in another stream of the same section that also ends at the section end.
-  The locator takes the earliest candidate; it must prefer the stream that accounts for the most
-  nodes, or the one whose first node is a unit. Also measured: `110.k3` (7.6, 1.4 MB) is refused by
-  the pool locator at byte 0, "a pool needs ten bytes before its first record", so its pool is
-  framed differently from the samples' (K12).
+- [scene] A K3 project saved with a catalogue export is read as the wrong stream; measured
+  2026-12-05 and filed as K14 rather than left accepted: `1.k3` (7.6.1289, 788 762 B) returns six
+  roots with twelve bodies and no unit, while the file's own roots end at 507 033 and seven product
+  units of 25-39 KB follow them to the section end. A group may also declare no children — a unit
+  that is its own whole part — which the reader now reads instead of skipping its matrix. Also
+  measured: `110.k3` (7.6, 1.4 MB) is refused by the pool locator at byte 0, "a pool needs ten
+  bytes before its first record", so its pool is framed differently from the samples' (K12).
