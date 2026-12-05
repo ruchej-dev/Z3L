@@ -7,8 +7,8 @@ goal: a fastener is a bought record and a treatment of the panel it crosses, and
 steps:
   [x] the five checks a described domain answers go into classes.md
 
-now: the class row landed; the run's rule name, its wall number and the free line wait on the owner
+now: the domain is measured against K3: the type owns the rule, the line names one, and the free line is a sibling kind
 blocked: nothing
 run: cargo xtask task O35
-resume: read notes/O35.md 'What the rest of O35 needs', then the record's rule name and the FastenFit finding
+resume: write the record's rule-name property, then the FastenFit finding
 ```
