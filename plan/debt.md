@@ -706,3 +706,12 @@ module size, layer arrows and duplicated knowledge, `[plan]` the plan tool and i
   task no longer runs out of room, but a note that grew noisy can only be replaced by a hand edit.
   The fix is the verb `debt` already has: `task note --replace`, a whole-file rewrite behind the
   same gate (K9, P29).
+- `[scene]` A K3 scene's *room* is opaque: `1.k3` keeps its four walls, floor and ceiling in one node
+  of type 16, whose own layout this build does not read, so the import skips it and counts it
+  (`Skipped::nodes`) — the products arrive without the shell they stood in. What lands it: read type
+  16 and make its objects bodies, or give the document a room of its own, which it does not have
+  (K14).
+- `[scene]` A K3 *product* arrives as a group, not as our product: `1.k3`'s seven `Изделие` nodes state
+  no class and no unit kind this build reads, so `product.create` is never called and the piece
+  reserves no envelope even though its own box is right there. What lands it: a product predicate for
+  a node whose children are boards and rails, with its raw box as the envelope (K14, K9).
