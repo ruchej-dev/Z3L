@@ -45,64 +45,6 @@ been reproduced. Taking it moves the line into `## Now` at its place in the work
 name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
-- `[~]` **K9** a K3 project opens in Z3L: its mesh objects as bodies, its boards as panels, its guides as paths
-  Why: The owner's request, 2026-12-04: a maker arrives from K3-Mebel and cannot retype a
-   cabinet. A K3 file is a binary project — project and scene data, the factory's defaults and
-   the 3D objects as meshes — and a research package (2026-12-04, outside the tree; read into
-   `plan/notes/K9.md`) establishes the grammar of the observed dialect, K3 7.6.1289, on three
-   sample projects: the container and its eight sections, the geometry pool with an exact
-   record length, the local half-edge topology, the mutual seams between sub-meshes, and the
-   scene tree of node types 2, 6, 7 and 14 with world placements — 462 mesh records, 3502 faces
-   and 64 instances recovered with every contour closed, every seam paired and every world box
-   matching the file's own. What it does not decode is everything parametric: panel dimensions,
-   machining, materials, names and UV. The tree already has the pieces a conversion needs:
-   `crates/import` reads an STL or a glTF into `model::Mesh` (H1, ADR 0264),
-   `object.mesh.create`, `panel.create` and `object.path.create` write every object this task
-   can make, and the document keeps a tree of placements — so a converted project becomes a
-   document that is edited, saved and undone like one, and not a viewer.
-  Shape: Three layers, in this order. **The reader** already turns a project into bodies,
-   placements and the element list; the rest is conversion. **A panel stays a panel.** A
-   type-14 container is a board: its blank's own ring becomes our `Panel` outline, its smallest
-   side the thickness, and every through hole inside that ring a `Contour` cutout in the panel
-   frame; the element list names it (`Полка`, `Стойка`, `Дно`, `Крышка`, `Задняя стенка`,
-   `Фасад`). Its material is the program's **plain board of that same thickness** (O36, the
-   owner's decision of 2026-12-04: impersonal boards by thickness, outside the directory),
-   because a panel's thickness is its material's and no command can set it otherwise; a
-   thickness the built-in set does not carry is a diagnostic naming it, and the panel takes the
-   nearest plain board. What our panel cannot hold yet — K3's milling, its end fasteners, its
-   banded edges as geometry — is **ignored and counted**, never drawn as a mesh and never
-   invented: a board never becomes sixteen triangles of nothing. A block that is not a board (a
-   hinge, a handle, a rail) stays a body. **The tree is the tree.** A K3 group or panel
-   container becomes a container in the document and its children live under it, so the nesting
-   a maker sees in K3 is the nesting they see here; a group whose class is a product becomes
-   our product (`product.create` with its envelope from the group's own box), a group inside
-   one becomes a component (`assembly.create`), and the leaves hang under them in the order the
-   file stores them. **A thing has the class the file says it is.** `FurnType` is the file's
-   own furniture-type list (18 codes in the cabinet sample: `010000`, `010100`, …, `800800`),
-   read with the element list and matched to our registry: a product group to `10.01` and its
-   variants, a part to `10.10`/`10.11`/`10.12` by what the element list calls it, a front to
-   `10.20`, a hinge to `50.02`, a handle to `50.04`. The mapping is one table in `k3/class.rs`
-   with the K3 codes it knows and says so for the ones it does not: an unknown type leaves the
-   node unclassified (the class registry's own `000000`) instead of guessing from a size. One
-   edit scope in `app` still makes the whole import one undo entry, the created nodes are
-   selected, and a part the reader could not place is a line in the status bar. **The panel
-   step waits on O36** (the built-in plain boards), which is the catalogue stream's: until it
-   lands, a board is imported as a body and `plan/debt.md` says why, and the tree and class
-   layers land first because they need nothing from the directory.
-  Done: `214.k3` imports as a document whose tree is the file's tree: the cabinet is one
-   product carrying its `10.01` class and its envelope, its groups are containers nested as K3
-   nests them, and under them the seven boards are **panels** — each with its own outline ring,
-   its thickness and its name from the element list — while a hinge, a handle and a rail are
-   bodies in their groups. A panel with a through hole carries it as a cutout (nothing is
-   drilled through the board as a mesh hole); K3's milling and end fasteners are ignored and
-   counted, and `plan/debt.md` names them in the same commit. Every imported panel's world box
-   equals the box of the solid the file drew to 1 µm, every product's class is the one
-   `FurnType` and the element list name, and a class the table does not hold leaves the node
-   unclassified rather than guessed. The whole import is one undo entry whose undo removes the
-   product and every node under it; the saved scene reopens with the same tree, the same panels
-   and no diagnostic; and the three fixtures' body counts and world boxes are unchanged where
-   they were proved before. `cargo xtask ci` is green.
-  `files: crates/import/src/k3,app/src/document.rs,crates/engine/src/product_cmds.rs,crates/engine/src/node_cmds.rs,docs/domain/k3-file.md,plan/debt.md`
 
 ## Bugs
 - `[ ]` **K14** a K3 project saved with a catalogue export is read by its own scene, and the tail after it is not the tree
@@ -624,6 +566,65 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/model/src/project,crates/engine/src/inspect.rs,crates/export/src/rows.rs,crates/ui/src/panel_card.rs,docs/domain/fasteners.md`
 
 ## Done
+
+- `[x]` **K9** a K3 project opens in Z3L: its mesh objects as bodies, its boards as panels, its guides as paths
+  Why: The owner's request, 2026-12-04: a maker arrives from K3-Mebel and cannot retype a
+   cabinet. A K3 file is a binary project — project and scene data, the factory's defaults and
+   the 3D objects as meshes — and a research package (2026-12-04, outside the tree; read into
+   `plan/notes/K9.md`) establishes the grammar of the observed dialect, K3 7.6.1289, on three
+   sample projects: the container and its eight sections, the geometry pool with an exact
+   record length, the local half-edge topology, the mutual seams between sub-meshes, and the
+   scene tree of node types 2, 6, 7 and 14 with world placements — 462 mesh records, 3502 faces
+   and 64 instances recovered with every contour closed, every seam paired and every world box
+   matching the file's own. What it does not decode is everything parametric: panel dimensions,
+   machining, materials, names and UV. The tree already has the pieces a conversion needs:
+   `crates/import` reads an STL or a glTF into `model::Mesh` (H1, ADR 0264),
+   `object.mesh.create`, `panel.create` and `object.path.create` write every object this task
+   can make, and the document keeps a tree of placements — so a converted project becomes a
+   document that is edited, saved and undone like one, and not a viewer.
+  Shape: Three layers, in this order. **The reader** already turns a project into bodies,
+   placements and the element list; the rest is conversion. **A panel stays a panel.** A
+   type-14 container is a board: its blank's own ring becomes our `Panel` outline, its smallest
+   side the thickness, and every through hole inside that ring a `Contour` cutout in the panel
+   frame; the element list names it (`Полка`, `Стойка`, `Дно`, `Крышка`, `Задняя стенка`,
+   `Фасад`). Its material is the program's **plain board of that same thickness** (O36, the
+   owner's decision of 2026-12-04: impersonal boards by thickness, outside the directory),
+   because a panel's thickness is its material's and no command can set it otherwise; a
+   thickness the built-in set does not carry is a diagnostic naming it, and the panel takes the
+   nearest plain board. What our panel cannot hold yet — K3's milling, its end fasteners, its
+   banded edges as geometry — is **ignored and counted**, never drawn as a mesh and never
+   invented: a board never becomes sixteen triangles of nothing. A block that is not a board (a
+   hinge, a handle, a rail) stays a body. **The tree is the tree.** A K3 group or panel
+   container becomes a container in the document and its children live under it, so the nesting
+   a maker sees in K3 is the nesting they see here; a group whose class is a product becomes
+   our product (`product.create` with its envelope from the group's own box), a group inside
+   one becomes a component (`assembly.create`), and the leaves hang under them in the order the
+   file stores them. **A thing has the class the file says it is.** `FurnType` is the file's
+   own furniture-type list (18 codes in the cabinet sample: `010000`, `010100`, …, `800800`),
+   read with the element list and matched to our registry: a product group to `10.01` and its
+   variants, a part to `10.10`/`10.11`/`10.12` by what the element list calls it, a front to
+   `10.20`, a hinge to `50.02`, a handle to `50.04`. The mapping is one table in `k3/class.rs`
+   with the K3 codes it knows and says so for the ones it does not: an unknown type leaves the
+   node unclassified (the class registry's own `000000`) instead of guessing from a size. One
+   edit scope in `app` still makes the whole import one undo entry, the created nodes are
+   selected, and a part the reader could not place is a line in the status bar. **The panel
+   step waits on O36** (the built-in plain boards), which is the catalogue stream's: until it
+   lands, a board is imported as a body and `plan/debt.md` says why, and the tree and class
+   layers land first because they need nothing from the directory.
+  Done: `214.k3` imports as a document whose tree is the file's tree: the cabinet is one
+   product carrying its `10.01` class and its envelope, its groups are containers nested as K3
+   nests them, and under them the seven boards are **panels** — each with its own outline ring,
+   its thickness and its name from the element list — while a hinge, a handle and a rail are
+   bodies in their groups. A panel with a through hole carries it as a cutout (nothing is
+   drilled through the board as a mesh hole); K3's milling and end fasteners are ignored and
+   counted, and `plan/debt.md` names them in the same commit. Every imported panel's world box
+   equals the box of the solid the file drew to 1 µm, every product's class is the one
+   `FurnType` and the element list name, and a class the table does not hold leaves the node
+   unclassified rather than guessed. The whole import is one undo entry whose undo removes the
+   product and every node under it; the saved scene reopens with the same tree, the same panels
+   and no diagnostic; and the three fixtures' body counts and world boxes are unchanged where
+   they were proved before. `cargo xtask ci` is green.
+  `files: crates/import/src/k3,app/src/document.rs,crates/engine/src/product_cmds.rs,crates/engine/src/node_cmds.rs,docs/domain/k3-file.md,plan/debt.md` — `e617821`
 
 - `[x]` **O36** a workshop can always name a plain board by its thickness: the program ships an impersonal set of them
   Why: The owner's decision, 2026-12-04, on the question the K3 import raised: an imported

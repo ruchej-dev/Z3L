@@ -1,6 +1,6 @@
 # Status
 
-STATE: milestone=M7 phase=T task=K9 state=doing base=6bdbc24 updated=2026-12-05
+STATE: milestone=M7 phase=T task=- state=idle base=e617821 updated=2026-12-05
 STREAMS: agent=J catalog=O prototypes=Q render=Y,L
 
 Read this file first; the two commands print the state and one task, `AGENTS.md` §1.1 orders a broken plan.
@@ -55,8 +55,7 @@ catalogue record — a hinge, a leg, a rail — is inserted by pointing at the f
 
 ## Next
 
-K9 is next: a K3 project opens in Z3L: its mesh objects as bodies, its boards as panels, its guides
-as paths
+Nothing is scheduled: 25 open tasks wait in `## Next`.
 
 ## Index
 
