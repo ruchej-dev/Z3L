@@ -173,7 +173,7 @@ impl Block {
 }
 
 /// The loops of a record, gathered by the face they belong to, outer first.
-fn by_face(record: &MeshRecord) -> Result<Vec<Vec<topology::Loop>>, ImportError> {
+pub(crate) fn by_face(record: &MeshRecord) -> Result<Vec<Vec<topology::Loop>>, ImportError> {
     let mut faces: Vec<Vec<topology::Loop>> = Vec::with_capacity(record.faces.len());
     for contour in topology::loops(record)? {
         let index = contour.face.saturating_sub(1);

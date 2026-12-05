@@ -288,6 +288,12 @@ pub(crate) const SLOW_REBUILD: Duration = Duration::from_millis(250);
 /// leave the row to the tool that comes next.
 pub(crate) const FIT_NOTICE: Duration = Duration::from_secs(6);
 
+/// How long the bar says what an import made, and what it left behind.
+///
+/// A K3 project lands a hundred nodes at once, so the sentence that says how many is worth reading
+/// for longer than a camera's apology, and it leaves the row to the next tool on its own.
+pub(crate) const IMPORT_NOTICE: Duration = Duration::from_secs(8);
+
 /// A sentence the bar owes about a view that moved under no hand, and when it started owing it.
 ///
 /// Two things make a view move by itself and both have to say so: a view nobody framed follows the
@@ -299,6 +305,15 @@ struct FitNotice {
     since: Instant,
     /// What the bar says about it.
     message: Message,
+}
+
+/// What the last import made, and when the bar started saying so.
+#[derive(Clone, Copy, Debug)]
+struct ImportNotice {
+    /// When the import landed, so [`IMPORT_NOTICE`] can expire the sentence.
+    since: Instant,
+    /// How many nodes the project made, counted so the sentence agrees with the number.
+    landed: text::Counted,
 }
 
 /// What the last rebuild cost, and whether the pending one has announced itself yet.
@@ -423,6 +438,8 @@ pub(crate) struct Document {
     /// fitted by the switch (X120). A camera that moved with no hand on it has to say so: the bar
     /// carries the sentence for [`FIT_NOTICE`] after the fit, then drops it.
     fit_notice: Option<FitNotice>,
+    /// What the last import made, while the bar still owes the sentence.
+    import_notice: Option<ImportNotice>,
     scene_revision: Revision,
     /// The editor's visibility revision the frame was built from. A hidden subtree changes the
     /// frame without touching the document revision, so the rebuild watches both (ADR 0065).
@@ -712,6 +729,7 @@ impl Document {
             layout,
             scene_bounds,
             fit_notice: None,
+            import_notice: None,
             target,
             file: FileMenu::new(),
             extra,
@@ -908,8 +926,13 @@ impl Document {
                 import::k3::PlannedKind::Component => format!("Group {}", index.saturating_add(1)),
                 _ => format!("Part {}", index.saturating_add(1)),
             });
-            let created_node = self.create_planned(scope, parent, name, node).and_then(|id| match (id, node.class) {
-                (Some(id), Some(class)) => self.import_class(scope, id, class).map(|()| Some(id)),
+            let created_node = self.create_planned(scope, parent, name, node).and_then(|id| match (id, node) {
+                // A board's class is written by the command that creates its panel, so the file's
+                // own pair of writes is one create and not a create followed by a property.
+                (Some(id), import::k3::Planned { kind: import::k3::PlannedKind::Panel { .. }, .. }) => Ok(Some(id)),
+                (Some(id), import::k3::Planned { class: Some(class), .. }) => {
+                    self.import_class(scope, id, *class).map(|()| Some(id))
+                }
                 (id, _) => Ok(id),
             });
             let id = match created_node {
@@ -928,11 +951,39 @@ impl Document {
                 created.push(id);
             }
         }
+        // The parts the document cannot hold are counted rather than invented, and the count goes to
+        // the log: the status bar owes one sentence and a shop can read the rest when it asks.
+        let skipped = plan.skipped();
+        if skipped.panels > 0 {
+            log::info!(
+                "{}: {} boards became panels, with {} banded edges and {} bores left behind",
+                path.display(),
+                skipped.panels,
+                skipped.bands,
+                skipped.bores
+            );
+        }
+        if skipped.boxed > 0 {
+            log::warn!(
+                "{}: {} boards did not state the whole outline of their blank and were laid down as their box",
+                path.display(),
+                skipped.boxed
+            );
+        }
         // The scope closes with the whole import in it, and the objects it made are what the person
         // is looking at: a selected object is what the card, the gizmos and the next gesture act on.
         self.session.end_edit();
         self.editor.select_nodes(created.clone());
         self.refresh()?;
+        self.import_notice = Some(ImportNotice {
+            since: Instant::now(),
+            landed: Message::counted(
+                created.len(),
+                Message::StatusImportedOne,
+                Message::StatusImportedFew,
+                Message::StatusImportedMany,
+            ),
+        });
         Ok(created.len())
     }
 
@@ -981,9 +1032,86 @@ impl Document {
                 let params = serde_json::to_value(params).map_err(|error| error.to_string())?;
                 self.session.dispatch_in(scope, engine::OBJECT_PATH_CREATE_ID, &params)
             }
+            // A panel is one command and the holes it carries are its own machining, in the same
+            // scope: a click on a file is still one undo entry.
+            PlannedKind::Panel { outline, size, thickness, holes } => {
+                return self.create_panel(scope, parent, name, node, *size, *thickness, outline, holes);
+            }
         };
         let outcome = outcome.map_err(|error| error.to_string())?;
         Ok(outcome.created_id())
+    }
+
+    /// Creates one board as a panel, cut from the plain board of its own thickness, and drills the
+    /// holes that go through it.
+    ///
+    /// The material is the program's own plain board of that thickness (O36), because a panel's
+    /// thickness is its material's and no command can set it otherwise. A thickness the set does not
+    /// carry takes the nearest row and says so in the log, naming the number the file asked for: a
+    /// board is never assumed thicker than the file measured.
+    #[allow(clippy::too_many_arguments)]
+    fn create_panel(
+        &mut self,
+        scope: engine::EditScope,
+        parent: model::Id,
+        name: String,
+        node: &import::k3::Planned,
+        size: model::PanelNominalSize,
+        thickness: Length,
+        outline: &model::PanelOutline,
+        holes: &[model::Contour],
+    ) -> Result<Option<model::Id>, String> {
+        let Some(board) = self.board_for(thickness, &name) else {
+            return Err(format!("{name}: the program carries no plain board to cut it from"));
+        };
+        let params = engine::PanelCreate {
+            parent,
+            name,
+            nominal_size: size,
+            material: board.id,
+            placement: node.placement,
+            class: node.class,
+            outline: Some(outline.clone()),
+            bevels: Vec::new(),
+            trims: model::PanelTrims::ZERO,
+        };
+        let params = serde_json::to_value(params).map_err(|error| error.to_string())?;
+        let outcome = self
+            .session
+            .dispatch_in(scope, engine::panel_cmds::CREATE_ID, &params)
+            .map_err(|error| error.to_string())?;
+        let Some(panel) = outcome.created_id() else { return Ok(None) };
+        for hole in holes {
+            let params = engine::PanelMachiningAdd {
+                panel,
+                anchor: model::MachiningAnchor::Face { side: model::FaceSide::A },
+                params: model::MachiningParams::Cutout(model::Cutout::new(
+                    model::CutoutShape::Contour(hole.clone()),
+                    model::CutoutDepth::Through,
+                )),
+            };
+            let params = serde_json::to_value(params).map_err(|error| error.to_string())?;
+            self.session
+                .dispatch_in(scope, engine::panel_cmds::MACHINING_ADD_ID, &params)
+                .map_err(|error| error.to_string())?;
+        }
+        Ok(Some(panel))
+    }
+
+    /// The plain board a panel of `thickness` is cut from: the exact row, or the nearest one with a
+    /// sentence in the log naming the number the file asked for.
+    fn board_for(&self, thickness: Length, name: &str) -> Option<catalog::BoardView> {
+        let catalogue = self.session.catalogue();
+        if let Some(board) = catalogue.plain_board(thickness) {
+            return Some(board);
+        }
+        let nearest = catalogue.nearest_plain_board(thickness)?;
+        log::warn!(
+            "{name}: the file states a {} mm board, the program carries no row of that thickness, and the panel takes {} mm",
+            thickness.millimetres_f64(),
+            nearest.thickness.millimetres_f64()
+        );
+        Some(nearest)
     }
 
     /// Stores the class the file states about a node it just created.
@@ -1422,6 +1550,11 @@ impl Document {
         self.fit_notice.map(|notice| notice.message)
     }
 
+    /// What the last import made, while the bar still owes the sentence.
+    pub(crate) fn import_sentence(&self) -> Option<text::Counted> {
+        self.import_notice.map(|notice| notice.landed)
+    }
+
     /// The world bounds of the latest evaluation, for a test that checks what a fit framed.
     #[cfg(test)]
     pub(crate) fn scene_bounds(&self) -> Bounds {
@@ -1566,14 +1699,21 @@ impl Document {
     /// The bar is drawn every frame, so the notice needs no repaint of its own to disappear — but a
     /// window that idles would keep it on screen, so the frame after the expiry is asked for here.
     fn age_fit_notice(&mut self, ctx: &egui::Context) {
-        let Some(notice) = self.fit_notice else {
-            return;
-        };
-        let elapsed = notice.since.elapsed();
-        if elapsed >= FIT_NOTICE {
-            self.fit_notice = None;
-        } else {
-            ctx.request_repaint_after(FIT_NOTICE - elapsed);
+        if let Some(notice) = self.fit_notice {
+            let elapsed = notice.since.elapsed();
+            if elapsed >= FIT_NOTICE {
+                self.fit_notice = None;
+            } else {
+                ctx.request_repaint_after(FIT_NOTICE - elapsed);
+            }
+        }
+        if let Some(notice) = self.import_notice {
+            let elapsed = notice.since.elapsed();
+            if elapsed >= IMPORT_NOTICE {
+                self.import_notice = None;
+            } else {
+                ctx.request_repaint_after(IMPORT_NOTICE - elapsed);
+            }
         }
     }
 
@@ -6833,23 +6973,71 @@ mod import_tests {
     #![allow(clippy::expect_used)]
 
     use super::*;
+    use units::Length;
 
     const CABINET: &str = "../crates/import/tests/fixtures/k3/214.k3";
 
-    #[test]
-    fn a_k3_project_lands_as_one_product_with_the_files_own_tree() {
-        // K9: the whole project is one product whose frame is its carcass, the groups the file nests
-        // are components under it, a board carries the class its own position code states, and the
-        // whole import is one undo entry.
+    /// A headless document over the sample catalogue, which carries the program's plain boards.
+    fn document() -> Document {
         let session = crate::scene_build::demo_session().expect("the sample scene");
-        let revision = session.project().revision();
         let settings = Settings::default();
         let shell = Shell::default();
-        let mut document = Document::new(None, &settings, &shell, session, PreservedSections::new(), None, None)
-            .expect("a headless document");
+        Document::new(None, &settings, &shell, session, PreservedSections::new(), None, None)
+            .expect("a headless document")
+    }
+
+    /// Every panel of a document, in tree order.
+    fn panels(project: &model::Project) -> Vec<&model::Panel> {
+        fn walk<'a>(nodes: &'a [model::Node], into: &mut Vec<&'a model::Panel>) {
+            for node in nodes {
+                match node {
+                    model::Node::Container(container) => walk(container.children(), into),
+                    model::Node::Panel(panel) => into.push(panel),
+                    _ => {}
+                }
+            }
+        }
+        let mut found = Vec::new();
+        walk(project.root().children(), &mut found);
+        found
+    }
+
+    /// The document's classes, in tree order: a container's and a panel's own.
+    fn count_classes(project: &model::Project) -> Vec<ClassCode> {
+        fn walk(project: &model::Project, nodes: &[model::Node], into: &mut Vec<ClassCode>) {
+            for node in nodes {
+                match node {
+                    model::Node::Container(container) => {
+                        into.push(container.class());
+                        walk(project, container.children(), into);
+                    }
+                    model::Node::Panel(panel) => {
+                        into.push(project.class(panel.id()).unwrap_or(ClassCode::UNCLASSIFIED));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let mut classes = Vec::new();
+        walk(project, project.root().children(), &mut classes);
+        classes.into_iter().filter(|class| !class.is_unclassified()).collect()
+    }
+
+    /// One micrometre length, for a figure a test states in whole numbers.
+    fn length(micrometres: i64) -> Length {
+        Length::from_micrometres(micrometres)
+    }
+
+    #[test]
+    fn a_k3_project_lands_as_one_product_whose_boards_are_panels() {
+        // K9: the whole project is one product whose frame is its carcass, the groups the file nests
+        // are components under it, its seven boards are panels cut from the program's own plain
+        // boards, and the whole import is one undo entry.
+        let mut document = document();
         let before = document.session.project().root().children().len();
+        let before_panels = panels(document.session.project()).len();
         let created = document.import_project(std::path::Path::new(CABINET)).expect("the cabinet imports");
-        assert_eq!(created, 157, "the product, its 69 components, 55 bodies and 32 guides");
+        assert_eq!(created, 131, "the product, its 55 groups, 7 panels, 36 bodies and 32 guides");
 
         let project = document.session.project();
         let product = project
@@ -6873,6 +7061,45 @@ mod import_tests {
         );
         assert_eq!(product_node.children().len(), 7, "the project's own top group holds seven nodes");
 
+        // The seven boards are panels, each named by the file's element list, sized as its own blank
+        // and cut from the program's plain board of that thickness. The sample scene the project was
+        // imported into has panels of its own, so only the created ones are read here.
+        let all = panels(project);
+        let boards = &all[before_panels..];
+        assert_eq!(boards.len(), 7, "the cabinet is seven boards and no other panel");
+        let mut names: Vec<&str> = boards.iter().map(|panel| panel.name()).collect();
+        names.sort_unstable();
+        assert_eq!(
+            names,
+            vec!["Дно", "Задняя стенка", "Крышка", "Полка", "Стойка", "Стойка", "фсГл"],
+            "the element list names every part, the door by its own short word"
+        );
+        let catalogue = document.session.catalogue();
+        let sixteen = catalogue.plain_board(length(16_000)).expect("the program carries a 16 mm board");
+        let three = catalogue.plain_board(length(3_000)).expect("and a 3 mm back");
+        for panel in boards {
+            let thickness = panel.last_known_thickness().micrometres();
+            let want = if thickness == 3_000 { three.id } else { sixteen.id };
+            assert_eq!(panel.material(), Some(want), "{} is a plain board of its own thickness", panel.name());
+            let size = panel.nominal_size();
+            let (low, high) = project.bounds_local(panel.id()).expect("a panel has a box");
+            assert_eq!((low.x, low.y, low.z), (0.0, 0.0, 0.0), "a panel's own zero is its base corner");
+            assert_eq!(
+                (high.x, high.y, high.z),
+                (
+                    size.length().millimetres_f64(),
+                    size.width().millimetres_f64(),
+                    panel.last_known_thickness().millimetres_f64()
+                ),
+                "the board is the size its blank states, with the thickness along its own z"
+            );
+        }
+        // K3's hinge cup is a blind bore and is not drilled through: no board carries machining.
+        assert!(
+            boards.iter().all(|panel| panel.machining().is_empty()),
+            "the file's one bore stops inside the door, so nothing is cut through a board"
+        );
+
         // The boards state their position in the file, and the position is their class: two uprights,
         // the shelf with the top and the bottom, and the two backs.
         let classes = count_classes(project);
@@ -6894,21 +7121,67 @@ mod import_tests {
             !document.session.project().root().children().iter().any(|node| node.name().ends_with("214")),
             "nothing of the cabinet is left"
         );
-        let _ = revision;
     }
 
-    /// Every class the document's nodes carry, in tree order.
-    fn count_classes(project: &model::Project) -> Vec<ClassCode> {
-        fn walk(nodes: &[model::Node], into: &mut Vec<ClassCode>) {
-            for node in nodes {
-                if let model::Node::Container(container) = node {
-                    into.push(container.class());
-                    walk(container.children(), into);
-                }
-            }
+    /// One board as the reader would plan it, for a figure the fixtures do not carry.
+    fn board(size: (i64, i64), thickness: i64, holes: Vec<model::Contour>) -> import::k3::Planned {
+        import::k3::Planned {
+            parent: None,
+            name: Some("Board".to_owned()),
+            class: None,
+            placement: Placement::IDENTITY,
+            kind: import::k3::PlannedKind::Panel {
+                outline: model::PanelOutline::default(),
+                size: model::PanelNominalSize::new(length(size.0), length(size.1)).expect("a panel's size"),
+                thickness: length(thickness),
+                holes,
+            },
         }
-        let mut classes = Vec::new();
-        walk(project.root().children(), &mut classes);
-        classes.into_iter().filter(|class| !class.is_unclassified()).collect()
+    }
+
+    /// Creates one planned board through the same door the import uses, and answers its id.
+    fn create(document: &mut Document, board: &import::k3::Planned) -> model::Id {
+        let root = document.editor.creation_target(document.session.project());
+        let scope = document.session.edit_scope();
+        let id = document
+            .create_planned(scope, root, "Board".to_owned(), board)
+            .expect("the board is created")
+            .expect("the command names what it made");
+        document.session.end_edit();
+        id
+    }
+
+    #[test]
+    fn a_board_the_set_does_not_carry_takes_the_nearest_plain_board() {
+        // O36's other half: a file that states 15.5 mm is a board nobody sells at that thickness, and
+        // the panel takes the nearest row the program carries rather than losing its board.
+        let mut document = document();
+        let id = create(&mut document, &board((300_000, 200_000), 15_500, Vec::new()));
+        let project = document.session.project();
+        let panel = project.panel(id).expect("the board is a panel");
+        let sixteen =
+            document.session.catalogue().plain_board(length(16_000)).expect("the program carries a 16 mm board");
+        assert_eq!(panel.material(), Some(sixteen.id), "the nearest plain board, and not the file's number");
+        assert_eq!(panel.last_known_thickness(), length(16_000), "the panel is the board it was cut from");
+    }
+
+    #[test]
+    fn a_through_hole_lands_as_a_cutout() {
+        // A ring on both caps of a blank is material missing through the board: the panel carries it,
+        // and one create plus one cutout is still one undo entry.
+        let mut document = document();
+        let hole = model::Contour::from_polygon(vec![
+            [length(100_000), length(100_000)],
+            [length(140_000), length(100_000)],
+            [length(140_000), length(140_000)],
+            [length(100_000), length(140_000)],
+        ])
+        .expect("a ring");
+        let id = create(&mut document, &board((300_000, 200_000), 16_000, vec![hole]));
+        let project = document.session.project();
+        let panel = project.panel(id).expect("the board is a panel");
+        assert_eq!(panel.machining().len(), 1, "the hole is one machining record");
+        let cutout = panel.machining().first().and_then(model::Machining::cutout).expect("a cutout");
+        assert_eq!(cutout.depth(), model::CutoutDepth::Through, "a hole through the board goes all the way");
     }
 }

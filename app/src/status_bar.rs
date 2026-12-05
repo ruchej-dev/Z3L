@@ -41,6 +41,8 @@ struct StatusInfo {
     notice: Option<crate::settings_store::Notice>,
     /// The sentence a view that moved under no hand still owes the bar, if it owes one.
     fitted: Option<Message>,
+    /// How many nodes the last import made, while the bar still owes that sentence.
+    imported: Option<text::Counted>,
     /// The live contour edit: its segment count, whether it differs from the document and whether
     /// a corner drag follows the contour.
     contour: Option<(usize, bool, bool)>,
@@ -264,6 +266,11 @@ fn status_command_ui(ui: &mut egui::Ui, info: &StatusInfo, center: f32) {
         // A workspace that fell back to its defaults is a fact, not a failure: it uses the quiet
         // text colour and keeps the rest of the bar usable.
         hint(ui, &notice.text(lang), center);
+        theme::divider(ui);
+    } else if let Some(landed) = info.imported {
+        // What a file made is a fact about the last few seconds, said once and then gone: the count
+        // agrees with the number, and what the import left behind is in the log (K9).
+        hint(ui, &landed.text(lang), center);
         theme::divider(ui);
     } else if let Some(sentence) = info.fitted {
         // A camera that moved with no hand on it says why (X119, X120). The fit is a fact of the last
@@ -656,6 +663,7 @@ impl Document {
             error: self.last_error.clone(),
             notice: notice.cloned(),
             fitted: self.fit_sentence(),
+            imported: self.import_sentence(),
             contour: self
                 .editor
                 .contour_edit()
@@ -721,6 +729,7 @@ mod tests {
             error: None,
             notice: None,
             fitted: None,
+            imported: None,
             contour: None,
             drawing: None,
             preview_error: None,

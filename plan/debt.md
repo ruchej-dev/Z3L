@@ -682,3 +682,27 @@ module size, layer arrows and duplicated knowledge, `[plan]` the plan tool and i
   that is its own whole part — which the reader now reads instead of skipping its matrix. Also
   measured: `110.k3` (7.6, 1.4 MB) is refused by the pool locator at byte 0, "a pool needs ten
   bytes before its first record", so its pool is framed differently from the samples' (K12).
+- `[scene]` A K3 project's boards arrive as panels cut from their blanks, and the banded edges the
+  file glues to them are counted and left behind (`Plan::skipped().bands`): our panel carries banding
+  as a record per edge, and matching K3's 0.4 mm band sub-meshes to the four ends of a ring is a
+  second geometric reading of the same board. A maker sets the banding by hand until the import
+  writes `panel.edge_banding.set` from the file's own band parts (K9).
+- `[scene]` A K3 board's blind machining is not carried: a ring on one cap alone is counted
+  (`Skipped::bores`) and nothing is drilled, because our panel derives a hole from a `Drilling`
+  object and the file's cup bore names no fastener this build writes. A through hole is carried as a
+  cutout; a hinge cup, a groove and the milling profile wait for the drilling object (K9, K10, O10).
+- `[scene]` A K3 board is named by the element whose final size matches it, and the cabinet sample's
+  door matches two entries of that size (`фсГл` and `Фасад 'Глухой'`), so the import keeps the first —
+  the file's own short word. The attribute list states sizes and no centres, so a size is the only
+  key the reader has and two parts of one size are told apart by their order alone (K9).
+- `[scene]` A mirrored K3 board is placed by the proper turn of its blank and not by its reflection:
+  a placement cannot carry a mirror, and the outline is read from the blank's own caps. A board
+  mirrored across one of its in-plane axes would therefore land with the wrong handedness while the
+  bodies beside it bake the mirror into their vertices. No fixture draws one; the day one does, the
+  ring must be reflected and re-wound the way a body's mesh already is (K9).
+- `[plan]` A research note at its 150-line budget cannot record the next stage of its task: `task
+  note` only appends (`state-contract/src/cli/write.rs`, `fn note`), the gate refuses a note over
+  the budget, and `cargo xtask file` refuses `plan/notes/<ID>.md` because no `file` command owns it
+  — so the second session of a long task has nowhere to write and only the domain document grows.
+  The fix is the verb `debt` already has: `task note --replace`, a whole-file rewrite behind the
+  same gate (K9).

@@ -5,9 +5,11 @@
 //! **The tree is the file's tree.** A group becomes a container and its children live under it, in
 //! the order the file stores them, so the nesting a maker knows in K3 is the nesting they get here.
 //! The project's own top group is the product; a group inside it is a component. A unit that states
-//! a board's position wraps one board, and the board's container is K3's own parametric solid — its
-//! children are the blank and the banded edges, which a panel replaces once the document can hold one
-//! (O36).
+//! a board's position *is* a board: its blank's own ring and thickness become one [`Panel`], the
+//! banded edges the file draws beside the blank are counted and left behind, and whatever else K3
+//! nested under the board — a hinge, a rail — stays in the container the board stands in.
+//!
+//! [`Panel`]: crate::k3::plan::PlannedKind::Panel
 //!
 //! **A world matrix becomes a placement.** Every matrix in a K3 tree is world, and a placement is
 //! rigid and composed from the root, so a node's placement is `inverse(parent) * this`. A matrix
@@ -25,13 +27,13 @@
 //! root group's own box — the content's box — is never the envelope.
 
 use geom::{DMat3, DQuat, DVec3};
-use model::{ClassCode, Envelope, Mesh, Placement};
+use model::{ClassCode, Contour, Envelope, Mesh, PanelNominalSize, PanelOutline, Placement};
 use units::Length;
 
 use crate::error::ImportError;
 use crate::k3::class::Recipe;
 use crate::k3::scene::{Kind, Node, Unit};
-use crate::k3::{Project, malformed};
+use crate::k3::{Project, board, malformed};
 
 /// How far a group's size may be from an element's and still be that element, in millimetres.
 const SIZE_TOLERANCE: f64 = 0.5;
@@ -44,6 +46,7 @@ const BAND: &str = "Кромка";
 #[derive(Clone, Debug)]
 pub struct Plan {
     nodes: Vec<Planned>,
+    skipped: Skipped,
 }
 
 impl Plan {
@@ -51,6 +54,29 @@ impl Plan {
     pub fn nodes(&self) -> &[Planned] {
         &self.nodes
     }
+
+    /// What the conversion left behind, so a caller can say what it did not carry.
+    pub const fn skipped(&self) -> Skipped {
+        self.skipped
+    }
+}
+
+/// The parts of a project the conversion replaced rather than created.
+///
+/// A board is a panel and not a solid, so the sub-meshes K3 draws around it never become nodes: the
+/// panel solid itself, the banded edges glued to its ends, and the bores drilled into one face. The
+/// counts are what the shell says in one line, so a shop is told what it did not get instead of
+/// meeting a board without its edge banding and guessing why.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Skipped {
+    /// The number of boards the file gave as a parametric solid and the conversion made panels of.
+    pub panels: usize,
+    /// The banded edges of those boards, whose geometry our panel does not carry.
+    pub bands: usize,
+    /// The boards whose own cap did not cover the blank, laid down as the box they occupy.
+    pub boxed: usize,
+    /// The bores drilled into one face of a board and not through it: a cup, a blind hole.
+    pub bores: usize,
 }
 
 /// One node the document should hold.
@@ -85,6 +111,17 @@ pub enum PlannedKind {
         /// Whether the file mirrors this instance, so its vertices were reflected to keep the world.
         mirrored: bool,
     },
+    /// A board: the panel its blank draws, with the holes that go through it.
+    Panel {
+        /// The outline, anchored at the panel's own zero corner.
+        outline: PanelOutline,
+        /// The outline's length and width.
+        size: PanelNominalSize,
+        /// The board's thickness, which picks the material the panel is created with.
+        thickness: Length,
+        /// The through holes, each a closed ring in the panel's own frame.
+        holes: Vec<Contour>,
+    },
     /// A guide line, in the frame of the container it is created in.
     Guide {
         /// The first end.
@@ -99,9 +136,10 @@ pub(crate) fn plan(project: &Project) -> Result<Plan, ImportError> {
     let bodies = project.bodies()?;
     let mut names: Vec<(bool, String, Option<[f64; 3]>)> =
         project.elements().iter().map(|element| (false, element.name.clone(), element.size)).collect();
-    let mut builder = Builder { project, bodies: &bodies, names: &mut names, nodes: Vec::new() };
+    let mut skipped = Skipped::default();
+    let mut builder = Builder { project, bodies: &bodies, names: &mut names, nodes: Vec::new(), skipped: &mut skipped };
     builder.walk()?;
-    Ok(Plan { nodes: builder.nodes })
+    Ok(Plan { nodes: builder.nodes, skipped })
 }
 
 /// The state one walk of the tree keeps: the bodies, the element names not yet used, and the nodes
@@ -111,6 +149,8 @@ struct Builder<'a> {
     bodies: &'a [crate::k3::Body],
     names: &'a mut Vec<(bool, String, Option<[f64; 3]>)>,
     nodes: Vec<Planned>,
+    /// What the conversion replaced instead of creating.
+    skipped: &'a mut Skipped,
 }
 
 impl Builder<'_> {
@@ -154,21 +194,27 @@ impl Builder<'_> {
         let index = self.push(node);
         match &root.kind {
             Kind::Group { children, .. } => self.children_planned(children, index, transform),
-            _ => self.one(root, index, Transform { at: DVec3::ZERO, turn: DMat3::IDENTITY, mirrored: false }),
+            _ => self.node(root, Some(index), Transform { at: DVec3::ZERO, turn: DMat3::IDENTITY, mirrored: false }),
         }
     }
 
     /// Plans one node and everything under it.
-    fn one(&mut self, node: &Node, parent: usize, parent_world: Transform) -> Result<(), ImportError> {
+    ///
+    /// `parent` is `None` only for a project that states no product: those roots land at the
+    /// document's own root and keep the tree they have.
+    fn node(&mut self, node: &Node, parent: Option<usize>, parent_world: Transform) -> Result<(), ImportError> {
         let world = world_of(node);
         let placement = placement_of(world, parent_world.turn, parent_world.at)?;
         match &node.kind {
             Kind::Group { unit, children, .. } => {
+                // A unit that states a board's position is a board: its blank's ring and thickness
+                // become one panel, and the solid the file drew for it is replaced rather than made.
+                if unit.as_ref().is_some_and(Unit::is_board) && self.board(node, children, parent, parent_world)? {
+                    return Ok(());
+                }
                 let class = self.class_of(node);
                 let name = self.name_of(&node.kind);
-                let index =
-                    self.push(Planned { parent: Some(parent), name, class, placement, kind: PlannedKind::Component });
-                let _ = unit;
+                let index = self.push(Planned { parent, name, class, placement, kind: PlannedKind::Component });
                 self.children_planned(children, index, world)
             }
             Kind::Instance { block, .. } => {
@@ -182,7 +228,7 @@ impl Builder<'_> {
                 let mesh = if reflected { reflect(&body.mesh) } else { body.mesh.clone() };
                 let name = self.name_of_mesh(&mesh);
                 self.push(Planned {
-                    parent: Some(parent),
+                    parent,
                     name,
                     class: None,
                     placement,
@@ -196,7 +242,7 @@ impl Builder<'_> {
                 let from = local_point(*from, parent_world)?;
                 let to = local_point(*to, parent_world)?;
                 self.push(Planned {
-                    parent: Some(parent),
+                    parent,
                     name: None,
                     class: None,
                     placement: Placement::IDENTITY,
@@ -209,58 +255,90 @@ impl Builder<'_> {
 
     /// Plans one node at the document's own root, for a project that states no product.
     fn at_root(&mut self, node: &Node, world: Transform) -> Result<(), ImportError> {
-        let placement = placement_of(world_of(node), world.turn, world.at)?;
-        match &node.kind {
-            Kind::Group { children, .. } => {
-                let class = self.class_of(node);
-                let name = self.name_of(&node.kind);
-                let index = self.push(Planned { parent: None, name, class, placement, kind: PlannedKind::Component });
-                self.children_planned(children, index, world_of(node))
-            }
-            _ => self.one_root_node(node, placement),
-        }
+        self.node(node, None, world)
     }
 
-    /// Plans one non-group top node — a placed part or a guide — at the document's own root.
-    fn one_root_node(&mut self, node: &Node, placement: Placement) -> Result<(), ImportError> {
-        match &node.kind {
-            Kind::Instance { block, .. } => {
-                let Some(body) = self.bodies.get(*block as usize) else {
-                    return Err(malformed(0, format!("a placed part names prototype {block}")));
-                };
-                let world = world_of(node);
-                let mesh = if world.mirrored { reflect(&body.mesh) } else { body.mesh.clone() };
-                let name = self.name_of_mesh(&mesh);
-                self.push(Planned {
-                    parent: None,
-                    name,
-                    class: None,
-                    placement,
-                    kind: PlannedKind::Body { mesh, mirrored: world.mirrored },
-                });
-                Ok(())
+    /// Plans a board's panel in place of the parametric solid K3 draws for it.
+    ///
+    /// Answers whether the node became a panel. The blank is the first part of the board's own solid
+    /// that reads as a board; every other part of it — the banded edges glued to the blank — is
+    /// counted and left behind, and whatever else the file nested under the board (a hinge that
+    /// hangs a door, a rail) is planned in the container the board stands in, right after it.
+    fn board(
+        &mut self,
+        node: &Node,
+        children: &[Node],
+        parent: Option<usize>,
+        parent_world: Transform,
+    ) -> Result<bool, ImportError> {
+        let Some(solid) = children.iter().position(|child| matches!(child.kind, Kind::Group { panel: true, .. }))
+        else {
+            return Ok(false);
+        };
+        let parts = match children.get(solid).map(|child| &child.kind) {
+            Some(Kind::Group { children, .. }) => children,
+            _ => return Ok(false),
+        };
+        let blocks = self.project.blocks();
+        let mut blank = None;
+        let mut bands = 0usize;
+        for part in parts {
+            let Kind::Instance { block, .. } = &part.kind else { continue };
+            let read = match blocks.get(*block as usize) {
+                Some(block) => board::of(block)?,
+                None => None,
+            };
+            match (read, blank.is_none()) {
+                (Some(found), true) => blank = Some((found, part)),
+                _ => bands = bands.saturating_add(1),
             }
-            Kind::Line { from, to } => {
-                let world = Transform { at: DVec3::ZERO, turn: DMat3::IDENTITY, mirrored: false };
-                let from = local_point(*from, world)?;
-                let to = local_point(*to, world)?;
-                self.push(Planned {
-                    parent: None,
-                    name: None,
-                    class: None,
-                    placement: Placement::IDENTITY,
-                    kind: PlannedKind::Guide { from, to },
-                });
-                Ok(())
-            }
-            Kind::Group { .. } => Ok(()),
         }
+        let Some((found, instance)) = blank else { return Ok(false) };
+        // The panel's own frame is the blank's: its turn, moved to the outline's base corner and
+        // turned by the axes the blank's cap was read in, so the panel is where the file put the
+        // board without a world matrix ever entering the document.
+        let world = world_of(instance);
+        let axes = DMat3::from_cols(
+            DVec3::from_array(found.axes[0]),
+            DVec3::from_array(found.axes[1]),
+            DVec3::from_array(found.axes[2]),
+        );
+        let at = world.at + world.turn * DVec3::from_array(found.corner);
+        let panel_world = Transform { at, turn: world.turn * axes, mirrored: world.mirrored };
+        let placement = placement_of(panel_world, parent_world.turn, parent_world.at)?;
+        let class = self.states_class(node).filter(|class| !class.is_product_class());
+        let name = self.name_of_board(node);
+        self.skipped.panels = self.skipped.panels.saturating_add(1);
+        self.skipped.bands = self.skipped.bands.saturating_add(bands);
+        self.skipped.bores = self.skipped.bores.saturating_add(found.bores);
+        if found.boxed {
+            self.skipped.boxed = self.skipped.boxed.saturating_add(1);
+        }
+        self.push(Planned {
+            parent,
+            name,
+            class,
+            placement,
+            kind: PlannedKind::Panel {
+                outline: found.outline,
+                size: found.size,
+                thickness: found.thickness,
+                holes: found.holes,
+            },
+        });
+        for (at, child) in children.iter().enumerate() {
+            if at == solid {
+                continue;
+            }
+            self.node(child, parent, parent_world)?;
+        }
+        Ok(true)
     }
 
     /// Plans a list of children under `parent`, whose world transform is `world`.
     fn children_planned(&mut self, children: &[Node], parent: usize, world: Transform) -> Result<(), ImportError> {
         for child in children {
-            self.one(child, parent, world)?;
+            self.node(child, Some(parent), world)?;
         }
         Ok(())
     }
@@ -314,7 +392,18 @@ impl Builder<'_> {
 
     /// The element a body is named after: its blank, then the part the blank carries.
     fn name_of_mesh(&mut self, mesh: &Mesh) -> Option<String> {
-        let sides = self.sides_of_mesh(mesh)?;
+        self.sides_of_mesh(mesh).and_then(|sides| self.name_for(sides))
+    }
+
+    /// The element a board is named after: the part's own entry, which follows its blank's and its
+    /// bands' entries in the list, so the blank is skipped rather than named.
+    fn name_of_board(&mut self, node: &Node) -> Option<String> {
+        let Kind::Group { raw_box, .. } = &node.kind else { return None };
+        self.name_for(sides_of(raw_box)?)
+    }
+
+    /// The part's own name in the element list, given the size the part finally has.
+    fn name_for(&mut self, sides: [f64; 3]) -> Option<String> {
         let found =
             self.names.iter().position(|(used, _, size)| !*used && size.is_some_and(|own| agrees(own, sides)))?;
         if let Some((used, _, _)) = self.names.get_mut(found) {
@@ -556,21 +645,57 @@ mod tests {
         let count = |want: &dyn Fn(&Planned) -> bool| plan.nodes().iter().filter(|node| want(node)).count();
         assert_eq!(
             count(&|node| matches!(node.kind, PlannedKind::Component)),
-            69,
-            "the file holds 63 groups and 7 panel containers besides the project itself"
+            55,
+            "the file's own groups, with the boards' solids and blanks replaced by panels"
         );
-        assert_eq!(count(&|node| matches!(node.kind, PlannedKind::Body { .. })), 55, "every placed part");
+        assert_eq!(count(&|node| matches!(node.kind, PlannedKind::Panel { .. })), 7, "the cabinet is seven boards");
+        assert_eq!(
+            count(&|node| matches!(node.kind, PlannedKind::Body { .. })),
+            36,
+            "every part that is neither a board nor a band of one"
+        );
         assert_eq!(count(&|node| matches!(node.kind, PlannedKind::Guide { .. })), 32, "every guide");
         // A board's unit states its position, and the position names its class: the shelf's is a
         // horizontal panel, the upright's a vertical one, the back's the wall.
         let class_of = |code: u32| Some(ClassCode::from_code(code).expect("a class code"));
+        let panel = |code: u32| {
+            let want = class_of(code);
+            move |node: &Planned| matches!(node.kind, PlannedKind::Panel { .. }) && node.class == want
+        };
+        assert_eq!(count(&panel(101_100)), 3, "the shelf, the top and the bottom are horizontal panels");
+        assert_eq!(count(&panel(101_000)), 2, "the two uprights");
+        assert_eq!(count(&panel(101_200)), 2, "the two backs");
+        // A board is the panel its blank draws, at the size the file states and not at the nominal
+        // one, and the banded edges the file glued to it are counted rather than made into parts.
+        let mut sizes: Vec<(i64, i64, i64)> = plan
+            .nodes()
+            .iter()
+            .filter_map(|node| match &node.kind {
+                PlannedKind::Panel { size, thickness, .. } => {
+                    Some((size.length().micrometres(), size.width().micrometres(), thickness.micrometres()))
+                }
+                _ => None,
+            })
+            .collect();
+        sizes.sort_unstable();
         assert_eq!(
-            count(&|node| node.class == class_of(101_100)),
-            3,
-            "the shelf, the top and the bottom are horizontal panels"
+            sizes,
+            vec![
+                (263_200, 269_200, 16_000),
+                (268_000, 297_600, 16_000),
+                (268_000, 297_600, 16_000),
+                (703_000, 283_000, 3_000),
+                (717_000, 297_000, 16_000),
+                (719_200, 297_600, 16_000),
+                (719_200, 297_600, 16_000),
+            ],
+            "the seven blanks, with the back at three millimetres"
         );
-        assert_eq!(count(&|node| node.class == class_of(101_000)), 2, "the two uprights");
-        assert_eq!(count(&|node| node.class == class_of(101_200)), 2, "the two backs");
+        let skipped = plan.skipped();
+        assert_eq!(skipped.panels, 7, "seven parametric solids became panels");
+        assert_eq!(skipped.bands, 12, "the banded edges the file draws beside them");
+        assert_eq!(skipped.bores, 1, "the door's hinge cup, which stops inside the board");
+        assert_eq!(skipped.boxed, 0, "every board states the whole outline of its blank");
         // The product is placed where the file put it, and the panel's unit is inside it.
         // A placement is stated in millimetres at the geometry boundary, where the file states it.
         let at = product.placement.translation();

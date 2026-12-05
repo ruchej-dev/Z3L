@@ -53,6 +53,11 @@ already says what happened; history before this file is `git log --oneline`.
   a board carries the class the file states for it — an upright, a shelf or a back — so the tree,
   the inspector and the reports read a cabinet the way they read one drawn here (K9).
 
+- A K3 project's boards arrive as **panels**, not as meshes: each keeps its own outline and thickness,
+  a hole that goes through it is cut out, and it is cut from the program's own plain board of that
+  thickness, so a shelf, a side or a back is edited, measured and ordered like a board drawn here —
+  while the banded edges and the blind bores the file drew are counted and left behind (K9, O36).
+
 - A catalogue record — a hinge, a leg, a rail — is put into the piece by pointing at it: the tree's
   row arms the tool, the card lists the records, and one click hangs the chosen record on the face
   under the pointer as a single undo entry, with the tool still in hand for the next one (O14,

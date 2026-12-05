@@ -21,6 +21,7 @@
 //! What is decoded and what is not is the document's list; a caller that meets the second kind gets
 //! a count of it, not a substitute.
 
+mod board;
 mod body;
 mod bytes;
 mod class;

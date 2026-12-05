@@ -45,7 +45,7 @@ been reproduced. Taking it moves the line into `## Now` at its place in the work
 name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
-- `[ ]` **K9** a K3 project opens in Z3L: its mesh objects as bodies, its boards as panels, its guides as paths
+- `[~]` **K9** a K3 project opens in Z3L: its mesh objects as bodies, its boards as panels, its guides as paths
   Why: The owner's request, 2026-12-04: a maker arrives from K3-Mebel and cannot retype a
    cabinet. A K3 file is a binary project — project and scene data, the factory's defaults and
    the 3D objects as meshes — and a research package (2026-12-04, outside the tree; read into

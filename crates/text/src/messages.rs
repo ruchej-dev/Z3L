@@ -77,6 +77,10 @@ messages! {
     ImportModelTitle = ["Import a 3D model", "Импорт 3D-модели"],
     ModelFiles = ["3D models (STL, glTF)", "3D-модели (STL, glTF)"],
     ImportProjectTitle = ["Import a K3 project", "Импорт проекта К3"],
+
+    StatusImportedOne = ["Imported {} object", "Импортирован {} объект"],
+    StatusImportedFew = ["Imported {} objects", "Импортировано {} объекта"],
+    StatusImportedMany = ["Imported {} objects", "Импортировано {} объектов"],
     ProjectFiles = ["K3 projects", "Проекты К3"],
     SaveSceneAsTitle = ["Save scene as", "Сохранить сцену как"],
     SceneFiles = ["Scene files", "Сцены"],

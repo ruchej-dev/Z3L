@@ -368,24 +368,39 @@ machining runs and the niches have no class in this build, and the import counts
 
 ## From a solid to a panel
 
-A panel is a type-14 container whose children are the bodies of one board — the blank, its bands and
-the front or back it carries. The container's own geometry is a parametric solid in K3, and the file
-gives us its parts as polygonal solids; the reader rebuilds the board from them:
+A board is a *unit* whose kind is 61, and its parametric solid is the type-14 container under it: its
+children are the sub-meshes of one board — the blank, one part per banded edge, the front or back it
+carries. The conversion makes a panel of it (`crates/import/src/k3/board.rs`):
 
-- the blank's box gives the thickness (the smallest side) and the outline's plane;
-- the union of the container's own bodies gives the board's final size;
-- a part thinner than a millimetre is a band rather than a board.
+- **The blank is the board.** The largest sub-mesh whose smallest side is at least a millimetre is
+  the blank; a part thinner than that is a band and belongs to the board, not beside it.
+- **The cap is the outline.** The blank's thickness is its smallest side, and the two faces square to
+  that side are its caps. The largest cap whose bounds cover the blank's whole box is the outline:
+  a four-corner ring whose bounds equal the box is a rectangle, anything else keeps its ring. A
+  blank whose cap does not cover it — a board split into pieces, or an end this build did not read —
+  is laid down as its box and counted, because half a ring is not a board.
+- **A hole goes through.** An inner contour that appears on both caps is material missing through
+  the whole board and becomes a cutout. A ring on one cap alone is a bore that stops inside the
+  board — the hinge cup of 214's door is exactly that — and it is counted and not drilled.
+- **The frame is the blank's.** A panel's zero corner is its outline's base corner (ADR 0083), so the
+  placement is the blank's own matrix moved to that corner and turned by the axes its cap was read
+  in; no world matrix enters the document and the panel is a rigid turn of the board the file drew.
+- **The name is the element's.** The part's own entry in the attribute list follows its blank's and
+  its bands' entries, so the import skips the blank and the bands and takes the part: `Полка`,
+  `Стойка`, `Дно`, `Крышка`, `Задняя стенка`, `Фасад`. The list states sizes and no centres, so two
+  parts of one size are told apart by their order alone.
+- **The thickness picks the material.** A panel's thickness is its material's record and no command
+  can set it otherwise, so the board is cut from the program's own plain board of exactly that
+  thickness (`chipboard 16 mm`, `HDF 3 mm`, O36). A thickness no row carries takes the nearest row
+  with a sentence naming the number the file asked for.
 
-The name and the numbers come from the attribute layer: the element whose final size and world centre
-match the container's is the panel's name, and its role (`Полка`, `Стойка`, `Дно`, `Крышка`,
-`Задняя стенка`, `Фасад`) is what a maker reads in the tree. A container that matches no element is
-named by its size and its path. This mapping is a match by geometry and position, not a key in the
-file; the raw element list is kept beside the import so nothing is lost when a match fails.
+What the panel cannot hold yet — the banded edges as geometry, the blind bores, the milling profile,
+the material and the UV — is counted rather than invented (`Plan::skipped`), and `plan/debt.md` names
+each one. A board never becomes sixteen triangles of nothing.
 
-A panel's machining is not in the file in a form we read: the holes, grooves and cutouts of the
-cabinet sample are produced by K3 from its own fastener records, and the reader cannot tell which
-hole belongs to which. Stage one imports the board and its shape; the holes come with the domain work
-on fasteners.
+A hinge, a handle or a rail beside a board stays a body in the group the file put it in: the board's
+own unit is not a container in the document, so whatever K3 nested under the board is created in the
+container the board stands in, after it.
 
 ## Drilling as K3 authors it
 
