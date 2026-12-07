@@ -46,7 +46,7 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
 
-- `[ ]` **O37** the tools are their own section, and a drill is a class of tool
+- `[~]` **O37** the tools are their own section, and a drill is a class of tool
   Why: The owner's request, 2026-12-07: a factory drills its own way, and a drill is a tool a
    shop owns as surely as a blade or a bit. The park holds two classes only — `Saw` and
    `Router`, a closed trait list (ADR 0094) — and the starter package files the blade and the
