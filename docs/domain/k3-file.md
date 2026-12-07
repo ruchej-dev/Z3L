@@ -1,10 +1,11 @@
 # The K3 project file
 
 What a `.k3` file holds, as this build reads it — and what it does not hold yet. The grammar below
-was measured on three projects made by K3-Mebel PKM 7.6.1289 (1 June 2021), and every number in it
-is checked by the reader's own tests (`crates/import/src/k3/`) against the fixtures in
-`crates/import/tests/fixtures/k3/`. The original research is kept in `docs/research/k3/`; this file
-is the source of truth, that folder is the evidence.
+was measured on three projects made by K3-Mebel PKM 7.6.1289 (1 June 2021) and checked against one
+small scene of the 7.4 build (§Versions), and every number in it is checked by the reader's own tests
+(`crates/import/src/k3/`) against the fixtures in `crates/import/tests/fixtures/k3/`. The original
+research is kept in `docs/research/k3/`; this file is the source of truth, that folder is the
+evidence.
 
 The programme is not a dependency, not a format we write, and nothing here is copied from its
 sources: the numbers below are observations of its output, and its parametric layer is described in
@@ -29,9 +30,22 @@ A file from another version is a different dialect, and the difference is not co
 a 7.4.2295 project (July 2020): the container, the eight sections and the geometry all read — three
 prototype pools of 64 blocks each — but the scene tree does not. The root stream that satisfies "the
 nodes end on the end of section six" holds 43 nodes instead of one, and the placed instances name
-prototypes 268, 322 and 359 where the pools hold 192. So a 7.4 project is **refused today**, and the
-refusal names the title the file carries rather than a byte offset that means nothing to the person
-holding it (K12).
+prototypes 268, 322 and 359 where the pools hold 192. So that 7.4 project is **refused today**, and
+the refusal names the title the file carries rather than a byte offset that means nothing to the
+person holding it (K12).
+
+A build is not a dialect, though. Measured on a small 7.4 scene (`1.k3`, build 7.4.1659, 1 November
+2018, 229 596 B): the container, the eight sections, the pool (6 blocks, 79 records) and the scene
+tree all read by the same rules as 7.6 — three roots, two boards as type-7 units over type-14
+panels, and a unit-66 carcass carrying its guides and its machining. What fails there is the
+classifier, not the framing: its board units open with `00 01 00 00` where every 7.6 sample opens
+with `ff f2 ff 00`, and the header behind the four bytes is identical (`+23` block, `+25` kind,
+`+27` record, `+31` position, `+35` finish). The four bytes are **not** a version constant: one
+7.4.2295 file holds `ff f2 ff 00`, `00 01 00 00` and `ff 18 ff 00` for the same kinds, and another
+holds only `ff f2 ff 00`. So they are a per-unit tag whose meaning is unproven, and a unit must be
+proved by its block — `+23` fitting the prefix, the matrix at `25 + block` ending in
+`[0, 0, 0, 1]`, the children filling the node — rather than by a tag a build may spell otherwise
+(K12).
 
 Reading a second dialect means a layout table keyed by the version the title states, and one set of
 constants per layout — never a second copy of the reader.
@@ -337,11 +351,15 @@ project says it holds, never what one node is. A node's type is reached in two o
   the file produces those three numbers. A box that matches two recipes, or none, gets no type rather
   than the nearest one.
 - **A *unit* states its kind, and a panel states its position.** Every unit K3's own constructors
-  made is a type-7 node whose payload opens with `ff f2 ff 00` and carries a fixed header:
+  made is a type-7 node whose payload opens with a four-byte unit tag and carries a fixed header:
 
   | +0…+22 | +23 u16 | +25 u16 | +27 u32 | +31 u32 | +35 u32 |
   |---|---|---|---|---|---|
-  | the `ff f2 ff 00` marker and zeros | the length of the unit's own block (the prefix is `25 + this`) | the unit's **kind** | the material, or the bought record it names | the panel's **position code**, or `0`/`1`/`2` for a kind that is not a board | `100` on a board |
+  | the unit tag and zeros | the length of the unit's own block (the prefix is `25 + this`) | the unit's **kind** | the material, or the bought record it names | the panel's **position code**, or `0`/`1`/`2` for a kind that is not a board | `100` on a board |
+
+  The tag reads `ff f2 ff 00` in every 7.6 sample and in some 7.4 units, `00 01 00 00` or
+  `ff 18 ff 00` in others, and its meaning is unproven (§Versions); the header behind it is the same
+  in both.
 
   The kinds measured in three projects are `61` a board, `65` a rail, `66` a profile, `68` a hinge,
   `69`/`70`/`71` the parts of a fixing, and `72` a hanger. The position code on a board is the one
@@ -362,11 +380,12 @@ project says it holds, never what one node is. A node's type is reached in two o
   the inset wall is the thin one. So a board's class is read from the file's own number, and no name
   is consulted.
 
-  The search, in the order a reader does it: take a type-7 node, require the `ff f2 ff 00` marker at
-  the start of its payload, read the `u16` at +23 and accept the node when `25 + that` is the length
-  of the prefix (the payload up to its matrix); read `+25` for the kind; on kind `61` read the `u32`
-  at +31 and take the class from the table above. A node without the marker is a plain group or a
-  panel container, not a unit.
+  The search, in the order a reader does it today: take a type-7 node, require the `ff f2 ff 00` tag
+  at the start of its payload, read the `u16` at +23 and accept the node when `25 + that` is the
+  length of the prefix (the payload up to its matrix); read `+25` for the kind; on kind `61` read the
+  `u32` at +31 and take the class from the table above. A node without the marker is a plain group or
+  a panel container, not a unit. The tag test is a shortcut the 7.4 build above breaks: K12 replaces
+  it with the block's own framing.
 
   A unit of another kind keeps its kind and its material and gets no class from this file: its
   `FurnType` lives in the shop's catalogue, which the project references by number and does not
