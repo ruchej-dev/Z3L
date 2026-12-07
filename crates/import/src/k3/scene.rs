@@ -21,10 +21,7 @@ const INSTANCE_SUFFIX: usize = 184;
 /// The bytes a type-2 node spends before its two world points.
 const LINE_POINTS: usize = 48;
 
-/// The marker a unit's own attribute block opens with.
-const UNIT_MARKER: &[u8] = b"\xff\xf2\xff\x00";
-
-/// The bytes a unit's header spends before its kind: the marker and ten zeros.
+/// The bytes a unit's header spends before its kind: its four-byte tag and ten zeros.
 const UNIT_KIND: usize = 25;
 
 /// The header field that states the length of the unit's own block.
@@ -111,7 +108,7 @@ pub enum Kind {
 
 /// What a unit's own attribute block says about the unit.
 ///
-/// The block is what makes a group a *unit* rather than a plain container: it opens with a marker,
+/// The block is what makes a group a *unit* rather than a plain container: it opens with a tag,
 /// states the length of its own block, the kind of thing the unit is, the material or bought record it
 /// names, and — on a board — the position code from which the classifier's type and the document's
 /// class both follow (`docs/domain/k3-file.md` › The furniture classifier).
@@ -463,11 +460,15 @@ fn group_with(
 }
 
 /// Where a unit's matrix begins, when the node's payload opens with a unit block.
+///
+/// A unit's payload opens with a four-byte tag the programme does not keep constant — `ff f2 ff 00`
+/// in every 7.6 sample, `00 01 00 00` or `ff 18 ff 00` for units of a 7.4 project, and both in one
+/// file — so the tag is not the test. What makes the block a unit is its own numbers: the `u16` at
+/// `+23` is the length of the block, the matrix follows it, and `group_with` then proves the framing
+/// with the children and the matrix's own last row. A plain container states `0xffff` here, which is
+/// no block.
 fn unit_matrix_at(section: &[u8], start: usize, end: usize) -> Option<usize> {
     let prefix = section.get(start..end)?;
-    if !prefix.starts_with(UNIT_MARKER) {
-        return None;
-    }
     let block = usize::from(bytes::u16_at(prefix, UNIT_BLOCK)?);
     let matrix_at = UNIT_KIND.checked_add(block)?.checked_add(start)?;
     (block != 0 && matrix_at < end).then_some(matrix_at)
@@ -475,14 +476,12 @@ fn unit_matrix_at(section: &[u8], start: usize, end: usize) -> Option<usize> {
 
 /// The unit header a group's payload opens with, when it opens with one.
 ///
-/// A group is a *unit* only when its payload begins with the block's marker and the block's stated
-/// length accounts for the whole prefix: a plain container has neither, and a group whose numbers do
-/// not add up is treated as a container rather than as a half-read unit.
+/// A group is a *unit* only when the length the block states at `+23` fits inside the prefix the
+/// framing proved: a plain container states `0xffff` there, and a group whose numbers do not add up
+/// is treated as a container rather than as a half-read unit. The four bytes in front of the block
+/// are a per-unit tag whose meaning is unproven, so they are kept as raw and never tested.
 fn unit_of(section: &[u8], start: usize, matrix_at: usize) -> Option<Unit> {
     let prefix = section.get(start..matrix_at)?;
-    if !prefix.starts_with(UNIT_MARKER) {
-        return None;
-    }
     let block = usize::from(bytes::u16_at(prefix, UNIT_BLOCK)?);
     // The block is the unit's own; a project saved after a catalogue export appends more to the same
     // prefix, so the block is required to fit inside the prefix and not to end it. A plain container

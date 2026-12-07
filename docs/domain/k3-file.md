@@ -34,18 +34,17 @@ prototypes 268, 322 and 359 where the pools hold 192. So that 7.4 project is **r
 the refusal names the title the file carries rather than a byte offset that means nothing to the
 person holding it (K12).
 
-A build is not a dialect, though. Measured on a small 7.4 scene (`1.k3`, build 7.4.1659, 1 November
-2018, 229 596 B): the container, the eight sections, the pool (6 blocks, 79 records) and the scene
-tree all read by the same rules as 7.6 — three roots, two boards as type-7 units over type-14
-panels, and a unit-66 carcass carrying its guides and its machining. What fails there is the
-classifier, not the framing: its board units open with `00 01 00 00` where every 7.6 sample opens
-with `ff f2 ff 00`, and the header behind the four bytes is identical (`+23` block, `+25` kind,
-`+27` record, `+31` position, `+35` finish). The four bytes are **not** a version constant: one
-7.4.2295 file holds `ff f2 ff 00`, `00 01 00 00` and `ff 18 ff 00` for the same kinds, and another
-holds only `ff f2 ff 00`. So they are a per-unit tag whose meaning is unproven, and a unit must be
-proved by its block — `+23` fitting the prefix, the matrix at `25 + block` ending in
-`[0, 0, 0, 1]`, the children filling the node — rather than by a tag a build may spell otherwise
-(K12).
+A build is not a dialect, though. Measured on a small 7.4 scene (`1-74.k3`, build 7.4.1659, 1
+November 2018, 230 674 B): the container, the eight sections, the pool (6 blocks, 79 records), the
+element list and the scene tree all read by the same rules as 7.6 — one root, an upright and a shelf
+as type-7 units over type-14 panels, and a unit-66 carcass carrying its skeleton. Its board units open
+with `00 01 00 00` where every 7.6 sample opens with `ff f2 ff 00`, and the header behind the four
+bytes is identical (`+23` block, `+25` kind, `+27` record, `+31` position, `+35` finish). The four
+bytes are **not** a version constant: one 7.4.2295 file holds `ff f2 ff 00`, `00 01 00 00` and
+`ff 18 ff 00` for the same kinds, and another holds only `ff f2 ff 00`. So they are a per-unit tag
+whose meaning is unproven, and a unit is proved by its block — `+23` fitting the prefix, the matrix
+at `25 + block` ending in `[0, 0, 0, 1]`, the children filling the node — rather than by a tag a
+build may spell otherwise (K16).
 
 Reading a second dialect means a layout table keyed by the version the title states, and one set of
 constants per layout — never a second copy of the reader.
@@ -265,6 +264,14 @@ instance's vertices, because a placement is rigid.
 Lines are world points already, and are guides rather than bodies: nothing is drilled or extruded
 from them without a decision of the maker's.
 
+A carcass is a product, and everything under it is its skeleton. The object K3 calls a product is a
+type-7 unit whose kind is `66`: it states the object's box, its own matrix and, through the element
+list, its name, while its children are the segments, the text and the linear dimensions that draw it.
+None of those is an object of the shop's — they are the object's definition — so the conversion takes
+the box, the placement and the name and counts the children instead of creating them, and the group's
+other children (the boards, the fixings) are planned under that product. A project with no carcass
+object, like the cabinet sample, keeps the box its recipe states.
+
 ## Reading the tree
 
 The tree is found by trying: the file's roots must end exactly on the end of section six, and the
@@ -380,12 +387,11 @@ project says it holds, never what one node is. A node's type is reached in two o
   the inset wall is the thin one. So a board's class is read from the file's own number, and no name
   is consulted.
 
-  The search, in the order a reader does it today: take a type-7 node, require the `ff f2 ff 00` tag
-  at the start of its payload, read the `u16` at +23 and accept the node when `25 + that` is the
-  length of the prefix (the payload up to its matrix); read `+25` for the kind; on kind `61` read the
-  `u32` at +31 and take the class from the table above. A node without the marker is a plain group or
-  a panel container, not a unit. The tag test is a shortcut the 7.4 build above breaks: K12 replaces
-  it with the block's own framing.
+  The search, in the order a reader does it: take a type-7 node, read the `u16` at +23 and accept the
+  node when `25 + that` is inside the prefix and the matrix sits there and the children fill the node
+  (the tag in front of it is read as raw, never tested — §Versions); read `+25` for the kind; on kind
+  `61` read the `u32` at +31 and take the class from the table above. A group whose block states
+  `0xffff` is a plain container or a panel, not a unit.
 
   A unit of another kind keeps its kind and its material and gets no class from this file: its
   `FurnType` lives in the shop's catalogue, which the project references by number and does not
@@ -475,20 +481,20 @@ the cube matches it exactly at 112, the hinge and the cabinet read 2548 and 6794
 The numbers below are the reader's expectations; a change in the reader that moves one of them is a
 defect, not a new baseline.
 
-| | `215.k3` | `Накладная.k3` | `214.k3` | `1.k3` |
-|---|---:|---:|---:|---:|
-| What it is | a cube with a through hole | a hinge | a kitchen cabinet | a room and seven products in it |
-| Bytes | 69 491 | 171 288 | 546 343 | 788 762 |
-| Mesh records | 2 | 120 | 340 | 721 |
-| Faces, contours | 30, 32 | 727, 743 | 2745, 2765 | 1716, 1736 |
-| Prototype blocks | 1 | 7 | 31 | 192 |
-| Instances | 1 | 8 | 55 | 248 |
-| World box, mm | 0…100 on each axis | −18.1…18.9, −56.6…12.5, −30.25…30.25 | 230…530, 450…799, 1438…2158 | −100…8973.7, −100…1700, −60…2701 |
-| Root nodes | 1 | 2 | 1 | 8 (one room, seven products) |
-| Lines | 0 | 3 | 32 | 146 |
-| Groups | 0 | 2 | 63 | 204 |
-| Panel containers | 0 | 0 | 7 | 86 |
-| Opaque nodes | 0 | 0 | 0 | 50 |
+| | `215.k3` | `Накладная.k3` | `214.k3` | `1.k3` | `1-74.k3` |
+|---|---:|---:|---:|---:|---:|
+| What it is | a cube with a through hole | a hinge | a kitchen cabinet | a room and seven products in it | a 7.4 project: a carcass, an upright, a shelf, two confirmats |
+| Bytes | 69 491 | 171 288 | 546 343 | 788 762 | 230 674 |
+| Mesh records | 2 | 120 | 340 | 721 | 79 |
+| Faces, contours | 30, 32 | 727, 743 | 2745, 2765 | 1716, 1736 | 1048, 1049 |
+| Prototype blocks | 1 | 7 | 31 | 192 | 6 |
+| Instances | 1 | 8 | 55 | 248 | 8 |
+| World box, mm | 0…100 on each axis | −18.1…18.9, −56.6…12.5, −30.25…30.25 | 230…530, 450…799, 1438…2158 | −100…8973.7, −100…1700, −60…2701 | 0…1200, 36…636, 0…2200 |
+| Root nodes | 1 | 2 | 1 | 8 (one room, seven products) | 1 |
+| Lines | 0 | 3 | 32 | 146 | 16 |
+| Groups | 0 | 2 | 63 | 204 | 9 |
+| Panel containers | 0 | 0 | 7 | 86 | 2 |
+| Opaque nodes | 0 | 0 | 0 | 50 | 7 |
 
 The cube's body is 112 triangles, closed (every edge in two triangles, no orientation conflict),
 genus 1, and its volume is 875 766.858 mm³ — the polygon of twenty-four segments, not a cylinder. The

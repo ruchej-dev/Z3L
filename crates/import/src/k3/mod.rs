@@ -180,6 +180,7 @@ mod tests {
     const HINGE: &[u8] = include_bytes!("../../tests/fixtures/k3/Накладная.k3");
     const CABINET: &[u8] = include_bytes!("../../tests/fixtures/k3/214.k3");
     const ROOM: &[u8] = include_bytes!("../../tests/fixtures/k3/1.k3");
+    const SMALL_74: &[u8] = include_bytes!("../../tests/fixtures/k3/1-74.k3");
 
     #[test]
     fn a_file_from_another_version_is_refused_by_its_own_title() {
@@ -255,6 +256,7 @@ mod tests {
             (HINGE, 7, 120, 727, 743),
             (CABINET, 31, 340, 2745, 2765),
             (ROOM, 192, 721, 1716, 1736),
+            (SMALL_74, 6, 79, 1048, 1049),
         ] {
             let project = read(bytes).expect("a K3 project");
             assert_eq!(project.blocks().len(), blocks);

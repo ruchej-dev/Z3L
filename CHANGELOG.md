@@ -161,6 +161,13 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Fixed
 
+- A K3-Mebel project now arrives as the product its carcass states: the cabinet is one object with
+  the file's own box, its own name and its coordinate, the boards under it are panels with their
+  classes, and the carcass's skeleton of segments and hidden dimensions — which used to become a pile
+  of guides, an over-sized product box around them — is counted and left out. A project saved by a
+  7.4 build now imports its boards as panels too: the unit tag that build writes is read like the one
+  a 7.6 build writes (K16).
+
 - Zooming in an orthographic view — the axonometric one included — now scales the picture and leaves
   the camera where it stands. It used to walk the eye into the cabinet, and everything the eye had
   passed dropped out of the picture, so the model appeared cut open with its inside showing (X146).

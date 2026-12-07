@@ -4,10 +4,13 @@
 //!
 //! **The tree is the file's tree.** A group becomes a container and its children live under it, in
 //! the order the file stores them, so the nesting a maker knows in K3 is the nesting they get here.
-//! The project's own top group is the product; a group inside it is a component. A unit that states
-//! a board's position *is* a board: its blank's own ring and thickness become one [`Panel`], the
-//! banded edges the file draws beside the blank are counted and left behind, and whatever else K3
-//! nested under the board — a hinge, a rail — stays in the container the board stands in.
+//! The group that carries a carcass is the product, and the carcass's own children — the segments,
+//! the text and the linear dimensions that draw it — are its definition rather than objects, so they
+//! are counted and left out; the project's top group is the product when the file states none. A
+//! unit that states a board's position *is* a board: its blank's own ring and thickness become one
+//! [`Panel`], the banded edges the file draws beside the blank are counted and left behind, and
+//! whatever else K3 nested under the board — a hinge, a rail — stays in the container the board
+//! stands in.
 //!
 //! [`Panel`]: crate::k3::plan::PlannedKind::Panel
 //!
@@ -23,8 +26,8 @@
 //! catalogue, which is where its type lives, is not in the project.
 //!
 //! **The product's frame is the carcass.** K3 designs to the carcass and lets a door stand outside
-//! it, so the product's authored envelope is the box of the object the file calls a product, and the
-//! root group's own box — the content's box — is never the envelope.
+//! it, so the product's authored envelope is the box the carcass states, and the root group's own
+//! box — the union of everything the dimensions stretch — is never the envelope.
 
 use geom::{DMat3, DQuat, DVec3};
 use model::{ClassCode, Contour, Envelope, Mesh, PanelNominalSize, PanelOutline, Placement};
@@ -41,6 +44,14 @@ const SIZE_TOLERANCE: f64 = 0.5;
 /// What the element list calls a panel's blank, and what it calls one of its banded edges.
 const BLANK: &str = "Полотно панели";
 const BAND: &str = "Кромка";
+
+/// The unit kind K3 writes on the object that is a product's carcass — its own «Изделие».
+///
+/// The object holds the product's box, its matrix and its element name, and everything under it is
+/// its definition rather than the shop's objects: segments that draw the carcass's skeleton, a text
+/// and the linear dimensions beside it. The kind is `66` in every sample this build has, and a
+/// carcass is the only unit the tree gives that kind.
+const KIND_CARCASS: u16 = 66;
 
 /// One conversion: what a document would create, parents before their children.
 #[derive(Clone, Debug)]
@@ -166,11 +177,17 @@ impl Builder<'_> {
         // product was never grouped. Then the file states no product, and inventing one — with a
         // frame around parts that lie apart in the shop's own layout — would be a box nobody drew.
         // The roots land at the document's root and keep the tree they have.
+        let identity = Transform { at: DVec3::ZERO, turn: DMat3::IDENTITY, mirrored: false };
         if scene.roots.len() > 1 {
-            let world = Transform { at: DVec3::ZERO, turn: DMat3::IDENTITY, mirrored: false };
             for node in &scene.roots {
-                self.at_root(node, world)?;
+                self.at_root(node, identity)?;
             }
+            return Ok(());
+        }
+        // A carcass is the product: the group that carries one is the product's own group, and its
+        // other children — the boards, the fixings — are planned under it. This is the shape a
+        // project saved by K3's own product constructor has, and the one a 7.4 project has.
+        if self.product(root, None, identity)? {
             return Ok(());
         }
         // The product is the whole project: its class and its frame come from the object the file
@@ -263,7 +280,40 @@ impl Builder<'_> {
 
     /// Plans one node at the document's own root, for a project that states no product.
     fn at_root(&mut self, node: &Node, world: Transform) -> Result<(), ImportError> {
+        if self.product(node, None, world)? {
+            return Ok(());
+        }
         self.node(node, None, world)
+    }
+
+    /// Plans a group that carries a carcass as one product, and answers whether it did.
+    ///
+    /// K3's own object for a product is a unit of kind [`KIND_CARCASS`] whose children are the
+    /// carcass's skeleton — segments, a text, the linear dimensions drawn beside it. None of that is
+    /// an object of the shop's: the product is the object itself, so its box is the product's
+    /// envelope, its matrix the placement, the element list its name, and its children are counted
+    /// and never created. The group's other children are planned under the product.
+    fn product(&mut self, node: &Node, parent: Option<usize>, parent_world: Transform) -> Result<bool, ImportError> {
+        let Kind::Group { children, .. } = &node.kind else { return Ok(false) };
+        let Some((carcass_at, carcass)) = children.iter().enumerate().find(|(_, child)| is_carcass(child)) else {
+            return Ok(false);
+        };
+        let envelope = self.envelope_of(carcass)?;
+        let class = self.states_class(carcass).filter(|class| class.is_product_class());
+        let name = self.name_of_product(&carcass.kind);
+        let world = world_of(carcass);
+        let placement = placement_of(world, parent_world.turn, parent_world.at)?;
+        let index = self.push(Planned { parent, name, class, placement, kind: PlannedKind::Product { envelope } });
+        if let Kind::Group { children: skeleton, .. } = &carcass.kind {
+            self.skipped.nodes = self.skipped.nodes.saturating_add(skeleton.len());
+        }
+        for (at, child) in children.iter().enumerate() {
+            if at == carcass_at {
+                continue;
+            }
+            self.node(child, Some(index), world)?;
+        }
+        Ok(true)
     }
 
     /// Plans a board's panel in place of the parametric solid K3 draws for it.
@@ -398,6 +448,33 @@ impl Builder<'_> {
         self.take_element(|size| size.is_some_and(|own| agrees(own, sides)))
     }
 
+    /// The element a carcass is named after.
+    ///
+    /// A product is never a panel's blank or one of its bands, so those are not candidates. The size
+    /// alone is often not enough — the room sample holds a band and a product of the same size — and
+    /// then the file states no name this build can prove, so the product keeps `None` and the shell
+    /// names it after the file rather than after the wrong thing.
+    fn name_of_product(&mut self, kind: &Kind) -> Option<String> {
+        let Kind::Group { raw_box, .. } = kind else { return None };
+        let sides = sides_of(raw_box)?;
+        let mut found: Option<(usize, String)> = None;
+        for (index, (used, name, size)) in self.names.iter().enumerate() {
+            if *used || name == BLANK || name == BAND || !size.is_some_and(|own| agrees(own, sides)) {
+                continue;
+            }
+            match &found {
+                Some((_, first)) if first != name => return None,
+                Some(_) => {}
+                None => found = Some((index, name.clone())),
+            }
+        }
+        let (index, name) = found?;
+        if let Some((used, _, _)) = self.names.get_mut(index) {
+            *used = true;
+        }
+        Some(name)
+    }
+
     /// The element a body is named after: its blank, then the part the blank carries.
     fn name_of_mesh(&mut self, mesh: &Mesh) -> Option<String> {
         self.sides_of_mesh(mesh).and_then(|sides| self.name_for(sides))
@@ -509,6 +586,11 @@ fn envelope_of_sides(sides: [f64; 3]) -> Result<Envelope, ImportError> {
         .map_err(|error| malformed(0, format!("the product's box is not a box: {error}")))
 }
 
+/// Whether a node is the carcass object of a product.
+fn is_carcass(node: &Node) -> bool {
+    matches!(&node.kind, Kind::Group { unit: Some(unit), .. } if unit.kind == KIND_CARCASS)
+}
+
 /// The class a unit states, when the unit is a board with a position code.
 fn unit_class(unit: Option<&Unit>) -> Option<ClassCode> {
     unit.and_then(|unit| unit.position).and_then(|position| position.class())
@@ -607,6 +689,7 @@ mod tests {
     const CUBE: &[u8] = include_bytes!("../../tests/fixtures/k3/215.k3");
     const CABINET: &[u8] = include_bytes!("../../tests/fixtures/k3/214.k3");
     const ROOM: &[u8] = include_bytes!("../../tests/fixtures/k3/1.k3");
+    const SMALL_74: &[u8] = include_bytes!("../../tests/fixtures/k3/1-74.k3");
 
     fn plan_of(bytes: &[u8]) -> Plan {
         crate::k3::read(bytes).expect("a K3 project").plan().expect("a plan")
@@ -643,15 +726,80 @@ mod tests {
     }
 
     #[test]
-    fn a_room_of_products_lands_as_its_boards_and_its_room() {
+    fn a_room_of_products_lands_as_its_products_and_their_boards() {
         // 1.k3 is a room and seven products standing in it. The room is one node of a type this
         // build does not model — read as opaque, it is what lets the stream frame at all — and each
-        // product's own children are its boards, rails and pieces: 86 boards in all.
+        // product is a group carrying its carcass: the product takes the carcass's own box and name,
+        // the skeleton K3 holds under it (segments, text and linear dimensions) is counted rather
+        // than drawn, and the boards beside it are panels — 86 in all.
         let plan = plan_of(ROOM);
         let count = |want: &dyn Fn(&Planned) -> bool| plan.nodes().iter().filter(|node| want(node)).count();
         assert_eq!(count(&|node| matches!(node.kind, PlannedKind::Panel { .. })), 86, "the boards of seven products");
-        assert_eq!(count(&|node| matches!(node.kind, PlannedKind::Product { .. })), 0, "no product is stated");
-        assert_eq!(plan.skipped().nodes, 50, "the nodes of a type this build does not carry are counted");
+        assert_eq!(count(&|node| matches!(node.kind, PlannedKind::Product { .. })), 7, "seven carcasses");
+        // A product is named by its carcass's element when the list states one unambiguously, and a
+        // panel's blank or band is never a product's name.
+        for product in plan.nodes().iter().filter(|node| matches!(node.kind, PlannedKind::Product { .. })) {
+            assert!(
+                product.name.as_deref().is_none_or(|name| name != BLANK && name != BAND),
+                "a product is named after a part or not at all: {:?}",
+                product.name
+            );
+        }
+        assert_eq!(
+            plan.skipped().nodes,
+            148,
+            "the room, and the seven carcasses' own skeletons of segments, text and dimensions"
+        );
+    }
+
+    #[test]
+    fn a_74_carcass_is_the_product_and_its_skeleton_is_not_objects() {
+        // The sample is a 7.4.1659 project: an upright and a shelf joined by two confirmats, drawn
+        // under a carcass object whose own children are the segments and the linear dimensions that
+        // draw it. The carcass *is* the product — its box, its matrix and its name — and its
+        // skeleton is counted rather than imported, so no segment becomes a guide.
+        let plan = plan_of(SMALL_74);
+        let product = plan.nodes().first().expect("the product");
+        let PlannedKind::Product { envelope } = &product.kind else { panic!("the carcass is the product") };
+        assert_eq!(
+            (envelope.x().micrometres(), envelope.y().micrometres(), envelope.z().micrometres()),
+            (1_200_000, 600_000, 2_200_000),
+            "the product's frame is the carcass's own box and not the top group's union box"
+        );
+        assert_eq!(product.name.as_deref(), Some("Изделие № 1"), "the element list names the carcass");
+        let count = |want: &dyn Fn(&Planned) -> bool| plan.nodes().iter().filter(|node| want(node)).count();
+        assert_eq!(count(&|node| matches!(node.kind, PlannedKind::Panel { .. })), 2, "two boards");
+        assert_eq!(count(&|node| matches!(node.kind, PlannedKind::Product { .. })), 1, "one carcass");
+        assert_eq!(
+            count(&|node| matches!(node.kind, PlannedKind::Guide { .. })),
+            2,
+            "the two confirmats' own lines, and none of the carcass's fourteen segments"
+        );
+        let mut panels: Vec<(String, Option<ClassCode>, i64, i64, i64)> = plan
+            .nodes()
+            .iter()
+            .filter_map(|node| match &node.kind {
+                PlannedKind::Panel { size, thickness, .. } => Some((
+                    node.name.clone().unwrap_or_default(),
+                    node.class,
+                    size.length().micrometres(),
+                    size.width().micrometres(),
+                    thickness.micrometres(),
+                )),
+                _ => None,
+            })
+            .collect();
+        panels.sort_unstable();
+        let class = |code: u32| Some(ClassCode::from_code(code).expect("a class code"));
+        assert_eq!(
+            panels,
+            vec![
+                ("Полка".to_owned(), class(101_100), 1_183_500, 599_900, 16_500),
+                ("Стойка".to_owned(), class(101_000), 2_200_000, 599_900, 16_500),
+            ],
+            "the shelf and the upright, at the file's own sizes and positions"
+        );
+        assert_eq!(plan.skipped().nodes, 21, "the carcass's fourteen segments, its text and its six linear dimensions");
     }
 
     #[test]

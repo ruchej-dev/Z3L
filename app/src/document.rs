@@ -7152,13 +7152,19 @@ mod import_tests {
         // K14: 1.k3 is a room and seven products in it, and each product's own children are its
         // boards — 86 in all. The room is one node of a type this build does not model, and reading
         // it as opaque is what lets the stream frame; the trees that were read instead gave one
-        // panel per product because the products' own children were mis-framed.
+        // panel per product because the products' own children were mis-framed. K16 adds the carcass
+        // rule: each product is the object its carcass states, so the carcasses' fourteen segments
+        // apiece and the seven carcass groups are counted instead of created.
         const ROOM: &str = "../crates/import/tests/fixtures/k3/1.k3";
         let mut document = document();
         let before = document.session.project().root().children().len();
         let before_panels = panels(document.session.project()).len();
         let created = document.import_project(std::path::Path::new(ROOM)).expect("the room imports");
-        assert_eq!(created, 392, "the room, seven products with their groups, 86 boards and their guides");
+        assert_eq!(
+            created, 287,
+            "the room, seven products with their groups, 86 boards and the fixings' guides, without the \
+             carcasses' segments"
+        );
         let project = document.session.project();
         let all = panels(project);
         let boards = &all[before_panels..];
@@ -7174,6 +7180,55 @@ mod import_tests {
             );
         }
         document.session.undo().expect("undo the room");
+        assert_eq!(document.session.project().root().children().len(), before, "one undo takes it back out");
+    }
+
+    #[test]
+    fn a_74_carcass_imports_as_the_product_and_its_boards_as_panels() {
+        // K16: 1-74.k3 is a 7.4.1659 project — a carcass object holding the segments, the text and
+        // the linear dimensions that draw it, an upright and a shelf joined by two confirmats. The
+        // carcass is the product: its own box, its own name and its coordinate. Its skeleton is not
+        // imported, and the two boards beside it are panels with the classes their positions state.
+        const SMALL_74: &str = "../crates/import/tests/fixtures/k3/1-74.k3";
+        let mut document = document();
+        let before = document.session.project().root().children().len();
+        let before_panels = panels(document.session.project()).len();
+        let created = document.import_project(std::path::Path::new(SMALL_74)).expect("the 7.4 project imports");
+        assert_eq!(
+            created, 14,
+            "the product, two panels, three groups, the confirmats' two lines and their six bodies — \
+             and none of the carcass's fourteen segments"
+        );
+        let project = document.session.project();
+        let product = project
+            .root()
+            .children()
+            .iter()
+            .find(|node| node.name() == "Изделие № 1")
+            .expect("the carcass names the product");
+        let model::Node::Container(product_node) = product else { panic!("the product is a container") };
+        assert!(product_node.is_product(), "the carcass is the product and not a group");
+        assert_eq!(product_node.class(), ClassCode::GENERAL_PRODUCT, "the file states no class for it");
+        let envelope = product_node.envelope().expect("a product reserves a frame");
+        assert_eq!(
+            (envelope.x().micrometres(), envelope.y().micrometres(), envelope.z().micrometres()),
+            (1_200_000, 600_000, 2_200_000),
+            "the frame is the carcass's own box, not the union the dimensions stretch"
+        );
+        assert_eq!(product_node.children().len(), 3, "two boards and the four confirmats' group");
+
+        let all = panels(project);
+        let boards = &all[before_panels..];
+        let mut names: Vec<&str> = boards.iter().map(|panel| panel.name()).collect();
+        names.sort_unstable();
+        assert_eq!(names, vec!["Полка", "Стойка"], "the element list names both boards");
+        let class = |code: u32| ClassCode::from_code(code).expect("a class code");
+        assert_eq!(
+            count_classes(project),
+            vec![ClassCode::GENERAL_PRODUCT, class(101_000), class(101_100)],
+            "the product, the upright and the shelf"
+        );
+        document.session.undo().expect("undo the 7.4 project");
         assert_eq!(document.session.project().root().children().len(), before, "one undo takes it back out");
     }
 
