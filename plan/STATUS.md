@@ -1,6 +1,6 @@
 # Status
 
-STATE: milestone=M7 phase=T task=K10 state=idle base=3167e25 updated=2026-12-07
+STATE: milestone=M7 phase=T task=K10 state=idle base=e5c04d0 updated=2026-12-08
 STREAMS: agent=J catalog=O prototypes=Q render=Y,L
 
 Read this file first; the two commands print the state and one task, `AGENTS.md` §1.1 orders a broken plan.
@@ -27,31 +27,31 @@ already had (Y10, ADR 0243), a varnished board shows its sheen as a fourth lobe 
 width and its own index, one Fresnel for the whole event (Y9), and the Render place shows the
 picture it traces: one sample over every band at a time, the accumulators held for the run, a
 checkpoint averaged down on the device and carried by a mailbox of one to the shell, which tones it
-into an egui texture (Y6, ADR 0250). A run draws a picture and the file is a later act: the place
-keeps the image, the rail's Save row writes it where the file manager says, and its Materials row
-opens the records it is drawn from (Y12, Y14, ADR 0250, ADR 0251). The final render has a camera
-with a lens that is the document's `model::CameraLens` (Y11, ADR 0249), a light can be a window (L2,
-ADR 0247), the denoiser measures the noise it spends and the materials are one portable library (Y4,
-Y8, Y7), and the assistant reaches a real model over its own wire (J14, J11). A board's ends are cut
-in or let out by four signed trims the outline generator reads, so the size a saw takes, the ring a
-cutter follows, the mesh, the bounds, the card's row and the order package are one derivation, and a
-resize keeps the numbers (N31, ADR 0240). A node is given a material on its own card by a picker
-over the library, one undo entry per assignment, with an empty library and a lost number said in
-words (U129, ADR 0254), and a nomenclature record names the render material by the number the
-library hands out: a board, an edge band and a handle speak alike, the `Appearance` block the
-specification promised is gone, and a record whose material the library lost still resolves, its gap
-reported beside it rather than as a refusal to load (O16, ADR 0244). The catalogue is called that in
-code too (O19); its shape (O20, ADR 0255), registries (O21), placement rules (O11, ADR 0260) and
-starter package (O22) are built, a table checked when the directory loads and the chain answering
-from a record's own table to the workshop's. The program also carries its own plain boards by
-thickness, outside every package, so a thickness no workshop bought is still a board a scene can
-name (O36). A frame is one part (G5). Machining names the tool where the tool's shape is the shape:
-a milling cuts the part out of the board with the cutter a record names, leaving that radius at
-every corner, and a record whose tool left the park — or whose pass would stop short of the outline
-— says so on the panel instead of guessing, while a groove stores its width and the park answers
-which blade or bit cuts it (O12). A panel's card reads what is cut out of the board apart from what
-is screwed into it: a line of fasteners is a row of its own that names the end it runs on, and a
-catalogue record — a hinge, a leg, a rail — is inserted by pointing at the face it hangs on (O14).
+into an egui texture (Y6, ADR 0250). A run draws a picture and the rail's Save row writes it where
+the file manager says (Y12, Y14, ADR 0250, ADR 0251). The final render has a camera with a lens that
+is the document's `model::CameraLens` (Y11, ADR 0249), a light can be a window (L2, ADR 0247), the
+denoiser measures the noise it spends and the materials are one portable library (Y4, Y8, Y7), and
+the assistant reaches a real model over its own wire (J14, J11). A board's ends are cut in or let
+out by four signed trims the outline generator reads, so the size a saw takes, the ring a cutter
+follows, the mesh, the bounds, the card's row and the order package are one derivation, and a resize
+keeps the numbers (N31, ADR 0240). A node is given a material on its own card by a picker over the
+library, one undo entry per assignment, with an empty library and a lost number said in words (U129,
+ADR 0254), and a nomenclature record names the render material by the number the library hands out:
+a board, an edge band and a handle speak alike, the `Appearance` block the specification promised is
+gone, and a record whose material the library lost still resolves, its gap reported beside it rather
+than as a refusal to load (O16, ADR 0244). The catalogue is called that in code too (O19); its shape
+(O20, ADR 0255), registries (O21), placement rules (O11, ADR 0260) and starter package (O22) are
+built, a table checked when the directory loads and the chain answering from a record's own table to
+the workshop's. The program also carries its own plain boards by thickness, outside every package,
+so a thickness no workshop bought is still a board a scene can name (O36). A frame is one part (G5).
+Machining names the tool where the tool's shape is the shape: a milling cuts the part out of the
+board with the cutter a record names, leaving that radius at every corner, and a record whose tool
+left the park — or whose pass would stop short of the outline — says so on the panel instead of
+guessing, while a groove stores its width and the park answers which blade or bit cuts it (O12). A
+panel's card reads what is cut out of the board apart from what is screwed into it: a line of
+fasteners is a row of its own that names the end it runs on, and a catalogue record — a hinge, a
+leg, a rail — is inserted by pointing at the face it hangs on (O14). The tools have a section of
+their own, and a drill answers a diameter, a cutting length and a point angle (O37).
 
 ## Next
 

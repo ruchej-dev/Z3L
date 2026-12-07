@@ -46,35 +46,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
 
-- `[~]` **O37** the tools are their own section, and a drill is a class of tool
-  Why: The owner's request, 2026-12-07: a factory drills its own way, and a drill is a tool a
-   shop owns as surely as a blade or a bit. The park holds two classes only — `Saw` and
-   `Router`, a closed trait list (ADR 0094) — and the starter package files the blade and the
-   two bits in the folder «Profiles and cutters» (`crates/catalog/src/starter.rs`,
-   `folders()`), so a drill can be neither named by a record nor filed where a shop looks for
-   it. Without a `drill` kind the drilling segment (K10) cannot name the tool whose point angle
-   turns a blind bore into a cylinder with a cone at its end, and a factory's blanks (O38) have
-   no article to name.
-  Shape: `Trait::Drill` joins the closed list and `ToolClass::Drill` joins
-   `crates/catalog/src/view.rs`, answering a diameter and a point angle; the kind `drill`
-   arrives with `diameter`, `cutting-length` and `point-angle` properties (the registry has no
-   angle type: a `Number` row in a `degree` unit is the cheap shape and a `PropertyType::Angle`
-   the clean one, decided by the first measurement); the folder row «Инструменты» (`tools`)
-   replaces «Profiles and cutters» and files the blade, the bits and the drills under it; the
-   starter package carries drills Ø3, Ø5, Ø7 and Ø8 at the common 118° point, one of them a
-   through-drilling bit. A drill answers its diameter and `None` for `cut_width` and `radius`,
-   because a bore's width is the operation's number and a drill follows no outline.
-   `Catalogue::drill(id)` returns the class, the diameter, the cutting length and the point
-   angle, and a diameter no drill in the park has is a sentence naming the diameter, never the
-   nearest one. The park's `groove_cut` answer does not move.
-  Done: A test loads the starter package and asserts three classes of tool, one drill's
-   diameter and point angle read back, the blade, the bits and the drills filed in one `tools`
-   folder, `drill(id)` naming each number, and a drill answering no `cut_width`; a drill whose
-   point angle is outside its property's range is refused at load with the field named.
-   `docs/domain/technology.md` §4 and `docs/domain/nomenclature.md` §4.2 name the section.
-   `cargo xtask ci` is green.
-  `files: crates/catalog/src/kind.rs,crates/catalog/src/view.rs,crates/catalog/src/starter.rs,docs/domain/technology.md,docs/domain/nomenclature.md`
-
 - `[ ]` **K10** a drilling object is authored the way K3 authors one: a segment names the axis and its attributes name the hole
   Why: The owner's request, 2026-12-04, and the answers that shaped it on 2026-12-07, taken
    from K3's own model: K3 has no free-standing hole. The maker draws a segment whose first
@@ -703,6 +674,35 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/import/src,docs/domain/k3-file.md,crates/import/tests/fixtures/k3`
 
 ## Done
+
+- `[x]` **O37** the tools are their own section, and a drill is a class of tool
+  Why: The owner's request, 2026-12-07: a factory drills its own way, and a drill is a tool a
+   shop owns as surely as a blade or a bit. The park holds two classes only — `Saw` and
+   `Router`, a closed trait list (ADR 0094) — and the starter package files the blade and the
+   two bits in the folder «Profiles and cutters» (`crates/catalog/src/starter.rs`,
+   `folders()`), so a drill can be neither named by a record nor filed where a shop looks for
+   it. Without a `drill` kind the drilling segment (K10) cannot name the tool whose point angle
+   turns a blind bore into a cylinder with a cone at its end, and a factory's blanks (O38) have
+   no article to name.
+  Shape: `Trait::Drill` joins the closed list and `ToolClass::Drill` joins
+   `crates/catalog/src/view.rs`, answering a diameter and a point angle; the kind `drill`
+   arrives with `diameter`, `cutting-length` and `point-angle` properties (the registry has no
+   angle type: a `Number` row in a `degree` unit is the cheap shape and a `PropertyType::Angle`
+   the clean one, decided by the first measurement); the folder row «Инструменты» (`tools`)
+   replaces «Profiles and cutters» and files the blade, the bits and the drills under it; the
+   starter package carries drills Ø3, Ø5, Ø7 and Ø8 at the common 118° point, one of them a
+   through-drilling bit. A drill answers its diameter and `None` for `cut_width` and `radius`,
+   because a bore's width is the operation's number and a drill follows no outline.
+   `Catalogue::drill(id)` returns the class, the diameter, the cutting length and the point
+   angle, and a diameter no drill in the park has is a sentence naming the diameter, never the
+   nearest one. The park's `groove_cut` answer does not move.
+  Done: A test loads the starter package and asserts three classes of tool, one drill's
+   diameter and point angle read back, the blade, the bits and the drills filed in one `tools`
+   folder, `drill(id)` naming each number, and a drill answering no `cut_width`; a drill whose
+   point angle is outside its property's range is refused at load with the field named.
+   `docs/domain/technology.md` §4 and `docs/domain/nomenclature.md` §4.2 name the section.
+   `cargo xtask ci` is green.
+  `files: crates/catalog/src/kind.rs,crates/catalog/src/view.rs,crates/catalog/src/starter.rs,docs/domain/technology.md,docs/domain/nomenclature.md` — `83f573b`
 
 - `[x]` **P30** the K3-Mebel wiki corpus is checked in, read by one command and shipped by nothing
   Why: The owner's decision, 2026-12-05: the K3-Mebel wiki corpus is his own collection of
