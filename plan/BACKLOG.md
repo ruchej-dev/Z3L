@@ -417,50 +417,57 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    segment's direction, and `FixHole = [h1],d1,[h2],d2,{x|y|z}` names a main bore of depth `h1`
    and diameter `d1` and a response bore in the neighbouring part, a zero length meaning that
    bore is not wanted (`docs/domain/k3-file.md` › Drilling as K3 authors it; K3 wiki
-   `Сверловка`, `Расстановка крепежа и сверловки`). The owner settled the halves this task was
-   open on: the document stores segments, and only those whose attributes are a drilling —
-   never a hole (ADR 0150 stands) — and a segment's attributes are either its numbers or a
-   reference to a factory's blank (O38), because the same operation is drilled at different
-   numbers on every factory's line; and a fastener does not drill by itself, since the line
-   inside its model drills and the fastener's switch gates it, which supersedes the routing
-   sentence of ADR 0269 and is why this task writes ADR 0272. Our document derives a hole from
-   a drilling object that crosses a panel (O10), but the only thing that can cause one is a
-   piece of hardware the catalogue holds, so a shop cannot drill «по месту», cannot place one
-   bore by hand, and the manual drilling of an imported K3 project has nothing to become (K9).
+   `Сверловка`, `Расстановка крепежа и сверловки`). The owner settled what this task was open
+   on: the segment stores the drilling's attributes the way K3 stores them — a diameter and a
+   depth — and the two things we add to that are a factory's **blank** (O38) and the word for a
+   bore whose depth is the panel's own thickness; the hole itself is never stored (ADR 0150
+   stands), and a fastener does not drill by itself, since the line inside its model drills and
+   the fastener's switch gates it. Neither half reopens ADR 0269: a bore is still the kernel's
+   operation and the directory still carries no drilling — what is refined is where the line
+   comes from, a segment in a document rather than a record's article numbers, and that
+   refinement is ADR 0272, written here. Our document derives a hole from a drilling object
+   that crosses a panel (O10), but the only thing that can cause one is a piece of hardware the
+   catalogue holds, so a shop cannot drill «по месту», cannot place one bore by hand, and the
+   manual drilling of an imported K3 project has nothing to become (K9).
   Shape: One node kind of its own — a drilling segment: a start point, an axis stored as a
-   local direction, and its attributes: a main bore (diameter, depth), an optional response
-   bore, and a `BlankId` of the factory's blank beside the numbers it resolved, so a profile
-   that lost the blank is a diagnostic and the segment still drills what it last resolved (the
-   precedent a milling's lost cutter sets, `docs/domain/technology.md` §4). The drill itself is
-   never stored: it reaches the geometry through the blank or through the part document's line
-   (O39), and when one is known the blind bore's cone is made with its point angle
-   (`crates/catalog/src/view.rs`, O37); with none known the bore is the plain cylinder it is
-   today. A zero depth means that bore is not wanted; a through bore is the crossed panel's own
-   thickness rather than a number the author types, so a 16 mm shelf and an 18 mm side on one
-   axis drill their own depths. Holes stay derived, never stored: the panel the axis enters
-   gets the main bore and the panel it leaves gets the response bore, both through
-   `Project::holes` and the same `Drilling` O10 already resolves, so no panel-local coordinate
-   enters the document. Commands, one undo entry each: create from two clicks — the segment's
-   start and its end, drawn with the sketch's own point plates and the tool card's fields —
-   `replace` and `remove`; the blank picker is O38's. A segment whose axis crosses no panel is
-   refused in a sentence naming it; a depth deeper than the stack the axis crosses is refused
-   naming both numbers; a fastener record with no catalogue entry leaves the bore as numbers
-   and never invents one. The inspector lists the holes the segment produces, in the order the
-   panels are crossed. The object is not a body: nothing is cut or booleaned, so a drilling
-   never becomes a mesh and a boolean tool table never sees it. The drawn hole stays
-   `plan/debt.md` `[mesh]`, which already accepts that a derived hole is not painted. The same
-   family has a second half — a closed ring with a `Depth` attribute is a pocket, depth zero
-   through — which is not this task and is named in the note.
+   local direction, and the attributes K3 writes on a segment — a main bore's diameter and
+   depth, and an optional response bore's diameter and depth, a zero depth meaning that bore is
+   not wanted. The two additions are what a factory's line needs. First the blank: a `BlankId`
+   (O38) stored beside the numbers it resolved, so a profile that lost the blank is a
+   diagnostic and the segment still drills what it last resolved (the precedent a milling's
+   lost cutter sets, `docs/domain/technology.md` §4). Second the word for a bore that has no
+   depth: a through flag per bore, whose depth is the crossed panel's own thickness rather than
+   a number the author types, so a 16 mm shelf and an 18 mm side on one axis drill their own
+   depths, and a response bore through while the main one is blind is one card. The drill
+   itself is never stored: it reaches the geometry through the blank or through the part
+   document's line (O39), and when one is known the blind bore's cone is made with its point
+   angle (`crates/catalog/src/view.rs`, O37); with none known the bore is the plain cylinder it
+   is today. Holes stay derived, never stored: the panel the axis enters gets the main bore and
+   the panel it leaves gets the response bore, both through `Project::holes` and the same
+   `Drilling` O10 already resolves, so no panel-local coordinate enters the document. Commands,
+   one undo entry each: create from two clicks — the segment's start and its end, drawn with
+   the sketch's own point plates and the tool card's fields — `replace` and `remove`; the blank
+   picker is O38's. A segment whose axis crosses no panel is refused in a sentence naming it; a
+   depth deeper than the stack the axis crosses is refused naming both numbers; a fastener
+   record with no catalogue entry leaves the bore as numbers and never invents one. The
+   inspector lists the holes the segment produces, in the order the panels are crossed. The
+   object is not a body: nothing is cut or booleaned, so a drilling never becomes a mesh and a
+   boolean tool table never sees it. The drawn hole stays `plan/debt.md` `[mesh]`, which
+   already accepts that a derived hole is not painted. The same family has a second half — a
+   closed ring with a `Depth` attribute is a pocket, depth zero through — which is not this
+   task and is named in the note.
   Done: A test creates one segment on a shelf's face with a main bore and a response bore and
    asserts that each of the two panels derives exactly one hole at the stated diameter and its
    own thickness, and that moving the segment 30 mm along the shelf moves both holes with it. A
-   zero response depth yields one hole and not two. An axis that misses every panel is refused
-   naming the segment, and a depth deeper than the crossed stack is refused naming both
-   numbers. A segment carrying a blank id its profile no longer holds still drills the numbers
-   it stored and the report names the blank. The segment survives save/load and undo/redo as
-   one object and one history entry, the inspector lists the holes it produces, and the scene
-   file's schema bump deletes the previous loader in the same change (§4.5). ADR 0272 is
-   written, `docs/decisions/README.md` lists it and marks the superseded sentence of 0269,
+   zero response depth yields one hole and not two, and a bore flagged through takes the
+   crossed panel's thickness on a 16 mm and on an 18 mm board without a number being typed. An
+   axis that misses every panel is refused naming the segment, and a depth deeper than the
+   crossed stack is refused naming both numbers. A segment carrying a blank id its profile no
+   longer holds still drills the numbers it stored and the report names the blank. The segment
+   survives save/load and undo/redo as one object and one history entry, the inspector lists
+   the holes it produces, and the scene file's schema bump deletes the previous loader in the
+   same change (§4.5). ADR 0272 is written, `docs/decisions/README.md` lists it, and it says
+   which consequence of 0269 it replaces and which decision it keeps;
    `docs/domain/technology.md` §4 says where a drilling's tool comes from, and `cargo xtask ci`
    is green.
   `files: crates/model/src/node.rs,crates/model/src/panel/hole.rs,crates/engine/src/object_cmds.rs,crates/engine/src/inspect.rs,crates/ui/src/inventory.rs,crates/model/src/project/query.rs`
@@ -642,18 +649,20 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    (ADR 0191), and the workshop's numbers already live in `standards.json`
    (`crates/model/src/profile.rs`, O2).
   Shape: A `blanks` section of the workshop standards: a list of named records, each a label
-   the factory uses («Наколка»), the drill it mounts (a catalogue `ItemId`, with its diameter
-   kept beside it so the blank reads without the park), a main diameter and depth, an optional
-   response diameter and depth, and whether the bore is through. Read with the profile and
-   validated field by field with the sentence naming the field, the way
-   `WorkshopProfile::validate` already refuses a number (`Standards::read_json`, O2). The
-   drilling segment (K10) stores the reference and the numbers it resolved, so a blank the
-   profile no longer holds is a diagnostic naming it and the segment still drills what it last
-   resolved. `WorkshopProfile` is `Copy` and eight numbers today, so a blank list either joins
-   `Standards` beside `profile` or the profile loses `Copy` — the task's first measurement,
-   taken against its callers (`app/src/settings_store.rs`, `crates/engine/src/session.rs`). The
-   card offers the list above its numbers, and choosing one writes the segment's numbers and
-   its reference as one command with one undo entry.
+   the factory uses («Наколка», «Конфирмат 7×50»), the drill it mounts (a catalogue `ItemId`,
+   with its diameter kept beside it so the blank reads without the park), a main diameter and
+   depth, an optional response diameter and depth, and a through flag per bore — the blank is
+   what spares the author the depth on a through hole, so a factory's through blank carries the
+   flag and no number. Read with the profile and validated field by field with the sentence
+   naming the field, the way `WorkshopProfile::validate` already refuses a number
+   (`Standards::read_json`, O2). The drilling segment (K10) stores the reference and the
+   numbers it resolved, so a blank the profile no longer holds is a diagnostic naming it and
+   the segment still drills what it last resolved. `WorkshopProfile` is `Copy` and eight
+   numbers today, so a blank list either joins `Standards` beside `profile` or the profile
+   loses `Copy` — the task's first measurement, taken against its callers
+   (`app/src/settings_store.rs`, `crates/engine/src/session.rs`). The card offers the list
+   above its attributes, and choosing one writes the segment's numbers, its flags and its
+   reference as one command with one undo entry.
   Done: A test reads a standards file holding two blanks and asserts each label, its drill and
    its numbers; a blank whose diameter is zero, whose label is empty or whose depth exceeds the
    board is refused naming the blank and the field, and nothing is written. The card offers the
@@ -665,22 +674,23 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   Why: The owner's decision, 2026-12-07: a fastener does not drill by itself. The line of
    drilling lives in the fastener's model (the part document, ADR 0149), that line drills, and
    the fastener's own switch — K3's «устанавливать крепеж без сверловки» — turns it off without
-   deleting it, exactly as K3 does. Today the derivation reads the bores off the record's
-   article numbers and a record with no model drills as well as one with a model (ADR 0269 and
-   its consequences), so the model's own line has nowhere to live and the switch has nothing to
+   deleting it, exactly as K3 does. ADR 0269 keeps its decision, the bore is the kernel's
+   operation and the directory carries no drilling, but its consequence — a record with no
+   model drills as well as one with a model, its diameters taken from the article numbers — is
+   what this task replaces: today no model's line can drill, and the switch has nothing to
    gate.
   Shape: The part document's drilling line: a segment inside a model carries its drilling
-   attributes the way the document's own segment does (K10), and the instance resolver turns it
-   into a `Drilling` in the host's frame, one per placed instance, so `derive_holes` keeps
-   clipping what it already clips. The fastener's placed node gets the switch — `drill: bool`,
-   default true, stored on the node and not on the record, because it is a placement's decision
-   and not a package's — with one command and one undo entry; off means the model's line yields
-   no `Drilling` at all, and the inspector says the line is there and switched off rather than
-   showing no line. A model whose line is malformed — a zero axis, a depth past the stack the
-   axis crosses — is refused when the instance is placed, naming the model and the segment. ADR
-   0269's routing sentence is superseded by ADR 0272 (written by K10) and this entry is its
-   second half; the record still carries no cut of its own, so the seam holds: a kind, a
-   property and a set hold no bore.
+   attributes the way the document's own segment does (K10) — a diameter and a depth per bore,
+   a blank and a through flag — and the instance resolver turns it into a `Drilling` in the
+   host's frame, one per placed instance, so `derive_holes` keeps clipping what it already
+   clips. The fastener's placed node gets the switch — `drill: bool`, default true, stored on
+   the node and not on the record, because it is a placement's decision and not a package's —
+   with one command and one undo entry; off means the model's line yields no `Drilling` at all,
+   and the inspector says the line is there and switched off rather than showing no line. A
+   model whose line is malformed — a zero axis, a depth past the stack the axis crosses — is
+   refused when the instance is placed, naming the model and the segment. ADR 0272 (written by
+   K10) records the refinement this entry implements: the line is a document's, never a
+   record's, so the seam of ADR 0269 holds — a kind, a property and a set hold no bore.
   Done: A test places one fastener whose model holds a line with a main bore and asserts the
    host panel derives one hole at the model's diameter, that toggling the switch off derives
    none and toggling it back derives one again, and that the same record placed twice drills
