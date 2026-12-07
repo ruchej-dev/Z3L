@@ -22,6 +22,11 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Added
 
+- A drill is a class of tool beside the blade and the bit, and the tools have a section of their own:
+  the starter files the blade, the two straight bits and four drills — Ø3, Ø5, Ø7 and Ø8 at the
+  common 118° point — under «Tools», and a drill states its diameter, its cutting length and its
+  point angle, which the record's card edits in the unit the record declares (O37).
+
 - A board can be named by its thickness when no catalogue record exists: the program ships its own
   plain boards — chipboard 10/16/18/22/25 mm, MDF 10/16/18, HDF 3, fibreboard 4 and plywood
   4/6/8/10 — with no decor, price or stock, so they can never be sold, priced or written into an
