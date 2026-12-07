@@ -1014,7 +1014,7 @@ impl ItemWire {
                 return Err(CatalogError::PropertyNotAccepted {
                     item: self.id,
                     kind: kind.code(),
-                    property: row.code(),
+                    property: row.slug().to_string(),
                 });
             }
         }

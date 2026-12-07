@@ -110,12 +110,20 @@ change the shape?*
   a loose ring — and that is a diagnostic, never a moved cutter. A pass that stops at a depth (a
   rebate along the edge) waits for a kernel that can subtract a band with material on both sides of
   it (`plan/debt.md` `[panel]`).
-- The **class is a trait of the kind**, not a property: `Saw` and `Router`, so a blade is asked for its
-  kerf and a bit for its diameter and neither can answer the other's question. The directory answers
-  `tool(id)` with the class, the size, the cutting length, the width one pass clears and the radius a
-  bit cuts with, and `groove_cut(width)` with the park's own choice — a blade whose kerf is exactly
-  the width in one pass, else the widest bit that fits in `ceil(width / diameter)` passes
-  (`crates/catalog/src/view.rs`).
+- The **class is a trait of the kind**, not a property: `Saw`, `Router` and `Drill`, so a blade is
+  asked for its kerf, a bit for its diameter and a drill for its point angle, and none can answer
+  another's question. The directory answers `tool(id)` with the class, the kerf, the diameter, the
+  cutting length, the point angle, the width one pass clears and the radius a bit cuts with,
+  `drill(id)` for a record that is a drill, `drill_for(diameter)` with the drill whose diameter is
+  exactly the bore's, and `groove_cut(width)` with the park's own choice — a blade whose kerf is
+  exactly the width in one pass, else the widest bit that fits in `ceil(width / diameter)` passes
+  (`crates/catalog/src/view.rs`). Tools are filed under the catalogue's own *Tools* section, not
+  beside the profiles and cutters they were once grouped with.
+- A drill **states no cut width and no radius**: the bore's width is the operation's own number, and a
+  drill follows no outline. What it states beyond its diameter is its **point angle** — the cone a
+  blind bore ends in — so it is the one number a bore's shape takes from the tool. A diameter no
+  drill in the park has is a refusal naming that diameter and never the nearest drill: a program that
+  rounded a Ø7 bore to Ø8 would drill another part.
 - Cutting parameters — feed, speed, coolant, entry point, order of operations — belong to the park
   package and never to the document: the same panel goes to a second machine without its geometry
   changing.

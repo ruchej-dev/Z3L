@@ -204,6 +204,12 @@ pub enum CatalogError {
         /// The slug its file wrote.
         slug: String,
     },
+    /// A bore of a diameter no drill in the park has.
+    #[error("the park holds no drill of {diameter}; a bore is never rounded to the nearest one")]
+    NoDrill {
+        /// The diameter the bore asked for.
+        diameter: units::Length,
+    },
     /// A property measured in a unit no connected package declares.
     #[error("property `{property}` is measured in `{unit}`, which no connected package declares")]
     UnknownUnit {
@@ -265,14 +271,17 @@ pub enum CatalogError {
         property: PropertyCode,
     },
     /// An item is missing a property its kind requires.
+    ///
+    /// The property is named by the slug its file writes, because that is the word a person who
+    /// wrote the record can find (`§5.2`).
     #[error("item `{item}` is missing `{property}`, which kind `{kind}` requires")]
     MissingProperty {
         /// The item.
         item: ItemId,
         /// The kind that requires it.
         kind: KindCode,
-        /// The property that is absent.
-        property: PropertyCode,
+        /// The property that is absent, by slug.
+        property: String,
     },
     /// An item carries a property its kind does not accept.
     #[error("item `{item}` carries `{property}`, which kind `{kind}` does not accept")]
@@ -281,16 +290,16 @@ pub enum CatalogError {
         item: ItemId,
         /// The kind that refuses it.
         kind: KindCode,
-        /// The property that is not accepted.
-        property: PropertyCode,
+        /// The property that is not accepted, by slug.
+        property: String,
     },
     /// A value does not fit the property row that declares it.
     #[error("item `{item}`, property `{property}`: {reason}")]
     Property {
         /// The item.
         item: ItemId,
-        /// The property row.
-        property: PropertyCode,
+        /// The property row, by the slug its file writes.
+        property: String,
         /// What is wrong, in the words the row itself supplies.
         reason: String,
     },

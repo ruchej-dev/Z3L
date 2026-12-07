@@ -1103,7 +1103,7 @@ mod tests {
         .expect("an item");
         let refusal = Catalogue::new([board], composed()).expect_err("density is required by the second set");
         assert!(
-            matches!(refusal, CatalogError::MissingProperty { property, .. } if property == PropertyCode::new(3).expect("a code")),
+            matches!(&refusal, CatalogError::MissingProperty { property, .. } if property == "density"),
             "{refusal}"
         );
     }

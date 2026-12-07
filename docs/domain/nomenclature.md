@@ -94,7 +94,7 @@ Rules:
   (§4.1) and never resolved on read, so a later edit cannot change what a panel is made of;
 - `article` is a reserved property slug — the maker's own code, searched and matched by an importer —
   and not a field; the reserved slugs are `thickness`, `width`, `length`, `color`, `sheet-length`,
-  `sheet-width`, `kerf`, `diameter`, `cutting-length`, `group`, `article` and `price`;
+  `sheet-width`, `kerf`, `diameter`, `cutting-length`, `point-angle`, `group`, `article` and `price`;
 - an item's kind never changes under the same id; a record that becomes a different thing is a new item
   and the old one is archived;
 - a document that references an absent item keeps working from its fallback (§9.3), and the card
@@ -123,6 +123,7 @@ repeated here for the catalogue):
 | `Expandable` | the item may carry a part document that instantiates other items |
 | `Saw` | a blade: it enters the panel from an end and its kerf is the width of the slot it cuts |
 | `Router` | a bit that plunges and follows an outline; its diameter is the narrowest slot it cuts |
+| `Drill` | a drill that bores along its own axis; its point angle ends a blind bore, and it states no cut width |
 
 The starter kinds, grouped the way the workshop speaks, are rows and not code:
 
@@ -135,7 +136,7 @@ The starter kinds, grouped the way the workshop speaks, are rows and not code:
 | Hardware | hinge, runner, drawer system, lift, handle, lock, leg, lighting |
 | Doors and facades | facade, door slab, glass unit, mirror |
 | Turned and carved | baluster, newel, carved detail |
-| Tools | cutter, drill, saw blade (see [Processing and rules](technology.md)) |
+| Tools | drill, router bit, saw blade (see [Processing and rules](technology.md)) |
 | Decorative and other | panel decor, packaging, delivery service |
 
 A new kind is a registry row in a package. A new trait is a code change and a decision, because a
@@ -187,7 +188,11 @@ Rules:
 - the tree is acyclic and bound to a depth of 16; a missing parent, a cycle or a deeper chain is a load
   refusal naming the folder;
 - a record names at most one folder; an unfiled record is listed under *Unfiled* and is never hidden;
-- a folder is as writable as the package that declares it (§12).
+- a folder is as writable as the package that declares it (§12);
+- the starter package files its records under *Materials*, *Profiles*, *Banding*, *Components*,
+  *Assemblies* and *Tools*: the tools — a saw blade, a router bit, a drill — have a section of their
+  own, because they are what a machine mounts and not a material a build is made of. A factory's own
+  directory lists them the same way, and a record a workshop files elsewhere is filed there.
 
 ## 5. Properties
 
@@ -196,7 +201,7 @@ Rules:
 | Type | Payload |
 |---|---|
 | `Length` | integer micrometres (ADR 0003), with an accepted range per property |
-| `Number` | an integer in the base of the property's unit (§5.4), with an accepted range — a density in grams per cubic metre, a ratio in per-mille |
+| `Number` | an integer in the base of the property's unit (§5.4), with an accepted range — a density in grams per cubic metre, a ratio in per-mille, a drill's 118° point held as 118 000 millidegrees |
 | `Count` | an integer count, unsigned |
 | `Bool` | a flag: whether a decor is textured, whether a material is homogeneous |
 | `Money` | whole minor units plus the catalogue's currency |

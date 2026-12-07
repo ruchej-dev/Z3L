@@ -114,6 +114,7 @@ mod tests {
             kerf: None,
             diameter: Some(Length::from_millimetres(6).expect("a diameter")),
             cutting_length: Some(Length::from_millimetres(18).expect("a cutting length")),
+            point_angle: None,
         };
         assert_eq!(cutter_label(&tool, crate::Lang::En), "6 mm straight bit · ⌀6 mm");
         let sizeless = ToolView { diameter: None, ..tool };

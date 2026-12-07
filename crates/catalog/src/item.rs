@@ -341,16 +341,24 @@ impl NomenclatureItem {
                 .get(*code)
                 .ok_or(CatalogError::UnknownProperty { item: self.id, property: *code })?;
             if !kind.accepts().contains(code) {
-                return Err(CatalogError::PropertyNotAccepted { item: self.id, kind: self.kind, property: *code });
+                return Err(CatalogError::PropertyNotAccepted {
+                    item: self.id,
+                    kind: self.kind,
+                    property: row.slug().to_string(),
+                });
             }
             let value = self.props.get(code).ok_or(CatalogError::UnknownProperty { item: self.id, property: *code })?;
-            row.check(value).map_err(|reason| CatalogError::Property { item: self.id, property: *code, reason })?;
+            row.check(value).map_err(|reason| CatalogError::Property {
+                item: self.id,
+                property: row.slug().to_string(),
+                reason,
+            })?;
             if let crate::property::PropertyValue::Ref(target) = value
                 && directory.item(*target).is_none()
             {
                 return Err(CatalogError::Property {
                     item: self.id,
-                    property: *code,
+                    property: row.slug().to_string(),
                     reason: format!("`{target}` is not an item of the connected packages"),
                 });
             }
@@ -362,7 +370,11 @@ impl NomenclatureItem {
         }
         for required in kind.required() {
             if !self.props.contains_key(required) {
-                return Err(CatalogError::MissingProperty { item: self.id, kind: self.kind, property: *required });
+                let property = directory
+                    .properties()
+                    .get(*required)
+                    .map_or_else(|| required.to_string(), |row| row.slug().to_string());
+                return Err(CatalogError::MissingProperty { item: self.id, kind: self.kind, property });
             }
         }
         if let Some(family) = self.family
