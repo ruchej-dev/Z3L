@@ -1,6 +1,6 @@
 # Status
 
-STATE: milestone=M7 phase=T task=K12 state=idle base=3167e25 updated=2026-12-07
+STATE: milestone=M7 phase=T task=K10 state=idle base=3167e25 updated=2026-12-07
 STREAMS: agent=J catalog=O prototypes=Q render=Y,L
 
 Read this file first; the two commands print the state and one task, `AGENTS.md` §1.1 orders a broken plan.
@@ -55,7 +55,8 @@ catalogue record — a hinge, a leg, a rail — is inserted by pointing at the f
 
 ## Next
 
-K12 is next: a K3 project is read by the version its own title states, or refused by that name
+K10 is next: a drilling object is authored the way K3 authors one: a segment names the axis and its
+attributes name the hole
 
 ## Index
 

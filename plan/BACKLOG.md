@@ -46,36 +46,157 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
 
-- `[ ]` **K12** a K3 project is read by the version its own title states, or refused by that name
-  Why: The owner's report, 2026-12-04: `/home/alx/Downloads/Telegram Desktop/72.k3` would not
-   import. It is not a defect in the reader but a second dialect: its own title says `Система
-   "K3-Mebel PKM" Версия 7.4.2295 30 июля 2020г.`, and every number this build was measured on
-   comes from 7.6.1289 (1 June 2021). Measured on that file: the container, the sections and
-   the geometry all read — three pools of 64 blocks each with 242, 280 and 278 mesh records —
-   but the tree does not: the root stream that satisfies "ends on the end of section six" holds
-   43 nodes, and the placed instances name prototypes 268, 322 and 359 where 192 exist. So a
-   7.4 project is refused today with the version named, which is honest and still useless to a
-   shop that is one release behind.
-  Shape: A version table read from the header's title — the only place K3 states its version,
-   and it states it as a sentence, not a number — and one reader branch per layout it names.
-   First the differential: the owner's 7.4 files (`72.k3`, `72_2.k3`, `110.k3`, `1517.k3`, all
-   in his downloads folder) against the three 7.6 fixtures, changing one thing at a time, the
-   way the format was decoded the first time: how a type-6 node's 184-byte suffix is framed in
-   7.4, what its block index field is, how the root stream is laid out when it holds 43 nodes,
-   and whether the pool's three blocks-per-pool are three pools or one split by tables. Only
-   then the code: `k3/version.rs` reads the title and picks a layout; `pool`, `scene` and
-   `plan` take the layout instead of assuming 7.6, so a second dialect is a second set of
-   constants and one `match`, never a copy of the reader. A version the table does not hold is
-   the sentence this task already produces, naming the title; a file whose title states nothing
-   is read as 7.6 and refused by the framing if that is wrong.
-  Done: `72.k3` (7.4.2295) imports into a document whose world box is the box its own section 2
-   states, its parts welded and placed like the 7.6 fixtures', and the three 7.6 fixtures read
-   byte-identically to today, so one build holds both layouts. A file of a version the table
-   does not know is refused with its own title in the sentence; a fixture per version lives in
-   `crates/import/tests/fixtures/k3/` (the owner's own files, as the three already there), and
-   each version's layout is written down in `docs/domain/k3-file.md` §Versions with the numbers
-   its tests check. `cargo xtask ci` is green.
-  `files: crates/import/src,docs/domain/k3-file.md,crates/import/tests/fixtures/k3`
+- `[ ]` **O37** the tools are their own section, and a drill is a class of tool
+  Why: The owner's request, 2026-12-07: a factory drills its own way, and a drill is a tool a
+   shop owns as surely as a blade or a bit. The park holds two classes only — `Saw` and
+   `Router`, a closed trait list (ADR 0094) — and the starter package files the blade and the
+   two bits in the folder «Profiles and cutters» (`crates/catalog/src/starter.rs`,
+   `folders()`), so a drill can be neither named by a record nor filed where a shop looks for
+   it. Without a `drill` kind the drilling segment (K10) cannot name the tool whose point angle
+   turns a blind bore into a cylinder with a cone at its end, and a factory's blanks (O38) have
+   no article to name.
+  Shape: `Trait::Drill` joins the closed list and `ToolClass::Drill` joins
+   `crates/catalog/src/view.rs`, answering a diameter and a point angle; the kind `drill`
+   arrives with `diameter`, `cutting-length` and `point-angle` properties (the registry has no
+   angle type: a `Number` row in a `degree` unit is the cheap shape and a `PropertyType::Angle`
+   the clean one, decided by the first measurement); the folder row «Инструменты» (`tools`)
+   replaces «Profiles and cutters» and files the blade, the bits and the drills under it; the
+   starter package carries drills Ø3, Ø5, Ø7 and Ø8 at the common 118° point, one of them a
+   through-drilling bit. A drill answers its diameter and `None` for `cut_width` and `radius`,
+   because a bore's width is the operation's number and a drill follows no outline.
+   `Catalogue::drill(id)` returns the class, the diameter, the cutting length and the point
+   angle, and a diameter no drill in the park has is a sentence naming the diameter, never the
+   nearest one. The park's `groove_cut` answer does not move.
+  Done: A test loads the starter package and asserts three classes of tool, one drill's
+   diameter and point angle read back, the blade, the bits and the drills filed in one `tools`
+   folder, `drill(id)` naming each number, and a drill answering no `cut_width`; a drill whose
+   point angle is outside its property's range is refused at load with the field named.
+   `docs/domain/technology.md` §4 and `docs/domain/nomenclature.md` §4.2 name the section.
+   `cargo xtask ci` is green.
+  `files: crates/catalog/src/kind.rs,crates/catalog/src/view.rs,crates/catalog/src/starter.rs,docs/domain/technology.md,docs/domain/nomenclature.md`
+
+- `[ ]` **K10** a drilling object is authored the way K3 authors one: a segment names the axis and its attributes name the hole
+  Why: The owner's request, 2026-12-04, and the answers that shaped it on 2026-12-07, taken
+   from K3's own model: K3 has no free-standing hole. The maker draws a segment whose first
+   point is the hole's centre and sets the drilling parameters on it — the axis is the
+   segment's direction, and `FixHole = [h1],d1,[h2],d2,{x|y|z}` names a main bore of depth `h1`
+   and diameter `d1` and a response bore in the neighbouring part, a zero length meaning that
+   bore is not wanted (`docs/domain/k3-file.md` › Drilling as K3 authors it; K3 wiki
+   `Сверловка`, `Расстановка крепежа и сверловки`). The owner settled what this task was open
+   on: the segment stores the drilling's attributes the way K3 stores them — a diameter and a
+   depth — and the two things we add to that are a factory's **blank** (O38) and the word for a
+   bore whose depth is the panel's own thickness; the hole itself is never stored (ADR 0150
+   stands), and a fastener does not drill by itself, since the line inside its model drills and
+   the fastener's switch gates it. Neither half reopens ADR 0269: a bore is still the kernel's
+   operation and the directory still carries no drilling — what is refined is where the line
+   comes from, a segment in a document rather than a record's article numbers, and that
+   refinement is ADR 0272, written here. Our document derives a hole from a drilling object
+   that crosses a panel (O10), but the only thing that can cause one is a piece of hardware the
+   catalogue holds, so a shop cannot drill «по месту», cannot place one bore by hand, and the
+   manual drilling of an imported K3 project has nothing to become (K9).
+  Shape: One node kind of its own — a drilling segment: a start point, an axis stored as a
+   local direction, and the attributes K3 writes on a segment — a main bore's diameter and
+   depth, and an optional response bore's diameter and depth, a zero depth meaning that bore is
+   not wanted. The two additions are what a factory's line needs. First the blank: a `BlankId`
+   (O38) stored beside the numbers it resolved, so a profile that lost the blank is a
+   diagnostic and the segment still drills what it last resolved (the precedent a milling's
+   lost cutter sets, `docs/domain/technology.md` §4). Second the word for a bore that has no
+   depth: a through flag per bore, whose depth is the crossed panel's own thickness rather than
+   a number the author types, so a 16 mm shelf and an 18 mm side on one axis drill their own
+   depths, and a response bore through while the main one is blind is one card. The drill
+   itself is never stored: it reaches the geometry through the blank or through the part
+   document's line (O39), and when one is known the blind bore's cone is made with its point
+   angle (`crates/catalog/src/view.rs`, O37); with none known the bore is the plain cylinder it
+   is today. Holes stay derived, never stored: the panel the axis enters gets the main bore and
+   the panel it leaves gets the response bore, both through `Project::holes` and the same
+   `Drilling` O10 already resolves, so no panel-local coordinate enters the document. Commands,
+   one undo entry each: create from two clicks — the segment's start and its end, drawn with
+   the sketch's own point plates and the tool card's fields — `replace` and `remove`; the blank
+   picker is O38's. A segment whose axis crosses no panel is refused in a sentence naming it; a
+   depth deeper than the stack the axis crosses is refused naming both numbers; a fastener
+   record with no catalogue entry leaves the bore as numbers and never invents one. The
+   inspector lists the holes the segment produces, in the order the panels are crossed. The
+   object is not a body: nothing is cut or booleaned, so a drilling never becomes a mesh and a
+   boolean tool table never sees it. The drawn hole stays `plan/debt.md` `[mesh]`, which
+   already accepts that a derived hole is not painted. The same family has a second half — a
+   closed ring with a `Depth` attribute is a pocket, depth zero through — which is not this
+   task and is named in the note.
+  Done: A test creates one segment on a shelf's face with a main bore and a response bore and
+   asserts that each of the two panels derives exactly one hole at the stated diameter and its
+   own thickness, and that moving the segment 30 mm along the shelf moves both holes with it. A
+   zero response depth yields one hole and not two, and a bore flagged through takes the
+   crossed panel's thickness on a 16 mm and on an 18 mm board without a number being typed. An
+   axis that misses every panel is refused naming the segment, and a depth deeper than the
+   crossed stack is refused naming both numbers. A segment carrying a blank id its profile no
+   longer holds still drills the numbers it stored and the report names the blank. The segment
+   survives save/load and undo/redo as one object and one history entry, the inspector lists
+   the holes it produces, and the scene file's schema bump deletes the previous loader in the
+   same change (§4.5). ADR 0272 is written, `docs/decisions/README.md` lists it, and it says
+   which consequence of 0269 it replaces and which decision it keeps;
+   `docs/domain/technology.md` §4 says where a drilling's tool comes from, and `cargo xtask ci`
+   is green.
+  `files: crates/model/src/node.rs,crates/model/src/panel/hole.rs,crates/engine/src/object_cmds.rs,crates/engine/src/inspect.rs,crates/ui/src/inventory.rs,crates/model/src/project/query.rs`
+
+- `[ ]` **O38** a factory's blanks are its own numbers, and a drilling line names one
+  Why: The owner's request, 2026-12-07: the same operation is drilled differently by different
+   factories — one makes «наколка» with a Ø7 through-drilling bit 1 mm deep, another with Ø5;
+   one puts the confirmat hole on a face at 7 mm, another at 8 — so a line of drilling had its
+   properties retyped for every factory. A blank is a factory's name for one drilling: the tool
+   it mounts and the numbers it drills by, chosen in one click. It belongs to the factory's own
+   settings and not to the document: a scene file knows nothing about the shop that made it
+   (ADR 0191), and the workshop's numbers already live in `standards.json`
+   (`crates/model/src/profile.rs`, O2).
+  Shape: A `blanks` section of the workshop standards: a list of named records, each a label
+   the factory uses («Наколка», «Конфирмат 7×50»), the drill it mounts (a catalogue `ItemId`,
+   with its diameter kept beside it so the blank reads without the park), a main diameter and
+   depth, an optional response diameter and depth, and a through flag per bore — the blank is
+   what spares the author the depth on a through hole, so a factory's through blank carries the
+   flag and no number. Read with the profile and validated field by field with the sentence
+   naming the field, the way `WorkshopProfile::validate` already refuses a number
+   (`Standards::read_json`, O2). The drilling segment (K10) stores the reference and the
+   numbers it resolved, so a blank the profile no longer holds is a diagnostic naming it and
+   the segment still drills what it last resolved. `WorkshopProfile` is `Copy` and eight
+   numbers today, so a blank list either joins `Standards` beside `profile` or the profile
+   loses `Copy` — the task's first measurement, taken against its callers
+   (`app/src/settings_store.rs`, `crates/engine/src/session.rs`). The card offers the list
+   above its attributes, and choosing one writes the segment's numbers, its flags and its
+   reference as one command with one undo entry.
+  Done: A test reads a standards file holding two blanks and asserts each label, its drill and
+   its numbers; a blank whose diameter is zero, whose label is empty or whose depth exceeds the
+   board is refused naming the blank and the field, and nothing is written. The card offers the
+   list, choosing one writes one undo entry, and the segment carries the reference. A segment
+   whose blank the profile lost still drills its numbers and the report names the blank. `cargo
+   xtask ci` is green.
+  `files: crates/model/src/profile.rs,app/src/settings_store.rs,crates/ui/src/editor/cards.rs`
+
+- `[ ]` **O39** a fastener drills through the line in its model, and its own switch gates it
+  Why: The owner's decision, 2026-12-07: a fastener does not drill by itself. The line of
+   drilling lives in the fastener's model (the part document, ADR 0149), that line drills, and
+   the fastener's own switch — K3's «устанавливать крепеж без сверловки» — turns it off without
+   deleting it, exactly as K3 does. ADR 0269 keeps its decision, the bore is the kernel's
+   operation and the directory carries no drilling, but its consequence — a record with no
+   model drills as well as one with a model, its diameters taken from the article numbers — is
+   what this task replaces: today no model's line can drill, and the switch has nothing to
+   gate.
+  Shape: The part document's drilling line: a segment inside a model carries its drilling
+   attributes the way the document's own segment does (K10) — a diameter and a depth per bore,
+   a blank and a through flag — and the instance resolver turns it into a `Drilling` in the
+   host's frame, one per placed instance, so `derive_holes` keeps clipping what it already
+   clips. The fastener's placed node gets the switch — `drill: bool`, default true, stored on
+   the node and not on the record, because it is a placement's decision and not a package's —
+   with one command and one undo entry; off means the model's line yields no `Drilling` at all,
+   and the inspector says the line is there and switched off rather than showing no line. A
+   model whose line is malformed — a zero axis, a depth past the stack the axis crosses — is
+   refused when the instance is placed, naming the model and the segment. ADR 0272 (written by
+   K10) records the refinement this entry implements: the line is a document's, never a
+   record's, so the seam of ADR 0269 holds — a kind, a property and a set hold no bore.
+  Done: A test places one fastener whose model holds a line with a main bore and asserts the
+   host panel derives one hole at the model's diameter, that toggling the switch off derives
+   none and toggling it back derives one again, and that the same record placed twice drills
+   two hosts at their own placements; a model with a zero axis is refused naming both.
+   `docs/domain/technology.md` §1 and §4 say the line drills and the record does not, and
+   `cargo xtask ci` is green.
+  `files: crates/model/src/instance.rs,crates/mesh/src/lib.rs,crates/engine/src/object_cmds.rs,docs/domain/technology.md`
 
 ## Bugs
 - `[ ]` **P29** a research note can be replaced, not only appended
@@ -410,67 +531,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    whose runner record is missing is refused with both names; a new prototype is authored from
    the window and used without a code change; `cargo xtask ci` is green.
   `files: docs/domain/prototypes.md,docs/domain/classes.md,crates/model/src/class.rs,crates/catalog/src`
-- `[ ]` **K10** a drilling object is authored the way K3 authors one: a segment names the axis and its attributes name the hole
-  Why: The owner's request, 2026-12-04, and the answers that shaped it on 2026-12-07, taken
-   from K3's own model: K3 has no free-standing hole. The maker draws a segment whose first
-   point is the hole's centre and sets the drilling parameters on it — the axis is the
-   segment's direction, and `FixHole = [h1],d1,[h2],d2,{x|y|z}` names a main bore of depth `h1`
-   and diameter `d1` and a response bore in the neighbouring part, a zero length meaning that
-   bore is not wanted (`docs/domain/k3-file.md` › Drilling as K3 authors it; K3 wiki
-   `Сверловка`, `Расстановка крепежа и сверловки`). The owner settled what this task was open
-   on: the segment stores the drilling's attributes the way K3 stores them — a diameter and a
-   depth — and the two things we add to that are a factory's **blank** (O38) and the word for a
-   bore whose depth is the panel's own thickness; the hole itself is never stored (ADR 0150
-   stands), and a fastener does not drill by itself, since the line inside its model drills and
-   the fastener's switch gates it. Neither half reopens ADR 0269: a bore is still the kernel's
-   operation and the directory still carries no drilling — what is refined is where the line
-   comes from, a segment in a document rather than a record's article numbers, and that
-   refinement is ADR 0272, written here. Our document derives a hole from a drilling object
-   that crosses a panel (O10), but the only thing that can cause one is a piece of hardware the
-   catalogue holds, so a shop cannot drill «по месту», cannot place one bore by hand, and the
-   manual drilling of an imported K3 project has nothing to become (K9).
-  Shape: One node kind of its own — a drilling segment: a start point, an axis stored as a
-   local direction, and the attributes K3 writes on a segment — a main bore's diameter and
-   depth, and an optional response bore's diameter and depth, a zero depth meaning that bore is
-   not wanted. The two additions are what a factory's line needs. First the blank: a `BlankId`
-   (O38) stored beside the numbers it resolved, so a profile that lost the blank is a
-   diagnostic and the segment still drills what it last resolved (the precedent a milling's
-   lost cutter sets, `docs/domain/technology.md` §4). Second the word for a bore that has no
-   depth: a through flag per bore, whose depth is the crossed panel's own thickness rather than
-   a number the author types, so a 16 mm shelf and an 18 mm side on one axis drill their own
-   depths, and a response bore through while the main one is blind is one card. The drill
-   itself is never stored: it reaches the geometry through the blank or through the part
-   document's line (O39), and when one is known the blind bore's cone is made with its point
-   angle (`crates/catalog/src/view.rs`, O37); with none known the bore is the plain cylinder it
-   is today. Holes stay derived, never stored: the panel the axis enters gets the main bore and
-   the panel it leaves gets the response bore, both through `Project::holes` and the same
-   `Drilling` O10 already resolves, so no panel-local coordinate enters the document. Commands,
-   one undo entry each: create from two clicks — the segment's start and its end, drawn with
-   the sketch's own point plates and the tool card's fields — `replace` and `remove`; the blank
-   picker is O38's. A segment whose axis crosses no panel is refused in a sentence naming it; a
-   depth deeper than the stack the axis crosses is refused naming both numbers; a fastener
-   record with no catalogue entry leaves the bore as numbers and never invents one. The
-   inspector lists the holes the segment produces, in the order the panels are crossed. The
-   object is not a body: nothing is cut or booleaned, so a drilling never becomes a mesh and a
-   boolean tool table never sees it. The drawn hole stays `plan/debt.md` `[mesh]`, which
-   already accepts that a derived hole is not painted. The same family has a second half — a
-   closed ring with a `Depth` attribute is a pocket, depth zero through — which is not this
-   task and is named in the note.
-  Done: A test creates one segment on a shelf's face with a main bore and a response bore and
-   asserts that each of the two panels derives exactly one hole at the stated diameter and its
-   own thickness, and that moving the segment 30 mm along the shelf moves both holes with it. A
-   zero response depth yields one hole and not two, and a bore flagged through takes the
-   crossed panel's thickness on a 16 mm and on an 18 mm board without a number being typed. An
-   axis that misses every panel is refused naming the segment, and a depth deeper than the
-   crossed stack is refused naming both numbers. A segment carrying a blank id its profile no
-   longer holds still drills the numbers it stored and the report names the blank. The segment
-   survives save/load and undo/redo as one object and one history entry, the inspector lists
-   the holes it produces, and the scene file's schema bump deletes the previous loader in the
-   same change (§4.5). ADR 0272 is written, `docs/decisions/README.md` lists it, and it says
-   which consequence of 0269 it replaces and which decision it keeps;
-   `docs/domain/technology.md` §4 says where a drilling's tool comes from, and `cargo xtask ci`
-   is green.
-  `files: crates/model/src/node.rs,crates/model/src/panel/hole.rs,crates/engine/src/object_cmds.rs,crates/engine/src/inspect.rs,crates/ui/src/inventory.rs,crates/model/src/project/query.rs`
 - `[ ]` **K11** an imported board's bands and material come from the file's element list, and an unmapped material is a refusal
   Why: The owner's request, 2026-12-04. The K3 element list is decoded: `ElemName` is the list
    of a product's elements and `XUnit`, `YUnit`, `ZUnit` are its parallel sizes, where a panel
@@ -611,93 +671,36 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    stays unclassified and the card says so; the whole import is still one undo entry; `cargo
    xtask ci` is green.
   `files: crates/import/src/k3/plan.rs,crates/import/src/k3/body.rs,app/src/document.rs,docs/domain/k3-file.md,plan/debt.md`
-- `[ ]` **O37** the tools are their own section, and a drill is a class of tool
-  Why: The owner's request, 2026-12-07: a factory drills its own way, and a drill is a tool a
-   shop owns as surely as a blade or a bit. The park holds two classes only — `Saw` and
-   `Router`, a closed trait list (ADR 0094) — and the starter package files the blade and the
-   two bits in the folder «Profiles and cutters» (`crates/catalog/src/starter.rs`,
-   `folders()`), so a drill can be neither named by a record nor filed where a shop looks for
-   it. Without a `drill` kind the drilling segment (K10) cannot name the tool whose point angle
-   turns a blind bore into a cylinder with a cone at its end, and a factory's blanks (O38) have
-   no article to name.
-  Shape: `Trait::Drill` joins the closed list and `ToolClass::Drill` joins
-   `crates/catalog/src/view.rs`, answering a diameter and a point angle; the kind `drill`
-   arrives with `diameter`, `cutting-length` and `point-angle` properties (the registry has no
-   angle type: a `Number` row in a `degree` unit is the cheap shape and a `PropertyType::Angle`
-   the clean one, decided by the first measurement); the folder row «Инструменты» (`tools`)
-   replaces «Profiles and cutters» and files the blade, the bits and the drills under it; the
-   starter package carries drills Ø3, Ø5, Ø7 and Ø8 at the common 118° point, one of them a
-   through-drilling bit. A drill answers its diameter and `None` for `cut_width` and `radius`,
-   because a bore's width is the operation's number and a drill follows no outline.
-   `Catalogue::drill(id)` returns the class, the diameter, the cutting length and the point
-   angle, and a diameter no drill in the park has is a sentence naming the diameter, never the
-   nearest one. The park's `groove_cut` answer does not move.
-  Done: A test loads the starter package and asserts three classes of tool, one drill's
-   diameter and point angle read back, the blade, the bits and the drills filed in one `tools`
-   folder, `drill(id)` naming each number, and a drill answering no `cut_width`; a drill whose
-   point angle is outside its property's range is refused at load with the field named.
-   `docs/domain/technology.md` §4 and `docs/domain/nomenclature.md` §4.2 name the section.
-   `cargo xtask ci` is green.
-  `files: crates/catalog/src/kind.rs,crates/catalog/src/view.rs,crates/catalog/src/starter.rs,docs/domain/technology.md,docs/domain/nomenclature.md`
-- `[ ]` **O38** a factory's blanks are its own numbers, and a drilling line names one
-  Why: The owner's request, 2026-12-07: the same operation is drilled differently by different
-   factories — one makes «наколка» with a Ø7 through-drilling bit 1 mm deep, another with Ø5;
-   one puts the confirmat hole on a face at 7 mm, another at 8 — so a line of drilling had its
-   properties retyped for every factory. A blank is a factory's name for one drilling: the tool
-   it mounts and the numbers it drills by, chosen in one click. It belongs to the factory's own
-   settings and not to the document: a scene file knows nothing about the shop that made it
-   (ADR 0191), and the workshop's numbers already live in `standards.json`
-   (`crates/model/src/profile.rs`, O2).
-  Shape: A `blanks` section of the workshop standards: a list of named records, each a label
-   the factory uses («Наколка», «Конфирмат 7×50»), the drill it mounts (a catalogue `ItemId`,
-   with its diameter kept beside it so the blank reads without the park), a main diameter and
-   depth, an optional response diameter and depth, and a through flag per bore — the blank is
-   what spares the author the depth on a through hole, so a factory's through blank carries the
-   flag and no number. Read with the profile and validated field by field with the sentence
-   naming the field, the way `WorkshopProfile::validate` already refuses a number
-   (`Standards::read_json`, O2). The drilling segment (K10) stores the reference and the
-   numbers it resolved, so a blank the profile no longer holds is a diagnostic naming it and
-   the segment still drills what it last resolved. `WorkshopProfile` is `Copy` and eight
-   numbers today, so a blank list either joins `Standards` beside `profile` or the profile
-   loses `Copy` — the task's first measurement, taken against its callers
-   (`app/src/settings_store.rs`, `crates/engine/src/session.rs`). The card offers the list
-   above its attributes, and choosing one writes the segment's numbers, its flags and its
-   reference as one command with one undo entry.
-  Done: A test reads a standards file holding two blanks and asserts each label, its drill and
-   its numbers; a blank whose diameter is zero, whose label is empty or whose depth exceeds the
-   board is refused naming the blank and the field, and nothing is written. The card offers the
-   list, choosing one writes one undo entry, and the segment carries the reference. A segment
-   whose blank the profile lost still drills its numbers and the report names the blank. `cargo
-   xtask ci` is green.
-  `files: crates/model/src/profile.rs,app/src/settings_store.rs,crates/ui/src/editor/cards.rs`
-- `[ ]` **O39** a fastener drills through the line in its model, and its own switch gates it
-  Why: The owner's decision, 2026-12-07: a fastener does not drill by itself. The line of
-   drilling lives in the fastener's model (the part document, ADR 0149), that line drills, and
-   the fastener's own switch — K3's «устанавливать крепеж без сверловки» — turns it off without
-   deleting it, exactly as K3 does. ADR 0269 keeps its decision, the bore is the kernel's
-   operation and the directory carries no drilling, but its consequence — a record with no
-   model drills as well as one with a model, its diameters taken from the article numbers — is
-   what this task replaces: today no model's line can drill, and the switch has nothing to
-   gate.
-  Shape: The part document's drilling line: a segment inside a model carries its drilling
-   attributes the way the document's own segment does (K10) — a diameter and a depth per bore,
-   a blank and a through flag — and the instance resolver turns it into a `Drilling` in the
-   host's frame, one per placed instance, so `derive_holes` keeps clipping what it already
-   clips. The fastener's placed node gets the switch — `drill: bool`, default true, stored on
-   the node and not on the record, because it is a placement's decision and not a package's —
-   with one command and one undo entry; off means the model's line yields no `Drilling` at all,
-   and the inspector says the line is there and switched off rather than showing no line. A
-   model whose line is malformed — a zero axis, a depth past the stack the axis crosses — is
-   refused when the instance is placed, naming the model and the segment. ADR 0272 (written by
-   K10) records the refinement this entry implements: the line is a document's, never a
-   record's, so the seam of ADR 0269 holds — a kind, a property and a set hold no bore.
-  Done: A test places one fastener whose model holds a line with a main bore and asserts the
-   host panel derives one hole at the model's diameter, that toggling the switch off derives
-   none and toggling it back derives one again, and that the same record placed twice drills
-   two hosts at their own placements; a model with a zero axis is refused naming both.
-   `docs/domain/technology.md` §1 and §4 say the line drills and the record does not, and
-   `cargo xtask ci` is green.
-  `files: crates/model/src/instance.rs,crates/mesh/src/lib.rs,crates/engine/src/object_cmds.rs,docs/domain/technology.md`
+- `[ ]` **K12** a K3 project is read by the version its own title states, or refused by that name
+  Why: The owner's report, 2026-12-04: `/home/alx/Downloads/Telegram Desktop/72.k3` would not
+   import. It is not a defect in the reader but a second dialect: its own title says `Система
+   "K3-Mebel PKM" Версия 7.4.2295 30 июля 2020г.`, and every number this build was measured on
+   comes from 7.6.1289 (1 June 2021). Measured on that file: the container, the sections and
+   the geometry all read — three pools of 64 blocks each with 242, 280 and 278 mesh records —
+   but the tree does not: the root stream that satisfies "ends on the end of section six" holds
+   43 nodes, and the placed instances name prototypes 268, 322 and 359 where 192 exist. So a
+   7.4 project is refused today with the version named, which is honest and still useless to a
+   shop that is one release behind.
+  Shape: A version table read from the header's title — the only place K3 states its version,
+   and it states it as a sentence, not a number — and one reader branch per layout it names.
+   First the differential: the owner's 7.4 files (`72.k3`, `72_2.k3`, `110.k3`, `1517.k3`, all
+   in his downloads folder) against the three 7.6 fixtures, changing one thing at a time, the
+   way the format was decoded the first time: how a type-6 node's 184-byte suffix is framed in
+   7.4, what its block index field is, how the root stream is laid out when it holds 43 nodes,
+   and whether the pool's three blocks-per-pool are three pools or one split by tables. Only
+   then the code: `k3/version.rs` reads the title and picks a layout; `pool`, `scene` and
+   `plan` take the layout instead of assuming 7.6, so a second dialect is a second set of
+   constants and one `match`, never a copy of the reader. A version the table does not hold is
+   the sentence this task already produces, naming the title; a file whose title states nothing
+   is read as 7.6 and refused by the framing if that is wrong.
+  Done: `72.k3` (7.4.2295) imports into a document whose world box is the box its own section 2
+   states, its parts welded and placed like the 7.6 fixtures', and the three 7.6 fixtures read
+   byte-identically to today, so one build holds both layouts. A file of a version the table
+   does not know is refused with its own title in the sentence; a fixture per version lives in
+   `crates/import/tests/fixtures/k3/` (the owner's own files, as the three already there), and
+   each version's layout is written down in `docs/domain/k3-file.md` §Versions with the numbers
+   its tests check. `cargo xtask ci` is green.
+  `files: crates/import/src,docs/domain/k3-file.md,crates/import/tests/fixtures/k3`
 
 ## Done
 
