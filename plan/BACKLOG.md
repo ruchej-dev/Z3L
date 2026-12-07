@@ -675,6 +675,34 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Done
 
+- `[x]` **K16** a K3 carcass is the product's box, its skeleton of segments and dimensions is not objects, and a unit is proved by its block
+  Why: The owner's report, 2026-12-08, on a 7.4 project (1.k3, build 7.4.1659): its boards
+   arrive as meshes rather than panels, its carcass object arrives as a container holding 14
+   guides and 7 opaque nodes, and the product above it is 1558 x 948.4 x 2856 mm where the file
+   states 1200 x 600 x 2200. Three causes, measured: the reader proves a unit by the four-byte
+   tag ff f2 ff 00 and this build writes 00 01 00 00 (72.k3 holds three spellings in one file);
+   a group is never read as the product even when K3's own carcass object states the box, the
+   matrix and the name; and the product's envelope then falls back to the top group's union
+   box, which the dimension lines stretch. The owner's rule: the carcass's skeleton of segments
+   and hidden dimensions is ignored, and only its box, its coordinate, its name and its
+   attributes are taken.
+  Shape: Prove a unit by its block: the u16 at +23 fits inside the prefix the framing already
+   proved, the matrix at 25 + block ends in [0,0,0,1], and the children fill the node; the
+   four-byte tag stays raw and untested. A group whose direct child is a unit of kind 66 is the
+   product: the child states the envelope (its own box), the placement (its matrix) and the
+   name (the element list's entry of that size, never a blank or a band); its children are
+   counted as skipped and never created; the group's other children (boards, fixings) are
+   planned under the product. A project with no carcass object - the cabinet - keeps the recipe
+   path, and a project whose top node is not a group keeps the file's own box. The 7.4 sample
+   joins the fixtures under a name of its own.
+  Done: 1.k3 of 7.4.1659 imports as one product named by its element, 1200 x 600 x 2200 mm,
+   holding two panels - the upright 2200 x 599.9 x 16.5 and the shelf 1183.5 x 599.9 x 16.5 -
+   and no guide from the carcass's 14 segments; the 7.6 room's seven carcasses each become a
+   product and its 86 boards stay panels; the cabinet's recipe product and the hinge and cube
+   records do not move; a unit tagged 00 01 00 00 and one tagged ff f2 ff 00 read alike; cargo
+   xtask ci is green.
+  `files: crates/import/src/k3/scene.rs,crates/import/src/k3/plan.rs,crates/import/tests/fixtures/k3,docs/domain/k3-file.md` — `8fa4d4a`
+
 - `[x]` **O37** the tools are their own section, and a drill is a class of tool
   Why: The owner's request, 2026-12-07: a factory drills its own way, and a drill is a tool a
    shop owns as surely as a blade or a bit. The park holds two classes only — `Saw` and
