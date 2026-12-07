@@ -269,7 +269,9 @@ impl PropertyType {
             }
             (Self::Number { unit, min, max }, PropertyValue::Number(number)) => {
                 if number < min || number > max {
-                    return Err(format!("{number} {unit} is outside {min}…{max} {unit}"));
+                    // The number and the range are the unit's base integers (`§5.4`), so the sentence
+                    // says so instead of writing a millidegree as a degree.
+                    return Err(format!("{number} is outside {min}…{max}, the base range of `{unit}`"));
                 }
                 Ok(())
             }

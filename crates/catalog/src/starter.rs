@@ -13,7 +13,7 @@
 use std::collections::BTreeMap;
 
 use model::{ClassCode, ItemId};
-use units::Length;
+use units::{Degrees, Length};
 
 use crate::catalogue::{Catalogue, Registries};
 use crate::error::CatalogError;
@@ -32,7 +32,7 @@ use crate::slug::Slug;
 use crate::unit::{Quantity, Unit, UnitCode, UnitRegistry};
 use crate::view::{
     COLOR_SLUG, CUT_MULTIPLE_SLUG, CUTTING_LENGTH_SLUG, DEPTH_SLUG, DIAMETER_SLUG, KERF_SLUG, LAYOUT_RULE_SLUG,
-    LENGTH_SLUG, SHEET_LENGTH_SLUG, SHEET_WIDTH_SLUG, THICKNESS_SLUG, WIDTH_SLUG,
+    LENGTH_SLUG, POINT_ANGLE_SLUG, SHEET_LENGTH_SLUG, SHEET_WIDTH_SLUG, THICKNESS_SLUG, WIDTH_SLUG,
 };
 
 /// The package number the starter package owns.
@@ -66,6 +66,8 @@ pub const FASTENER_KIND_CODE: u16 = 12;
 pub const FIBREBOARD_KIND_CODE: u16 = 13;
 /// The kind code of a plywood record.
 pub const PLYWOOD_KIND_CODE: u16 = 14;
+/// The kind code of a drill: the tool a bore is made with.
+pub const DRILL_KIND_CODE: u16 = 15;
 
 /// The property naming what a record is made of, in the workshop's words: `chipboard`, `abs`.
 pub const MATERIAL_SLUG: &str = "material";
@@ -83,6 +85,13 @@ pub const MIN_SIZE_MM: i64 = 1;
 pub const MAX_SIZE_MM: i64 = 1_000;
 /// The largest sheet side or bar length a package may declare, in millimetres.
 pub const MAX_SHEET_MM: i64 = 6_000;
+/// The bluntest point a drill may declare: a flat-ended bit.
+pub const MAX_POINT_ANGLE_DEGREES: i64 = 180;
+/// The sharpest point a drill may declare, in degrees.
+///
+/// Below a third of a right angle a point stops being a drill's and becomes a chamfering tool's, so the
+/// row's range ends there rather than at zero; the number is the range's, not a workshop's.
+pub const MIN_POINT_ANGLE_DEGREES: i64 = 30;
 
 /// One record the builder wrote, before the registries are read.
 ///
@@ -143,6 +152,19 @@ fn class(text: &str) -> ClassCode {
 /// A length written in whole millimetres, which is the only unit a package of ours types.
 fn millimetres(value: i64) -> Length {
     Length::from_micrometres(value.saturating_mul(1_000))
+}
+
+/// An angle written in whole degrees as the millidegrees a measured number stores.
+///
+/// The base of the angle quantity is the millidegree (`docs/domain/nomenclature.md` §5.4), so a row's
+/// range and a record's value are typed in degrees by a person and held by this number.
+fn millidegrees(value: i64) -> i64 {
+    value.saturating_mul(1_000)
+}
+
+/// An angle written in whole degrees, the way a package of ours types one.
+fn degrees(value: i64) -> Degrees {
+    Degrees::from_millidegrees(millidegrees(value))
 }
 
 fn slug(text: &str) -> Result<Slug, CatalogError> {
@@ -287,7 +309,8 @@ impl Starter {
     /// Adds a saw blade: the tool a kerf is cut with, its kerf being the slot's width.
     ///
     /// A blade enters the panel from an end, so the park offers it for an open slot and never for a
-    /// pass along an outline (`docs/domain/technology.md` §4).
+    /// pass along an outline (`docs/domain/technology.md` §4). A tool is filed in the `tools` section
+    /// and never beside the profiles it cuts.
     pub fn saw(mut self, serial: u32, name: &str, kerf: Length, cutting_length: Length) -> Self {
         let props = BTreeMap::from([
             (code(KERF), PropertyValue::Length(kerf)),
@@ -296,7 +319,7 @@ impl Starter {
         self.rows.push(Row {
             serial,
             kind: "saw-blade".to_owned(),
-            folder: folder_code(PROFILES),
+            folder: folder_code(TOOLS),
             unit: unit_code(UNIT_PIECE),
             prefix: "blade",
             name: name.to_owned(),
@@ -317,9 +340,41 @@ impl Starter {
         self.rows.push(Row {
             serial,
             kind: "router-bit".to_owned(),
-            folder: folder_code(PROFILES),
+            folder: folder_code(TOOLS),
             unit: unit_code(UNIT_PIECE),
             prefix: "bit",
+            name: name.to_owned(),
+            props,
+            class: None,
+            group: None,
+            price: None,
+        });
+        self
+    }
+
+    /// Adds a drill: the tool a bore is made with, sized by its diameter and pointed by its angle.
+    ///
+    /// The angle is typed in degrees and stored in millidegrees, the base of the angle quantity, so a
+    /// package of ours writes the number a workshop says (`docs/domain/nomenclature.md` §5.4).
+    pub fn drill(
+        mut self,
+        serial: u32,
+        name: &str,
+        diameter: Length,
+        cutting_length: Length,
+        point_angle: Degrees,
+    ) -> Self {
+        let props = BTreeMap::from([
+            (code(DIAMETER), PropertyValue::Length(diameter)),
+            (code(CUTTING_LENGTH), PropertyValue::Length(cutting_length)),
+            (code(POINT_ANGLE), PropertyValue::Number(point_angle.millidegrees())),
+        ]);
+        self.rows.push(Row {
+            serial,
+            kind: "drill".to_owned(),
+            folder: folder_code(TOOLS),
+            unit: unit_code(UNIT_PIECE),
+            prefix: "drill",
             name: name.to_owned(),
             props,
             class: None,
@@ -445,6 +500,7 @@ const CUTTING_LENGTH: u16 = 12;
 const DEPTH: u16 = 13;
 const CUT_MULTIPLE: u16 = 14;
 const LAYOUT_RULE: u16 = 15;
+const POINT_ANGLE: u16 = 16;
 
 /// The set codes of the starter package.
 const SET_SHEET: u16 = 1;
@@ -458,6 +514,7 @@ const SET_BIT: u16 = 8;
 const SET_SOLID: u16 = 9;
 const SET_BAR: u16 = 10;
 const SET_FASTENER: u16 = 11;
+const SET_DRILL: u16 = 12;
 
 /// The unit codes of the starter package.
 const UNIT_MILLIMETRE: u16 = 1;
@@ -465,6 +522,7 @@ const UNIT_METRE: u16 = 2;
 const UNIT_SHEET: u16 = 3;
 const UNIT_PIECE: u16 = 4;
 const UNIT_SET: u16 = 5;
+const UNIT_DEGREE: u16 = 6;
 
 /// The folder codes of the starter package: the sections the owner listed.
 const MATERIALS: u16 = 1;
@@ -472,6 +530,7 @@ const PROFILES: u16 = 2;
 const BANDING_FOLDER: u16 = 3;
 const COMPONENTS: u16 = 4;
 const ASSEMBLIES: u16 = 5;
+const TOOLS: u16 = 6;
 
 fn millimetre_range(max_mm: i64) -> PropertyType {
     PropertyType::Length { min: millimetres(MIN_SIZE_MM), max: millimetres(max_mm) }
@@ -500,6 +559,18 @@ fn properties() -> Result<PropertyRegistry, CatalogError> {
         Property::new(code(DEPTH), slug(DEPTH_SLUG)?, "Depth", millimetre_range(MAX_SIZE_MM))?,
         Property::new(code(CUT_MULTIPLE), slug(CUT_MULTIPLE_SLUG)?, "Cut multiple", millimetre_range(MAX_SHEET_MM))?,
         Property::new(code(LAYOUT_RULE), slug(LAYOUT_RULE_SLUG)?, "Layout rule", PropertyType::Text { max_chars: 64 })?,
+        // A drill's point angle: the one measured number the starter ships, read in degrees and stored
+        // in millidegrees, which is why the package also carries a `degree` unit row (§5.4).
+        Property::new(
+            code(POINT_ANGLE),
+            slug(POINT_ANGLE_SLUG)?,
+            "Point angle",
+            PropertyType::Number {
+                unit: slug("degree")?,
+                min: millidegrees(MIN_POINT_ANGLE_DEGREES),
+                max: millidegrees(MAX_POINT_ANGLE_DEGREES),
+            },
+        )?,
     ])
 }
 
@@ -604,6 +675,18 @@ fn sets() -> Result<SetRegistry, CatalogError> {
             "Bit",
             [SetEntry::new(code(DIAMETER), true), SetEntry::new(code(CUTTING_LENGTH), false)],
         )?,
+        // A drill states the bore it makes and the cone it ends in: its diameter, the reach of its
+        // flutes, and the point angle a blind bore is coned with (`docs/domain/technology.md` §4).
+        Set::new(
+            set_code(SET_DRILL),
+            slug("drill")?,
+            "Drill",
+            [
+                SetEntry::new(code(DIAMETER), true),
+                SetEntry::new(code(CUTTING_LENGTH), false),
+                SetEntry::new(code(POINT_ANGLE), true),
+            ],
+        )?,
     ])
 }
 
@@ -618,18 +701,23 @@ fn units() -> Result<UnitRegistry, CatalogError> {
         Unit::new(unit_code(UNIT_SHEET), slug("sheet")?, "Sheet", Quantity::Count, 1, 0)?,
         Unit::new(unit_code(UNIT_PIECE), slug("piece")?, "Piece", Quantity::Count, 1, 0)?,
         Unit::new(unit_code(UNIT_SET), slug("set")?, "Set", Quantity::Count, 1, 0)?,
+        // A drill's point angle: a person types 118 and the file holds 118 000 millidegrees.
+        Unit::new(unit_code(UNIT_DEGREE), slug("degree")?, "Degree", Quantity::Angle, 1_000, 0)?,
     ])
 }
 
-/// The sections a workshop files its records under: what it buys by the sheet, by the metre, what it
-/// mounts, and what it makes (`nomenclature.md` §4.2).
+/// The sections a workshop files its records under: what it buys by the sheet, by the metre, the
+/// profiles it cuts, the tools it mounts on a machine, and what it makes (`nomenclature.md` §4.2).
 fn folders() -> Result<FolderRegistry, CatalogError> {
     FolderRegistry::new([
         Folder::new(folder_code(MATERIALS), slug("materials")?, "Materials")?,
-        Folder::new(folder_code(PROFILES), slug("profiles")?, "Profiles and cutters")?,
+        Folder::new(folder_code(PROFILES), slug("profiles")?, "Profiles")?,
         Folder::new(folder_code(BANDING_FOLDER), slug("banding")?, "Banding")?,
         Folder::new(folder_code(COMPONENTS), slug("components")?, "Components")?,
         Folder::new(folder_code(ASSEMBLIES), slug("assemblies")?, "Assemblies")?,
+        // The tools are a section of their own: a drill, a bit and a blade are filed nowhere else, and
+        // a factory's own directory lists them the same way.
+        Folder::new(folder_code(TOOLS), slug("tools")?, "Tools")?,
     ])
 }
 
@@ -648,6 +736,7 @@ fn kinds() -> Result<KindRegistry, CatalogError> {
         assembly_kind()?,
         saw_kind()?,
         router_kind()?,
+        drill_kind()?,
         bar_kind()?,
         fastener_kind()?,
     ])
@@ -761,6 +850,22 @@ fn router_kind() -> Result<Kind, CatalogError> {
     Ok(row.with_sets([slug("bit")?, slug("price")?, slug("purchase")?]))
 }
 
+/// A drill: a tool that bores along its own axis, its point angle the cone at the end of a blind bore.
+///
+/// The class is a trait like the blade's and the bit's, so a drill is never asked the width of a slot
+/// and a blind bore's cone is made from a number a workshop chose (`docs/domain/technology.md` §4).
+fn drill_kind() -> Result<Kind, CatalogError> {
+    let row = Kind::new(
+        kind_code(DRILL_KIND_CODE),
+        slug("drill")?,
+        "Drill",
+        [],
+        [],
+        [Trait::Drill, Trait::Piece, Trait::Bought, Trait::PricePiece],
+    )?;
+    Ok(row.with_sets([slug("drill")?, slug("price")?, slug("purchase")?]))
+}
+
 /// A fastener: a screw, a dowel or a connector the shop buys by the piece.
 ///
 /// The kind's schema asks for the layout rule's *name* and never its numbers, so one record serves a
@@ -823,6 +928,12 @@ pub fn default_catalogue() -> Result<Catalogue, CatalogError> {
         .saw(201, "4 mm kerf blade", millimetres(4), millimetres(30))
         .router(202, "6 mm straight bit", millimetres(6), millimetres(18))
         .router(203, "3 mm straight bit", millimetres(3), millimetres(12))
+        // A factory drills its own way with the bits it owns: the three finished sizes and the Ø7 a
+        // through bore is marked with, all at the common 118° point a shop grinds to.
+        .drill(204, "Ø3 twist drill", millimetres(3), millimetres(33), degrees(118))
+        .drill(205, "Ø5 twist drill", millimetres(5), millimetres(52), degrees(118))
+        .drill(206, "Ø7 through drill", millimetres(7), millimetres(70), degrees(118))
+        .drill(207, "Ø8 twist drill", millimetres(8), millimetres(75), degrees(118))
         .currency(Currency::new("RUB", 100).ok())
         .catalogue()
         .and_then(|directory| directory.with_rules(default_rules()?))
@@ -986,13 +1097,28 @@ mod tests {
     fn the_folder_tree_lists_the_sections_the_shop_looks_through() {
         let directory = default_catalogue().expect("the starter package");
         let labels: Vec<&str> = directory.folders().iter().map(Folder::label).collect();
-        assert_eq!(labels, ["Materials", "Profiles and cutters", "Banding", "Components", "Assemblies"]);
+        assert_eq!(
+            labels,
+            ["Materials", "Profiles", "Banding", "Components", "Assemblies", "Tools"],
+            "the tools are a section of their own, and the profiles keep the one they had"
+        );
         for folder in directory.folders().iter() {
             assert_eq!(folder.parent(), None, "the sections are roots; a workshop files under them");
         }
-        let board = ItemId::new(STARTER_PACKAGE, 1).expect("an item id");
-        let filed = directory.item(board).and_then(NomenclatureItem::folder).expect("a filed board");
-        assert_eq!(directory.folders().get(filed).map(Folder::label), Some("Materials"));
+        let filed_in = |serial: u32| {
+            let id = ItemId::new(STARTER_PACKAGE, serial).expect("an item id");
+            directory
+                .item(id)
+                .and_then(NomenclatureItem::folder)
+                .and_then(|folder| directory.folders().get(folder))
+                .map(Folder::label)
+        };
+        assert_eq!(filed_in(1), Some("Materials"), "a board is filed where it is bought");
+        assert_eq!(filed_in(103), Some("Profiles"), "a cornice is a profile and not a cutter");
+        assert_eq!(filed_in(104), Some("Profiles"), "the hanging pipe is a profile too");
+        assert_eq!(filed_in(201), Some("Tools"), "a blade is a tool");
+        assert_eq!(filed_in(202), Some("Tools"), "a bit is a tool");
+        assert_eq!(filed_in(204), Some("Tools"), "a drill is a tool");
     }
 
     #[test]
@@ -1176,13 +1302,48 @@ mod tests {
             "the park's own blade is the one sawn pass of a back-sheet kerf"
         );
 
-        assert_eq!(directory.tools().count(), 3, "one blade and the two straight bits");
+        assert_eq!(directory.tools().count(), 7, "one blade, the two straight bits and four drills");
         let bit = ItemId::new(STARTER_PACKAGE, 202).expect("an item id");
         assert_eq!(directory.tool(bit).expect("the 6 mm bit").radius(), Some(Length::from_micrometres(3_000)));
         assert!(
             directory.board(blade).is_none() && directory.profile(blade).is_none(),
-            "a tool is neither a board nor a profile, although it sits in the cutters' folder"
+            "a tool is neither a board nor a profile, and it is filed under Tools"
         );
+    }
+
+    #[test]
+    fn the_starter_ships_drills_whose_point_angle_ends_a_blind_bore() {
+        let directory = default_catalogue().expect("the starter package");
+        let seven = ItemId::new(STARTER_PACKAGE, 206).expect("an item id");
+        let drill = directory.drill(seven).expect("the Ø7 through drill");
+        assert_eq!(drill.class, crate::view::ToolClass::Drill, "a drill is a class of tool");
+        assert_eq!(drill.diameter, Some(millimetres(7)));
+        assert_eq!(drill.cutting_length, Some(millimetres(70)), "a through drill reaches further than a board");
+        assert_eq!(drill.point_angle, Some(degrees(118)), "118°, the point a shop grinds to");
+        assert_eq!(drill.cut_width(), None, "a bore's width is the operation's number, not the drill's");
+        assert_eq!(drill.radius(), None, "a drill follows no outline, so it has no corner radius");
+        assert_eq!(drill.kerf, None, "a drill states no kerf");
+
+        assert_eq!(directory.drills().count(), 4, "Ø3, Ø5, Ø7 and Ø8");
+        let five = directory.drill_for(millimetres(5)).expect("the park has a Ø5 drill");
+        assert_eq!(five.id, ItemId::new(STARTER_PACKAGE, 205).expect("an id"));
+        let refusal = directory.drill_for(millimetres(6)).expect_err("no drill of Ø6 in the park");
+        assert!(refusal.to_string().contains("6 mm"), "the sentence names the diameter asked for: {refusal}");
+        assert!(
+            directory.drill(ItemId::new(STARTER_PACKAGE, 202).expect("an item id")).is_none(),
+            "a bit is not a drill"
+        );
+    }
+
+    #[test]
+    fn a_drill_whose_point_angle_is_outside_its_range_is_refused_with_the_field_named() {
+        let refused = Starter::new()
+            .drill(1, "Steep drill", millimetres(5), millimetres(40), degrees(200))
+            .catalogue()
+            .expect_err("200° is past a flat point");
+        let sentence = refused.to_string();
+        assert!(sentence.contains("point-angle"), "the sentence names the field: {sentence}");
+        assert!(sentence.contains("180000"), "and the range it left, in the unit's base: {sentence}");
     }
 
     #[test]
