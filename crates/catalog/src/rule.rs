@@ -587,29 +587,53 @@ impl RuleValue {
     }
 }
 
+/// How a pattern places its positions: from the near edge, or one at each end of the span.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PatternAlign {
+    /// The row starts at the setback and walks along the span by the pitch.
+    Start,
+    /// One position at each end: the setback from the near edge and the least corner from the far.
+    Ends,
+}
+
 /// A fastener pattern: the row a shop drills, described instead of enumerated.
 ///
 /// The positions follow from the panel's own span, so the table says how the row is built and the
 /// panel says how long it is. `setback` is the distance from the panel's edge to the first position,
 /// `pitch` the distance between two, and `min_corner` the least distance the last one keeps from the
-/// far edge.
+/// far edge. A row from both ends has no pitch of its own: its two ends are the two positions, and
+/// `pitch` is zero.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Pattern {
     pitch: Length,
     setback: Length,
     min_corner: Length,
     count: PatternCount,
+    align: PatternAlign,
 }
 
 impl Pattern {
-    /// A pattern, before the table checks it.
+    /// A pattern that walks from the near edge, before the table checks it.
     pub const fn new(pitch: Length, setback: Length, min_corner: Length, count: PatternCount) -> Self {
-        Self { pitch, setback, min_corner, count }
+        Self { pitch, setback, min_corner, count, align: PatternAlign::Start }
+    }
+
+    /// A pattern with one position at each end of the span.
+    ///
+    /// The row is two positions today: `setback` from the near edge and the least corner from the
+    /// far one. A pitch is not part of it, so the table writes zero (ADR 0260 anticipated the field).
+    pub const fn from_ends(setback: Length, min_corner: Length, count: PatternCount) -> Self {
+        Self { pitch: Length::ZERO, setback, min_corner, count, align: PatternAlign::Ends }
     }
 
     /// The distance from the first position to the second.
     pub const fn pitch(&self) -> Length {
         self.pitch
+    }
+
+    /// How the row places its positions.
+    pub const fn align(&self) -> PatternAlign {
+        self.align
     }
 
     /// The distance from the panel's edge to the first position.
@@ -635,7 +659,20 @@ impl Pattern {
     pub fn positions(&self, span: Length) -> Vec<Length> {
         let pitch = self.pitch.micrometres();
         let setback = self.setback.micrometres();
-        if pitch <= 0 || setback < 0 {
+        if setback < 0 {
+            return Vec::new();
+        }
+        if self.align == PatternAlign::Ends {
+            let PatternCount::Fixed(2) = self.count else {
+                return Vec::new();
+            };
+            let far = span.micrometres().saturating_sub(self.min_corner.micrometres());
+            if far <= setback {
+                return Vec::new();
+            }
+            return vec![Length::from_micrometres(setback), Length::from_micrometres(far)];
+        }
+        if pitch <= 0 {
             return Vec::new();
         }
         let far = span.micrometres().saturating_sub(self.min_corner.micrometres());
@@ -660,9 +697,6 @@ impl Pattern {
 
     /// Refuses a pattern a workshop could not drill.
     fn check(&self) -> Result<(), String> {
-        if self.pitch <= Length::ZERO {
-            return Err("the pitch has to be longer than zero".to_owned());
-        }
         if self.setback < Length::ZERO {
             return Err("the setback cannot be behind the edge".to_owned());
         }
@@ -675,8 +709,20 @@ impl Pattern {
                 self.setback, self.min_corner
             ));
         }
-        if let PatternCount::Fixed(0) = self.count {
-            return Err("a counted row has to have at least one position".to_owned());
+        match self.align {
+            PatternAlign::Start => {
+                if self.pitch <= Length::ZERO {
+                    return Err("the pitch has to be longer than zero".to_owned());
+                }
+                if let PatternCount::Fixed(0) = self.count {
+                    return Err("a counted row has to have at least one position".to_owned());
+                }
+            }
+            PatternAlign::Ends => {
+                if !matches!(self.count, PatternCount::Fixed(2)) {
+                    return Err("a row from both ends has to name two positions".to_owned());
+                }
+            }
         }
         Ok(())
     }
@@ -1253,6 +1299,26 @@ mod tests {
         assert_eq!(positions.last(), Some(&677), "and stops before the far corner");
         assert_eq!(positions.len(), 21, "37 + 20 x 32 mm");
         assert!(positions.windows(2).all(|pair| pair[1] - pair[0] == 32), "one pitch apart");
+    }
+
+    #[test]
+    fn a_row_from_both_ends_places_one_position_at_each_setback() {
+        let pattern = Pattern::from_ends(millimetres(37), millimetres(37), PatternCount::Fixed(2));
+        let positions: Vec<i64> =
+            pattern.positions(millimetres(500)).into_iter().map(|position| position.micrometres() / 1_000).collect();
+        assert_eq!(positions, vec![37, 463], "37 mm from each end of a 500 mm edge");
+        assert_eq!(pattern.pitch(), Length::ZERO, "a two-end row has no pitch of its own");
+        assert_eq!(pattern.align(), PatternAlign::Ends);
+        assert!(pattern.positions(millimetres(74)).is_empty(), "two positions at the same millimetre are one hole");
+        assert_eq!(
+            Pattern::from_ends(millimetres(37), millimetres(37), PatternCount::Fixed(2)).check(),
+            Ok(()),
+            "two positions from both ends are a row a shop can drill"
+        );
+        assert!(
+            Pattern::from_ends(millimetres(37), millimetres(37), PatternCount::Fit).check().is_err(),
+            "a fitted row has no pair of ends to put two positions on"
+        );
     }
 
     #[test]

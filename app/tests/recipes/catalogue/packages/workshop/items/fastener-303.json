@@ -1,7 +1,7 @@
 {
   "id": "1-303",
   "kind": "fastener",
-  "name": "Confirmat 7 x 50",
+  "name": "Конфирмат 7.0x50",
   "slug": "fastener-303",
   "folder": "components",
   "unit": "piece",
@@ -13,16 +13,27 @@
     },
     "layout-rule": {
       "type": "text",
-      "value": "side-panel-pattern"
+      "value": "edge-offset"
     },
     "length": {
       "type": "length",
       "value": 50000
+    },
+    "price": {
+      "type": "money",
+      "value": {
+        "minor": 55,
+        "currency": {
+          "code": "RUB",
+          "minor_scale": 100
+        },
+        "source": "typed"
+      }
     }
   },
   "external": [],
   "part": {
     "path": "parts/confirmat-7x50.z3l",
-    "hash": "1e13b3ce7ecb2c1aa4e4065e02116aa88140990b8532d320317cbd64ab35e369"
+    "hash": "4a232ef1dd40614f609a352aaa53869936e44e3118299aa705d9656aad23aa5c"
   }
 }

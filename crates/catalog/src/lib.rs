@@ -74,8 +74,8 @@ pub use property::{
 };
 pub use rule::{
     AxisDomain, AxisKey, AxisType, AxisValue, FieldType, MAX_AXES, MAX_AXIS_POSITIONS, MAX_AXIS_VALUES, MAX_CELLS,
-    MAX_FIELDS, MAX_POSITIONS, Pattern, PatternCount, RuleAxis, RuleCell, RuleFamily, RuleField, RuleOwner,
-    RuleRegistry, RuleTable, RuleTableParts, RuleValue,
+    MAX_FIELDS, MAX_POSITIONS, Pattern, PatternAlign, PatternCount, RuleAxis, RuleCell, RuleFamily, RuleField,
+    RuleOwner, RuleRegistry, RuleTable, RuleTableParts, RuleValue,
 };
 pub use select::{DEFAULT_SLUG, Selection, Slot, SlotId, Step};
 pub use set::{MAX_SET_ENTRIES, Set, SetCode, SetEntry, SetRegistry};

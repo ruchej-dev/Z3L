@@ -25,8 +25,8 @@ use catalog::{
 };
 use geom::{DQuat, DVec3};
 use model::{
-    Constructive, Container, DrillingSpec, Extrude, Feature, Geometry, Id, ItemId, Path as ContourPath, Placement,
-    Primitive, Project,
+    Boolean, BooleanOp, BooleanTool, Bore, BoreDepth, Constructive, Container, DrillingSpec, Extrude, Feature,
+    Geometry, Id, ItemId, Path as ContourPath, Placement, Primitive, Project, ToolBody,
 };
 use project::SceneFile;
 use units::Length;
@@ -152,29 +152,96 @@ fn boxed(width_um: i64, depth_um: i64, height_um: i64) -> Geometry {
     Geometry::Constructive(Constructive::new(path, Vec::new(), vec![feature]).expect("a box body"))
 }
 
-/// One round body: a cylinder of `diameter x height` standing on the local `z = 0`.
-fn cylinder(diameter_um: i64, height_um: i64) -> Geometry {
-    let radius = um(diameter_um / 2);
-    Geometry::Primitive(Primitive::cone(radius, radius, um(height_um), 24).expect("a cylinder"))
+/// The line a part document carries: the response bore backwards, the main one forwards, and the
+/// line's own length (U131).
+struct Line {
+    /// The response bore, in the panel the line starts in: it runs backwards from the mouth.
+    response: Option<Bore>,
+    /// The main bore, in the panel behind the first one the axis crosses: it runs forwards.
+    main: Option<Bore>,
+    /// How long the line is drawn, in the model's own frame.
+    length: Length,
 }
 
-/// The part document of one record: a body and, when it drills, the line its model carries.
+impl Line {
+    /// A line whose main bore is the only one, as a cup bore is.
+    fn main(diameter: Length, depth: Length, length: Length) -> Self {
+        Self { response: None, main: Some(Bore::new(diameter, BoreDepth::Blind(depth)).expect("a main bore")), length }
+    }
+
+    /// A joint that has both bores: the response in the panel the line starts in, the main behind it.
+    fn both(response: Bore, main: Bore, length: Length) -> Self {
+        Self { response: Some(response), main: Some(main), length }
+    }
+}
+
+/// The turn that makes a part's local `+Z` run out of the board and its body into it.
+fn turn() -> Placement {
+    Placement::new(DVec3::ZERO, DQuat::from_rotation_x(std::f64::consts::PI)).expect("a turn")
+}
+
+/// The same turn at `z` along the part's frame.
+fn at_z(z: f64, turn: Placement) -> Placement {
+    Placement::new(DVec3::new(0.0, 0.0, z), turn.rotation()).expect("a part placement")
+}
+
+/// One named body of a part document.
+fn body(name: &str, placement: Placement, geometry: Geometry) -> (String, Placement, Geometry) {
+    (name.to_owned(), placement, geometry)
+}
+
+/// The confirmat's head: Ø9.9 x 3.5 with a hexagonal socket cut from its face.
+fn confirmat_head() -> Geometry {
+    let mut head = Primitive::cone(um(4_950), um(4_950), um(3_500), 32).expect("a head");
+    let socket = Primitive::cone(um(2_309), um(2_309), um(2_500), 6).expect("a hex socket");
+    let tool = BooleanTool::new("Socket", ToolBody::Primitive(socket), Placement::IDENTITY).expect("a socket cutter");
+    head.push_boolean(Boolean::new(BooleanOp::Difference, tool)).expect("the socket cuts the head");
+    Geometry::Primitive(head)
+}
+
+/// The confirmat as primitives: a head, a neck and a threaded shank of fourteen cones.
 ///
-/// The body and the line both run along the local `-Z`, so a placement whose `+Z` is the face normal
-/// puts the fastener into the board it hangs on — the direction the armed insertion gives it.
-fn part(name: &str, body: Geometry, line: Option<model::Bore>) -> Project {
+/// The sketch's coarse thread is not a helix here: the user asked for the shape without the spiral,
+/// and a cone is what the document's primitive vocabulary has (ADR 0138). The outer diameter is 6.8,
+/// the core 4, the pitch 3 and the threaded length 42, so the fourteen cones run from z = -6 to
+/// z = -48 behind the 6 mm head and neck. The flat tip is the last cone's Ø4 face.
+fn confirmat_bodies() -> Vec<(String, Placement, Geometry)> {
+    let turn = turn();
+    let mut bodies = vec![body("Head", turn, confirmat_head())];
+    bodies.push(body(
+        "Neck",
+        at_z(-3.5, turn),
+        Geometry::Primitive(Primitive::cone(um(4_950), um(3_400), um(2_500), 32).expect("a neck")),
+    ));
+    for step in 0..14 {
+        let z = -6.0 - f64::from(step) * 3.0;
+        bodies.push(body(
+            &format!("Thread {}", step + 1),
+            at_z(z, turn),
+            Geometry::Primitive(Primitive::cone(um(3_400), um(2_000), um(3_000), 24).expect("a thread")),
+        ));
+    }
+    bodies
+}
+
+/// The part document of one record: its bodies and, when it drills, the line its model carries.
+///
+/// The bodies and the line both run along the local `-Z`, so a placement whose `+Z` is the face
+/// normal puts the fastener into the board it hangs on — the direction the armed insertion gives it.
+fn part(name: &str, bodies: Vec<(String, Placement, Geometry)>, line: Option<Line>) -> Project {
     let root = Container::new(node(1), name, Placement::IDENTITY, Vec::new());
     let mut project = Project::new(root).expect("a part document");
     let root_id = project.root().id();
-    let turn = Placement::new(DVec3::ZERO, DQuat::from_rotation_x(std::f64::consts::PI)).expect("a turn");
-    project.add_object(root_id, "Body", turn, body).expect("a body");
-    if let Some(near) = line {
+    for (object, placement, geometry) in bodies {
+        project.add_object(root_id, object, placement, geometry).expect("a body");
+    }
+    if let Some(Line { response, main, length }) = line {
         project
             .add_drilling(
                 root_id,
                 "Drill",
-                turn,
-                DrillingSpec::new(Some(near), None, mm(30), true).expect("a line spec"),
+                turn(),
+                DrillingSpec::new(response, main, length, true).expect("a line spec"),
             )
             .expect("a line of drilling");
     }
@@ -182,8 +249,14 @@ fn part(name: &str, body: Geometry, line: Option<model::Bore>) -> Project {
 }
 
 /// One part document written into the package, with the reference a record stores.
-fn write_part(parts: &Path, file: &str, name: &str, body: Geometry, line: Option<model::Bore>) -> PartRef {
-    let bytes = SceneFile::new(part(name, body, line)).to_bytes().expect("a part document serializes");
+fn write_part(
+    parts: &Path,
+    file: &str,
+    name: &str,
+    bodies: Vec<(String, Placement, Geometry)>,
+    line: Option<Line>,
+) -> PartRef {
+    let bytes = SceneFile::new(part(name, bodies, line)).to_bytes().expect("a part document serializes");
     fs::write(parts.join(file), &bytes).expect("the part document is written");
     let path = PartPath::new(format!("parts/{file}")).expect("a path inside the package");
     PartRef::new(path, ContentHash::of_bytes(&bytes), None)
@@ -212,6 +285,29 @@ const SYSTEM_32: &str = r#"{
 }
 "#;
 
+/// The shop's two-fastener rule: 37 mm from each end of the edge, with no pitch of its own.
+const EDGE_OFFSET: &str = r#"{
+  "version": 1,
+  "id": "edge-offset",
+  "rule": "edge-offset",
+  "label": "Two fasteners, 37 mm from each end",
+  "family": "fastener",
+  "owner": { "kind": "standard" },
+  "axes": [{ "kind": "steps", "key": "thickness", "type": "length", "min": 16000, "max": 22000, "step": 2000 }],
+  "result": [
+    { "key": "pattern", "type": "positions", "required": true },
+    { "key": "min-wall", "type": "length", "required": true },
+    { "key": "engagement", "type": "length", "required": true }
+  ],
+  "cells": [
+    { "keys": [16000], "result": { "pattern": { "pitch": 0, "setback": 37000, "min_corner": 37000, "count": { "kind": "fixed", "count": 2 }, "align": "ends" }, "min-wall": 4000, "engagement": 12000 } },
+    { "keys": [18000], "result": { "pattern": { "pitch": 0, "setback": 37000, "min_corner": 37000, "count": { "kind": "fixed", "count": 2 }, "align": "ends" }, "min-wall": 4000, "engagement": 12000 } },
+    { "keys": [20000], "result": { "pattern": { "pitch": 0, "setback": 37000, "min_corner": 37000, "count": { "kind": "fixed", "count": 2 }, "align": "ends" }, "min-wall": 4000, "engagement": 12000 } },
+    { "keys": [22000], "result": { "pattern": { "pitch": 0, "setback": 37000, "min_corner": 37000, "count": { "kind": "fixed", "count": 2 }, "align": "ends" }, "min-wall": 4000, "engagement": 12000 } }
+  ]
+}
+"#;
+
 /// The base this test writes: the directory root of `app/tests/recipes/catalogue`.
 fn base() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests").join("recipes").join("catalogue")
@@ -233,6 +329,14 @@ fn the_recipe_catalogue_is_a_directory_this_build_reads() {
         parts += 1;
     }
     assert_eq!(parts, 4, "four records carry a model");
+
+    // The confirmat names the shop's two-fastener rule, and the row it derives is one position at
+    // each end: 37 mm from the near edge and 37 mm from the far one, on a 500 mm joint.
+    let confirmat = catalogue.item(item(303)).expect("the confirmat record");
+    assert_eq!(catalogue.text(confirmat, "layout-rule"), Some("edge-offset"));
+    let positions = catalogue.fastener_positions(item(303), mm(18), mm(500)).expect("the edge rule answers");
+    let positions: Vec<i64> = positions.iter().map(|position| position.micrometres() / 1_000).collect();
+    assert_eq!(positions, vec![37, 463], "one fastener at each 37 mm setback");
 }
 
 /// The standards file beside the base is one this build reads, with the factory's two blanks.
@@ -248,6 +352,11 @@ fn the_recipe_standards_file_is_one_this_build_reads() {
     for blank in blanks {
         blank.bores().expect("the factory's numbers are ones the document drills with");
     }
+    let (near, far) = blanks[1].bores().expect("the confirmat's two bores");
+    assert_eq!(near.map(Bore::diameter), Some(mm(7)), "the response in the face is Ø7");
+    assert_eq!(near.and_then(|bore| bore.depth().blind()), Some(mm(14)), "and 14 mm deep");
+    assert_eq!(far.map(Bore::diameter), Some(mm(5)), "the main in the end is Ø5");
+    assert_eq!(far.and_then(|bore| bore.depth().blind()), Some(mm(30)), "and 30 mm deep");
 }
 
 #[test]
@@ -275,7 +384,7 @@ fn regenerate_the_recipe_catalogue() {
         name: "Wardrobe recipe workshop".to_owned(),
         package_version: 1,
         requires: Vec::new(),
-        rules: vec!["system-32-side".to_owned()],
+        rules: vec!["system-32-side".to_owned(), "edge-offset".to_owned()],
     };
     fs::write(
         package.join("manifest.json"),
@@ -285,6 +394,7 @@ fn regenerate_the_recipe_catalogue() {
     let registry_text = format!("{}\n", serde_json::to_string_pretty(&registry()).expect("a registry"));
     fs::write(package.join("registry.json"), &registry_text).expect("the registry is written");
     fs::write(rules_dir.join("system-32-side.json"), SYSTEM_32).expect("the rule is written");
+    fs::write(rules_dir.join("edge-offset.json"), EDGE_OFFSET).expect("the edge rule is written");
 
     // The registries the records are read through, built exactly as the reader builds them.
     let rows = serde_json::from_str::<RegistryWire>(&registry_text)
@@ -306,18 +416,34 @@ fn regenerate_the_recipe_catalogue() {
         &parts_dir,
         "confirmat-7x50.z3l",
         "Confirmat",
-        cylinder(7_000, 50_000),
-        Some(model::Bore::through(mm(7)).expect("a through bore")),
+        confirmat_bodies(),
+        Some(Line::both(
+            Bore::new(mm(7), BoreDepth::Blind(mm(14))).expect("the response bore"),
+            Bore::new(mm(5), BoreDepth::Blind(mm(30))).expect("the main bore"),
+            mm(30),
+        )),
     );
     let hinge = write_part(
         &parts_dir,
         "hinge-35.z3l",
         "Hinge 35",
-        boxed(35_000, 35_000, 13_000),
-        Some(model::Bore::new(mm(35), model::BoreDepth::Blind(mm(13))).expect("a cup bore")),
+        vec![body("Body", turn(), boxed(35_000, 35_000, 13_000))],
+        Some(Line::main(mm(35), mm(13), mm(13))),
     );
-    let runner = write_part(&parts_dir, "runner-450.z3l", "Runner 450", boxed(450_000, 45_000, 12_000), None);
-    let handle = write_part(&parts_dir, "handle-128.z3l", "Handle 128", boxed(128_000, 12_000, 10_000), None);
+    let runner = write_part(
+        &parts_dir,
+        "runner-450.z3l",
+        "Runner 450",
+        vec![body("Body", turn(), boxed(450_000, 45_000, 12_000))],
+        None,
+    );
+    let handle = write_part(
+        &parts_dir,
+        "handle-128.z3l",
+        "Handle 128",
+        vec![body("Body", turn(), boxed(128_000, 12_000, 10_000))],
+        None,
+    );
 
     // The records: the four the wardrobe recipe names keep their ids, so the recipe and its scenarios
     // stay the same; the rest stock one record of every kind the base declares.
@@ -507,14 +633,21 @@ fn regenerate_the_recipe_catalogue() {
         record(
             303,
             "fastener",
-            "Confirmat 7 x 50",
+            "Конфирмат 7.0x50",
             "fastener-303",
             "components",
             "piece",
             vec![
                 ("length", PropertyValue::Length(mm(50))),
                 ("diameter", PropertyValue::Length(mm(7))),
-                ("layout-rule", PropertyValue::Text("side-panel-pattern".to_owned())),
+                ("layout-rule", PropertyValue::Text("edge-offset".to_owned())),
+                (
+                    "price",
+                    PropertyValue::Money(catalog::Price::typed(
+                        catalog::Money::from_minor(55),
+                        catalog::Currency::new("RUB", 100).expect("the shop's money"),
+                    )),
+                ),
             ],
         )
         .with_part(confirmat),

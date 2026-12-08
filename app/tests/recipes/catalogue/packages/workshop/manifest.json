@@ -5,6 +5,7 @@
   "package_version": 2,
   "requires": [],
   "rules": [
-    "system-32-side"
+    "system-32-side",
+    "edge-offset"
   ]
 }
