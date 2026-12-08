@@ -64,6 +64,8 @@ pub enum ToolParam {
     FarDiameter,
     /// The blind depth of the far bore.
     FarDepth,
+    /// How long the drilling line is drawn, in millimetres from the position point (U131).
+    LineLength,
 }
 
 /// One row of the card: a name, a number and the range the shared field keeps it inside.

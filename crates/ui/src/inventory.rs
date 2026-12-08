@@ -650,6 +650,24 @@ pub const ROWS: &[Row] = &[
         applies: Applies::Context(ActsOn::Drilling),
         icon: None,
     },
+    // K3's two buttons of the common panel: «Сверлить» applies the machining of the lines a person
+    // selected — or of the whole open piece when nothing is selected — and «Удалить сверловку» takes
+    // it away and leaves every line standing (U131). Their place is the ribbon's machining group and
+    // is not drawn yet, so the API is their only home until it is (`plan/debt.md` `[ui]`).
+    Row {
+        id: "drilling.apply",
+        label: Message::CmdApplyDrilling,
+        places: &[Place::Api],
+        applies: Applies::Always,
+        icon: None,
+    },
+    Row {
+        id: "drilling.remove",
+        label: Message::CmdRemoveDrilling,
+        places: &[Place::Api],
+        applies: Applies::Always,
+        icon: None,
+    },
     // The factory's blank on the same card: one click writes the preset's numbers, its through flags
     // and the label it came from, as one undo entry (O38).
     Row {

@@ -605,7 +605,8 @@ mod tests {
 
     /// A part document holding one drilling line at `at`, with the bores it states.
     fn part_with_line(at: Placement, near: Option<Bore>, far: Option<Bore>) -> Project {
-        let segment = model::DrillingSegment::new(Id::new(3).expect("id"), "Line", at, near, far).expect("a line");
+        let spec = model::DrillingSpec::new(near, far, millimetres(30), true).expect("a line spec");
+        let segment = model::DrillingSegment::new(Id::new(3).expect("id"), "Line", at, spec).expect("a line");
         let root = Container::new(Id::new(1).expect("id"), "Part", Placement::IDENTITY, vec![segment.into()]);
         Project::new(root).expect("a part document")
     }

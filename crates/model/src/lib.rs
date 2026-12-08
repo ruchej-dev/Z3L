@@ -65,7 +65,9 @@ pub use contour::{
 pub use contour_edit::{ContourEditError, CornerMove, PathCorner};
 pub use contour_frames::{ArcFrame, CircleFrame, PolygonFrame, RectangleFrame};
 pub use decor::{DecorMapping, DecorMappingError, MAX_DECOR_EXTENT, Turns};
-pub use drilling::{Bore, BoreDepth, DrillingError, DrillingSegment, MAX_BORE_DEPTH, MAX_BORE_DIAMETER};
+pub use drilling::{
+    Bore, BoreDepth, DrillingError, DrillingSegment, DrillingSpec, MAX_BORE_DEPTH, MAX_BORE_DIAMETER, MAX_LINE_LENGTH,
+};
 pub use footprint::{Footprint, FootprintError};
 pub use frame::{Anchored, FrameAnchor, FrameError, Rebased, rebase_origin_at};
 pub use ids::{ContourSegmentId, EdgeId, Id, ItemId, ItemIdError, MachiningId, MaterialRef, Revision, VertexId};

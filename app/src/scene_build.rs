@@ -389,8 +389,13 @@ pub fn confirmat_session() -> Session {
             id(1).expect("id"),
             "Confirmat",
             mouth,
-            Some(model::Bore::new(mm(7), model::BoreDepth::Blind(mm(14))).expect("a bore")),
-            Some(model::Bore::new(mm(5), model::BoreDepth::Blind(mm(30))).expect("a bore")),
+            model::DrillingSpec::new(
+                Some(model::Bore::new(mm(7), model::BoreDepth::Blind(mm(14))).expect("a bore")),
+                Some(model::Bore::new(mm(5), model::BoreDepth::Blind(mm(30))).expect("a bore")),
+                mm(30),
+                true,
+            )
+            .expect("a line spec"),
         )
         .expect("the confirmat's line");
     Session::with_directory(project, default_catalog().expect("the sample catalogue"))
@@ -838,8 +843,8 @@ impl<'a> Evaluation<'a> {
             Node::Panel(panel) => self.collect_panel(panel, parent)?,
             Node::Object(object) => self.collect_object(object, parent)?,
             Node::Instance(instance) => self.collect_instance(instance, parent)?,
-            // A drilling draws no body: the bores it derives are the panels' own (K10) and the
-            // segment itself is drawn by the shell's own gizmo, like a camera or a light.
+            // A drilling draws no body and no line of its own here: its picture is the shell's overlay,
+            // drawn over the model because a bore lies inside the material by definition (U131).
             Node::Camera(_) | Node::Light(_) | Node::Drilling(_) => Bounds::empty(),
         })
     }

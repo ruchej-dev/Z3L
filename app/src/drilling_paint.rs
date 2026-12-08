@@ -45,10 +45,16 @@ const BORE_FILL_ALPHA: u8 = 96;
 /// One drilling of the document as the viewport draws it, in world millimetres.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct DrillingShape {
+    /// The node the picture belongs to, which a click on the line selects.
+    pub(crate) id: model::Id,
     /// The position point: the mouth of the near bore.
     pub(crate) origin: DVec3,
     /// The unit axis the bores run along.
     pub(crate) axis: DVec3,
+    /// How long the line is drawn: the segment's own length.
+    pub(crate) length_mm: f64,
+    /// Whether the machining is applied: off draws the line and no cylinder.
+    pub(crate) drilled: bool,
     /// The bores the axis really drills, in the order it crosses the panels.
     pub(crate) bores: Vec<BoreShape>,
 }
@@ -96,29 +102,70 @@ impl BoreShape {
 
 /// Every authored drilling of the session's document, in the world, ready to paint.
 ///
-/// A segment whose axis crosses no panel keeps its line and its dot and draws no cylinder: the
-/// document refused nothing here, the panels simply moved, and a segment that vanished from the
-/// viewport would be one a person cannot find again. A segment a person hid draws nothing at all —
-/// its picture is the segment's, and the frame hides what the tree hides.
+/// Only the segments whose machining is applied are pictured: a line a maker removed exists as its
+/// own segment and draws no cylinder, which is the state K3's «Удалить сверловку» leaves. A segment
+/// whose axis crosses no panel keeps its line and draws no cylinder either — the document refused
+/// nothing there, the panels simply moved. A segment a person hid draws nothing at all: its picture is
+/// the segment's, and the frame hides what the tree hides.
 pub(crate) fn shapes_of(session: &Session, flags: &ViewFlags) -> Vec<DrillingShape> {
     let project = session.project();
     project
         .drillings()
         .into_iter()
         .filter(|at| !flags.hides(project, at.id()))
-        .map(|at| DrillingShape {
-            origin: at.origin(),
-            axis: at.axis(),
-            bores: engine::drilled_holes(project, session.catalogue(), at.id())
-                .iter()
-                .map(BoreShape::of)
-                .filter(|bore| bore.is_drawable())
-                .collect(),
+        .filter_map(|at| {
+            let line = project.drilling(at.id())?;
+            Some(DrillingShape {
+                id: at.id(),
+                origin: at.origin(),
+                axis: at.axis(),
+                length_mm: line.length().millimetres_f64(),
+                drilled: line.drilled(),
+                bores: if line.drilled() {
+                    engine::drilled_holes(project, session.catalogue(), at.id())
+                        .iter()
+                        .map(BoreShape::of)
+                        .filter(|bore| bore.is_drawable())
+                        .collect()
+                } else {
+                    Vec::new()
+                },
+            })
         })
         .collect()
 }
 
-/// Paints every drilling of the frame: its axis, its position point and a cylinder per bore.
+/// The node an overlay line under `pointer` names, when the hand is on one.
+///
+/// A drilling has no body to ray-pick and its line lies inside the material, so the picture is the
+/// target: the pointer is measured against the projected line at the radius a line chain is picked at
+/// and the nearest one answers (U131). This is what lets a maker select a line and move it.
+pub(crate) fn pick(
+    shapes: &[DrillingShape],
+    camera: Camera,
+    rect: Rect,
+    pointer: eframe::egui::Pos2,
+) -> Option<model::Id> {
+    let mut best: Option<(f32, model::Id)> = None;
+    for shape in shapes {
+        let (Some(from), Some(to)) =
+            (screen_point(camera, rect, shape.origin), screen_point(camera, rect, shape.axis_end()))
+        else {
+            continue;
+        };
+        let Some(distance) = crate::gizmo_math::distance_to_segment(pointer, from, to) else {
+            continue;
+        };
+        let reach = scene::LINE_PICK_RADIUS_POINTS as f32;
+        if distance <= reach && best.is_none_or(|(closest, _)| distance < closest) {
+            best = Some((distance, shape.id));
+        }
+    }
+    best.map(|(_, id)| id)
+}
+
+/// Paints every drilling of the frame: its line, its position point and, when the machining is
+/// applied, a cylinder per bore.
 pub(crate) fn paint(ui: &Ui, rect: Rect, camera: Camera, shapes: &[DrillingShape]) {
     if shapes.is_empty() {
         return;
@@ -254,8 +301,11 @@ mod tests {
         // rings and four walls — the shape a person reads as the cylinder the prior art draws.
         let origin = DVec3::new(0.0, 0.0, 18.0);
         let shapes = [DrillingShape {
+            id: model::Id::new(9).expect("id"),
             origin,
             axis: DVec3::NEG_Z,
+            length_mm: 18.0,
+            drilled: true,
             bores: vec![BoreShape { start_mm: 0.0, length_mm: 18.0, diameter_mm: 5.0 }],
         }];
         let ctx = eframe::egui::Context::default();
@@ -284,13 +334,48 @@ mod tests {
     }
 
     #[test]
+    fn a_click_on_the_line_picks_it_though_the_board_hides_it() {
+        // A drilling's line lies inside the material, so a ray pick answers the board: the overlay's
+        // own hit test is what lets a maker select the line and move it (U131).
+        let camera = camera();
+        let rect = viewport();
+        let origin = DVec3::new(0.0, 0.0, 18.0);
+        let shape = DrillingShape {
+            id: model::Id::new(9).expect("id"),
+            origin,
+            axis: DVec3::NEG_Z,
+            length_mm: 30.0,
+            drilled: true,
+            bores: Vec::new(),
+        };
+        let on_the_line = screen_point(camera, rect, origin + DVec3::NEG_Z * 12.0).expect("on screen");
+        assert_eq!(
+            pick(std::slice::from_ref(&shape), camera, rect, on_the_line),
+            Some(shape.id),
+            "the hand is on the line"
+        );
+        let beside = on_the_line + eframe::egui::vec2(40.0, 0.0);
+        assert_eq!(pick(std::slice::from_ref(&shape), camera, rect, beside), None, "a hand far from it names nothing");
+    }
+
+    #[test]
     fn the_axis_line_reaches_the_farthest_bore_and_stands_as_a_stub_without_one() {
         let origin = DVec3::new(10.0, 20.0, 30.0);
-        let bare = DrillingShape { origin, axis: DVec3::Z, bores: Vec::new() };
-        assert!(bare.axis_end().abs_diff_eq(origin + DVec3::Z * AXIS_STUB_MM, 1.0e-9));
-        let drilled = DrillingShape {
+        let bare = DrillingShape {
+            id: model::Id::new(9).expect("id"),
             origin,
             axis: DVec3::Z,
+            length_mm: 0.0,
+            drilled: true,
+            bores: Vec::new(),
+        };
+        assert!(bare.axis_end().abs_diff_eq(origin + DVec3::Z * AXIS_STUB_MM, 1.0e-9));
+        let drilled = DrillingShape {
+            id: model::Id::new(9).expect("id"),
+            origin,
+            axis: DVec3::Z,
+            length_mm: 52.0,
+            drilled: true,
             bores: vec![
                 BoreShape { start_mm: 5.0, length_mm: 10.0, diameter_mm: 7.0 },
                 BoreShape { start_mm: 22.0, length_mm: 30.0, diameter_mm: 5.0 },

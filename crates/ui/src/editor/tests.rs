@@ -3263,14 +3263,16 @@ fn the_drill_card_names_both_bores_and_a_through_bore_types_no_depth() {
     assert_eq!(view.choices.len(), 2, "one row of chips per bore");
     assert_eq!(view.choices[0].chosen, 2, "the near bore starts through");
     assert_eq!(view.choices[1].chosen, 0, "the far bore starts absent");
-    assert_eq!(view.rows.len(), 1, "an absent bore draws no number and a through bore no depth");
+    assert_eq!(view.rows.len(), 2, "an absent bore draws no number, a through bore no depth, and the line its length");
     assert_eq!(view.rows[0].param, crate::ToolParam::NearDiameter);
+    assert_eq!(view.rows[1].param, crate::ToolParam::LineLength, "the line's own length is a row too (U131)");
 
     draft.far_mut().set_kind(crate::BoreKind::Blind);
     draft.near_mut().set_kind(crate::BoreKind::Blind);
     let view = draft.view(text::Message::ToolDrill, crate::Lang::En);
-    assert_eq!(view.rows.len(), 4, "two blind bores hold two diameters and two depths");
+    assert_eq!(view.rows.len(), 5, "two blind bores hold two diameters, two depths and the line's length");
     assert_eq!(view.rows[3].param, crate::ToolParam::FarDepth);
+    assert_eq!(view.rows[4].param, crate::ToolParam::LineLength);
 }
 
 #[test]

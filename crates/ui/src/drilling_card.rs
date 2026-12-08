@@ -100,6 +100,9 @@ impl DrillingCard {
         let Some(next) = whole_millimetres(value) else {
             return false;
         };
+        if param == ToolParam::LineLength {
+            return draft.set_length(next).is_ok();
+        }
         let bore: &mut BoreDraft = match param {
             ToolParam::NearDiameter | ToolParam::NearDepth => draft.near_mut(),
             ToolParam::FarDiameter | ToolParam::FarDepth => draft.far_mut(),
@@ -133,7 +136,7 @@ impl DrillingCard {
                 return;
             }
         };
-        let params = DrillingReplace { segment, placement, near, far };
+        let params = DrillingReplace { segment, placement, near, far, length: draft.length() };
         match json(&params).and_then(|params| dispatch_in(scope, session, DRILLING_REPLACE_ID, &params)) {
             Ok(_) => self.error = None,
             Err(error) => self.error = Some(error),
@@ -246,6 +249,8 @@ mod tests {
             placement: mouth,
             near: Some(Bore::through(millimetres(5)).expect("a through bore")),
             far: Some(Bore::new(millimetres(5), BoreDepth::Blind(millimetres(10))).expect("a blind bore")),
+            length: millimetres(30),
+            drilled: true,
         })
         .expect("params");
         let id = dispatch(&mut session, DRILLING_CREATE_ID, &params)

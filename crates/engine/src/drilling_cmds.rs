@@ -17,7 +17,7 @@
 
 use catalog::Catalogue;
 use geom::DVec3;
-use model::{AxisPanel, BlankId, Bore, BoreDepth, Id, Placement, Project};
+use model::{AxisPanel, BlankId, Bore, BoreDepth, DrillingSpec, Id, Placement, Project};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -51,6 +51,19 @@ pub struct DrillingCreate {
     /// The bore the second panel the axis crosses receives, when it is wanted.
     #[serde(default)]
     pub far: Option<Bore>,
+    /// How long the line is drawn, in millimetres from the position point.
+    pub length: Length,
+    /// Whether the machining is applied; a line with this off exists and drills nothing.
+    ///
+    /// A new line drills by default, because the card's numbers are the drilling a maker just named;
+    /// a caller that authors the line first and the machining later says so here.
+    #[serde(default = "drilled_by_default")]
+    pub drilled: bool,
+}
+
+/// A line a caller authors without saying otherwise drills.
+fn drilled_by_default() -> bool {
+    true
 }
 
 /// The `drilling.create` command.
@@ -79,8 +92,14 @@ fn drilling_create_run(project: &mut Project, deps: &Deps<'_>, params: &Value) -
             message: "a drilling needs at least one bore".to_owned(),
         });
     }
-    measure(project, deps, &params.name, params.placement, params.near, params.far, DRILLING_CREATE_ID)?;
-    let id = project.add_drilling(params.parent, params.name, params.placement, params.near, params.far)?;
+    // A line whose machining is off is not measured: it is a segment the maker keeps, and it may well
+    // point at nothing until the piece is settled.
+    if params.drilled {
+        measure(project, deps, &params.name, params.placement, params.near, params.far, DRILLING_CREATE_ID)?;
+    }
+    let spec = DrillingSpec::new(params.near, params.far, params.length, params.drilled)
+        .map_err(|error| CommandError::InvalidParams { command: DRILLING_CREATE_ID, message: error.to_string() })?;
+    let id = project.add_drilling(params.parent, params.name, params.placement, spec)?;
     Ok(CommandOutcome::created(id))
 }
 
@@ -107,6 +126,8 @@ pub struct DrillingReplace {
     /// The bore the second panel the axis crosses receives, when it is wanted.
     #[serde(default)]
     pub far: Option<Bore>,
+    /// How long the line is drawn, in millimetres from the position point.
+    pub length: Length,
 }
 
 /// The `drilling.replace` command.
@@ -148,8 +169,14 @@ fn drilling_replace_run(
     // while moving the axis leaves them the blank's (O38).
     let blank =
         (segment.near() == params.near && segment.far() == params.far).then(|| segment.blank().cloned()).flatten();
-    measure(project, deps, &name, params.placement, params.near, params.far, DRILLING_REPLACE_ID)?;
-    project.replace_drilling(params.segment, params.placement, params.near, params.far, blank)?;
+    // The machining is measured only while it is applied: a line the maker removed drills nothing and
+    // must be editable without a panel under it.
+    if segment.drilled() {
+        measure(project, deps, &name, params.placement, params.near, params.far, DRILLING_REPLACE_ID)?;
+    }
+    let spec = DrillingSpec::new(params.near, params.far, params.length, segment.drilled())
+        .map_err(|error| CommandError::InvalidParams { command: DRILLING_REPLACE_ID, message: error.to_string() })?;
+    project.replace_drilling(params.segment, params.placement, spec, blank)?;
     Ok(CommandOutcome::changed())
 }
 
@@ -209,8 +236,105 @@ fn drilling_blank_apply_run(
         command: DRILLING_BLANK_APPLY_ID,
         message: error.to_string(),
     })?;
-    measure(project, deps, &name, placement, near, far, DRILLING_BLANK_APPLY_ID)?;
-    project.replace_drilling(params.segment, placement, near, far, Some(params.blank))?;
+    if segment.drilled() {
+        measure(project, deps, &name, placement, near, far, DRILLING_BLANK_APPLY_ID)?;
+    }
+    let spec = DrillingSpec::new(near, far, segment.length(), segment.drilled()).map_err(|error| {
+        CommandError::InvalidParams { command: DRILLING_BLANK_APPLY_ID, message: error.to_string() }
+    })?;
+    project.replace_drilling(params.segment, placement, spec, Some(params.blank))?;
+    Ok(CommandOutcome::changed())
+}
+
+/// Stable id of the command that applies the machining of the lines a person selected.
+pub const DRILLING_APPLY_ID: &str = "drilling.apply";
+
+/// User-facing label of the apply command.
+pub const DRILLING_APPLY_LABEL: Message = Message::CmdApplyDrilling;
+
+/// Stable id of the command that removes the machining and leaves the lines.
+pub const DRILLING_REMOVE_ID: &str = "drilling.remove";
+
+/// User-facing label of the remove command.
+pub const DRILLING_REMOVE_LABEL: Message = Message::CmdRemoveDrilling;
+
+/// Parameters for `drilling.apply` and `drilling.remove`.
+///
+/// The set is the caller's: a surface passes the selected lines, or every line of the open product
+/// when nothing is selected. The command walks ids and acts on the segments among them, so a
+/// selection that mixes panels and lines acts on its lines and says nothing about the rest.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DrillingDrill {
+    /// The nodes to apply or remove the machining of; a node that is no segment is skipped.
+    pub segments: Vec<Id>,
+}
+
+/// The `drilling.apply` command.
+pub(crate) const DRILLING_APPLY: CommandSpec = CommandSpec::new::<DrillingDrill>(
+    DRILLING_APPLY_ID,
+    DRILLING_APPLY_LABEL,
+    drilling_apply_enabled,
+    drilling_apply_run,
+);
+
+/// The `drilling.remove` command.
+pub(crate) const DRILLING_REMOVE: CommandSpec = CommandSpec::new::<DrillingDrill>(
+    DRILLING_REMOVE_ID,
+    DRILLING_REMOVE_LABEL,
+    drilling_apply_enabled,
+    drilling_remove_run,
+);
+
+fn drilling_apply_enabled(session: &Session, params: &Value) -> bool {
+    let Ok(params) = parse::<DrillingDrill>(params, DRILLING_APPLY_ID) else {
+        return false;
+    };
+    let project = session.project();
+    params.segments.iter().any(|id| project.drilling(*id).is_some())
+}
+
+fn drilling_apply_run(project: &mut Project, deps: &Deps<'_>, params: &Value) -> Result<CommandOutcome, CommandError> {
+    drill(project, deps, params, true, DRILLING_APPLY_ID)
+}
+
+fn drilling_remove_run(
+    project: &mut Project,
+    _deps: &Deps<'_>,
+    params: &Value,
+) -> Result<CommandOutcome, CommandError> {
+    let params = parse::<DrillingDrill>(params, DRILLING_REMOVE_ID)?;
+    project.drill_drillings(&params.segments, false)?;
+    Ok(CommandOutcome::changed())
+}
+
+/// Applies the machining of the segments, measuring every one of them first.
+///
+/// A line that would drill nothing is refused by name and nothing moves, so «Сверлить» is one answer
+/// and not a half-applied document; removing the machining never measures, because it asks the panels
+/// for nothing.
+fn drill(
+    project: &mut Project,
+    deps: &Deps<'_>,
+    params: &Value,
+    drilled: bool,
+    command: &'static str,
+) -> Result<CommandOutcome, CommandError> {
+    let params = parse::<DrillingDrill>(params, command)?;
+    for id in &params.segments {
+        let Some(segment) = project.drilling(*id) else {
+            continue;
+        };
+        if segment.drilled() == drilled {
+            continue;
+        }
+        let name = segment.name().to_owned();
+        let placement = segment.placement();
+        if drilled {
+            measure(project, deps, &name, placement, segment.near(), segment.far(), command)?;
+        }
+    }
+    project.drill_drillings(&params.segments, drilled)?;
     Ok(CommandOutcome::changed())
 }
 
@@ -414,6 +538,8 @@ mod tests {
             placement,
             near,
             far,
+            length: millimetres(30),
+            drilled: true,
         })
         .expect("params serialize")
     }
@@ -484,6 +610,62 @@ mod tests {
     }
 
     #[test]
+    fn removing_the_machining_leaves_the_line_and_applying_it_drills_again() {
+        // The two buttons of the common panel: the line stays through both, and each press is one
+        // undo entry (K3's «Сверловка изделия» / «Удалить сверловку»).
+        let (mut session, shelf, _cover) = stacked();
+        let id = session
+            .dispatch(DRILLING_CREATE_ID, &create(&session, from_below(), Some(blind(8, 10)), None))
+            .expect("create the segment")
+            .created_id()
+            .expect("a segment id");
+        let holes = |session: &Session| {
+            let geometry = panel_geometry(session.project(), session.catalogue(), shelf).expect("the geometry");
+            session.project().holes(shelf, &geometry).expect("the holes").holes().len()
+        };
+        assert_eq!(holes(&session), 1, "a drilled line makes its hole");
+
+        let remove = serde_json::to_value(DrillingDrill { segments: vec![id] }).expect("params");
+        let before = session.project().revision();
+        session.dispatch(DRILLING_REMOVE_ID, &remove).expect("the machining is removed");
+        assert_eq!(session.project().revision(), before.checked_next().expect("revision"), "one entry");
+        assert_eq!(holes(&session), 0, "the panel receives nothing");
+        let line = session.project().drilling(id).expect("the line stays");
+        assert!(!line.drilled(), "and says so");
+        assert_eq!(line.near().map(Bore::diameter), Some(millimetres(8)), "its numbers stay on the card");
+
+        session.undo().expect("one undo puts the machining back");
+        assert_eq!(holes(&session), 1, "the hole is back with the line");
+
+        session.dispatch(DRILLING_REMOVE_ID, &remove).expect("removed again");
+        let apply = serde_json::to_value(DrillingDrill { segments: vec![id] }).expect("params");
+        session.dispatch(DRILLING_APPLY_ID, &apply).expect("the machining is applied");
+        assert_eq!(holes(&session), 1, "and drills again");
+        assert!(session.project().drilling(id).expect("the line").drilled());
+    }
+
+    #[test]
+    fn a_line_authored_with_its_machining_off_is_not_measured_and_stores() {
+        // A line may point at nothing until the piece is settled: the maker draws it, and «Сверлить»
+        // is what refuses an axis that crosses no panel.
+        let (mut session, _shelf, _cover) = stacked();
+        let far_away = Placement::new(DVec3::new(5_000.0, 5_000.0, 40.0), DQuat::IDENTITY).expect("a segment");
+        let mut params = create(&session, far_away, Some(blind(8, 10)), None);
+        params["drilled"] = Value::Bool(false);
+        let id = session
+            .dispatch(DRILLING_CREATE_ID, &params)
+            .expect("a line in the air stores while its machining is off")
+            .created_id()
+            .expect("a segment id");
+        assert!(!session.project().drilling(id).expect("the line").drilled());
+
+        let apply = serde_json::to_value(DrillingDrill { segments: vec![id] }).expect("params");
+        let error = session.dispatch(DRILLING_APPLY_ID, &apply).expect_err("applying it is refused");
+        assert!(error.to_string().contains("crosses no panel"), "{error}");
+        assert!(!session.project().drilling(id).expect("the line").drilled(), "and nothing moved");
+    }
+
+    #[test]
     fn a_moved_axis_and_new_numbers_are_one_entry_and_undo_restores_the_mouth() {
         let (mut session, _shelf, _cover) = stacked();
         let id = session
@@ -492,9 +674,14 @@ mod tests {
             .created_id()
             .expect("a segment id");
         let moved = Placement::new(DVec3::new(300.0, 200.0, -5.0), DQuat::IDENTITY).expect("a moved segment");
-        let params =
-            serde_json::to_value(DrillingReplace { segment: id, placement: moved, near: Some(blind(5, 8)), far: None })
-                .expect("params serialize");
+        let params = serde_json::to_value(DrillingReplace {
+            segment: id,
+            placement: moved,
+            near: Some(blind(5, 8)),
+            far: None,
+            length: millimetres(30),
+        })
+        .expect("params serialize");
         session.dispatch(DRILLING_REPLACE_ID, &params).expect("replace the segment");
         let segment = session.project().drilling(id).expect("the segment");
         assert_eq!(segment.placement().translation(), DVec3::new(300.0, 200.0, -5.0));
@@ -643,6 +830,7 @@ mod tests {
             placement: moved,
             near: Some(Bore::through(millimetres(7)).expect("a through bore")),
             far: None,
+            length: millimetres(30),
         })
         .expect("params serialize");
         session.dispatch(DRILLING_REPLACE_ID, &same).expect("the segment moves");
@@ -658,6 +846,7 @@ mod tests {
             placement: moved,
             near: Some(Bore::through(millimetres(9)).expect("a through bore")),
             far: None,
+            length: millimetres(30),
         })
         .expect("params serialize");
         session.dispatch(DRILLING_REPLACE_ID, &retyped).expect("the bore changes");

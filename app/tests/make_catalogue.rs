@@ -25,7 +25,8 @@ use catalog::{
 };
 use geom::{DQuat, DVec3};
 use model::{
-    Constructive, Container, Extrude, Feature, Geometry, Id, ItemId, Path as ContourPath, Placement, Primitive, Project,
+    Constructive, Container, DrillingSpec, Extrude, Feature, Geometry, Id, ItemId, Path as ContourPath, Placement,
+    Primitive, Project,
 };
 use project::SceneFile;
 use units::Length;
@@ -168,7 +169,14 @@ fn part(name: &str, body: Geometry, line: Option<model::Bore>) -> Project {
     let turn = Placement::new(DVec3::ZERO, DQuat::from_rotation_x(std::f64::consts::PI)).expect("a turn");
     project.add_object(root_id, "Body", turn, body).expect("a body");
     if let Some(near) = line {
-        project.add_drilling(root_id, "Drill", turn, Some(near), None).expect("a line of drilling");
+        project
+            .add_drilling(
+                root_id,
+                "Drill",
+                turn,
+                DrillingSpec::new(Some(near), None, mm(30), true).expect("a line spec"),
+            )
+            .expect("a line of drilling");
     }
     project
 }

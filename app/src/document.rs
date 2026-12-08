@@ -2299,13 +2299,21 @@ impl Document {
         hit
     }
 
+    /// The node an overlay glyph under `pointer` names: a camera, a light or a drilling's line.
+    ///
+    /// The three have no body to ray-pick, so their picture is the target: a glyph within its own
+    /// radius and a drilling's line within the polyline's, whichever is nearer the hand (U131).
+    fn pick_overlay(&self, rect: egui::Rect, pointer: egui::Pos2, previewed: &[(Id, Placement)]) -> Option<Id> {
+        scene_gizmo::pick(self.scene.camera, rect, self.session.project(), pointer, previewed, self.editor.flags())
+            .or_else(|| crate::drilling_paint::pick(&self.drilling_shapes, self.scene.camera, rect, pointer))
+    }
+
     /// Whether `pointer` rests on empty space: no scene glyph, no shape and no product envelope.
     ///
     /// A rubber band starts only there, and the two picks it asks are the expensive ones, so this
     /// is the one question the press pays for and the block measures.
     fn over_empty_space(&mut self, rect: egui::Rect, pointer: egui::Pos2, previewed: &[(Id, Placement)]) -> bool {
-        let glyph =
-            scene_gizmo::pick(self.scene.camera, rect, self.session.project(), pointer, previewed, self.editor.flags());
+        let glyph = self.pick_overlay(rect, pointer, previewed);
         glyph.is_none() && self.pick_surface(rect, pointer).is_none()
     }
 
@@ -3781,6 +3789,20 @@ impl Document {
                 ctx.request_repaint();
                 continue;
             }
+            // The line's own length is a number of the card too: it is how long the segment a maker
+            // sees is, and it is born as long as the main bore is deep (U131).
+            if edit.param == ToolParam::LineLength
+                && let Some(draft) = self.editor.drilling_mut()
+            {
+                let Some(next) = Length::from_millimetres(edit.value.round() as i64) else {
+                    continue;
+                };
+                if let Err(error) = draft.set_length(next) {
+                    self.last_error = Some(error.message().text(ui::language(ctx)).to_owned());
+                }
+                ctx.request_repaint();
+                continue;
+            }
             // The drill's numbers are its two bores: a diameter and, for a blind bore, its depth.
             // A number the document cannot hold is a sentence and not a stored field (K10).
             if matches!(
@@ -4861,14 +4883,7 @@ impl Document {
             && response.clicked_by(egui::PointerButton::Secondary)
             && let Some(pointer) = response.interact_pointer_pos()
         {
-            let hit = scene_gizmo::pick(
-                self.scene.camera,
-                rect,
-                self.session.project(),
-                pointer,
-                &previewed,
-                self.editor.flags(),
-            );
+            let hit = self.pick_overlay(rect, pointer, &previewed);
             let hit = match hit {
                 Some(id) => Some(id),
                 None => self.pick_scene(rect, pointer),
@@ -4925,16 +4940,9 @@ impl Document {
                     }
                 }
                 ui.ctx().request_repaint();
-            } else if let Some(id) = scene_gizmo::pick(
-                self.scene.camera,
-                rect,
-                self.session.project(),
-                pointer,
-                &previewed,
-                self.editor.flags(),
-            ) {
-                // A camera or light icon has no mesh to ray-pick; it selects the node itself, not the
-                // container above it.
+            } else if let Some(id) = self.pick_overlay(rect, pointer, &previewed) {
+                // A camera, a light or a drilling's line has no mesh to ray-pick; it selects the node
+                // itself, not the container above it.
                 self.editor.pick_node(id, pick);
                 if let Err(error) = self.upload_scene() {
                     self.last_error = Some(error);

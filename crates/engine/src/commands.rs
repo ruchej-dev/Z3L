@@ -343,6 +343,8 @@ static COMMANDS: &[CommandSpec] = &[
     drilling_cmds::DRILLING_CREATE,
     drilling_cmds::DRILLING_REPLACE,
     drilling_cmds::DRILLING_BLANK_APPLY,
+    drilling_cmds::DRILLING_APPLY,
+    drilling_cmds::DRILLING_REMOVE,
     scene_cmds::CAMERA_CREATE,
     scene_cmds::LIGHT_CREATE,
     scene_cmds::SCENE_ACTIVE_CAMERA_SET,
@@ -796,7 +798,7 @@ mod tests {
         // node stores the reference rather than a copy (O14, ADR 0149).
         let insert = registry.get("catalogue.insert").expect("catalogue.insert is registered");
         assert_eq!(insert.label().text(Lang::En), "Insert from the catalogue");
-        assert_eq!(registry.specs().len(), 79);
+        assert_eq!(registry.specs().len(), 81);
     }
 
     #[test]

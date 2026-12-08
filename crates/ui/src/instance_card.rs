@@ -118,7 +118,7 @@ mod tests {
     };
     use engine::{PartRead, PartSource};
     use geom::{DQuat, DVec3};
-    use model::{Container, DrillingSegment, ItemId, Placement, Project};
+    use model::{Container, DrillingSegment, DrillingSpec, ItemId, Placement, Project};
     use testkit::millimetres;
 
     use super::*;
@@ -166,12 +166,13 @@ mod tests {
         .expect("one kind");
         let catalogue = Catalogue::new([record], Registries { kinds, ..Registries::default() }).expect("a directory");
         let turn = DQuat::from_rotation_x(std::f64::consts::PI);
+        let spec = DrillingSpec::new(Some(Bore::through(millimetres(7)).expect("a bore")), None, millimetres(30), true)
+            .expect("a line spec");
         let segment = DrillingSegment::new(
             Id::new(3).expect("id"),
             "Cup",
             Placement::new(DVec3::new(10.0, 20.0, 30.0), turn).expect("a line"),
-            Some(Bore::through(millimetres(7)).expect("a bore")),
-            None,
+            spec,
         )
         .expect("a line");
         let part =

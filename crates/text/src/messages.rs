@@ -1266,12 +1266,12 @@ messages! {
     ToolDrill = ["Drill", "Сверление"],
     // The drill's card and its inspector list (K10, ADR 0272). The two bores are named by where they
     // land — the panel the axis enters first and the one behind it — never by a fastener's role.
-    DrillingNearBore = ["Near bore", "Ближнее отверстие"],
-    DrillingFarBore = ["Far bore", "Дальнее отверстие"],
-    DrillingNearDiameter = ["Near bore Ø", "Ближняя Ø"],
-    DrillingNearDepth = ["Near bore depth", "Глубина ближней"],
-    DrillingFarDiameter = ["Far bore Ø", "Дальняя Ø"],
-    DrillingFarDepth = ["Far bore depth", "Глубина дальней"],
+    DrillingNearBore = ["Response bore", "Ответное отверстие"],
+    DrillingFarBore = ["Main bore", "Основное отверстие"],
+    DrillingNearDiameter = ["Response bore Ø", "Ответное Ø"],
+    DrillingNearDepth = ["Response bore depth", "Глубина ответного"],
+    DrillingFarDiameter = ["Main bore Ø", "Основное Ø"],
+    DrillingFarDepth = ["Main bore depth", "Глубина основного"],
     BoreAbsent = ["None", "Нет"],
     BoreBlind = ["Blind", "Глухое"],
     BoreThrough = ["Through", "Сквозное"],
@@ -1822,6 +1822,9 @@ messages! {
     CmdCreateDrilling = ["Create drilling", "Создать сверловку"],
     CmdReplaceDrilling = ["Change drilling", "Изменить сверловку"],
     CmdApplyBlank = ["Apply blank", "Применить заготовку"],
+    DrillingLineLength = ["Line length", "Длина линии"],
+    CmdApplyDrilling = ["Apply drilling", "Сверлить"],
+    CmdRemoveDrilling = ["Remove drilling", "Удалить сверловку"],
     CmdSetInstanceDrill = ["Switch the model's drilling", "Переключить сверловку модели"],
     // The instance card: the model's lines and the switch that gates them (O39).
     SectionModelLines = ["Model lines", "Линии модели"],

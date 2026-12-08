@@ -22,6 +22,13 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Added
 
+- A drilling line is a segment a person keeps: it has its **own length**, it is drawn as a line and can
+  be clicked in the viewport to select and move it, and its two bores are named the way a shop names
+  them — **«Ответное»** in the panel the line starts in and **«Основное»** in the panel behind it, so a
+  confirmat's Ø7 sits in the face and its Ø5 runs into the end. A line also **exists without
+  drilling**: «Удалить сверловку» takes the machining away and leaves every line standing, and
+  «Сверлить» puts it back — one undo entry each (U131).
+
 - A drilling is drawn: its axis from the position point and a **cylinder for each bore**, as wide and
   as deep as the card says, so a hole is seen where it was placed — the near bore in the panel the
   axis enters and the far one behind it, a through bore as long as the board it crosses. The picture is
@@ -209,6 +216,9 @@ already says what happened; history before this file is `git log --oneline`.
   of guides, an over-sized product box around them — is counted and left out. A project saved by a
   7.4 build now imports its boards as panels too: the unit tag that build writes is read like the one
   a 7.6 build writes (K16).
+
+- A scene file written by an earlier build no longer opens: the drilling line gained its own length and
+  the state of its machining, so the format moves to schema 46 (U131, ADR 0096).
 
 - Zooming in an orthographic view — the axonometric one included — now scales the picture and leaves
   the camera where it stands. It used to walk the eye into the cabinet, and everything the eye had

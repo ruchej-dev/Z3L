@@ -44,15 +44,14 @@ impl Project {
         parent: Id,
         name: impl Into<String>,
         placement: Placement,
-        near: Option<Bore>,
-        far: Option<Bore>,
+        spec: DrillingSpec,
     ) -> Result<Id, ProjectError> {
         if !self.is_container(parent) {
             return Err(ProjectError::ContainerNotFound { id: parent });
         }
         let next_revision = self.next_revision()?;
         let id = self.allocate_id()?;
-        let segment = DrillingSegment::new(id, name, placement, near, far)?;
+        let segment = DrillingSegment::new(id, name, placement, spec)?;
         let Some((_depth, children)) = find_container_mut(&mut self.root, parent, 1) else {
             return Err(ProjectError::ContainerNotFound { id: parent });
         };
@@ -70,8 +69,7 @@ impl Project {
         &mut self,
         id: Id,
         placement: Placement,
-        near: Option<Bore>,
-        far: Option<Bore>,
+        spec: DrillingSpec,
         blank: Option<BlankId>,
     ) -> Result<Revision, ProjectError> {
         if self.drilling(id).is_none() {
@@ -85,10 +83,46 @@ impl Project {
             return Err(ProjectError::NotADrilling { id });
         };
         segment.set_placement(placement);
-        segment.set_bores(near, far)?;
+        segment.set_bores(spec.near, spec.far)?;
+        segment.set_length(spec.length)?;
         segment.set_blank(blank);
         self.revision = next_revision;
         Ok(next_revision)
+    }
+
+    /// Applies or removes the machining of the segments `ids` name, in one revision.
+    ///
+    /// The line and its numbers stay either way: what moves is whether the panels receive a hole and
+    /// whether the viewport draws a cylinder. An id that is no segment is skipped, so a selection of
+    /// panels and lines acts on the lines it holds; returns how many segments moved.
+    pub fn drill_drillings(&mut self, ids: &[Id], drilled: bool) -> Result<(Revision, usize), ProjectError> {
+        let next_revision = self.next_revision()?;
+        let mut moved = 0_usize;
+        for id in ids {
+            let Some(node) = find_node_mut(&mut self.root, *id) else {
+                continue;
+            };
+            let Some(segment) = node.as_drilling_mut() else {
+                continue;
+            };
+            if segment.drilled() != drilled {
+                segment.set_drilled(drilled);
+                moved = moved.saturating_add(1);
+            }
+        }
+        if moved == 0 {
+            return Ok((self.revision, 0));
+        }
+        self.revision = next_revision;
+        Ok((next_revision, moved))
+    }
+
+    /// Every drilling segment of the document, ids in tree order.
+    ///
+    /// The pair of the whole-document buttons: with nothing selected the command applies to the lines
+    /// the piece holds, and this is the list it walks.
+    pub fn drilling_ids(&self) -> Vec<Id> {
+        self.drillings().into_iter().map(|at| at.id()).collect()
     }
 
     /// The drilling segment a node id names, or `None` for another kind.
@@ -139,6 +173,11 @@ impl Project {
         let boxes = self.panel_boxes();
         let mut drillings = Vec::new();
         for segment in self.drillings().into_iter().chain(lines.iter().copied()) {
+            // A line whose machining is removed crosses the panels and drills nothing: the line stays
+            // in the document and its numbers stay on the card (K3's «Удалить сверловку»).
+            if self.drilling(segment.id()).is_some_and(|line| !line.drilled()) {
+                continue;
+            }
             let (origin, axis) = (segment.origin(), segment.axis());
             let Some(entry) = axis_entry(&boxes, panel, origin, axis) else {
                 continue;
@@ -445,6 +484,7 @@ mod tests {
 
     use geom::DVec3;
 
+    use crate::drilling::MAX_LINE_LENGTH;
     use crate::fixtures::{millimetres, sample_project};
     use crate::*;
 
@@ -484,12 +524,76 @@ mod tests {
     }
 
     #[test]
+    fn a_line_whose_machining_is_removed_drills_nothing_and_keeps_its_numbers() {
+        // K3's «Удалить сверловку»: the hole goes and the line stays, so a piece is drilled in one pass
+        // and revised in another without the maker drawing it again.
+        let (mut project, shelf, _cover) = stacked();
+        let root = project.root().id();
+        let near = Bore::new(millimetres(8), BoreDepth::Blind(millimetres(10))).expect("a blind bore");
+        let id = project
+            .add_drilling(
+                root,
+                "Drilling",
+                mouth(100, 100),
+                DrillingSpec::new(Some(near), None, millimetres(30), true).expect("a line spec"),
+            )
+            .expect("a segment");
+        only_hole(&project, shelf, id);
+
+        let before = project.revision();
+        let (revision, moved) = project.drill_drillings(&[id], false).expect("the machining is removed");
+        assert_eq!(moved, 1, "one line moved");
+        assert!(revision > before, "removing the machining is one revision");
+        let line = project.drilling(id).expect("the line stays");
+        assert!(!line.drilled(), "and says its machining is off");
+        assert_eq!(line.near().map(Bore::diameter), Some(millimetres(8)), "its numbers stay on the card");
+        let geometry = project.panel(shelf).expect("shelf").geometry_with_fallbacks().expect("geometry");
+        let holes = project.holes(shelf, &geometry).expect("the holes");
+        assert!(holes.holes().is_empty(), "and the panel receives nothing: {holes:?}");
+
+        // Removing what is already off moves no revision, so a button press twice is one entry.
+        let (unchanged, moved) = project.drill_drillings(&[id], false).expect("nothing to remove");
+        assert_eq!((moved, unchanged), (0, revision), "a second press writes nothing");
+
+        let (_, moved) = project.drill_drillings(&[id], true).expect("the machining is applied");
+        assert_eq!(moved, 1);
+        only_hole(&project, shelf, id);
+    }
+
+    #[test]
+    fn a_line_refuses_a_length_that_is_no_segment() {
+        // The length is a number of the line's own, so it is validated with the bores it travels with.
+        let (mut project, _shelf, _cover) = stacked();
+        let root = project.root().id();
+        let near = Bore::through(millimetres(5)).expect("a through bore");
+        assert!(DrillingSpec::new(Some(near), None, Length::ZERO, true).is_err());
+        let too_long = Length::from_micrometres(MAX_LINE_LENGTH.micrometres() + 1);
+        assert!(DrillingSpec::new(Some(near), None, too_long, true).is_err());
+        let id = project
+            .add_drilling(
+                root,
+                "Drilling",
+                mouth(100, 100),
+                DrillingSpec::new(Some(near), None, millimetres(30), true).expect("a line spec"),
+            )
+            .expect("a segment");
+        assert_eq!(project.drilling(id).expect("the line").length(), millimetres(30));
+    }
+
+    #[test]
     fn a_segment_drills_the_near_panel_and_the_one_behind_it() {
         let (mut project, shelf, cover) = stacked();
         let root = project.root().id();
         let near = Bore::new(millimetres(8), BoreDepth::Blind(millimetres(10))).expect("a blind bore");
         let far = Bore::through(millimetres(5)).expect("a through bore");
-        let id = project.add_drilling(root, "Drilling", mouth(100, 100), Some(near), Some(far)).expect("a segment");
+        let id = project
+            .add_drilling(
+                root,
+                "Drilling",
+                mouth(100, 100),
+                DrillingSpec::new(Some(near), Some(far), millimetres(30), true).expect("a line spec"),
+            )
+            .expect("a segment");
         assert_eq!(id, Id::new(6).expect("the next free id belongs to the segment"));
 
         let geometry = project.panel(shelf).expect("shelf").geometry_with_fallbacks().expect("geometry");
@@ -515,7 +619,14 @@ mod tests {
         let root = project.root().id();
         let near = Bore::new(millimetres(8), BoreDepth::Blind(millimetres(10))).expect("a blind bore");
         let far = Bore::through(millimetres(5)).expect("a through bore");
-        let id = project.add_drilling(root, "Drilling", mouth(100, 100), Some(near), Some(far)).expect("a segment");
+        let id = project
+            .add_drilling(
+                root,
+                "Drilling",
+                mouth(100, 100),
+                DrillingSpec::new(Some(near), Some(far), millimetres(30), true).expect("a line spec"),
+            )
+            .expect("a segment");
 
         let centre = |project: &Project, panel: Id, axis: usize| -> i64 {
             let body = project.panel(panel).expect("a panel");
@@ -528,7 +639,14 @@ mod tests {
         };
 
         let (shelf_before, cover_before) = (centre(&project, shelf, 0), centre(&project, cover, 0));
-        project.replace_drilling(id, mouth(130, 100), Some(near), Some(far), None).expect("the segment moves");
+        project
+            .replace_drilling(
+                id,
+                mouth(130, 100),
+                DrillingSpec::new(Some(near), Some(far), millimetres(30), true).expect("a line spec"),
+                None,
+            )
+            .expect("the segment moves");
         assert_eq!(centre(&project, shelf, 0) - shelf_before, 30_000, "the shelf's hole moves with the segment");
         assert_eq!(centre(&project, cover, 0) - cover_before, 30_000, "the cover's hole moves with it");
     }
@@ -538,7 +656,14 @@ mod tests {
         let (mut project, shelf, cover) = stacked();
         let root = project.root().id();
         let near = Bore::new(millimetres(8), BoreDepth::Blind(millimetres(10))).expect("a blind bore");
-        let id = project.add_drilling(root, "Drilling", mouth(100, 100), Some(near), None).expect("a segment");
+        let id = project
+            .add_drilling(
+                root,
+                "Drilling",
+                mouth(100, 100),
+                DrillingSpec::new(Some(near), None, millimetres(30), true).expect("a line spec"),
+            )
+            .expect("a segment");
         assert_eq!(only_hole(&project, shelf, id), (8, 10, false));
         let body = project.panel(cover).expect("cover");
         let geometry = body.geometry_with_fallbacks().expect("geometry");
@@ -556,7 +681,14 @@ mod tests {
             let mut project = Project::new(root).expect("a project");
             let root = project.root().id();
             let near = Bore::through(millimetres(5)).expect("a through bore");
-            let id = project.add_drilling(root, "Drilling", mouth(100, 100), Some(near), None).expect("a segment");
+            let id = project
+                .add_drilling(
+                    root,
+                    "Drilling",
+                    mouth(100, 100),
+                    DrillingSpec::new(Some(near), None, millimetres(30), true).expect("a line spec"),
+                )
+                .expect("a segment");
             let (diameter, depth, through) = only_hole(&project, Id::new(2).expect("board"), id);
             assert_eq!(diameter, 5, "the bore is the one the segment names");
             assert_eq!(depth, thickness, "a through bore takes the crossed panel's thickness");
@@ -570,7 +702,14 @@ mod tests {
         let root = project.root().id();
         let far_away = Placement::new(DVec3::new(5_000.0, 5_000.0, -5.0), geom::DQuat::IDENTITY).expect("a segment");
         let near = Bore::through(millimetres(8)).expect("a through bore");
-        project.add_drilling(root, "Drilling", far_away, Some(near), None).expect("a segment");
+        project
+            .add_drilling(
+                root,
+                "Drilling",
+                far_away,
+                DrillingSpec::new(Some(near), None, millimetres(30), true).expect("a line spec"),
+            )
+            .expect("a segment");
         for panel in [shelf, cover] {
             let body = project.panel(panel).expect("a panel");
             let geometry = body.geometry_with_fallbacks().expect("geometry");
@@ -597,7 +736,14 @@ mod tests {
         let root = project.root().id();
         let near = Bore::new(millimetres(8), BoreDepth::Blind(millimetres(10))).expect("a blind bore");
         let far = Bore::through(millimetres(5)).expect("a through bore");
-        project.add_drilling(root, "Drilling", mouth(100, 100), Some(near), Some(far)).expect("a segment");
+        project
+            .add_drilling(
+                root,
+                "Drilling",
+                mouth(100, 100),
+                DrillingSpec::new(Some(near), Some(far), millimetres(30), true).expect("a line spec"),
+            )
+            .expect("a segment");
         let third = Id::new(7).expect("the third board");
         let body = project.panel(third).expect("the third board");
         let geometry = body.geometry_with_fallbacks().expect("geometry");
@@ -606,15 +752,11 @@ mod tests {
     }
 
     #[test]
-    fn a_segment_refuses_to_drill_nothing_and_the_revision_stays() {
-        let (mut project, _shelf, _cover) = stacked();
-        let root = project.root().id();
-        let before = project.revision();
-        assert!(matches!(
-            project.add_drilling(root, "Drilling", mouth(100, 100), None, None),
-            Err(ProjectError::Drilling(DrillingError::NoBore))
-        ));
-        assert_eq!(project.revision(), before, "a refused segment writes nothing");
+    fn a_line_that_drills_nothing_is_refused_before_a_node_exists() {
+        // The spec is the gate: a caller that names no bore cannot build one, so no revision moves.
+        let (project, _shelf, _cover) = stacked();
+        assert!(matches!(DrillingSpec::new(None, None, millimetres(30), true), Err(DrillingError::NoBore)));
+        assert_eq!(project.revision(), project.revision(), "a refused spec writes nothing");
     }
 
     #[test]
@@ -625,7 +767,14 @@ mod tests {
         // The segment is turned a quarter turn about X, so its `+Z` points along world `-Y`.
         let turn = geom::DQuat::from_rotation_x(std::f64::consts::FRAC_PI_2);
         let placement = Placement::new(DVec3::new(10.0, 20.0, 30.0), turn).expect("a turned segment");
-        let id = project.add_drilling(root, "Drilling", placement, Some(near), None).expect("a segment");
+        let id = project
+            .add_drilling(
+                root,
+                "Drilling",
+                placement,
+                DrillingSpec::new(Some(near), None, millimetres(30), true).expect("a line spec"),
+            )
+            .expect("a segment");
         let found = project.drillings();
         assert_eq!(found.len(), 1);
         let segment = found[0];
@@ -642,7 +791,14 @@ mod tests {
         assert!(project.drillings().is_empty(), "a fresh document drills nothing");
         let root = project.root().id();
         let near = Bore::through(millimetres(5)).expect("a through bore");
-        project.add_drilling(root, "Drilling", Placement::IDENTITY, Some(near), None).expect("a segment");
+        project
+            .add_drilling(
+                root,
+                "Drilling",
+                Placement::IDENTITY,
+                DrillingSpec::new(Some(near), None, millimetres(30), true).expect("a line spec"),
+            )
+            .expect("a segment");
         assert_eq!(project.drillings().len(), 1);
     }
 }

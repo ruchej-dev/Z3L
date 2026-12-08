@@ -38,6 +38,12 @@ use crate::{BlankId, Id, PivotLocal, Placement, Properties, PropertyError, Prope
 /// crosses.
 pub const MAX_BORE_DIAMETER: Length = Length::from_micrometres(100_000);
 
+/// The longest line a segment may name: one metre.
+///
+/// A line is the bore's own length today — it is born as long as the main bore is deep — so the cap
+/// is the bore's; a line that later carries a row of holes of its own gets its own number.
+pub const MAX_LINE_LENGTH: Length = Length::from_micrometres(1_000_000);
+
 /// The deepest bore a segment may name: one metre.
 ///
 /// A blind bore longer than the material it crosses is refused where it is authored, naming both
@@ -144,12 +150,49 @@ struct DrillingSegmentWire {
     pivot_local: PivotLocal,
     #[serde(default)]
     properties: Properties,
+    /// The response bore: the panel the line starts in.
     #[serde(default)]
     near: Option<Bore>,
+    /// The main bore: the panel behind the first one the axis crosses.
     #[serde(default)]
     far: Option<Bore>,
+    /// How long the line is drawn, in millimetres from the position point.
+    length: Length,
+    /// Whether the machining is applied: a line with this off exists and drills nothing.
+    drilled: bool,
     #[serde(default)]
     blank: Option<BlankId>,
+}
+
+/// What a drilling line is authored with: the two bores it names, its own length and whether the
+/// machining is applied.
+///
+/// The four travel together because they are one answer to "what does this line drill": a caller that
+/// handed them as four parameters would reach the eighth argument the moment a fifth is needed
+/// (AGENTS §1.5).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DrillingSpec {
+    /// The response bore: the panel the line starts in.
+    pub near: Option<Bore>,
+    /// The main bore: the panel behind the first one the axis crosses.
+    pub far: Option<Bore>,
+    /// How long the line is drawn.
+    pub length: Length,
+    /// Whether the machining is applied.
+    pub drilled: bool,
+}
+
+impl DrillingSpec {
+    /// Validates a line's numbers: one bore at least, and a length a segment can have.
+    pub fn new(near: Option<Bore>, far: Option<Bore>, length: Length, drilled: bool) -> Result<Self, DrillingError> {
+        if near.is_none() && far.is_none() {
+            return Err(DrillingError::NoBore);
+        }
+        if !length.is_positive() || length.micrometres() > MAX_LINE_LENGTH.micrometres() {
+            return Err(DrillingError::LineLength { length, max: MAX_LINE_LENGTH });
+        }
+        Ok(Self { near, far, length, drilled })
+    }
 }
 
 /// One drilling a person authored: a placed frame whose local `+Z` is the axis, and the two bores on
@@ -170,6 +213,19 @@ pub struct DrillingSegment {
     near: Option<Bore>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     far: Option<Bore>,
+    /// How long the line is drawn, in millimetres from the position point.
+    ///
+    /// The line is a segment the maker sees, so it has a length of its own; it is born as long as the
+    /// main bore is deep, and the card keeps the two together by a button until a line carries more
+    /// than one hole.
+    length: Length,
+    /// Whether the machining is applied.
+    ///
+    /// A drilling line exists without drilling anything: the maker draws the line, applies the
+    /// drilling when the piece is settled and removes it again when it is revised, and the line stays
+    /// through both. Off means the axis crosses the panels and no hole is derived (K3's «Удалить
+    /// сверловку», which leaves the fastening standing).
+    drilled: bool,
     /// The workshop blank the numbers were taken from, when they were.
     ///
     /// The reference is the factory's own label and it is kept after the profile loses the blank, so
@@ -180,27 +236,27 @@ pub struct DrillingSegment {
 }
 
 impl DrillingSegment {
-    /// Creates a segment with a zero pivot and the two bores it drills.
+    /// Creates a drilled segment with a zero pivot, its two bores and the line's own length.
     ///
-    /// A segment that drills nothing is refused: one of the bores must be there.
+    /// A segment that names no bore is refused: a line that drills nothing is authored through
+    /// [`DrillingSegment::set_drilled`] on one that does, so a document never holds a line no card can
+    /// describe.
     pub fn new(
         id: Id,
         name: impl Into<String>,
         placement: Placement,
-        near: Option<Bore>,
-        far: Option<Bore>,
+        spec: DrillingSpec,
     ) -> Result<Self, DrillingError> {
-        if near.is_none() && far.is_none() {
-            return Err(DrillingError::NoBore);
-        }
         Ok(Self {
             id,
             name: name.into(),
             placement,
             pivot_local: PivotLocal::ZERO,
             properties: Properties::new(),
-            near,
-            far,
+            near: spec.near,
+            far: spec.far,
+            length: spec.length,
+            drilled: spec.drilled,
             blank: None,
         })
     }
@@ -226,14 +282,30 @@ impl DrillingSegment {
         self.pivot_local
     }
 
-    /// The bore the panel the axis enters first receives, when it is wanted.
+    /// The **response** bore: the panel the line starts in receives it, when it is wanted.
+    ///
+    /// The card says «Ответное»: a confirmat's Ø7 sits in the face of the board the head stands on,
+    /// and that board is the one the axis enters first.
     pub const fn near(&self) -> Option<Bore> {
         self.near
     }
 
-    /// The bore the panel the axis leaves that panel for receives, when it is wanted.
+    /// The **main** bore: the panel behind the first one the axis crosses receives it.
+    ///
+    /// The card says «Основное»: a confirmat's Ø5 runs into the end of the panel being attached, which
+    /// is the second panel the axis crosses (K10, ADR 0272).
     pub const fn far(&self) -> Option<Bore> {
         self.far
+    }
+
+    /// How long the line is drawn, in millimetres from the position point.
+    pub const fn length(&self) -> Length {
+        self.length
+    }
+
+    /// Whether the machining is applied: off means the line exists and drills nothing.
+    pub const fn drilled(&self) -> bool {
+        self.drilled
     }
 
     /// The workshop blank the numbers were taken from, when they were.
@@ -291,6 +363,20 @@ impl DrillingSegment {
         Ok(())
     }
 
+    /// Replaces the line's own length; a length that is no segment is refused.
+    pub(crate) fn set_length(&mut self, length: Length) -> Result<(), DrillingError> {
+        if !length.is_positive() || length.micrometres() > MAX_LINE_LENGTH.micrometres() {
+            return Err(DrillingError::LineLength { length, max: MAX_LINE_LENGTH });
+        }
+        self.length = length;
+        Ok(())
+    }
+
+    /// Applies or removes the machining; the line and its numbers stay either way.
+    pub(crate) fn set_drilled(&mut self, drilled: bool) {
+        self.drilled = drilled;
+    }
+
     /// Records the workshop blank the bores were taken from, or forgets the one they no longer are.
     pub(crate) fn set_blank(&mut self, blank: Option<BlankId>) {
         self.blank = blank;
@@ -304,6 +390,9 @@ impl TryFrom<DrillingSegmentWire> for DrillingSegment {
         if wire.near.is_none() && wire.far.is_none() {
             return Err(DrillingError::NoBore);
         }
+        if !wire.length.is_positive() || wire.length.micrometres() > MAX_LINE_LENGTH.micrometres() {
+            return Err(DrillingError::LineLength { length: wire.length, max: MAX_LINE_LENGTH });
+        }
         Ok(Self {
             id: wire.id,
             name: wire.name,
@@ -312,6 +401,8 @@ impl TryFrom<DrillingSegmentWire> for DrillingSegment {
             properties: wire.properties,
             near: wire.near,
             far: wire.far,
+            length: wire.length,
+            drilled: wire.drilled,
             blank: wire.blank,
         })
     }
@@ -351,6 +442,14 @@ pub enum DrillingError {
     /// A segment names neither bore, so it would drill nothing.
     #[error("a drilling segment needs at least one bore")]
     NoBore,
+    /// The line's own length is zero, negative or longer than [`MAX_LINE_LENGTH`].
+    #[error("a drilling line's length must be positive and at most {max:?}, got {length:?}")]
+    LineLength {
+        /// The rejected length.
+        length: Length,
+        /// The longest accepted line.
+        max: Length,
+    },
 }
 
 #[cfg(test)]
@@ -368,7 +467,13 @@ mod tests {
     }
 
     fn segment(near: Option<Bore>, far: Option<Bore>) -> DrillingSegment {
-        DrillingSegment::new(id(), "Drilling", Placement::IDENTITY, near, far).expect("a segment with a bore")
+        DrillingSegment::new(
+            id(),
+            "Drilling",
+            Placement::IDENTITY,
+            DrillingSpec::new(near, far, millimetres(30), true).expect("a line spec"),
+        )
+        .expect("a segment with a bore")
     }
 
     #[test]
@@ -404,11 +509,17 @@ mod tests {
     }
 
     #[test]
-    fn a_segment_refuses_to_drill_nothing() {
+    fn a_line_refuses_to_drill_nothing_and_to_be_no_segment() {
+        // The numbers are validated where they are read, so a line that names no bore and one whose
+        // length is not a segment are refused before a node exists.
+        assert!(matches!(DrillingSpec::new(None, None, millimetres(30), true), Err(DrillingError::NoBore)));
+        let bore = Bore::through(millimetres(5)).expect("a bore");
         assert!(matches!(
-            DrillingSegment::new(id(), "None", Placement::IDENTITY, None, None),
-            Err(DrillingError::NoBore)
+            DrillingSpec::new(Some(bore), None, Length::ZERO, true),
+            Err(DrillingError::LineLength { .. })
         ));
+        let too_long = Length::from_micrometres(MAX_LINE_LENGTH.micrometres() + 1);
+        assert!(matches!(DrillingSpec::new(Some(bore), None, too_long, true), Err(DrillingError::LineLength { .. })));
     }
 
     #[test]
@@ -437,7 +548,9 @@ mod tests {
     /// The wire form of a segment with the given `near` and `far` fragments spliced in.
     fn wire(near: &str, far: &str) -> String {
         let placement = r#"{"translation":[0.0,0.0,0.0],"rotation":[0.0,0.0,0.0,1.0]}"#;
-        format!(r#"{{"id":1,"name":"Drilling","placement":{placement},"near":{near},"far":{far}}}"#)
+        format!(
+            r#"{{"id":1,"name":"Drilling","placement":{placement},"near":{near},"far":{far},"length":30000,"drilled":true}}"#
+        )
     }
 
     #[test]

@@ -211,6 +211,8 @@ pub struct DrillingDraft {
     points: Vec<[Length; 3]>,
     near: BoreDraft,
     far: BoreDraft,
+    /// How long the line is drawn; born as long as the main bore is deep.
+    length: Length,
     refusal: Option<Message>,
 }
 
@@ -221,6 +223,7 @@ impl DrillingDraft {
             points: Vec::new(),
             near: BoreDraft::new(BoreKind::Through),
             far: BoreDraft::new(BoreKind::Absent),
+            length: DEFAULT_DEPTH,
             refusal: None,
         }
     }
@@ -238,6 +241,20 @@ impl DrillingDraft {
     /// The far bore as the card holds it.
     pub const fn far(&self) -> BoreDraft {
         self.far
+    }
+
+    /// The line's own length, which the card edits beside the bores.
+    pub const fn length(&self) -> Length {
+        self.length
+    }
+
+    /// Stores the line's length, refusing one that is no segment.
+    pub fn set_length(&mut self, length: Length) -> Result<(), DrillingDraftError> {
+        if !length.is_positive() || length.micrometres() > MAX_BORE_DEPTH.micrometres() {
+            return Err(DrillingDraftError::Bore);
+        }
+        self.length = length;
+        Ok(())
     }
 
     /// The near bore for mutation, which the card's chips and fields write.
@@ -336,6 +353,7 @@ impl DrillingDraft {
             points: Vec::new(),
             near: BoreDraft::of(segment.near()),
             far: BoreDraft::of(segment.far()),
+            length: segment.length(),
             refusal: None,
         }
     }
@@ -370,6 +388,7 @@ impl DrillingDraft {
                 rows.push(bore_row(depth, depth_label, bore.depth(), MAX_BORE_DEPTH));
             }
         }
+        rows.push(bore_row(ToolParam::LineLength, Message::DrillingLineLength, self.length, MAX_BORE_DEPTH));
         ToolView {
             title: Some(title),
             choices: vec![
