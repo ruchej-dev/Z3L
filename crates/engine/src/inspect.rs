@@ -269,6 +269,13 @@ fn fasten_fit(project: &Project, product: Id, directory: &Catalogue, parts: &[Id
             let Some(item) = directory.item(record) else {
                 continue;
             };
+            // The article's numbers are the part's, never the holes: a record whose model carries the
+            // line is measured by that line, and the catalogue's diameter and length would be a
+            // second, wrong answer (O39, ADR 0272). The line is checked where it is placed, and its
+            // bores are the model's.
+            if item.part().is_some() {
+                continue;
+            }
             let (Some(diameter), Some(wall)) =
                 (directory.length(item, catalog::DIAMETER_SLUG), directory.fastener_wall(record, thickness))
             else {
@@ -1423,6 +1430,11 @@ mod tests {
 
     /// One panel with a run of `record` along its top edge, and the findings of that scene.
     fn findings_of_a_run(record: ItemId) -> Vec<Finding> {
+        findings_of_a_run_with(record, thin_board_catalogue())
+    }
+
+    /// The same scene read through `catalogue`, so a test can give the record a model.
+    fn findings_of_a_run_with(record: ItemId, catalogue: Catalogue) -> Vec<Finding> {
         let mut project = sample_project();
         let root = project.root().id();
         let envelope = Envelope::new(mm(600), mm(560), mm(720)).expect("an envelope");
@@ -1438,7 +1450,49 @@ mod tests {
         project
             .add_machining(side, anchor, MachiningParams::Fasten(Fastening::new(record, FastenSpan::Whole)))
             .expect("a run along the side's edge");
-        Session::with_directory(project, thin_board_catalogue()).inspect()
+        Session::with_directory(project, catalogue).inspect()
+    }
+
+    /// The thin-board directory with `record` carrying a part document, which `inspect` never reads.
+    fn catalogue_with_a_model(record: ItemId) -> Catalogue {
+        let base = thin_board_catalogue();
+        let part = catalog::PartRef::new(
+            catalog::PartPath::new("parts/confirmat-7x50.z3l").expect("a path"),
+            catalog::ContentHash::new("9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08")
+                .expect("a digest"),
+            None,
+        );
+        let items = base
+            .items()
+            .map(|item| if item.id() == record { item.clone().with_part(part.clone()) } else { item.clone() });
+        let registries = catalog::Registries {
+            kinds: base.kinds().clone(),
+            properties: base.properties().clone(),
+            families: base.families().clone(),
+            systems: base.systems().clone(),
+            sets: base.sets().clone(),
+            units: base.units().clone(),
+            folders: base.folders().clone(),
+        };
+        let rules: Vec<_> = base.rules().iter().cloned().collect();
+        Catalogue::new(items, registries)
+            .expect("the directory builds")
+            .with_rules(rules)
+            .expect("the directory's rules build")
+    }
+
+    #[test]
+    fn a_fastener_with_a_model_is_not_measured_by_its_article_numbers() {
+        // The owner's decision, 2026-12-07: the line in the model drills, and the article's
+        // diameter and length are not its bores (O39, ADR 0272). A 45 mm dowel would fail the length
+        // check without a model; with one, the catalogue has no second answer to give.
+        let record = ItemId::new(1, 303).expect("the 45 mm dowel");
+        let findings = findings_of_a_run_with(record, catalogue_with_a_model(record));
+        assert!(
+            !findings.iter().any(|finding| finding.code == Code::FastenFit),
+            "the model's line owns the bores: {:?}",
+            findings.iter().map(|finding| (finding.code.id(), finding.text(text::Lang::En))).collect::<Vec<_>>()
+        );
     }
 
     #[test]
