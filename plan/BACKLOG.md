@@ -46,19 +46,29 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
 
-- `[ ]` **X148** an axis that lies in a panel's surface is accepted and drills along it
-  Why: Observed 2026-12-08 while reproducing X147: a mouth on a 700 x 500 x 18 board's top face
-   and a second click elsewhere in that same face stores a segment and reports no error. The
-   box test counts a ray that lies in a slab's own boundary plane as a crossing (box_span
-   answers an entry of 0 with a zero step in that slab), and AxisPanel::material answers the
-   distance along the axis inside that plane — 600 mm on the 700 mm shelf, not the 18 mm of
-   material — so the command's checks cannot tell a crossing from a graze and the derived hole
-   runs along the surface. The expectation is a refusal naming the panel, or that gesture
-   reading as the face's normal; which of the two is the owner's decision.
-  Done: A test places a segment whose axis lies in a board's top face and asserts the command
-   refuses it with the panel named and writes nothing, and that the same axis one degree into
-   the material still stores and drills the board.
-  `files: crates/model/src/project/drilling_cmds.rs,crates/engine/src/drilling_cmds.rs`
+- `[ ]` **U132** a drilling line is built three ways: a free segment, a face's phantom with edge offsets, and a copy
+  Why: The owner's three ways, 2026-12-08: (1) as an ordinary segment; (2) choose the plane — a
+   face or an end — and a phantom perpendicular into the panel is built, then a move mode along
+   that plane with the offsets from the edges, the segment's length equal to the main bore's
+   depth; (3) copy a line, the copy following the hand. K3's own gesture is three points — the
+   start of the ruler, a point on the axis and the end of the line — and its free fastener line
+   is placed the same way; our tool takes two clicks and has no phantom, no offsets and no
+   copy.
+  Shape: One click on a surface names the plane and needs no question: the face under the
+   pointer is a face or an end, the model knows which, and the phantom is that face's normal
+   pointing into the material with the length of the main bore's depth. The move mode then
+   carries the offsets from the two edges of that face on the plates, the arrows step them by
+   one millimetre and Shift by thirty-two, and the response bore is drawn greyed on the panel
+   behind so the joint is seen before the commit. The free segment stays for an angled hole,
+   with a key that flips the direction, and a copy is a drag with Alt held: the copy follows
+   the hand, Shift keeps it on the face's axes, and the plate carries the pitch from the
+   original so a row of holes is a few clicks.
+  Done: A frame test clicks a panel's end and asserts the phantom runs into the material along
+   that end's normal with the main bore's depth, then moves it and asserts the offsets the card
+   reports; a second click commits one undo entry. A test copies a line and asserts the copy is
+   the same attributes at a new place, and that Shift keeps the copy's offset on the face's own
+   axes.
+  `files: app/src/drilling_gizmo.rs,crates/ui/src/drilling.rs,app/src/document.rs`
 
 ## Bugs
 
@@ -566,29 +576,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    carries article or price is refused at load, and a record without axes answers the same
    queries with the empty key
   `files: crates/catalog/src/overlay.rs, crates/catalog/src/wire.rs, crates/catalog/src/property.rs, crates/catalog/src/view.rs, crates/catalog/src/starter.rs, crates/catalog/src/catalogue.rs, crates/catalog/src/import.rs, crates/catalog/src/select.rs, docs/domain/nomenclature.md`
-- `[ ]` **U132** a drilling line is built three ways: a free segment, a face's phantom with edge offsets, and a copy
-  Why: The owner's three ways, 2026-12-08: (1) as an ordinary segment; (2) choose the plane — a
-   face or an end — and a phantom perpendicular into the panel is built, then a move mode along
-   that plane with the offsets from the edges, the segment's length equal to the main bore's
-   depth; (3) copy a line, the copy following the hand. K3's own gesture is three points — the
-   start of the ruler, a point on the axis and the end of the line — and its free fastener line
-   is placed the same way; our tool takes two clicks and has no phantom, no offsets and no
-   copy.
-  Shape: One click on a surface names the plane and needs no question: the face under the
-   pointer is a face or an end, the model knows which, and the phantom is that face's normal
-   pointing into the material with the length of the main bore's depth. The move mode then
-   carries the offsets from the two edges of that face on the plates, the arrows step them by
-   one millimetre and Shift by thirty-two, and the response bore is drawn greyed on the panel
-   behind so the joint is seen before the commit. The free segment stays for an angled hole,
-   with a key that flips the direction, and a copy is a drag with Alt held: the copy follows
-   the hand, Shift keeps it on the face's axes, and the plate carries the pitch from the
-   original so a row of holes is a few clicks.
-  Done: A frame test clicks a panel's end and asserts the phantom runs into the material along
-   that end's normal with the main bore's depth, then moves it and asserts the offsets the card
-   reports; a second click commits one undo entry. A test copies a line and asserts the copy is
-   the same attributes at a new place, and that Shift keeps the copy's offset on the face's own
-   axes.
-  `files: app/src/drilling_gizmo.rs,crates/ui/src/drilling.rs,app/src/document.rs`
 - `[ ]` **U133** every armed tool says in the status bar what to do next, and what the keys do
   Why: The owner's request, 2026-12-08: «Не хватает подсказок, что надо делать, когда ты выбрал
    какой-то инструмент.» A tool is armed and the interface says nothing about the next step:
@@ -612,6 +599,20 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: app/src/status_bar.rs,crates/ui/src/drilling.rs,crates/text/src/messages.rs`
 
 ## Done
+
+- `[x]` **X148** an axis that lies in a panel's surface is accepted and drills along it
+  Why: Observed 2026-12-08 while reproducing X147: a mouth on a 700 x 500 x 18 board's top face
+   and a second click elsewhere in that same face stores a segment and reports no error. The
+   box test counts a ray that lies in a slab's own boundary plane as a crossing (box_span
+   answers an entry of 0 with a zero step in that slab), and AxisPanel::material answers the
+   distance along the axis inside that plane — 600 mm on the 700 mm shelf, not the 18 mm of
+   material — so the command's checks cannot tell a crossing from a graze and the derived hole
+   runs along the surface. The expectation is a refusal naming the panel, or that gesture
+   reading as the face's normal; which of the two is the owner's decision.
+  Done: A test places a segment whose axis lies in a board's top face and asserts the command
+   refuses it with the panel named and writes nothing, and that the same axis one degree into
+   the material still stores and drills the board.
+  `files: crates/model/src/project/drilling_cmds.rs,crates/engine/src/drilling_cmds.rs` — `17276bc`
 
 - `[x]` **U131** a drilling line is a segment with main and response bores, it draws and picks, and its machining is applied or removed
   Why: The owner's correction, 2026-12-08, after K10's drilling landed: «Отверстие не может
