@@ -456,26 +456,42 @@ fn step(root: &Path, args: &[String], git: &dyn Git, lock: &Lock) -> Result<(), 
     Ok(())
 }
 
-/// `task note <ID> (--body <text>|--stdin)`: appends to the research note, never rewrites it.
+/// `task note <ID> (--body <text>|--stdin) [--replace]`: appends to the research note.
+///
+/// The default appends: a note is the working memory of one task and accumulates as the session
+/// measures. `--replace` rewrites `plan/notes/<ID>.md` from the body instead, which is how a note
+/// that grew noisy is condensed without a hand edit the rules forbid (P29). Both paths write one
+/// shape — the heading a new note gets is the replace's too — and both are checked by the gate, so
+/// an empty body, a body over [`crate::MAX_NOTE_LINES`] and a task no entry names are refused with
+/// nothing written.
 fn note(root: &Path, args: &[String], git: &dyn Git, lock: &Lock) -> Result<(), String> {
     let options = Options::parse(args, &["body"])?;
     let id = options.words.first().ok_or("task note needs a task id")?.clone();
     let body = options.body("body")?;
+    if body.trim().is_empty() {
+        return Err(format!("task {id}: the note body is empty; a note says what the research found"));
+    }
     let summary = crate::check_with(root, git).map_err(violations)?;
     find(&summary.tasks, &id)?;
     let path = format!("plan/notes/{id}.md");
     let existing = std::fs::read_to_string(root.join(&path)).unwrap_or_default();
-    let text = if existing.trim().is_empty() {
-        format!("# {id} — {}\n\n{}\n", first_line(&body), body.trim())
+    let replace = options.flag("replace");
+    let text = if replace || existing.trim().is_empty() {
+        new_note(&id, &body)
     } else {
         format!("{}\n{}\n", existing.trim_end(), body.trim())
     };
     let changes = Changes::new(root).with(&path, text);
     apply(root, changes, &options, git, lock)?;
     if !options.dry_run {
-        println!("task {id}: `{path}` appended");
+        println!("task {id}: `{path}` {}", if replace { "rewritten" } else { "appended" });
     }
     Ok(())
+}
+
+/// The shape a note file has: the heading the body's first line fills, then the body.
+fn new_note(id: &str, body: &str) -> String {
+    format!("# {id} — {}\n\n{}\n", first_line(body), body.trim())
 }
 
 /// The first sentence of a note body, for the heading `note` writes.
@@ -1709,6 +1725,59 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:\n
         assert!(note.contains("a second thought"), "{note}");
         assert_eq!(note.matches("# P6").count(), 1, "the heading is written once: {note}");
         crate::check_with(&root, &FakeGit).expect("the plan is still valid");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_note_is_replaced_with_one_section_and_keeps_the_heading() {
+        let root = project("note-replace", STATUS, BACKLOG, None);
+        run(&root, &["note", "P6", "--body", "the layout scanner\n\nit walks the lines"])
+            .expect("the first section is appended");
+        run(&root, &["note", "P6", "--body", "a second thought"]).expect("the second section is appended");
+        let appended = text(&root, "plan/notes/P6.md");
+        assert!(appended.contains("it walks the lines") && appended.contains("a second thought"), "{appended}");
+
+        run(&root, &["note", "P6", "--body", "the scan, condensed", "--replace"])
+            .expect("--replace rewrites the whole note");
+        let note = text(&root, "plan/notes/P6.md");
+        assert!(note.contains("the scan, condensed"), "{note}");
+        assert!(!note.contains("it walks the lines"), "the replaced section is gone: {note}");
+        assert!(!note.contains("a second thought"), "the appended section is gone: {note}");
+        assert_eq!(note.matches("# P6").count(), 1, "one heading: {note}");
+        assert_eq!(note, new_note("P6", "the scan, condensed"), "the replace writes the shape a new note has");
+        crate::check_with(&root, &FakeGit).expect("the plan is still valid");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_note_replace_refuses_an_empty_body_an_over_long_one_and_an_unknown_task() {
+        let root = project("note-replace-refusal", STATUS, BACKLOG, None);
+        run(&root, &["note", "P6", "--body", "the layout scanner"]).expect("the note is added");
+        let before = snapshot(&root);
+
+        let error =
+            run(&root, &["note", "P6", "--body", "  \n ", "--replace"]).expect_err("an empty body says nothing");
+        assert!(error.contains("empty"), "the refusal names the empty body: {error}");
+        assert_eq!(snapshot(&root), before, "a refusal writes nothing");
+
+        let long = "line\n".repeat(crate::MAX_NOTE_LINES);
+        let error = run(&root, &["note", "P6", "--body", &long, "--replace"])
+            .expect_err("a note over the budget is refused by the gate");
+        assert!(error.contains("refused"), "the gate refused the write: {error}");
+        assert_eq!(snapshot(&root), before, "a refusal writes nothing");
+        let violations = crate::notes::note_violations_in(
+            &[("P6.md".to_owned(), new_note("P6", &long))],
+            &crate::parse_backlog(BACKLOG),
+        );
+        assert!(
+            violations.iter().any(|violation| violation.contains("line budget")),
+            "the budget is the reason: {violations:?}"
+        );
+
+        let error = run(&root, &["note", "S99", "--body", "a thought", "--replace"]).expect_err("no entry names S99");
+        assert!(error.contains("no task `S99`") || error.contains("has no task"), "{error}");
+        assert_eq!(snapshot(&root), before, "a refusal writes nothing");
+        assert!(text(&root, "plan/notes/P6.md").contains("the layout scanner"), "the note is intact");
         let _ = std::fs::remove_dir_all(&root);
     }
 
