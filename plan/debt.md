@@ -658,16 +658,16 @@ module size, layer arrows and duplicated knowledge, `[plan]` the plan tool and i
   `Project::snap_marks` expands a body inside the budget into one `SceneMark` per place on every ask,
   which a vertex drag pays per frame while the pointer path does not expand at all (U130, ADR 0265).
 
-- `[ui]` A fastener line places its bores now (U134), and three pieces of the picture are still
-  missing. The card prints the record and the stretch but not the count and the pitch the rule
-  answers, so a maker reads "2 x 37 mm" only in the viewport. The fastener's own **body** is not
-  drawn: a record's model is pictured when it is placed as an instance, while a row's picture is the
-  cylinders its model's line cuts. And only a rectangular end is placed — a contour panel's segment
-  (EdgeRef::Ring) places nothing — while a record without a rule, without a part, whose file changed
-  or whose thickness the rule does not answer places nothing **silently**; the card should say which
-  of the three it was. What lands it: `Pattern::positions` rendered as numbers beside the stretch,
-  the part model drawn in the overlay the way `drilling_paint` draws a bore, and one sentence per
-  refusal on the row (O14, O17, K13).
+- `[ui]` A fastener row places its bores and draws its record's model (U134, U135), and three pieces
+  are still missing. The card prints the record and the stretch but not the count and the pitch the
+  rule answers, so a maker reads "2 x 37 mm" only in the viewport. The response bore is not pictured
+  where a panel stands behind the end: the body is the picture and the hole inside the neighbour is
+  hidden, waiting for the cut mesh the whole program still owes (`[mesh]`). And only a rectangular
+  end is placed — a contour panel's segment (`EdgeRef::Ring`) places nothing — while a record without
+  a rule, without a part, whose file changed or whose thickness the rule does not answer places
+  nothing **silently**; the card should say which of the three it was. What lands it:
+  `Pattern::positions` rendered as numbers beside the stretch, the cut mesh's holes, and one sentence
+  per refusal on the row (O14, O17, K13).
 
 - `[ui]` A panel's end is chosen from a list, not pointed at: K3's other way — «укажите торец» in the
   viewport, or the panel and then its end — is not in the program, so a fastener line costs an add

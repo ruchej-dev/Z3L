@@ -501,6 +501,9 @@ pub fn evaluate_with(
     for child in project.root().children() {
         scene_bounds.include_bounds(evaluation.collect(std::slice::from_ref(child), root_world));
     }
+    // The fasteners a panel's rows place have no node of their own, so they are drawn after the tree
+    // and under the panel that owns them (U134).
+    scene_bounds.include_bounds(evaluation.collect_fastening());
     let Evaluation { cache, frame, levels, failures, .. } = evaluation;
     cache.finish();
     let mut frame = frame;
@@ -924,6 +927,30 @@ impl<'a> Evaluation<'a> {
                 // can reach.
                 Err(message) => self.failures.push(SceneFailure { id: pick, message }),
             }
+        }
+        bounds
+    }
+
+    /// Draws the models a panel's fastener rows place, under the panel's own id (U134).
+    ///
+    /// A fastener is not a node: the row's rule places one copy of the record's model at each
+    /// position, and the copy belongs to the panel whose row it is — every drawable carries the
+    /// panel's id, so a click selects the board the fastener sits in, as a click on its bore does.
+    /// The body is drawn like any bought part: the material hides what lies inside it and shows the
+    /// head that stands proud of the end.
+    fn collect_fastening(&mut self) -> Bounds {
+        let mut bounds = Bounds::empty();
+        let parts = self.resolve.fastening_parts().to_vec();
+        for part in parts {
+            if self.flags.hides(self.session.project(), part.host()) {
+                continue;
+            }
+            let Some(document) = self.resolve.document_of(part.item()).cloned() else {
+                continue;
+            };
+            let owner = CacheOwner::Part(part.item());
+            let children = document.root().children();
+            bounds.include_bounds(self.collect_part(&document, owner, part.host(), children, part.world(), 1));
         }
         bounds
     }

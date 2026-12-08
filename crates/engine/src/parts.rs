@@ -129,6 +129,34 @@ pub enum InstanceState {
     },
 }
 
+/// One copy of a record's model, placed by a fastener row on a panel.
+///
+/// A fastener is not a node, so the copy has no id of its own: it belongs to the panel whose row
+/// placed it, and the scene draws its bodies under that panel's id (U134).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FasteningPart {
+    host: Id,
+    item: ItemId,
+    world: Placement,
+}
+
+impl FasteningPart {
+    /// The panel whose row placed the copy.
+    pub const fn host(self) -> Id {
+        self.host
+    }
+
+    /// The catalogue record the copy is a model of.
+    pub const fn item(self) -> ItemId {
+        self.item
+    }
+
+    /// Where the model's own frame sits in the scene.
+    pub const fn world(self) -> Placement {
+        self.world
+    }
+}
+
 /// The answer of one resolve: what each instance resolved to, and why the rest did not.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Resolve {
@@ -151,6 +179,8 @@ pub struct Resolve {
     /// answers where the fasteners sit and its part document answers what each one drills. Every line
     /// names its host panel as the source, because that is the object a person selected to author it.
     fastening: Vec<DrillingAt>,
+    /// One copy of a record's model per fastener the rows place, for the scene to draw (U134).
+    fastening_parts: Vec<FasteningPart>,
 }
 
 impl Resolve {
@@ -189,6 +219,11 @@ impl Resolve {
     /// The lines the panels' fastener rows place, in the scene's frame (U134).
     pub fn fastening(&self) -> &[DrillingAt] {
         &self.fastening
+    }
+
+    /// One model copy per fastener a row place, for the scene to draw (U134).
+    pub fn fastening_parts(&self) -> &[FasteningPart] {
+        &self.fastening_parts
     }
 
     /// Whether anything at all failed to resolve.
@@ -351,20 +386,18 @@ fn rect_length(panel: &Panel, rect: RectEdge) -> Option<Length> {
     }
 }
 
-/// One fastener's line, in the panel's own frame at `offset` along the end.
+/// One fastener's placement, in the panel's own frame at `offset` along the end.
 ///
-/// The start is on the end's face at the middle of the panel's thickness, and the line's `+Z` — the
-/// direction its main bore runs — is the end's inward normal. The record's model is the authority
-/// for the bores, so a 30 mm shank and a 14 mm response drill the record's numbers and not ours.
-/// The panel's world frame then places the whole line where the panel stands.
-fn placed_line(
+/// The start is on the end's face at the middle of the panel's thickness, and the frame's `+Z` is the
+/// end's inward normal — the direction the record's line runs its main bore. The panel's world frame
+/// then places the whole copy where the panel stands.
+fn placed_frame(
     panel: &Panel,
     world: Placement,
     rect: RectEdge,
     thickness: Length,
     offset: Length,
-    line: DrillingAt,
-) -> Option<DrillingAt> {
+) -> Option<Placement> {
     let size = panel.nominal_size();
     let (length, width) = (size.length().millimetres_f64(), size.width().millimetres_f64());
     let (start, direction) = match rect {
@@ -377,8 +410,15 @@ fn placed_line(
     let inward = DVec3::new(-direction.y, direction.x, 0.0);
     let point = start + direction * offset.millimetres_f64() + DVec3::new(0.0, 0.0, thickness.millimetres_f64() / 2.0);
     let local = Placement::new(point, DQuat::from_rotation_arc(DVec3::Z, inward)).ok()?;
-    let placed = Placement::compose(world, local).ok()?;
-    Some(DrillingAt::new(panel.id(), placed.translation(), placed.transform_vector(DVec3::Z), line.near(), line.far()))
+    Placement::compose(world, local).ok()
+}
+
+/// The line a placed model's record drills, in the scene's frame.
+///
+/// The record's model is the authority for the bores, so a 30 mm shank and a 14 mm response drill the
+/// record's numbers and not ours.
+fn placed_line(line: DrillingAt, source: Id, placed: Placement) -> DrillingAt {
+    DrillingAt::new(source, placed.translation(), placed.transform_vector(DVec3::Z), line.near(), line.far())
 }
 
 /// Resolves every instance in `project` through `catalogue` and `source`.
@@ -504,14 +544,15 @@ impl Walk<'_> {
         InstanceState::Resolved { item, document, bounds }
     }
 
-    /// The drilling lines a panel's fastener rows place, in the scene's frame (U134).
+    /// The drilling lines and the model copies a panel's fastener rows place (U134).
     ///
     /// One row names a record and a stretch of one end: the record's own layout rule answers where
     /// its fasteners sit along that stretch, and the record's part document answers what each one
-    /// drills. Each line is placed with its start on the end's face and its main bore running into
-    /// the panel, so the response bore goes backwards into the panel behind it — the joint a
-    /// confirmat makes. A row anchored to a contour's segment, a record without a part, a rule or a
-    /// matching hash places nothing rather than guessing a number nobody derived.
+    /// drills and looks like. Each copy is placed so the model's line starts on the end's face with
+    /// its main bore running into the panel, so the response bore goes backwards into the panel
+    /// behind it — the joint a confirmat makes. A row anchored to a contour's segment, a record
+    /// without a part, a rule or a matching hash places nothing rather than guessing a number nobody
+    /// derived.
     fn fasten(&mut self, panel: &Panel, world: Placement) {
         for record in panel.machining() {
             let Some(fastening) = record.fastening() else {
@@ -542,25 +583,40 @@ impl Walk<'_> {
             let Some(part) = record.part().cloned() else {
                 continue;
             };
-            let Some(line) = self.part_line(fastening.fastener(), &part) else {
+            let Some((document, line, frame)) = self.part_line(fastening.fastener(), &part) else {
                 continue;
             };
+            self.resolve.documents.entry(fastening.fastener()).or_insert_with(|| Arc::clone(&document));
             for position in positions {
                 let Some(offset) = start.checked_add(position) else {
                     continue;
                 };
-                if let Some(at) = placed_line(panel, world, rect, thickness, offset, line) {
-                    self.resolve.fastening.push(at);
-                }
+                let Some(placed) = placed_frame(panel, world, rect, thickness, offset) else {
+                    continue;
+                };
+                self.resolve.fastening.push(placed_line(line, panel.id(), placed));
+                // The model's own frame is where its line lands, composed with the line's frame in
+                // the part document: the twist of the model around the fastener is the file's.
+                let Ok(inverse) = frame.inverse() else {
+                    continue;
+                };
+                let Ok(model) = Placement::compose(placed, inverse) else {
+                    continue;
+                };
+                self.resolve.fastening_parts.push(FasteningPart {
+                    host: panel.id(),
+                    item: fastening.fastener(),
+                    world: model,
+                });
             }
         }
     }
 
-    /// The first drilling line of a record's part document, when the file is the one it recorded.
+    /// A record's part document, its first drilling line and that line's frame in the document.
     ///
     /// A moved part file is a notice and a re-link, never a silent new bore (ADR 0149), and a line
     /// whose machining is switched off places nothing.
-    fn part_line(&mut self, item: ItemId, part: &PartRef) -> Option<DrillingAt> {
+    fn part_line(&mut self, item: ItemId, part: &PartRef) -> Option<(Arc<Project>, DrillingAt, Placement)> {
         let read = self.cache.read(item, part, self.source);
         let PartRead::Document { document, hash } = read else {
             return None;
@@ -568,7 +624,18 @@ impl Walk<'_> {
         if hash != *part.hash() {
             return None;
         }
-        document.drillings().into_iter().find(|at| document.drilling(at.id()).is_some_and(DrillingSegment::drilled))
+        let document = *document;
+        let document = match self.resolve.documents.get(&item) {
+            // A record placed by two panels is one file and one parsed document.
+            Some(shared) => Arc::clone(shared),
+            None => Arc::new(document),
+        };
+        let line = document
+            .drillings()
+            .into_iter()
+            .find(|at| document.drilling(at.id()).is_some_and(DrillingSegment::drilled))?;
+        let frame = document.world_placement(line.id())?;
+        Some((document, line, frame))
     }
 
     /// Walks a part document the instance brings: its nested instances and its lines of drilling.
@@ -754,15 +821,24 @@ mod tests {
 
         // 37 mm along the bottom end, as the shop's rule places a confirmat.
         let post = project.panel(Id::new(2).expect("id")).expect("the post");
-        let at = placed_line(post, Placement::IDENTITY, RectEdge::Bottom, millimetres(18), millimetres(37), line)
-            .expect("a placed line");
+        let frame = placed_frame(post, Placement::IDENTITY, RectEdge::Bottom, millimetres(18), millimetres(37))
+            .expect("a placed frame");
+        let at = placed_line(line, post.id(), frame);
         assert_eq!(at.origin(), DVec3::new(37.0, 0.0, 9.0), "the mouth is on the end's face, mid-thickness");
         assert!(at.axis().abs_diff_eq(DVec3::new(0.0, 1.0, 0.0), 1.0e-9), "the main bore runs into the panel");
         // The panel's own world frame places the line where the panel stands, not at the origin.
         let world = Placement::new(DVec3::new(100.0, 200.0, 300.0), DQuat::IDENTITY).expect("a world frame");
-        let placed =
-            placed_line(post, world, RectEdge::Bottom, millimetres(18), millimetres(37), line).expect("a placed line");
+        let moved_frame =
+            placed_frame(post, world, RectEdge::Bottom, millimetres(18), millimetres(37)).expect("a placed frame");
+        let placed = placed_line(line, post.id(), moved_frame);
         assert_eq!(placed.origin(), DVec3::new(137.0, 200.0, 309.0), "and the panel's frame carries it");
+        // The model's own frame is the placed frame composed with the line's frame in the document:
+        // composing it back with the line lands exactly where the row placed the fastener.
+        let line_frame = part.world_placement(line.id()).expect("the line's frame in the part");
+        let model = Placement::compose(frame, line_frame.inverse().expect("a rigid inverse")).expect("a model frame");
+        let back = Placement::compose(model, line_frame).expect("the line back");
+        assert_eq!(back, frame, "the model's line lands where the row placed it");
+        assert_eq!(model.translation(), frame.translation(), "and this model's line sits at its own origin");
         assert_eq!(at.far().map(Bore::diameter), Some(millimetres(5)), "and carries the model's main bore");
         assert_eq!(at.near().map(Bore::diameter), Some(millimetres(7)), "with the model's response bore");
 

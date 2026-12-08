@@ -233,6 +233,12 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Fixed
 
+- A fastener row draws the **record's model itself**: the confirmat's head, tapered neck and threaded
+  shank appear at each position the record's rule places, so the hardware is seen where it stands —
+  the head proud of the end, the shank hidden by the material it sits in (turn on the translucent or
+  x-ray display to see all of it). Until now the row drew nothing at all, or only the holes it cuts
+  (U135).
+
 - A **fastener line drills**: the record's own rule decides where the fasteners sit along the end — the
   starter's confirmat is two of them 37 mm from each end of an 18 mm board — and the record's model
   decides what each one drills, so its Ø5 runs into the panel and its Ø7 back into the panel behind.
