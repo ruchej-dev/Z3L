@@ -1990,10 +1990,14 @@ impl Document {
     /// Commits the two clicks as one segment and ends the tool.
     ///
     /// One `drilling.create` carries the mouth, the axis and both bores, so the click pair is one undo
-    /// entry; a refusal — an axis in the air, a bore deeper than the material — leaves the draft live
-    /// and reports the sentence (K10).
+    /// entry; a refusal — an axis in the air, a bore deeper than the material — keeps the mouth and the
+    /// card's numbers and re-opens the axis, so the maker's next click names the direction again
+    /// instead of finding a finished draft no click can change (K10).
     pub(crate) fn commit_drilling(&mut self, lang: Lang) -> Result<(), String> {
-        self.editor.commit_drilling(&mut self.session, lang)?;
+        if let Err(error) = self.editor.commit_drilling(&mut self.session, lang) {
+            self.editor.drilling_reopen();
+            return Err(error);
+        }
         self.drilling_gizmo.reset();
         self.highlighted.clear();
         self.highlighted_base = None;

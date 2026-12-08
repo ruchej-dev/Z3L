@@ -9238,6 +9238,103 @@ fn the_drill_cell_takes_two_clicks_from_the_faces_under_the_pointer() {
 }
 
 #[test]
+fn the_drills_shift_locks_the_axis_to_the_world_axis_the_hand_points_along() {
+    // The drill's axis is a world direction, so Shift is not the work plane's lock: the second click
+    // lands on the world axis through the mouth the hand points along, and the surface under the
+    // pointer never overrides it (K10). Before this, the face candidate answered unchanged and a held
+    // Shift did nothing at all — the axis stayed in the face's own plane.
+    let mut harness = Harness::with_session("drill-lock", drilled_board_session());
+    harness.settle();
+    let mm = testkit::millimetres;
+    let mouth = geom::DVec3::new(350.0, 250.0, 18.0);
+    let mouth_at = gizmo_math::screen_point(harness.camera(), harness.scene(), mouth).expect("on screen");
+    harness.app.tabs.active_mut().editor.start_drilling();
+    harness.settle();
+    harness.click(mouth_at, egui::PointerButton::Primary);
+    harness.settle();
+    assert_eq!(
+        harness.app.tabs.active().editor.drilling().map(|draft| draft.points().len()),
+        Some(1),
+        "the first click names the mouth"
+    );
+
+    // The hand points down into the board, so the lock names the world axis the hole must take: the
+    // mouth sits on the top face and the bore runs into the material below it.
+    let over = mouth - geom::DVec3::new(0.0, 0.0, 120.0);
+    let at = gizmo_math::screen_point(harness.camera(), harness.scene(), over).expect("on screen");
+    harness.run_with(egui::Modifiers::SHIFT, vec![egui::Event::PointerMoved(at)]);
+    let hovered = harness.app.tabs.active().drilling_gizmo.hover_point().expect("a locked place");
+    let world = crate::scene_snap::world_point(hovered);
+    let held = [world.x == mouth.x, world.y == mouth.y, world.z == mouth.z];
+    assert_eq!(
+        held.iter().filter(|same| **same).count(),
+        2,
+        "the lock keeps two of the mouth's coordinates: {world:?}"
+    );
+    assert!((world - mouth).length() > 1.0, "and the hand's own distance along the third: {world:?}");
+
+    harness.click_with(at, egui::Modifiers::SHIFT);
+    harness.settle();
+    let document = harness.app.tabs.active();
+    assert!(document.editor.drilling().is_none(), "the second click commits the segment");
+    let segment = document.session.project().drillings().first().map(|at| at.id()).expect("a segment");
+    let stored = document.session.project().drilling(segment).expect("a drilling segment");
+    assert_eq!(stored.placement().translation(), mouth, "the mouth is the origin");
+    let axis = stored.placement().transform_vector(geom::DVec3::Z);
+    assert!(
+        axis.abs_diff_eq(geom::DVec3::NEG_Z, 1.0e-9),
+        "the locked axis is the world axis the hand named, exactly: {axis:?}"
+    );
+    assert_eq!(stored.near().map(model::Bore::diameter), Some(mm(5)), "the card's default bore still drills");
+    let holes = engine::drilled_holes(document.session.project(), document.session.catalogue(), segment);
+    assert_eq!(holes.len(), 1, "the perpendicular hole crosses the board once");
+    assert!(holes[0].is_through(), "and leaves it, because the card's default bore is through");
+}
+
+#[test]
+fn a_refused_drilling_commit_keeps_the_mouth_and_re_opens_the_axis() {
+    // A refusal is the axis' own — it crossed no panel, or left no panel behind the first — so the
+    // tool keeps the mouth and the card's numbers and asks for the direction again. Before this the
+    // draft stayed finished, no further click changed it and the tool card sat there spent (K10).
+    let mut harness = Harness::with_session("drill-refused", drilled_board_session());
+    harness.settle();
+    let before = harness.revision();
+    let selected_before = harness.selected();
+    let mouth = [testkit::millimetres(100), testkit::millimetres(100), testkit::millimetres(-5)];
+    let axis = [testkit::millimetres(100), testkit::millimetres(100), testkit::millimetres(40)];
+    let refusal = {
+        let document = harness.app.tabs.active_mut();
+        document.editor.start_drilling();
+        document.editor.drilling_push(mouth).expect("the mouth under the board");
+        document.editor.drilling_push(axis).expect("a point up the axis");
+        // A far bore with no panel behind the first: one 18 mm board is all this scene holds.
+        document.editor.drilling_mut().expect("an armed drill").far_mut().set_kind(ui::BoreKind::Through);
+        document.commit_drilling(Lang::En).expect_err("a far bore with no panel behind is refused")
+    };
+    assert!(refusal.contains("no second panel"), "the sentence names what the document refused: {refusal}");
+    assert_eq!(harness.revision(), before, "the refusal wrote nothing");
+    {
+        let document = harness.app.tabs.active();
+        let draft = document.editor.drilling().expect("the tool is still armed");
+        assert_eq!(draft.points(), [mouth], "the mouth is kept and the axis is re-opened");
+        assert_eq!(document.editor.selected_nodes(), selected_before, "and a refusal selects nothing");
+    }
+
+    // The next click names the direction again, and the same board can be drilled through.
+    {
+        let document = harness.app.tabs.active_mut();
+        document.editor.drilling_mut().expect("an armed drill").far_mut().set_kind(ui::BoreKind::Absent);
+        document.editor.drilling_push(axis).expect("a point up the axis");
+    }
+    harness.app.tabs.active_mut().commit_drilling(Lang::En).expect("the corrected segment commits");
+    assert!(harness.revision() > before, "one command stores it");
+    let document = harness.app.tabs.active();
+    assert!(document.editor.drilling().is_none(), "the commit ends the tool");
+    let segment = document.session.project().drillings().first().map(|at| at.id()).expect("a segment");
+    assert_eq!(document.editor.selected_nodes(), [segment], "the new segment is selected");
+}
+
+#[test]
 fn the_by_points_card_offers_the_class_and_the_rings_finish_and_commits_one_board() {
     // U126: the class is chosen on the card before the first click, the ring's finish appears once
     // the ring holds enough points, and one finish is one `panel.create`.

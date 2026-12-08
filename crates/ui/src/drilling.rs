@@ -278,6 +278,18 @@ impl DrillingDraft {
         Ok(())
     }
 
+    /// Drops the axis point, so the next click names the direction again and the mouth stands.
+    ///
+    /// The editor calls this when the document refused the commit: the mouth and the card's numbers
+    /// are what the maker keeps, and the axis is what has to be re-aimed. Without it a refused
+    /// commit would leave a finished draft, and every further click would change nothing (K10).
+    /// Returns whether a point was dropped.
+    pub fn reopen(&mut self) -> bool {
+        let was_finished = self.is_finished();
+        self.points.truncate(1);
+        was_finished
+    }
+
     /// The frame the two points name: the mouth as the origin and the segment's direction as `+Z`.
     ///
     /// A placement is the document's one way to store a rigid frame (ADR 0024), so the axis needs no
@@ -443,6 +455,23 @@ mod tests {
         assert_eq!(draft.push(point(0, 0, 0)), Err(DrillingDraftError::NoAxis));
         assert_eq!(draft.points().len(), 1, "the refused click is not kept");
         assert_eq!(draft.refusal(), Some(Message::DrillingNeedTwoPoints));
+    }
+
+    #[test]
+    fn a_reopened_draft_keeps_its_mouth_and_asks_for_the_axis_again() {
+        // The editor re-opens the axis when the document refused the commit: the mouth and the card's
+        // numbers are the makers, and the direction is what has to be named again (K10).
+        let mut draft = DrillingDraft::new();
+        draft.push(point(100, 100, 0)).expect("the mouth");
+        assert!(!draft.reopen(), "a draft with no axis has nothing to re-open");
+        draft.push(point(100, 100, 40)).expect("a point along the axis");
+        let held = draft.near();
+        assert!(draft.reopen(), "the finished draft gives its axis back");
+        assert_eq!(draft.points(), [point(100, 100, 0)], "the mouth stays where it was clicked");
+        assert!(!draft.is_finished(), "and the next click names the direction again");
+        assert_eq!(draft.near(), held, "the card's numbers are the maker's and are untouched");
+        draft.push(point(100, 120, 0)).expect("a new direction");
+        assert!(draft.is_finished());
     }
 
     #[test]

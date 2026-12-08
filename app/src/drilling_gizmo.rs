@@ -21,7 +21,7 @@ use scene::Camera;
 use ui::{BoreKind, DrillingDraft, theme};
 use units::Length;
 
-use crate::gizmo_math::{Aim, paint_snap_marker, screen_point};
+use crate::gizmo_math::{Aim, length_from_millimetres, paint_snap_marker, ray_to, screen_point};
 use crate::points_gizmo::PointsModifiers;
 use crate::scene_snap::{self, ScenePoint, SceneSnap, world_point};
 
@@ -30,6 +30,15 @@ const MOUTH_RADIUS: f32 = 3.5;
 
 /// How many segments the bore's mouth circle is drawn with.
 const CIRCLE_SEGMENTS: usize = 32;
+
+/// The world axes the axis lock may take, in the order the hand's direction is measured against.
+const WORLD_AXES: [DVec3; 3] = [DVec3::X, DVec3::Y, DVec3::Z];
+
+/// The shortest distance along a locked axis a second click may name, in millimetres.
+///
+/// A click on the mouth itself names no direction, and the draft refuses it; the lock must not turn a
+/// hand that has not moved yet into a point the axis cannot carry.
+const LOCK_MIN_MM: f64 = 0.05;
 
 /// What one pointer frame of the drill did.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -124,10 +133,18 @@ impl DrillingGizmo {
             sight: editor.flags().sight(),
         };
         let aim = Aim { camera: input.camera, rect: input.rect, pointer };
-        let Some(point) = scene_snap::resolve(project, aim, snap) else {
+        let Some(mut point) = scene_snap::resolve(project, aim, snap) else {
             self.hover = None;
             return Ok(DrillingAction::Nothing);
         };
+        // Shift is the axis lock: a drilling's axis is a world direction, so the lock keeps the click
+        // on the world axis through the mouth nearest the hand and not on the work plane's two axes.
+        if input.modifiers.axis_lock
+            && let Some(mouth) = draft.points().first().copied()
+            && let Some(locked) = lock_to_world_axis(input.camera, input.rect, pointer, mouth, point)
+        {
+            point = locked;
+        }
         self.hover = Some(point);
         if input.pointer_over_widget || !response.clicked_by(eframe::egui::PointerButton::Primary) {
             return Ok(DrillingAction::Nothing);
@@ -167,6 +184,44 @@ impl DrillingGizmo {
             paint_snap_marker(&painter, hover.screen, hover.kind, hover.locked, ink);
         }
     }
+}
+
+/// The point Shift names: the world axis through the mouth the hand points along, and the click's
+/// place on it.
+///
+/// The maker states the lock, so it beats whatever surface the pointer rests on: the hand's direction
+/// on screen is read as a world direction through the camera's own right and up, the nearest of the
+/// three axes takes it with the hand's sign, and the click lands where the pointer's ray comes closest
+/// to that axis through the mouth. A hand that points along an axis the eye cannot see — a top view
+/// asking for `Z` — has no direction of its own there, and the ray answers the point nearest the eye
+/// instead, so the marker never disappears under a held Shift (K10).
+fn lock_to_world_axis(
+    camera: Camera,
+    rect: Rect,
+    pointer: eframe::egui::Pos2,
+    mouth: [Length; 3],
+    answered: ScenePoint,
+) -> Option<ScenePoint> {
+    let mouth = world_point(mouth);
+    let from = screen_point(camera, rect, mouth)?;
+    let hand = pointer - from;
+    let direction = camera.right() * f64::from(hand.x) - camera.up() * f64::from(hand.y);
+    let direction = direction.try_normalize().filter(|direction| direction.is_finite())?;
+    let axis = WORLD_AXES
+        .into_iter()
+        .max_by(|first, second| first.dot(direction).abs().total_cmp(&second.dot(direction).abs()))?;
+    let axis = if axis.dot(direction) < 0.0 { -axis } else { axis };
+    let along = ray_to(pointer, rect, camera)
+        .closest_parameter_on_line(mouth, axis)
+        .unwrap_or_else(|| (world_point(answered.point) - mouth).dot(axis));
+    if !along.is_finite() || along.abs() * axis.length() <= LOCK_MIN_MM {
+        return None;
+    }
+    let world = mouth + axis * along;
+    let point =
+        [length_from_millimetres(world.x)?, length_from_millimetres(world.y)?, length_from_millimetres(world.z)?];
+    let screen = screen_point(camera, rect, world)?;
+    Some(ScenePoint { point, screen, kind: None, locked: true, coarse: answered.coarse })
 }
 
 /// The circle of a bore's diameter at `mouth`, set square on the axis towards `towards`.

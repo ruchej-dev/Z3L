@@ -188,6 +188,15 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Fixed
 
+- The drill's axis can be locked: holding Shift while the second click moves keeps it on the world
+  axis the hand points along — X, Y or Z — instead of the surface under the pointer, so a hole can be
+  drilled straight into the face the mouth was clicked on. Shift used to change nothing at all, because
+  the face under the pointer answered before the lock did (X147).
+
+- A drilling the document refused no longer leaves the tool spent: the mouth and the card's numbers
+  stay, the axis re-opens, and the next click names the direction again. It used to keep both points
+  with nothing left to click, so the only way on was Escape (X147).
+
 - A K3-Mebel project now arrives as the product its carcass states: the cabinet is one object with
   the file's own box, its own name and its coordinate, the boards under it are panels with their
   classes, and the carcass's skeleton of segments and hidden dimensions — which used to become a pile

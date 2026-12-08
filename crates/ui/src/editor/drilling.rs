@@ -50,6 +50,16 @@ impl Editor {
         self.drilling = None;
     }
 
+    /// Re-opens the axis of a draft the document refused, keeping its mouth and the card's numbers.
+    ///
+    /// One refusal is the axis' own: it crossed no panel, or left no second panel behind the first,
+    /// and the maker's answer is a different direction rather than a second attempt at the same one
+    /// (K10). Returns whether a point was dropped, so a caller can tell a re-opened draft from one
+    /// that never had an axis.
+    pub fn drilling_reopen(&mut self) -> bool {
+        self.drilling.as_mut().is_some_and(DrillingDraft::reopen)
+    }
+
     /// Commits the two points and the card's bores as one segment: one command, one undo entry.
     ///
     /// The name is the tool's own, numbered when the container already holds one, so a scene of
