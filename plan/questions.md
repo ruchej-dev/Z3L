@@ -110,3 +110,5 @@ this file only when a task touches the question.
   in the file manager); if it is a scene the owner works in, the cheapest decode is a small 7.4 scene
   — one board, or this cabinet saved from the 7.4 build — to differentiate against the 7.6 fixtures
   (K12).
+
+- O39's Done asks that a model's line with a zero axis be refused, and a segment cannot store one: K10 made the axis the placement's local `+Z` (ADR 0024) and `Placement` refuses a non-unit rotation, so the state is reachable only through a frame that cannot be composed into the scene. The guard and its sentence exist in `line_at`, and the test drives the refusal through an uncomposable frame. Confirm that the guard is what was meant, or name the malformed line this build should refuse.

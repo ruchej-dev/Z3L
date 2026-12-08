@@ -46,67 +46,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
 
-- `[ ]` **O38** a factory's blanks are its own numbers, and a drilling line names one
-  Why: The owner's request, 2026-12-07: the same operation is drilled differently by different
-   factories — one makes «наколка» with a Ø7 through-drilling bit 1 mm deep, another with Ø5;
-   one puts the confirmat hole on a face at 7 mm, another at 8 — so a line of drilling had its
-   properties retyped for every factory. A blank is a factory's name for one drilling: the tool
-   it mounts and the numbers it drills by, chosen in one click. It belongs to the factory's own
-   settings and not to the document: a scene file knows nothing about the shop that made it
-   (ADR 0191), and the workshop's numbers already live in `standards.json`
-   (`crates/model/src/profile.rs`, O2).
-  Shape: A `blanks` section of the workshop standards: a list of named records, each a label
-   the factory uses («Наколка», «Конфирмат 7×50»), the drill it mounts (a catalogue `ItemId`,
-   with its diameter kept beside it so the blank reads without the park), a main diameter and
-   depth, an optional response diameter and depth, and a through flag per bore — the blank is
-   what spares the author the depth on a through hole, so a factory's through blank carries the
-   flag and no number. Read with the profile and validated field by field with the sentence
-   naming the field, the way `WorkshopProfile::validate` already refuses a number
-   (`Standards::read_json`, O2). The drilling segment (K10) stores the reference and the
-   numbers it resolved, so a blank the profile no longer holds is a diagnostic naming it and
-   the segment still drills what it last resolved. `WorkshopProfile` is `Copy` and eight
-   numbers today, so a blank list either joins `Standards` beside `profile` or the profile
-   loses `Copy` — the task's first measurement, taken against its callers
-   (`app/src/settings_store.rs`, `crates/engine/src/session.rs`). The card offers the list
-   above its attributes, and choosing one writes the segment's numbers, its flags and its
-   reference as one command with one undo entry.
-  Done: A test reads a standards file holding two blanks and asserts each label, its drill and
-   its numbers; a blank whose diameter is zero, whose label is empty or whose depth exceeds the
-   board is refused naming the blank and the field, and nothing is written. The card offers the
-   list, choosing one writes one undo entry, and the segment carries the reference. A segment
-   whose blank the profile lost still drills its numbers and the report names the blank. `cargo
-   xtask ci` is green.
-  `files: crates/model/src/profile.rs,app/src/settings_store.rs,crates/ui/src/editor/cards.rs`
-
-- `[ ]` **O39** a fastener drills through the line in its model, and its own switch gates it
-  Why: The owner's decision, 2026-12-07: a fastener does not drill by itself. The line of
-   drilling lives in the fastener's model (the part document, ADR 0149), that line drills, and
-   the fastener's own switch — K3's «устанавливать крепеж без сверловки» — turns it off without
-   deleting it, exactly as K3 does. ADR 0269 keeps its decision, the bore is the kernel's
-   operation and the directory carries no drilling, but its consequence — a record with no
-   model drills as well as one with a model, its diameters taken from the article numbers — is
-   what this task replaces: today no model's line can drill, and the switch has nothing to
-   gate.
-  Shape: The part document's drilling line: a segment inside a model carries its drilling
-   attributes the way the document's own segment does (K10) — a diameter and a depth per bore,
-   a blank and a through flag — and the instance resolver turns it into a `Drilling` in the
-   host's frame, one per placed instance, so `derive_holes` keeps clipping what it already
-   clips. The fastener's placed node gets the switch — `drill: bool`, default true, stored on
-   the node and not on the record, because it is a placement's decision and not a package's —
-   with one command and one undo entry; off means the model's line yields no `Drilling` at all,
-   and the inspector says the line is there and switched off rather than showing no line. A
-   model whose line is malformed — a zero axis, a depth past the stack the axis crosses — is
-   refused when the instance is placed, naming the model and the segment. ADR 0272 (written by
-   K10) records the refinement this entry implements: the line is a document's, never a
-   record's, so the seam of ADR 0269 holds — a kind, a property and a set hold no bore.
-  Done: A test places one fastener whose model holds a line with a main bore and asserts the
-   host panel derives one hole at the model's diameter, that toggling the switch off derives
-   none and toggling it back derives one again, and that the same record placed twice drills
-   two hosts at their own placements; a model with a zero axis is refused naming both.
-   `docs/domain/technology.md` §1 and §4 say the line drills and the record does not, and
-   `cargo xtask ci` is green.
-  `files: crates/model/src/instance.rs,crates/mesh/src/lib.rs,crates/engine/src/object_cmds.rs,docs/domain/technology.md`
-
 ## Bugs
 
 ## Next
@@ -599,6 +538,67 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/import/src,docs/domain/k3-file.md,crates/import/tests/fixtures/k3`
 
 ## Done
+
+- `[x]` **O39** a fastener drills through the line in its model, and its own switch gates it
+  Why: The owner's decision, 2026-12-07: a fastener does not drill by itself. The line of
+   drilling lives in the fastener's model (the part document, ADR 0149), that line drills, and
+   the fastener's own switch — K3's «устанавливать крепеж без сверловки» — turns it off without
+   deleting it, exactly as K3 does. ADR 0269 keeps its decision, the bore is the kernel's
+   operation and the directory carries no drilling, but its consequence — a record with no
+   model drills as well as one with a model, its diameters taken from the article numbers — is
+   what this task replaces: today no model's line can drill, and the switch has nothing to
+   gate.
+  Shape: The part document's drilling line: a segment inside a model carries its drilling
+   attributes the way the document's own segment does (K10) — a diameter and a depth per bore,
+   a blank and a through flag — and the instance resolver turns it into a `Drilling` in the
+   host's frame, one per placed instance, so `derive_holes` keeps clipping what it already
+   clips. The fastener's placed node gets the switch — `drill: bool`, default true, stored on
+   the node and not on the record, because it is a placement's decision and not a package's —
+   with one command and one undo entry; off means the model's line yields no `Drilling` at all,
+   and the inspector says the line is there and switched off rather than showing no line. A
+   model whose line is malformed — a zero axis, a depth past the stack the axis crosses — is
+   refused when the instance is placed, naming the model and the segment. ADR 0272 (written by
+   K10) records the refinement this entry implements: the line is a document's, never a
+   record's, so the seam of ADR 0269 holds — a kind, a property and a set hold no bore.
+  Done: A test places one fastener whose model holds a line with a main bore and asserts the
+   host panel derives one hole at the model's diameter, that toggling the switch off derives
+   none and toggling it back derives one again, and that the same record placed twice drills
+   two hosts at their own placements; a model with a zero axis is refused naming both.
+   `docs/domain/technology.md` §1 and §4 say the line drills and the record does not, and
+   `cargo xtask ci` is green.
+  `files: crates/model/src/instance.rs,crates/mesh/src/lib.rs,crates/engine/src/object_cmds.rs,docs/domain/technology.md` — `f31a483`
+
+- `[x]` **O38** a factory's blanks are its own numbers, and a drilling line names one
+  Why: The owner's request, 2026-12-07: the same operation is drilled differently by different
+   factories — one makes «наколка» with a Ø7 through-drilling bit 1 mm deep, another with Ø5;
+   one puts the confirmat hole on a face at 7 mm, another at 8 — so a line of drilling had its
+   properties retyped for every factory. A blank is a factory's name for one drilling: the tool
+   it mounts and the numbers it drills by, chosen in one click. It belongs to the factory's own
+   settings and not to the document: a scene file knows nothing about the shop that made it
+   (ADR 0191), and the workshop's numbers already live in `standards.json`
+   (`crates/model/src/profile.rs`, O2).
+  Shape: A `blanks` section of the workshop standards: a list of named records, each a label
+   the factory uses («Наколка», «Конфирмат 7×50»), the drill it mounts (a catalogue `ItemId`,
+   with its diameter kept beside it so the blank reads without the park), a main diameter and
+   depth, an optional response diameter and depth, and a through flag per bore — the blank is
+   what spares the author the depth on a through hole, so a factory's through blank carries the
+   flag and no number. Read with the profile and validated field by field with the sentence
+   naming the field, the way `WorkshopProfile::validate` already refuses a number
+   (`Standards::read_json`, O2). The drilling segment (K10) stores the reference and the
+   numbers it resolved, so a blank the profile no longer holds is a diagnostic naming it and
+   the segment still drills what it last resolved. `WorkshopProfile` is `Copy` and eight
+   numbers today, so a blank list either joins `Standards` beside `profile` or the profile
+   loses `Copy` — the task's first measurement, taken against its callers
+   (`app/src/settings_store.rs`, `crates/engine/src/session.rs`). The card offers the list
+   above its attributes, and choosing one writes the segment's numbers, its flags and its
+   reference as one command with one undo entry.
+  Done: A test reads a standards file holding two blanks and asserts each label, its drill and
+   its numbers; a blank whose diameter is zero, whose label is empty or whose depth exceeds the
+   board is refused naming the blank and the field, and nothing is written. The card offers the
+   list, choosing one writes one undo entry, and the segment carries the reference. A segment
+   whose blank the profile lost still drills its numbers and the report names the blank. `cargo
+   xtask ci` is green.
+  `files: crates/model/src/profile.rs,app/src/settings_store.rs,crates/ui/src/editor/cards.rs` — `f31a483`
 
 - `[x]` **P29** a research note can be replaced, not only appended
   Why: The owner's decision, 2026-12-05: a note at its budget cannot be condensed, because
