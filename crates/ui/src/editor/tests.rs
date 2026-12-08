@@ -3219,11 +3219,12 @@ fn the_drill_cell_stores_the_mouth_the_axis_and_the_cards_bore_as_one_segment() 
     // default card drills one through five millimetre bore — so the shortest hole is two clicks alone.
     let (mut session, mut editor, shelf, cover) = drilling_session();
     editor.start_drilling();
-    // The card names both bores before the click: the far one is switched on so the axis drills the
-    // two panels it crosses, each to its own thickness.
+    // The card names both bores before the click: the main bore drills forward into the cover and the
+    // response backwards into the shelf, each to its own thickness (U131).
     editor.drilling_mut().expect("the drill is armed").far_mut().set_kind(crate::BoreKind::Through);
+    editor.drilling_mut().expect("the drill is armed").near_mut().set_kind(crate::BoreKind::Through);
     let revision = session.project().revision();
-    editor.drilling_push(world(100, 100, -5)).expect("the mouth under the shelf");
+    editor.drilling_push(world(100, 100, 17)).expect("the line's start in the gap");
     assert!(editor.drilling().is_some_and(|draft| !draft.is_finished()), "one click names no axis");
     editor.drilling_push(world(100, 100, 40)).expect("a point up the axis");
     let id = editor.commit_drilling(&mut session, crate::Lang::En).expect("the segment commits");
@@ -3231,20 +3232,20 @@ fn the_drill_cell_stores_the_mouth_the_axis_and_the_cards_bore_as_one_segment() 
     assert_eq!(session.project().revision(), revision.checked_next().expect("revision"), "one revision");
 
     let segment = session.project().drilling(id).expect("a segment");
-    assert_eq!(segment.placement().translation(), DVec3::new(100.0, 100.0, -5.0), "the mouth is the origin");
+    assert_eq!(segment.placement().translation(), DVec3::new(100.0, 100.0, 17.0), "the start is the origin");
     let axis = segment.placement().transform_vector(DVec3::Z);
     assert!(axis.abs_diff_eq(DVec3::Z, 1.0e-9), "the second click is the axis: {axis:?}");
-    assert_eq!(segment.near().map(model::Bore::diameter), Some(millimetres(5)), "the card's default bore");
-    assert_eq!(segment.near().map(model::Bore::depth), Some(model::BoreDepth::Through), "and it leaves the board");
-    assert_eq!(segment.far().map(model::Bore::depth), Some(model::BoreDepth::Through), "and the card's far bore is on");
+    assert_eq!(segment.far().map(model::Bore::diameter), Some(millimetres(5)), "the card's main bore");
+    assert_eq!(segment.far().map(model::Bore::depth), Some(model::BoreDepth::Through), "runs into the cover");
+    assert_eq!(segment.near().map(model::Bore::depth), Some(model::BoreDepth::Through), "and the response is on");
 
-    // The two panels derive one hole each: the shelf's takes its own 16 mm, the cover's its 18 mm.
+    // One hole each way: the cover's takes its own 18 mm forward, the shelf's its 16 mm backwards.
     let holes = engine::drilled_holes(session.project(), session.catalogue(), id);
-    assert_eq!(holes.len(), 2, "the axis crosses two panels");
-    assert_eq!(holes[0].panel(), shelf);
-    assert_eq!(holes[0].depth(), millimetres(16));
-    assert_eq!(holes[1].panel(), cover);
-    assert_eq!(holes[1].depth(), millimetres(18));
+    assert_eq!(holes.len(), 2, "the line drills a panel each way");
+    assert_eq!(holes[0].panel(), cover);
+    assert_eq!(holes[0].depth(), millimetres(18));
+    assert_eq!(holes[1].panel(), shelf);
+    assert_eq!(holes[1].depth(), millimetres(16));
 
     session.undo().expect("one undo takes the segment back");
     assert!(session.project().drilling(id).is_none(), "the whole segment is one history entry");
@@ -3261,17 +3262,18 @@ fn the_drill_card_names_both_bores_and_a_through_bore_types_no_depth() {
     };
     let view = draft.view(text::Message::ToolDrill, crate::Lang::En);
     assert_eq!(view.choices.len(), 2, "one row of chips per bore");
-    assert_eq!(view.choices[0].chosen, 2, "the near bore starts through");
-    assert_eq!(view.choices[1].chosen, 0, "the far bore starts absent");
+    assert_eq!(view.choices[0].chosen, 2, "the main bore starts through");
+    assert_eq!(view.choices[1].chosen, 0, "the response bore starts absent");
     assert_eq!(view.rows.len(), 2, "an absent bore draws no number, a through bore no depth, and the line its length");
-    assert_eq!(view.rows[0].param, crate::ToolParam::NearDiameter);
+    assert_eq!(view.rows[0].param, crate::ToolParam::FarDiameter, "the card names the main bore first");
     assert_eq!(view.rows[1].param, crate::ToolParam::LineLength, "the line's own length is a row too (U131)");
 
     draft.far_mut().set_kind(crate::BoreKind::Blind);
     draft.near_mut().set_kind(crate::BoreKind::Blind);
     let view = draft.view(text::Message::ToolDrill, crate::Lang::En);
     assert_eq!(view.rows.len(), 5, "two blind bores hold two diameters, two depths and the line's length");
-    assert_eq!(view.rows[3].param, crate::ToolParam::FarDepth);
+    assert_eq!(view.rows[1].param, crate::ToolParam::FarDepth, "the main bore's two numbers come first");
+    assert_eq!(view.rows[3].param, crate::ToolParam::NearDepth, "then the response's");
     assert_eq!(view.rows[4].param, crate::ToolParam::LineLength);
 }
 

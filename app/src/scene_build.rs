@@ -383,7 +383,9 @@ pub fn confirmat_session() -> Session {
     let post = model::Panel::new(id(5).expect("id"), "Post", post_size, None, mm(18), post_at).expect("a post");
     let root = Container::new(id(1).expect("id"), "Root", Placement::IDENTITY, vec![bottom.into(), post.into()]);
     let mut project = Project::new(root).expect("a project");
-    let mouth = Placement::new(DVec3::new(9.0, 200.0, -5.0), DQuat::IDENTITY).expect("a segment");
+    // The start sits at the joint: the main bore runs up into the post's end and the response down
+    // into the face of the board the head stands on (U131).
+    let mouth = Placement::new(DVec3::new(9.0, 200.0, 18.0), DQuat::IDENTITY).expect("a segment");
     project
         .add_drilling(
             id(1).expect("id"),

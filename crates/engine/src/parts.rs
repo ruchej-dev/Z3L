@@ -871,8 +871,8 @@ mod tests {
         let turn = DQuat::from_rotation_x(std::f64::consts::PI);
         part_with_line(
             Placement::new(DVec3::new(10.0, 20.0, 30.0), turn).expect("a line"),
-            Some(Bore::through(millimetres(7)).expect("a through bore")),
             None,
+            Some(Bore::through(millimetres(7)).expect("a through bore")),
         )
     }
 
@@ -896,7 +896,7 @@ mod tests {
         assert_eq!(lines[0].id(), doors[0], "the hole names the instance, not the model's own node");
         assert_eq!(lines[0].origin(), DVec3::new(110.0, 20.0, 30.0), "composed with the instance's placement");
         assert_eq!(lines[1].origin(), DVec3::new(310.0, 20.0, 30.0), "and the second one at its own");
-        assert_eq!(lines[0].near().map(Bore::diameter), Some(millimetres(7)));
+        assert_eq!(lines[0].far().map(Bore::diameter), Some(millimetres(7)), "the main bore runs forward");
     }
 
     #[test]
@@ -1024,7 +1024,7 @@ mod tests {
         let hinge = ItemId::new(2, 7).expect("an item");
         let catalogue = catalogue_with(&[(hinge, "parts/hinge.z3l")]);
         let far = Placement::new(DVec3::new(1.0e308, 0.0, 0.0), DQuat::IDENTITY).expect("a frame past the sum");
-        let document = part_with_line(far, Some(Bore::through(millimetres(7)).expect("a bore")), None);
+        let document = part_with_line(far, None, Some(Bore::through(millimetres(7)).expect("a bore")));
         let source =
             MapSource::default().with(hinge, PartRead::Document { document: Box::new(document), hash: hash() });
         let (mut project, doors) = scene_with(1, hinge);

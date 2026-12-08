@@ -9226,7 +9226,11 @@ fn the_drill_cell_takes_two_clicks_from_the_faces_under_the_pointer() {
     assert_eq!(document.editor.selected_nodes().first().copied(), Some(segment), "the new segment is selected");
     let stored = document.session.project().drilling(segment).expect("a drilling segment");
     assert_eq!(stored.placement().translation(), geom::DVec3::new(350.0, 250.0, 18.0), "the mouth is the origin");
-    assert_eq!(stored.near().map(model::Bore::diameter), Some(testkit::millimetres(5)), "the card's default bore");
+    assert_eq!(
+        stored.far().map(model::Bore::diameter),
+        Some(testkit::millimetres(5)),
+        "the card's default bore is the main one"
+    );
     let axis = stored.placement().transform_vector(geom::DVec3::Z);
     assert!(
         geom::DVec3::new(350.0, -130.0, -9.0).normalize().abs_diff_eq(axis, 1.0e-6),
@@ -9285,7 +9289,11 @@ fn the_drills_shift_locks_the_axis_to_the_world_axis_the_hand_points_along() {
         axis.abs_diff_eq(geom::DVec3::NEG_Z, 1.0e-9),
         "the locked axis is the world axis the hand named, exactly: {axis:?}"
     );
-    assert_eq!(stored.near().map(model::Bore::diameter), Some(mm(5)), "the card's default bore still drills");
+    assert_eq!(
+        stored.far().map(model::Bore::diameter),
+        Some(mm(5)),
+        "the card's default bore is the main one and still drills"
+    );
     let holes = engine::drilled_holes(document.session.project(), document.session.catalogue(), segment);
     assert_eq!(holes.len(), 1, "the perpendicular hole crosses the board once");
     assert!(holes[0].is_through(), "and leaves it, because the card's default bore is through");
@@ -9307,11 +9315,14 @@ fn a_refused_drilling_commit_keeps_the_mouth_and_re_opens_the_axis() {
         document.editor.start_drilling();
         document.editor.drilling_push(mouth).expect("the mouth under the board");
         document.editor.drilling_push(axis).expect("a point up the axis");
-        // A far bore with no panel behind the first: one 18 mm board is all this scene holds.
-        document.editor.drilling_mut().expect("an armed drill").far_mut().set_kind(ui::BoreKind::Through);
-        document.commit_drilling(Lang::En).expect_err("a far bore with no panel behind is refused")
+        // A response bore behind a start under the board: nothing stands there to drill.
+        let draft = document.editor.drilling_mut().expect("an armed drill");
+        draft.far_mut().set_kind(ui::BoreKind::Absent);
+        draft.near_mut().set_kind(ui::BoreKind::Through);
+        document.commit_drilling(Lang::En).expect_err("a response bore with nothing behind is refused")
     };
-    assert!(refusal.contains("no second panel"), "the sentence names what the document refused: {refusal}");
+    assert!(refusal.contains("response bore"), "the sentence names the bore that points at nothing: {refusal}");
+    assert!(refusal.contains("crosses no panel"), "{refusal}");
     assert_eq!(harness.revision(), before, "the refusal wrote nothing");
     {
         let document = harness.app.tabs.active();
@@ -9323,7 +9334,8 @@ fn a_refused_drilling_commit_keeps_the_mouth_and_re_opens_the_axis() {
     // The next click names the direction again, and the same board can be drilled through.
     {
         let document = harness.app.tabs.active_mut();
-        document.editor.drilling_mut().expect("an armed drill").far_mut().set_kind(ui::BoreKind::Absent);
+        document.editor.drilling_mut().expect("an armed drill").near_mut().set_kind(ui::BoreKind::Absent);
+        document.editor.drilling_mut().expect("an armed drill").far_mut().set_kind(ui::BoreKind::Through);
         document.editor.drilling_push(axis).expect("a point up the axis");
     }
     harness.app.tabs.active_mut().commit_drilling(Lang::En).expect("the corrected segment commits");
@@ -9347,13 +9359,14 @@ fn a_drilling_of_the_scene_draws_a_cylinder_for_each_bore_the_derivation_answers
     let mm = testkit::millimetres;
     let confirmat = shapes.first().expect("the segment");
     assert_eq!(confirmat.bores.len(), 2, "a line through two boards draws two cylinders");
-    let near = confirmat.bores.first().copied().expect("the near bore");
-    assert_eq!(near.diameter_mm, mm(7).millimetres_f64(), "the response bore in the face panel");
-    assert!((near.start_mm - 5.0).abs() < 1e-6, "the cylinder starts where the material does: {}", near.start_mm);
-    assert_eq!(near.length_mm, mm(14).millimetres_f64(), "and is as deep as the card says");
-    let far = confirmat.bores.get(1).copied().expect("the far bore");
-    assert!((far.start_mm - 23.0).abs() < 1e-6, "the end panel is behind the face one: {}", far.start_mm);
-    assert_eq!(far.diameter_mm, mm(5).millimetres_f64(), "the main bore in the end");
+    let main = confirmat.bores.first().copied().expect("the main bore");
+    assert_eq!(main.diameter_mm, mm(5).millimetres_f64(), "the main bore runs forward into the post's end");
+    assert!((main.start_mm).abs() < 1e-6, "from the start of the line: {}", main.start_mm);
+    assert_eq!(main.length_mm, mm(30).millimetres_f64(), "and is as deep as the card says");
+    let response = confirmat.bores.get(1).copied().expect("the response bore");
+    assert_eq!(response.diameter_mm, mm(7).millimetres_f64(), "the response bore runs backwards into the board");
+    assert!((response.start_mm).abs() < 1e-6, "from the same start, the other way: {}", response.start_mm);
+    assert_eq!(response.length_mm, mm(14).millimetres_f64(), "and is as deep as the card says");
 }
 
 #[test]

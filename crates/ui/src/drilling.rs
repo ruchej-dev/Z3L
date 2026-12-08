@@ -217,12 +217,15 @@ pub struct DrillingDraft {
 }
 
 impl DrillingDraft {
-    /// An empty draft with the card's defaults: a through five millimetre near bore, no far bore.
+    /// An empty draft with the card's defaults: a through five millimetre **main** bore, no response.
+    ///
+    /// The main bore is the one the line runs forward into, so the default hole is the one the maker
+    /// is aiming at; the response is the panel behind the start and is named only when it exists.
     pub fn new() -> Self {
         Self {
             points: Vec::new(),
-            near: BoreDraft::new(BoreKind::Through),
-            far: BoreDraft::new(BoreKind::Absent),
+            near: BoreDraft::new(BoreKind::Absent),
+            far: BoreDraft::new(BoreKind::Through),
             length: DEFAULT_DEPTH,
             refusal: None,
         }
@@ -365,7 +368,13 @@ impl DrillingDraft {
     /// title is the caller's — the tool's name before the click, the node's own in the inspector.
     pub fn view(&self, title: Message, lang: Lang) -> ToolView {
         let mut rows = Vec::new();
+        // The card names the main bore first: it is the one the line drills forward, and the response
+        // is the panel behind the start (U131).
         for (bore, (diameter, diameter_label, depth, depth_label)) in [
+            (
+                self.far,
+                (ToolParam::FarDiameter, Message::DrillingFarDiameter, ToolParam::FarDepth, Message::DrillingFarDepth),
+            ),
             (
                 self.near,
                 (
@@ -374,10 +383,6 @@ impl DrillingDraft {
                     ToolParam::NearDepth,
                     Message::DrillingNearDepth,
                 ),
-            ),
-            (
-                self.far,
-                (ToolParam::FarDiameter, Message::DrillingFarDiameter, ToolParam::FarDepth, Message::DrillingFarDepth),
             ),
         ] {
             if bore.kind() == BoreKind::Absent {
@@ -392,8 +397,8 @@ impl DrillingDraft {
         ToolView {
             title: Some(title),
             choices: vec![
-                self.choice(Message::DrillingNearBore, self.near),
                 self.choice(Message::DrillingFarBore, self.far),
+                self.choice(Message::DrillingNearBore, self.near),
             ],
             records: None,
             rows,
@@ -462,9 +467,9 @@ mod tests {
         let axis = placement.transform_vector(DVec3::Z);
         assert!(axis.abs_diff_eq(DVec3::Z, 1.0e-9), "the second click is straight down the axis: {axis:?}");
         let (near, far) = draft.bores().expect("the default bores");
-        assert_eq!(near.map(Bore::diameter), Some(DEFAULT_DIAMETER));
-        assert_eq!(near.map(Bore::depth), Some(BoreDepth::Through), "one click pair drills a through hole");
-        assert!(far.is_none(), "the second bore is not wanted until the card asks for it");
+        assert_eq!(far.map(Bore::diameter), Some(DEFAULT_DIAMETER), "the main bore is the one the line drills");
+        assert_eq!(far.map(Bore::depth), Some(BoreDepth::Through), "one click pair drills a through hole");
+        assert!(near.is_none(), "the response bore is behind the start and is asked for when it exists");
     }
 
     #[test]

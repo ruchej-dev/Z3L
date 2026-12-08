@@ -360,24 +360,23 @@ fn measure(
     let origin = placement.translation();
     let axis = placement.transform_vector(DVec3::Z);
     let mut resolve = |id: Id| panel_geometry(project, deps.catalogue, id).ok();
-    let stack = project.axis_panels(origin, axis, &mut resolve)?;
-    let first = stack.first();
-    if first.is_none() {
-        return Err(CommandError::AxisMissesEveryPanel { command, name: name.to_owned() });
+    // The two bores run in opposite directions from one start: the main forwards along the line and
+    // the response backwards, so each is measured on its own ray (U131).
+    let forward = project.axis_panels(origin, axis, &mut resolve)?;
+    let backward = project.axis_panels(origin, -axis, &mut resolve)?;
+    if let Some(bore) = far {
+        let Some(panel) = forward.first() else {
+            return Err(CommandError::AxisMissesEveryPanel { command, name: name.to_owned(), bore: "main" });
+        };
+        check_depth(command, panel, bore)?;
     }
     if let Some(bore) = near {
-        let Some(panel) = first else {
-            return Err(CommandError::AxisMissesEveryPanel { command, name: name.to_owned() });
+        let Some(panel) = backward.first() else {
+            return Err(CommandError::AxisMissesEveryPanel { command, name: name.to_owned(), bore: "response" });
         };
         check_depth(command, panel, bore)?;
     }
-    if let Some(bore) = far {
-        let Some(panel) = stack.get(1) else {
-            return Err(CommandError::NoPanelBehindTheFirst { command, name: name.to_owned() });
-        };
-        check_depth(command, panel, bore)?;
-    }
-    Ok(stack)
+    Ok(forward.into_iter().chain(backward).collect())
 }
 
 /// One hole a segment produces in one panel: the row the inspector lists for it.
@@ -393,6 +392,7 @@ pub struct DrilledHole {
     depth: Length,
     through: bool,
     start_mm: f64,
+    forward: bool,
 }
 
 impl DrilledHole {
@@ -421,12 +421,18 @@ impl DrilledHole {
         self.through
     }
 
-    /// How far from the mouth the material the bore enters starts, in millimetres.
+    /// How far from the line's start the material the bore enters begins, in millimetres.
     ///
-    /// The mouth may stand in the air — a fastener's line hangs above the board it drills — so the
-    /// distance a picture draws the bore from is this one and never the axis' own zero.
+    /// The distance is measured along the bore's own direction, so the start may stand in the air — a
+    /// fastener's line hangs above the board it drills — and the picture draws the bore from here and
+    /// never from the axis' own zero.
     pub const fn start_mm(&self) -> f64 {
         self.start_mm
+    }
+
+    /// Whether the bore runs forward along the line: the main one does, the response runs backwards.
+    pub const fn is_forward(&self) -> bool {
+        self.forward
     }
 }
 
@@ -442,13 +448,17 @@ pub fn drilled_holes(project: &Project, catalogue: &Catalogue, segment: Id) -> V
         return Vec::new();
     };
     let mut resolve = |id: Id| panel_geometry(project, catalogue, id).ok();
-    let Ok(stack) = project.axis_panels(at.origin(), at.axis(), &mut resolve) else {
+    let (Ok(forward), Ok(backward)) = (
+        project.axis_panels(at.origin(), at.axis(), &mut resolve),
+        project.axis_panels(at.origin(), -at.axis(), &mut resolve),
+    ) else {
         return Vec::new();
     };
     let mut found = Vec::new();
-    for (index, panel) in stack.iter().take(2).enumerate() {
-        let bore = if index == 0 { at.near() } else { at.far() };
-        let Some(bore) = bore else {
+    // The main bore runs forward and the response backwards, and the list names the main one first,
+    // the way a shop reads a card (U131).
+    for (panel, bore, forward) in [(forward.first(), at.far(), true), (backward.first(), at.near(), false)] {
+        let (Some(panel), Some(bore)) = (panel, bore) else {
             continue;
         };
         let Some(geometry) = panel_geometry(project, catalogue, panel.panel()).ok() else {
@@ -469,6 +479,7 @@ pub fn drilled_holes(project: &Project, catalogue: &Catalogue, segment: Id) -> V
             depth: hole.depth(),
             through: bore.depth().is_through(),
             start_mm: panel.distance_mm(),
+            forward,
         });
     }
     found
@@ -521,10 +532,12 @@ mod tests {
         Placement::new(DVec3::new(100.0, 100.0, -5.0), DQuat::IDENTITY).expect("a placed segment")
     }
 
-    /// A mouth in the gap between the boards, pointing down through the shelf alone.
+    /// A line's start in the gap between the boards, facing `+Z`.
+    ///
+    /// The main bore runs forward from here into the cover and the response backward into the shelf,
+    /// which is the one start that drills both boards of the fixture (U131).
     fn in_the_gap() -> Placement {
-        let turn = DQuat::from_rotation_x(std::f64::consts::PI);
-        Placement::new(DVec3::new(100.0, 100.0, 17.0), turn).expect("a placed segment")
+        Placement::new(DVec3::new(100.0, 100.0, 17.0), DQuat::IDENTITY).expect("a placed segment")
     }
 
     fn blind(diameter: i64, depth: i64) -> Bore {
@@ -552,7 +565,7 @@ mod tests {
                 DRILLING_CREATE_ID,
                 &create(
                     &session,
-                    from_below(),
+                    in_the_gap(),
                     Some(blind(8, 10)),
                     Some(Bore::through(millimetres(5)).expect("a through bore")),
                 ),
@@ -590,7 +603,7 @@ mod tests {
     fn a_bore_deeper_than_the_material_is_refused_naming_both_numbers() {
         let (mut session, _shelf, _cover) = stacked();
         let error = session
-            .dispatch(DRILLING_CREATE_ID, &create(&session, from_below(), Some(blind(8, 40)), None))
+            .dispatch(DRILLING_CREATE_ID, &create(&session, from_below(), None, Some(blind(8, 40))))
             .expect_err("a bore deeper than the shelf is refused");
         let sentence = error.to_string();
         assert!(sentence.contains("40 mm"), "{sentence}");
@@ -600,13 +613,15 @@ mod tests {
     }
 
     #[test]
-    fn a_far_bore_with_no_panel_behind_the_first_is_refused() {
+    fn a_main_bore_that_points_at_no_panel_is_refused_by_name() {
         let (mut session, _shelf, _cover) = stacked();
-        // The axis enters the cover first and leaves it into the air beneath the shelf.
+        // A start above both boards: the main bore runs forward into the air.
+        let above = Placement::new(DVec3::new(100.0, 100.0, 60.0), DQuat::IDENTITY).expect("a placed segment");
         let error = session
-            .dispatch(DRILLING_CREATE_ID, &create(&session, in_the_gap(), Some(blind(5, 10)), Some(blind(5, 8))))
-            .expect_err("a far bore with no panel behind is refused");
-        assert!(error.to_string().contains("no second panel"), "{error}");
+            .dispatch(DRILLING_CREATE_ID, &create(&session, above, None, Some(blind(5, 8))))
+            .expect_err("a main bore in the air is refused");
+        assert!(error.to_string().contains("main bore"), "{error}");
+        assert!(error.to_string().contains("crosses no panel"), "{error}");
     }
 
     #[test]
@@ -615,7 +630,7 @@ mod tests {
         // undo entry (K3's «Сверловка изделия» / «Удалить сверловку»).
         let (mut session, shelf, _cover) = stacked();
         let id = session
-            .dispatch(DRILLING_CREATE_ID, &create(&session, from_below(), Some(blind(8, 10)), None))
+            .dispatch(DRILLING_CREATE_ID, &create(&session, from_below(), None, Some(blind(8, 10))))
             .expect("create the segment")
             .created_id()
             .expect("a segment id");
@@ -632,7 +647,7 @@ mod tests {
         assert_eq!(holes(&session), 0, "the panel receives nothing");
         let line = session.project().drilling(id).expect("the line stays");
         assert!(!line.drilled(), "and says so");
-        assert_eq!(line.near().map(Bore::diameter), Some(millimetres(8)), "its numbers stay on the card");
+        assert_eq!(line.far().map(Bore::diameter), Some(millimetres(8)), "its numbers stay on the card");
 
         session.undo().expect("one undo puts the machining back");
         assert_eq!(holes(&session), 1, "the hole is back with the line");
@@ -669,7 +684,7 @@ mod tests {
     fn a_moved_axis_and_new_numbers_are_one_entry_and_undo_restores_the_mouth() {
         let (mut session, _shelf, _cover) = stacked();
         let id = session
-            .dispatch(DRILLING_CREATE_ID, &create(&session, from_below(), Some(blind(8, 10)), None))
+            .dispatch(DRILLING_CREATE_ID, &create(&session, from_below(), None, Some(blind(8, 10))))
             .expect("create the segment")
             .created_id()
             .expect("a segment id");
@@ -677,20 +692,20 @@ mod tests {
         let params = serde_json::to_value(DrillingReplace {
             segment: id,
             placement: moved,
-            near: Some(blind(5, 8)),
-            far: None,
+            near: None,
+            far: Some(blind(5, 8)),
             length: millimetres(30),
         })
         .expect("params serialize");
         session.dispatch(DRILLING_REPLACE_ID, &params).expect("replace the segment");
         let segment = session.project().drilling(id).expect("the segment");
         assert_eq!(segment.placement().translation(), DVec3::new(300.0, 200.0, -5.0));
-        assert_eq!(segment.near().map(Bore::diameter), Some(millimetres(5)));
+        assert_eq!(segment.far().map(Bore::diameter), Some(millimetres(5)));
 
         session.undo().expect("one undo restores the mouth");
         let segment = session.project().drilling(id).expect("the segment");
         assert_eq!(segment.placement().translation(), DVec3::new(100.0, 100.0, -5.0));
-        assert_eq!(segment.near().map(Bore::diameter), Some(millimetres(8)));
+        assert_eq!(segment.far().map(Bore::diameter), Some(millimetres(8)));
     }
 
     #[test]
@@ -703,7 +718,7 @@ mod tests {
                 DRILLING_CREATE_ID,
                 &create(
                     &session,
-                    from_below(),
+                    in_the_gap(),
                     Some(blind(8, 10)),
                     Some(Bore::through(millimetres(5)).expect("a through bore")),
                 ),
@@ -713,15 +728,18 @@ mod tests {
             .expect("a segment id");
         let holes = drilled_holes(session.project(), session.catalogue(), id);
         assert_eq!(holes.len(), 2, "two panels, two holes");
-        assert_eq!(holes[0].panel(), shelf);
-        assert_eq!(holes[0].name(), "Shelf");
-        assert_eq!(holes[0].diameter(), millimetres(8));
-        assert_eq!(holes[0].depth(), millimetres(10), "a blind bore keeps its number");
-        assert!(!holes[0].is_through());
-        assert_eq!(holes[1].panel(), cover);
-        assert_eq!(holes[1].diameter(), millimetres(5));
-        assert_eq!(holes[1].depth(), millimetres(18), "a through bore takes the crossed panel's thickness");
-        assert!(holes[1].is_through());
+        // The main bore is the one the line runs forward into, so the list names it first.
+        assert_eq!(holes[0].panel(), cover);
+        assert_eq!(holes[0].name(), "Cover");
+        assert_eq!(holes[0].diameter(), millimetres(5));
+        assert_eq!(holes[0].depth(), millimetres(18), "a through bore takes the crossed panel's thickness");
+        assert!(holes[0].is_through());
+        assert!(holes[0].is_forward(), "and it runs forward along the line");
+        assert_eq!(holes[1].panel(), shelf);
+        assert_eq!(holes[1].diameter(), millimetres(8));
+        assert_eq!(holes[1].depth(), millimetres(10), "a blind bore keeps its number");
+        assert!(!holes[1].is_through());
+        assert!(!holes[1].is_forward(), "the response bore runs backwards");
         assert!(drilled_holes(session.project(), session.catalogue(), Id::new(99).expect("id")).is_empty());
     }
 
@@ -748,7 +766,7 @@ mod tests {
     fn choosing_a_blank_writes_its_numbers_and_its_label_as_one_entry() {
         let (mut session, shelf, _cover) = stacked();
         let id = session
-            .dispatch(DRILLING_CREATE_ID, &create(&session, from_below(), Some(blind(8, 10)), None))
+            .dispatch(DRILLING_CREATE_ID, &create(&session, in_the_gap(), None, Some(blind(8, 10))))
             .expect("create the segment")
             .created_id()
             .expect("a segment id");
@@ -772,14 +790,14 @@ mod tests {
         session.undo().expect("one undo takes the blank back");
         let segment = session.project().drilling(id).expect("the segment");
         assert_eq!(segment.blank(), None, "the reference is gone with the numbers it came with");
-        assert_eq!(segment.near().map(Bore::diameter), Some(millimetres(8)), "and the typed number is back");
+        assert_eq!(segment.far().map(Bore::diameter), Some(millimetres(8)), "and the typed number is back");
     }
 
     #[test]
     fn a_blank_the_standards_lost_leaves_the_numbers_it_stored() {
         let (mut session, shelf, _cover) = stacked();
         let id = session
-            .dispatch(DRILLING_CREATE_ID, &create(&session, from_below(), Some(blind(8, 10)), None))
+            .dispatch(DRILLING_CREATE_ID, &create(&session, in_the_gap(), None, Some(blind(8, 10))))
             .expect("create the segment")
             .created_id()
             .expect("a segment id");
@@ -799,7 +817,7 @@ mod tests {
     fn a_blank_this_workshop_does_not_hold_is_refused_by_name_and_writes_nothing() {
         let (mut session, _shelf, _cover) = stacked();
         let id = session
-            .dispatch(DRILLING_CREATE_ID, &create(&session, from_below(), Some(blind(8, 10)), None))
+            .dispatch(DRILLING_CREATE_ID, &create(&session, in_the_gap(), None, Some(blind(8, 10))))
             .expect("create the segment")
             .created_id()
             .expect("a segment id");
@@ -816,7 +834,7 @@ mod tests {
     fn typing_a_bore_after_a_blank_drops_the_reference_and_moving_the_axis_keeps_it() {
         let (mut session, _shelf, _cover) = stacked();
         let id = session
-            .dispatch(DRILLING_CREATE_ID, &create(&session, from_below(), Some(blind(8, 10)), None))
+            .dispatch(DRILLING_CREATE_ID, &create(&session, in_the_gap(), None, Some(blind(8, 10))))
             .expect("create the segment")
             .created_id()
             .expect("a segment id");
@@ -824,7 +842,7 @@ mod tests {
         session.dispatch(DRILLING_BLANK_APPLY_ID, &apply(id)).expect("the blank applies");
 
         // The axis moves and the numbers stay the blank's.
-        let moved = Placement::new(DVec3::new(300.0, 200.0, -5.0), DQuat::IDENTITY).expect("a moved segment");
+        let moved = Placement::new(DVec3::new(300.0, 200.0, 17.0), DQuat::IDENTITY).expect("a moved segment");
         let same = serde_json::to_value(DrillingReplace {
             segment: id,
             placement: moved,
@@ -861,7 +879,7 @@ mod tests {
     fn a_segment_survives_undo_and_redo_as_one_object() {
         let (mut session, _shelf, _cover) = stacked();
         let id = session
-            .dispatch(DRILLING_CREATE_ID, &create(&session, from_below(), Some(blind(8, 10)), None))
+            .dispatch(DRILLING_CREATE_ID, &create(&session, in_the_gap(), None, Some(blind(8, 10))))
             .expect("create the segment")
             .created_id()
             .expect("a segment id");

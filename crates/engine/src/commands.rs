@@ -474,13 +474,15 @@ pub enum CommandError {
         /// The part that stays behind and is in the way.
         standing: String,
     },
-    /// A drilling's axis crosses no panel, so the segment would drill nothing.
-    #[error("`{command}`: the drilling \"{name}\" crosses no panel, so it would drill nothing")]
+    /// One of a drilling's bores points at no panel, so it would drill nothing.
+    #[error("`{command}`: the {bore} bore of the drilling \"{name}\" crosses no panel, so it would drill nothing")]
     AxisMissesEveryPanel {
         /// The stable command id.
         command: &'static str,
         /// The segment's name, as the person gave it.
         name: String,
+        /// Which of the two bores: the main one runs forward and the response backwards.
+        bore: &'static str,
     },
     /// A drilling names a bore for the panel behind the one the axis enters, and there is none.
     #[error(

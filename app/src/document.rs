@@ -5024,6 +5024,12 @@ impl Document {
         // camera glyph or a selection outline lands where its own pass drew the model. A piece in
         // hand takes its brackets with it: the overlay reads the drag's preview, as the renderer
         // does, and not the placements the document still holds (X75).
+        // The nodes a live drag carries: the gizmo moves the top-most selected one and everything below
+        // it, and a line under it takes its cylinders along (U131).
+        let moved_targets: Vec<Id> = gizmo_math::move_targets(self.session.project(), self.editor.selected_nodes())
+            .into_iter()
+            .map(|target| target.node)
+            .collect();
         let open_boxes = open_frame::OpenBoxes::collect(
             &self.level_bounds,
             self.editor.open_containers(),
@@ -5053,7 +5059,16 @@ impl Document {
             // A drilling draws no body, so its axis and its bores are drawn over the model in every
             // view: a bore lies inside the material by definition, and a picture the board could hide
             // would show a person nothing (ADR 0272).
-            crate::drilling_paint::paint(ui, *view_rect, camera, &self.drilling_shapes);
+            // A line under the hand takes its cylinders with it: the drag writes nothing, so the
+            // picture is the document's own put through the preview's rigid transform (U131).
+            let moving: Vec<Id> = self
+                .drilling_shapes
+                .iter()
+                .map(|shape| shape.id)
+                .filter(|id| moved_targets.iter().any(|moved| is_under_any(self.session.project(), *id, &[*moved])))
+                .collect();
+            let dragged = crate::drilling_paint::previewed(&self.drilling_shapes, self.preview(), &moving);
+            crate::drilling_paint::paint(ui, *view_rect, camera, &dragged);
             if active {
                 self.paint_mesh_selection(ui, *view_rect);
                 self.paint_selection_outline(ui, *view_rect);

@@ -23,9 +23,11 @@ already says what happened; history before this file is `git log --oneline`.
 ### Added
 
 - A drilling line is a segment a person keeps: it has its **own length**, it is drawn as a line and can
-  be clicked in the viewport to select and move it, and its two bores are named the way a shop names
-  them — **«Ответное»** in the panel the line starts in and **«Основное»** in the panel behind it, so a
-  confirmat's Ø7 sits in the face and its Ø5 runs into the end. A line also **exists without
+  be clicked in the viewport to select and move it — the cylinders follow it while it is dragged, not
+  only when the drop commits. Its start is the point both bores are measured from: the **main** bore
+  runs forward along the line into the panel the line points at, and the **response** bore runs
+  backwards from the same start into the panel behind, so a confirmat's Ø5 goes into the end of the
+  post and its Ø7 back through the face of the board the head stands on. A line also **exists without
   drilling**: «Удалить сверловку» takes the machining away and leaves every line standing, and
   «Сверлить» puts it back — one undo entry each (U131).
 

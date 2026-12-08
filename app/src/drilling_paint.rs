@@ -47,10 +47,8 @@ const BORE_FILL_ALPHA: u8 = 96;
 pub(crate) struct DrillingShape {
     /// The node the picture belongs to, which a click on the line selects.
     pub(crate) id: model::Id,
-    /// The position point: the mouth of the near bore.
-    pub(crate) origin: DVec3,
-    /// The unit axis the bores run along.
-    pub(crate) axis: DVec3,
+    /// The line's world frame: its origin is the start, its `+Z` the direction the main bore runs.
+    pub(crate) placement: model::Placement,
     /// How long the line is drawn: the segment's own length.
     pub(crate) length_mm: f64,
     /// Whether the machining is applied: off draws the line and no cylinder.
@@ -60,19 +58,44 @@ pub(crate) struct DrillingShape {
 }
 
 impl DrillingShape {
-    /// The world point the axis line ends at: the last bore's far end, or a stub.
+    /// The start of the line: the point both bores are measured from.
+    fn origin(&self) -> DVec3 {
+        self.placement.translation()
+    }
+
+    /// The unit direction the main bore runs in; the response runs the other way.
+    fn axis(&self) -> DVec3 {
+        self.placement.rotation() * DVec3::Z
+    }
+
+    /// The same shape under a drag preview, so the cylinders follow the line while it moves.
+    ///
+    /// The picture is the document's own until the drop commits it; a preview is one rigid transform
+    /// applied to the line, so the cylinders move with it and the derivation settles on the next
+    /// rebuild (U131).
+    fn previewed(&self, preview: crate::gizmo_math::Preview<'_>) -> Option<Self> {
+        Some(Self { placement: preview.moved_world(self.placement)?, ..self.clone() })
+    }
+
+    /// The world point the axis line ends at: the farthest bore's end, or the line's own length.
     fn axis_end(&self) -> DVec3 {
-        let reach =
-            self.bores.iter().map(|bore| bore.start_mm + bore.length_mm).fold(0.0_f64, f64::max).max(AXIS_STUB_MM);
-        self.origin + self.axis * reach
+        let reach = self
+            .bores
+            .iter()
+            .map(|bore| bore.start_mm + bore.length_mm)
+            .fold(self.length_mm, f64::max)
+            .max(AXIS_STUB_MM);
+        self.origin() + self.axis() * reach
     }
 }
 
 /// One bore of a drilling, as the viewport draws it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct BoreShape {
-    /// How far from the mouth the material starts, in millimetres.
+    /// How far from the start the material begins, measured along the bore's own direction.
     pub(crate) start_mm: f64,
+    /// Whether the bore runs forward along the line: the main one does, the response backwards.
+    pub(crate) forward: bool,
     /// How far the bore travels in the material.
     pub(crate) length_mm: f64,
     /// The bore's diameter.
@@ -84,6 +107,7 @@ impl BoreShape {
     fn of(hole: &DrilledHole) -> Self {
         Self {
             start_mm: hole.start_mm(),
+            forward: hole.is_forward(),
             length_mm: hole.depth().millimetres_f64(),
             diameter_mm: hole.diameter().millimetres_f64(),
         }
@@ -117,8 +141,9 @@ pub(crate) fn shapes_of(session: &Session, flags: &ViewFlags) -> Vec<DrillingSha
             let line = project.drilling(at.id())?;
             Some(DrillingShape {
                 id: at.id(),
-                origin: at.origin(),
-                axis: at.axis(),
+                // The line's own frame converted to the world: the node's placement is relative to its
+                // container, and a line below a moved product has to stand where the product puts it.
+                placement: project.world_placement(at.id())?,
                 length_mm: line.length().millimetres_f64(),
                 drilled: line.drilled(),
                 bores: if line.drilled() {
@@ -149,7 +174,7 @@ pub(crate) fn pick(
     let mut best: Option<(f32, model::Id)> = None;
     for shape in shapes {
         let (Some(from), Some(to)) =
-            (screen_point(camera, rect, shape.origin), screen_point(camera, rect, shape.axis_end()))
+            (screen_point(camera, rect, shape.origin()), screen_point(camera, rect, shape.axis_end()))
         else {
             continue;
         };
@@ -164,6 +189,31 @@ pub(crate) fn pick(
     best.map(|(_, id)| id)
 }
 
+/// The shapes under a live drag: the dragged lines' frames moved, every other picture unchanged.
+///
+/// A drag writes nothing, so the document's shapes are where the line was; the preview is one rigid
+/// transform applied to the moved nodes, and `moving` names the lines under them, so the cylinders of
+/// a dragged line follow it at once while a dragged board leaves every other line where it stands
+/// (U131).
+pub(crate) fn previewed(
+    shapes: &[DrillingShape],
+    preview: Option<crate::gizmo_math::Preview<'_>>,
+    moving: &[model::Id],
+) -> Vec<DrillingShape> {
+    let Some(preview) = preview else {
+        return shapes.to_vec();
+    };
+    shapes
+        .iter()
+        .map(|shape| {
+            if !moving.contains(&shape.id) {
+                return shape.clone();
+            }
+            shape.previewed(preview).unwrap_or_else(|| shape.clone())
+        })
+        .collect()
+}
+
 /// Paints every drilling of the frame: its line, its position point and, when the machining is
 /// applied, a cylinder per bore.
 pub(crate) fn paint(ui: &Ui, rect: Rect, camera: Camera, shapes: &[DrillingShape]) {
@@ -175,18 +225,21 @@ pub(crate) fn paint(ui: &Ui, rect: Rect, camera: Camera, shapes: &[DrillingShape
     let ghost = theme::text_dim(ui);
     for shape in shapes {
         if let (Some(from), Some(to)) =
-            (screen_point(camera, rect, shape.origin), screen_point(camera, rect, shape.axis_end()))
+            (screen_point(camera, rect, shape.origin()), screen_point(camera, rect, shape.axis_end()))
         {
             painter.line_segment([from, to], Stroke::new(1.0, ghost));
         }
-        if let Some(at) = screen_point(camera, rect, shape.origin) {
+        if let Some(at) = screen_point(camera, rect, shape.origin()) {
             painter.circle_filled(at, MOUTH_RADIUS, ink);
         }
         for bore in &shape.bores {
-            let start = shape.origin + shape.axis * bore.start_mm;
-            let end = start + shape.axis * bore.length_mm;
+            // The main bore runs forward along the line and the response backwards from the same
+            // start, so the direction is the bore's own (U131).
+            let direction = if bore.forward { shape.axis() } else { -shape.axis() };
+            let start = shape.origin() + direction * bore.start_mm;
+            let end = start + direction * bore.length_mm;
             let (Some(entry), Some(exit)) =
-                (ring(start, shape.axis, bore.radius()), ring(end, shape.axis, bore.radius()))
+                (ring(start, direction, bore.radius()), ring(end, direction, bore.radius()))
             else {
                 continue;
             };
@@ -302,11 +355,11 @@ mod tests {
         let origin = DVec3::new(0.0, 0.0, 18.0);
         let shapes = [DrillingShape {
             id: model::Id::new(9).expect("id"),
-            origin,
-            axis: DVec3::NEG_Z,
+            placement: model::Placement::new(origin, geom::DQuat::from_rotation_x(std::f64::consts::PI))
+                .expect("a line"),
             length_mm: 18.0,
             drilled: true,
-            bores: vec![BoreShape { start_mm: 0.0, length_mm: 18.0, diameter_mm: 5.0 }],
+            bores: vec![BoreShape { start_mm: 0.0, forward: true, length_mm: 18.0, diameter_mm: 5.0 }],
         }];
         let ctx = eframe::egui::Context::default();
         let mut ink = eframe::egui::Color32::TRANSPARENT;
@@ -342,8 +395,8 @@ mod tests {
         let origin = DVec3::new(0.0, 0.0, 18.0);
         let shape = DrillingShape {
             id: model::Id::new(9).expect("id"),
-            origin,
-            axis: DVec3::NEG_Z,
+            placement: model::Placement::new(origin, geom::DQuat::from_rotation_x(std::f64::consts::PI))
+                .expect("a line"),
             length_mm: 30.0,
             drilled: true,
             bores: Vec::new(),
@@ -363,8 +416,7 @@ mod tests {
         let origin = DVec3::new(10.0, 20.0, 30.0);
         let bare = DrillingShape {
             id: model::Id::new(9).expect("id"),
-            origin,
-            axis: DVec3::Z,
+            placement: model::Placement::new(origin, geom::DQuat::IDENTITY).expect("a line"),
             length_mm: 0.0,
             drilled: true,
             bores: Vec::new(),
@@ -372,13 +424,12 @@ mod tests {
         assert!(bare.axis_end().abs_diff_eq(origin + DVec3::Z * AXIS_STUB_MM, 1.0e-9));
         let drilled = DrillingShape {
             id: model::Id::new(9).expect("id"),
-            origin,
-            axis: DVec3::Z,
+            placement: model::Placement::new(origin, geom::DQuat::IDENTITY).expect("a line"),
             length_mm: 52.0,
             drilled: true,
             bores: vec![
-                BoreShape { start_mm: 5.0, length_mm: 10.0, diameter_mm: 7.0 },
-                BoreShape { start_mm: 22.0, length_mm: 30.0, diameter_mm: 5.0 },
+                BoreShape { start_mm: 5.0, forward: true, length_mm: 10.0, diameter_mm: 7.0 },
+                BoreShape { start_mm: 22.0, forward: false, length_mm: 30.0, diameter_mm: 5.0 },
             ],
         };
         assert!(drilled.axis_end().abs_diff_eq(origin + DVec3::Z * 52.0, 1.0e-9), "the line covers both bores");

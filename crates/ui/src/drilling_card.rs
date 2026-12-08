@@ -242,7 +242,9 @@ mod tests {
         let project = Project::new(root).expect("a project");
         let mut session = Session::with_directory(project, sample_catalog());
         let parent = session.project().root().id();
-        let mouth = Placement::new(DVec3::new(100.0, 100.0, -5.0), DQuat::IDENTITY).expect("a placed segment");
+        // The line starts in the gap: the main bore goes forward into the cover, the response back into
+        // the shelf (U131).
+        let mouth = Placement::new(DVec3::new(100.0, 100.0, 17.0), DQuat::IDENTITY).expect("a placed segment");
         let params = json(&DrillingCreate {
             parent,
             name: "Drill".to_owned(),
@@ -285,15 +287,18 @@ mod tests {
 
     #[test]
     fn a_through_bore_takes_each_panels_own_thickness_and_undo_takes_the_edit_back() {
-        // The list under the card is the derivation's own answer, so the near bore is 16 mm in the
-        // shelf and the far one 18 mm in the cover — two numbers nobody typed (ADR 0272).
+        // The list under the card is the derivation's own answer: the main bore runs forward into the
+        // cover and is blind, and the response runs back into the shelf and takes its 16 mm whole —
+        // numbers nobody typed (ADR 0272, U131).
         let (session, segment) = drilled();
         let holes = engine::drilled_holes(session.project(), session.catalogue(), segment);
-        assert_eq!(holes.len(), 2, "the axis crosses two panels");
-        assert_eq!((holes[0].diameter().micrometres(), holes[0].depth().micrometres()), (5_000, 16_000));
-        assert!(holes[0].is_through());
-        assert_eq!((holes[1].diameter().micrometres(), holes[1].depth().micrometres()), (5_000, 10_000));
-        assert!(!holes[1].is_through(), "the far bore is blind, so its own number is its depth");
+        assert_eq!(holes.len(), 2, "the line drills a panel each way");
+        assert!(holes[0].is_forward(), "the main bore comes first");
+        assert_eq!((holes[0].diameter().micrometres(), holes[0].depth().micrometres()), (5_000, 10_000));
+        assert!(!holes[0].is_through(), "the main bore is blind, so its own number is its depth");
+        assert!(!holes[1].is_forward(), "the response bore runs backwards");
+        assert_eq!((holes[1].diameter().micrometres(), holes[1].depth().micrometres()), (5_000, 16_000));
+        assert!(holes[1].is_through(), "a through bore takes the shelf's own thickness");
     }
 
     /// The workshop's one blank: `Ø7` through the first board, named the way a factory names it.

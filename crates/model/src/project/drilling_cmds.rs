@@ -147,10 +147,11 @@ impl Project {
     /// (`model::derive_holes`). The document has no catalogue, so the caller that holds one resolves
     /// the geometry and passes it.
     ///
-    /// A segment reaches this panel only as the first or the second panel its axis crosses: the first
-    /// receives the near bore, the second the far one, and a panel further along the axis receives
-    /// nothing. The order is the panels' world boxes along the axis, which is exact for the boards a
-    /// shop drills and never asks another panel's geometry.
+    /// A segment reaches a panel from its start in **two directions**: the **main** bore runs forward
+    /// along the line into the first panel it meets, and the **response** bore runs backward into the
+    /// first panel behind the start. A panel that is not the first in either direction receives
+    /// nothing, and the two directions are measured on the panels' world boxes, which is exact for the
+    /// boards a shop drills and never asks another panel's geometry.
     pub fn holes(&self, panel: Id, geometry: &PanelGeometry) -> Result<DerivedHoles, ProjectError> {
         self.holes_with(panel, geometry, &[])
     }
@@ -179,20 +180,15 @@ impl Project {
                 continue;
             }
             let (origin, axis) = (segment.origin(), segment.axis());
-            let Some(entry) = axis_entry(&boxes, panel, origin, axis) else {
+            // The main bore runs forward along the line and the response backwards from its start, so
+            // each bore has one direction of its own and a panel takes a bore only when it is the
+            // first one met that way.
+            let (bore, direction) = if nearest_panel(&boxes, origin, axis) == Some(panel) {
+                (segment.far(), axis)
+            } else if nearest_panel(&boxes, origin, -axis) == Some(panel) {
+                (segment.near(), -axis)
+            } else {
                 continue;
-            };
-            let before = boxes
-                .iter()
-                .filter(|(id, _)| *id != panel)
-                .filter(|(id, box_)| {
-                    axis_entry(&[(*id, *box_)], *id, origin, axis).is_some_and(|other| other < entry - SAME_ENTRY_MM)
-                })
-                .count();
-            let bore = match before {
-                0 => segment.near(),
-                1 => segment.far(),
-                _ => None,
             };
             let Some(bore) = bore else {
                 continue;
@@ -200,8 +196,9 @@ impl Project {
             let depth = match bore.depth() {
                 BoreDepth::Through => BoreDepth::Through,
                 BoreDepth::Blind(depth) => {
-                    // Where the axis meets this panel's material, measured from the segment's mouth.
-                    let probe = Drilling::through(segment.id(), origin, axis, bore.diameter())
+                    // Where the bore meets this panel's material, measured from the line's start along
+                    // the bore's own direction.
+                    let probe = Drilling::through(segment.id(), origin, direction, bore.diameter())
                         .map_err(|error| derivation(segment.id(), error))?;
                     let Some(reach) = entering_distance(body, geometry, placement, &probe)? else {
                         continue;
@@ -209,7 +206,7 @@ impl Project {
                     BoreDepth::Blind(millimetres(reach + depth.millimetres_f64(), segment.id())?)
                 }
             };
-            let drilling = Drilling::new(segment.id(), origin, axis, bore.diameter(), depth)
+            let drilling = Drilling::new(segment.id(), origin, direction, bore.diameter(), depth)
                 .map_err(|error| derivation(segment.id(), error))?;
             drillings.push(drilling);
         }
@@ -422,10 +419,32 @@ fn entering_distance(
 ///
 /// A mouth inside its own box enters at zero, and a box wholly behind the mouth never enters at all:
 /// a bore only travels forward.
+/// The panel a bore running from `origin` along `direction` meets first, if any.
+///
+/// The two bores of a line are cast in opposite directions from one start, so this is the question
+/// each of them asks: the nearest world box along its own ray. A tie is broken by the panel's id, so
+/// two boards whose faces touch answer one panel and the answer never moves between frames.
+fn nearest_panel(boxes: &[(Id, (DVec3, DVec3))], origin: DVec3, direction: DVec3) -> Option<Id> {
+    let mut best: Option<(f64, Id)> = None;
+    for (id, _) in boxes {
+        let Some(entry) = axis_entry(boxes, *id, origin, direction) else {
+            continue;
+        };
+        if best.is_none_or(|(closest, chosen)| {
+            entry < closest - SAME_ENTRY_MM || (entry <= closest + SAME_ENTRY_MM && *id < chosen)
+        }) {
+            best = Some((entry, *id));
+        }
+    }
+    best.map(|(_, id)| id)
+}
+
 fn axis_entry(boxes: &[(Id, (DVec3, DVec3))], panel: Id, origin: DVec3, axis: DVec3) -> Option<f64> {
     let (min, max) = boxes.iter().find(|(id, _)| *id == panel).map(|(_, box_)| *box_)?;
     let (enter, exit) = box_span(origin, axis, min, max)?;
-    (exit >= -SAME_ENTRY_MM).then(|| enter.max(0.0))
+    // A panel that only touches the start is behind that bore, not in front of it: a line drawn on a
+    // joint must not drill the board on its own face (U131).
+    (exit > SAME_ENTRY_MM).then(|| enter.max(0.0))
 }
 
 /// The parameter span of the ray `origin + t·axis` through one axis-aligned box.
@@ -505,9 +524,12 @@ mod tests {
         (project, Id::new(2).expect("shelf"), Id::new(5).expect("cover"))
     }
 
-    /// The segment's mouth five millimetres under the shelf, facing `+Z`, at `(x, y)`.
+    /// A line's start in the gap between the two boards, facing `+Z`, at `(x, y)`.
+    ///
+    /// The main bore runs forward from here into the cover and the response backward into the shelf,
+    /// which is the one start that drills both boards of the fixture.
     fn mouth(x: i64, y: i64) -> Placement {
-        Placement::new(DVec3::new(x as f64, y as f64, -5.0), geom::DQuat::IDENTITY).expect("a placed segment")
+        Placement::new(DVec3::new(x as f64, y as f64, 17.0), geom::DQuat::IDENTITY).expect("a placed segment")
     }
 
     /// One hole in one panel, as `(diameter, depth, through)` in millimetres.
@@ -680,13 +702,15 @@ mod tests {
             let root = Container::new(Id::new(1).expect("id"), "Root", Placement::IDENTITY, vec![board.into()]);
             let mut project = Project::new(root).expect("a project");
             let root = project.root().id();
-            let near = Bore::through(millimetres(5)).expect("a through bore");
+            // The main bore runs forward, so the start sits under the board and the bore goes through.
+            let below = Placement::new(DVec3::new(100.0, 100.0, -5.0), geom::DQuat::IDENTITY).expect("a segment");
+            let main = Bore::through(millimetres(5)).expect("a through bore");
             let id = project
                 .add_drilling(
                     root,
                     "Drilling",
-                    mouth(100, 100),
-                    DrillingSpec::new(Some(near), None, millimetres(30), true).expect("a line spec"),
+                    below,
+                    DrillingSpec::new(None, Some(main), millimetres(30), true).expect("a line spec"),
                 )
                 .expect("a segment");
             let (diameter, depth, through) = only_hole(&project, Id::new(2).expect("board"), id);
