@@ -610,13 +610,6 @@ module size, layer arrows and duplicated knowledge, `[plan]` the plan tool and i
   where it fails), or a ribbon of hole-free tools cut between the two insets. The card and the order
   package carry the through pass only, and the cutting parameters stay in the park.
 
-- `[ui]` `drilling.apply` and `drilling.remove` are reachable only through the API: they are the two
-  buttons of K3's common panel («Сверлить» / «Удалить сверловку»), and the ribbon's machining group
-  draws only the drill cell today, so a person has no button for either. The commands are finished —
-  each is one undo entry, the set is the selection or, with none, every line of the open piece, and
-  removing leaves the lines standing — so only their place is missing: a cell each beside the drill,
-  the drill's own icon for the apply and a struck one for the remove (U131, ADR 0117).
-
 - `[ui]` `catalogue.detach` is reachable only through the API: `Place::Api` is its only place
   (`crates/ui/src/inventory.rs`), because a person can reach an instance only from an insertion
   gesture and that gesture is not in the program yet. The command itself is finished — the object

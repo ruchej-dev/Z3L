@@ -1,6 +1,6 @@
 # Status
 
-STATE: milestone=M7 phase=T task=U131 state=doing base=16475127882485cdef75e6eb18a0dd0c03fb09f3 updated=2026-12-09
+STATE: milestone=M7 phase=T task=X148 state=idle base=e440f29 updated=2026-12-09
 STREAMS: agent=J catalog=O prototypes=Q render=Y,L
 
 Read this file first; the two commands print the state and one task, `AGENTS.md` §1.1 orders a broken plan.
@@ -47,8 +47,8 @@ way (O39, ADR 0272).
 
 ## Next
 
-U131 is next: a drilling line is a segment with main and response bores, it draws and picks, and its
-machining is applied or removed
+X148 is next: an axis that lies in a panel's surface must be refused by name, or read as the face's
+normal, and which of the two is the owner's decision.
 
 ## Index
 
