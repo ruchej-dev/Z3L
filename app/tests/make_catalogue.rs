@@ -297,6 +297,11 @@ fn the_recipe_standards_file_is_one_this_build_reads() {
     for blank in blanks {
         blank.bores().expect("the factory's numbers are ones the document drills with");
     }
+    let (near, far) = blanks[1].bores().expect("the confirmat's two bores");
+    assert_eq!(near.map(Bore::diameter), Some(mm(7)), "the response in the face is Ø7");
+    assert_eq!(near.and_then(|bore| bore.depth().blind()), Some(mm(14)), "and 14 mm deep");
+    assert_eq!(far.map(Bore::diameter), Some(mm(5)), "the main in the end is Ø5");
+    assert_eq!(far.and_then(|bore| bore.depth().blind()), Some(mm(30)), "and 30 mm deep");
 }
 
 #[test]
