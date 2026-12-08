@@ -46,6 +46,35 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
 
+- `[~]` **U131** a drilling line is a segment with main and response bores, it draws and picks, and its machining is applied or removed
+  Why: The owner's correction, 2026-12-08, after K10's drilling landed: «Отверстие не может
+   начинаться внутри панели. Невозможно выделить/выбрать линию сверловки, чтобы переместить или
+   изменить. Линию крепежа делаем как в К3: есть отрезок с началом и направлением, есть
+   основное отверстие и ответное.» K3's own pages say the same: a drilling is a segment whose
+   start and direction fix the axis and whose card names the main bore («как правило, в торце
+   прикрепляемой панели») and the response one («в пласти смежной панели»); the holes are
+   applied afterwards («Сверловку можно проставить только после установки крепежа»), «Сверловка
+   изделия» applies them and «Удалить всю сверловку» removes them while the fastening stays;
+   and an ordinary segment becomes a drilling line through «Назначить параметры сверловки». Our
+   node is a placement with two positional bores, drawn only as cylinders, with no length, no
+   body to pick and no applied state.
+  Shape: The line becomes a segment: its placement, a length, a main bore and a response bore,
+   and a drilled switch. It draws as a line with its mouth dot whenever it exists — pickable in
+   screen space at the polyline radius and moved by the ordinary placement commands — and the
+   cylinders draw only while the switch is on. drilling.apply and drilling.remove are the two
+   buttons of the common panel: with a selection they act on it, with none on the whole open
+   product, and removing leaves every line. The bores are named by role and the derivation
+   decides the panel each one lands in — the main bore in the panel the axis enters through an
+   end, the response in the panel it enters through a face — with a diagnostic when both
+   crossings are of one kind. This reopens ADR 0272's "position, not role" and needs the
+   owner's word before the schema moves.
+  Done: A test authors a line with a main and a response bore and asserts the Ø5 lands in the
+   end panel and the Ø7 in the face panel whichever way the axis is drawn; a line whose switch
+   is off derives no hole and draws no cylinder, and drilling.apply then drilling.remove is one
+   undo entry each with the lines left standing; a frame test picks a line by clicking its
+   projection and moves it with the placement command.
+  `files: crates/model/src/drilling.rs,crates/engine/src/drilling_cmds.rs,crates/ui/src/drilling.rs,app/src/drilling_paint.rs`
+
 ## Bugs
 - `[ ]` **X148** an axis that lies in a panel's surface is accepted and drills along it
   Why: Observed 2026-12-08 while reproducing X147: a mouth on a 700 x 500 x 18 board's top face
@@ -565,34 +594,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    carries article or price is refused at load, and a record without axes answers the same
    queries with the empty key
   `files: crates/catalog/src/overlay.rs, crates/catalog/src/wire.rs, crates/catalog/src/property.rs, crates/catalog/src/view.rs, crates/catalog/src/starter.rs, crates/catalog/src/catalogue.rs, crates/catalog/src/import.rs, crates/catalog/src/select.rs, docs/domain/nomenclature.md`
-- `[ ]` **U131** a drilling line is a segment with main and response bores, it draws and picks, and its machining is applied or removed
-  Why: The owner's correction, 2026-12-08, after K10's drilling landed: «Отверстие не может
-   начинаться внутри панели. Невозможно выделить/выбрать линию сверловки, чтобы переместить или
-   изменить. Линию крепежа делаем как в К3: есть отрезок с началом и направлением, есть
-   основное отверстие и ответное.» K3's own pages say the same: a drilling is a segment whose
-   start and direction fix the axis and whose card names the main bore («как правило, в торце
-   прикрепляемой панели») and the response one («в пласти смежной панели»); the holes are
-   applied afterwards («Сверловку можно проставить только после установки крепежа»), «Сверловка
-   изделия» applies them and «Удалить всю сверловку» removes them while the fastening stays;
-   and an ordinary segment becomes a drilling line through «Назначить параметры сверловки». Our
-   node is a placement with two positional bores, drawn only as cylinders, with no length, no
-   body to pick and no applied state.
-  Shape: The line becomes a segment: its placement, a length, a main bore and a response bore,
-   and a drilled switch. It draws as a line with its mouth dot whenever it exists — pickable in
-   screen space at the polyline radius and moved by the ordinary placement commands — and the
-   cylinders draw only while the switch is on. drilling.apply and drilling.remove are the two
-   buttons of the common panel: with a selection they act on it, with none on the whole open
-   product, and removing leaves every line. The bores are named by role and the derivation
-   decides the panel each one lands in — the main bore in the panel the axis enters through an
-   end, the response in the panel it enters through a face — with a diagnostic when both
-   crossings are of one kind. This reopens ADR 0272's "position, not role" and needs the
-   owner's word before the schema moves.
-  Done: A test authors a line with a main and a response bore and asserts the Ø5 lands in the
-   end panel and the Ø7 in the face panel whichever way the axis is drawn; a line whose switch
-   is off derives no hole and draws no cylinder, and drilling.apply then drilling.remove is one
-   undo entry each with the lines left standing; a frame test picks a line by clicking its
-   projection and moves it with the placement command.
-  `files: crates/model/src/drilling.rs,crates/engine/src/drilling_cmds.rs,crates/ui/src/drilling.rs,app/src/drilling_paint.rs`
 - `[ ]` **U132** a drilling line is built three ways: a free segment, a face's phantom with edge offsets, and a copy
   Why: The owner's three ways, 2026-12-08: (1) as an ordinary segment; (2) choose the plane — a
    face or an end — and a phantom perpendicular into the panel is built, then a move mode along
