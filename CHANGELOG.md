@@ -22,6 +22,14 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Added
 
+- The starter catalogue's confirmat is drawn as the fastener it is: a Ø9.9 head with a hexagonal
+  socket, a neck tapering to Ø6.8 and a 42 mm threaded shank of fourteen truncated cones, while its
+  drilling line keeps the response Ø7×14 in the face and the main Ø5×30 in the end (O38, O39).
+
+- A fastener pattern can place one position at **each end** of a run, not only at a pitch: the shop's
+  confirmat rule is 37 mm from each end with no pitch of its own, so a joint of two is two positions
+  and not a grid (O35, ADR 0260).
+
 - A drilling line is a segment a person keeps: it has its **own length**, it is drawn as a line and can
   be clicked in the viewport to select and move it — the cylinders follow it while it is dragged, not
   only when the drop commits. Its start is the point both bores are measured from: the **main** bore
@@ -224,6 +232,10 @@ already says what happened; history before this file is `git log --oneline`.
   record's numbers stay (O2, ADR 0259).
 
 ### Fixed
+
+- A catalogue fastener whose record carries a model is no longer judged by the article numbers in its
+  name: the wall and stack findings read the model's own line as what drills, so a fastener with a
+  line is not refused for the length of its article (O39).
 
 - A line whose axis lies in the face of a board is refused with the board named, instead of storing a
   bore that runs along the surface: a mouth on a shelf's top face and a second click elsewhere in that
