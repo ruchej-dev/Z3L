@@ -233,6 +233,11 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Fixed
 
+- The fastener row's **record list offers the fasteners** the directory carries, not every record it
+  holds: a board, an edge, a drill or a cutter stays out of a fastener line's picker, which used to
+  be the whole directory in one heap. A directory that declares no fastener kind says so in words
+  instead of drawing an empty list (X151).
+
 - A fastener line can be added to **any** panel, whatever its class says about cutting: «Крепёж» on a
   shelf, an upright, a back or a glass shelf offers the line again, and `panel.machining.add` stores
   it. The panel's class still refuses every cut it does not admit — a cutout in a plinth, a groove in

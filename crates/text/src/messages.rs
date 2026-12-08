@@ -1825,6 +1825,7 @@ messages! {
     CmdReplaceDrilling = ["Change drilling", "Изменить сверловку"],
     CmdApplyBlank = ["Apply blank", "Применить заготовку"],
     DrillingLineLength = ["Line length", "Длина линии"],
+    FastenerNone = ["The directory carries no fastener records.", "В каталоге нет записей крепежа."],
     CmdApplyDrilling = ["Apply drilling", "Сверлить"],
     CmdRemoveDrilling = ["Remove drilling", "Удалить сверловку"],
     CmdSetInstanceDrill = ["Switch the model's drilling", "Переключить сверловку модели"],
