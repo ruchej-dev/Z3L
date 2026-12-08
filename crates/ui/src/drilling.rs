@@ -260,6 +260,20 @@ impl DrillingDraft {
         Ok(())
     }
 
+    /// Sets the state of the bore the card's row `row` names, or reports that it names none.
+    ///
+    /// The card draws the **main** bore first and the response second, because the main one is the
+    /// hole the line drills forward and the one a maker is aiming at; the mapping lives here so a
+    /// surface never re-derives it from the drawing order (U131).
+    pub fn set_kind_by_row(&mut self, row: usize, kind: BoreKind) -> bool {
+        match row {
+            0 => self.far.set_kind(kind),
+            1 => self.near.set_kind(kind),
+            _ => return false,
+        }
+        true
+    }
+
     /// The near bore for mutation, which the card's chips and fields write.
     pub fn near_mut(&mut self) -> &mut BoreDraft {
         &mut self.near
@@ -479,6 +493,20 @@ mod tests {
         assert_eq!(draft.push(point(0, 0, 0)), Err(DrillingDraftError::NoAxis));
         assert_eq!(draft.points().len(), 1, "the refused click is not kept");
         assert_eq!(draft.refusal(), Some(Message::DrillingNeedTwoPoints));
+    }
+
+    #[test]
+    fn the_cards_first_row_is_the_main_bore_and_the_second_the_response() {
+        // The card draws the main bore first, so the row a person presses and the bore it changes must
+        // not disagree — the defect that made a main bore unswitchable (U131).
+        let mut draft = DrillingDraft::new();
+        assert!(draft.set_kind_by_row(0, BoreKind::Blind), "row 0 is a bore");
+        assert_eq!(draft.far().kind(), BoreKind::Blind, "the main bore took the press");
+        assert_eq!(draft.near().kind(), BoreKind::Absent, "and the response did not");
+        assert!(draft.set_kind_by_row(1, BoreKind::Through));
+        assert_eq!(draft.near().kind(), BoreKind::Through, "row 1 is the response bore");
+        assert_eq!(draft.far().kind(), BoreKind::Blind, "and the main one keeps its own state");
+        assert!(!draft.set_kind_by_row(2, BoreKind::Through), "a third row names no bore");
     }
 
     #[test]

@@ -165,13 +165,25 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Changed
 
+- The drilling card's two chip rows switch the bore they sit on: the card draws the **main** bore first,
+  so pressing «Глухое» on that row makes the main bore blind with its depth instead of switching the
+  response one behind the hand (U131).
+
 - A scene file written by an earlier build no longer opens: a drilling segment names the factory's
   blank it was made by, and an instance states whether its model's lines drill, so the file carries
   schema 45 — a scene and every part document written by an earlier build have to be re-saved
   (O38, O39, ADR 0096).
 
+- The drilling card's two chip rows switch the bore they sit on: the card draws the **main** bore first,
+  so pressing «Глухое» on that row makes the main bore blind with its depth instead of switching the
+  response one behind the hand (U131).
+
 - A scene file written by an earlier build no longer opens: a document can hold a drilling segment —
   a placed axis with the bores it drills — so the file carries schema 43 (K10, ADR 0272).
+
+- The drilling card's two chip rows switch the bore they sit on: the card draws the **main** bore first,
+  so pressing «Глухое» on that row makes the main bore blind with its depth instead of switching the
+  response one behind the hand (U131).
 
 - A scene file written by an earlier build no longer opens: a panel's machining stores a fastener
   line, so the document carries schema 42, and the scene the tests keep and the recipe scenes that
@@ -184,8 +196,16 @@ already says what happened; history before this file is `git log --oneline`.
   the program were re-saved. A mesh is held once per scene, so twenty doors that place one imported
   hinge no longer carry twenty copies of it (K7, K8, ADR 0262, ADR 0263).
 
+- The drilling card's two chip rows switch the bore they sit on: the card draws the **main** bore first,
+  so pressing «Глухое» on that row makes the main bore blind with its depth instead of switching the
+  response one behind the hand (U131).
+
 - A scene file written by an earlier build no longer opens: a node can place a catalogue record, so
   the file carries schema 40 (O13, ADR 0096).
+
+- The drilling card's two chip rows switch the bore they sit on: the card draws the **main** bore first,
+  so pressing «Глухое» on that row makes the main bore blind with its depth instead of switching the
+  response one behind the hand (U131).
 
 - A scene file written by an earlier build no longer opens: a milling is a pass through the board, so
   the record stores the cutter and the offset and no depth. The file carries schema 39, and the
@@ -218,6 +238,10 @@ already says what happened; history before this file is `git log --oneline`.
   of guides, an over-sized product box around them — is counted and left out. A project saved by a
   7.4 build now imports its boards as panels too: the unit tag that build writes is read like the one
   a 7.6 build writes (K16).
+
+- The drilling card's two chip rows switch the bore they sit on: the card draws the **main** bore first,
+  so pressing «Глухое» on that row makes the main bore blind with its depth instead of switching the
+  response one behind the hand (U131).
 
 - A scene file written by an earlier build no longer opens: the drilling line gained its own length and
   the state of its machining, so the format moves to schema 46 (U131, ADR 0096).

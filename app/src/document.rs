@@ -3753,17 +3753,13 @@ impl Document {
             self.editor.set_points_class(Self::points_class(pick));
             ctx.request_repaint();
         }
-        // The drill's chip rows are its two bores, in the order the card draws them: the near one is
-        // row 0 and the far one row 1, and the option is the state the maker chose (K10).
+        // The drill's chip rows are its two bores, in the order the card draws them — the main one
+        // first — and the option is the state the maker chose (K10, U131).
         if let Some(pick) = reported.pick
             && let Some(draft) = self.editor.drilling_mut()
             && let Some(kind) = ui::BoreKind::from_index(pick.option)
+            && draft.set_kind_by_row(pick.row, kind)
         {
-            match pick.row {
-                0 => draft.near_mut().set_kind(kind),
-                1 => draft.far_mut().set_kind(kind),
-                _ => {}
-            }
             ctx.request_repaint();
         }
         // The contour edit's one method is a switch, not a number: its press flips the motion the

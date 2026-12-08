@@ -62,12 +62,7 @@ impl DrillingCard {
         if let Some(pick) = reported.pick
             && let Some(kind) = BoreKind::from_index(pick.option)
         {
-            match pick.row {
-                0 => draft.near_mut().set_kind(kind),
-                1 => draft.far_mut().set_kind(kind),
-                _ => {}
-            }
-            moved = true;
+            moved = draft.set_kind_by_row(pick.row, kind);
         }
         let mut scope = None;
         for edit in &reported.edits {
@@ -282,6 +277,40 @@ mod tests {
         assert_eq!(
             session.project().drilling(segment).expect("the segment").near().map(Bore::diameter),
             Some(millimetres(5))
+        );
+    }
+
+    #[test]
+    fn the_main_bores_chip_switches_the_main_bore_and_not_the_response() {
+        // The card draws the main bore first; a press on that row's «Глухое» chip must store a blind
+        // main bore with its own depth and leave the response where it was (U131).
+        let (mut session, segment) = drilled();
+        let mut card = DrillingCard::default();
+        let placement = session.project().drilling(segment).expect("the segment").placement();
+        // The main bore starts blind in the fixture, so the press under test is through-then-blind.
+        let mut through = DrillingDraft::of_segment(session.project().drilling(segment).expect("the segment"));
+        assert!(through.set_kind_by_row(0, BoreKind::Through));
+        card.commit(&mut session, segment, placement, &through, None, Lang::En);
+        let stored = session.project().drilling(segment).expect("the segment");
+        let (before_near, before_far) = (stored.near(), stored.far());
+        assert_eq!(before_far.map(Bore::depth), Some(BoreDepth::Through), "the main bore is through to start with");
+        let mut draft = DrillingDraft::of_segment(stored);
+        assert!(draft.set_kind_by_row(0, BoreKind::Blind), "row 0 is the main bore");
+        card.commit(&mut session, segment, placement, &draft, None, Lang::En);
+        let stored = session.project().drilling(segment).expect("the segment");
+        assert_eq!(
+            stored.far().map(Bore::depth),
+            Some(BoreDepth::Blind(millimetres(crate::drilling::DEFAULT_DEPTH.micrometres() / 1_000))),
+            "the main bore is blind and keeps a depth a board can hold"
+        );
+        assert_eq!(stored.near(), before_near, "the response bore is untouched");
+        assert_ne!(stored.far(), before_far, "and the main one moved");
+
+        session.undo().expect("one undo");
+        assert_eq!(
+            session.project().drilling(segment).expect("the segment").far(),
+            before_far,
+            "the press is one entry"
         );
     }
 
