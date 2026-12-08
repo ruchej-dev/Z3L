@@ -47,6 +47,19 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 ## Now
 
 ## Bugs
+- `[ ]` **X148** an axis that lies in a panel's surface is accepted and drills along it
+  Why: Observed 2026-12-08 while reproducing X147: a mouth on a 700 x 500 x 18 board's top face
+   and a second click elsewhere in that same face stores a segment and reports no error. The
+   box test counts a ray that lies in a slab's own boundary plane as a crossing (box_span
+   answers an entry of 0 with a zero step in that slab), and AxisPanel::material answers the
+   distance along the axis inside that plane — 600 mm on the 700 mm shelf, not the 18 mm of
+   material — so the command's checks cannot tell a crossing from a graze and the derived hole
+   runs along the surface. The expectation is a refusal naming the panel, or that gesture
+   reading as the face's normal; which of the two is the owner's decision.
+  Done: A test places a segment whose axis lies in a board's top face and asserts the command
+   refuses it with the panel named and writes nothing, and that the same axis one degree into
+   the material still stores and drills the board.
+  `files: crates/model/src/project/drilling_cmds.rs,crates/engine/src/drilling_cmds.rs`
 
 ## Next
 - `[ ]` **J12** the profile becomes skill cards, and a card becomes a recorded prototype
@@ -554,6 +567,25 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/catalog/src/overlay.rs, crates/catalog/src/wire.rs, crates/catalog/src/property.rs, crates/catalog/src/view.rs, crates/catalog/src/starter.rs, crates/catalog/src/catalogue.rs, crates/catalog/src/import.rs, crates/catalog/src/select.rs, docs/domain/nomenclature.md`
 
 ## Done
+
+- `[x]` **X147** the drill's axis cannot be locked, and a refused commit leaves the tool spent
+  Why: The owner's report, 2026-12-08: the drill's line has no ortho and the tool card stays
+   after a refusal. Measured: with the mouth on the board's top face, Shift over the same face
+   answered the face point unchanged (two of the three coordinates differ from the mouth's),
+   because Project::snap returns the measured face before the anchor lock runs, and the lock
+   the resolver applies is the work plane's own two axes, which cannot name the Z a drill
+   needs. Measured: a click that repeats the mouth is refused by the draft, and a refused
+   drilling.create kept both points, so the next click reached DrillingDraft::push with a
+   finished draft and changed nothing — the card sat there with no way on but Escape.
+  Shape: The drill reads the hand's screen direction as a world direction through the camera's
+   right and up, takes the nearest of X, Y and Z with the hand's sign, and lands the second
+   click where the pointer's ray comes closest to that axis through the mouth. A refused commit
+   drops the axis point and keeps the mouth and the card's numbers.
+  Done: A frame test holds Shift over the board's top face and asserts the answered point keeps
+   two of the mouth's coordinates, and that the stored axis is exactly the world axis the hand
+   named and drills the board through. A frame test refuses a far bore with no panel behind the
+   first and asserts the tool keeps its mouth, re-opens the axis and commits on the next click.
+  `files: app/src/drilling_gizmo.rs,crates/ui/src/drilling.rs` — `002b03f`
 
 - `[x]` **O39** a fastener drills through the line in its model, and its own switch gates it
   Why: The owner's decision, 2026-12-07: a fastener does not drill by itself. The line of

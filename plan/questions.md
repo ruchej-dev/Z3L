@@ -112,3 +112,27 @@ this file only when a task touches the question.
   (K12).
 
 - O39's Done asks that a model's line with a zero axis be refused, and a segment cannot store one: K10 made the axis the placement's local `+Z` (ADR 0024) and `Placement` refuses a non-unit rotation, so the state is reachable only through a frame that cannot be composed into the scene. The guard and its sentence exist in `line_at`, and the test drives the refusal through an uncomposable frame. Confirm that the guard is what was meant, or name the malformed line this build should refuse.
+- The drill's axis in the common case (X147). Shift now keeps the second click on the world axis the
+  hand points along, so a perpendicular hole is a mouth click, Shift, a move "up" or "down" on screen
+  and a second click — three gestures and a direction to remember. The shortest useful hole is one
+  click on a face and the axis that face's own normal pointing into the material, with the second click
+  spent only on saying "not perpendicular". The shape was left as the owner reported it — ortho on a
+  drawn line — because the report names the lock and not the normal; confirm whether the face's normal
+  should be the default axis, with the drawn line for everything else.
+
+- How a bore is painted (`plan/debt.md` `[mesh]`, K10). A drilled hole is derived and never drawn, and
+  the viewport evaluates a panel with no drillings, so a scene with holes shows none of them in 3D —
+  which is what a person asked to look at a hole runs into first. The three shapes the debt names are a
+  marker on the mouth, a decal on the face, or a real boolean per hole in the panel's body; the last is
+  exact and costs one kernel step for each of a door's dozen holes, and the first two say where the
+  hole is without cutting it. Name which one a maker should see, and whether a through hole must show
+  on the far face.
+
+- "Any segment can become a drilling by its attributes" (K10, O13). The owner's domain statement,
+  2026-12-08: a segment of the scene becomes a drilling when the drilling's attributes are set on it,
+  which is how K3 authors one. `plan/debt.md` `[panel]` already names the class row as the owner's
+  decision; the two shapes are (a) a class row (`docs/domain/classes.md`) that turns an `Object` with a
+  path payload into a drilling while the tree keeps one node kind, and (b) drilling attributes on any
+  segment node, the node's kind following from them, which makes the segment's own frame the axis and
+  lets one node be a guide before it is a hole. Confirm which one carries the attributes a report
+  reads.

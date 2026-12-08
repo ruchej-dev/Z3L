@@ -1,6 +1,6 @@
 # Status
 
-STATE: milestone=M7 phase=T task=- state=idle base=e44c7f561e2a95f6577b4df4bb599a922f04de0e updated=2026-12-08
+STATE: milestone=M7 phase=T task=- state=idle base=fd3ca8be80afa06956bfecde5ac4350f5539547d updated=2026-12-08
 STREAMS: agent=J catalog=O prototypes=Q render=Y,L
 
 Read this file first; the two commands print the state and one task, `AGENTS.md` §1.1 orders a broken plan.
@@ -47,8 +47,9 @@ way (O39, ADR 0272).
 
 ## Next
 
-Nothing is scheduled: the app's order is empty; the catalog stream's O38 and O39 have landed, and
-the next stream work waits in `## Next` (K10, ADR 0272).
+Nothing is scheduled: The drill's axis locks to a world axis and a refused commit re-opens it
+(X147). The drilling tool still needs its open questions answered by the owner: how the axis is
+named in the common case, and how a bore is drawn.
 
 ## Index
 
