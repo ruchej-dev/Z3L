@@ -22,6 +22,18 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Added
 
+- A factory's **blank** is one click on the drilling card: «Наколка» is a Ø7 bit one millimetre deep
+  on one line and Ø5 on another, so the preset keeps the drill it mounts and the numbers it drills
+  by, with a through flag that spares the depth and a second bore for the panel behind. The blanks
+  live in `standards.json` beside the shop's other numbers, and the card says when the standards have
+  lost the blank a segment was made by — the segment still drills the numbers it stored (O38).
+
+- A fastener drills through the **line in its own model**: the line is a drilling segment of the
+  part document, the placed instance composes it into the scene, and the board its axis crosses gets
+  the hole. The placement's own switch turns that off without deleting the line — K3's «Без
+  сверловки» — and the instance's card lists the model's lines and says when they are switched off,
+  so a hole can be drilled «по месту» while the line stays in the model (O39, ADR 0272).
+
 - A hole can be drilled by hand: the drill cell takes two clicks — the hole's centre and a point along
   its axis — and its card names both bores, how wide each one is and how far it travels, so a hole is
   placed where the shop needs it and not only where a catalogue fastener asks for one. The segment's
@@ -137,6 +149,11 @@ already says what happened; history before this file is `git log --oneline`.
   keeps no history (W2, ADR 0266).
 
 ### Changed
+
+- A scene file written by an earlier build no longer opens: a drilling segment names the factory's
+  blank it was made by, and an instance states whether its model's lines drill, so the file carries
+  schema 45 — a scene and every part document written by an earlier build have to be re-saved
+  (O38, O39, ADR 0096).
 
 - A scene file written by an earlier build no longer opens: a document can hold a drilling segment —
   a placed axis with the bores it drills — so the file carries schema 43 (K10, ADR 0272).
