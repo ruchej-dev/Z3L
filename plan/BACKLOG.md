@@ -600,6 +600,27 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Done
 
+- `[x]` **U135** a fastener row draws the record's model, not only the bores it names
+  Why: The owner's question, 2026-12-09, after U134: «почему тело конфирмата не рисуется?» A
+   fastener row derives its lines and the overlay drew their bores, but the record's model —
+   the head, the neck and the threaded shank the catalogue carries — was never drawn: a part
+   model is pictured by the scene only when it is placed as an Instance node, and a row is a
+   treatment of the panel, not a node.
+  Shape: The resolve hands the scene one model copy per fastener a row places: FasteningPart {
+   host, item, world }, where world is the line's placed frame composed with the line's own
+   frame in the part document, so the model's twist around the fastener is the file's. The
+   scene builder draws each copy with the same collect_part walk an instance uses, under the
+   host panel's id, so a hidden panel hides its fasteners and a click selects the board. The
+   body is drawn like any bought part: the material hides the shank inside the panel and shows
+   the head that stands proud of the end; a person who wants the whole screw uses the
+   translucent or xray display. The bores stay in the derivation (the holes the shop drills)
+   and no longer need the overlay's cylinders where the body is drawn.
+  Done: A test places a fastener row and asserts the resolve carries one model copy per
+   position, its frame putting the model's line where the bore is; the owner's own scene
+   resolves two copies at 37 and 683 mm of the end; cargo xtask ci is green and plan/debt.md
+   says what the picture still misses.
+  `files: crates/engine/src/parts.rs,app/src/scene_build.rs,plan/debt.md` — `71022b1`
+
 - `[x]` **U134** a fastener line places its fasteners: the positions, the bores and the picture
   Why: The owner's report, 2026-12-09: after adding «Конфирмат 7.0x50» to the end of an upright
    (scene.z3l, record 1-303, rect edge 1, whole span) nothing appeared. The row is stored and
