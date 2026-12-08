@@ -14,7 +14,7 @@
 //!
 //! Changes when: the drill's gesture gains a step, a preview or a refusal.
 
-use eframe::egui::{Painter, Rect, Stroke, Ui};
+use eframe::egui::{Rect, Stroke, Ui};
 use geom::DVec3;
 use model::Project;
 use scene::Camera;
@@ -27,9 +27,6 @@ use crate::scene_snap::{self, ScenePoint, SceneSnap, world_point};
 
 /// Radius of the placed mouth, in points.
 const MOUTH_RADIUS: f32 = 3.5;
-
-/// How many segments the bore's mouth circle is drawn with.
-const CIRCLE_SEGMENTS: usize = 32;
 
 /// The world axes the axis lock may take, in the order the hand's direction is measured against.
 const WORLD_AXES: [DVec3; 3] = [DVec3::X, DVec3::Y, DVec3::Z];
@@ -169,7 +166,7 @@ impl DrillingGizmo {
         {
             painter.line_segment([from, hover.screen], Stroke::new(2.0, ink));
             if let Some(bore) = bore_circle(*mouth, hover.point, draft.near().diameter()) {
-                outline(&painter, camera, rect, &bore, Stroke::new(1.2, ghost));
+                crate::drilling_paint::outline(&painter, camera, rect, &bore, Stroke::new(1.2, ghost));
             }
         }
         // An absent near bore still says where the mouth is; the far one is not drawn at all,
@@ -235,35 +232,7 @@ fn bore_circle(mouth: [Length; 3], towards: [Length; 3], diameter: Length) -> Op
     if !axis.is_finite() || axis.length() <= 1.0e-6 {
         return None;
     }
-    let axis = axis.normalize();
-    let reference = if axis.z.abs() > 0.99 { DVec3::X } else { DVec3::Z };
-    let across = axis.cross(reference).normalize();
-    let up = axis.cross(across).normalize();
-    let radius = diameter.millimetres_f64() / 2.0;
-    if !radius.is_finite() || radius <= 0.0 {
-        return None;
-    }
-    Some(
-        (0..CIRCLE_SEGMENTS)
-            .map(|step| {
-                let turn = std::f64::consts::TAU * (step as f64) / (CIRCLE_SEGMENTS as f64);
-                centre + across * (radius * turn.cos()) + up * (radius * turn.sin())
-            })
-            .collect(),
-    )
-}
-
-/// Draws a closed world ring as one stroke, point by point.
-fn outline(painter: &Painter, camera: Camera, rect: Rect, ring: &[DVec3], stroke: Stroke) {
-    for index in 0..ring.len() {
-        let (Some(from), Some(to)) = (
-            ring.get(index).and_then(|point| screen_point(camera, rect, *point)),
-            ring.get((index + 1) % ring.len()).and_then(|point| screen_point(camera, rect, *point)),
-        ) else {
-            continue;
-        };
-        painter.line_segment([from, to], stroke);
-    }
+    crate::drilling_paint::ring(centre, axis, diameter.millimetres_f64() / 2.0)
 }
 
 #[cfg(test)]
@@ -280,7 +249,7 @@ mod tests {
     fn the_bore_circle_is_set_square_on_the_axis_the_hand_draws() {
         let circle = bore_circle(point(100, 100, 0), point(100, 100, 40), Length::from_millimetres(8).expect("8 mm"))
             .expect("a bore along Z");
-        assert_eq!(circle.len(), CIRCLE_SEGMENTS);
+        assert_eq!(circle.len(), crate::drilling_paint::RING_SEGMENTS);
         for corner in &circle {
             assert!((corner.z - 0.0).abs() < 1.0e-9, "the circle lies on the mouth's plane: {corner:?}");
             let radius = (corner.x - 100.0).hypot(corner.y - 100.0);

@@ -268,6 +268,7 @@ pub struct DrilledHole {
     diameter: Length,
     depth: Length,
     through: bool,
+    start_mm: f64,
 }
 
 impl DrilledHole {
@@ -294,6 +295,14 @@ impl DrilledHole {
     /// Whether the bore leaves the material it crosses.
     pub const fn is_through(&self) -> bool {
         self.through
+    }
+
+    /// How far from the mouth the material the bore enters starts, in millimetres.
+    ///
+    /// The mouth may stand in the air — a fastener's line hangs above the board it drills — so the
+    /// distance a picture draws the bore from is this one and never the axis' own zero.
+    pub const fn start_mm(&self) -> f64 {
+        self.start_mm
     }
 }
 
@@ -335,6 +344,7 @@ pub fn drilled_holes(project: &Project, catalogue: &Catalogue, segment: Id) -> V
             diameter: hole.diameter(),
             depth: hole.depth(),
             through: bore.depth().is_through(),
+            start_mm: panel.distance_mm(),
         });
     }
     found

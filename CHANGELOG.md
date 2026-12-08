@@ -22,6 +22,12 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Added
 
+- A drilling is drawn: its axis from the position point and a **cylinder for each bore**, as wide and
+  as deep as the card says, so a hole is seen where it was placed — the near bore in the panel the
+  axis enters and the far one behind it, a through bore as long as the board it crosses. The picture is
+  drawn over the model, because a bore lies inside the material: the panel itself is still not cut
+  (X149, ADR 0272).
+
 - A factory's **blank** is one click on the drilling card: «Наколка» is a Ø7 bit one millimetre deep
   on one line and Ø5 on another, so the preset keeps the drill it mounts and the numbers it drills
   by, with a through flag that spares the depth and a second bore for the panel behind. The blanks

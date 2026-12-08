@@ -477,6 +477,12 @@ pub(crate) struct Document {
     osd: osd::Meter,
     /// The rectangle the tool card drew last frame, so a press on it is chrome and never a pick.
     tool_card_rect: Option<egui::Rect>,
+    /// Every authored drilling as the viewport draws it, rebuilt with the frame.
+    ///
+    /// A drilling draws no body (ADR 0272), so the overlay is the only thing that says where a bore
+    /// is: the shapes are the derivation's own answer and are built here, once per rebuild, because
+    /// painting them reads no document and a frame pays no derivation.
+    pub(crate) drilling_shapes: Vec<crate::drilling_paint::DrillingShape>,
     /// Where the two gap plates drew last frame, by side, for the frame that reads them.
     ///
     /// A plate is a number in the middle of the run it measures and takes no pointer (X66): the click
@@ -703,6 +709,9 @@ impl Document {
         if let Some(target) = target.as_mut() {
             target.upload(&scene)?;
         }
+        // The drillings the file already holds are drawn from the first frame, exactly as a rebuild
+        // draws them: a hole the document keeps must not wait for the first edit to appear (ADR 0272).
+        let drilling_shapes = crate::drilling_paint::shapes_of(&session, editor.flags());
 
         Ok(Self {
             scene_revision: session.project().revision(),
@@ -716,6 +725,7 @@ impl Document {
             rebuild: Rebuild::default(),
             osd: osd::Meter::default(),
             tool_card_rect: None,
+            drilling_shapes,
             distance_plates: [None; 2],
             dimensions: Vec::new(),
             pitch_dimension: None,
@@ -1772,6 +1782,10 @@ impl Document {
         self.display.apply(&mut scene);
         scene.camera = crate::scene_build::scene_camera(self.session.project(), self.layout.active_camera());
         self.scene = scene;
+        // The drillings are not a body and the frame carries none of them, so their picture is built
+        // here with everything else a rebuild derives: a bore's cylinder is the answer the panels'
+        // own holes are derived from (ADR 0272).
+        self.drilling_shapes = crate::drilling_paint::shapes_of(&self.session, self.editor.flags());
         self.scene_revision = revision;
         self.scene_visibility = visibility;
         self.scene_preview = preview;
@@ -3950,15 +3964,22 @@ impl Document {
     /// under the strip (U51). The side panels float over that rectangle without narrowing it, so a
     /// fit is unchanged by folding or hiding one (U72).
     pub(crate) fn frame_all(&mut self) {
-        let fit = match home_camera(self.scene_bounds) {
+        self.frame_bounds(self.scene_bounds);
+    }
+
+    /// Fits the active view to `bounds` — the whole scene for *Frame all*, one node for a caller that
+    /// holds its box.
+    ///
+    /// The view rectangle already starts below the ribbon band and the panels never narrow it, so the
+    /// fit needs no further narrowing: what is framed lands below the strip (U72).
+    pub(crate) fn frame_bounds(&mut self, bounds: Bounds) {
+        let fit = match home_camera(bounds) {
             Ok(fit) => fit,
             Err(error) => {
                 self.last_error = Some(error);
                 return;
             }
         };
-        // The view rectangle already starts below the ribbon band and the panels never narrow it,
-        // so the fit needs no further narrowing: the whole scene lands below the strip (U72).
         self.layout.active_leaf_mut().frame(fit);
         self.scene.camera = crate::scene_build::scene_camera(self.session.project(), self.layout.active_camera());
     }
@@ -5021,6 +5042,10 @@ impl Document {
                 &previewed,
                 self.editor.flags(),
             );
+            // A drilling draws no body, so its axis and its bores are drawn over the model in every
+            // view: a bore lies inside the material by definition, and a picture the board could hide
+            // would show a person nothing (ADR 0272).
+            crate::drilling_paint::paint(ui, *view_rect, camera, &self.drilling_shapes);
             if active {
                 self.paint_mesh_selection(ui, *view_rect);
                 self.paint_selection_outline(ui, *view_rect);

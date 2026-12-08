@@ -1189,6 +1189,61 @@ fn the_frame_grips_are_painted_offscreen() {
     println!("the frame grips are in {}", path.display());
 }
 
+#[test]
+#[ignore = "needs a GPU adapter; writes target/ui-shots/drillings.png"]
+fn the_drillings_are_painted_offscreen() {
+    let render_state = match render_state() {
+        Ok(state) => state,
+        Err(reason) => {
+            println!("{reason}");
+            return;
+        }
+    };
+    let ctx = egui::Context::default();
+    let workspace = testkit::scratch_dir("ui-shots").join("drillings-workspace.json");
+    // The scene a person opens to look at a bore: two boards and three drillings, one of them
+    // selected so the picture carries its card as well as its cylinders.
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests").join("recipes").join("drilled-boards.z3l");
+    let scene = project::SceneFile::read(&path).expect("the drilled scene reads");
+    let session = engine::Session::with_directory(scene.document().clone(), testkit::sample_catalog());
+    let mut app = App::test_app(&ctx, Some(render_state.clone()), workspace, Settings::default(), session)
+        .expect("the application builds");
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, WINDOW);
+    let _ = settle(&mut app, &ctx, &render_state, screen);
+    {
+        let document = app.tabs.active_mut();
+        let first = document.session.project().drillings().first().copied();
+        document.editor.select_node(first.map(|at| at.id()));
+        // The picture is the bore, not the board: a fitted 700 mm plate draws an 18 mm cylinder three
+        // pixels tall, and a shot nobody can read is no eye check.
+        let bore = first.map(|at| at.origin() + at.axis() * 30.0);
+        let box_ = geom::Aabb::of_points([first.map(|at| at.origin()).unwrap_or_default(), bore.unwrap_or_default()])
+            .and_then(|thin| {
+                geom::Aabb::of_points([
+                    thin.min() - geom::DVec3::new(40.0, 40.0, 40.0),
+                    thin.max() + geom::DVec3::new(40.0, 40.0, 40.0),
+                ])
+            });
+        match box_ {
+            Some(extent) => document.frame_bounds(crate::scene_build::Bounds::of_aabb(extent)),
+            None => document.frame_all(),
+        }
+    }
+    let jobs = settle(&mut app, &ctx, &render_state, screen);
+    assert_eq!(app.tabs.active().drilling_shapes.len(), 3, "the frame builds one shape per segment");
+    let pixels_per_point = ctx.pixels_per_point();
+    let size =
+        [(WINDOW.x * pixels_per_point).round().max(1.0) as u32, (WINDOW.y * pixels_per_point).round().max(1.0) as u32];
+    let rgba = paint(&render_state, &jobs, size, pixels_per_point).expect("the frame paints");
+    let directory = testkit::ui_shots_dir().expect("the shots directory is created");
+    let shot = directory.join("drillings.png");
+    testkit::write_png(&shot, size[0], size[1], &rgba).expect("the picture is written");
+    app.tabs.active_mut().release_target();
+    let picture = Picture { width: size[0], height: size[1], rgba };
+    assert!(!picture.is_flat(), "{} draws less than one colour", shot.display());
+    println!("the drillings are in {}", shot.display());
+}
+
 /// Draws one selected sample panel with its transform gizmo and returns the picture.
 ///
 /// The two sizes are drawn through the real shell, so the shot answers what the setting does to the

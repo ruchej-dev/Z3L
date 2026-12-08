@@ -171,6 +171,16 @@ impl Bounds {
         Self { extent: None }
     }
 
+    /// The box around a world-space [`Aabb`] a caller measured itself — a node, a selection or one
+    /// drilling — so *fit this* and *fit the scene* are one camera fit.
+    ///
+    /// The offscreen shots are the callers today: a picture of an 18 mm bore inside a 700 mm board is
+    /// taken from a view fitted to the bore, and a shot nobody can read is no eye check (U81).
+    #[cfg(test)]
+    pub fn of_aabb(extent: Aabb) -> Self {
+        Self { extent: Some(extent) }
+    }
+
     /// Includes one drawable's local box turned into the world.
     ///
     /// This is the one path a scene walk takes: the box is the mesh's own, measured when the mesh
