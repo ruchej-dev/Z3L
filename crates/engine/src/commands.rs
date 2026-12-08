@@ -351,6 +351,7 @@ static COMMANDS: &[CommandSpec] = &[
     scene_cmds::LIGHT_PARAMS_SET,
     catalogue_cmds::INSERT,
     catalogue_cmds::DETACH,
+    catalogue_cmds::INSTANCE_DRILL_SET,
 ];
 
 /// A lookup table for the compiled command specs.
@@ -795,7 +796,7 @@ mod tests {
         // node stores the reference rather than a copy (O14, ADR 0149).
         let insert = registry.get("catalogue.insert").expect("catalogue.insert is registered");
         assert_eq!(insert.label().text(Lang::En), "Insert from the catalogue");
-        assert_eq!(registry.specs().len(), 78);
+        assert_eq!(registry.specs().len(), 79);
     }
 
     #[test]

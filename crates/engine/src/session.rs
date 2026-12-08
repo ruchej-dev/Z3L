@@ -7,8 +7,8 @@ use catalog::Catalogue;
 use geom::Contact;
 use materials::Library;
 use model::{
-    BandingSpec, ClassCode, EdgeBanding, EdgeBevel, Geometry, Id, ItemId, PanelGeometry, PanelNominalSize,
-    PanelOutline, PanelTrims, Placement, Project, ProjectError, WorkshopProfile,
+    BandingSpec, ClassCode, DerivedHoles, EdgeBanding, EdgeBevel, Geometry, Id, ItemId, PanelGeometry,
+    PanelNominalSize, PanelOutline, PanelTrims, Placement, Project, ProjectError, WorkshopProfile,
 };
 use param::EdgeBandProfile;
 use serde::Serialize;
@@ -509,6 +509,19 @@ impl Session {
     /// truth.
     pub fn panel_geometry(&self, panel_id: Id) -> Result<PanelGeometry, ProjectError> {
         resolve::panel_geometry(&self.project, &self.catalogue, panel_id)
+    }
+
+    /// The holes one panel receives, from its own document's segments and from the lines its models
+    /// bring.
+    ///
+    /// The document's segments are paired with the panels exactly as [`Project::holes`] pairs them;
+    /// the lines a resolved model carries arrive already in the scene's frame, so an instance's line
+    /// and an authored segment cannot disagree about which board receives which bore (O39). The
+    /// answer is the last resolve the session ran, which is fresh before a frame and before any
+    /// command; a caller that changed the scene calls [`Session::resolve_instances`] first.
+    pub fn panel_holes(&self, panel: Id) -> Result<DerivedHoles, ProjectError> {
+        let geometry = self.panel_geometry(panel)?;
+        self.project.holes_with(panel, &geometry, self.instances.answer().lines())
     }
 
     /// Resolves one panel's geometry inside `document`, which may be a part document.

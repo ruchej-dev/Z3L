@@ -44,7 +44,7 @@ pub use area_cmds::{
 pub use batch::{BatchEffect, BatchOptions, BatchReport, BatchStep, StepOutcome, StepReport};
 pub use catalogue_cmds::{
     CATALOGUE_DETACH_ID, CATALOGUE_DETACH_LABEL, CATALOGUE_INSERT_ID, CATALOGUE_INSERT_LABEL, CatalogueDetach,
-    CatalogueInsert, OnMissingModel,
+    CatalogueInsert, INSTANCE_DRILL_SET_ID, INSTANCE_DRILL_SET_LABEL, InstanceDrillSet, OnMissingModel,
 };
 pub use class_rules::{
     ClassRefusal, CreationRefusal, Dimension, NodeRules, allow_creation, is_furniture, operation_of,
