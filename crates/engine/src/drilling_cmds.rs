@@ -17,7 +17,7 @@
 
 use catalog::Catalogue;
 use geom::DVec3;
-use model::{AxisPanel, BlankId, Bore, BoreDepth, DrillingSpec, Id, Placement, Project};
+use model::{AxisPanel, BlankId, Bore, BoreDepth, DrillingAt, DrillingSpec, Id, Placement, Project};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -450,6 +450,15 @@ pub fn drilled_holes(project: &Project, catalogue: &Catalogue, segment: Id) -> V
     let Some(at) = project.drillings().into_iter().find(|at| at.id() == segment) else {
         return Vec::new();
     };
+    drilled_holes_of(project, catalogue, at)
+}
+
+/// The holes one line of drilling produces, wherever the line came from.
+///
+/// A segment of the document is one source; a panel's fastener row is another, because the record's
+/// rule places the fasteners and its model's line drills them (U134). Both are the same kind of line
+/// once it is in the scene's frame, so both are listed the same way.
+pub fn drilled_holes_of(project: &Project, catalogue: &Catalogue, at: DrillingAt) -> Vec<DrilledHole> {
     let mut resolve = |id: Id| panel_geometry(project, catalogue, id).ok();
     let (Ok(forward), Ok(backward)) = (
         project.axis_panels(at.origin(), at.axis(), &mut resolve),
@@ -467,12 +476,15 @@ pub fn drilled_holes(project: &Project, catalogue: &Catalogue, segment: Id) -> V
         let Some(geometry) = panel_geometry(project, catalogue, panel.panel()).ok() else {
             continue;
         };
-        let Ok(derived) = project.holes(panel.panel(), &geometry) else {
+        // A line of the document is already in the derivation; a fastener line a panel's row places
+        // is not, so it is handed in as the one extra line (U134).
+        let extra = if project.drilling(at.id()).is_some() { Vec::new() } else { vec![at] };
+        let Ok(derived) = project.holes_with(panel.panel(), &geometry, &extra) else {
             continue;
         };
         // The hole this segment makes: a hardware drilling that crosses the same panel names itself
         // as the source, so the list never borrows another object's bore.
-        let Some(hole) = derived.holes().iter().copied().find(|hole| hole.source() == segment) else {
+        let Some(hole) = derived.holes().iter().copied().find(|hole| hole.source() == at.id()) else {
             continue;
         };
         found.push(DrilledHole {

@@ -18,10 +18,12 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use catalog::{Catalogue, ContentHash, PartPath, PartRef};
-use geom::DVec3;
+use geom::{DQuat, DVec3};
 use model::{
-    Bore, BoreDepth, Bounds, Drilling, DrillingAt, DrillingSegment, Id, ItemId, Node, Placement, Project, Revision,
+    Bore, BoreDepth, Bounds, Drilling, DrillingAt, DrillingSegment, EdgeRef, Id, ItemId, Node, Panel, Placement,
+    Project, RectEdge, Revision,
 };
+use units::Length;
 
 /// How deeply a part document may instantiate another before the walk refuses.
 ///
@@ -143,6 +145,12 @@ pub struct Resolve {
     /// instance; a placement whose switch is off contributes none. The source every derived hole
     /// names is the instance node, which is the object a person can select.
     lines: Vec<DrillingAt>,
+    /// The lines a panel's fastener rows place, in the scene's frame (U134).
+    ///
+    /// A fastener is not a node: the row names a record and a stretch of one end, the record's rule
+    /// answers where the fasteners sit and its part document answers what each one drills. Every line
+    /// names its host panel as the source, because that is the object a person selected to author it.
+    fastening: Vec<DrillingAt>,
 }
 
 impl Resolve {
@@ -176,6 +184,11 @@ impl Resolve {
     /// The lines of drilling the resolved models bring, in the scene's frame (O39).
     pub fn lines(&self) -> &[DrillingAt] {
         &self.lines
+    }
+
+    /// The lines the panels' fastener rows place, in the scene's frame (U134).
+    pub fn fastening(&self) -> &[DrillingAt] {
+        &self.fastening
     }
 
     /// Whether anything at all failed to resolve.
@@ -321,6 +334,53 @@ impl PartCache {
     }
 }
 
+/// The thickness a panel's fastener rule is read at.
+fn thickness_of(catalogue: &Catalogue, panel: &Panel) -> Length {
+    panel
+        .material()
+        .and_then(|material| catalogue.board(material))
+        .map_or_else(|| panel.last_known_thickness(), |board| board.thickness)
+}
+
+/// The length of one rectangular end.
+fn rect_length(panel: &Panel, rect: RectEdge) -> Option<Length> {
+    let size = panel.nominal_size();
+    match rect {
+        RectEdge::Bottom | RectEdge::Top => Some(size.length()),
+        RectEdge::Right | RectEdge::Left => Some(size.width()),
+    }
+}
+
+/// One fastener's line, in the panel's own frame at `offset` along the end.
+///
+/// The start is on the end's face at the middle of the panel's thickness, and the line's `+Z` — the
+/// direction its main bore runs — is the end's inward normal. The record's model is the authority
+/// for the bores, so a 30 mm shank and a 14 mm response drill the record's numbers and not ours.
+/// The panel's world frame then places the whole line where the panel stands.
+fn placed_line(
+    panel: &Panel,
+    world: Placement,
+    rect: RectEdge,
+    thickness: Length,
+    offset: Length,
+    line: DrillingAt,
+) -> Option<DrillingAt> {
+    let size = panel.nominal_size();
+    let (length, width) = (size.length().millimetres_f64(), size.width().millimetres_f64());
+    let (start, direction) = match rect {
+        RectEdge::Bottom => (DVec3::new(0.0, 0.0, 0.0), DVec3::new(1.0, 0.0, 0.0)),
+        RectEdge::Right => (DVec3::new(length, 0.0, 0.0), DVec3::new(0.0, 1.0, 0.0)),
+        RectEdge::Top => (DVec3::new(length, width, 0.0), DVec3::new(-1.0, 0.0, 0.0)),
+        RectEdge::Left => (DVec3::new(0.0, width, 0.0), DVec3::new(0.0, -1.0, 0.0)),
+    };
+    // A counter-clockwise outline keeps the material on the left of each directed end.
+    let inward = DVec3::new(-direction.y, direction.x, 0.0);
+    let point = start + direction * offset.millimetres_f64() + DVec3::new(0.0, 0.0, thickness.millimetres_f64() / 2.0);
+    let local = Placement::new(point, DQuat::from_rotation_arc(DVec3::Z, inward)).ok()?;
+    let placed = Placement::compose(world, local).ok()?;
+    Some(DrillingAt::new(panel.id(), placed.translation(), placed.transform_vector(DVec3::Z), line.near(), line.far()))
+}
+
 /// Resolves every instance in `project` through `catalogue` and `source`.
 ///
 /// The walk visits instances in tree order, so the answer is stable across runs and a test can assert
@@ -365,7 +425,14 @@ impl Walk<'_> {
                     let state = self.instance(instance, world, chain);
                     self.resolve.states.insert(instance.id(), state);
                 }
-                Node::Panel(_) | Node::Object(_) | Node::Camera(_) | Node::Light(_) | Node::Drilling(_) => {}
+                Node::Panel(panel) => {
+                    // A panel's own placement is relative to the container `world` already names, so
+                    // the row's lines are placed in the frame the panel really stands in.
+                    if let Ok(placed) = Placement::compose(world, panel.placement()) {
+                        self.fasten(panel, placed);
+                    }
+                }
+                Node::Object(_) | Node::Camera(_) | Node::Light(_) | Node::Drilling(_) => {}
             }
         }
     }
@@ -435,6 +502,73 @@ impl Walk<'_> {
         self.resolve.documents.insert(item, Arc::clone(&document));
         self.resolve.lines.extend(lines);
         InstanceState::Resolved { item, document, bounds }
+    }
+
+    /// The drilling lines a panel's fastener rows place, in the scene's frame (U134).
+    ///
+    /// One row names a record and a stretch of one end: the record's own layout rule answers where
+    /// its fasteners sit along that stretch, and the record's part document answers what each one
+    /// drills. Each line is placed with its start on the end's face and its main bore running into
+    /// the panel, so the response bore goes backwards into the panel behind it — the joint a
+    /// confirmat makes. A row anchored to a contour's segment, a record without a part, a rule or a
+    /// matching hash places nothing rather than guessing a number nobody derived.
+    fn fasten(&mut self, panel: &Panel, world: Placement) {
+        for record in panel.machining() {
+            let Some(fastening) = record.fastening() else {
+                continue;
+            };
+            let Some(EdgeRef::Rect { edge }) = record.anchor().as_edge() else {
+                continue;
+            };
+            let Some(rect) = RectEdge::ALL.into_iter().find(|candidate| candidate.id() == edge) else {
+                continue;
+            };
+            let Some(available) = rect_length(panel, rect) else {
+                continue;
+            };
+            let Some((start, finish)) = fastening.span().along(available) else {
+                continue;
+            };
+            let Some(span) = finish.checked_sub(start) else {
+                continue;
+            };
+            let thickness = thickness_of(self.catalogue, panel);
+            let Some(positions) = self.catalogue.fastener_positions(fastening.fastener(), thickness, span) else {
+                continue;
+            };
+            let Some(record) = self.catalogue.item(fastening.fastener()) else {
+                continue;
+            };
+            let Some(part) = record.part().cloned() else {
+                continue;
+            };
+            let Some(line) = self.part_line(fastening.fastener(), &part) else {
+                continue;
+            };
+            for position in positions {
+                let Some(offset) = start.checked_add(position) else {
+                    continue;
+                };
+                if let Some(at) = placed_line(panel, world, rect, thickness, offset, line) {
+                    self.resolve.fastening.push(at);
+                }
+            }
+        }
+    }
+
+    /// The first drilling line of a record's part document, when the file is the one it recorded.
+    ///
+    /// A moved part file is a notice and a re-link, never a silent new bore (ADR 0149), and a line
+    /// whose machining is switched off places nothing.
+    fn part_line(&mut self, item: ItemId, part: &PartRef) -> Option<DrillingAt> {
+        let read = self.cache.read(item, part, self.source);
+        let PartRead::Document { document, hash } = read else {
+            return None;
+        };
+        if hash != *part.hash() {
+            return None;
+        }
+        document.drillings().into_iter().find(|at| document.drilling(at.id()).is_some_and(DrillingSegment::drilled))
     }
 
     /// Walks a part document the instance brings: its nested instances and its lines of drilling.
@@ -593,6 +727,58 @@ mod tests {
             }
             self.parts.get(&item).cloned().unwrap_or(PartRead::Missing)
         }
+    }
+
+    #[test]
+    fn a_fastener_line_is_placed_on_the_ends_face_and_drills_the_host_and_the_panel_behind() {
+        // U134: the record's rule answers where the fasteners sit along the end, and its model's line
+        // is the bore. The mouth is on the end's face at the middle of the thickness, the main bore
+        // runs into the panel and the response backwards into the panel behind it — a confirmat's
+        // joint, whichever way round the two boards stand.
+        use std::f64::consts::FRAC_PI_2;
+        let size = model::PanelNominalSize::new(millimetres(720), millimetres(560)).expect("a size");
+        let host = model::Panel::new(Id::new(2).expect("id"), "Post", size, None, millimetres(18), Placement::IDENTITY)
+            .expect("a post");
+        // The board behind stands on its own large face: its thickness runs along -Y from the joint.
+        let standing = Placement::new(DVec3::ZERO, DQuat::from_rotation_x(FRAC_PI_2)).expect("a standing board");
+        let board = model::Panel::new(Id::new(5).expect("id"), "Board", size, None, millimetres(18), standing)
+            .expect("a board");
+        let root =
+            Container::new(Id::new(1).expect("id"), "Root", Placement::IDENTITY, vec![host.into(), board.into()]);
+        let project = Project::new(root).expect("a project");
+
+        let response = Bore::new(millimetres(7), BoreDepth::Blind(millimetres(14))).expect("a response bore");
+        let main = Bore::new(millimetres(5), BoreDepth::Blind(millimetres(30))).expect("a main bore");
+        let part = part_with_line(Placement::IDENTITY, Some(response), Some(main));
+        let line = part.drillings().into_iter().next().expect("the model's line");
+
+        // 37 mm along the bottom end, as the shop's rule places a confirmat.
+        let post = project.panel(Id::new(2).expect("id")).expect("the post");
+        let at = placed_line(post, Placement::IDENTITY, RectEdge::Bottom, millimetres(18), millimetres(37), line)
+            .expect("a placed line");
+        assert_eq!(at.origin(), DVec3::new(37.0, 0.0, 9.0), "the mouth is on the end's face, mid-thickness");
+        assert!(at.axis().abs_diff_eq(DVec3::new(0.0, 1.0, 0.0), 1.0e-9), "the main bore runs into the panel");
+        // The panel's own world frame places the line where the panel stands, not at the origin.
+        let world = Placement::new(DVec3::new(100.0, 200.0, 300.0), DQuat::IDENTITY).expect("a world frame");
+        let placed =
+            placed_line(post, world, RectEdge::Bottom, millimetres(18), millimetres(37), line).expect("a placed line");
+        assert_eq!(placed.origin(), DVec3::new(137.0, 200.0, 309.0), "and the panel's frame carries it");
+        assert_eq!(at.far().map(Bore::diameter), Some(millimetres(5)), "and carries the model's main bore");
+        assert_eq!(at.near().map(Bore::diameter), Some(millimetres(7)), "with the model's response bore");
+
+        let host_geometry = post.geometry_with_fallbacks().expect("geometry");
+        let holes = project.holes_with(Id::new(2).expect("id"), &host_geometry, &[at]).expect("the host's holes");
+        assert_eq!(holes.holes().len(), 1, "the panel ahead receives the main bore");
+        assert_eq!(holes.holes()[0].diameter(), millimetres(5));
+
+        let board = project.panel(Id::new(5).expect("id")).expect("the board");
+        let board_geometry = board.geometry_with_fallbacks().expect("geometry");
+        let holes = project.holes_with(Id::new(5).expect("id"), &board_geometry, &[at]).expect("the board's holes");
+        assert_eq!(holes.holes().len(), 1, "the panel behind receives the response bore");
+        assert_eq!(holes.holes()[0].diameter(), millimetres(7));
+
+        let listed = crate::drilled_holes_of(&project, &testkit::sample_catalog(), at);
+        assert_eq!(listed.len(), 2, "the picture lists both bores of a fastener line");
     }
 
     fn hash() -> ContentHash {

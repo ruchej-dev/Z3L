@@ -233,6 +233,12 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Fixed
 
+- A **fastener line drills**: the record's own rule decides where the fasteners sit along the end — the
+  starter's confirmat is two of them 37 mm from each end of an 18 mm board — and the record's model
+  decides what each one drills, so its Ø5 runs into the panel and its Ø7 back into the panel behind.
+  The cylinders appear in the viewport where a hand-authored drilling's do, so adding «Конфирмат» to
+  an upright's end is no longer a row that stores and shows nothing (U134).
+
 - The fastener row's **record list offers the fasteners** the directory carries, not every record it
   holds: a board, an edge, a drill or a cutter stays out of a fastener line's picker, which used to
   be the whole directory in one heap. A directory that declares no fastener kind says so in words

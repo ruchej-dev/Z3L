@@ -516,12 +516,18 @@ impl Session {
     ///
     /// The document's segments are paired with the panels exactly as [`Project::holes`] pairs them;
     /// the lines a resolved model carries arrive already in the scene's frame, so an instance's line
-    /// and an authored segment cannot disagree about which board receives which bore (O39). The
-    /// answer is the last resolve the session ran, which is fresh before a frame and before any
-    /// command; a caller that changed the scene calls [`Session::resolve_instances`] first.
+    /// and an authored segment cannot disagree about which board receives which bore (O39). A
+    /// panel's own fastener rows contribute their lines too: the record's rule places the fasteners
+    /// and its model's line drills them, so a confirmat's bore is the same derivation a hand-authored
+    /// one takes (U134). The answer is the last resolve the session ran, which is fresh before a
+    /// frame and before any command; a caller that changed the scene calls
+    /// [`Session::resolve_instances`] first.
     pub fn panel_holes(&self, panel: Id) -> Result<DerivedHoles, ProjectError> {
         let geometry = self.panel_geometry(panel)?;
-        self.project.holes_with(panel, &geometry, self.instances.answer().lines())
+        let answer = self.instances.answer();
+        let mut lines = answer.lines().to_vec();
+        lines.extend_from_slice(answer.fastening());
+        self.project.holes_with(panel, &geometry, &lines)
     }
 
     /// Resolves one panel's geometry inside `document`, which may be a part document.

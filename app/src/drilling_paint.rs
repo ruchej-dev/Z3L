@@ -7,6 +7,11 @@
 //! the number on the card. The picture is drawn over the model and not inside it: a bore is inside the
 //! material by definition, so a picture the board could hide would show nothing.
 //!
+//! A panel's **fastener row** is pictured the same way (U134): its record's rule places the fasteners
+//! along the end and its model's line is the bore, so a confirmat draws the same cylinders a line a
+//! person drilled does. The fastener's body is not drawn: a bought part is pictured where it stands
+//! by the scene, and the bore is what the shop machines.
+//!
 //! The shapes are the derivation's own answer — [`engine::drilled_holes`], the same walk the panels'
 //! holes and the inspector's list come from — and they are built when the frame is rebuilt, not on
 //! every frame: painting projects and strokes, and reads no document.
@@ -15,7 +20,7 @@
 
 use eframe::egui::{Painter, Rect, Stroke, Ui};
 use engine::{DrilledHole, Session};
-use geom::DVec3;
+use geom::{DQuat, DVec3};
 use scene::Camera;
 use ui::{ViewFlags, theme};
 
@@ -133,7 +138,7 @@ impl BoreShape {
 /// the segment's, and the frame hides what the tree hides.
 pub(crate) fn shapes_of(session: &Session, flags: &ViewFlags) -> Vec<DrillingShape> {
     let project = session.project();
-    project
+    let mut shapes: Vec<DrillingShape> = project
         .drillings()
         .into_iter()
         .filter(|at| !flags.hides(project, at.id()))
@@ -157,7 +162,41 @@ pub(crate) fn shapes_of(session: &Session, flags: &ViewFlags) -> Vec<DrillingSha
                 },
             })
         })
-        .collect()
+        .collect();
+    // The fasteners a panel's rows place are lines of drilling too, and they are drawn the way a
+    // hand-authored one is: the record's model decides the bores, not the picture (U134).
+    for at in session.instances().fastening() {
+        if flags.hides(project, at.id()) {
+            continue;
+        }
+        if let Some(shape) = fastening_shape(project, session.catalogue(), *at) {
+            shapes.push(shape);
+        }
+    }
+    shapes
+}
+
+/// One line a panel's fastener row places, pictured as the cylinders its model's bores make.
+///
+/// A fastener is not a node: its line and the bores it drills are the derivation's, so the picture is
+/// built the way a segment's is and the record's model decides the numbers (U134).
+fn fastening_shape(
+    project: &model::Project,
+    catalogue: &catalog::Catalogue,
+    at: model::DrillingAt,
+) -> Option<DrillingShape> {
+    let placement = model::Placement::new(at.origin(), DQuat::from_rotation_arc(DVec3::Z, at.axis())).ok()?;
+    Some(DrillingShape {
+        id: at.id(),
+        placement,
+        length_mm: 0.0,
+        drilled: true,
+        bores: engine::drilled_holes_of(project, catalogue, at)
+            .iter()
+            .map(BoreShape::of)
+            .filter(|bore| bore.is_drawable())
+            .collect(),
+    })
 }
 
 /// The node an overlay line under `pointer` names, when the hand is on one.
@@ -323,6 +362,7 @@ mod tests {
     #![allow(clippy::expect_used)]
 
     use super::*;
+    use model::Id;
 
     #[test]
     fn the_ring_is_a_circle_of_the_bore_set_square_on_its_axis() {
@@ -336,6 +376,61 @@ mod tests {
         }
         assert!(ring(DVec3::ZERO, DVec3::ZERO, 4.0).is_none(), "an axis of no length has no ring");
         assert!(ring(DVec3::ZERO, DVec3::X, 0.0).is_none(), "a bore of no width has no ring");
+    }
+
+    /// A post with a board standing on its end, and the line a fastener row places on that end.
+    fn fastener_line() -> (model::Project, model::DrillingAt) {
+        let size = model::PanelNominalSize::new(testkit::millimetres(720), testkit::millimetres(560)).expect("a size");
+        let post = model::Panel::new(
+            Id::new(2).expect("id"),
+            "Post",
+            size,
+            None,
+            testkit::millimetres(18),
+            model::Placement::IDENTITY,
+        )
+        .expect("a post");
+        let standing =
+            model::Placement::new(DVec3::ZERO, DQuat::from_rotation_x(std::f64::consts::FRAC_PI_2)).expect("a board");
+        let board = model::Panel::new(Id::new(5).expect("id"), "Board", size, None, testkit::millimetres(18), standing)
+            .expect("a board");
+        let root = model::Container::new(
+            Id::new(1).expect("id"),
+            "Root",
+            model::Placement::IDENTITY,
+            vec![post.into(), board.into()],
+        );
+        let project = model::Project::new(root).expect("a project");
+        let response = model::Bore::new(testkit::millimetres(7), model::BoreDepth::Blind(testkit::millimetres(14)))
+            .expect("a response bore");
+        let main = model::Bore::new(testkit::millimetres(5), model::BoreDepth::Blind(testkit::millimetres(30)))
+            .expect("a main bore");
+        let at = model::DrillingAt::new(
+            Id::new(2).expect("id"),
+            DVec3::new(37.0, 0.0, 9.0),
+            DVec3::Y,
+            Some(response),
+            Some(main),
+        );
+        (project, at)
+    }
+
+    #[test]
+    fn a_fastener_line_is_pictured_as_the_cylinders_its_model_drills() {
+        // U134: the fastener's body is not our picture — the two bores its model's line names are, so
+        // a confirmat's row shows the cylinders a line a person drilled would show.
+        let (project, at) = fastener_line();
+        let shape = fastening_shape(&project, &testkit::sample_catalog(), at).expect("a shape");
+        assert_eq!(shape.id, at.id(), "the picture belongs to the panel that owns the row");
+        assert_eq!(shape.bores.len(), 2, "the model names both bores");
+        let main = shape.bores[0];
+        assert_eq!(main.diameter_mm, 5.0, "the main bore is the record's Ø5");
+        assert!(main.forward, "and runs forward, into the post");
+        assert_eq!(main.length_mm, 30.0);
+        let response = shape.bores[1];
+        assert_eq!(response.diameter_mm, 7.0, "the response bore is the record's Ø7");
+        assert!(!response.forward, "and runs backwards, into the board behind");
+        assert_eq!(response.length_mm, 14.0);
     }
 
     /// The view the painter is tested through: an axonometric eye, so a bore's rings project as
