@@ -472,7 +472,9 @@ records is the trap this section closes. The prior art did it and holds 599 asse
 which 347 are one stamped model file each and only 27 carry a size property, because the size went
 into the name (`docs/research/k3/NOMENCLATURE_DB.md` §5; `ADR 0273`).
 
-**One record, one part document.** A system is one item of a kind that carries `Piece` and `Bought`.
+**One record, one part document.** A system is one item of a kind that carries `Stock::Piece`,
+`Supply::Bought` and one `PriceUnit`, so a reader tells it from a sheet, a bar and a shop-made
+assembly by the traits it declares and never by its kind code (`§4`).
 Its properties are the system's own facts — the heights it is offered in, its load class, its opening
 technology, the range of front thickness it takes, the narrowest cabinet it fits, and its purchase
 norm (a pair, a set). Its part document is **one** model whose parameters are the axes, so the drawer
