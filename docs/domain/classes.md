@@ -502,7 +502,9 @@ buys it by the metre and cuts it.
 
 The fastener is the worked case of a *domain* (§5.1): a screw, a confirmat, a dowel and a biscuit
 differ in an article, a length, a diameter and a pitch, and in nothing the editor does, so they are
-one row and the record's own name gives the purchase line. The cam connector stays `50.05`: its two
+one row and the record's own name gives the purchase line. **The host's `operations` does not gate a
+fastener line**: the line places a fitting on the panel and removes nothing, the fitting's class says
+where it may sit, and a shelf pin goes into glass as into a board (X150). The cam connector stays `50.05`: its two
 bores are a mounting pattern, not a row along an end. A fastener is placed in one of two ways, and
 the difference is what it is anchored to — a **row on an end**, along one edge of a panel's contour,
 where the run's stretch is that edge's; or a **free line**, placed in space with no edge behind it,

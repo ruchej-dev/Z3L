@@ -233,7 +233,13 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Fixed
 
-- A catalogue fastener whose record carries a model is no longer judged by the article numbers in its
+- A fastener line can be added to **any** panel, whatever its class says about cutting: «Крепёж» on a
+  shelf, an upright, a back or a glass shelf offers the line again, and `panel.machining.add` stores
+  it. The panel's class still refuses every cut it does not admit — a cutout in a plinth, a groove in
+  a board whose row allows none — because a fastener line places a fitting and removes nothing, and
+  the fitting's own class says where it may sit (X150).
+
+- A catalogue fastener whose record carries its model is no longer judged by the article numbers in its
   name: the wall and stack findings read the model's own line as what drills, so a fastener with a
   line is not refused for the length of its article (O39).
 

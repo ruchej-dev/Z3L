@@ -440,8 +440,14 @@ fn admitted_groups(rules: NodeRules, group: Group) -> Vec<(MachiningCategory, Ve
     add_menu_groups()
         .into_iter()
         .filter_map(|(category, kinds)| {
-            let kinds: Vec<MachiningKind> =
-                kinds.into_iter().filter(|kind| group.admits(*kind) && rules.admits(operation_of(*kind))).collect();
+            let kinds: Vec<MachiningKind> = kinds
+                .into_iter()
+                .filter(|kind| {
+                    // A kind with no operation is not the class's to refuse: a fastener line goes
+                    // onto any panel (X150).
+                    group.admits(*kind) && operation_of(*kind).is_none_or(|operation| rules.admits(operation))
+                })
+                .collect();
             (!kinds.is_empty()).then_some((category, kinds))
         })
         .collect()
@@ -833,8 +839,11 @@ mod tests {
         for code in ["20.01", "20.02"] {
             let code: ClassCode = code.parse().expect("a registered class");
             let rules = NodeRules::of_code(code);
-            let expected: Vec<MachiningKind> =
-                MachiningKind::ALL.iter().copied().filter(|kind| rules.admits(operation_of(*kind))).collect();
+            let expected: Vec<MachiningKind> = MachiningKind::ALL
+                .iter()
+                .copied()
+                .filter(|kind| operation_of(*kind).is_none_or(|operation| rules.admits(operation)))
+                .collect();
             assert_eq!(listed_everywhere(rules), expected, "class {code}");
         }
 
@@ -843,6 +852,25 @@ mod tests {
         let plinth: ClassCode = "20.02".parse().expect("the plinth code");
         let listed = listed_everywhere(NodeRules::of_code(plinth));
         assert!(!listed.contains(&MachiningKind::Cutout), "a plinth admits no cutout: {listed:?}");
+
+        // X150: a fastener line is not the class's to refuse — a shelf pin goes into glass as into a
+        // board — while every cut stays behind the class's own row.
+        for code in ["10.11", "10.12", "10.14"] {
+            let code: ClassCode = code.parse().expect("a registered panel class");
+            let rules = NodeRules::of_code(code);
+            assert_eq!(
+                listed_kinds(rules, Group::Fasteners),
+                vec![MachiningKind::Fasten],
+                "class {code} offers the fastener line"
+            );
+            for cut in [MachiningKind::Cutout, MachiningKind::Groove, MachiningKind::Milling] {
+                assert_eq!(
+                    rules.admits(operation_of(cut).expect("a cut names its operation")),
+                    listed_kinds(rules, Group::Cuts).contains(&cut),
+                    "class {code} keeps {cut:?} behind its own operation row"
+                );
+            }
+        }
     }
 
     #[test]

@@ -230,13 +230,17 @@ fn machining_move_run(project: &mut Project, _deps: &Deps<'_>, params: &Value) -
 }
 
 /// The class gate of one machining change: the class states which operations it admits.
+///
+/// A kind with no operation is not gated: a fastener line places a fitting on the panel, and any
+/// panel may take one — a shelf pin goes into glass as into a board (X150).
 fn class_allows_machining(
     project: &Project,
     panel: Id,
     kind: MachiningKind,
     command: &'static str,
 ) -> Result<(), CommandError> {
-    NodeRules::of(project, panel)
-        .allow_operation(operation_of(kind))
-        .map_err(|refusal| CommandError::class(command, refusal))
+    let Some(operation) = operation_of(kind) else {
+        return Ok(());
+    };
+    NodeRules::of(project, panel).allow_operation(operation).map_err(|refusal| CommandError::class(command, refusal))
 }

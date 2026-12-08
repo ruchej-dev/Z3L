@@ -40,20 +40,24 @@ impl Dimension {
     pub const ALL: [Self; 3] = [Self::Length, Self::Width, Self::Thickness];
 }
 
-/// The trait a machining kind performs.
+/// The operation a machining kind performs on the panel's own body, or `None` when the panel's class
+/// does not gate it.
 ///
 /// It lives beside the gates so a new operation kind is a compile error in one place instead of a
 /// silent hole: a command asks which operation a record performs, never which kind it is.
-pub const fn operation_of(kind: MachiningKind) -> Operation {
+///
+/// **A fastener line has no operation.** It places a fitting on the panel and removes nothing; the
+/// bores come from that fitting's own part document (ADR 0150), and its class says where it may sit.
+/// The panel's class is about the cuts the panel itself takes, so it would refuse a shelf pin in
+/// glass and a confirmat in a shelf, which a workshop does every day (X150, the owner, 2026-12-09).
+pub const fn operation_of(kind: MachiningKind) -> Option<Operation> {
     match kind {
-        MachiningKind::Cutout => Operation::Cutout,
+        MachiningKind::Cutout => Some(Operation::Cutout),
         // A slot is the operation the class registry already names for a groove, and a pass along the
         // outline is the contour's own work: the class that admits a shaped outline admits it.
-        MachiningKind::Groove => Operation::Grooves,
-        MachiningKind::Milling => Operation::Contour,
-        // A fastener row drills: the bores come from the fastener's own part document, so a class
-        // that admits holes admits the line that places them (ADR 0150).
-        MachiningKind::Fasten => Operation::Holes,
+        MachiningKind::Groove => Some(Operation::Grooves),
+        MachiningKind::Milling => Some(Operation::Contour),
+        MachiningKind::Fasten => None,
     }
 }
 
@@ -384,7 +388,12 @@ mod tests {
     }
 
     #[test]
-    fn a_machining_kind_names_its_operation() {
-        assert_eq!(operation_of(MachiningKind::Cutout), Operation::Cutout);
+    fn a_machining_kind_names_its_operation_and_a_fastener_line_has_none() {
+        assert_eq!(operation_of(MachiningKind::Cutout), Some(Operation::Cutout));
+        assert_eq!(
+            operation_of(MachiningKind::Fasten),
+            None,
+            "a fitting on the panel is not a cut the panel's class admits"
+        );
     }
 }

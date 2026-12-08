@@ -4444,6 +4444,45 @@ mod tests {
     }
 
     #[test]
+    fn any_panel_takes_a_fastener_line_and_still_refuses_a_cut_it_does_not_admit() {
+        // X150, the owner's rule: a shelf pin goes into glass as into a board, so a fastener line is
+        // not the panel class's to refuse — it places a fitting whose own class says where it sits.
+        // A cut the class does not admit is still refused.
+        let registry = CommandRegistry::new();
+        let add = registry.get("panel.machining.add").expect("machining add is registered");
+        for code in ["10.11", "10.14"] {
+            let (mut session, panel) = classed_shelf(code);
+            let request = PanelMachiningAdd {
+                panel,
+                anchor: MachiningAnchor::edge(model::EdgeRef::Rect { edge: EdgeId::new(1).expect("an edge") }),
+                params: MachiningParams::Fasten(model::Fastening::new(model::ItemId::FIRST, model::FastenSpan::Whole)),
+            };
+            let params = json_params(&request);
+            assert!(add.enabled(&session, &params), "{code} may take a fastener line");
+            session
+                .dispatch("panel.machining.add", &params)
+                .unwrap_or_else(|error| panic!("{code} may take a fastener line: {error}"));
+            let shelf = session.project().panel(panel).expect("the panel");
+            assert_eq!(shelf.machining().len(), 1, "{code} keeps the line");
+            assert!(shelf.machining().iter().any(|record| record.params().kind() == model::MachiningKind::Fasten));
+        }
+
+        // The same shelf still refuses the cut its class does not admit.
+        let (mut session, shelf) = classed_shelf("10.11");
+        let cutout = json_params(&cutout_request(
+            shelf,
+            CutoutShape::Rectangle(sample_cutout_rect()),
+            CutoutDepth::Through,
+            FaceSide::A,
+        ));
+        assert!(!add.enabled(&session, &cutout), "a shelf admits no cutout");
+        assert!(matches!(
+            session.dispatch("panel.machining.add", &cutout).expect_err("no cutout in a shelf"),
+            CommandError::ClassRefused { command: "panel.machining.add", refusal: ClassRefusal::Operation(_) }
+        ));
+    }
+
+    #[test]
     fn mounting_checks_the_host_class_on_assignment() {
         let mut session = sample_session();
         let drawer = Id::new(3).expect("drawer id");
