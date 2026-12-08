@@ -1,0 +1,28 @@
+{
+  "id": "1-101",
+  "kind": "edge-banding",
+  "name": "Oak ABS edge 2 mm",
+  "slug": "band-101",
+  "folder": "banding",
+  "unit": "m",
+  "archived": false,
+  "props": {
+    "color": {
+      "type": "text",
+      "value": "oak"
+    },
+    "material": {
+      "type": "text",
+      "value": "abs"
+    },
+    "thickness": {
+      "type": "length",
+      "value": 2000
+    },
+    "width": {
+      "type": "length",
+      "value": 22000
+    }
+  },
+  "external": []
+}

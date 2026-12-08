@@ -1,0 +1,28 @@
+{
+  "id": "1-306",
+  "kind": "component",
+  "name": "Handle 128",
+  "slug": "component-306",
+  "folder": "components",
+  "unit": "piece",
+  "archived": false,
+  "props": {
+    "depth": {
+      "type": "length",
+      "value": 10000
+    },
+    "length": {
+      "type": "length",
+      "value": 128000
+    },
+    "width": {
+      "type": "length",
+      "value": 12000
+    }
+  },
+  "external": [],
+  "part": {
+    "path": "parts/handle-128.z3l",
+    "hash": "cef147589a541aa60ff0b8e3a4c0fa85ee685f770976481090da95783cb34473"
+  }
+}

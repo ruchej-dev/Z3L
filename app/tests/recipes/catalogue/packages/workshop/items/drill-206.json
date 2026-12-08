@@ -1,0 +1,24 @@
+{
+  "id": "1-206",
+  "kind": "drill",
+  "name": "Ø7 through drill",
+  "slug": "drill-206",
+  "folder": "tools",
+  "unit": "piece",
+  "archived": false,
+  "props": {
+    "cutting-length": {
+      "type": "length",
+      "value": 70000
+    },
+    "diameter": {
+      "type": "length",
+      "value": 7000
+    },
+    "point-angle": {
+      "type": "number",
+      "value": 118000
+    }
+  },
+  "external": []
+}

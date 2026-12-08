@@ -1,0 +1,24 @@
+{
+  "id": "1-207",
+  "kind": "drill",
+  "name": "Ø8 twist drill",
+  "slug": "drill-207",
+  "folder": "tools",
+  "unit": "piece",
+  "archived": false,
+  "props": {
+    "cutting-length": {
+      "type": "length",
+      "value": 75000
+    },
+    "diameter": {
+      "type": "length",
+      "value": 8000
+    },
+    "point-angle": {
+      "type": "number",
+      "value": 118000
+    }
+  },
+  "external": []
+}

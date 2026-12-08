@@ -1,0 +1,28 @@
+{
+  "id": "1-303",
+  "kind": "fastener",
+  "name": "Confirmat 7 x 50",
+  "slug": "fastener-303",
+  "folder": "components",
+  "unit": "piece",
+  "archived": false,
+  "props": {
+    "diameter": {
+      "type": "length",
+      "value": 7000
+    },
+    "layout-rule": {
+      "type": "text",
+      "value": "side-panel-pattern"
+    },
+    "length": {
+      "type": "length",
+      "value": 50000
+    }
+  },
+  "external": [],
+  "part": {
+    "path": "parts/confirmat-7x50.z3l",
+    "hash": "4a48c9648038a2c819f60708a6599f2a0b8f9aa02ccbb0d7d21a3777058f7f9c"
+  }
+}

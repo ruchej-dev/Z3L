@@ -1,0 +1,11 @@
+{
+  "id": "1-501",
+  "kind": "assembly",
+  "name": "Hanging rail assembly",
+  "slug": "assembly-501",
+  "folder": "assemblies",
+  "unit": "set",
+  "archived": false,
+  "props": {},
+  "external": []
+}

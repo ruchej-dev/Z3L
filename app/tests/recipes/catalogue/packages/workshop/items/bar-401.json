@@ -1,0 +1,24 @@
+{
+  "id": "1-401",
+  "kind": "bar",
+  "name": "Chrome hanging pipe 25",
+  "slug": "bar-401",
+  "folder": "profiles",
+  "unit": "m",
+  "archived": false,
+  "props": {
+    "cut-multiple": {
+      "type": "length",
+      "value": 1000000
+    },
+    "diameter": {
+      "type": "length",
+      "value": 25000
+    },
+    "length": {
+      "type": "length",
+      "value": 2000000
+    }
+  },
+  "external": []
+}

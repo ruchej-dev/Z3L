@@ -1,0 +1,24 @@
+{
+  "id": "1-205",
+  "kind": "drill",
+  "name": "Ø5 twist drill",
+  "slug": "drill-205",
+  "folder": "tools",
+  "unit": "piece",
+  "archived": false,
+  "props": {
+    "cutting-length": {
+      "type": "length",
+      "value": 52000
+    },
+    "diameter": {
+      "type": "length",
+      "value": 5000
+    },
+    "point-angle": {
+      "type": "number",
+      "value": 118000
+    }
+  },
+  "external": []
+}

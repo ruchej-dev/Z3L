@@ -1,2 +1,10 @@
-{ "version": 2, "id": 1, "name": "Wardrobe recipe workshop", "package_version": 1,
-  "rules": ["system-32-side"] }
+{
+  "version": 2,
+  "id": 1,
+  "name": "Wardrobe recipe workshop",
+  "package_version": 2,
+  "requires": [],
+  "rules": [
+    "system-32-side"
+  ]
+}

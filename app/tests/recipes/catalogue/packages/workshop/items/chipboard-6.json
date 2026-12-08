@@ -1,0 +1,24 @@
+{
+  "id": "1-6",
+  "kind": "chipboard",
+  "name": "Oak veneered chipboard 18 mm",
+  "slug": "board-6",
+  "folder": "materials",
+  "unit": "sheet",
+  "archived": false,
+  "props": {
+    "color": {
+      "type": "text",
+      "value": "oak"
+    },
+    "material": {
+      "type": "text",
+      "value": "chipboard"
+    },
+    "thickness": {
+      "type": "length",
+      "value": 18000
+    }
+  },
+  "external": []
+}

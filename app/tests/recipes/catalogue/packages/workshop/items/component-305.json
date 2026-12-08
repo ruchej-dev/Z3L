@@ -1,0 +1,28 @@
+{
+  "id": "1-305",
+  "kind": "component",
+  "name": "Runner 450",
+  "slug": "component-305",
+  "folder": "components",
+  "unit": "piece",
+  "archived": false,
+  "props": {
+    "depth": {
+      "type": "length",
+      "value": 12000
+    },
+    "length": {
+      "type": "length",
+      "value": 450000
+    },
+    "width": {
+      "type": "length",
+      "value": 45000
+    }
+  },
+  "external": [],
+  "part": {
+    "path": "parts/runner-450.z3l",
+    "hash": "4d03c590d29839b4b8c91d164f1020bc79d87e0bc18c9bdeeebb390cfd89afc7"
+  }
+}
