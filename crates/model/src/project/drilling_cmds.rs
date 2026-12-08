@@ -31,6 +31,12 @@ use crate::*;
 /// document's own resolution, so anything closer is the same place.
 const SAME_ENTRY_MM: f64 = 0.001;
 
+/// How far a ray may lie from a box's face plane and still be that face's plane, in millimetres.
+///
+/// A click snaps onto the face, so a line drawn along one carries the face's own coordinate; one
+/// micrometre is the document's resolution, and anything closer is the same plane (X148).
+const COPLANAR_MM: f64 = 0.001;
+
 /// The bore a command measures a panel's material with: one millimetre, narrow enough to enter any
 /// material a board holds and never the bore a person authored.
 const PROBE_DIAMETER: Length = Length::from_micrometres(1_000);
@@ -215,12 +221,17 @@ impl Project {
     }
 
     /// The panels one axis crosses, in the order its boxes meet them, with the material each holds
-    /// there.
+    /// there or the mark that the axis only grazes it.
     ///
     /// `resolve` answers a panel's resolved geometry — the caller that holds a catalogue supplies it,
     /// because banding's thickness lives there — and a panel it answers `None` for is skipped. This is
     /// what a command measures before it stores a segment, and what a card lists after one exists: the
     /// bore each panel receives is the first and the second of this list.
+    ///
+    /// A ray that lies in the plane of one of a panel's faces grazes that panel instead of crossing
+    /// it: it would run along the surface and never enter the material. The panel is still listed, so
+    /// the command can name it in its refusal, and [`AxisPanel::grazes`] is what tells the two apart
+    /// (X148).
     ///
     /// The order is the panels' world boxes along the axis, the same order [`Project::holes`] reads,
     /// so a segment is judged by the panels it will drill.
@@ -230,18 +241,32 @@ impl Project {
         axis: DVec3,
         resolve: &mut dyn FnMut(Id) -> Option<PanelGeometry>,
     ) -> Result<Vec<AxisPanel>, ProjectError> {
-        let mut found: Vec<(f64, Id)> = Vec::new();
-        for (id, box_) in self.panel_boxes() {
-            if let Some(entry) = axis_entry(&[(id, box_)], id, origin, axis) {
-                found.push((entry, id));
+        let mut found: Vec<(f64, Id, bool)> = Vec::new();
+        for (id, (min, max)) in self.panel_boxes() {
+            match box_hit(origin, axis, min, max) {
+                Some(BoxHit::Crossed(enter, exit)) if exit > SAME_ENTRY_MM => {
+                    found.push((enter.max(0.0), id, false));
+                }
+                Some(BoxHit::Grazed(entry)) => found.push((entry, id, true)),
+                _ => {}
             }
         }
         found.sort_by(|first, second| first.0.total_cmp(&second.0).then(first.1.cmp(&second.1)));
         let mut panels = Vec::new();
-        for (entry, id) in found {
+        for (entry, id, grazed) in found {
             let Some(panel) = self.panel(id) else {
                 continue;
             };
+            if grazed {
+                panels.push(AxisPanel {
+                    panel: id,
+                    name: panel.name().to_owned(),
+                    material: Length::ZERO,
+                    entry,
+                    grazed: true,
+                });
+                continue;
+            }
             let Some(placement) = self.world_placement(id) else {
                 continue;
             };
@@ -254,7 +279,13 @@ impl Project {
             let Some(hole) = holes.holes().first().copied() else {
                 continue;
             };
-            panels.push(AxisPanel { panel: id, name: panel.name().to_owned(), material: hole.depth(), entry });
+            panels.push(AxisPanel {
+                panel: id,
+                name: panel.name().to_owned(),
+                material: hole.depth(),
+                entry,
+                grazed: false,
+            });
         }
         Ok(panels)
     }
@@ -285,13 +316,14 @@ impl Project {
     }
 }
 
-/// One panel an axis crosses, and the material it holds where the axis meets it.
+/// One panel an axis meets, and the material it holds there — or the mark that it only grazes it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct AxisPanel {
     panel: Id,
     name: String,
     material: Length,
     entry: f64,
+    grazed: bool,
 }
 
 impl AxisPanel {
@@ -306,13 +338,23 @@ impl AxisPanel {
     }
 
     /// The material the axis crosses here: the panel's thickness along the axis.
+    ///
+    /// It is zero for a graze, which enters no material at all.
     pub const fn material(&self) -> Length {
         self.material
     }
 
-    /// How far the axis travels to reach this material, in millimetres from the mouth.
+    /// How far the axis travels to reach this panel, in millimetres from the mouth.
     pub const fn distance_mm(&self) -> f64 {
         self.entry
+    }
+
+    /// Whether the axis only lies in the plane of one of the panel's faces.
+    ///
+    /// A bore on such an axis would run along the surface and never enter the material, so a command
+    /// refuses it by name instead of storing a hole nothing cuts (X148).
+    pub const fn grazes(&self) -> bool {
+        self.grazed
     }
 }
 
@@ -442,23 +484,41 @@ fn nearest_panel(boxes: &[(Id, (DVec3, DVec3))], origin: DVec3, direction: DVec3
 
 fn axis_entry(boxes: &[(Id, (DVec3, DVec3))], panel: Id, origin: DVec3, axis: DVec3) -> Option<f64> {
     let (min, max) = boxes.iter().find(|(id, _)| *id == panel).map(|(_, box_)| *box_)?;
-    let (enter, exit) = box_span(origin, axis, min, max)?;
+    let BoxHit::Crossed(enter, exit) = box_hit(origin, axis, min, max)? else {
+        return None;
+    };
     // A panel that only touches the start is behind that bore, not in front of it: a line drawn on a
     // joint must not drill the board on its own face (U131).
     (exit > SAME_ENTRY_MM).then(|| enter.max(0.0))
 }
 
-/// The parameter span of the ray `origin + t·axis` through one axis-aligned box.
+/// What the ray `origin + t·axis` does to one axis-aligned box.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum BoxHit {
+    /// The ray passes through the box: the parameters where it enters and leaves, in millimetres.
+    Crossed(f64, f64),
+    /// The ray lies in the plane of one of the box's faces and touches its extent there.
+    ///
+    /// It runs along the surface and enters no material, which is the defect a command refuses rather
+    /// than the crossing it used to be counted as (X148).
+    Grazed(f64),
+}
+
+/// The slab method, and the one case it must not answer as a crossing.
 ///
-/// The slab method: an axis parallel to a face either lies inside that face's slab or misses the box
-/// entirely, which is the only case a division would mishandle, so it is asked first.
-fn box_span(origin: DVec3, axis: DVec3, min: DVec3, max: DVec3) -> Option<(f64, f64)> {
+/// An axis parallel to a face either lies inside that face's slab or misses the box entirely, which is
+/// the only case a division would mishandle, so it is asked first. When such an axis lies exactly in a
+/// boundary plane of the slab, the ray runs in that face's plane: it grazes the box, and a hole on it
+/// would cut along the surface instead of into the material.
+fn box_hit(origin: DVec3, axis: DVec3, min: DVec3, max: DVec3) -> Option<BoxHit> {
     if !min.is_finite() || !max.is_finite() || !origin.is_finite() || !axis.is_finite() {
         return None;
     }
     let (mut enter, mut exit) = (f64::NEG_INFINITY, f64::INFINITY);
     let (low, high) = (min.to_array(), max.to_array());
     let (at, step) = (origin.to_array(), axis.to_array());
+    let mut coplanar = false;
+    let mut moving = false;
     for slab in 0..3 {
         let (Some(low), Some(high), Some(at), Some(step)) =
             (low.get(slab), high.get(slab), at.get(slab), step.get(slab))
@@ -470,15 +530,24 @@ fn box_span(origin: DVec3, axis: DVec3, min: DVec3, max: DVec3) -> Option<(f64, 
             if at < low || at > high {
                 return None;
             }
+            // On the boundary plane the ray is in the face, not inside the box; strictly between the
+            // two planes it passes through the material along this axis as any other ray does.
+            if (at - low).abs() <= COPLANAR_MM || (at - high).abs() <= COPLANAR_MM {
+                coplanar = true;
+            }
             continue;
         }
+        moving = true;
         let first = (low - at) / step;
         let second = (high - at) / step;
         let (first, second) = if first <= second { (first, second) } else { (second, first) };
         enter = enter.max(first);
         exit = exit.min(second);
     }
-    (exit >= enter).then_some((enter, exit))
+    if !moving || exit < enter {
+        return None;
+    }
+    Some(if coplanar { BoxHit::Grazed(enter.max(0.0)) } else { BoxHit::Crossed(enter, exit) })
 }
 
 /// Rounds a millimetre distance into a stored length, or refuses one the document cannot hold.
@@ -658,6 +727,44 @@ mod tests {
             .expect("a segment");
         assert_eq!(only_hole(&project, shelf, id), (5, 16, true), "the main bore runs down into the shelf");
         assert_eq!(only_hole(&project, cover, id), (8, 10, false), "the response bore runs up into the cover");
+    }
+
+    #[test]
+    fn an_axis_lying_in_a_face_grazes_the_panel_and_drills_nothing() {
+        // X148: a ray that runs in the plane of a board's top face used to be counted as a crossing,
+        // and the derived hole followed the surface — 600 mm along the 700 mm shelf inside its 16 mm
+        // of material. It grazes the panel now: the derivation answers no hole, and the command that
+        // measures the line can name the board it runs along.
+        use std::f64::consts::FRAC_PI_2;
+        let (mut project, shelf, _cover) = stacked();
+        let root = project.root().id();
+        let main = Bore::through(millimetres(5)).expect("a through bore");
+        // The mouth on the shelf's top face, the axis along it.
+        let along = Placement::new(DVec3::new(100.0, 100.0, 16.0), geom::DQuat::from_rotation_y(FRAC_PI_2))
+            .expect("a placed segment");
+        let id = project
+            .add_drilling(
+                root,
+                "Graze",
+                along,
+                DrillingSpec::new(None, Some(main), millimetres(30), true).expect("a line spec"),
+            )
+            .expect("a stored line");
+        let geometry = project.panel(shelf).expect("the shelf").geometry_with_fallbacks().expect("geometry");
+        assert!(
+            project.holes(shelf, &geometry).expect("the holes").holes().is_empty(),
+            "a bore cannot run along the face of the board it names"
+        );
+
+        let mut resolve = |_id: Id| None;
+        let panels = project
+            .axis_panels(along.translation(), along.transform_vector(DVec3::Z), &mut resolve)
+            .expect("the panels the axis meets");
+        let first = panels.first().expect("the shelf the axis lies in");
+        assert!(first.grazes(), "the axis lies in the face rather than crossing the material");
+        assert_eq!(first.name(), "Shelf");
+        assert_eq!(first.material(), Length::ZERO, "a graze enters no material");
+        assert_eq!(id, project.drilling_ids()[0]);
     }
 
     #[test]

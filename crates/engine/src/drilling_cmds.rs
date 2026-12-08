@@ -370,13 +370,13 @@ fn measure(
         let Some(panel) = forward.first() else {
             return Err(CommandError::AxisMissesEveryPanel { command, name: name.to_owned(), bore: "main" });
         };
-        check_depth(command, panel, bore)?;
+        check_depth(command, name, panel, bore)?;
     }
     if let Some(bore) = near {
         let Some(panel) = backward.first() else {
             return Err(CommandError::AxisMissesEveryPanel { command, name: name.to_owned(), bore: "response" });
         };
-        check_depth(command, panel, bore)?;
+        check_depth(command, name, panel, bore)?;
     }
     Ok(forward.into_iter().chain(backward).collect())
 }
@@ -488,8 +488,15 @@ pub fn drilled_holes(project: &Project, catalogue: &Catalogue, segment: Id) -> V
     found
 }
 
-/// Refuses a blind bore deeper than the material the panel holds where the axis meets it.
-fn check_depth(command: &'static str, panel: &AxisPanel, bore: Bore) -> Result<(), CommandError> {
+/// Refuses a bore on an axis that only grazes a panel, or a blind bore deeper than the material the
+/// panel holds where the axis meets it.
+///
+/// The graze comes first: a ray lying in a face's plane drills nothing at all, whatever depth the
+/// card names, and the sentence has to say which panel it runs along (X148).
+fn check_depth(command: &'static str, name: &str, panel: &AxisPanel, bore: Bore) -> Result<(), CommandError> {
+    if panel.grazes() {
+        return Err(CommandError::AxisLiesInAFace { command, name: name.to_owned(), panel: panel.name().to_owned() });
+    }
     let BoreDepth::Blind(depth) = bore.depth() else {
         return Ok(());
     };
@@ -541,6 +548,15 @@ mod tests {
     /// which is the one start that drills both boards of the fixture (U131).
     fn in_the_gap() -> Placement {
         Placement::new(DVec3::new(100.0, 100.0, 17.0), DQuat::IDENTITY).expect("a placed segment")
+    }
+
+    /// A line whose mouth is on the shelf's top face, its axis along it and `tilt` into the material.
+    ///
+    /// `+Z` is turned to `+X`, so the ray runs in the plane of the face at `z = 16`; a positive `tilt`
+    /// leans it down into the 16 mm shelf, which is the same gesture one degree inside the board.
+    fn along_the_face(tilt: f64) -> Placement {
+        let turn = DQuat::from_rotation_y(std::f64::consts::FRAC_PI_2 + tilt);
+        Placement::new(DVec3::new(100.0, 100.0, 16.0), turn).expect("a placed segment")
     }
 
     fn blind(diameter: i64, depth: i64) -> Bore {
@@ -600,6 +616,33 @@ mod tests {
         assert!(error.to_string().contains("crosses no panel"), "{error}");
         assert_eq!(session.project().revision().get(), 0, "nothing was written");
         assert!(!session.can_undo());
+    }
+
+    #[test]
+    fn an_axis_that_lies_in_a_face_is_refused_by_name_and_a_degree_into_it_drills() {
+        // X148: a mouth on the shelf's top face and a second place along that same face used to store
+        // a segment that drilled 600 mm along the surface. The command refuses it and names the board;
+        // the same axis tilted one degree into the material stores and drills the shelf.
+        let (mut session, shelf, _cover) = stacked();
+        let blind = Bore::new(millimetres(5), BoreDepth::Blind(millimetres(10))).expect("a blind bore");
+        let graze = create(&session, along_the_face(0.0), None, Some(blind));
+        let error = session.dispatch(DRILLING_CREATE_ID, &graze).expect_err("an axis in a face is refused");
+        let sentence = error.to_string();
+        assert!(sentence.contains("Shelf"), "the sentence names the board it runs along: {sentence}");
+        assert!(sentence.contains("runs along the face"), "{sentence}");
+        assert_eq!(session.project().revision().get(), 0, "nothing was written");
+        assert!(!session.can_undo(), "and no undo entry");
+
+        let tilted = create(&session, along_the_face(1.0_f64.to_radians()), None, Some(blind));
+        let id = session
+            .dispatch(DRILLING_CREATE_ID, &tilted)
+            .expect("a degree into the material drills")
+            .created_id()
+            .expect("a segment id");
+        let geometry = panel_geometry(session.project(), session.catalogue(), shelf).expect("the panel's geometry");
+        let holes = session.project().holes(shelf, &geometry).expect("the holes");
+        assert_eq!(holes.holes().len(), 1, "the shelf receives the bore");
+        assert_eq!(holes.holes()[0].source(), id, "and names the line that made it");
     }
 
     #[test]

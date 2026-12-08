@@ -484,6 +484,19 @@ pub enum CommandError {
         /// Which of the two bores: the main one runs forward and the response backwards.
         bore: &'static str,
     },
+    /// A drilling's axis lies in the plane of a panel's face, so its bore would run along the surface.
+    #[error(
+        "`{command}`: the drilling \"{name}\" runs along the face of \"{panel}\", so its bore would cut the \
+         surface and not the material"
+    )]
+    AxisLiesInAFace {
+        /// The stable command id.
+        command: &'static str,
+        /// The segment's name, as the person gave it.
+        name: String,
+        /// The panel whose face the axis lies in, which is the one the person must move away from.
+        panel: String,
+    },
     /// The workshop's standards hold no blank under the label a command was handed.
     #[error("`{command}`: this workshop's standards hold no blank called \"{blank}\"")]
     UnknownBlank {

@@ -225,6 +225,11 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Fixed
 
+- A line whose axis lies in the face of a board is refused with the board named, instead of storing a
+  bore that runs along the surface: a mouth on a shelf's top face and a second click elsewhere in that
+  same face used to drill 600 mm along the 700 mm board inside its 16 mm of material. The same line
+  tilted one degree into the material still stores and drills it (X148).
+
 - The drill's axis can be locked: holding Shift while the second click moves keeps it on the world
   axis the hand points along — X, Y or Z — instead of the surface under the pointer, so a hole can be
   drilled straight into the face the mouth was clicked on. Shift used to change nothing at all, because
