@@ -30,6 +30,10 @@ use crate::*;
 /// document's own resolution, so anything closer is the same place.
 const SAME_ENTRY_MM: f64 = 0.001;
 
+/// The bore a command measures a panel's material with: one millimetre, narrow enough to enter any
+/// material a board holds and never the bore a person authored.
+const PROBE_DIAMETER: Length = Length::from_micrometres(1_000);
+
 impl Project {
     /// Adds a drilling segment to an existing container and bumps the revision once.
     ///
@@ -178,6 +182,51 @@ impl Project {
         derive_holes(body, geometry, placement, &drillings).map_err(|error| derivation(panel, error))
     }
 
+    /// The panels one axis crosses, in the order its boxes meet them, with the material each holds
+    /// there.
+    ///
+    /// `resolve` answers a panel's resolved geometry — the caller that holds a catalogue supplies it,
+    /// because banding's thickness lives there — and a panel it answers `None` for is skipped. This is
+    /// what a command measures before it stores a segment, and what a card lists after one exists: the
+    /// bore each panel receives is the first and the second of this list.
+    ///
+    /// The order is the panels' world boxes along the axis, the same order [`Project::holes`] reads,
+    /// so a segment is judged by the panels it will drill.
+    pub fn axis_panels(
+        &self,
+        origin: DVec3,
+        axis: DVec3,
+        resolve: &mut dyn FnMut(Id) -> Option<PanelGeometry>,
+    ) -> Result<Vec<AxisPanel>, ProjectError> {
+        let mut found: Vec<(f64, Id)> = Vec::new();
+        for (id, box_) in self.panel_boxes() {
+            if let Some(entry) = axis_entry(&[(id, box_)], id, origin, axis) {
+                found.push((entry, id));
+            }
+        }
+        found.sort_by(|first, second| first.0.total_cmp(&second.0).then(first.1.cmp(&second.1)));
+        let mut panels = Vec::new();
+        for (entry, id) in found {
+            let Some(panel) = self.panel(id) else {
+                continue;
+            };
+            let Some(placement) = self.world_placement(id) else {
+                continue;
+            };
+            let Some(geometry) = resolve(id) else {
+                continue;
+            };
+            let probe = Drilling::through(id, origin, axis, PROBE_DIAMETER).map_err(|error| derivation(id, error))?;
+            let holes = derive_holes(panel, &geometry, placement, std::slice::from_ref(&probe))
+                .map_err(|error| derivation(id, error))?;
+            let Some(hole) = holes.holes().first().copied() else {
+                continue;
+            };
+            panels.push(AxisPanel { panel: id, name: panel.name().to_owned(), material: hole.depth(), entry });
+        }
+        Ok(panels)
+    }
+
     /// The world boxes of every panel in the document, in tree order.
     ///
     /// A box is what orders the panels along a drilling's axis; nothing else here reads one.
@@ -201,6 +250,37 @@ impl Project {
             }
         }
         boxes
+    }
+}
+
+/// One panel an axis crosses, and the material it holds where the axis meets it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AxisPanel {
+    panel: Id,
+    name: String,
+    material: Length,
+    entry: f64,
+}
+
+impl AxisPanel {
+    /// The panel the axis meets.
+    pub const fn panel(&self) -> Id {
+        self.panel
+    }
+
+    /// The panel's stored name, which a refusal prints.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// The material the axis crosses here: the panel's thickness along the axis.
+    pub const fn material(&self) -> Length {
+        self.material
+    }
+
+    /// How far the axis travels to reach this material, in millimetres from the mouth.
+    pub const fn distance_mm(&self) -> f64 {
+        self.entry
     }
 }
 

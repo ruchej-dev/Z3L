@@ -1797,6 +1797,8 @@ messages! {
     ShortcutZoom = ["Zoom", "Масштаб"],
 
     // ── Commands (engine) ────────────────────────────────────────
+    CmdCreateDrilling = ["Create drilling", "Создать сверловку"],
+    CmdReplaceDrilling = ["Change drilling", "Изменить сверловку"],
     CmdCreateCamera = ["Create camera", "Создать камеру"],
     CmdCreateLight = ["Create light", "Создать источник света"],
     CmdSetActiveCamera = ["Set active camera", "Сделать камеру активной"],

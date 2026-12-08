@@ -30,7 +30,7 @@ mod snap;
 mod surface;
 mod wire;
 
-pub use drilling_cmds::DrillingAt;
+pub use drilling_cmds::{AxisPanel, DrillingAt};
 pub use error::ProjectError;
 pub use fill::{
     FillMode, FillMount, FillPlan, FillRefusal, FillRequest, FillRowAsk, FillRowPlan, FillRowRefusal, fill_row,

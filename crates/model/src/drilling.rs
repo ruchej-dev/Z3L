@@ -41,7 +41,7 @@ pub const MAX_BORE_DIAMETER: Length = Length::from_micrometres(100_000);
 pub const MAX_BORE_DEPTH: Length = Length::from_micrometres(1_000_000);
 
 /// How far one bore travels.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum BoreDepth {
     /// A blind bore: the distance the drill travels, measured from the material it enters.
@@ -69,7 +69,7 @@ impl BoreDepth {
 }
 
 /// Serialized form of [`Bore`]; validation happens in its `TryFrom` implementation.
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct BoreWire {
     diameter: Length,
@@ -77,7 +77,7 @@ struct BoreWire {
 }
 
 /// One bore of a drilling segment: its diameter and how far it travels.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(try_from = "BoreWire")]
 pub struct Bore {
     diameter: Length,

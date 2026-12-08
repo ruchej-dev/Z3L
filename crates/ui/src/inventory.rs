@@ -82,6 +82,8 @@ pub enum ActsOn {
     Camera,
     /// A light the document owns.
     Light,
+    /// A drilling segment.
+    Drilling,
 }
 
 /// One capability: the id it is known by, and what every surface needs to draw and run it.
@@ -334,6 +336,8 @@ pub enum NodeKind {
     Container,
     Camera,
     Light,
+    /// A drilling segment.
+    Drilling,
     /// No node under the pointer.
     Empty,
 }
@@ -373,6 +377,7 @@ impl Row {
             Applies::Context(ActsOn::Object) => kind == NodeKind::Object,
             Applies::Context(ActsOn::Camera) => kind == NodeKind::Camera,
             Applies::Context(ActsOn::Light) => kind == NodeKind::Light,
+            Applies::Context(ActsOn::Drilling) => kind == NodeKind::Drilling,
         }
     }
 
@@ -619,6 +624,23 @@ pub const ROWS: &[Row] = &[
         label: Message::CmdMoveMachining,
         places: &[Place::Card],
         applies: Applies::Context(ActsOn::Panel),
+        icon: None,
+    },
+    // A drilling segment is authored the way K3 authors one: a click at the mouth and a click along
+    // the axis (K10, ADR 0272). Its cell, its tool card and its own card are this task's next step,
+    // so for now the two commands are reachable from the API alone.
+    Row {
+        id: "drilling.create",
+        label: Message::CmdCreateDrilling,
+        places: &[Place::Api],
+        applies: Applies::Always,
+        icon: None,
+    },
+    Row {
+        id: "drilling.replace",
+        label: Message::CmdReplaceDrilling,
+        places: &[Place::Api],
+        applies: Applies::Context(ActsOn::Drilling),
         icon: None,
     },
     Row {

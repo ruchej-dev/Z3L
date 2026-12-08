@@ -12,6 +12,7 @@ use crate::area_cmds;
 use crate::catalogue_cmds;
 use crate::class_rules::ClassRefusal;
 use crate::contour_cmds;
+use crate::drilling_cmds;
 use crate::mesh_cmds;
 use crate::node_cmds;
 use crate::object_cmds;
@@ -334,6 +335,8 @@ static COMMANDS: &[CommandSpec] = &[
     contour_cmds::CONTOUR_SUBTRACT,
     contour_cmds::CONTOUR_INTERSECT,
     mesh_cmds::MESH_VERTICES_MOVE,
+    drilling_cmds::DRILLING_CREATE,
+    drilling_cmds::DRILLING_REPLACE,
     scene_cmds::CAMERA_CREATE,
     scene_cmds::LIGHT_CREATE,
     scene_cmds::SCENE_ACTIVE_CAMERA_SET,
@@ -461,6 +464,37 @@ pub enum CommandError {
         moved: String,
         /// The part that stays behind and is in the way.
         standing: String,
+    },
+    /// A drilling's axis crosses no panel, so the segment would drill nothing.
+    #[error("`{command}`: the drilling \"{name}\" crosses no panel, so it would drill nothing")]
+    AxisMissesEveryPanel {
+        /// The stable command id.
+        command: &'static str,
+        /// The segment's name, as the person gave it.
+        name: String,
+    },
+    /// A drilling names a bore for the panel behind the one the axis enters, and there is none.
+    #[error(
+        "`{command}`: the drilling \"{name}\" has a far bore, but the axis leaves no second panel behind the \
+         one it enters, so that bore would drill nothing"
+    )]
+    NoPanelBehindTheFirst {
+        /// The stable command id.
+        command: &'static str,
+        /// The segment's name, as the person gave it.
+        name: String,
+    },
+    /// A blind bore is deeper than the material the panel holds where the axis meets it.
+    #[error("`{command}`: a blind bore of {depth} is deeper than the {stack} the axis crosses in \"{panel}\"")]
+    DepthBeyondStack {
+        /// The stable command id.
+        command: &'static str,
+        /// The depth the author typed.
+        depth: units::Length,
+        /// The material the axis crosses there.
+        stack: units::Length,
+        /// The panel's name.
+        panel: String,
     },
     /// There is no earlier document state to restore.
     #[error("nothing to undo")]
@@ -747,7 +781,7 @@ mod tests {
         // node stores the reference rather than a copy (O14, ADR 0149).
         let insert = registry.get("catalogue.insert").expect("catalogue.insert is registered");
         assert_eq!(insert.label().text(Lang::En), "Insert from the catalogue");
-        assert_eq!(registry.specs().len(), 75);
+        assert_eq!(registry.specs().len(), 77);
     }
 
     #[test]

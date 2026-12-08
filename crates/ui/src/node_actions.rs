@@ -560,6 +560,8 @@ fn kind_of(project: &Project, subject: Subject) -> NodeKind {
         NodeKind::Camera
     } else if project.light(id).is_some() {
         NodeKind::Light
+    } else if project.drilling(id).is_some() {
+        NodeKind::Drilling
     } else {
         NodeKind::Empty
     }
