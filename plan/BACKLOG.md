@@ -600,6 +600,26 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Done
 
+- `[x]` **X150** a fastener line is refused by the panel's class, though any panel may take one
+  Why: The owner's report, 2026-12-09: «на панель не могу крепёж поставить? пишет Класс не
+   допускает линию крепёжа... на стекло тоже можно поставить крепёж, тот же полкодержатель.
+   Крепежей много разного вида. На любую панель можно поставить крепёж.» MachiningKind::Fasten
+   is gated as Operation::Holes (crates/engine/src/class_rules.rs), and the board rows carry no
+   H (10.10 and 10.11 C E, 10.12 C, 10.14 C), so the panel card's fasteners section says the
+   class refuses it and panel.machining.add refuses the command. A fastener line is a fitting
+   placed on the panel, not a cut the panel's own class admits: the fitting it names has a
+   class of its own, and a shelf pin goes into glass as into a board.
+  Shape: The panel's class gates the machining it does to itself — contour, banding, grooves,
+   cup bores, mounting patterns, cutouts, holes — and does not gate a fastener line.
+   operation_of answers Option<Operation>, Fasten is None, and the class gate of
+   panel.machining.add/update/move and the card's add menu skip a kind with no operation. A
+   class still refuses every cut it does not admit, and the fitting's own class and the
+   inspector's findings still say what the line may hold.
+  Done: A test adds a fastener line to the shelf classed 10.11 and to a glass shelf classed
+   10.14 and both commands succeed; a cutout on the same shelf is still refused by its class;
+   the card's add menu lists the fastener line for those classes; cargo xtask ci is green.
+  `files: crates/engine/src/class_rules.rs,crates/engine/src/panel_cmds/machining.rs,crates/ui/src/machining/mod.rs,docs/domain/classes.md` — `af05ee1`
+
 - `[x]` **X148** an axis that lies in a panel's surface is accepted and drills along it
   Why: Observed 2026-12-08 while reproducing X147: a mouth on a 700 x 500 x 18 board's top face
    and a second click elsewhere in that same face stores a segment and reports no error. The
