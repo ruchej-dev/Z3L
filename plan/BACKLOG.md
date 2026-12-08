@@ -617,6 +617,27 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    the same attributes at a new place, and that Shift keeps the copy's offset on the face's own
    axes.
   `files: app/src/drilling_gizmo.rs,crates/ui/src/drilling.rs,app/src/document.rs`
+- `[ ]` **U133** every armed tool says in the status bar what to do next, and what the keys do
+  Why: The owner's request, 2026-12-08: «Не хватает подсказок, что надо делать, когда ты выбрал
+   какой-то инструмент.» A tool is armed and the interface says nothing about the next step:
+   the drill wants a mouth and then an axis, the ruler wants two places, a polyline wants a
+   point or a close, and a maker learns each from a manual or from a mistake. K3 names the step
+   in the command line of its own window; ours has a status bar that carries the selection and
+   the snap but never the armed tool's next move.
+  Shape: One sentence per step, owned by the tool's own draft: the armed tool answers «what
+   now» and the shell prints it in the status bar's hint slot, with the keys it accepts (Shift
+   for an axis, Alt to take the pointer as it is, Enter to commit, Esc to drop) and the refusal
+   of the last click when there is one. The sentence changes with the draft's state — a mouth
+   placed asks for a direction, a finished draft asks for the commit — so the hint is read from
+   the tool, never a second state machine beside it. A tool that shows a card keeps its numbers
+   on the card and its words in the bar: the hint never covers the model and never repeats a
+   label the card already prints.
+  Done: A frame test arms each tool of the ribbon that has steps, runs the clicks it needs and
+   asserts the bar's sentence after each one, in the language of the interface; a tool with a
+   refusal prints the refusal where the step was, and Escape restores the idle sentence. The
+   hint of every armed tool is a Message, so a missing one fails the gate rather than printing
+   an empty bar.
+  `files: app/src/status_bar.rs,crates/ui/src/drilling.rs,crates/text/src/messages.rs`
 
 ## Done
 

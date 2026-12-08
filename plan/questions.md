@@ -136,26 +136,3 @@ this file only when a task touches the question.
   segment node, the node's kind following from them, which makes the segment's own frame the axis and
   lets one node be a guide before it is a hole. Confirm which one carries the attributes a report
   reads.
-- The drilling line's bores by role or by place (U131). The owner says the card names «основное» and
-  «ответное» — the main bore in the end of the panel being attached (Ø5 for a confirmat), the response
-  in the face of the adjacent panel (Ø7) — and ADR 0272 chose the opposite spelling: near and far by
-  where the axis crosses, because a role can lie. The proposal is to store the roles and let the
-  derivation decide the panel each lands in: the main bore goes to the panel the axis enters through an
-  end, the response to the panel it enters through a face. Confirm that this rule is the shop's, and
-  what the card should say when both crossings are of one kind (two faces, or two ends).
-
-- A line's length against its bore's depth (U131, U132). The owner's shape makes the segment's length
-  the main bore's depth, which is right for one hole per line and wrong the day a line is a row of
-  holes with a length of its own (K3's line of holes). The proposal is to store both and to keep them
-  linked by a button on the card («длина = глубина основного»), so the schema does not move twice.
-  Confirm, or say that the line is the bore and a row of holes is a row of lines.
-
-- The scope of the two buttons (U131). «Сверлить» and «Удалить сверловку» on the common panel: K3
-  applies the drilling to the whole product («Сверловка изделия»), which would drill a line left from
-  an experiment. The proposal is to act on the selection when there is one and on the whole open
-  product when there is none, with the label saying which. Confirm.
-
-- How a copy is made (U132). The owner names a copy mode; our tools make a copy by dragging with Alt
-  held, and a mode is a second way to do one thing. The proposal keeps both: Alt-drag for the copy a
-  maker makes while drawing, and the explicit copy cell for a maker who wants the mode. Confirm that
-  the drag is not enough, or that the cell is not needed.
