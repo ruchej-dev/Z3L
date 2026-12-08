@@ -600,6 +600,31 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Done
 
+- `[x]` **U134** a fastener line places its fasteners: the positions, the bores and the picture
+  Why: The owner's report, 2026-12-09: after adding «Конфирмат 7.0x50» to the end of an upright
+   (scene.z3l, record 1-303, rect edge 1, whole span) nothing appeared. The row is stored and
+   the inspector checks its fit, but MachiningKind::Fasten compiles to no effect, no code
+   derives the run's positions from the record's layout rule, and the panel's holes come only
+   from Drilling objects — so neither the fasteners nor their bores exist in the scene. The
+   data is there: the record names edge-offset (two positions 37 mm from each end for an 18 mm
+   board), Catalogue::fastener_positions answers them, and the record's part holds the line
+   whose main bore is Ø5x30 and response Ø7x14.
+  Shape: A panel's fastener row places its lines: the record's rule answers the positions along
+   the anchored end from the host's thickness and the stretch, the record's part document read
+   through the session's PartSource answers the line, and each position puts that line with its
+   start on the end's face at mid-thickness and its main bore along the end's inward normal, so
+   the response bore goes backwards into the panel behind. The lines join the resolve
+   (Resolve::fastening) and Session::panel_holes, so the holes are the same derivation a
+   hand-authored line takes; the viewport draws them in the drilling overlay as the cylinders
+   the model's bores make. A row with no rule, no part, a changed hash or a contour end places
+   nothing rather than guessing.
+  Done: A test places a fastener line on a rect end and asserts its start on the face at
+   mid-thickness, the main bore into the host and the response into the panel behind, and that
+   the picture carries both cylinders; cargo xtask ci is green. What it does not do is stated
+   in plan/debt.md: the card does not print the count and pitch, a contour end places nothing,
+   and the fastener's own body is not drawn.
+  `files: crates/engine/src/parts.rs,crates/engine/src/session.rs,crates/engine/src/drilling_cmds.rs,app/src/drilling_paint.rs,plan/debt.md` — `d89dcf7`
+
 - `[x]` **X151** the fastener picker lists the whole directory instead of the fasteners
   Why: The owner's report, 2026-12-09: «Почему список выбора крепежа не фильтрует по типам? там
    всё в куче.» The fastener row's picker lists Catalogue::items(), the whole directory —
