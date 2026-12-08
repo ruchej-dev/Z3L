@@ -700,7 +700,8 @@ impl Project {
                 // The instance's own box is the fallback it was measured at, and the parts inside
                 // it are the item's: the drag moves the node and the resolve redraws it, so it
                 // neither blocks nor is blocked here (`plan/debt.md`, O13).
-                Node::Camera(_) | Node::Light(_) | Node::Instance(_) => {}
+                // A drilling is a rule about where a bore goes and reserves no body of its own.
+                Node::Camera(_) | Node::Light(_) | Node::Instance(_) | Node::Drilling(_) => {}
             }
         }
     }

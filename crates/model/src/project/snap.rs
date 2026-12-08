@@ -758,6 +758,11 @@ impl Project {
                         scene.boxed(instance.id(), min, max, world);
                     }
                 }
+                // A drilling offers the point it sits at: the place a bore starts, which is what
+                // the next one is aligned to. Its axis has no length to snap along.
+                Node::Drilling(drilling) => {
+                    scene.mark(drilling.id(), world.transform_point(DVec3::ZERO), SnapKind::Centre);
+                }
                 Node::Camera(_) | Node::Light(_) => {}
             }
         }

@@ -26,6 +26,7 @@ mod contour;
 mod contour_edit;
 mod contour_frames;
 mod decor;
+mod drilling;
 #[cfg(test)]
 mod fixtures;
 mod footprint;
@@ -64,6 +65,7 @@ pub use contour::{
 pub use contour_edit::{ContourEditError, CornerMove, PathCorner};
 pub use contour_frames::{ArcFrame, CircleFrame, PolygonFrame, RectangleFrame};
 pub use decor::{DecorMapping, DecorMappingError, MAX_DECOR_EXTENT, Turns};
+pub use drilling::{Bore, BoreDepth, DrillingError, DrillingSegment, MAX_BORE_DEPTH, MAX_BORE_DIAMETER};
 pub use footprint::{Footprint, FootprintError};
 pub use frame::{Anchored, FrameAnchor, FrameError, Rebased, rebase_origin_at};
 pub use ids::{ContourSegmentId, EdgeId, Id, ItemId, ItemIdError, MachiningId, MaterialRef, Revision, VertexId};
@@ -101,11 +103,11 @@ pub use profile::{
     WorkshopProfile,
 };
 pub use project::{
-    Capture, FillMode, FillMount, FillPlan, FillRefusal, FillRequest, FillRowAsk, FillRowPlan, FillRowRefusal,
-    MoveAxes, MoveAxis, MoveLimit, MoveRule, MoveSettings, Niche, NichePlane, NicheRefusal, NicheShape, Probe,
-    ProbeFace, ProbeHit, Project, ProjectError, Resting, RotateLimit, RotateRule, SNAP_GRID_MM, SceneMark, Sight,
-    SnapAnswer, SnapAxis, SnapEnd, SnapKind, SnapKinds, SnapMode, SnapPlane, SnapRequest, SnapSettings, SnapSurface,
-    SnapTarget, Stop, SurfaceKind, fill_row, free_axis, round_free_coordinate, snap_axis, snap_grid,
+    Capture, DrillingAt, FillMode, FillMount, FillPlan, FillRefusal, FillRequest, FillRowAsk, FillRowPlan,
+    FillRowRefusal, MoveAxes, MoveAxis, MoveLimit, MoveRule, MoveSettings, Niche, NichePlane, NicheRefusal, NicheShape,
+    Probe, ProbeFace, ProbeHit, Project, ProjectError, Resting, RotateLimit, RotateRule, SNAP_GRID_MM, SceneMark,
+    Sight, SnapAnswer, SnapAxis, SnapEnd, SnapKind, SnapKinds, SnapMode, SnapPlane, SnapRequest, SnapSettings,
+    SnapSurface, SnapTarget, Stop, SurfaceKind, fill_row, free_axis, round_free_coordinate, snap_axis, snap_grid,
 };
 pub use properties::{
     Properties, PropertyChange, PropertyError, PropertyValue, SYSTEM_CLASS, SYSTEM_COMPONENT, SYSTEM_PROTOTYPE_ID,

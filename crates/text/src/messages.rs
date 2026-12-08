@@ -858,6 +858,8 @@ messages! {
     TreeBadgeLight = ["light", "свет"],
     /// The row of a node that places a catalogue record (ADR 0149).
     TreeBadgeInstance = ["instance", "экземпляр"],
+    /// The row of a drilling segment: a placed axis and the bores it drills (ADR 0272).
+    TreeBadgeDrilling = ["drilling", "сверловка"],
     TreeBadgeMesh = ["mesh", "сетка"],
     TreeBadgeContour = ["contour", "контур"],
     TreeBadgePath = ["path", "путь"],

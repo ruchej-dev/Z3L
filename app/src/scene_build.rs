@@ -795,7 +795,9 @@ impl<'a> Evaluation<'a> {
             Node::Panel(panel) => self.collect_panel(panel, parent)?,
             Node::Object(object) => self.collect_object(object, parent)?,
             Node::Instance(instance) => self.collect_instance(instance, parent)?,
-            Node::Camera(_) | Node::Light(_) => Bounds::empty(),
+            // A drilling draws no body: the bores it derives are the panels' own (K10) and the
+            // segment itself is drawn by the shell's own gizmo, like a camera or a light.
+            Node::Camera(_) | Node::Light(_) | Node::Drilling(_) => Bounds::empty(),
         })
     }
 
@@ -863,7 +865,7 @@ impl<'a> Evaluation<'a> {
                 Node::Panel(panel) => self.collect_panel_in(owner, document, panel, parent, pick),
                 Node::Object(object) => self.collect_object_in(owner, document, object, parent, pick),
                 Node::Instance(instance) => self.collect_nested_instance(instance, pick, parent, depth),
-                Node::Camera(_) | Node::Light(_) => Ok(Bounds::empty()),
+                Node::Camera(_) | Node::Light(_) | Node::Drilling(_) => Ok(Bounds::empty()),
             };
             match built {
                 Ok(child_bounds) => bounds.include_bounds(child_bounds),
@@ -1379,7 +1381,7 @@ mod tests {
             match child {
                 Node::Panel(panel) => panels.push(panel),
                 Node::Container(container) => panels_in(container.children(), panels),
-                Node::Object(_) | Node::Camera(_) | Node::Light(_) | Node::Instance(_) => {}
+                Node::Object(_) | Node::Camera(_) | Node::Light(_) | Node::Instance(_) | Node::Drilling(_) => {}
             }
         }
     }

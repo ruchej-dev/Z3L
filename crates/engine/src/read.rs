@@ -235,6 +235,7 @@ const fn kind(node: &Node) -> &'static str {
         Node::Camera(_) => "camera",
         Node::Light(_) => "light",
         Node::Instance(_) => "instance",
+        Node::Drilling(_) => "drilling",
     }
 }
 

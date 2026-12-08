@@ -131,6 +131,9 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Changed
 
+- A scene file written by an earlier build no longer opens: a document can hold a drilling segment —
+  a placed axis with the bores it drills — so the file carries schema 43 (K10, ADR 0272).
+
 - A scene file written by an earlier build no longer opens: a panel's machining stores a fastener
   line, so the document carries schema 42, and the scene the tests keep and the recipe scenes that
   ship with the program were re-saved (O14, ADR 0096).

@@ -11,6 +11,7 @@ use serde::Serialize;
 
 mod camera_light_cmds;
 mod contact_shape;
+mod drilling_cmds;
 mod error;
 pub(crate) mod fill;
 #[cfg(test)]
@@ -29,6 +30,7 @@ mod snap;
 mod surface;
 mod wire;
 
+pub use drilling_cmds::DrillingAt;
 pub use error::ProjectError;
 pub use fill::{
     FillMode, FillMount, FillPlan, FillRefusal, FillRequest, FillRowAsk, FillRowPlan, FillRowRefusal, fill_row,
@@ -70,7 +72,7 @@ impl Project {
     /// A file with any other number is refused with one readable sentence, older and newer alike:
     /// before the first release the format has no past, so there is no migration and no alias for a
     /// field an earlier layout used (ADR 0096). Bumping this number is the whole procedure.
-    pub const CURRENT_SCHEMA_VERSION: u32 = 42;
+    pub const CURRENT_SCHEMA_VERSION: u32 = 43;
 
     /// Maximum nesting depth of containers, including the root at depth one.
     pub const MAX_ASSEMBLY_DEPTH: u32 = 64;
@@ -292,6 +294,12 @@ fn scan_tree(root: &Container) -> Result<u64, ProjectError> {
                     }
                     max_id = max_id.max(instance.id().get());
                 }
+                Node::Drilling(drilling) => {
+                    if !seen.insert(drilling.id().get()) {
+                        return Err(ProjectError::DuplicateId(drilling.id()));
+                    }
+                    max_id = max_id.max(drilling.id().get());
+                }
             }
         }
     }
@@ -313,7 +321,7 @@ fn collect_assets<'a>(container: &'a Container, assets: &mut BTreeMap<AssetHash,
         match child {
             Node::Container(inner) => collect_assets(inner, assets, depth.saturating_add(1)),
             Node::Object(object) => collect_geometry_assets(object.geometry(), assets, 0),
-            Node::Panel(_) | Node::Camera(_) | Node::Light(_) | Node::Instance(_) => {}
+            Node::Panel(_) | Node::Camera(_) | Node::Light(_) | Node::Instance(_) | Node::Drilling(_) => {}
         }
     }
 }

@@ -187,6 +187,9 @@ pub(crate) fn panel_bounds(children: &[Node], parent: Placement, depth: u32) -> 
                     }
                 }
             }
+            // A drilling's origin is its position point and its axis has no length, so the
+            // point is the whole of its bounds.
+            Node::Drilling(drilling) => include(relative.transform_point(drilling.placement().translation())),
             Node::Camera(_) | Node::Light(_) => {}
         }
     }
@@ -237,7 +240,9 @@ pub(crate) fn object_bounds_mm(geometry: &Geometry) -> Option<(DVec3, DVec3)> {
 
 pub(crate) fn node_height(node: &Node) -> u32 {
     match node {
-        Node::Panel(_) | Node::Object(_) | Node::Camera(_) | Node::Light(_) | Node::Instance(_) => 1,
+        Node::Panel(_) | Node::Object(_) | Node::Camera(_) | Node::Light(_) | Node::Instance(_) | Node::Drilling(_) => {
+            1
+        }
         Node::Container(container) => container.children().iter().map(node_height).max().unwrap_or(0).saturating_add(1),
     }
 }
@@ -247,7 +252,7 @@ pub(crate) fn count_nodes(node: &Node) -> u64 {
         // A panel's machining ids are document ids too: they are scanned for uniqueness with the
         // nodes, so a copy of a milled panel needs one id per record.
         Node::Panel(panel) => 1u64.saturating_add(panel.machining().len() as u64),
-        Node::Object(_) | Node::Camera(_) | Node::Light(_) | Node::Instance(_) => 1,
+        Node::Object(_) | Node::Camera(_) | Node::Light(_) | Node::Instance(_) | Node::Drilling(_) => 1,
         Node::Container(container) => return count_container_nodes(container),
     };
     own.saturating_add(
@@ -304,6 +309,7 @@ pub(crate) fn assign_new_ids(
         Node::Camera(camera) => camera.set_node_id(id),
         Node::Light(light) => light.set_node_id(id),
         Node::Instance(instance) => instance.set_node_id(id),
+        Node::Drilling(drilling) => drilling.set_node_id(id),
         Node::Container(container) => {
             container.set_node_id(id);
             for child in container.children_mut() {

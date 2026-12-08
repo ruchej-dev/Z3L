@@ -177,7 +177,9 @@ fn walk(
             // An instance is a bought record: it already has its node row and its class, and the
             // quantity, article and price its own row needs arrive with the order package's
             // hardware tables (`plan/debt.md`, O13).
-            Node::Object(_) | Node::Camera(_) | Node::Light(_) | Node::Instance(_) => {}
+            // A drilling writes no row: it names no part and buys nothing, and the holes it
+            // derives belong to the panels that receive them.
+            Node::Object(_) | Node::Camera(_) | Node::Light(_) | Node::Instance(_) | Node::Drilling(_) => {}
         }
     }
     Ok(())

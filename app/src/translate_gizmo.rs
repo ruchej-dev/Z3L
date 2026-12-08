@@ -844,6 +844,7 @@ impl TranslateGizmo {
                         model::Node::Camera(_) => "camera",
                         model::Node::Light(_) => "light",
                         model::Node::Instance(_) => "instance",
+                        model::Node::Drilling(_) => "drilling",
                     };
                     format!("kind={kind} name={:?}", node.name())
                 },

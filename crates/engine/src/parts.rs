@@ -339,7 +339,7 @@ impl Walk<'_> {
                     let state = self.instance(instance.item(), chain);
                     self.resolve.states.insert(instance.id(), state);
                 }
-                Node::Panel(_) | Node::Object(_) | Node::Camera(_) | Node::Light(_) => {}
+                Node::Panel(_) | Node::Object(_) | Node::Camera(_) | Node::Light(_) | Node::Drilling(_) => {}
             }
         }
     }
@@ -415,7 +415,7 @@ impl Walk<'_> {
                         InstanceState::Resolved { .. } | InstanceState::NoPart { .. } => None,
                         failure => Some(failure),
                     },
-                    Node::Panel(_) | Node::Object(_) | Node::Camera(_) | Node::Light(_) => None,
+                    Node::Panel(_) | Node::Object(_) | Node::Camera(_) | Node::Light(_) | Node::Drilling(_) => None,
                 };
                 if broken.is_some() {
                     return broken;

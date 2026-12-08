@@ -46,7 +46,7 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
 
-- `[ ]` **K10** a drilling object is authored the way K3 authors one: a segment names the axis and its attributes name the hole
+- `[~]` **K10** a drilling object is authored the way K3 authors one: a segment names the axis and its attributes name the hole
   Why: The owner's request, 2026-12-04, and the answers that shaped it on 2026-12-07, taken
    from K3's own model: K3 has no free-standing hole. The maker draws a segment whose first
    point is the hole's centre and sets the drilling parameters on it — the axis is the

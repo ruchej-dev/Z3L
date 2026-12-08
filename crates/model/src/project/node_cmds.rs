@@ -37,6 +37,7 @@ impl Project {
             Node::Camera(camera) => camera.set_pivot(pivot),
             Node::Light(light) => light.set_pivot(pivot),
             Node::Instance(instance) => instance.set_pivot(pivot),
+            Node::Drilling(drilling) => drilling.set_pivot(pivot),
         }
         self.revision = next_revision;
         Ok(next_revision)
@@ -100,7 +101,7 @@ impl Project {
         match node {
             Node::Panel(panel) => panel.set_render_material(material),
             Node::Object(object) => object.set_render_material(material),
-            Node::Container(_) | Node::Camera(_) | Node::Light(_) | Node::Instance(_) => {
+            Node::Container(_) | Node::Camera(_) | Node::Light(_) | Node::Instance(_) | Node::Drilling(_) => {
                 return Err(ProjectError::NodeHasNoMaterial { id });
             }
         }
@@ -128,7 +129,7 @@ impl Project {
         match node {
             Node::Panel(panel) => panel.set_decor(decor),
             Node::Object(object) => object.set_decor(decor),
-            Node::Container(_) | Node::Camera(_) | Node::Light(_) | Node::Instance(_) => {
+            Node::Container(_) | Node::Camera(_) | Node::Light(_) | Node::Instance(_) | Node::Drilling(_) => {
                 return Err(ProjectError::NodeHasNoDecor { id });
             }
         }
@@ -538,7 +539,10 @@ fn rebase_node_origin(node: Node, strategy: FrameAnchor) -> Result<Node, Project
         }
         // An instance's contents are written by the item's part document, so this document has no
         // vertex frame to re-base: the anchor arrives with the resolve (`plan/debt.md`, O13).
-        Node::Panel(_) | Node::Camera(_) | Node::Light(_) | Node::Instance(_) => Err(ProjectError::OriginRebase { id }),
+        // A drilling's origin is the position point itself, so there is no content frame to re-base.
+        Node::Panel(_) | Node::Camera(_) | Node::Light(_) | Node::Instance(_) | Node::Drilling(_) => {
+            Err(ProjectError::OriginRebase { id })
+        }
     }
 }
 

@@ -1692,7 +1692,7 @@ mod tests {
         let placement =
             Placement::new(DVec3::new(1_200.0, 400.0, 300.0), geom::DQuat::IDENTITY).expect("a placed door");
         let cup = |x: f64| {
-            Drilling::new(
+            Drilling::blind(
                 Id::new(11).expect("id"),
                 placement.transform_point(DVec3::new(x, 22.0, 18.0)),
                 placement.transform_vector(-DVec3::Z),

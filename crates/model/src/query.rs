@@ -23,6 +23,8 @@ pub enum StructuralKind {
     Light,
     /// An instance of a catalogue item.
     Instance,
+    /// A drilling segment: a placed axis and the bores it drills.
+    Drilling,
 }
 
 /// A property predicate: the named property must equal the given value.

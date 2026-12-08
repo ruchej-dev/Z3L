@@ -232,7 +232,7 @@ impl Project {
                     Node::Object(object) => ids.push(object.id()),
                     Node::Container(container) => collect(container.children(), ids, depth.saturating_add(1)),
                     Node::Instance(instance) => ids.push(instance.id()),
-                    Node::Camera(_) | Node::Light(_) => {}
+                    Node::Camera(_) | Node::Light(_) | Node::Drilling(_) => {}
                 }
             }
         }
@@ -283,6 +283,7 @@ impl Project {
             Node::Camera(camera) => Some(camera.pivot_local()),
             Node::Light(light) => Some(light.pivot_local()),
             Node::Instance(instance) => Some(instance.pivot_local()),
+            Node::Drilling(drilling) => Some(drilling.pivot_local()),
         }
     }
 
@@ -348,6 +349,7 @@ impl Project {
             Node::Camera(camera) => Some(camera.properties()),
             Node::Light(light) => Some(light.properties()),
             Node::Instance(instance) => Some(instance.properties()),
+            Node::Drilling(drilling) => Some(drilling.properties()),
         }
     }
 
@@ -478,7 +480,7 @@ impl Project {
                         collect(container.children(), found, depth.saturating_add(1));
                         None
                     }
-                    Node::Camera(_) | Node::Light(_) | Node::Instance(_) => None,
+                    Node::Camera(_) | Node::Light(_) | Node::Instance(_) | Node::Drilling(_) => None,
                 };
                 if let Some((id, Some(material), name)) = named {
                     found.entry(material).or_default().push((id, name));
@@ -550,6 +552,11 @@ impl Project {
                     Node::Instance(instance) => {
                         if matches(instance.properties(), StructuralKind::Instance, query) {
                             ids.push(instance.id());
+                        }
+                    }
+                    Node::Drilling(drilling) => {
+                        if matches(drilling.properties(), StructuralKind::Drilling, query) {
+                            ids.push(drilling.id());
                         }
                     }
                 }
