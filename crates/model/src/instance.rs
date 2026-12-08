@@ -179,6 +179,12 @@ pub struct Instance {
     properties: Properties,
     /// The catalogue record this node places.
     item: ItemId,
+    /// Whether the model's lines of drilling drill the panels their axes cross (O39).
+    ///
+    /// K3's «устанавливать крепёж без сверловки»: the line lives in the model and this placement
+    /// decides whether it drills, so the switch is a fact of this node and never of the record —
+    /// two hinges of one record may be drilled differently on one door (ADR 0272).
+    drill: bool,
     /// The box the instance was last measured at, kept so a scene whose record is gone still draws.
     ///
     /// Written when the instance is made, from the record's own recorded bounds; a resolve may
@@ -198,6 +204,7 @@ impl Instance {
             pivot_local: PivotLocal::ZERO,
             properties: Properties::new(),
             item,
+            drill: true,
             last_known_bounds: bounds,
         }
     }
@@ -225,6 +232,19 @@ impl Instance {
     /// The catalogue record the node places.
     pub const fn item(&self) -> ItemId {
         self.item
+    }
+
+    /// Whether the model's lines of drilling drill the panels they cross (O39).
+    ///
+    /// Defaults to true, because a model whose line is there is the ordinary case; a placement turns
+    /// it off to place the fastener «без сверловки» and leaves the line in the model untouched.
+    pub const fn drill(&self) -> bool {
+        self.drill
+    }
+
+    /// Sets whether the model's lines drill; the caller has already recorded the revision.
+    pub(crate) fn set_drill(&mut self, drill: bool) {
+        self.drill = drill;
     }
 
     /// The box the instance was last measured at, when it has one.
@@ -334,5 +354,23 @@ mod tests {
 
         instance.set_last_known_bounds(None);
         assert_eq!(instance.last_known_bounds(), None);
+        assert!(instance.drill(), "a placed model drills until the person says otherwise");
+        instance.set_drill(false);
+        assert!(!instance.drill());
+    }
+
+    #[test]
+    fn an_instance_written_before_the_switch_moved_is_refused_and_one_with_it_loads() {
+        // The switch is part of the current layout, so a node that does not state it is not one this
+        // build reads (§4.5): the schema bump lets the old loader go, it does not default a switch.
+        let item = ItemId::new(3, 12).expect("an item id");
+        let mut instance = Instance::new(Id::new(4).expect("id"), "Hinge", item, Placement::IDENTITY, None);
+        instance.set_drill(false);
+        let text = serde_json::to_string(&instance).expect("serialize");
+        assert!(text.contains("\"drill\":false"), "the file states the switch: {text}");
+        let read: Instance = serde_json::from_str(&text).expect("read back");
+        assert!(!read.drill());
+        let without = text.replace(",\"drill\":false", "");
+        assert!(serde_json::from_str::<Instance>(&without).is_err(), "a node that states no switch is refused");
     }
 }

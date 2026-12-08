@@ -125,6 +125,10 @@ impl Editor {
             // A drilling segment is its two bores and the holes they make: the card edits the numbers
             // through one command and lists what the axis crosses (K10, ADR 0272).
             self.drilling_card.show(ui, session, primary);
+        } else if session.project().instance(primary).is_some() {
+            // An instance owns nothing its record owns: its card shows the model's lines and the
+            // placement's own switch, and edits neither the record nor the model (O39).
+            self.instance_card.show(ui, session, primary);
         } else if session.project().camera(primary).is_some() {
             self.camera_card.show(ui, session, primary);
         } else if session.project().light(primary).is_some() {

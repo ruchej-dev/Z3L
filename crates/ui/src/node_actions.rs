@@ -562,6 +562,8 @@ fn kind_of(project: &Project, subject: Subject) -> NodeKind {
         NodeKind::Light
     } else if project.drilling(id).is_some() {
         NodeKind::Drilling
+    } else if project.instance(id).is_some() {
+        NodeKind::Instance
     } else {
         NodeKind::Empty
     }

@@ -19,8 +19,13 @@
 //!
 //! Changes when: a rule needs a number the document cannot answer, and the workshop owns it.
 
+use std::collections::HashSet;
+use std::fmt;
+
 use serde::{Deserialize, Serialize};
 use units::Length;
+
+use crate::{Bore, BoreDepth, ItemId};
 
 /// The sheet a part is cut from, when neither the document nor the catalogue names one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -44,7 +49,7 @@ impl Default for Sheet {
 /// Every field is a `Length` in whole micrometres, so a rule can compare it with the document
 /// without a second unit. A missing field of a serialized profile takes its default, and a field
 /// this build does not read is refused rather than ignored (`AGENTS.md` §4.5).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct WorkshopProfile {
     /// The clearance on each side of a shelf in its opening: the shelf is cut this much narrower
@@ -66,6 +71,169 @@ pub struct WorkshopProfile {
     pub rail_clearance: Length,
     /// The sheet a part is cut from when no material names one.
     pub sheet: Sheet,
+    /// The factory's named drillings, in the order its card offers them (O38).
+    ///
+    /// A blank is a workshop's preset and not a catalogue record: the same operation is drilled at
+    /// Ø7 one millimetre deep on one line and at Ø5 on another, so the numbers travel with the shop
+    /// (ADR 0191). An empty list is legal — a workshop that drills nothing from a preset says so.
+    pub blanks: Vec<Blank>,
+}
+
+/// One drilling a factory fits by name: the drill it mounts and the numbers it drills by.
+///
+/// The blank spares the author from retyping the same operation for every joint, and a through flag
+/// spares the depth altogether, because the crossed panel is the number. It belongs to the
+/// workshop's standards and never to a scene file: a document knows nothing about the shop that
+/// made it (ADR 0191, O38).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Blank {
+    /// The factory's name for the drilling: the list's key and what a segment stores.
+    pub label: BlankId,
+    /// The catalogue record of the drill the blank mounts.
+    pub tool: ItemId,
+    /// The drill's diameter, kept beside the record so the blank reads without the park.
+    pub tool_diameter: Length,
+    /// The bore the panel the axis enters first receives, when the blank drills one.
+    #[serde(default)]
+    pub near: Option<BlankBore>,
+    /// The bore the panel behind the first receives, when the blank drills one.
+    #[serde(default)]
+    pub far: Option<BlankBore>,
+}
+
+/// The factory's own name for one drilling.
+///
+/// The name is the key: it is what a person reads on the card, what the standards list sorts by and
+/// what a segment keeps after the profile has lost the blank — which is how a report can still say
+/// what a hole was drilled by (O38). Two blanks of one profile may not share it.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(transparent)]
+pub struct BlankId(String);
+
+impl BlankId {
+    /// A blank id from the label a factory uses.
+    pub fn new(label: impl Into<String>) -> Self {
+        Self(label.into())
+    }
+
+    /// The label itself, as the factory spells it.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// Whether the label is empty or only whitespace, which names no blank.
+    pub fn is_blank(&self) -> bool {
+        self.0.trim().is_empty()
+    }
+}
+
+impl fmt::Display for BlankId {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+/// One bore of a blank, as the file states it.
+///
+/// The numbers are read raw and judged by [`Blank::validate`] rather than by a constructor, so a
+/// refusal can name the blank and the field the number is in; [`Blank::bores`] turns an accepted
+/// pair into the document's own [`Bore`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BlankBore {
+    /// The diameter the bore cuts.
+    pub diameter: Length,
+    /// How far it travels: a number, or the crossed panel's own thickness.
+    pub depth: BoreDepth,
+}
+
+impl Blank {
+    /// The factory's name for the drilling.
+    pub fn label(&self) -> &BlankId {
+        &self.label
+    }
+
+    /// The catalogue record of the drill the blank mounts.
+    pub const fn tool(&self) -> ItemId {
+        self.tool
+    }
+
+    /// The drill's diameter, as the blank keeps it beside the record.
+    pub const fn tool_diameter(&self) -> Length {
+        self.tool_diameter
+    }
+
+    /// The bore the first crossed panel receives, when the blank drills one.
+    pub const fn near(&self) -> Option<BlankBore> {
+        self.near
+    }
+
+    /// The bore the panel behind the first receives, when the blank drills one.
+    pub const fn far(&self) -> Option<BlankBore> {
+        self.far
+    }
+
+    /// Checks the blank against the ranges the document can drill with, naming the field it fails.
+    ///
+    /// The checks are the document's own: a blank's bore is a [`Bore`], so the same limits that
+    /// refuse a hostile segment refuse a hostile preset, and a blank that drills nothing is refused
+    /// because a segment may not.
+    pub fn validate(&self) -> Result<(), BlankError> {
+        if self.label.is_blank() {
+            return Err(BlankError::EmptyLabel);
+        }
+        if self.near.is_none() && self.far.is_none() {
+            return Err(BlankError::NoBore);
+        }
+        // The drill's diameter is a bore's: positive, and no wider than a hole this build drills.
+        self.check(self.tool_diameter, BoreDepth::Through, "tool diameter")?;
+        if let Some(near) = self.near {
+            self.check(near.diameter, near.depth, "near bore")?;
+        }
+        if let Some(far) = self.far {
+            self.check(far.diameter, far.depth, "far bore")?;
+        }
+        Ok(())
+    }
+
+    /// The two bores as the document's own values, once [`Blank::validate`] has accepted them.
+    pub fn bores(&self) -> Result<(Option<Bore>, Option<Bore>), BlankError> {
+        self.validate()?;
+        Ok((self.bore(self.near, "near bore")?, self.bore(self.far, "far bore")?))
+    }
+
+    /// One bore through the document's own constructor, with the field it belongs to.
+    fn bore(&self, bore: Option<BlankBore>, field: &'static str) -> Result<Option<Bore>, BlankError> {
+        match bore {
+            Some(bore) => self.check(bore.diameter, bore.depth, field).map(Some),
+            None => Ok(None),
+        }
+    }
+
+    /// A bore the document accepts, or a sentence naming what the field gets wrong.
+    fn check(&self, diameter: Length, depth: BoreDepth, field: &'static str) -> Result<Bore, BlankError> {
+        Bore::new(diameter, depth).map_err(|error| BlankError::Bore { field, reason: error.to_string() })
+    }
+}
+
+/// Why a blank is not one this workshop can drill by.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum BlankError {
+    /// The label is empty or only whitespace.
+    #[error("its label is empty")]
+    EmptyLabel,
+    /// The blank names neither bore, so choosing it would drill nothing.
+    #[error("it names no bore, so it would drill nothing")]
+    NoBore,
+    /// One of the blank's numbers is outside the range the document can hold.
+    #[error("its {field} is not usable: {reason}")]
+    Bore {
+        /// The field the number is in, as the card names it.
+        field: &'static str,
+        /// The document's own sentence about the number.
+        reason: String,
+    },
 }
 
 /// The widest a gap, a tolerance or a clearance may be: a hundred millimetres.
@@ -85,8 +253,8 @@ pub const MAX_SHEET_SIDE: Length = Length::from_micrometres(10_000_000);
 
 impl Default for WorkshopProfile {
     /// The numbers ADR 0191 records: a 2 mm shelf gap, a 2 mm front gap with a 0.5 mm tolerance, a
-    /// rail 40 mm below the top with 5 mm of slack and 50 mm clear of a shelf, and a 2800 x 2070 mm
-    /// sheet.
+    /// rail 40 mm below the top with 5 mm of slack and 50 mm clear of a shelf, a 2800 x 2070 mm
+    /// sheet, and no drilling preset until the workshop states one (O38).
     fn default() -> Self {
         Self {
             shelf_gap: Length::from_micrometres(2_000),
@@ -97,16 +265,28 @@ impl Default for WorkshopProfile {
             rail_tolerance: Length::from_micrometres(5_000),
             rail_clearance: Length::from_micrometres(50_000),
             sheet: Sheet::default(),
+            blanks: Vec::new(),
         }
     }
 }
 
 impl WorkshopProfile {
+    /// The factory's named drillings, in the order its card offers them (O38).
+    pub fn blanks(&self) -> &[Blank] {
+        &self.blanks
+    }
+
+    /// The blank a segment was made from, or `None` when this workshop's standards lost it.
+    pub fn blank(&self, label: &BlankId) -> Option<&Blank> {
+        self.blanks.iter().find(|blank| blank.label == *label)
+    }
+
     /// Checks every number against the range this build can measure with.
     ///
     /// The first field that fails is the one the sentence names, in the order the file lists them,
     /// so a workshop fixing a hand-edited file reads one mistake at a time instead of a list of
-    /// them. Nothing is replaced: the caller keeps the defaults it had.
+    /// them. Nothing is replaced: the caller keeps the defaults it had. A blank is checked field by
+    /// field the same way, and its sentence names the blank as well as the field (O38).
     pub fn validate(&self) -> Result<(), StandardsError> {
         let gap = |field, value: Length| within(field, value, Length::ZERO, MAX_GAP);
         gap("shelf_gap", self.shelf_gap)?;
@@ -118,6 +298,19 @@ impl WorkshopProfile {
         within("rail_drop", self.rail_drop, Length::ZERO, MAX_RAIL_DROP)?;
         within("sheet", self.sheet.length, MIN_SHEET_SIDE, MAX_SHEET_SIDE)?;
         within("sheet", self.sheet.width, MIN_SHEET_SIDE, MAX_SHEET_SIDE)?;
+        let mut labels = HashSet::new();
+        for blank in &self.blanks {
+            blank.validate().map_err(|error| StandardsError::Blank {
+                blank: blank.label.as_str().to_owned(),
+                detail: error.to_string(),
+            })?;
+            if !labels.insert(blank.label.as_str()) {
+                return Err(StandardsError::Blank {
+                    blank: blank.label.as_str().to_owned(),
+                    detail: "another blank already carries this label".to_owned(),
+                });
+            }
+        }
         Ok(())
     }
 }
@@ -136,7 +329,7 @@ pub const STANDARDS_VERSION: u32 = 1;
 /// shop moves its whole workspace by copying one folder (O2). A field the file leaves out takes
 /// its record default; a key this build does not read is refused rather than ignored, and a
 /// missing version is refused as version zero rather than defaulted into the current one.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Standards {
     /// The schema version the file was written with.
@@ -178,7 +371,7 @@ impl Standards {
 
     /// Serialises the standards as pretty JSON at the current version.
     pub fn to_json(&self) -> Result<String, StandardsError> {
-        let current = Self { version: STANDARDS_VERSION, ..*self };
+        let current = Self { version: STANDARDS_VERSION, ..self.clone() };
         serde_json::to_string_pretty(&current).map_err(|error| StandardsError::Json(error.to_string()))
     }
 }
@@ -209,6 +402,14 @@ pub enum StandardsError {
         /// The largest value the build accepts.
         max: Length,
     },
+    /// One of the factory's blanks is not one this build can drill by.
+    #[error("the standards file's blank \"{blank}\" is not usable: {detail}")]
+    Blank {
+        /// The label the file gave the blank, or the empty label it left.
+        blank: String,
+        /// What the blank gets wrong, naming the field.
+        detail: String,
+    },
 }
 
 /// [`Ok`] when `value` lies between `min` and `max`, both ends included.
@@ -222,6 +423,8 @@ fn within(field: &'static str, value: Length, min: Length, max: Length) -> Resul
 #[cfg(test)]
 mod tests {
     #![allow(clippy::expect_used)]
+
+    use crate::MAX_BORE_DEPTH;
 
     use super::*;
 
@@ -309,8 +512,99 @@ mod tests {
             rail_tolerance: MAX_GAP,
             rail_clearance: Length::ZERO,
             sheet: Sheet { length: MAX_SHEET_SIDE, width: MIN_SHEET_SIDE },
+            blanks: Vec::new(),
         };
         assert_eq!(edges.validate(), Ok(()), "a number at either end of its range is the workshop's choice");
+    }
+
+    /// A standards file whose profile holds exactly the blanks written in `blanks`.
+    fn standards_with(blanks: &str) -> String {
+        format!(r#"{{"version": {STANDARDS_VERSION}, "profile": {{"blanks": [{blanks}]}}}}"#)
+    }
+
+    /// One blank, with the two bores stated as the file writes them.
+    fn blank_json(label: &str, tool: &str, near: &str, far: &str) -> String {
+        format!(r#"{{"label": "{label}", "tool": "{tool}", "tool_diameter": 7000, "near": {near}, "far": {far}}}"#)
+    }
+
+    /// The refusal a standards text earns, with its sentence.
+    fn refusal(blanks: &str) -> String {
+        Standards::read_json(&standards_with(blanks)).expect_err("the file is not usable").to_string()
+    }
+
+    #[test]
+    fn a_factory_reads_two_blanks_with_their_drills_and_their_numbers() {
+        let first = blank_json("Наколка", "1-202", r#"{"diameter":7000,"depth":{"blind":1000}}"#, "null");
+        let second = blank_json(
+            "Конфирмат 7x50",
+            "2-15",
+            r#"{"diameter":7000,"depth":"through"}"#,
+            r#"{"diameter":5000,"depth":{"blind":10000}}"#,
+        );
+        let standards = Standards::read_json(&standards_with(&format!("{first}, {second}"))).expect("two blanks");
+        let blanks = standards.profile.blanks();
+        assert_eq!(blanks.len(), 2, "the list keeps the file's order");
+
+        assert_eq!(blanks[0].label().as_str(), "Наколка");
+        assert_eq!(blanks[0].tool(), ItemId::new(1, 202).expect("a tool"));
+        assert_eq!(blanks[0].tool_diameter(), Length::from_micrometres(7_000));
+        assert_eq!(blanks[0].near().map(|bore| bore.diameter), Some(Length::from_micrometres(7_000)));
+        assert_eq!(blanks[0].near().map(|bore| bore.depth), Some(BoreDepth::Blind(Length::from_micrometres(1_000))));
+        assert_eq!(blanks[0].far(), None, "a blank may state one bore only");
+
+        assert_eq!(blanks[1].label().as_str(), "Конфирмат 7x50");
+        assert_eq!(blanks[1].tool(), ItemId::new(2, 15).expect("a tool"));
+        assert_eq!(blanks[1].near().map(|bore| bore.depth), Some(BoreDepth::Through));
+        assert_eq!(blanks[1].far().map(|bore| bore.diameter), Some(Length::from_micrometres(5_000)));
+        let (near, far) = blanks[1].bores().expect("the numbers are the document's own");
+        assert_eq!(near.map(Bore::diameter), Some(Length::from_micrometres(7_000)));
+        assert_eq!(far.map(Bore::diameter), Some(Length::from_micrometres(5_000)));
+
+        assert_eq!(standards.profile.blank(blanks[0].label()), Some(&blanks[0]));
+        assert_eq!(standards.profile.blank(&BlankId::new("Конфирмат 7x50")), Some(&blanks[1]));
+        assert_eq!(standards.profile.blank(&BlankId::new("Ушедшая")), None, "a lost blank answers none");
+    }
+
+    #[test]
+    fn a_blank_with_a_zero_diameter_is_refused_naming_it_and_the_field() {
+        let blank = blank_json("Наколка", "1-202", r#"{"diameter":0,"depth":"through"}"#, "null");
+        let sentence = refusal(&blank);
+        assert!(sentence.contains("Наколка"), "the sentence names the blank: {sentence}");
+        assert!(sentence.contains("near bore"), "and the field: {sentence}");
+        assert!(sentence.contains("diameter"), "and what the field gets wrong: {sentence}");
+    }
+
+    #[test]
+    fn a_blank_with_an_empty_label_is_refused_naming_the_blank_key() {
+        let blank = blank_json("  ", "1-202", r#"{"diameter":7000,"depth":"through"}"#, "null");
+        let sentence = refusal(&blank);
+        assert!(sentence.contains("label"), "the sentence names the field: {sentence}");
+        assert!(sentence.contains("not usable"), "and the refusal itself: {sentence}");
+    }
+
+    #[test]
+    fn a_blank_deeper_than_a_board_is_refused_naming_it_and_the_field() {
+        let deep = Length::from_micrometres(MAX_BORE_DEPTH.micrometres() + 1);
+        let blank = blank_json(
+            "Глубокое",
+            "1-202",
+            r#"{"diameter":7000,"depth":"through"}"#,
+            &format!(r#"{{"diameter":5000,"depth":{{"blind":{}}}}}"#, deep.micrometres()),
+        );
+        let sentence = refusal(&blank);
+        assert!(sentence.contains("Глубокое"), "the sentence names the blank: {sentence}");
+        assert!(sentence.contains("far bore"), "and the field: {sentence}");
+        assert!(sentence.contains("depth"), "and what the field gets wrong: {sentence}");
+    }
+
+    #[test]
+    fn a_blank_that_drills_nothing_and_two_blanks_with_one_label_are_refused() {
+        let empty = blank_json("Пустая", "1-202", "null", "null");
+        assert!(refusal(&empty).contains("no bore"), "a blank names at least one bore");
+
+        let one = blank_json("Наколка", "1-202", r#"{"diameter":7000,"depth":"through"}"#, "null");
+        let twice = format!("{one}, {one}");
+        assert!(refusal(&twice).contains("another blank"), "one label names one blank");
     }
 
     #[test]

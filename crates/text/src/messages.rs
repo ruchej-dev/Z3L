@@ -1821,6 +1821,26 @@ messages! {
     // ── Commands (engine) ────────────────────────────────────────
     CmdCreateDrilling = ["Create drilling", "Создать сверловку"],
     CmdReplaceDrilling = ["Change drilling", "Изменить сверловку"],
+    CmdApplyBlank = ["Apply blank", "Применить заготовку"],
+    CmdSetInstanceDrill = ["Switch the model's drilling", "Переключить сверловку модели"],
+    // The instance card: the model's lines and the switch that gates them (O39).
+    SectionModelLines = ["Model lines", "Линии модели"],
+    InstanceLineThrough = ["«{}»: Ø{} mm, through", "«{}»: Ø{} мм, сквозное"],
+    InstanceLineBlind = ["«{}»: Ø{} mm, {} mm deep", "«{}»: Ø{} мм, глубина {} мм"],
+    InstanceNoLine = ["The model carries no line of drilling.", "В модели нет линий сверловки."],
+    InstanceDrillOn = ["Drill with the model's line", "Сверлить по линии модели"],
+    InstanceDrillOff = [
+        "The model's line is switched off: the fastener is placed and nothing is drilled.",
+        "Линия модели отключена: крепёж ставится, но сверловки нет."
+    ],
+    // The factory's preset on the drilling card (O38): the list, the row's name and the sentence
+    // a segment earns when the standards lost the blank it was made by.
+    DrillingBlank = ["Blank", "Заготовка"],
+    DrillingNoBlank = ["Not from a blank", "Не из заготовки"],
+    DrillingBlankLost = [
+        "The standards no longer hold «{}»; the segment still drills the numbers it stored.",
+        "В стандартах больше нет «{}»; сверловка по-прежнему сверлит сохранённые числа."
+    ],
     CmdCreateCamera = ["Create camera", "Создать камеру"],
     CmdCreateLight = ["Create light", "Создать источник света"],
     CmdSetActiveCamera = ["Set active camera", "Сделать камеру активной"],

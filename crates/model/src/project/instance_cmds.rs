@@ -59,6 +59,26 @@ impl Project {
         Ok(next_revision)
     }
 
+    /// Sets whether the model's lines of drilling drill the panels they cross, in one revision.
+    ///
+    /// The switch is the placement's own decision and not the package's (O39): the line stays in the
+    /// model, and this node stops deriving the drillings it would cause.
+    pub fn set_instance_drill(&mut self, id: Id, drill: bool) -> Result<Revision, ProjectError> {
+        if self.instance(id).is_none() {
+            return Err(ProjectError::NotAnInstance { id });
+        }
+        let next_revision = self.next_revision()?;
+        let Some(node) = find_node_mut(&mut self.root, id) else {
+            return Err(ProjectError::NodeNotFound { id });
+        };
+        let Some(instance) = node.as_instance_mut() else {
+            return Err(ProjectError::NotAnInstance { id });
+        };
+        instance.set_drill(drill);
+        self.revision = next_revision;
+        Ok(next_revision)
+    }
+
     /// Turns an instance into ordinary nodes: the record's contents become this document's.
     ///
     /// The node keeps its id, name, placement, pivot and properties and becomes an ordinary group;

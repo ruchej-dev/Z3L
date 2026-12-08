@@ -23,6 +23,7 @@ use crate::camera_card::CameraCard;
 use crate::container_card::ContainerCard;
 use crate::contour_edit::ContourEdit;
 use crate::draw::{DrawDraft, DrawIntent};
+use crate::instance_card::InstanceCard;
 use crate::light_card::LightCard;
 use crate::mesh_edit::MeshEdit;
 use crate::object_card::ObjectCard;
@@ -121,6 +122,7 @@ pub struct Editor {
     container_card: ContainerCard,
     object_card: ObjectCard,
     camera_card: CameraCard,
+    instance_card: InstanceCard,
     drilling_card: crate::drilling_card::DrillingCard,
     light_card: LightCard,
     placement_card: PlacementCard,

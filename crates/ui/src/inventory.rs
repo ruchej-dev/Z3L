@@ -84,6 +84,8 @@ pub enum ActsOn {
     Light,
     /// A drilling segment.
     Drilling,
+    /// A catalogue record placed as one node (O39).
+    Instance,
 }
 
 /// One capability: the id it is known by, and what every surface needs to draw and run it.
@@ -338,6 +340,8 @@ pub enum NodeKind {
     Light,
     /// A drilling segment.
     Drilling,
+    /// A catalogue record placed as one node: the record's contents and the placement's switch.
+    Instance,
     /// No node under the pointer.
     Empty,
 }
@@ -378,6 +382,7 @@ impl Row {
             Applies::Context(ActsOn::Camera) => kind == NodeKind::Camera,
             Applies::Context(ActsOn::Light) => kind == NodeKind::Light,
             Applies::Context(ActsOn::Drilling) => kind == NodeKind::Drilling,
+            Applies::Context(ActsOn::Instance) => kind == NodeKind::Instance,
         }
     }
 
@@ -643,6 +648,24 @@ pub const ROWS: &[Row] = &[
         label: Message::CmdReplaceDrilling,
         places: &[Place::Card],
         applies: Applies::Context(ActsOn::Drilling),
+        icon: None,
+    },
+    // The factory's blank on the same card: one click writes the preset's numbers, its through flags
+    // and the label it came from, as one undo entry (O38).
+    Row {
+        id: "drilling.blank.apply",
+        label: Message::CmdApplyBlank,
+        places: &[Place::Card],
+        applies: Applies::Context(ActsOn::Drilling),
+        icon: None,
+    },
+    // An instance's model lines drill or stand still by this placement's own switch; the record
+    // and the model are untouched (O39).
+    Row {
+        id: "instance.drill.set",
+        label: Message::CmdSetInstanceDrill,
+        places: &[Place::Card],
+        applies: Applies::Context(ActsOn::Instance),
         icon: None,
     },
     Row {

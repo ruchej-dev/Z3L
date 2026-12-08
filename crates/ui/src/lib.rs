@@ -36,6 +36,7 @@ mod editor;
 pub mod guides;
 pub mod home;
 pub mod icons;
+mod instance_card;
 pub mod inventory;
 mod light_card;
 mod machining;

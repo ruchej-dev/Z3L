@@ -9520,7 +9520,7 @@ fn the_standards_file_seeds_the_profile_of_the_session_the_window_opens() {
         "the session measures by the shop's file, not by the record"
     );
     assert_eq!(profile.rail_drop, Length::from_millimetres(45).expect("a drop"));
-    assert_eq!(harness.app.standards.profile, *profile, "and the shell keeps the same value for the next tab");
+    assert_eq!(&harness.app.standards.profile, profile, "and the shell keeps the same value for the next tab");
 }
 
 #[test]

@@ -159,6 +159,52 @@ fn detach_run(project: &mut Project, deps: &Deps<'_>, params: &Value) -> Result<
     Ok(CommandOutcome::changed())
 }
 
+/// Stable id of the command that switches an instance's model lines on or off.
+pub const INSTANCE_DRILL_SET_ID: &str = "instance.drill.set";
+
+/// User-facing label of the instance's drilling switch.
+pub const INSTANCE_DRILL_SET_LABEL: Message = Message::CmdSetInstanceDrill;
+
+/// Parameters for `instance.drill.set`.
+///
+/// The switch is the placement's, never the record's: two instances of one hinge are drilled
+/// differently on one door, and the line in the model is untouched either way (O39, ADR 0272).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct InstanceDrillSet {
+    /// The instance node whose model lines are switched.
+    pub node: Id,
+    /// Whether the model's lines drill the panels they cross.
+    pub drill: bool,
+}
+
+/// The registry entry for `instance.drill.set`.
+pub(crate) const INSTANCE_DRILL_SET: CommandSpec = CommandSpec::new::<InstanceDrillSet>(
+    INSTANCE_DRILL_SET_ID,
+    INSTANCE_DRILL_SET_LABEL,
+    instance_drill_set_enabled,
+    instance_drill_set_run,
+);
+
+/// Whether the node is an instance at all; a switch on anything else is not offered.
+fn instance_drill_set_enabled(session: &Session, params: &Value) -> bool {
+    let Ok(params) = parse::<InstanceDrillSet>(params, INSTANCE_DRILL_SET_ID) else {
+        return false;
+    };
+    session.project().is_instance(params.node)
+}
+
+/// Switches the instance's model lines in one change.
+fn instance_drill_set_run(
+    project: &mut Project,
+    _deps: &Deps<'_>,
+    params: &Value,
+) -> Result<CommandOutcome, CommandError> {
+    let params = parse::<InstanceDrillSet>(params, INSTANCE_DRILL_SET_ID)?;
+    project.set_instance_drill(params.node, params.drill)?;
+    Ok(CommandOutcome::changed())
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::expect_used)]

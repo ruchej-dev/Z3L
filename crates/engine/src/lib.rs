@@ -44,7 +44,7 @@ pub use area_cmds::{
 pub use batch::{BatchEffect, BatchOptions, BatchReport, BatchStep, StepOutcome, StepReport};
 pub use catalogue_cmds::{
     CATALOGUE_DETACH_ID, CATALOGUE_DETACH_LABEL, CATALOGUE_INSERT_ID, CATALOGUE_INSERT_LABEL, CatalogueDetach,
-    CatalogueInsert, OnMissingModel,
+    CatalogueInsert, INSTANCE_DRILL_SET_ID, INSTANCE_DRILL_SET_LABEL, InstanceDrillSet, OnMissingModel,
 };
 pub use class_rules::{
     ClassRefusal, CreationRefusal, Dimension, NodeRules, allow_creation, is_furniture, operation_of,
@@ -57,8 +57,9 @@ pub use contour_cmds::{
 };
 pub use diagnostics::{PanelDiagnostic, RecordMaterialGap, diagnose_panel, record_material_gaps};
 pub use drilling_cmds::{
-    DRILLING_CREATE_ID, DRILLING_CREATE_LABEL, DRILLING_REPLACE_ID, DRILLING_REPLACE_LABEL, DrilledHole,
-    DrillingCreate, DrillingReplace, drilled_holes,
+    DRILLING_BLANK_APPLY_ID, DRILLING_BLANK_APPLY_LABEL, DRILLING_CREATE_ID, DRILLING_CREATE_LABEL,
+    DRILLING_REPLACE_ID, DRILLING_REPLACE_LABEL, DrilledHole, DrillingBlankApply, DrillingCreate, DrillingReplace,
+    drilled_holes,
 };
 pub use family::Family;
 pub use guide::{EXAMPLE_CORNER_RADIUS, SCENE_BRIEF_NODES, Stance, example_frame, guide, scene_brief};

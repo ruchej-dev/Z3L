@@ -810,7 +810,7 @@ impl Document {
     /// window builds — the first, a new tab, a scene opened from disk — is measured by the shop
     /// that opened it, and a scene written in another shop is measured by this one.
     pub(crate) fn use_standards(&mut self, standards: &model::Standards) {
-        self.session.set_profile(standards.profile);
+        self.session.set_profile(standards.profile.clone());
     }
 
     /// Writes the scene and marks the document as saved.

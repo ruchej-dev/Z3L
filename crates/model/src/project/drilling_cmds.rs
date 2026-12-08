@@ -61,16 +61,18 @@ impl Project {
         Ok(id)
     }
 
-    /// Replaces a segment's frame and both bores in one revision, which is one undo entry.
+    /// Replaces a segment's frame, both bores and the blank they came from, in one revision.
     ///
     /// The author draws the segment again: the same node, a new mouth and new numbers. A segment that
-    /// would drill nothing is refused before the revision moves.
+    /// would drill nothing is refused before the revision moves. `blank` is the workshop preset the
+    /// numbers are the blank's, or `None` when the author typed them by hand (O38).
     pub fn replace_drilling(
         &mut self,
         id: Id,
         placement: Placement,
         near: Option<Bore>,
         far: Option<Bore>,
+        blank: Option<BlankId>,
     ) -> Result<Revision, ProjectError> {
         if self.drilling(id).is_none() {
             return Err(ProjectError::NotADrilling { id });
@@ -84,6 +86,7 @@ impl Project {
         };
         segment.set_placement(placement);
         segment.set_bores(near, far)?;
+        segment.set_blank(blank);
         self.revision = next_revision;
         Ok(next_revision)
     }
@@ -115,11 +118,27 @@ impl Project {
     /// nothing. The order is the panels' world boxes along the axis, which is exact for the boards a
     /// shop drills and never asks another panel's geometry.
     pub fn holes(&self, panel: Id, geometry: &PanelGeometry) -> Result<DerivedHoles, ProjectError> {
+        self.holes_with(panel, geometry, &[])
+    }
+
+    /// Derives the holes one panel receives from this document's segments and from `lines`.
+    ///
+    /// `lines` are the drilling lines other documents bring into this one: an instance's model
+    /// drills the panels of the scene it was placed in, and the resolver hands its lines over in the
+    /// host's frame (O39). They are paired with the panels exactly as the document's own segments
+    /// are — the first panel the axis crosses receives the near bore and the second the far one — so
+    /// a model's line and an authored one cannot disagree about which board gets which bore.
+    pub fn holes_with(
+        &self,
+        panel: Id,
+        geometry: &PanelGeometry,
+        lines: &[DrillingAt],
+    ) -> Result<DerivedHoles, ProjectError> {
         let body = self.panel(panel).ok_or(ProjectError::PanelNotFound { id: panel })?;
         let placement = self.world_placement(panel).ok_or(ProjectError::NodeNotFound { id: panel })?;
         let boxes = self.panel_boxes();
         let mut drillings = Vec::new();
-        for segment in self.drillings() {
+        for segment in self.drillings().into_iter().chain(lines.iter().copied()) {
             let (origin, axis) = (segment.origin(), segment.axis());
             let Some(entry) = axis_entry(&boxes, panel, origin, axis) else {
                 continue;
@@ -275,6 +294,14 @@ pub struct DrillingAt {
 }
 
 impl DrillingAt {
+    /// One line of drilling in a document's own frame: a mouth, an axis and the two bores.
+    ///
+    /// The frame is what a caller composes; the document's own walk builds these from its nodes, and
+    /// an instance resolver builds them from a model's line in the scene's frame (O39).
+    pub const fn new(id: Id, origin: DVec3, axis: DVec3, near: Option<Bore>, far: Option<Bore>) -> Self {
+        Self { id, origin, axis, near, far }
+    }
+
     /// The node the bores come from, which every hole names as its source.
     pub const fn id(self) -> Id {
         self.id
@@ -501,7 +528,7 @@ mod tests {
         };
 
         let (shelf_before, cover_before) = (centre(&project, shelf, 0), centre(&project, cover, 0));
-        project.replace_drilling(id, mouth(130, 100), Some(near), Some(far)).expect("the segment moves");
+        project.replace_drilling(id, mouth(130, 100), Some(near), Some(far), None).expect("the segment moves");
         assert_eq!(centre(&project, shelf, 0) - shelf_before, 30_000, "the shelf's hole moves with the segment");
         assert_eq!(centre(&project, cover, 0) - cover_before, 30_000, "the cover's hole moves with it");
     }

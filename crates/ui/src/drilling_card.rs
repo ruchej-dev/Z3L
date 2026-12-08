@@ -6,6 +6,11 @@
 //! `drilling.replace`, and a dragged field writes its frames inside one edit scope, so a drag is one
 //! undo entry — the card never writes a bore itself.
 //!
+//! Above the numbers the card offers the workshop's blanks (O38): a factory's name for one drilling,
+//! which writes the tool's numbers and the reference in one `drilling.blank.apply`. A blank the
+//! standards have since lost is named under the row and the segment keeps drilling the numbers it
+//! stored, exactly as a milling keeps its lost cutter's offset.
+//!
 //! Under the numbers the card lists the holes the segment produces, in the order its axis crosses the
 //! panels. The list is `engine::drilled_holes`: the same derivation the panels receive, so the row and
 //! the geometry cannot disagree, and a segment whose panels moved away says so instead of printing a
@@ -13,13 +18,13 @@
 //!
 //! Changes when: the segment's card gains a field, or the list of holes changes its words.
 
-use egui::{RichText, Ui};
-use engine::{DRILLING_REPLACE_ID, DrillingReplace, EditScope, Session};
-use model::{Id, Placement};
+use egui::{ComboBox, RichText, Ui};
+use engine::{DRILLING_BLANK_APPLY_ID, DRILLING_REPLACE_ID, DrillingBlankApply, DrillingReplace, EditScope, Session};
+use model::{BlankId, Id, Placement, WorkshopProfile};
 use text::{Lang, Message};
 use units::Length;
 
-use crate::command::{dispatch_in, json};
+use crate::command::{dispatch, dispatch_in, json};
 use crate::drilling::{BoreDraft, BoreKind, DrillingDraft};
 use crate::section::section;
 use crate::theme;
@@ -45,7 +50,11 @@ impl DrillingCard {
             return;
         };
         let placement = stored.placement();
+        let stored_blank = stored.blank().cloned();
         let mut draft = DrillingDraft::of_segment(stored);
+        // The workshop's list stands above the attributes: one click is the whole factory preset
+        // (O38).
+        let chosen = blank_row(ui, session.profile(), stored_blank.as_ref(), lang);
         let mut view = draft.view(Message::ToolDrill, lang);
         let reported = crate::tool_card::section(ui, &mut view, None, Some(fresh));
 
@@ -72,6 +81,9 @@ impl DrillingCard {
         }
         if moved {
             self.commit(session, segment, placement, &draft, scope, lang);
+        }
+        if let Some(blank) = chosen {
+            self.apply_blank(session, segment, blank);
         }
         if let Some(error) = &self.error {
             ui.colored_label(theme::danger(ui), error);
@@ -128,6 +140,18 @@ impl DrillingCard {
         }
     }
 
+    /// Writes one workshop blank over the segment: its numbers, its flags and its reference.
+    ///
+    /// The command reads the blank out of the session's profile, so a blank the standards lost
+    /// between this frame and the dispatch is refused by name rather than written from a stale copy.
+    fn apply_blank(&mut self, session: &mut Session, segment: Id, blank: BlankId) {
+        let params = DrillingBlankApply { segment, blank };
+        match json(&params).and_then(|params| dispatch(session, DRILLING_BLANK_APPLY_ID, &params)) {
+            Ok(_) => self.error = None,
+            Err(error) => self.error = Some(error),
+        }
+    }
+
     /// The holes the segment produces, in the order its axis crosses the panels.
     fn show_holes(&self, ui: &mut Ui, session: &Session, segment: Id, lang: Lang) {
         let holes = engine::drilled_holes(session.project(), session.catalogue(), segment);
@@ -151,6 +175,34 @@ impl DrillingCard {
     }
 }
 
+/// The workshop's blanks, as one row above the segment's attributes.
+///
+/// The row shows the blank the segment was made by, or the words for a hand-typed one; a label the
+/// standards no longer hold is named under it, because the segment still drills what it stored. The
+/// answer is the blank pressed this frame, which the caller writes as one undo entry.
+fn blank_row(ui: &mut Ui, profile: &WorkshopProfile, stored: Option<&BlankId>, lang: Lang) -> Option<BlankId> {
+    let mut chosen = None;
+    ui.horizontal(|ui| {
+        ui.label(Message::DrillingBlank.text(lang));
+        let selected = stored.map_or_else(|| Message::DrillingNoBlank.text(lang).to_owned(), ToString::to_string);
+        ComboBox::from_id_salt("drilling_blank").selected_text(selected).show_ui(ui, |ui| {
+            for blank in profile.blanks() {
+                if ui.selectable_label(false, blank.label().as_str()).clicked() {
+                    chosen = Some(blank.label().clone());
+                }
+            }
+        });
+    });
+    if let Some(label) = stored
+        && profile.blank(label).is_none()
+    {
+        let lost =
+            RichText::new(Message::DrillingBlankLost.with(lang, [label.as_str()])).small().color(theme::text_dim(ui));
+        ui.label(lost);
+    }
+    chosen
+}
+
 /// A field's number as a length the document can hold: whole millimetres, because a drill is bought
 /// in whole sizes and a bore's depth in a shop's line is a whole number of millimetres.
 fn whole_millimetres(value: f64) -> Option<Length> {
@@ -166,7 +218,9 @@ mod tests {
 
     use engine::{DRILLING_CREATE_ID, DrillingCreate};
     use geom::{DQuat, DVec3};
-    use model::{Bore, BoreDepth, Container, Panel, PanelNominalSize, Project};
+    use model::{
+        Blank, BlankBore, Bore, BoreDepth, Container, ItemId, Panel, PanelNominalSize, Project, WorkshopProfile,
+    };
     use testkit::{millimetres, sample_catalog};
 
     use super::*;
@@ -235,6 +289,89 @@ mod tests {
         assert!(holes[0].is_through());
         assert_eq!((holes[1].diameter().micrometres(), holes[1].depth().micrometres()), (5_000, 10_000));
         assert!(!holes[1].is_through(), "the far bore is blind, so its own number is its depth");
+    }
+
+    /// The workshop's one blank: `Ø7` through the first board, named the way a factory names it.
+    fn profile_with_a_blank() -> WorkshopProfile {
+        WorkshopProfile {
+            blanks: vec![Blank {
+                label: BlankId::new("Наколка"),
+                tool: ItemId::new(1, 202).expect("a drill"),
+                tool_diameter: millimetres(7),
+                near: Some(BlankBore { diameter: millimetres(7), depth: BoreDepth::Through }),
+                far: None,
+            }],
+            ..WorkshopProfile::default()
+        }
+    }
+
+    /// Every text one card frame painted, so a test can read the rows it offers.
+    fn painted(card: &mut DrillingCard, session: &mut Session, segment: Id) -> Vec<String> {
+        let context = egui::Context::default();
+        crate::set_language(&context, Lang::En);
+        let mut output = context.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, 480.0))),
+                ..Default::default()
+            },
+            |ui| card.show(ui, session, segment),
+        );
+        output.textures_delta.clear();
+        let mut texts = Vec::new();
+        fn walk(shape: &egui::Shape, texts: &mut Vec<String>) {
+            match shape {
+                egui::Shape::Text(text) => texts.push(text.galley.text().to_owned()),
+                egui::Shape::Vec(shapes) => {
+                    for shape in shapes {
+                        walk(shape, texts);
+                    }
+                }
+                _ => {}
+            }
+        }
+        for clipped in &output.shapes {
+            walk(&clipped.shape, &mut texts);
+        }
+        texts
+    }
+
+    #[test]
+    fn the_card_offers_the_workshops_blanks_and_a_choice_writes_one_entry() {
+        let (mut session, segment) = drilled();
+        session.set_profile(profile_with_a_blank());
+        let mut card = DrillingCard::default();
+        let texts = painted(&mut card, &mut session, segment);
+        assert!(texts.iter().any(|text| text == "Blank"), "the row names the list: {texts:?}");
+        assert!(texts.iter().any(|text| text == "Not from a blank"), "and says how it stands: {texts:?}");
+
+        let revision = session.project().revision();
+        card.apply_blank(&mut session, segment, BlankId::new("Наколка"));
+        assert_eq!(session.project().revision(), revision.checked_next().expect("revision"), "one undo entry");
+        let stored = session.project().drilling(segment).expect("the segment");
+        assert_eq!(stored.blank().map(BlankId::as_str), Some("Наколка"));
+        assert_eq!(stored.near().map(Bore::diameter), Some(millimetres(7)));
+        assert!(stored.far().is_none(), "the blank states one bore");
+
+        let texts = painted(&mut card, &mut session, segment);
+        assert!(texts.iter().any(|text| text == "Наколка"), "the row shows the blank in force: {texts:?}");
+    }
+
+    #[test]
+    fn a_blank_the_standards_lost_is_named_and_the_numbers_stay() {
+        let (mut session, segment) = drilled();
+        session.set_profile(profile_with_a_blank());
+        let mut card = DrillingCard::default();
+        card.apply_blank(&mut session, segment, BlankId::new("Наколка"));
+        assert!(card.error.is_none(), "the blank applies: {:?}", card.error);
+        session.set_profile(WorkshopProfile::default());
+        let texts = painted(&mut card, &mut session, segment);
+        assert!(texts.iter().any(|text| text == "Наколка"), "the row still names what made it: {texts:?}");
+        assert!(
+            texts.iter().any(|text| text.contains("standards no longer hold")),
+            "and the card says the standards lost it: {texts:?}"
+        );
+        let stored = session.project().drilling(segment).expect("the segment");
+        assert_eq!(stored.near().map(Bore::diameter), Some(millimetres(7)), "the stored numbers still drill");
     }
 
     #[test]

@@ -15,6 +15,10 @@
 //! card cannot disagree with the geometry: the **near** bore belongs to the panel the axis enters
 //! first, the **far** one to the panel it leaves that panel for.
 //!
+//! When the numbers came from one of the workshop's blanks, the segment keeps the blank's label
+//! beside them (O38): the numbers are what the shop drills, and the label is what a report can still
+//! name after the standards lost the preset.
+//!
 //! Neither bore is required and both being absent is: a person drilling a single hole through a
 //! board authors one bore, and one who passes a board without drilling it authors the far one
 //! alone. A [`BoreDepth::Through`] states no number, because the depth of a bore the panel itself
@@ -25,7 +29,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use units::Length;
 
-use crate::{Id, PivotLocal, Placement, Properties, PropertyError, PropertyValue};
+use crate::{BlankId, Id, PivotLocal, Placement, Properties, PropertyError, PropertyValue};
 
 /// The widest bore a segment may name: 100 mm.
 ///
@@ -144,6 +148,8 @@ struct DrillingSegmentWire {
     near: Option<Bore>,
     #[serde(default)]
     far: Option<Bore>,
+    #[serde(default)]
+    blank: Option<BlankId>,
 }
 
 /// One drilling a person authored: a placed frame whose local `+Z` is the axis, and the two bores on
@@ -164,6 +170,13 @@ pub struct DrillingSegment {
     near: Option<Bore>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     far: Option<Bore>,
+    /// The workshop blank the numbers were taken from, when they were.
+    ///
+    /// The reference is the factory's own label and it is kept after the profile loses the blank, so
+    /// the card can still say what the hole was drilled by; the numbers are the ones the blank
+    /// resolved, stored beside it, so a lost blank changes nothing in the workshop (O38).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    blank: Option<BlankId>,
 }
 
 impl DrillingSegment {
@@ -188,6 +201,7 @@ impl DrillingSegment {
             properties: Properties::new(),
             near,
             far,
+            blank: None,
         })
     }
 
@@ -220,6 +234,11 @@ impl DrillingSegment {
     /// The bore the panel the axis leaves that panel for receives, when it is wanted.
     pub const fn far(&self) -> Option<Bore> {
         self.far
+    }
+
+    /// The workshop blank the numbers were taken from, when they were.
+    pub fn blank(&self) -> Option<&BlankId> {
+        self.blank.as_ref()
     }
 
     /// The typed properties of the node.
@@ -271,6 +290,11 @@ impl DrillingSegment {
         self.far = far;
         Ok(())
     }
+
+    /// Records the workshop blank the bores were taken from, or forgets the one they no longer are.
+    pub(crate) fn set_blank(&mut self, blank: Option<BlankId>) {
+        self.blank = blank;
+    }
 }
 
 impl TryFrom<DrillingSegmentWire> for DrillingSegment {
@@ -288,6 +312,7 @@ impl TryFrom<DrillingSegmentWire> for DrillingSegment {
             properties: wire.properties,
             near: wire.near,
             far: wire.far,
+            blank: wire.blank,
         })
     }
 }
@@ -420,6 +445,20 @@ mod tests {
         let json = wire("null", "null");
         let error = serde_json::from_str::<DrillingSegment>(&json).expect_err("no bore is refused");
         assert!(error.to_string().contains("at least one bore"), "{error}");
+    }
+
+    #[test]
+    fn a_segment_keeps_the_blank_it_was_drilled_by_through_the_file() {
+        let near = Bore::through(millimetres(7)).expect("a through bore");
+        let mut drilled_from_a_blank = segment(Some(near), None);
+        drilled_from_a_blank.set_blank(Some(BlankId::new("Наколка")));
+        let json = serde_json::to_string(&drilled_from_a_blank).expect("a segment serializes");
+        assert!(json.contains("Наколка"), "the label is what the file carries: {json}");
+        let read: DrillingSegment = serde_json::from_str(&json).expect("a segment reads back");
+        assert_eq!(read.blank().map(BlankId::as_str), Some("Наколка"));
+
+        let typed = serde_json::to_string(&segment(Some(near), None)).expect("a segment serializes");
+        assert!(!typed.contains("blank"), "a hand-typed segment writes no blank key: {typed}");
     }
 
     #[test]

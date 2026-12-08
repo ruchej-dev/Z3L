@@ -432,7 +432,7 @@ impl App {
         let materials_watch = materials_watch::Watch::start(store, materials.revision);
         let session = empty_session_with(start.catalogue)?
             .with_materials(materials.library)
-            .with_profile(standards.standards.profile);
+            .with_profile(standards.standards.profile.clone());
         let watching = Watching { catalogue: catalogue_watch, materials: materials_watch };
         let mut app = Self::build(ctx, render_state, settings_store, loaded, standards, session, watching)?;
         app.apply_channel(ctx);
@@ -484,7 +484,7 @@ impl App {
         // shell to read, and never touches the developer's own (O2).
         let standards_store = StandardsStore::beside(&settings_store);
         let standards = standards_store.load();
-        let session = session.with_profile(standards.standards.profile);
+        let session = session.with_profile(standards.standards.profile.clone());
         // A test drives the same worker the window drives, over the folder beside its own settings
         // file. The stamp is taken now, so the folder the test wrote before it built the shell is
         // the state the shell starts from and only a later write is a reload (O5).
@@ -1024,7 +1024,7 @@ impl App {
         let library = self.tabs.active().session.materials_shared();
         let session = empty_session_with(self.tabs.active().session.catalogue_shared())?
             .with_materials(library)
-            .with_profile(self.standards.profile);
+            .with_profile(self.standards.profile.clone());
         let settings = &self.settings;
         let shell = &self.shell;
         let pictures = self.settings_store.materials();
@@ -1149,7 +1149,7 @@ impl App {
                 self.render_state.as_ref(),
                 &self.settings,
                 &self.shell,
-                plan_mode(session.with_materials(library).with_profile(self.standards.profile)),
+                plan_mode(session.with_materials(library).with_profile(self.standards.profile.clone())),
                 PreservedSections::new(),
                 pictures,
                 self.settings_store.parts(),
