@@ -363,6 +363,39 @@ pub fn demo_session() -> Result<Session, String> {
         .with_mesh_boolean(crate::mesh_boolean::mesh_boolean_engine()))
 }
 
+/// A 700 x 400 x 18 board with a 582 mm post standing on it, and one confirmat's line through both.
+///
+/// The joint a shop drills most: the response bore in the face of the board the screw's head sits in
+/// and the main bore in the end of the post behind it. The mouth stands five millimetres under the
+/// board, on the axis, so a picture of the bore starts where the material does and not where the
+/// maker clicked (K10, ADR 0272). It is the fixture the frame tests and the shots read: a scene built
+/// in code, because an example a person opens lives in their own folder and not in the tree.
+#[cfg(test)]
+pub fn confirmat_session() -> Session {
+    let mm = |value: i64| Length::from_micrometres(value.saturating_mul(1_000));
+    let size = model::PanelNominalSize::new(mm(700), mm(400)).expect("a size");
+    let bottom =
+        model::Panel::new(id(2).expect("id"), "Bottom", size, None, mm(18), Placement::IDENTITY).expect("a bottom");
+    // A post's thickness runs along -X from the corner it names, so this one stands at x 0..18.
+    let post_at =
+        Placement::new(DVec3::new(18.0, 0.0, 18.0), DQuat::from_rotation_y(-FRAC_PI_2)).expect("a placed post");
+    let post_size = model::PanelNominalSize::new(mm(582), mm(400)).expect("a size");
+    let post = model::Panel::new(id(5).expect("id"), "Post", post_size, None, mm(18), post_at).expect("a post");
+    let root = Container::new(id(1).expect("id"), "Root", Placement::IDENTITY, vec![bottom.into(), post.into()]);
+    let mut project = Project::new(root).expect("a project");
+    let mouth = Placement::new(DVec3::new(9.0, 200.0, -5.0), DQuat::IDENTITY).expect("a segment");
+    project
+        .add_drilling(
+            id(1).expect("id"),
+            "Confirmat",
+            mouth,
+            Some(model::Bore::new(mm(7), model::BoreDepth::Blind(mm(14))).expect("a bore")),
+            Some(model::Bore::new(mm(5), model::BoreDepth::Blind(mm(30))).expect("a bore")),
+        )
+        .expect("the confirmat's line");
+    Session::with_directory(project, default_catalog().expect("the sample catalogue"))
+}
+
 /// Builds an empty scene around the default catalogue: a root container with no children.
 ///
 /// The window opens its first tab through `App::compose` and a new tab through the

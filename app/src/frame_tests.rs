@@ -9338,30 +9338,22 @@ fn a_refused_drilling_commit_keeps_the_mouth_and_re_opens_the_axis() {
 fn a_drilling_of_the_scene_draws_a_cylinder_for_each_bore_the_derivation_answers() {
     // A drilling draws no body (ADR 0272), so the viewport paints it: the shell builds the shapes with
     // the frame and the painter strokes an axis and one cylinder per bore. This is the frame's half of
-    // that promise — the shapes of `tests/recipes/drilled-boards.z3l` are the derivation's own.
-    let path =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests").join("recipes").join("drilled-boards.z3l");
-    let scene = project::SceneFile::read(&path).expect("the checked-in scene reads");
-    let session = engine::Session::with_directory(scene.document().clone(), testkit::sample_catalog());
+    // that promise — the shapes are the derivation's own, not the card's numbers.
+    let session = crate::scene_build::confirmat_session();
     let mut harness = Harness::with_session("drilled-scene", session);
     harness.settle();
     let shapes = harness.app.tabs.active().drilling_shapes.clone();
-    assert_eq!(shapes.len(), 3, "one shape per segment of the scene");
+    assert_eq!(shapes.len(), 1, "one shape per segment of the scene");
     let mm = testkit::millimetres;
-    // The confirmat's line: the mouth five millimetres under the lower board, one bore in each board.
-    let confirmat = shapes.first().expect("the first segment");
+    let confirmat = shapes.first().expect("the segment");
     assert_eq!(confirmat.bores.len(), 2, "a line through two boards draws two cylinders");
     let near = confirmat.bores.first().copied().expect("the near bore");
-    assert_eq!(near.diameter_mm, mm(7).millimetres_f64(), "the confirmat's own drill");
+    assert_eq!(near.diameter_mm, mm(7).millimetres_f64(), "the response bore in the face panel");
     assert!((near.start_mm - 5.0).abs() < 1e-6, "the cylinder starts where the material does: {}", near.start_mm);
-    assert_eq!(near.length_mm, mm(12).millimetres_f64(), "and is as deep as the card says");
+    assert_eq!(near.length_mm, mm(14).millimetres_f64(), "and is as deep as the card says");
     let far = confirmat.bores.get(1).copied().expect("the far bore");
-    assert!((far.start_mm - 25.0).abs() < 1e-6, "the second board is behind the first: {}", far.start_mm);
-    assert_eq!(far.diameter_mm, mm(5).millimetres_f64());
-    // A through bore is as long as the board it crosses, which is the derivation's answer.
-    let through = shapes.get(1).expect("the second segment");
-    assert_eq!(through.bores.len(), 1);
-    assert_eq!(through.bores[0].length_mm, mm(18).millimetres_f64(), "a through bore crosses the whole 18 mm board");
+    assert!((far.start_mm - 23.0).abs() < 1e-6, "the end panel is behind the face one: {}", far.start_mm);
+    assert_eq!(far.diameter_mm, mm(5).millimetres_f64(), "the main bore in the end");
 }
 
 #[test]

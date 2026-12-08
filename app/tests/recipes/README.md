@@ -19,7 +19,6 @@ ends**, with 0.5 or 1 mm edge — whichever the workshop stocks.
 | `wardrobe-800x460x2200.jsonl` | the recipe: 38 commands, one per line, one batch and one undo entry, each creating line named so a later line can refer to what it made |
 | `wardrobe-start.z3l` | the scene it starts from: an empty document with the product frame (id 2) already made |
 | `empty-scene.z3l` | the document `wardrobe-start.z3l` was made from, kept so the frame can be re-made |
-| `drilled-boards.z3l` | two 18 mm boards 2 mm apart and three drillings: a confirmat's line through both, a through and a blind bore — the scene to open when a bore has to be checked by eye (`cargo test -p app --test make_drilled_scene -- --ignored` rewrites it) |
 | `catalogue/` | the workshop directory a test — and a person — points the program at: one package `workshop` with the vocabulary, twenty records, four part documents and the System 32 rule (O35, O38, O39) |
 | `standards.json` | the same workshop's numbers, with the factory's two blanks — «Наколка» and «Конфирмат 7x50» — so the drilling card has presets to apply (O38) |
 

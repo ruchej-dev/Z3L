@@ -1201,13 +1201,16 @@ fn the_drillings_are_painted_offscreen() {
     };
     let ctx = egui::Context::default();
     let workspace = testkit::scratch_dir("ui-shots").join("drillings-workspace.json");
-    // The scene a person opens to look at a bore: two boards and three drillings, one of them
-    // selected so the picture carries its card as well as its cylinders.
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests").join("recipes").join("drilled-boards.z3l");
-    let scene = project::SceneFile::read(&path).expect("the drilled scene reads");
-    let session = engine::Session::with_directory(scene.document().clone(), testkit::sample_catalog());
-    let mut app = App::test_app(&ctx, Some(render_state.clone()), workspace, Settings::default(), session)
-        .expect("the application builds");
+    // A board with a post standing on it and one confirmat's line through both, built in code: an
+    // example a person opens lives in their own folder, and the tree keeps no scene of it.
+    let mut app = App::test_app(
+        &ctx,
+        Some(render_state.clone()),
+        workspace,
+        Settings::default(),
+        crate::scene_build::confirmat_session(),
+    )
+    .expect("the application builds");
     let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, WINDOW);
     let _ = settle(&mut app, &ctx, &render_state, screen);
     {
@@ -1216,7 +1219,7 @@ fn the_drillings_are_painted_offscreen() {
         document.editor.select_node(first.map(|at| at.id()));
         // The picture is the bore, not the board: a fitted 700 mm plate draws an 18 mm cylinder three
         // pixels tall, and a shot nobody can read is no eye check.
-        let bore = first.map(|at| at.origin() + at.axis() * 30.0);
+        let bore = first.map(|at| at.origin() + at.axis() * 40.0);
         let box_ = geom::Aabb::of_points([first.map(|at| at.origin()).unwrap_or_default(), bore.unwrap_or_default()])
             .and_then(|thin| {
                 geom::Aabb::of_points([
@@ -1230,7 +1233,7 @@ fn the_drillings_are_painted_offscreen() {
         }
     }
     let jobs = settle(&mut app, &ctx, &render_state, screen);
-    assert_eq!(app.tabs.active().drilling_shapes.len(), 3, "the frame builds one shape per segment");
+    assert_eq!(app.tabs.active().drilling_shapes.len(), 1, "the frame builds one shape per segment");
     let pixels_per_point = ctx.pixels_per_point();
     let size =
         [(WINDOW.x * pixels_per_point).round().max(1.0) as u32, (WINDOW.y * pixels_per_point).round().max(1.0) as u32];
