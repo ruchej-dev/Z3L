@@ -1264,8 +1264,9 @@ messages! {
     ToolMeasure = ["Measure", "Измерение"],
     ToolMeasureLength = ["Length", "Длина"],
     ToolDrill = ["Drill", "Сверление"],
-    // The drill's card and its inspector list (K10, ADR 0272). The two bores are named by where they
-    // land — the panel the axis enters first and the one behind it — never by a fastener's role.
+    // The drill's card and its inspector list (K10, ADR 0272). The two bores are named by their role
+    // — «основное» and «ответное» — and the derivation decides which panel each one lands in (U131,
+    // ADR 0274).
     DrillingNearBore = ["Response bore", "Ответное отверстие"],
     DrillingFarBore = ["Main bore", "Основное отверстие"],
     DrillingNearDiameter = ["Response bore Ø", "Ответное Ø"],
@@ -1276,6 +1277,7 @@ messages! {
     BoreBlind = ["Blind", "Глухое"],
     BoreThrough = ["Through", "Сквозное"],
     DrillingHint = ["Click the hole's centre, then a point along its axis", "Укажите центр отверстия, затем точку на его оси"],
+    DrillingNeedsLine = ["Select a drilling line, or draw one first", "Выберите линию сверловки или нарисуйте её"],
     DrillingNeedTwoPoints = ["A drilling needs a start and a point along its axis", "Сверловке нужны начало и точка на её оси"],
     DrillingNoBore = ["The drilling has no bore to make", "У сверловки нет ни одного отверстия"],
     DrillingUnusable = ["These numbers make no bore", "С этими числами отверстия не получится"],

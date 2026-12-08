@@ -9370,6 +9370,55 @@ fn a_drilling_of_the_scene_draws_a_cylinder_for_each_bore_the_derivation_answers
 }
 
 #[test]
+fn a_click_on_the_line_picks_it_and_the_placement_command_moves_it() {
+    // U131: a drilling draws no body, so the line's own projection is what a click picks. Once it is
+    // selected it is a node like any other: the ordinary placement command moves the line, and the
+    // picture and the derived holes follow it.
+    let mut harness = Harness::with_session("drill-pick", crate::scene_build::confirmat_session());
+    harness.settle();
+    // The tree selects a node when the tab opens; the click below is what must select the line.
+    harness.app.tabs.active_mut().editor.select_node(None);
+    harness.settle();
+    let line = {
+        let document = harness.app.tabs.active();
+        assert!(document.editor.selected_nodes().is_empty(), "nothing is selected to begin with");
+        let shape = document.drilling_shapes.first().expect("the scene draws its line");
+        let start = shape.placement.translation() + shape.placement.rotation() * geom::DVec3::Z * 15.0;
+        let at = gizmo_math::screen_point(harness.camera(), harness.scene(), start).expect("the line is on screen");
+        let line = shape.id;
+        harness.click(at, egui::PointerButton::Primary);
+        line
+    };
+    harness.settle();
+    assert_eq!(harness.selected(), vec![line], "a click on the line selects the line, not the post behind it");
+
+    let before = harness.revision();
+    let placement = harness.app.tabs.active().session.project().world_placement(line).expect("a world frame");
+    let moved = model::Placement::new(placement.translation() + geom::DVec3::new(40.0, 0.0, 0.0), placement.rotation())
+        .expect("a rigid frame");
+    let params = engine::NodePlacementSetMany {
+        placements: vec![engine::NodePlacement { node: line, placement: moved }],
+        unmeasured: true,
+    };
+    harness
+        .app
+        .tabs
+        .active_mut()
+        .session
+        .dispatch(engine::node_cmds::NODE_PLACEMENT_SET_MANY_ID, &serde_json::to_value(params).expect("params"))
+        .expect("the placement command moves the line");
+    assert_eq!(harness.revision(), before.checked_next().expect("a revision"), "one undo entry");
+    harness.settle();
+    let document = harness.app.tabs.active();
+    assert_eq!(document.session.project().world_placement(line), Some(moved), "the line moved");
+    let shape = document.drilling_shapes.first().expect("the picture follows the line");
+    assert!(
+        shape.placement.translation().abs_diff_eq(moved.translation(), 1.0e-9),
+        "the overlay is drawn where the document puts the line"
+    );
+}
+
+#[test]
 fn the_by_points_card_offers_the_class_and_the_rings_finish_and_commits_one_board() {
     // U126: the class is chosen on the card before the first click, the ring's finish appears once
     // the ring holds enough points, and one finish is one `panel.create`.

@@ -1,6 +1,6 @@
 # 0272. A drilling is a segment in the document, and its bores are named by where they land
 
-- Status: Accepted; governs `crates/model/src/drilling.rs`,
+- Status: Accepted; the bores' naming is superseded by 0274; governs `crates/model/src/drilling.rs`,
   `crates/model/src/project/drilling_cmds.rs`, `crates/model/src/panel/hole.rs` and
   `docs/domain/technology.md` §4
 - Date: 2026-12-08

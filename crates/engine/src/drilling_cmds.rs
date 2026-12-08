@@ -43,12 +43,14 @@ pub struct DrillingCreate {
     pub parent: Id,
     /// User-visible name; it must contain a non-whitespace character.
     pub name: String,
-    /// The segment's frame: its origin is the mouth of the near bore and its `+Z` is the axis.
+    /// The segment's frame: its origin is the start both bores are measured from and its `+Z` is the
+    /// axis.
     pub placement: Placement,
-    /// The bore the first panel the axis crosses receives, when it is wanted.
+    /// The response bore: the first panel behind the start receives it, when it is wanted.
     #[serde(default)]
     pub near: Option<Bore>,
-    /// The bore the second panel the axis crosses receives, when it is wanted.
+    /// The main bore: the first panel the axis meets ahead of the start receives it, when it is
+    /// wanted.
     #[serde(default)]
     pub far: Option<Bore>,
     /// How long the line is drawn, in millimetres from the position point.
@@ -118,9 +120,9 @@ pub const DRILLING_REPLACE_LABEL: Message = Message::CmdReplaceDrilling;
 pub struct DrillingReplace {
     /// The segment the author edits.
     pub segment: Id,
-    /// Its frame: the origin is the mouth of the near bore and `+Z` is the axis.
+    /// Its frame: the origin is the start both bores are measured from and `+Z` is the axis.
     pub placement: Placement,
-    /// The bore the first panel the axis crosses receives, when it is wanted.
+    /// The response bore: the first panel behind the start receives it, when it is wanted.
     #[serde(default)]
     pub near: Option<Bore>,
     /// The bore the second panel the axis crosses receives, when it is wanted.
@@ -439,10 +441,11 @@ impl DrilledHole {
 /// The holes one segment produces, in the order its axis crosses the panels.
 ///
 /// This is what the inspector lists after a segment exists, and it comes from the same derivation the
-/// panel receives ([`Project::holes`]), so the list and the geometry cannot disagree: the first panel
-/// the axis reaches carries the near bore and the second one the far bore, exactly as the command
-/// measured them. A segment whose panels have moved away since answers fewer rows or none; that is a
-/// document the person edited, not an error.
+/// panel receives ([`Project::holes`]), so the list and the geometry cannot disagree: the main bore
+/// runs forward into the first panel the axis meets and the response backwards into the first panel
+/// behind the start, exactly as the command measured them, and the list prints the main one first as
+/// a shop reads a card. A segment whose panels have moved away since answers fewer rows or none; that
+/// is a document the person edited, not an error.
 pub fn drilled_holes(project: &Project, catalogue: &Catalogue, segment: Id) -> Vec<DrilledHole> {
     let Some(at) = project.drillings().into_iter().find(|at| at.id() == segment) else {
         return Vec::new();

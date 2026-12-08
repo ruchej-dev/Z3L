@@ -28,8 +28,10 @@ already says what happened; history before this file is `git log --oneline`.
   runs forward along the line into the panel the line points at, and the **response** bore runs
   backwards from the same start into the panel behind, so a confirmat's Ø5 goes into the end of the
   post and its Ø7 back through the face of the board the head stands on. A line also **exists without
-  drilling**: «Удалить сверловку» takes the machining away and leaves every line standing, and
-  «Сверлить» puts it back — one undo entry each (U131).
+  drilling**: **«Сверлить»** and **«Удалить сверловку»** sit in the ribbon's machining group beside the
+  drill, act on the selected lines or — with nothing selected — on every line of the open product,
+  take the machining away and leave every line standing, and put it back — one undo entry each (U131,
+  ADR 0274).
 
 - A drilling is drawn: its axis from the position point and a **cylinder for each bore**, as wide and
   as deep as the card says, so a hole is seen where it was placed — the near bore in the panel the

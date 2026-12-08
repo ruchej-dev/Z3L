@@ -97,7 +97,7 @@ pub struct Blank {
     /// The bore the panel the axis enters first receives, when the blank drills one.
     #[serde(default)]
     pub near: Option<BlankBore>,
-    /// The bore the panel behind the first receives, when the blank drills one.
+    /// The bore the panel ahead of the line's start receives, when the blank drills one.
     #[serde(default)]
     pub far: Option<BlankBore>,
 }
@@ -169,7 +169,7 @@ impl Blank {
         self.near
     }
 
-    /// The bore the panel behind the first receives, when the blank drills one.
+    /// The bore the panel ahead of the line's start receives, when the blank drills one.
     pub const fn far(&self) -> Option<BlankBore> {
         self.far
     }

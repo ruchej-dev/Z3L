@@ -4,10 +4,11 @@
 //! the axis crosses derives its own hole from them ([`Project::holes`]). Two things follow from that
 //! and shape this module.
 //!
-//! **The bores name their place, not their role.** The near bore belongs to the panel the axis enters
-//! first and the far one to the panel it leaves that panel for, so the panels are found by the axis
-//! itself: their world boxes are ordered along it, and a panel that is neither first nor second
-//! receives nothing (ADR 0272).
+//! **The bores name their role, and each is measured on its own ray.** The **main** bore (the file's
+//! `far` field) runs forward along the line and takes the first panel the axis meets; the
+//! **response** bore (`near`) runs backwards from the same start into the first panel behind it. The
+//! panels are found by their world boxes ordered along each ray, so a panel that is not the first in
+//! either direction receives nothing (ADR 0272, ADR 0274).
 //!
 //! **A blind depth is measured from the material, not from the mouth.** The segment's origin is the
 //! position point — the place a person clicked, which may stand in the air above a board — so a blind
@@ -161,8 +162,8 @@ impl Project {
     /// `lines` are the drilling lines other documents bring into this one: an instance's model
     /// drills the panels of the scene it was placed in, and the resolver hands its lines over in the
     /// host's frame (O39). They are paired with the panels exactly as the document's own segments
-    /// are — the first panel the axis crosses receives the near bore and the second the far one — so
-    /// a model's line and an authored one cannot disagree about which board gets which bore.
+    /// are — the main bore ahead of the start, the response behind it — so a model's line and an
+    /// authored one cannot disagree about which board gets which bore.
     pub fn holes_with(
         &self,
         panel: Id,
@@ -343,7 +344,7 @@ impl DrillingAt {
         self.id
     }
 
-    /// The position point in world millimetres: the mouth of the near bore.
+    /// The start in world millimetres: the point both bores are measured from.
     pub const fn origin(self) -> DVec3 {
         self.origin
     }
@@ -353,12 +354,12 @@ impl DrillingAt {
         self.axis
     }
 
-    /// The bore the first panel the axis crosses receives.
+    /// The response bore: the first panel behind the start receives it.
     pub const fn near(self) -> Option<Bore> {
         self.near
     }
 
-    /// The bore the second panel the axis crosses receives.
+    /// The main bore: the first panel the axis meets ahead of the start receives it.
     pub const fn far(self) -> Option<Bore> {
         self.far
     }
@@ -603,7 +604,7 @@ mod tests {
     }
 
     #[test]
-    fn a_segment_drills_the_near_panel_and_the_one_behind_it() {
+    fn a_line_drills_its_main_bore_ahead_and_its_response_behind() {
         let (mut project, shelf, cover) = stacked();
         let root = project.root().id();
         let near = Bore::new(millimetres(8), BoreDepth::Blind(millimetres(10))).expect("a blind bore");
@@ -620,7 +621,7 @@ mod tests {
 
         let geometry = project.panel(shelf).expect("shelf").geometry_with_fallbacks().expect("geometry");
         let holes = project.holes(shelf, &geometry).expect("the shelf's holes");
-        assert_eq!(holes.holes().len(), 1, "the shelf gets the near bore and nothing else");
+        assert_eq!(holes.holes().len(), 1, "the shelf behind the start gets the response bore and nothing else");
         let hole = holes.holes()[0];
         assert_eq!(hole.diameter(), millimetres(8));
         assert_eq!(hole.depth(), millimetres(10), "a blind bore stops where the author said");
@@ -628,11 +629,35 @@ mod tests {
 
         let geometry = project.panel(cover).expect("cover").geometry_with_fallbacks().expect("geometry");
         let holes = project.holes(cover, &geometry).expect("the cover's holes");
-        assert_eq!(holes.holes().len(), 1, "the cover gets the far bore and nothing else");
+        assert_eq!(holes.holes().len(), 1, "the cover ahead of the start gets the main bore and nothing else");
         let hole = holes.holes()[0];
         assert_eq!(hole.diameter(), millimetres(5));
         assert_eq!(hole.depth(), millimetres(18), "a through bore takes the panel it crosses");
         assert!(hole.is_through());
+    }
+
+    #[test]
+    fn the_main_bore_lands_ahead_whichever_way_the_line_points() {
+        // The owner's rule (U131): the start is the point both bores are measured from, the main
+        // bore runs forward along the line and the response backwards. A line drawn into the shelf
+        // therefore drills the shelf with its main bore, and the same joint drawn the other way
+        // keeps the roles with the arrow instead of with the order the panels happen to sit in.
+        use std::f64::consts::PI;
+        let (mut project, shelf, cover) = stacked();
+        let root = project.root().id();
+        let response = Bore::new(millimetres(8), BoreDepth::Blind(millimetres(10))).expect("a blind bore");
+        let main = Bore::through(millimetres(5)).expect("a through bore");
+        let down = Placement::new(DVec3::new(100.0, 100.0, 17.0), geom::DQuat::from_rotation_x(PI)).expect("a line");
+        let id = project
+            .add_drilling(
+                root,
+                "Down",
+                down,
+                DrillingSpec::new(Some(response), Some(main), millimetres(30), true).expect("a line spec"),
+            )
+            .expect("a segment");
+        assert_eq!(only_hole(&project, shelf, id), (5, 16, true), "the main bore runs down into the shelf");
+        assert_eq!(only_hole(&project, cover, id), (8, 10, false), "the response bore runs up into the cover");
     }
 
     #[test]
@@ -689,7 +714,7 @@ mod tests {
         assert_eq!(only_hole(&project, shelf, id), (8, 10, false));
         let body = project.panel(cover).expect("cover");
         let geometry = body.geometry_with_fallbacks().expect("geometry");
-        assert!(project.holes(cover, &geometry).expect("the cover's holes").is_empty(), "no far bore is wanted");
+        assert!(project.holes(cover, &geometry).expect("the cover's holes").is_empty(), "no main bore is wanted");
     }
 
     #[test]

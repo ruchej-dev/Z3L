@@ -652,21 +652,22 @@ pub const ROWS: &[Row] = &[
     },
     // K3's two buttons of the common panel: «Сверлить» applies the machining of the lines a person
     // selected — or of the whole open piece when nothing is selected — and «Удалить сверловку» takes
-    // it away and leaves every line standing (U131). Their place is the ribbon's machining group and
-    // is not drawn yet, so the API is their only home until it is (`plan/debt.md` `[ui]`).
+    // it away and leaves every line standing (U131). They sit in the ribbon's machining group beside
+    // the drill that authors a line. The apply borrows the drill's own drawing because it is the same
+    // act; the remove carries a struck one, so the pair reads as a switch (ADR 0274).
     Row {
         id: "drilling.apply",
         label: Message::CmdApplyDrilling,
-        places: &[Place::Api],
+        places: &[Place::Ribbon],
         applies: Applies::Always,
-        icon: None,
+        icon: Some(crate::icons::scene::DRILL),
     },
     Row {
         id: "drilling.remove",
         label: Message::CmdRemoveDrilling,
-        places: &[Place::Api],
+        places: &[Place::Ribbon],
         applies: Applies::Always,
-        icon: None,
+        icon: Some(crate::icons::scene::DRILL_OFF),
     },
     // The factory's blank on the same card: one click writes the preset's numbers, its through flags
     // and the label it came from, as one undo entry (O38).
@@ -1143,13 +1144,20 @@ mod tests {
     }
 
     #[test]
-    fn an_icon_belongs_to_one_row() {
-        let mut icons = BTreeMap::new();
+    fn one_drawing_is_shared_only_by_the_pair_this_test_names() {
+        // ADR 0117: one icon file shared by two related actions is reported for review, not refused.
+        // The tree has one such pair — the drill — because the cell that authors a line and the
+        // button that applies the machining of authored lines are the same act (U131). A second
+        // sharing is a new decision, and this test is where it is declared.
+        let mut icons: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
         for row in ROWS {
             if let Some(icon) = row.icon {
-                assert!(icons.insert(icon.uri(), row.id).is_none(), "one drawing names two commands");
+                icons.entry(icon.uri()).or_default().push(row.id);
             }
         }
+        let shared: BTreeMap<&str, Vec<&str>> = icons.into_iter().filter(|(_, rows)| rows.len() > 1).collect();
+        let expected = BTreeMap::from([("bytes://icons/scene/drill.svg", vec!["drilling.create", "drilling.apply"])]);
+        assert_eq!(shared, expected, "a drawing shared by commands the review has not named");
     }
 
     #[test]

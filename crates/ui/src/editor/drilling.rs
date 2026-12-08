@@ -11,7 +11,7 @@
 //!
 //! Changes when: the drill gesture gains a method, a refusal or a second command.
 
-use engine::{DRILLING_CREATE_ID, DrillingCreate, Session};
+use engine::{DRILLING_APPLY_ID, DRILLING_CREATE_ID, DRILLING_REMOVE_ID, DrillingCreate, DrillingDrill, Session};
 use model::{Id, Placement};
 use text::{Lang, Message};
 use units::Length;
@@ -78,6 +78,41 @@ impl Editor {
         self.select_created(created);
         self.drilling = None;
         created.ok_or_else(|| "the drilling command created no node".to_owned())
+    }
+
+    /// Applies or removes the machining of the drilling lines the common panel's button acts on.
+    ///
+    /// K3 puts «Сверлить» and «Удалить сверловку» on its common panel and drills the whole product
+    /// («Сверловка изделия»); ours acts on the selection when there is one and on every line of the
+    /// open product when there is none, so a line left from an experiment is not drilled by a press
+    /// nobody aimed at it (U131). The lines stand through both, and each press is one undo entry.
+    pub(super) fn drill_lines(&mut self, session: &mut Session, apply: bool) -> Result<(), String> {
+        let segments = self.drilling_targets(session);
+        let params = json(&DrillingDrill { segments })?;
+        let id = if apply { DRILLING_APPLY_ID } else { DRILLING_REMOVE_ID };
+        dispatch(session, id, &params)?;
+        Ok(())
+    }
+
+    /// The lines one press acts on: the selection's, or every line of the open product when nothing
+    /// is selected.
+    ///
+    /// The selection is handed over whole — a panel beside a line is the command's to skip — because
+    /// a person who picked two nodes asked about both. With nothing selected the piece is the product
+    /// the session has open, and the whole document when no product is; a line outside the open
+    /// product is not part of the piece the button names.
+    fn drilling_targets(&self, session: &Session) -> Vec<Id> {
+        let selected = self.selected_nodes();
+        if !selected.is_empty() {
+            return selected.to_vec();
+        }
+        let project = session.project();
+        let open = session.active_product();
+        project
+            .drilling_ids()
+            .into_iter()
+            .filter(|id| open.is_none_or(|product| project.product_of(*id) == Some(product)))
+            .collect()
     }
 
     /// The drafted frame in the container's own frame, which is the frame the document stores.

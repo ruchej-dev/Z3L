@@ -56,11 +56,11 @@ pub enum ToolParam {
     HighGap,
     /// How many parts a row holds, when the tool lays a row rather than one board (U125).
     Count,
-    /// The diameter of the bore the panel the axis enters first receives (K10).
+    /// The diameter of the response bore, which the panel behind the line's start receives (K10).
     NearDiameter,
     /// The blind depth of that bore; a through bore stores no number.
     NearDepth,
-    /// The diameter of the bore the panel behind the first receives (K10).
+    /// The diameter of the main bore, which the panel ahead of the line receives (K10).
     FarDiameter,
     /// The blind depth of the far bore.
     FarDepth,

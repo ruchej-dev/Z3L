@@ -120,6 +120,15 @@ pub enum ToolKind {
     BodyBoolean(ContourOp),
     /// Arms the ruler: two clicks measure a length and write nothing (ADR 0118).
     Measure,
+    /// Applies or removes the machining of the drilling lines a person picked, or of the whole open
+    /// product when nothing is selected: K3's two buttons of the common panel (U131).
+    ///
+    /// The line stands through both: removing takes the cylinders and the derived holes away and
+    /// leaves every line and its numbers for the next pass.
+    DrillingMachining {
+        /// Whether the press applies the machining; `false` removes it.
+        apply: bool,
+    },
 }
 
 /// One input method of a tool: what U67 draws as the tool's list.
@@ -1000,6 +1009,27 @@ const FURNITURE: [GroupSpec; 6] = [
                 method: None,
                 variants: &[],
             },
+            // K3's two buttons of the common panel sit beside the drill that authors a line: with a
+            // selection they act on its lines and with none on the whole open product, and each is
+            // one undo entry (U131, ADR 0274). «Сверлить» reuses the drill's own drawing because it
+            // is the same act; «Удалить сверловку» carries the struck one, so the pair reads as a
+            // switch and neither is mistaken for the other.
+            ToolSpec {
+                id: "furniture.machining.apply",
+                label: Message::CmdApplyDrilling,
+                icon: Some(icons::scene::DRILL),
+                run: Some(ToolKind::DrillingMachining { apply: true }),
+                method: None,
+                variants: &[],
+            },
+            ToolSpec {
+                id: "furniture.machining.remove",
+                label: Message::CmdRemoveDrilling,
+                icon: Some(icons::scene::DRILL_OFF),
+                run: Some(ToolKind::DrillingMachining { apply: false }),
+                method: None,
+                variants: &[],
+            },
             planned("furniture.machining.groove", Message::ToolGroove),
             planned("furniture.machining.edgeband", Message::ToolEdgeband),
             planned("furniture.machining.hinge-hole", Message::ToolHingeHole),
@@ -1429,7 +1459,9 @@ mod tests {
         assert_eq!(
             live("furniture"),
             [
+                "furniture.machining.apply",
                 "furniture.machining.drill",
+                "furniture.machining.remove",
                 "furniture.panels.contour",
                 "furniture.panels.panel",
                 "furniture.panels.points",
@@ -1699,6 +1731,8 @@ mod tests {
             ToolKind::DecorGrid,
             ToolKind::Measure,
             ToolKind::Drilling,
+            ToolKind::DrillingMachining { apply: true },
+            ToolKind::DrillingMachining { apply: false },
             ToolKind::ContourBoolean(engine::ContourOp::Union),
             ToolKind::ContourBoolean(engine::ContourOp::Subtract),
             ToolKind::ContourBoolean(engine::ContourOp::Intersect),
@@ -1764,8 +1798,8 @@ mod tests {
         // the three body booleans (W1).
         assert_eq!(tab("model").expect("model").columns(), 8);
         // The Products group's one cell, the Panels group's three live ones (U123, U126) and the
-        // machining group's drill (K10).
-        assert_eq!(tab("furniture").expect("furniture").columns(), 5);
+        // machining group's three: the drill and its two common-panel buttons (K10, U131).
+        assert_eq!(tab("furniture").expect("furniture").columns(), 7);
         assert_eq!(tab("scene").expect("scene").columns(), 3);
         // The View tab's four cells beside the groups are the projection pair and the two display
         // switches: the Snaps group of twelve cells is the second row.

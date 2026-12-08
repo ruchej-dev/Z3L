@@ -2,18 +2,19 @@
 //!
 //! K3 has no hole that stands alone. The maker draws a **segment** whose first point is the hole's
 //! centre and sets the drilling's numbers on it, and the axis is the segment's direction; the card
-//! holds two bores — one in the panel the axis reaches and one in the panel behind it — and a bore
-//! whose length is left out takes the crossed panel's own thickness
-//! (`docs/domain/k3-file.md` › Drilling as K3 authors it, ADR 0272). This module is the document's
-//! value for one such segment, and it stores numbers and a frame only: the hole itself is derived
-//! (ADR 0150) and never written down.
+//! holds two bores — a **main** one and a **response** one — and a bore whose length is left out
+//! takes the crossed panel's own thickness (`docs/domain/k3-file.md` › Drilling as K3 authors it,
+//! ADR 0272, ADR 0274). This module is the document's value for one such segment, and it stores
+//! numbers and a frame only: the hole itself is derived (ADR 0150) and never written down.
 //!
-//! A [`DrillingSegment`] is a placed node. Its origin is the *position point* — the mouth of the
-//! first bore, K3's «начало линейки сверловки» — and its local `+Z` is the axis, so the axis needs
-//! no field of its own: a placement is the document's one way to store a rigid frame (ADR 0024,
-//! ADR 0272). The bores are named by where they land, never by the role a fastener gives them, so a
-//! card cannot disagree with the geometry: the **near** bore belongs to the panel the axis enters
-//! first, the **far** one to the panel it leaves that panel for.
+//! A [`DrillingSegment`] is a placed node. Its origin is the *position point* — the start both bores
+//! are measured from, K3's «начало линейки сверловки» — and its local `+Z` is the axis, so the axis
+//! needs no field of its own: a placement is the document's one way to store a rigid frame (ADR
+//! 0024, ADR 0272). The bores are named by their **role**, as a shop names them: the **main** bore
+//! (the `far` field of the file) runs forward along the line and takes the first panel the axis
+//! meets, and the **response** bore (the `near` field) runs backwards from the same start into the
+//! first panel behind it (ADR 0274). The arrow the maker draws is therefore the fact both the card
+//! and the derivation read, and neither can disagree with it.
 //!
 //! When the numbers came from one of the workshop's blanks, the segment keeps the blank's label
 //! beside them (O38): the numbers are what the shop drills, and the label is what a report can still
@@ -153,7 +154,7 @@ struct DrillingSegmentWire {
     /// The response bore: the panel the line starts in.
     #[serde(default)]
     near: Option<Bore>,
-    /// The main bore: the panel behind the first one the axis crosses.
+    /// The main bore: the first panel the axis meets ahead of the start.
     #[serde(default)]
     far: Option<Bore>,
     /// How long the line is drawn, in millimetres from the position point.
@@ -174,7 +175,7 @@ struct DrillingSegmentWire {
 pub struct DrillingSpec {
     /// The response bore: the panel the line starts in.
     pub near: Option<Bore>,
-    /// The main bore: the panel behind the first one the axis crosses.
+    /// The main bore: the first panel the axis meets ahead of the start.
     pub far: Option<Bore>,
     /// How long the line is drawn.
     pub length: Length,
@@ -282,18 +283,18 @@ impl DrillingSegment {
         self.pivot_local
     }
 
-    /// The **response** bore: the panel the line starts in receives it, when it is wanted.
+    /// The **response** bore: the first panel behind the start receives it, when it is wanted.
     ///
     /// The card says «Ответное»: a confirmat's Ø7 sits in the face of the board the head stands on,
-    /// and that board is the one the axis enters first.
+    /// and that board is the one behind the line's start.
     pub const fn near(&self) -> Option<Bore> {
         self.near
     }
 
-    /// The **main** bore: the panel behind the first one the axis crosses receives it.
+    /// The **main** bore: the first panel the axis meets ahead of the start receives it.
     ///
     /// The card says «Основное»: a confirmat's Ø5 runs into the end of the panel being attached, which
-    /// is the second panel the axis crosses (K10, ADR 0272).
+    /// stands ahead of the line's start along its axis (K10, ADR 0272, ADR 0274).
     pub const fn far(&self) -> Option<Bore> {
         self.far
     }

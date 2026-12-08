@@ -5598,6 +5598,10 @@ impl Document {
             // kind, and both are read per view when the frame is drawn (Y16).
             shadows: self.layout.active_shadows(),
             decor_grid: self.layout.active_decor_grid(),
+            // The shapes the frame holds are the lines a person can see, so they are the one cheap
+            // answer to "is there a line to drill": the picture is built on a rebuild, never on the
+            // ribbon's frame (U131).
+            lines_drawn: !self.drilling_shapes.is_empty(),
         };
         let mut outcome = None;
         // Whether the ruler or the niche owned the pointer before this frame, so a cell that armed

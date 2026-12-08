@@ -4,7 +4,7 @@ use super::*;
 
 use std::sync::Arc;
 
-use geom::{DMat4, DVec3, MeshData};
+use geom::{DMat4, DQuat, DVec3, MeshData};
 use scene::{Camera, Drawable, SceneFrame};
 
 use crate::toolbars::{RibbonView, RibbonViewAction};
@@ -19,8 +19,9 @@ use crate::toolbars::{ToolAction, spec};
 use engine::{PanelCreate, PrimitiveKind, Session};
 use model::Contour;
 use model::{
-    ClassCode, Container, Cutout, CutoutDepth, CutoutShape, DEFAULT_BANDS, DEFAULT_SEGMENTS, Envelope, EulerAngles,
-    FaceSide, FillMode, Geometry, MachiningAnchor, MachiningParams, Panel, PivotLocal, Placement, Sight,
+    Bore, BoreDepth, ClassCode, Container, Cutout, CutoutDepth, CutoutShape, DEFAULT_BANDS, DEFAULT_SEGMENTS,
+    DrillingSpec, Envelope, EulerAngles, FaceSide, FillMode, Geometry, MachiningAnchor, MachiningParams, Panel,
+    PanelNominalSize, PivotLocal, Placement, Sight,
 };
 use model::{Path, PathCorner, Project};
 use testkit::{cube_mesh, millimetres, open_path, sample_catalog, sample_panel_thickness, sample_project};
@@ -1835,6 +1836,7 @@ fn the_ribbon_marks_the_tool_that_owns_the_next_click() {
         snap_mode: model::SnapMode::default(),
         shadows: true,
         decor_grid: false,
+        lines_drawn: false,
     };
 
     let mut fill = None;
@@ -1884,6 +1886,69 @@ fn the_ribbon_returns_the_view_action_it_was_asked_for() {
     assert!(!editor.ribbon_open());
     assert!(editor.set_ribbon_open(true), "the body opens again");
     assert!(editor.ribbon_open());
+}
+
+#[test]
+fn the_common_panels_buttons_drill_the_lines_in_scope_and_leave_them() {
+    // U131: a line is authored with its machining off; «Сверлить» applies it to the whole open piece
+    // and «Удалить сверловку» takes it away from the selected line, one undo entry each, and the
+    // line and its numbers stand through both.
+    let (project, line, shelf) = stacked_boards_with_a_line(false);
+    let mut session = Session::with_directory(project, sample_catalog());
+    let mut editor = Editor::new();
+    let holes = |session: &Session| session.panel_holes(shelf).expect("the shelf's holes").holes().len();
+    assert_eq!(holes(&session), 0, "a line authored with its machining off drills nothing");
+    assert!(!session.project().drilling(line).expect("the line").drilled(), "and says so");
+
+    // Nothing is selected, so the press acts on every line of the open piece.
+    let before = session.project().revision();
+    editor
+        .apply_ribbon_actions(&mut session, vec![ToolAction::DrillingMachining { apply: true }], crate::Lang::En)
+        .expect("the piece's line is drilled");
+    assert!(session.project().drilling(line).expect("the line").drilled());
+    assert_eq!(holes(&session), 1, "the panel receives its hole");
+    assert_eq!(session.project().revision(), before.checked_next().expect("a revision"), "one undo entry");
+
+    // With the line selected the press acts on the selection.
+    editor.select_node(Some(line));
+    let before = session.project().revision();
+    editor
+        .apply_ribbon_actions(&mut session, vec![ToolAction::DrillingMachining { apply: false }], crate::Lang::En)
+        .expect("the selected line's machining is removed");
+    assert!(!session.project().drilling(line).expect("the line").drilled());
+    assert_eq!(holes(&session), 0, "and the hole goes with it");
+    assert_eq!(session.project().revision(), before.checked_next().expect("a revision"), "one entry");
+    assert_eq!(
+        session.project().drilling(line).expect("the line").far().map(|bore| bore.diameter()),
+        Some(millimetres(5)),
+        "the line keeps its numbers for the next pass"
+    );
+}
+
+/// Two boards a millimetre apart with one drilling line standing in the gap.
+///
+/// The main bore runs forward into the upper board and the response backwards into the lower one:
+/// the joint `scene_build::confirmat_session` builds, with the numbers a confirmat uses (U131).
+fn stacked_boards_with_a_line(drilled: bool) -> (Project, Id, Id) {
+    let size = PanelNominalSize::new(millimetres(700), millimetres(500)).expect("a size");
+    let shelf = Panel::new(Id::new(2).expect("id"), "Shelf", size, None, millimetres(16), Placement::IDENTITY)
+        .expect("a shelf");
+    let cover_at = Placement::new(DVec3::new(0.0, 0.0, 18.0), DQuat::IDENTITY).expect("a placed cover");
+    let cover = Panel::new(Id::new(5).expect("id"), "Cover", size, None, millimetres(18), cover_at).expect("a cover");
+    let root = Container::new(Id::new(1).expect("id"), "Root", Placement::IDENTITY, vec![shelf.into(), cover.into()]);
+    let mut project = Project::new(root).expect("a project");
+    let mouth = Placement::new(DVec3::new(100.0, 100.0, 17.0), DQuat::IDENTITY).expect("a line");
+    let response = Bore::new(millimetres(8), BoreDepth::Blind(millimetres(10))).expect("a response bore");
+    let main = Bore::through(millimetres(5)).expect("a main bore");
+    let line = project
+        .add_drilling(
+            Id::new(1).expect("id"),
+            "Line",
+            mouth,
+            DrillingSpec::new(Some(response), Some(main), millimetres(30), drilled).expect("a line spec"),
+        )
+        .expect("a line");
+    (project, line, Id::new(2).expect("the shelf"))
 }
 
 /// Counts the painted rects filled with `fill`, the selection fill of a pressed button.

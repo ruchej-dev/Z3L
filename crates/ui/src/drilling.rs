@@ -1,11 +1,12 @@
 //! The drill a maker places by hand: two clicks name the mouth and the axis, and the card names the
 //! bores.
 //!
-//! A drilling is authored the way K3 authors one (ADR 0272): a segment whose first point is the
-//! hole's centre, whose direction is the axis, and whose card holds two bores — one in the panel the
-//! axis enters and one in the panel behind it. This module is the gesture before the command: the two
-//! snapped points, the numbers the card holds, and what they name once both clicks have landed. It
-//! writes nothing; `Editor::commit_drilling` is the one command that stores the segment.
+//! A drilling is authored the way K3 authors one (ADR 0272, ADR 0274): a segment whose first point is
+//! the start both bores are measured from, whose direction is the axis, and whose card holds two
+//! bores — the **main** one, which runs forward along the line, and the **response** one, which runs
+//! backwards from the same start. This module is the gesture before the command: the two snapped
+//! points, the numbers the card holds, and what they name once both clicks have landed. It writes
+//! nothing; `Editor::commit_drilling` is the one command that stores the segment.
 //!
 //! The numbers start as K3's own card does — a five millimetre bore that leaves the material it meets,
 //! and no second bore — so the shortest useful hole is one click pair and no typing. A bore switched

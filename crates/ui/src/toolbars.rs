@@ -162,6 +162,12 @@ pub enum ToolAction {
     ContourBoolean(ContourOp),
     /// Arms one body boolean over the selected body, or drops it when it is already armed (W1).
     BodyBoolean(ContourOp),
+    /// Applies or removes the machining of the drilling lines in scope: K3's two buttons of the
+    /// common panel (U131).
+    DrillingMachining {
+        /// Whether the press applies the machining; `false` removes it and leaves the lines.
+        apply: bool,
+    },
 }
 
 /// Every drawing tool a key starts, in shortcut order: the draw group then the shapes.
@@ -383,6 +389,9 @@ pub struct RibbonView {
     pub shadows: bool,
     /// The active view draws a decorated board's tiling grid (Y16).
     pub decor_grid: bool,
+    /// Whether any drilling line is drawn: the line is the only picture a drilling has, so this is
+    /// what lets the common panel's two buttons offer the whole open product (U131).
+    pub lines_drawn: bool,
 }
 
 /// What one ribbon click asked the shell's view to do.
@@ -459,6 +468,12 @@ pub struct RibbonContext {
     pub selected_body: bool,
     /// The tool that owns the next click.
     pub active: Option<ToolActivity>,
+    /// Whether a drilling line is among the selected nodes, which is what `drilling.apply` and
+    /// `drilling.remove` act on when there is a selection at all (U131).
+    pub line_selected: bool,
+    /// Whether any drilling line is drawn; with nothing selected the two buttons act on the whole
+    /// open product, and this is what says one is there (U131).
+    pub lines_drawn: bool,
     /// The view is perspective rather than orthographic.
     pub perspective: bool,
     /// Whether the viewport owns its projection; an authored camera pins it.
@@ -927,6 +942,9 @@ mod tests {
             selected_drawing: false,
             selected_body: false,
             active: None,
+            line_selected: false,
+            // A line is drawn, so the common panel's two buttons can run: they need a line in scope.
+            lines_drawn: true,
             perspective: true,
             owns_view: true,
             snaps: model::SnapKinds::ALL,
@@ -1082,12 +1100,14 @@ mod tests {
             (
                 "furniture",
                 &[
+                    "Apply drilling",
                     // The drill's hint says what the two clicks do, in the domain's words (K10).
                     "Click the hole's centre, then a point along its axis",
                     "Panel by points: Three points",
                     "Panel from contour: click the outline, then close the ring",
                     "Panel: Rectangle",
                     "Product frame",
+                    "Remove drilling",
                 ],
             ),
             ("scene", &["Assembly", "Camera", "Light"]),
@@ -1822,6 +1842,54 @@ mod tests {
         context.shadows = false;
         let off = ready(ToolKind::Shadows, tool("view.display.shadows"), &state, context, Lang::En);
         assert!(!off.armed, "a shadow that is off draws quiet");
+    }
+
+    #[test]
+    fn the_common_panels_two_drilling_buttons_follow_the_lines_in_scope() {
+        // U131: «Сверлить» and «Удалить сверловку» act on the lines of the selection and, with
+        // nothing selected, on the whole open product. A press with no line in scope is a dead
+        // button, so the cell says what is missing instead of dispatching an empty walk.
+        let state = Toolbars::new();
+        let apply = tool("furniture.machining.apply");
+        let remove = tool("furniture.machining.remove");
+        assert_eq!(apply.icon, Some(icons::scene::DRILL), "the apply borrows the drill's own drawing");
+        assert_eq!(remove.icon, Some(icons::scene::DRILL_OFF), "the remove carries the struck one");
+
+        let idle = RibbonContext { lines_drawn: false, ..full_context() };
+        for (kind, cell) in [
+            (ToolKind::DrillingMachining { apply: true }, apply),
+            (ToolKind::DrillingMachining { apply: false }, remove),
+        ] {
+            let off = ready(kind, cell, &state, idle, Lang::En);
+            assert!(!off.enabled, "no line and no selection leaves the cell off");
+            assert_eq!(off.action, None, "and a press asks for nothing");
+            assert_eq!(off.hint, Message::DrillingNeedsLine.text(Lang::En), "the hint says what a press would need");
+        }
+
+        // A drawn line and nothing selected: both act on the whole piece.
+        let piece = RibbonContext { lines_drawn: true, ..idle };
+        assert_eq!(
+            ready(ToolKind::DrillingMachining { apply: true }, apply, &state, piece, Lang::En).action,
+            Some(ToolAction::DrillingMachining { apply: true })
+        );
+        assert_eq!(
+            ready(ToolKind::DrillingMachining { apply: false }, remove, &state, piece, Lang::En).action,
+            Some(ToolAction::DrillingMachining { apply: false })
+        );
+
+        // A selected panel is a selection with no line in it, and a line beside it is the line the
+        // press acts on.
+        let panel = RibbonContext { selected: Some(Id::new(2).expect("an id")), ..piece };
+        assert!(!ready(ToolKind::DrillingMachining { apply: true }, apply, &state, panel, Lang::En).enabled);
+        let line = RibbonContext { line_selected: true, ..panel };
+        assert!(ready(ToolKind::DrillingMachining { apply: true }, apply, &state, line, Lang::En).enabled);
+
+        // Both cells are drawn in the machining group of the Furniture tab.
+        let mut state = Toolbars::new();
+        state.set_tab(tab("furniture"));
+        let (_, labels, _) = draw(&mut state, piece);
+        assert!(labels.iter().any(|label| label == Message::CmdApplyDrilling.text(Lang::En)), "{labels:?}");
+        assert!(labels.iter().any(|label| label == Message::CmdRemoveDrilling.text(Lang::En)), "{labels:?}");
     }
 
     #[test]

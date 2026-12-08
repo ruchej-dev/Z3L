@@ -484,17 +484,6 @@ pub enum CommandError {
         /// Which of the two bores: the main one runs forward and the response backwards.
         bore: &'static str,
     },
-    /// A drilling names a bore for the panel behind the one the axis enters, and there is none.
-    #[error(
-        "`{command}`: the drilling \"{name}\" has a far bore, but the axis leaves no second panel behind the \
-         one it enters, so that bore would drill nothing"
-    )]
-    NoPanelBehindTheFirst {
-        /// The stable command id.
-        command: &'static str,
-        /// The segment's name, as the person gave it.
-        name: String,
-    },
     /// The workshop's standards hold no blank under the label a command was handed.
     #[error("`{command}`: this workshop's standards hold no blank called \"{blank}\"")]
     UnknownBlank {
