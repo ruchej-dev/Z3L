@@ -600,6 +600,22 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Done
 
+- `[x]` **X151** the fastener picker lists the whole directory instead of the fasteners
+  Why: The owner's report, 2026-12-09: «Почему список выбора крепежа не фильтрует по типам? там
+   всё в куче.» The fastener row's picker lists Catalogue::items(), the whole directory —
+   boards, edges, tools and fasteners together — because its comment still says a fastener has
+   no class to filter by. The directory has carried a fastener kind since the catalogue work
+   (the starter's records are kind fastener, and the recipe package's confirmat and dowel are),
+   so the picker can offer the fasteners and nothing of another kind.
+  Shape: The picker offers the records of the kind the row already names, and while the row
+   still holds its placeholder it offers the directory kind whose slug is fastener. A record
+   the directory no longer carries keeps its id as the current choice and the sentence that
+   says so, as a milling's cutter does. A directory that declares no fastener kind offers
+   nothing and the row says why.
+  Done: A test asserts the picker's choices are all of the fastener kind and that the starter's
+   dowel is among them while no board, edge or tool is; cargo xtask ci is green.
+  `files: crates/ui/src/machining/fasten.rs,crates/text/src/messages.rs` — `f69277f`
+
 - `[x]` **X150** a fastener line is refused by the panel's class, though any panel may take one
   Why: The owner's report, 2026-12-09: «на панель не могу крепёж поставить? пишет Класс не
    допускает линию крепёжа... на стекло тоже можно поставить крепёж, тот же полкодержатель.
