@@ -44,6 +44,13 @@ a folder elsewhere (`K3_WIKI_PATH` and `--path` still point the command at anoth
 still rules: study the behaviour and the look, cite the page in `plan/notes/<ID>.md`, and copy none
 of it into the program, its data files, its tests or its interface text.
 
+**The nomenclature base is the second corpus.** Where the wiki answers "what is a groove", the
+workshop's SQL library answers "what facts does a workshop keep about what it buys", and its 54
+tables are a checklist prose does not give — a size, a grade, a supplier's article, a price that
+varies by length. It is attached from a **copy** in a throwaway container and read read-only;
+`docs/research/k3/NOMENCLATURE_DB.md` is the runbook and its §3 is the rule for when the base is worth
+opening, which is never for our own schema (§4.9). §4.6 rules over what may leave it.
+
 **Writing the plan is a command too.** The agent changes `plan/BACKLOG.md`, `plan/STATUS.md`,
 `plan/SESSION.md` and `plan/notes/<ID>.md` with `cargo xtask task add|start|set|step|note|close|
 reopen|take|defer|unstart|drop|phase` and `cargo xtask state set`, never with a text edit. The commands splice only the lines
@@ -524,6 +531,9 @@ line in the commit that closes the task after the merge.
   GPU boundary), and the ordered list of what to speed up next. Read it before optimising anything,
   and put a new number in it (and in `plan/debt.md` `[perf]`) when one lands.
 - `docs/domain/classes.md` — the semantic class registry: encoding, traits and lifecycle; `docs/domain/products.md` — the product, its authored envelope and the workspace rules; `docs/domain/order-export.md` — the published order-package contract other programs read.
+- `docs/research/k3/` — the prior art kept as evidence: the project file's measured grammar and the
+  nomenclature base's runbook, with the scripts that measured them. Never built, never shipped; the
+  document says what may be taken from each.
 - `plan/STATUS.md` — the `STATE` line, where the project stands and what comes next; rewritten at the end of every task, never appended to.
 - `plan/BACKLOG.md` — one entry per task with a stable id, its order, its labelled fields and a `files:` hint; the single list of what is done, in progress and next.
 - `plan/notes/<ID>.md` — the research note of one task: what a session measured, decided and ruled out. Printed by `cargo xtask task <ID>`, read by nothing else, and kept after the task lands.

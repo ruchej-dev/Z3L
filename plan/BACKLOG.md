@@ -536,6 +536,22 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    each version's layout is written down in `docs/domain/k3-file.md` §Versions with the numbers
    its tests check. `cargo xtask ci` is green.
   `files: crates/import/src,docs/domain/k3-file.md,crates/import/tests/fixtures/k3`
+- `[ ]` **O40** A bought system is one record, and its articles and prices are a variant matrix
+  Why: a drawer system is sold as one article per nominal length, box height and design and
+   priced per cell (owner, 2026-12-08), while the record holds one price (price.rs) and an
+   overlay row is keyed by an item alone (overlay.rs), so the only way to say it today is a
+   record per size — the shape the prior art's 599 assembly-unit records show the cost of
+   (docs/research/k3/NOMENCLATURE_DB.md §5)
+  Shape: an overlay row is keyed by the record and its axis values; a package declares axis
+   rows and a kind cites them; a record lists the axes it uses and carries no article and no
+   price; price, quotes and on_hand take the axes and a missing cell is a sentence naming the
+   axis; the starter ships the kind and a test builds a two-axis matrix in code
+  Done: a system with two axes resolves its part document at either value of each, a matrix
+   answers the article, the price and the stock of one cell, a cell the matrix does not hold is
+   a sentence naming the record, every axis value and the source, a record with axes that also
+   carries article or price is refused at load, and a record without axes answers the same
+   queries with the empty key
+  `files: crates/catalog/src/overlay.rs, crates/catalog/src/wire.rs, crates/catalog/src/property.rs, crates/catalog/src/view.rs, crates/catalog/src/starter.rs, crates/catalog/src/catalogue.rs, crates/catalog/src/import.rs, crates/catalog/src/select.rs, docs/domain/nomenclature.md`
 
 ## Done
 

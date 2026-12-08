@@ -85,6 +85,7 @@ complete; removing a package leaves items *absent*, which is a diagnostic and ne
 | `finish` | optional: the reportable finish (§7) |
 | `part` | optional: the part document (§8) |
 | `external` | zero or more `ExternalKey` rows (§5.3) |
+| `axes` | optional: the variant axes this record uses, with the values it is offered in (§11.1); a record with none is one article at one price |
 
 Rules:
 
@@ -95,6 +96,11 @@ Rules:
 - `article` is a reserved property slug — the maker's own code, searched and matched by an importer —
   and not a field; the reserved slugs are `thickness`, `width`, `length`, `color`, `sheet-length`,
   `sheet-width`, `kerf`, `diameter`, `cutting-length`, `point-angle`, `group`, `article` and `price`;
+  `depth`, `cut-multiple`, `material`, `layout-rule` and `default` are reserved the same way and are
+  the ones `view` and `select` read — one list, held by the loader, not three lists that drift;
+- **a record that declares axes carries neither `article` nor `price`** (§11.1): its article and its
+  price belong to a cell of the supplier's matrix, so the loader refuses a record that holds both and
+  names the property; a record without axes carries them as it always did;
 - an item's kind never changes under the same id; a record that becomes a different thing is a new item
   and the old one is archived;
 - a document that references an absent item keeps working from its fallback (§9.3), and the card
@@ -457,6 +463,52 @@ The number is the record's, because what a supplier sells in is the supplier's a
 of ours; a record that names none is bought at the length asked for, and the order package reads the
 multiple from the record and never from a constant (`ADR 0267`).
 
+### 11.1. A bought system and its variants
+
+A drawer, a hinge, a runner — a thing a supplier sells as a *system* — reaches the workshop as a
+matrix, not as a row per size: a commercial box system is one article per nominal length × box height
+× design, and each cell carries its own article number and its own price. Authoring those cells as
+records is the trap this section closes. The prior art did it and holds 599 assembly-unit records, of
+which 347 are one stamped model file each and only 27 carry a size property, because the size went
+into the name (`docs/research/k3/NOMENCLATURE_DB.md` §5; `ADR 0273`).
+
+**One record, one part document.** A system is one item of a kind that carries `Piece` and `Bought`.
+Its properties are the system's own facts — the heights it is offered in, its load class, its opening
+technology, the range of front thickness it takes, the narrowest cabinet it fits, and its purchase
+norm (a pair, a set). Its part document is **one** model whose parameters are the axes, so the drawer
+at 270 and the drawer at 500 are one document and two values.
+
+**An axis is a registry row, and its values are data.** A row declares `code`, `slug`, `label`, the
+ordered values it is offered in, and the quantity or type those values are (`§5.1`, `§5.4`): a nominal
+length is a `Length`, a box height is an ordered `Enum`, a design is an ordered `Enum`. The **kind**
+cites the axes its records may have; the **record** lists the axes it uses and the values it is
+offered in. A workshop adds a length by editing a row, never by adding a file.
+
+**The matrix is an overlay, and it is imported.** One row is
+`(item, axis values) → article, price, currency, date, source, on hand`, and it lives in the package's
+`overlays/` beside the quotes of `§11` — the same layer, the same source, the same date, the same
+"one import is one revision". The record keeps no second copy of any cell, and the row is matched to
+its record by the external key and the axis values, never by name.
+
+Rules:
+
+- a matrix row naming an axis value the registry does not declare, or an axis the record does not use,
+  is a load refusal naming the file, the row and the axis;
+- two rows of one source with one key are refused naming both;
+- a matrix for an absent record leaves the catalogue complete, exactly as any other overlay does;
+- **a missing cell is a sentence and never a number**: it names the record, every axis value and the
+  source (`TANDEMBOX antaro, terra, NL 500: no article in the price list`) — not a zero, not the
+  nearest cell, not a fallback to the record's own price, because the shop would buy the wrong thing
+  quietly;
+- **the axes may be absent in both directions**: a system offered in one length declares no axis for
+  it, and a workshop with no price list types one row and is done. A record without axes is today's
+  record — one article, one price — and nothing about it changes.
+
+**A scene stores the axes it chose, never the cell.** An instance names the record and the axis values
+as document data; the article and the price are resolved where the matrix is read. A supplier who
+renumbers a cell, or a price list a month newer than the scene, must move nothing a person did
+(`§13`), and the order package writes the article and the currency of the cell the scene resolved.
+
 ## 12. Packages
 
 A manifest declares `id`, `name`, `version`, `requires`, the part documents it carries and the rule
@@ -531,9 +583,8 @@ nomenclature/
   packages/<package>/items/*.json one record per file, stable order, diffable
   packages/<package>/parts/*.z3l  part documents
   packages/<package>/assets/      pictures, textures and macros a record names (§5.5)
-  packages/<package>/overlays/*.json prices and stock on hand, one source per file (§11)
+  packages/<package>/overlays/*.json quotes, stock on hand and variant matrices, one source per file (§11, §11.1)
   packages/<package>/rules/*.json rule tables
-  packages/<package>/overlays/*.json prices, stock on hand
   lock                            the writer's lock file
 ```
 
@@ -587,7 +638,11 @@ nomenclature/
 - `material(id) -> Option<MaterialRef>` — the render material the record names (§7), asked of every
   kind the same way; whether the library still carries that number is the consumer's question,
   because the catalogue never holds the library;
-- `price(id) -> Option<Price>`, `on_hand(id) -> Option<Count>`;
+- `price(id, axes) -> Option<Price>`, `on_hand(id, axes) -> Option<Count>`, `quotes(id, axes)` — the
+  cell a record's axes resolve to; a record without axes answers with the empty key, which is the same
+  query (§11.1);
+- `axes(id) -> Option<&[AxisUse]>` — the axes a record is offered in, so a card draws the switches it
+  actually has and a caller never guesses an axis;
 - `select(slot, anchor) -> Selection` (§10);
 - `resolve_instance(item) -> ResolvedPart` with the graph guards of §9.2.
 
@@ -606,7 +661,9 @@ is deeper than 16; a family code is unknown or a rank repeats; an external syste
 `Asset` path leaves its package or the package does not carry the file; a part document breaks its
 contract or its hash link; the dependency graph has a cycle; a rule table is incomplete or
 overlapping; a price has no usable currency; a render material is written as zero; a package `requires` a registry revision it cannot
-satisfy; the revision file is older than the newest file it names.
+satisfy; the revision file is older than the newest file it names; a record declares axes and carries
+`article` or `price`; an axis row repeats a value or a value of the wrong type; a matrix row names an
+axis the record does not use or a value the axis does not declare; two rows of one source carry one key.
 
 ## 17. Tests
 
@@ -641,6 +698,13 @@ satisfy; the revision file is older than the newest file it names.
 - a package export imports into a second catalogue unchanged, and a package that claims an existing id
   is refused;
 - a price batch writes one history entry and a price without a usable currency is refused;
+- a system declares two axes, its part document resolves at either value of each, and the scene keeps
+  the axis values it chose rather than an article;
+- a matrix answers the article, the price and the stock of one cell; a cell it does not hold is a
+  sentence naming the record, every axis value and the source, and a record with axes that also
+  carries `article` or `price` is refused at load;
+- a record with no axes answers the same three queries with the empty key and keeps its own price, so a
+  workshop that never imports a matrix is unaffected;
 - the catalogue never appears in a serialised scene, and no scene field stores a derived value.
 
 ## 18. Open questions
