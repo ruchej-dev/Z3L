@@ -25,8 +25,8 @@ use catalog::{
 };
 use geom::{DQuat, DVec3};
 use model::{
-    Constructive, Container, DrillingSpec, Extrude, Feature, Geometry, Id, ItemId, Path as ContourPath, Placement,
-    Primitive, Project,
+    Bore, BoreDepth, Constructive, Container, DrillingSpec, Extrude, Feature, Geometry, Id, ItemId,
+    Path as ContourPath, Placement, Primitive, Project,
 };
 use project::SceneFile;
 use units::Length;
@@ -158,31 +158,49 @@ fn cylinder(diameter_um: i64, height_um: i64) -> Geometry {
     Geometry::Primitive(Primitive::cone(radius, radius, um(height_um), 24).expect("a cylinder"))
 }
 
+/// The line a part document carries: the response bore backwards, the main one forwards, and the
+/// line's own length (U131).
+struct Line {
+    /// The response bore, in the panel the line starts in: it runs backwards from the mouth.
+    response: Option<Bore>,
+    /// The main bore, in the panel behind the first one the axis crosses: it runs forwards.
+    main: Option<Bore>,
+    /// How long the line is drawn, in the model's own frame.
+    length: Length,
+}
+
+impl Line {
+    /// A line whose main bore is the only one, as a cup bore is.
+    fn main(diameter: Length, depth: Length, length: Length) -> Self {
+        Self { response: None, main: Some(Bore::new(diameter, BoreDepth::Blind(depth)).expect("a main bore")), length }
+    }
+
+    /// A joint that has both bores: the response in the panel the line starts in, the main behind it.
+    fn both(response: Bore, main: Bore, length: Length) -> Self {
+        Self { response: Some(response), main: Some(main), length }
+    }
+}
+
 /// The part document of one record: a body and, when it drills, the line its model carries.
 ///
 /// The body and the line both run along the local `-Z`, so a placement whose `+Z` is the face normal
 /// puts the fastener into the board it hangs on — the direction the armed insertion gives it.
-fn part(name: &str, body: Geometry, line: Option<model::Bore>) -> Project {
+fn part(name: &str, body: Geometry, line: Option<Line>) -> Project {
     let root = Container::new(node(1), name, Placement::IDENTITY, Vec::new());
     let mut project = Project::new(root).expect("a part document");
     let root_id = project.root().id();
     let turn = Placement::new(DVec3::ZERO, DQuat::from_rotation_x(std::f64::consts::PI)).expect("a turn");
     project.add_object(root_id, "Body", turn, body).expect("a body");
-    if let Some(near) = line {
+    if let Some(Line { response, main, length }) = line {
         project
-            .add_drilling(
-                root_id,
-                "Drill",
-                turn,
-                DrillingSpec::new(Some(near), None, mm(30), true).expect("a line spec"),
-            )
+            .add_drilling(root_id, "Drill", turn, DrillingSpec::new(response, main, length, true).expect("a line spec"))
             .expect("a line of drilling");
     }
     project
 }
 
 /// One part document written into the package, with the reference a record stores.
-fn write_part(parts: &Path, file: &str, name: &str, body: Geometry, line: Option<model::Bore>) -> PartRef {
+fn write_part(parts: &Path, file: &str, name: &str, body: Geometry, line: Option<Line>) -> PartRef {
     let bytes = SceneFile::new(part(name, body, line)).to_bytes().expect("a part document serializes");
     fs::write(parts.join(file), &bytes).expect("the part document is written");
     let path = PartPath::new(format!("parts/{file}")).expect("a path inside the package");
@@ -307,14 +325,18 @@ fn regenerate_the_recipe_catalogue() {
         "confirmat-7x50.z3l",
         "Confirmat",
         cylinder(7_000, 50_000),
-        Some(model::Bore::through(mm(7)).expect("a through bore")),
+        Some(Line::both(
+            Bore::new(mm(7), BoreDepth::Blind(mm(14))).expect("the response bore"),
+            Bore::new(mm(5), BoreDepth::Blind(mm(30))).expect("the main bore"),
+            mm(30),
+        )),
     );
     let hinge = write_part(
         &parts_dir,
         "hinge-35.z3l",
         "Hinge 35",
         boxed(35_000, 35_000, 13_000),
-        Some(model::Bore::new(mm(35), model::BoreDepth::Blind(mm(13))).expect("a cup bore")),
+        Some(Line::main(mm(35), mm(13), mm(13))),
     );
     let runner = write_part(&parts_dir, "runner-450.z3l", "Runner 450", boxed(450_000, 45_000, 12_000), None);
     let handle = write_part(&parts_dir, "handle-128.z3l", "Handle 128", boxed(128_000, 12_000, 10_000), None);
