@@ -1,6 +1,6 @@
 # Status
 
-STATE: milestone=M7 phase=T task=- state=idle base=370b164 updated=2026-12-08
+STATE: milestone=M7 phase=T task=- state=idle base=5a113ab updated=2026-12-08
 STREAMS: agent=J catalog=O prototypes=Q render=Y,L
 
 Read this file first; the two commands print the state and one task, `AGENTS.md` §1.1 orders a broken plan.
@@ -56,7 +56,7 @@ the axis crosses (K10, ADR 0272).
 
 ## Next
 
-Nothing is scheduled: O38, a factory's blank, waits in the catalog stream (K10, ADR 0272).
+Nothing is scheduled: the app's order is empty; O38 waits in the catalog stream (K10, ADR 0272).
 
 ## Index
 

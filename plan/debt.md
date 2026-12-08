@@ -700,13 +700,6 @@ module size, layer arrows and duplicated knowledge, `[plan]` the plan tool and i
   mirrored across one of its in-plane axes would therefore land with the wrong handedness while the
   bodies beside it bake the mirror into their vertices. No fixture draws one; the day one does, the
   ring must be reflected and re-wound the way a body's mesh already is (K9).
-- `[plan]` A research note cannot be condensed: `task note` only appends
-  (`state-contract/src/cli/write.rs`, `fn note`), and `cargo xtask file` refuses
-  `plan/notes/<ID>.md` because no `file` command owns it. The budget is now 250 lines, so a long
-  task no longer runs out of room, but a note that grew noisy can only be replaced by a hand edit.
-  The fix is the verb `debt` already has: `task note --replace`, a whole-file rewrite behind the
-  same gate (K9, P29).
-- `[scene]` A K3 scene's *room* is opaque: `1.k3` keeps its four walls, floor and ceiling in one node
   of type 16, whose own layout this build does not read, so the import skips it and counts it
   (`Skipped::nodes`) — the products arrive without the shell they stood in. What lands it: read type
   16 and make its objects bodies, or give the document a room of its own, which it does not have

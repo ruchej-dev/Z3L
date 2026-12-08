@@ -108,19 +108,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/model/src/instance.rs,crates/mesh/src/lib.rs,crates/engine/src/object_cmds.rs,docs/domain/technology.md`
 
 ## Bugs
-- `[ ]` **P29** a research note can be replaced, not only appended
-  Why: The owner's decision, 2026-12-05: a note at its budget cannot be condensed, because
-   `task note` only appends and `cargo xtask file` refuses `plan/notes/<ID>.md`; the budget is
-   250 lines now, which buys a long task room but leaves a noisy note unfixable without a hand
-   edit the rules forbid.
-  Shape: One option on the verb that owns the file: `task note <ID> --replace --body …`
-   rewrites `plan/notes/<ID>.md` through the same gate as the append, refusing a body that is
-   empty or over budget, and keeping the append as the default. The heading the append adds
-   when the file is new stays the replace's job too, so the two paths write one shape.
-  Done: A test appends two sections to a note, replaces the file with one section, and reads
-   one section back; an empty body, one over the budget and an id no task names are refused
-   with nothing written; `cargo xtask ci` is green.
-  `files: state-contract/src/cli/write.rs,state-contract/src/notes.rs`
 
 ## Next
 - `[ ]` **J12** the profile becomes skill cards, and a card becomes a recorded prototype
@@ -612,6 +599,20 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/import/src,docs/domain/k3-file.md,crates/import/tests/fixtures/k3`
 
 ## Done
+
+- `[x]` **P29** a research note can be replaced, not only appended
+  Why: The owner's decision, 2026-12-05: a note at its budget cannot be condensed, because
+   `task note` only appends and `cargo xtask file` refuses `plan/notes/<ID>.md`; the budget is
+   250 lines now, which buys a long task room but leaves a noisy note unfixable without a hand
+   edit the rules forbid.
+  Shape: One option on the verb that owns the file: `task note <ID> --replace --body …`
+   rewrites `plan/notes/<ID>.md` through the same gate as the append, refusing a body that is
+   empty or over budget, and keeping the append as the default. The heading the append adds
+   when the file is new stays the replace's job too, so the two paths write one shape.
+  Done: A test appends two sections to a note, replaces the file with one section, and reads
+   one section back; an empty body, one over the budget and an id no task names are refused
+   with nothing written; `cargo xtask ci` is green.
+  `files: state-contract/src/cli/write.rs,state-contract/src/notes.rs` — `5a113ab`
 
 - `[x]` **K10** a drilling object is authored the way K3 authors one: a segment names the axis and its attributes name the hole
   Why: The owner's request, 2026-12-04, and the answers that shaped it on 2026-12-07, taken
