@@ -394,6 +394,7 @@ icons!(Scene, "scene", Scene, scene {
     PANEL => "panel",
     PANEL_SHAPE => "panel-shape",
     POINTS => "points",
+    DRILL => "drill",
     BOARD => "board",
     OVERLAY => "overlay",
     ROW => "row",
@@ -1275,7 +1276,7 @@ mod tests {
                 assert!(seen.insert(icon.uri()), "duplicate icon uri {}", icon.uri());
             }
         }
-        assert_eq!(seen.len(), 143);
+        assert_eq!(seen.len(), 144);
     }
 
     #[test]

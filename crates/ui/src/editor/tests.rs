@@ -3196,3 +3196,108 @@ fn a_second_tool_ends_the_insertion_arm() {
     editor.start_drawing_with(DrawTool::Line, 3);
     assert!(editor.insert_arm().is_none(), "one pointer mode at a time");
 }
+
+/// Two boards stacked on `Z` with a 2 mm gap: the shelf `0..16` and the cover `18..36`.
+///
+/// The drill's own fixture, because a segment needs two panels on one axis to have a near and a far
+/// bore; the sample scene stacks nothing (K10).
+fn drilling_session() -> (Session, Editor, Id, Id) {
+    let size = model::PanelNominalSize::new(millimetres(700), millimetres(500)).expect("a valid size");
+    let shelf = Panel::new(Id::new(2).expect("id"), "Shelf", size, None, millimetres(16), Placement::IDENTITY)
+        .expect("a shelf");
+    let cover_at = Placement::new(DVec3::new(0.0, 0.0, 18.0), geom::DQuat::IDENTITY).expect("a placed cover");
+    let cover = Panel::new(Id::new(5).expect("id"), "Cover", size, None, millimetres(18), cover_at).expect("a cover");
+    let root = Container::new(Id::new(1).expect("id"), "Root", Placement::IDENTITY, vec![shelf.into(), cover.into()]);
+    let project = Project::new(root).expect("a project");
+    let session = Session::with_directory(project, sample_catalog());
+    (session, Editor::new(), Id::new(2).expect("shelf"), Id::new(5).expect("cover"))
+}
+
+#[test]
+fn the_drill_cell_stores_the_mouth_the_axis_and_the_cards_bore_as_one_segment() {
+    // K10, ADR 0272: the first click is the hole's centre, the second a point along the axis, and the
+    // default card drills one through five millimetre bore — so the shortest hole is two clicks alone.
+    let (mut session, mut editor, shelf, cover) = drilling_session();
+    editor.start_drilling();
+    // The card names both bores before the click: the far one is switched on so the axis drills the
+    // two panels it crosses, each to its own thickness.
+    editor.drilling_mut().expect("the drill is armed").far_mut().set_kind(crate::BoreKind::Through);
+    let revision = session.project().revision();
+    editor.drilling_push(world(100, 100, -5)).expect("the mouth under the shelf");
+    assert!(editor.drilling().is_some_and(|draft| !draft.is_finished()), "one click names no axis");
+    editor.drilling_push(world(100, 100, 40)).expect("a point up the axis");
+    let id = editor.commit_drilling(&mut session, crate::Lang::En).expect("the segment commits");
+    assert!(editor.drilling().is_none(), "the commit ends the tool");
+    assert_eq!(session.project().revision(), revision.checked_next().expect("revision"), "one revision");
+
+    let segment = session.project().drilling(id).expect("a segment");
+    assert_eq!(segment.placement().translation(), DVec3::new(100.0, 100.0, -5.0), "the mouth is the origin");
+    let axis = segment.placement().transform_vector(DVec3::Z);
+    assert!(axis.abs_diff_eq(DVec3::Z, 1.0e-9), "the second click is the axis: {axis:?}");
+    assert_eq!(segment.near().map(model::Bore::diameter), Some(millimetres(5)), "the card's default bore");
+    assert_eq!(segment.near().map(model::Bore::depth), Some(model::BoreDepth::Through), "and it leaves the board");
+    assert_eq!(segment.far().map(model::Bore::depth), Some(model::BoreDepth::Through), "and the card's far bore is on");
+
+    // The two panels derive one hole each: the shelf's takes its own 16 mm, the cover's its 18 mm.
+    let holes = engine::drilled_holes(session.project(), session.catalogue(), id);
+    assert_eq!(holes.len(), 2, "the axis crosses two panels");
+    assert_eq!(holes[0].panel(), shelf);
+    assert_eq!(holes[0].depth(), millimetres(16));
+    assert_eq!(holes[1].panel(), cover);
+    assert_eq!(holes[1].depth(), millimetres(18));
+
+    session.undo().expect("one undo takes the segment back");
+    assert!(session.project().drilling(id).is_none(), "the whole segment is one history entry");
+}
+
+#[test]
+fn the_drill_card_names_both_bores_and_a_through_bore_types_no_depth() {
+    // The card is the two chip rows and one number per bore that is wanted; a through bore draws no
+    // depth row, because the panel's own thickness is its number (ADR 0272).
+    let mut editor = Editor::new();
+    editor.start_drilling();
+    let Some(draft) = editor.drilling_mut() else {
+        panic!("the drill is armed");
+    };
+    let view = draft.view(text::Message::ToolDrill, crate::Lang::En);
+    assert_eq!(view.choices.len(), 2, "one row of chips per bore");
+    assert_eq!(view.choices[0].chosen, 2, "the near bore starts through");
+    assert_eq!(view.choices[1].chosen, 0, "the far bore starts absent");
+    assert_eq!(view.rows.len(), 1, "an absent bore draws no number and a through bore no depth");
+    assert_eq!(view.rows[0].param, crate::ToolParam::NearDiameter);
+
+    draft.far_mut().set_kind(crate::BoreKind::Blind);
+    draft.near_mut().set_kind(crate::BoreKind::Blind);
+    let view = draft.view(text::Message::ToolDrill, crate::Lang::En);
+    assert_eq!(view.rows.len(), 4, "two blind bores hold two diameters and two depths");
+    assert_eq!(view.rows[3].param, crate::ToolParam::FarDepth);
+}
+
+#[test]
+fn an_axis_that_crosses_nothing_is_refused_and_the_draft_stays_live() {
+    // The engine measures the panels the axis crosses, so a hole in the air is a sentence and not an
+    // invisible node; the two points stay so the maker corrects the second one (K10).
+    let (mut session, mut editor, _shelf, _cover) = drilling_session();
+    editor.start_drilling();
+    let revision = session.project().revision();
+    editor.drilling_push(world(5_000, 5_000, 40)).expect("the mouth in the air");
+    editor.drilling_push(world(5_000, 5_000, 90)).expect("a point along the axis");
+    let refusal = editor.commit_drilling(&mut session, crate::Lang::En).expect_err("nothing is drilled there");
+    assert!(refusal.contains("Drill"), "the sentence names the segment: {refusal}");
+    assert!(editor.drilling().is_some(), "the draft stays live");
+    assert_eq!(session.project().revision(), revision, "a refusal writes nothing");
+}
+
+#[test]
+fn escape_drops_the_drill_and_leaves_no_node_and_no_revision() {
+    let (session, mut editor, _shelf, _cover) = drilling_session();
+    let revision = session.project().revision();
+    let before = session.project().root().children().len();
+    editor.start_drilling();
+    editor.drilling_push(world(100, 100, -5)).expect("the mouth");
+    editor.cancel_drilling();
+    assert!(editor.drilling().is_none(), "the tool ends");
+    assert_eq!(session.project().revision(), revision, "no revision");
+    assert_eq!(session.project().root().children().len(), before, "no node");
+    assert!(session.project().drillings().is_empty(), "and no segment");
+}

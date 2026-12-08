@@ -52,6 +52,7 @@ use crate::chat::Chat;
 use crate::contour_gizmo;
 use crate::contour_gizmo::ContourGizmo;
 use crate::draw_gizmo::{DrawAction, DrawGizmo, DrawInput, DrawModifiers};
+use crate::drilling_gizmo::{DrillingAction, DrillingGizmo, DrillingInput};
 use crate::extrude_gizmo::{ExtrudeEvent, ExtrudeGizmo};
 use crate::file_menu::{FileAction, FileMenu, PreservedSections};
 use crate::fill_gizmo::{self, FillAsk, FillGhost, FillGizmo};
@@ -545,6 +546,8 @@ pub(crate) struct Document {
     pub(crate) measure_gizmo: MeasureGizmo,
     /// The by-points tool's snapped place; the points themselves live in the editor (U126).
     pub(crate) points_gizmo: PointsGizmo,
+    /// The drill's snapped place; the mouth, the axis and the bores live in the editor (K10).
+    pub(crate) drilling_gizmo: DrillingGizmo,
     /// The niche tool's overlay; the cell itself lives in the editor (ADR 0118).
     pub(crate) void_gizmo: VoidGizmo,
     /// The base node whose overlay holds a contour boolean's preview, while one is armed.
@@ -745,6 +748,7 @@ impl Document {
             insert_gizmo: InsertGizmo::default(),
             measure_gizmo: MeasureGizmo::default(),
             points_gizmo: PointsGizmo::new(),
+            drilling_gizmo: DrillingGizmo::new(),
             void_gizmo: VoidGizmo,
             boolean_preview: None,
             box_grips: BoxGrips::default(),
@@ -1969,6 +1973,28 @@ impl Document {
     pub(crate) fn commit_points(&mut self, lang: Lang) -> Result<(), String> {
         self.editor.commit_points(&mut self.session, lang)?;
         self.points_gizmo.reset();
+        self.highlighted.clear();
+        self.highlighted_base = None;
+        self.refresh()
+    }
+
+    /// Leaves the drill and throws its two points and its bores away.
+    ///
+    /// The draft never reached the document, so Escape costs no undo entry and leaves no node and no
+    /// revision behind (K10, ADR 0272).
+    pub(crate) fn cancel_drilling(&mut self) {
+        self.editor.cancel_drilling();
+        self.drilling_gizmo.reset();
+    }
+
+    /// Commits the two clicks as one segment and ends the tool.
+    ///
+    /// One `drilling.create` carries the mouth, the axis and both bores, so the click pair is one undo
+    /// entry; a refusal — an axis in the air, a bore deeper than the material — leaves the draft live
+    /// and reports the sentence (K10).
+    pub(crate) fn commit_drilling(&mut self, lang: Lang) -> Result<(), String> {
+        self.editor.commit_drilling(&mut self.session, lang)?;
+        self.drilling_gizmo.reset();
         self.highlighted.clear();
         self.highlighted_base = None;
         self.refresh()
@@ -3484,6 +3510,11 @@ impl Document {
             // alone, and a refused click leaves its sentence under the row (U126, ADR 0239).
             return Some(Self::points_view(draft, lang));
         }
+        if let Some(draft) = self.editor.drilling() {
+            // The drill's card is its two bores: the chips say whether each one is wanted and how far
+            // it travels, and the numbers are the ones the second click stores (K10, ADR 0272).
+            return Some(draft.view(Message::ToolDrill, lang));
+        }
         if let Some(arm) = self.editor.insert_arm() {
             // The insertion's card is the record it places: chosen once, the click places it, and the
             // arm keeps it for the next one (O14). A record whose box the directory never measured is
@@ -3591,6 +3622,7 @@ impl Document {
             .and_then(|class| ui::FILL_CLASSES.iter().position(|other| *other == class))
             .map_or(0, |index| index + 1);
         ui::ToolChoice {
+            label: None,
             options: vec![Message::PanelPointsFromPlane, Message::ToolPost, Message::ToolShelf, Message::ToolWall],
             chosen,
         }
@@ -3614,6 +3646,10 @@ impl Document {
         }
         if let Some(draft) = self.editor.points() {
             return Some(Self::points_view(draft, lang));
+        }
+        if let Some(draft) = self.editor.drilling() {
+            // The same rows the card at the pointer draws, from the same draft (ADR 0119).
+            return Some(draft.view(Message::ToolDrill, lang));
         }
         if let Some(arm) = self.editor.insert_arm() {
             // The record in hand is the card's own question: the catalogue is the list, and the
@@ -3691,6 +3727,19 @@ impl Document {
             self.editor.set_points_class(Self::points_class(pick));
             ctx.request_repaint();
         }
+        // The drill's chip rows are its two bores, in the order the card draws them: the near one is
+        // row 0 and the far one row 1, and the option is the state the maker chose (K10).
+        if let Some(pick) = reported.pick
+            && let Some(draft) = self.editor.drilling_mut()
+            && let Some(kind) = ui::BoreKind::from_index(pick.option)
+        {
+            match pick.row {
+                0 => draft.near_mut().set_kind(kind),
+                1 => draft.far_mut().set_kind(kind),
+                _ => {}
+            }
+            ctx.request_repaint();
+        }
         // The contour edit's one method is a switch, not a number: its press flips the motion the
         // next drag takes and writes nothing (U115).
         if reported.toggle && self.editor.contour_edit().is_some() {
@@ -3711,6 +3760,28 @@ impl Document {
                     .as_ref()
                     .map_or((None, None), |measured| (measured.pinned_start(), measured.pinned_gap()));
                 self.fill_gizmo.plan_row(model::free_axis(arm.fill), start, gap, count, self.fill_gizmo.auto());
+                ctx.request_repaint();
+                continue;
+            }
+            // The drill's numbers are its two bores: a diameter and, for a blind bore, its depth.
+            // A number the document cannot hold is a sentence and not a stored field (K10).
+            if matches!(
+                edit.param,
+                ToolParam::NearDiameter | ToolParam::NearDepth | ToolParam::FarDiameter | ToolParam::FarDepth
+            ) && let Some(draft) = self.editor.drilling_mut()
+            {
+                let Some(next) = Length::from_millimetres(edit.value.round() as i64) else {
+                    continue;
+                };
+                let diameter = matches!(edit.param, ToolParam::NearDiameter | ToolParam::FarDiameter);
+                let bore = match edit.param {
+                    ToolParam::NearDiameter | ToolParam::NearDepth => draft.near_mut(),
+                    _ => draft.far_mut(),
+                };
+                let stored = if diameter { bore.set_diameter(next) } else { bore.set_depth(next) };
+                if let Err(error) = stored {
+                    self.last_error = Some(error.message().text(ui::language(ctx)).to_owned());
+                }
                 ctx.request_repaint();
                 continue;
             }
@@ -4146,6 +4217,8 @@ impl Document {
         // The by-points tool owns the pointer the same way a draft does: a click names a place in
         // space, never a selection (U126).
         let pointing = interactive && !pointer_on_chrome && self.editor.points().is_some();
+        // The drill owns the pointer the same way: two clicks name a hole and never a selection (K10).
+        let drilling = interactive && !pointer_on_chrome && self.editor.drilling().is_some();
         let boxing = interactive && !pointer_on_chrome && self.editor.box_draft().is_some();
         // The pull arrow is the live gesture after an extrusion. A contour edit, a draft, a
         // placement or a sub-object mode takes the pointer from it, so the arrow never competes
@@ -4154,6 +4227,7 @@ impl Document {
             && (contour_editing
                 || drawing
                 || pointing
+                || drilling
                 || boxing
                 || self.editor.mesh_edit().is_some()
                 || self.editor.fill_arm().is_some()
@@ -4196,6 +4270,7 @@ impl Document {
             && !contour_editing
             && !drawing
             && !pointing
+            && !drilling
             && !boxing
             && !pulling
             && !filling
@@ -4207,6 +4282,7 @@ impl Document {
             || contour_editing
             || drawing
             || pointing
+            || drilling
             || pulling
             || filling
             || measuring
@@ -4354,6 +4430,37 @@ impl Document {
         } else if self.editor.points().is_none() {
             // The tool ended: the hover goes with it, so the next arming starts from the hand again.
             self.points_gizmo.reset();
+        }
+
+        if drilling {
+            // The first click names the hole's centre and the second a point along its axis; Shift
+            // keeps the axis on one line through the mouth and Alt takes the pointer as it is (K10).
+            let modifiers = PointsModifiers {
+                axis_lock: ui.input(|input| input.modifiers.shift),
+                ignore_snaps: ui.input(|input| input.modifiers.alt),
+            };
+            let input = DrillingInput {
+                camera: self.scene.camera,
+                rect,
+                kinds: self.snaps,
+                contact: self.session.contact(),
+                pointer_over_widget,
+                modifiers,
+            };
+            let lang = ui::language(ui.ctx());
+            match self.drilling_gizmo.update(&response, self.session.project(), &mut self.editor, input) {
+                Ok(DrillingAction::Nothing) => {}
+                Ok(DrillingAction::Point) => ui.ctx().request_repaint(),
+                Ok(DrillingAction::Complete) => {
+                    if let Err(error) = self.commit_drilling(lang) {
+                        self.last_error = Some(error);
+                    }
+                }
+                Err(error) => self.last_error = Some(error.message().text(lang).to_owned()),
+            }
+        } else if self.editor.drilling().is_none() {
+            // The tool ended: the hover goes with it, so the next arming starts from the hand again.
+            self.drilling_gizmo.reset();
         }
 
         if measuring {
@@ -4696,8 +4803,13 @@ impl Document {
         // Whether the click opened a container instead of picking a node, so the object move
         // does not take a piece on the way into a level.
         let mut entered_level = false;
+        // A tool that owns the pointer owns the click too: the by-points tool's click names a place
+        // and the drill's names a hole, so neither may also select the node under the hand (U126,
+        // K10). A fill and an insertion consume their own press in the same way (U128, O14).
         let clicked = interactive
             && !pointer_on_chrome
+            && !pointing
+            && !drilling
             && if mesh_object.is_some() {
                 // A double-click would otherwise toggle the same vertex twice; the first click of
                 // the pair already selected it.
@@ -4716,6 +4828,8 @@ impl Document {
             && !measuring
             && !voiding
             && !area_pulling
+            && !pointing
+            && !drilling
             // The armed fill consumes the left press, which is the click that makes a part; the
             // right press is the way to its own menu, so it is never the consumed one (U128).
             && (!consumed_click || filling)
@@ -4945,6 +5059,10 @@ impl Document {
             // The by-points tool draws its own preview: the rectangle with its ghost corner, or the
             // ring projected onto the plane the first three points span (U126).
             self.points_gizmo.paint(ui, rect, self.scene.camera, draft);
+        } else if let Some(draft) = self.editor.drilling() {
+            // The drill draws the mouth it has and the bore the hand is aiming, set square on the
+            // axis the two clicks would name (K10).
+            self.drilling_gizmo.paint(ui, rect, self.scene.camera, draft);
         } else if let Some(draft) = self.editor.box_draft().cloned() {
             let plane = WorkPlane::from_camera(self.scene.camera);
             box_gizmo::paint_box(ui, rect, self.scene.camera, plane, response.hover_pos(), &draft);
@@ -5655,6 +5773,12 @@ impl Document {
                 && let Err(error) = self.commit_points(ui::language(ui.ctx()))
             {
                 self.last_error = Some(error);
+            }
+        } else if self.editor.drilling().is_some() {
+            // Escape drops the drill and its two points; the second click is the commit, so the tool
+            // asks Enter for nothing. The draft never reached the document (K10).
+            if escape {
+                self.cancel_drilling();
             }
         } else if self.editor.box_draft().is_some() || self.box_grips.is_dragging() {
             // Escape drops the base, the pull or the grip drag; the grip's edit scope is rolled

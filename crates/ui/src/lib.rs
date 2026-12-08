@@ -30,6 +30,8 @@ mod distance;
 mod draw;
 mod draw_fields;
 mod draw_menu;
+mod drilling;
+mod drilling_card;
 mod editor;
 pub mod guides;
 pub mod home;
@@ -75,6 +77,7 @@ pub use distance::{DistanceFields, DistanceOutcome, DistanceRefusal, Distances, 
 pub use draw::{DrawDraft, DrawDraftError, DrawIntent, DrawTool, DrawnNode};
 pub use draw_fields::{PointRow, PointState, Reference, SketchAngle, XEnd, field_row, sketch_angle};
 pub use draw_menu::{DraftMenu, DraftMenuChoice};
+pub use drilling::{BoreDraft, BoreKind, DrillingDraft, DrillingDraftError};
 pub use editor::{
     BandRule, BandView, BooleanArm, Editor, FILL_CLASSES, FillArm, FillSpread, PanelBuild, PanelShape, SelectionBand,
 };

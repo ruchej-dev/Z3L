@@ -22,6 +22,13 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Added
 
+- A hole can be drilled by hand: the drill cell takes two clicks — the hole's centre and a point along
+  its axis — and its card names both bores, how wide each one is and how far it travels, so a hole is
+  placed where the shop needs it and not only where a catalogue fastener asks for one. The segment's
+  inspector card lists the panels it drills, in the order the axis crosses them, with the depth each
+  bore really takes: a «through» bore is as deep as the 16 mm shelf or the 18 mm side it meets, and
+  the number is never typed (K10, ADR 0272).
+
 - A drill is a class of tool beside the blade and the bit, and the tools have a section of their own:
   the starter files the blade, the two straight bits and four drills — Ø3, Ø5, Ø7 and Ø8 at the
   common 118° point — under «Tools», and a drill states its diameter, its cutting length and its

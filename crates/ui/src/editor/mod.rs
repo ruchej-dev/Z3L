@@ -46,6 +46,7 @@ mod cards;
 mod contour;
 mod creation;
 mod drawing;
+mod drilling;
 mod fill;
 mod insert;
 mod measure;
@@ -91,6 +92,8 @@ pub struct Editor {
     measure: Option<crate::measure::Measure>,
     /// The by-points tool: the clicks of the board being drawn, its method and its class (U126).
     points: Option<PointsDraft>,
+    /// The drill tool: the mouth, the point on the axis and the two bores the card holds (K10).
+    drilling: Option<crate::drilling::DrillingDraft>,
     /// The niche under the pointer: one measurement every tool that names a void reads (ADR 0118).
     void: crate::void::Void,
     /// Whether the niche tool itself owns the pointer, rather than a fill that consumes its value.
@@ -118,6 +121,7 @@ pub struct Editor {
     container_card: ContainerCard,
     object_card: ObjectCard,
     camera_card: CameraCard,
+    drilling_card: crate::drilling_card::DrillingCard,
     light_card: LightCard,
     placement_card: PlacementCard,
     pivot_card: PivotCard,

@@ -697,8 +697,11 @@ impl Document {
                 .draw_gizmo
                 .snap_kind()
                 .or_else(|| self.measure_gizmo.snap_kind())
-                .or_else(|| self.points_gizmo.snap_kind()),
-            snap_coarse: self.measure_gizmo.snap_coarse() || self.points_gizmo.snap_coarse(),
+                .or_else(|| self.points_gizmo.snap_kind())
+                .or_else(|| self.drilling_gizmo.snap_kind()),
+            snap_coarse: self.measure_gizmo.snap_coarse()
+                || self.points_gizmo.snap_coarse()
+                || self.drilling_gizmo.snap_coarse(),
             mesh: self.editor.mesh_edit().map(|edit| {
                 let count = match edit.element() {
                     MeshElement::Vertex => edit.vertices().len(),

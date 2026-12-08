@@ -93,6 +93,9 @@ pub enum ToolAction {
     DrawProductFrameContour,
     /// Arms the free-outline tool, whose closed ring becomes one panel cut to it.
     DrawPanelContour,
+    /// Arms the drill: the first click names the hole's centre and the second a point along its
+    /// axis, and the card names the two bores (K10, ADR 0272).
+    Drilling,
     /// Arms the by-points tool: the first three clicks fix the plane, and the method says what the
     /// figure becomes.
     DrawPanelPoints {
@@ -223,6 +226,8 @@ pub enum ToolActivity {
     },
     /// The ruler is armed and owns the next click.
     Measure,
+    /// The drill is armed and owns the next two clicks: the mouth and a point along the axis (K10).
+    Drilling,
     /// The area pull is armed: the pointer names an area of the selected drawing, and a click pulls
     /// it into a body of its own (G4).
     AreaPull,
@@ -232,20 +237,37 @@ pub enum ToolActivity {
     BodyBoolean(ContourOp),
 }
 
+/// The sources of an armed tool, from which the pressed cell follows.
+///
+/// A struct rather than seven more arguments: the list grows every time the editor gains a mode, and
+/// the caller names the fields it fills instead of counting positions (`AGENTS.md` §1.5).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Armed {
+    /// The running draft: its tool and what its close will become.
+    pub drawing: Option<(DrawTool, DrawIntent)>,
+    /// A box draft is pulling its height.
+    pub frame: bool,
+    /// The empty-space tool is armed with a class and a build.
+    pub fill: Option<(ClassCode, FillMode)>,
+    /// The ruler is armed.
+    pub measure: bool,
+    /// The area pull is armed.
+    pub pull: bool,
+    /// A contour or body boolean is armed with its operation.
+    pub boolean: Option<(crate::editor::BooleanOperand, ContourOp)>,
+    /// The by-points tool is armed with one of its methods.
+    pub points: Option<crate::panel_points::PanelPoints>,
+    /// The drill is armed and waiting for its two clicks.
+    pub drilling: bool,
+}
+
 /// The activity whose button is pressed, from what the editor holds.
 ///
 /// The arguments are the sources of an armed tool, not a decision: a running draft names its tool
 /// and what it will become, a box draft names the field it will write and a fill arm names its
 /// class. None outranks another because the editor never holds two at once.
-pub fn tool_activity(
-    drawing: Option<(DrawTool, DrawIntent)>,
-    frame: bool,
-    fill: Option<(ClassCode, FillMode)>,
-    measure: bool,
-    pull: bool,
-    boolean: Option<(crate::editor::BooleanOperand, ContourOp)>,
-    points: Option<crate::panel_points::PanelPoints>,
-) -> Option<ToolActivity> {
+pub fn tool_activity(armed: Armed) -> Option<ToolActivity> {
+    let Armed { drawing, frame, fill, measure, pull, boolean, points, drilling } = armed;
     let drawing = match (drawing, frame, fill, measure) {
         (Some((tool, DrawIntent::Path)), _, _, _) => Some(ToolActivity::Draw(tool)),
         (Some((tool, DrawIntent::Body)), _, _, _) => Some(ToolActivity::Body(tool)),
@@ -265,6 +287,8 @@ pub fn tool_activity(
     // The by-points tool is a mode of its own over the pointer, and the cell is one, so the method
     // decides which row draws pressed (U126).
     let drawing = drawing.or(points.map(ToolActivity::PanelPoints));
+    // A drilling owns the pointer the same way, and its cell is the machining group's only live one.
+    let drawing = drawing.or(drilling.then_some(ToolActivity::Drilling));
     drawing.or(pull.then_some(ToolActivity::AreaPull)).or(boolean.map(|(kind, op)| match kind {
         crate::editor::BooleanOperand::Rings => ToolActivity::ContourBoolean(op),
         crate::editor::BooleanOperand::Bodies => ToolActivity::BodyBoolean(op),
@@ -291,6 +315,7 @@ fn is_armed(activity: Option<ToolActivity>, kind: ToolKind) -> bool {
         // (U123): the card and the part's own menu say which one it is.
         (Some(ToolActivity::Fill { .. }), ToolKind::Fill) => true,
         (Some(ToolActivity::Measure), ToolKind::Measure) => true,
+        (Some(ToolActivity::Drilling), ToolKind::Drilling) => true,
         // The pull owns the pointer and the Extrude cell's second method is the one that armed it
         // (G4).
         (Some(ToolActivity::AreaPull), ToolKind::AreaPull) => true,
@@ -1057,6 +1082,8 @@ mod tests {
             (
                 "furniture",
                 &[
+                    // The drill's hint says what the two clicks do, in the domain's words (K10).
+                    "Click the hole's centre, then a point along its axis",
                     "Panel by points: Three points",
                     "Panel from contour: click the outline, then close the ring",
                     "Panel: Rectangle",
@@ -1351,7 +1378,7 @@ mod tests {
                 _ => None,
             };
             assert_eq!(
-                tool_activity(drawing, frame, fill, measure, false, boolean, None),
+                tool_activity(Armed { drawing, frame, fill, measure, boolean, ..Armed::default() }),
                 expected,
                 "drawing={drawing:?} frame={frame} fill={fill:?} measure={measure} boolean={boolean:?}"
             );
@@ -1360,9 +1387,14 @@ mod tests {
 
     #[test]
     fn an_armed_area_pull_is_the_pressed_extrude_cell() {
-        let activity = tool_activity(None, false, None, false, true, None, None);
+        let activity = tool_activity(Armed { pull: true, ..Armed::default() });
         assert_eq!(activity, Some(ToolActivity::AreaPull));
-        assert_eq!(tool_activity(None, false, None, false, false, None, None), None, "no pull, no armed cell");
+        assert_eq!(tool_activity(Armed::default()), None, "no pull, no armed cell");
+        assert_eq!(
+            tool_activity(Armed { drilling: true, ..Armed::default() }),
+            Some(ToolActivity::Drilling),
+            "the drill presses its own cell (K10)"
+        );
     }
 
     #[test]

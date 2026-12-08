@@ -87,7 +87,13 @@ impl Side {
         match param {
             ToolParam::LowGap => Some(Self::Low),
             ToolParam::HighGap => Some(Self::High),
-            ToolParam::Height | ToolParam::TopRadius | ToolParam::Count => None,
+            ToolParam::Height
+            | ToolParam::TopRadius
+            | ToolParam::Count
+            | ToolParam::NearDiameter
+            | ToolParam::NearDepth
+            | ToolParam::FarDiameter
+            | ToolParam::FarDepth => None,
         }
     }
 }
@@ -1171,8 +1177,10 @@ mod tests {
         assert!(outcome.count.is_none(), "nothing was typed yet");
 
         // A typed count is a change the shell re-plans from, and it pins no gap.
-        let reported =
-            ToolOutcome { edits: vec![crate::ToolEdit { param: ToolParam::Count, value: 4.0 }], ..Default::default() };
+        let reported = ToolOutcome {
+            edits: vec![crate::ToolEdit { param: ToolParam::Count, value: 4.0, scope: None }],
+            ..Default::default()
+        };
         assert!(fields.apply(&mut state, &reported), "the count re-plans the ghosts");
         assert_eq!(state.pinned_low(), None, "and pins no face");
         assert_eq!(state.pinned_start(), None, "no near face was fixed");

@@ -1509,7 +1509,7 @@ fn the_live_row_is_painted_offscreen() {
     app.tabs.active_mut().apply_tool_outcome(
         &ctx,
         ui::ToolOutcome {
-            edits: vec![ui::ToolEdit { param: ui::ToolParam::Count, value: 4.0 }],
+            edits: vec![ui::ToolEdit { param: ui::ToolParam::Count, value: 4.0, scope: None }],
             ..ui::ToolOutcome::default()
         },
     );

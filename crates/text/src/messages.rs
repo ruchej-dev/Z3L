@@ -1264,6 +1264,28 @@ messages! {
     ToolMeasure = ["Measure", "Измерение"],
     ToolMeasureLength = ["Length", "Длина"],
     ToolDrill = ["Drill", "Сверление"],
+    // The drill's card and its inspector list (K10, ADR 0272). The two bores are named by where they
+    // land — the panel the axis enters first and the one behind it — never by a fastener's role.
+    DrillingNearBore = ["Near bore", "Ближнее отверстие"],
+    DrillingFarBore = ["Far bore", "Дальнее отверстие"],
+    DrillingNearDiameter = ["Near bore Ø", "Ближняя Ø"],
+    DrillingNearDepth = ["Near bore depth", "Глубина ближней"],
+    DrillingFarDiameter = ["Far bore Ø", "Дальняя Ø"],
+    DrillingFarDepth = ["Far bore depth", "Глубина дальней"],
+    BoreAbsent = ["None", "Нет"],
+    BoreBlind = ["Blind", "Глухое"],
+    BoreThrough = ["Through", "Сквозное"],
+    DrillingHint = ["Click the hole's centre, then a point along its axis", "Укажите центр отверстия, затем точку на его оси"],
+    DrillingNeedTwoPoints = ["A drilling needs a start and a point along its axis", "Сверловке нужны начало и точка на её оси"],
+    DrillingNoBore = ["The drilling has no bore to make", "У сверловки нет ни одного отверстия"],
+    DrillingUnusable = ["These numbers make no bore", "С этими числами отверстия не получится"],
+    DrillingHoles = ["Drills", "Сверлит"],
+    DrillingHoleThrough = ["{}: Ø{} mm, through", "{}: Ø{} мм, сквозное"],
+    DrillingHoleBlind = ["{}: Ø{} mm, {} mm deep", "{}: Ø{} мм, глубина {} мм"],
+    DrillingHoleMissed = [
+        "The axis crosses no panel any more; the segment drills nothing.",
+        "Ось больше не пересекает ни одной панели; сверловка ничего не делает."
+    ],
     ToolGroove = ["Groove", "Паз"],
     ToolEdgeband = ["Edge banding", "Кромка"],
     ToolHingeHole = ["Hinge hole", "Отверстие петли"],

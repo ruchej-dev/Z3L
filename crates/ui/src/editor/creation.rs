@@ -173,7 +173,7 @@ impl Editor {
     /// The creation paths here name a node after what it is — a sphere, a panel, a camera — and a
     /// scene of five identical spheres would otherwise hold five rows with one name. The number is
     /// read from the document as it stands, so a rename or a delete leaves the rest untouched.
-    fn free_name(session: &Session, parent: Id, base: &str) -> String {
+    pub(super) fn free_name(session: &Session, parent: Id, base: &str) -> String {
         session.project().unique_child_name(parent, base)
     }
 
@@ -232,6 +232,7 @@ impl Editor {
         self.insert = None;
         self.measure = None;
         self.points = None;
+        self.drilling = None;
         // The niche is a measurement of a mode that no longer owns the pointer, so the value goes
         // with the arm: a report row never names a space the pointer left (ADR 0118).
         self.void_armed = false;

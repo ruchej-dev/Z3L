@@ -72,7 +72,7 @@ impl Editor {
         if let Some(view) = tool
             && !view.rows.is_empty()
         {
-            outcome = crate::tool_card::section(ui, view, None);
+            outcome = crate::tool_card::section(ui, view, None, None);
         }
         self.retain_mesh_edit(session.project());
         self.retain_contour_edit(session.project());
@@ -121,6 +121,10 @@ impl Editor {
                     self.start_contour_edit(session.project(), target);
                 }
             }
+        } else if session.project().drilling(primary).is_some() {
+            // A drilling segment is its two bores and the holes they make: the card edits the numbers
+            // through one command and lists what the axis crosses (K10, ADR 0272).
+            self.drilling_card.show(ui, session, primary);
         } else if session.project().camera(primary).is_some() {
             self.camera_card.show(ui, session, primary);
         } else if session.project().light(primary).is_some() {

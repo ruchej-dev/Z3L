@@ -627,19 +627,21 @@ pub const ROWS: &[Row] = &[
         icon: None,
     },
     // A drilling segment is authored the way K3 authors one: a click at the mouth and a click along
-    // the axis (K10, ADR 0272). Its cell, its tool card and its own card are this task's next step,
-    // so for now the two commands are reachable from the API alone.
+    // the axis (K10, ADR 0272). The cell arms the gesture, the tool card holds its two bores, and the
+    // command keeps the API door open for the assistant and the command line.
     Row {
         id: "drilling.create",
         label: Message::CmdCreateDrilling,
-        places: &[Place::Api],
+        places: &[Place::Ribbon, Place::ToolCard],
         applies: Applies::Always,
-        icon: None,
+        icon: Some(crate::icons::scene::DRILL),
     },
+    // The segment's own card edits its numbers: the same rows the tool card draws, committed as one
+    // replacement of the bores that leaves the drawn axis where it is.
     Row {
         id: "drilling.replace",
         label: Message::CmdReplaceDrilling,
-        places: &[Place::Api],
+        places: &[Place::Card],
         applies: Applies::Context(ActsOn::Drilling),
         icon: None,
     },

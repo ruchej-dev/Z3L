@@ -33,6 +33,7 @@ mod cli;
 mod contour_gizmo;
 mod document;
 mod draw_gizmo;
+mod drilling_gizmo;
 mod extrude_gizmo;
 mod file_menu;
 /// The system file manager: *Open* and *Save as* ask the operating system for a path (X91).

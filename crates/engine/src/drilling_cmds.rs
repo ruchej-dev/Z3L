@@ -15,11 +15,13 @@
 //! What is *not* refused: a stored segment whose panels have since moved away. That is a document the
 //! person edited, and the card reports it (`crates/engine/src/inspect.rs`) rather than deleting work.
 
+use catalog::Catalogue;
 use geom::DVec3;
 use model::{AxisPanel, Bore, BoreDepth, Id, Placement, Project};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use units::Length;
 
 use crate::commands::{CommandError, CommandOutcome, CommandSpec, Deps};
 use crate::node_cmds::{parse, validate_name};
@@ -189,6 +191,90 @@ fn measure(
     Ok(stack)
 }
 
+/// One hole a segment produces in one panel: the row the inspector lists for it.
+///
+/// The numbers are the derivation's own, not the segment's fields: a bore is clipped to the material
+/// it meets, so a through bore carries the thickness of the panel it crosses and a blind one the
+/// depth it was authored with (ADR 0150, ADR 0272).
+#[derive(Clone, Debug, PartialEq)]
+pub struct DrilledHole {
+    panel: Id,
+    name: String,
+    diameter: Length,
+    depth: Length,
+    through: bool,
+}
+
+impl DrilledHole {
+    /// The panel the bore crosses.
+    pub const fn panel(&self) -> Id {
+        self.panel
+    }
+
+    /// The panel's stored name, which the inspector row prints.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// The bore's diameter.
+    pub const fn diameter(&self) -> Length {
+        self.diameter
+    }
+
+    /// How far the bore travels from the material it enters.
+    pub const fn depth(&self) -> Length {
+        self.depth
+    }
+
+    /// Whether the bore leaves the material it crosses.
+    pub const fn is_through(&self) -> bool {
+        self.through
+    }
+}
+
+/// The holes one segment produces, in the order its axis crosses the panels.
+///
+/// This is what the inspector lists after a segment exists, and it comes from the same derivation the
+/// panel receives ([`Project::holes`]), so the list and the geometry cannot disagree: the first panel
+/// the axis reaches carries the near bore and the second one the far bore, exactly as the command
+/// measured them. A segment whose panels have moved away since answers fewer rows or none; that is a
+/// document the person edited, not an error.
+pub fn drilled_holes(project: &Project, catalogue: &Catalogue, segment: Id) -> Vec<DrilledHole> {
+    let Some(at) = project.drillings().into_iter().find(|at| at.id() == segment) else {
+        return Vec::new();
+    };
+    let mut resolve = |id: Id| panel_geometry(project, catalogue, id).ok();
+    let Ok(stack) = project.axis_panels(at.origin(), at.axis(), &mut resolve) else {
+        return Vec::new();
+    };
+    let mut found = Vec::new();
+    for (index, panel) in stack.iter().take(2).enumerate() {
+        let bore = if index == 0 { at.near() } else { at.far() };
+        let Some(bore) = bore else {
+            continue;
+        };
+        let Some(geometry) = panel_geometry(project, catalogue, panel.panel()).ok() else {
+            continue;
+        };
+        let Ok(derived) = project.holes(panel.panel(), &geometry) else {
+            continue;
+        };
+        // The hole this segment makes: a hardware drilling that crosses the same panel names itself
+        // as the source, so the list never borrows another object's bore.
+        let Some(hole) = derived.holes().iter().copied().find(|hole| hole.source() == segment) else {
+            continue;
+        };
+        found.push(DrilledHole {
+            panel: panel.panel(),
+            name: panel.name().to_owned(),
+            diameter: hole.diameter(),
+            depth: hole.depth(),
+            through: bore.depth().is_through(),
+        });
+    }
+    found
+}
+
 /// Refuses a blind bore deeper than the material the panel holds where the axis meets it.
 fn check_depth(command: &'static str, panel: &AxisPanel, bore: Bore) -> Result<(), CommandError> {
     let BoreDepth::Blind(depth) = bore.depth() else {
@@ -343,6 +429,38 @@ mod tests {
         let segment = session.project().drilling(id).expect("the segment");
         assert_eq!(segment.placement().translation(), DVec3::new(100.0, 100.0, -5.0));
         assert_eq!(segment.near().map(Bore::diameter), Some(millimetres(8)));
+    }
+
+    #[test]
+    fn the_report_lists_one_hole_per_panel_in_the_order_the_axis_crosses_them() {
+        // The inspector's list is the derivation's own answer, so it names the panels a segment
+        // drills in the order the axis meets them and the depth each bore really travels.
+        let (mut session, shelf, cover) = stacked();
+        let id = session
+            .dispatch(
+                DRILLING_CREATE_ID,
+                &create(
+                    &session,
+                    from_below(),
+                    Some(blind(8, 10)),
+                    Some(Bore::through(millimetres(5)).expect("a through bore")),
+                ),
+            )
+            .expect("create the segment")
+            .created_id()
+            .expect("a segment id");
+        let holes = drilled_holes(session.project(), session.catalogue(), id);
+        assert_eq!(holes.len(), 2, "two panels, two holes");
+        assert_eq!(holes[0].panel(), shelf);
+        assert_eq!(holes[0].name(), "Shelf");
+        assert_eq!(holes[0].diameter(), millimetres(8));
+        assert_eq!(holes[0].depth(), millimetres(10), "a blind bore keeps its number");
+        assert!(!holes[0].is_through());
+        assert_eq!(holes[1].panel(), cover);
+        assert_eq!(holes[1].diameter(), millimetres(5));
+        assert_eq!(holes[1].depth(), millimetres(18), "a through bore takes the crossed panel's thickness");
+        assert!(holes[1].is_through());
+        assert!(drilled_holes(session.project(), session.catalogue(), Id::new(99).expect("id")).is_empty());
     }
 
     #[test]

@@ -3851,7 +3851,7 @@ fn both_ends_of_a_row_stay_alive_whichever_was_typed_first() {
     let type_gap = |harness: &mut Harness, param: ui::ToolParam, value: f64| {
         harness.app.tabs.active_mut().apply_tool_outcome(
             &ctx,
-            ui::ToolOutcome { edits: vec![ui::ToolEdit { param, value }], ..ui::ToolOutcome::default() },
+            ui::ToolOutcome { edits: vec![ui::ToolEdit { param, value, scope: None }], ..ui::ToolOutcome::default() },
         );
         harness.settle();
         harness.app.tabs.active().gap_rows().filter(|rows| rows.len() == 2).map(|rows| [rows[0].value, rows[1].value])
@@ -3957,7 +3957,7 @@ fn a_typed_count_spreads_the_live_row() {
         document.apply_tool_outcome(
             &ctx,
             ui::ToolOutcome {
-                edits: vec![ui::ToolEdit { param: ui::ToolParam::Count, value: 4.0 }],
+                edits: vec![ui::ToolEdit { param: ui::ToolParam::Count, value: 4.0, scope: None }],
                 ..ui::ToolOutcome::default()
             },
         );
@@ -4022,7 +4022,7 @@ fn the_hand_names_the_count_and_a_zero_gives_it_back() {
         harness.app.tabs.active_mut().apply_tool_outcome(
             &ctx,
             ui::ToolOutcome {
-                edits: vec![ui::ToolEdit { param: ui::ToolParam::Count, value }],
+                edits: vec![ui::ToolEdit { param: ui::ToolParam::Count, value, scope: None }],
                 ..ui::ToolOutcome::default()
             },
         );
@@ -9139,6 +9139,102 @@ fn the_by_points_cell_takes_its_clicks_from_the_face_under_the_pointer() {
         Some(Message::CreationNeedsProduct.text(Lang::En)),
         "a part is offered inside the open piece alone"
     );
+}
+
+/// One 700 x 500 x 18 board at the scene origin, with a catalogue: the drill's own scene.
+///
+/// A drilling needs a panel to cross before the engine will store it, so the sample scene — a shelf and
+/// a front stacked on one box — is replaced by one board whose faces a test can aim at (K10).
+fn drilled_board_session() -> engine::Session {
+    let size = model::PanelNominalSize::new(testkit::millimetres(700), testkit::millimetres(500)).expect("a size");
+    let board = model::Panel::new(
+        Id::new(2).expect("id"),
+        "Board",
+        size,
+        None,
+        testkit::millimetres(18),
+        model::Placement::IDENTITY,
+    )
+    .expect("a board");
+    let root = model::Container::new(Id::new(1).expect("id"), "Root", model::Placement::IDENTITY, vec![board.into()]);
+    let project = model::Project::new(root).expect("a project");
+    engine::Session::with_directory(project, testkit::sample_catalog())
+}
+
+#[test]
+fn the_drill_cell_takes_two_clicks_from_the_faces_under_the_pointer() {
+    // K10: the first click names the hole's centre on a face and the second a point along the axis, and
+    // the pair becomes one segment in one command. The mouth is the segment's origin and the vector
+    // between the two clicked places is its axis, so neither is typed on a work plane.
+    let mut harness = Harness::with_session("drill-face", drilled_board_session());
+    harness.settle();
+    let draft = ui::product_card::ProductDraft {
+        envelope: Envelope::new(testkit::millimetres(900), testkit::millimetres(600), testkit::millimetres(720))
+            .expect("a valid box"),
+        class: ClassCode::GENERAL_PRODUCT,
+    };
+    harness.app.tabs.active_mut().create_product(draft, Lang::En).expect("create the frame");
+    let before = harness.revision();
+    if let Some(tab) = ui::toolbars::spec::tab("furniture") {
+        harness.app.tabs.active_mut().editor.set_ribbon_tab(tab);
+    }
+    harness.settle();
+    // The points are the scene's own: 2.5D would put them on the drawing plane, and the second click
+    // names a place on a side face that lies below it (ADR 0103, U119).
+    {
+        let document = harness.app.tabs.active_mut();
+        // The side face of an 18 mm board is never far from one of its edges, and an edge capture
+        // would answer a place on that edge instead of the face the hand means; the test turns it off
+        // so the two clicks name the two faces it aimed at.
+        let kinds = model::SnapKinds { edge: false, ..document.snaps() };
+        document.set_snaps(crate::document::SnapChoice { kinds, mode: model::SnapMode::Space });
+    }
+    harness.settle();
+    let cell = harness.face(Message::DrillingHint.text(Lang::En)).expect("the drill cell is on the strip");
+    harness.click(cell, egui::PointerButton::Primary);
+    {
+        let document = harness.app.tabs.active();
+        assert!(document.editor.drilling().is_some(), "the cell arms the drill");
+        assert_eq!(document.session.project().revision(), before, "arming writes nothing");
+    }
+    // The mouth on the board's top face and a second place on its own end: one two-click gesture.
+    let mouth = geom::DVec3::new(350.0, 250.0, 18.0);
+    // Off the face's own midpoints and corners, so the snap names the face and not a place on its edge.
+    let along = geom::DVec3::new(700.0, 120.0, 9.0);
+    for (index, spot) in [mouth, along].into_iter().enumerate() {
+        let at = gizmo_math::screen_point(harness.camera(), harness.scene(), spot).expect("the spot is on screen");
+        harness.run(vec![egui::Event::PointerMoved(at)]);
+        let hovered = harness
+            .app
+            .tabs
+            .active()
+            .drilling_gizmo
+            .hover_point()
+            .unwrap_or_else(|| panic!("click {index}: the pointer names a place"));
+        let kind = harness.app.tabs.active().drilling_gizmo.snap_kind();
+        assert!(
+            (crate::scene_snap::world_point(hovered) - spot).length() < 0.5,
+            "click {index}: the face under the pointer, not the view plane: {hovered:?} kind {kind:?}"
+        );
+        harness.click(at, egui::PointerButton::Primary);
+        harness.settle();
+    }
+    let document = harness.app.tabs.active();
+    assert!(document.editor.drilling().is_none(), "the second click commits and ends the tool");
+    assert_eq!(harness.revision().get(), before.get() + 1, "the segment is one command");
+    let segment = document.session.project().drillings().first().map(|at| at.id()).expect("a segment");
+    assert_eq!(document.editor.selected_nodes().first().copied(), Some(segment), "the new segment is selected");
+    let stored = document.session.project().drilling(segment).expect("a drilling segment");
+    assert_eq!(stored.placement().translation(), geom::DVec3::new(350.0, 250.0, 18.0), "the mouth is the origin");
+    assert_eq!(stored.near().map(model::Bore::diameter), Some(testkit::millimetres(5)), "the card's default bore");
+    let axis = stored.placement().transform_vector(geom::DVec3::Z);
+    assert!(
+        geom::DVec3::new(350.0, -130.0, -9.0).normalize().abs_diff_eq(axis, 1.0e-6),
+        "the axis is the vector between the two clicked places: {axis:?}"
+    );
+    let holes = engine::drilled_holes(document.session.project(), document.session.catalogue(), segment);
+    assert_eq!(holes.len(), 1, "the axis crosses the board once");
+    assert!(holes[0].is_through(), "the default card drills through, and the board's material is its reach");
 }
 
 #[test]

@@ -62,6 +62,9 @@ pub enum ToolKind {
     /// Arms the by-points tool: the first three clicks fix the plane and the method says what the
     /// figure becomes — a standard rectangle on the third click, or a ring the maker finishes (U126).
     PanelPoints(PanelPoints),
+    /// Arms the drill: the first click names the hole's centre and the second a point along its axis,
+    /// and the card names the two bores (K10, ADR 0272).
+    Drilling,
     /// Arms the empty-space tool with the build the workspace holds: the class, whose `fill` trait
     /// picks the size pair, and the mode, which says whether the part takes the largest rectangle
     /// that fits or the whole section.
@@ -986,7 +989,17 @@ const FURNITURE: [GroupSpec; 6] = [
         id: "furniture.machining",
         label: Message::GroupMachining,
         tools: &[
-            planned("furniture.machining.drill", Message::ToolDrill),
+            // A drilling is authored the way K3 authors one: a click at the mouth and a click along
+            // the axis, and the card names the bore each panel receives (K10, ADR 0272). The other
+            // three cells are planned, and the group is drawn because this one runs.
+            ToolSpec {
+                id: "furniture.machining.drill",
+                label: Message::ToolDrill,
+                icon: Some(icons::scene::DRILL),
+                run: Some(ToolKind::Drilling),
+                method: None,
+                variants: &[],
+            },
             planned("furniture.machining.groove", Message::ToolGroove),
             planned("furniture.machining.edgeband", Message::ToolEdgeband),
             planned("furniture.machining.hinge-hole", Message::ToolHingeHole),
@@ -1416,12 +1429,13 @@ mod tests {
         assert_eq!(
             live("furniture"),
             [
+                "furniture.machining.drill",
                 "furniture.panels.contour",
                 "furniture.panels.panel",
                 "furniture.panels.points",
                 "furniture.product.frame",
             ],
-            "the post, shelf, wall and niche cells retired (U123)"
+            "the post, shelf, wall and niche cells retired (U123); the drill runs from K10"
         );
         assert_eq!(live("scene"), ["scene.objects.assembly", "scene.objects.camera", "scene.objects.light"]);
         assert_eq!(
@@ -1684,6 +1698,7 @@ mod tests {
             ToolKind::Shadows,
             ToolKind::DecorGrid,
             ToolKind::Measure,
+            ToolKind::Drilling,
             ToolKind::ContourBoolean(engine::ContourOp::Union),
             ToolKind::ContourBoolean(engine::ContourOp::Subtract),
             ToolKind::ContourBoolean(engine::ContourOp::Intersect),
@@ -1748,8 +1763,9 @@ mod tests {
         // The planned groups draw nothing, so the Model tab is the four primitives, the extrusion and
         // the three body booleans (W1).
         assert_eq!(tab("model").expect("model").columns(), 8);
-        // The Products group's one cell and the Panels group's three live ones (U123, U126).
-        assert_eq!(tab("furniture").expect("furniture").columns(), 4);
+        // The Products group's one cell, the Panels group's three live ones (U123, U126) and the
+        // machining group's drill (K10).
+        assert_eq!(tab("furniture").expect("furniture").columns(), 5);
         assert_eq!(tab("scene").expect("scene").columns(), 3);
         // The View tab's four cells beside the groups are the projection pair and the two display
         // switches: the Snaps group of twelve cells is the second row.

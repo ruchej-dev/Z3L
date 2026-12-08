@@ -88,30 +88,6 @@ impl Project {
         Ok(next_revision)
     }
 
-    /// Replaces a segment's two bores and bumps the revision once.
-    ///
-    /// The card edits the numbers, and the axis stays where the author drew it.
-    pub fn set_drilling_bores(
-        &mut self,
-        id: Id,
-        near: Option<Bore>,
-        far: Option<Bore>,
-    ) -> Result<Revision, ProjectError> {
-        if self.drilling(id).is_none() {
-            return Err(ProjectError::NotADrilling { id });
-        }
-        let next_revision = self.next_revision()?;
-        let Some(node) = find_node_mut(&mut self.root, id) else {
-            return Err(ProjectError::NodeNotFound { id });
-        };
-        let Some(segment) = node.as_drilling_mut() else {
-            return Err(ProjectError::NotADrilling { id });
-        };
-        segment.set_bores(near, far)?;
-        self.revision = next_revision;
-        Ok(next_revision)
-    }
-
     /// The drilling segment a node id names, or `None` for another kind.
     pub fn drilling(&self, id: Id) -> Option<&DrillingSegment> {
         self.node(id)?.as_drilling()

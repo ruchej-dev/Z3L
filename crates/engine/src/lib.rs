@@ -57,8 +57,8 @@ pub use contour_cmds::{
 };
 pub use diagnostics::{PanelDiagnostic, RecordMaterialGap, diagnose_panel, record_material_gaps};
 pub use drilling_cmds::{
-    DRILLING_CREATE_ID, DRILLING_CREATE_LABEL, DRILLING_REPLACE_ID, DRILLING_REPLACE_LABEL, DrillingCreate,
-    DrillingReplace,
+    DRILLING_CREATE_ID, DRILLING_CREATE_LABEL, DRILLING_REPLACE_ID, DRILLING_REPLACE_LABEL, DrilledHole,
+    DrillingCreate, DrillingReplace, drilled_holes,
 };
 pub use family::Family;
 pub use guide::{EXAMPLE_CORNER_RADIUS, SCENE_BRIEF_NODES, Stance, example_frame, guide, scene_brief};

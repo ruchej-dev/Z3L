@@ -182,6 +182,17 @@ pub(super) fn ready(kind: ToolKind, tool: &ToolSpec, state: &Toolbars, context: 
                 action: enabled.then_some(ToolAction::DrawPanelPoints { method }),
             }
         }
+        ToolKind::Drilling => {
+            // A drilling crosses the panels of the piece that is open (ADR 0098, K10): without one
+            // there is nothing to drill, so the cell is off and names what is missing.
+            let hint = if product_open { Message::DrillingHint } else { Message::CreationNeedsProduct };
+            Ready {
+                enabled: product_open,
+                armed: is_armed(active, kind),
+                hint: tool_hint(hint.text(lang), tool.key()),
+                action: product_open.then_some(ToolAction::Drilling),
+            }
+        }
         ToolKind::Fill => {
             // A niche belongs to the open product (ADR 0098) and a part needs a material to take its
             // thickness from; the class must actually carry the `fill` trait, so a card that chose a
