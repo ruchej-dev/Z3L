@@ -1,6 +1,6 @@
 # Status
 
-STATE: milestone=M7 phase=T task=K10 state=doing base=8fa4d4a updated=2026-12-08
+STATE: milestone=M7 phase=T task=- state=idle base=370b164 updated=2026-12-08
 STREAMS: agent=J catalog=O prototypes=Q render=Y,L
 
 Read this file first; the two commands print the state and one task, `AGENTS.md` §1.1 orders a broken plan.
@@ -44,18 +44,19 @@ than as a refusal to load (O16, ADR 0244). The catalogue is called that in code 
 built, a table checked when the directory loads and the chain answering from a record's own table to
 the workshop's. The program also carries its own plain boards by thickness, outside every package,
 so a thickness no workshop bought is still a board a scene can name (O36). A frame is one part (G5).
-Machining names the tool where the tool's shape is the shape: a milling cuts the part out of the
-board with the cutter a record names, leaving that radius at every corner, and a record whose tool
-left the park — or whose pass would stop short of the outline — says so on the panel instead of
-guessing, while a groove stores its width and the park answers which blade or bit cuts it (O12). A
-panel's card reads what is cut out of the board apart from what is screwed into it: a line of
-fasteners is a row of its own that names the end it runs on, and a catalogue record — a hinge, a
-leg, a rail — is inserted by pointing at the face it hangs on (O14). The tools have a section of
-their own, and a drill answers a diameter, a cutting length and a point angle (O37).
+Machining names the tool where the tool's shape is the shape: a milling cuts the part out under the
+cutter a record names, leaving that radius at every corner, and a record whose tool left the park —
+or whose pass would stop short of the outline — says so on the panel, while a groove stores its
+width and the park answers which blade or bit cuts it (O12). A panel's card reads what is cut out of
+the board apart from what is screwed into it: a line of fasteners is a row of its own that names the
+end it runs on, and a catalogue record is inserted by pointing at the face it hangs on (O14). The
+tools have a section of their own and a drill answers its diameter, its cutting length and its point
+angle (O37); a hole is drilled by two clicks, and the segment's card names both bores and the panels
+the axis crosses (K10, ADR 0272).
 
 ## Next
 
-K10 continues: a drilling object is authored the way K3 authors one
+Nothing is scheduled: O38, a factory's blank, waits in the catalog stream (K10, ADR 0272).
 
 ## Index
 
