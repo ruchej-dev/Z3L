@@ -1,6 +1,6 @@
 # Status
 
-STATE: milestone=M7 phase=T task=- state=idle base=fd3ca8be80afa06956bfecde5ac4350f5539547d updated=2026-12-08
+STATE: milestone=M7 phase=T task=- state=idle base=f5f11aa updated=2026-12-08
 STREAMS: agent=J catalog=O prototypes=Q render=Y,L
 
 Read this file first; the two commands print the state and one task, `AGENTS.md` §1.1 orders a broken plan.
@@ -47,9 +47,9 @@ way (O39, ADR 0272).
 
 ## Next
 
-Nothing is scheduled: The drill's axis locks to a world axis and a refused commit re-opens it
-(X147). The drilling tool still needs its open questions answered by the owner: how the axis is
-named in the common case, and how a bore is drawn.
+Nothing is scheduled: A drilling is drawn: its axis and a cylinder for each bore, over the model
+(X149). The tool still waits on two owner decisions: how a hole is painted in the body itself, and
+whether a face's normal should be the default axis.
 
 ## Index
 

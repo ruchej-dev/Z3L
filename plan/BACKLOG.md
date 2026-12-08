@@ -568,6 +568,27 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Done
 
+- `[x]` **X149** a drilling draws nothing in the viewport: no axis, no bore
+  Why: The owner's report, 2026-12-08: after a segment was authored, the viewport showed
+   nothing of it — «я не вижу саму сверловку, ни линий нет, ни цилиндров, как в к3». Measured:
+   Node::Drilling contributed empty bounds in app/src/scene_build.rs and a panel was evaluated
+   with an empty drilling list, so the only traces of a hole were the tree row and the
+   inspector's card. The shapes were already derivable: engine::drilled_holes answers the
+   panel, the diameter and the depth of each bore, and only the distance from the mouth to the
+   material was missing.
+  Shape: app::drilling_paint builds one shape per segment with the frame — the position point,
+   the unit axis and, per bore, its start, its length and its diameter — and strokes it in
+   every view over the model: a filled strip between the two rings, a disc at each end and the
+   four walls, so a bore reads as the cylinder the prior art draws. A segment the tree hides
+   draws nothing. The ring and outline math moved out of the drill's pointer into that module,
+   so the draft and the stored segment are one drawing.
+  Done: A frame test opens the drilled scene and asserts one shape per segment with the bores
+   the derivation answers — diameter, start from the mouth and depth, a through bore as long as
+   its board. A painter test counts the axis, the four walls, the two discs and the strip's
+   quads, and asserts the accent ink. An offscreen shot fitted to one bore writes
+   target/ui-shots/drillings.png, which was looked at.
+  `files: app/src/drilling_paint.rs,crates/engine/src/drilling_cmds.rs` — `f5f11aa`
+
 - `[x]` **X147** the drill's axis cannot be locked, and a refused commit leaves the tool spent
   Why: The owner's report, 2026-12-08: the drill's line has no ortho and the tool card stays
    after a refusal. Measured: with the mouth on the board's top face, Shift over the same face
