@@ -645,6 +645,15 @@ pub const ROWS: &[Row] = &[
         applies: Applies::Context(ActsOn::Drilling),
         icon: None,
     },
+    // The factory's blank on the same card: one click writes the preset's numbers, its through flags
+    // and the label it came from, as one undo entry (O38).
+    Row {
+        id: "drilling.blank.apply",
+        label: Message::CmdApplyBlank,
+        places: &[Place::Card],
+        applies: Applies::Context(ActsOn::Drilling),
+        icon: None,
+    },
     Row {
         id: "node.delete",
         label: Message::CmdDelete,

@@ -99,8 +99,8 @@ pub use primitive::{
     MIN_SEGMENTS, Primitive, PrimitiveError, PrimitiveKind, PrimitiveShape, Sphere,
 };
 pub use profile::{
-    MAX_GAP, MAX_RAIL_DROP, MAX_SHEET_SIDE, MIN_SHEET_SIDE, STANDARDS_VERSION, Sheet, Standards, StandardsError,
-    WorkshopProfile,
+    Blank, BlankBore, BlankError, BlankId, MAX_GAP, MAX_RAIL_DROP, MAX_SHEET_SIDE, MIN_SHEET_SIDE, STANDARDS_VERSION,
+    Sheet, Standards, StandardsError, WorkshopProfile,
 };
 pub use project::{
     AxisPanel, Capture, DrillingAt, FillMode, FillMount, FillPlan, FillRefusal, FillRequest, FillRowAsk, FillRowPlan,

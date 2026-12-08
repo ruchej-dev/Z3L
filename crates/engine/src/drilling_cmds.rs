@@ -17,7 +17,7 @@
 
 use catalog::Catalogue;
 use geom::DVec3;
-use model::{AxisPanel, Bore, BoreDepth, Id, Placement, Project};
+use model::{AxisPanel, BlankId, Bore, BoreDepth, Id, Placement, Project};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -144,8 +144,73 @@ fn drilling_replace_run(
         });
     }
     let name = segment.name().to_owned();
+    // The blank is the numbers' provenance: editing a bore means the numbers are the author's now,
+    // while moving the axis leaves them the blank's (O38).
+    let blank =
+        (segment.near() == params.near && segment.far() == params.far).then(|| segment.blank().cloned()).flatten();
     measure(project, deps, &name, params.placement, params.near, params.far, DRILLING_REPLACE_ID)?;
-    project.replace_drilling(params.segment, params.placement, params.near, params.far)?;
+    project.replace_drilling(params.segment, params.placement, params.near, params.far, blank)?;
+    Ok(CommandOutcome::changed())
+}
+
+/// Stable id of the command that drills a segment with one of the workshop's blanks.
+pub const DRILLING_BLANK_APPLY_ID: &str = "drilling.blank.apply";
+
+/// User-facing label of the blank command.
+pub const DRILLING_BLANK_APPLY_LABEL: Message = Message::CmdApplyBlank;
+
+/// Parameters for `drilling.blank.apply`.
+///
+/// The command reads the blank out of the session's profile rather than trusting numbers a surface
+/// resolved, so the bores a segment stores are always the bores the workshop's standards name
+/// (O38).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DrillingBlankApply {
+    /// The segment that receives the blank's numbers.
+    pub segment: Id,
+    /// The factory's label of the blank to drill by.
+    pub blank: BlankId,
+}
+
+/// The `drilling.blank.apply` command.
+pub(crate) const DRILLING_BLANK_APPLY: CommandSpec = CommandSpec::new::<DrillingBlankApply>(
+    DRILLING_BLANK_APPLY_ID,
+    DRILLING_BLANK_APPLY_LABEL,
+    drilling_blank_apply_enabled,
+    drilling_blank_apply_run,
+);
+
+fn drilling_blank_apply_enabled(session: &Session, params: &Value) -> bool {
+    let Ok(params) = parse::<DrillingBlankApply>(params, DRILLING_BLANK_APPLY_ID) else {
+        return false;
+    };
+    session.project().drilling(params.segment).is_some() && session.profile().blank(&params.blank).is_some()
+}
+
+fn drilling_blank_apply_run(
+    project: &mut Project,
+    deps: &Deps<'_>,
+    params: &Value,
+) -> Result<CommandOutcome, CommandError> {
+    let params = parse::<DrillingBlankApply>(params, DRILLING_BLANK_APPLY_ID)?;
+    let Some(segment) = project.drilling(params.segment) else {
+        return Err(CommandError::InvalidParams {
+            command: DRILLING_BLANK_APPLY_ID,
+            message: format!("node {} is not a drilling segment", params.segment.get()),
+        });
+    };
+    let name = segment.name().to_owned();
+    let placement = segment.placement();
+    let Some(blank) = deps.profile.blank(&params.blank) else {
+        return Err(CommandError::UnknownBlank { command: DRILLING_BLANK_APPLY_ID, blank: params.blank.to_string() });
+    };
+    let (near, far) = blank.bores().map_err(|error| CommandError::InvalidParams {
+        command: DRILLING_BLANK_APPLY_ID,
+        message: error.to_string(),
+    })?;
+    measure(project, deps, &name, placement, near, far, DRILLING_BLANK_APPLY_ID)?;
+    project.replace_drilling(params.segment, placement, near, far, Some(params.blank))?;
     Ok(CommandOutcome::changed())
 }
 
@@ -296,7 +361,7 @@ mod tests {
     #![allow(clippy::expect_used)]
 
     use geom::DQuat;
-    use model::{Bore, BoreDepth, Container, Panel, PanelNominalSize};
+    use model::{Blank, BlankBore, Container, ItemId, Panel, PanelNominalSize, WorkshopProfile};
     use testkit::{millimetres, sample_catalog};
 
     use super::*;
@@ -461,6 +526,136 @@ mod tests {
         assert_eq!(holes[1].depth(), millimetres(18), "a through bore takes the crossed panel's thickness");
         assert!(holes[1].is_through());
         assert!(drilled_holes(session.project(), session.catalogue(), Id::new(99).expect("id")).is_empty());
+    }
+
+    /// A profile holding the one blank these tests drill by: `Ø7` through the first panel.
+    fn profile_with_a_blank() -> WorkshopProfile {
+        WorkshopProfile {
+            blanks: vec![Blank {
+                label: BlankId::new("Наколка"),
+                tool: ItemId::new(1, 202).expect("a drill"),
+                tool_diameter: millimetres(7),
+                near: Some(BlankBore { diameter: millimetres(7), depth: BoreDepth::Through }),
+                far: None,
+            }],
+            ..WorkshopProfile::default()
+        }
+    }
+
+    /// The parameters that apply the profile's one blank to `segment`.
+    fn apply(segment: Id) -> Value {
+        serde_json::to_value(DrillingBlankApply { segment, blank: BlankId::new("Наколка") }).expect("params serialize")
+    }
+
+    #[test]
+    fn choosing_a_blank_writes_its_numbers_and_its_label_as_one_entry() {
+        let (mut session, shelf, _cover) = stacked();
+        let id = session
+            .dispatch(DRILLING_CREATE_ID, &create(&session, from_below(), Some(blind(8, 10)), None))
+            .expect("create the segment")
+            .created_id()
+            .expect("a segment id");
+        session.set_profile(profile_with_a_blank());
+        let revision = session.project().revision();
+        session.dispatch(DRILLING_BLANK_APPLY_ID, &apply(id)).expect("the blank applies");
+        assert_eq!(session.project().revision(), revision.checked_next().expect("revision"), "one revision");
+
+        let segment = session.project().drilling(id).expect("the segment");
+        assert_eq!(segment.blank().map(BlankId::as_str), Some("Наколка"), "the segment carries the reference");
+        assert_eq!(segment.near().map(Bore::diameter), Some(millimetres(7)), "the blank's diameter");
+        assert!(segment.near().is_some_and(|bore| bore.depth().is_through()), "and its through flag");
+        assert!(segment.far().is_none(), "the blank states one bore");
+
+        let geometry = panel_geometry(session.project(), session.catalogue(), shelf).expect("the panel's geometry");
+        let holes = session.project().holes(shelf, &geometry).expect("the holes");
+        assert_eq!(holes.holes().len(), 1, "the shelf derives the blank's one hole");
+        assert_eq!(holes.holes()[0].diameter(), millimetres(7));
+        assert!(holes.holes()[0].is_through());
+
+        session.undo().expect("one undo takes the blank back");
+        let segment = session.project().drilling(id).expect("the segment");
+        assert_eq!(segment.blank(), None, "the reference is gone with the numbers it came with");
+        assert_eq!(segment.near().map(Bore::diameter), Some(millimetres(8)), "and the typed number is back");
+    }
+
+    #[test]
+    fn a_blank_the_standards_lost_leaves_the_numbers_it_stored() {
+        let (mut session, shelf, _cover) = stacked();
+        let id = session
+            .dispatch(DRILLING_CREATE_ID, &create(&session, from_below(), Some(blind(8, 10)), None))
+            .expect("create the segment")
+            .created_id()
+            .expect("a segment id");
+        session.set_profile(profile_with_a_blank());
+        session.dispatch(DRILLING_BLANK_APPLY_ID, &apply(id)).expect("the blank applies");
+        // The standards move under the document: the blank is gone, the segment is not.
+        session.set_profile(WorkshopProfile::default());
+        let segment = session.project().drilling(id).expect("the segment");
+        assert_eq!(segment.blank().map(BlankId::as_str), Some("Наколка"), "the label it was made by stays");
+        let geometry = panel_geometry(session.project(), session.catalogue(), shelf).expect("the panel's geometry");
+        let holes = session.project().holes(shelf, &geometry).expect("the holes");
+        assert_eq!(holes.holes().len(), 1, "and the numbers it resolved still drill");
+        assert_eq!(holes.holes()[0].diameter(), millimetres(7));
+    }
+
+    #[test]
+    fn a_blank_this_workshop_does_not_hold_is_refused_by_name_and_writes_nothing() {
+        let (mut session, _shelf, _cover) = stacked();
+        let id = session
+            .dispatch(DRILLING_CREATE_ID, &create(&session, from_below(), Some(blind(8, 10)), None))
+            .expect("create the segment")
+            .created_id()
+            .expect("a segment id");
+        let revision = session.project().revision();
+        let error = session
+            .dispatch(DRILLING_BLANK_APPLY_ID, &apply(id))
+            .expect_err("a blank the standards do not hold is refused");
+        assert!(error.to_string().contains("Наколка"), "the sentence names the blank: {error}");
+        assert_eq!(session.project().revision(), revision, "nothing was written");
+        assert_eq!(session.project().drilling(id).expect("the segment").blank(), None);
+    }
+
+    #[test]
+    fn typing_a_bore_after_a_blank_drops_the_reference_and_moving_the_axis_keeps_it() {
+        let (mut session, _shelf, _cover) = stacked();
+        let id = session
+            .dispatch(DRILLING_CREATE_ID, &create(&session, from_below(), Some(blind(8, 10)), None))
+            .expect("create the segment")
+            .created_id()
+            .expect("a segment id");
+        session.set_profile(profile_with_a_blank());
+        session.dispatch(DRILLING_BLANK_APPLY_ID, &apply(id)).expect("the blank applies");
+
+        // The axis moves and the numbers stay the blank's.
+        let moved = Placement::new(DVec3::new(300.0, 200.0, -5.0), DQuat::IDENTITY).expect("a moved segment");
+        let same = serde_json::to_value(DrillingReplace {
+            segment: id,
+            placement: moved,
+            near: Some(Bore::through(millimetres(7)).expect("a through bore")),
+            far: None,
+        })
+        .expect("params serialize");
+        session.dispatch(DRILLING_REPLACE_ID, &same).expect("the segment moves");
+        assert_eq!(
+            session.project().drilling(id).expect("the segment").blank().map(BlankId::as_str),
+            Some("Наколка"),
+            "a moved axis keeps the blank the numbers are"
+        );
+
+        // A typed diameter is the author's own number, so the reference goes.
+        let retyped = serde_json::to_value(DrillingReplace {
+            segment: id,
+            placement: moved,
+            near: Some(Bore::through(millimetres(9)).expect("a through bore")),
+            far: None,
+        })
+        .expect("params serialize");
+        session.dispatch(DRILLING_REPLACE_ID, &retyped).expect("the bore changes");
+        assert_eq!(
+            session.project().drilling(id).expect("the segment").blank(),
+            None,
+            "a retyped bore is no longer the blank's"
+        );
     }
 
     #[test]

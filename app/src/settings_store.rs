@@ -563,6 +563,51 @@ mod tests {
     }
 
     #[test]
+    fn a_standards_file_carries_the_factories_blanks() {
+        // O38: a blank is a workshop's preset, so it lives in the file the shop edits and reaches the
+        // session with the rest of its numbers — never through a scene.
+        let store = standards("standards-blanks");
+        let text = format!(
+            r#"{{"version": {}, "profile": {{"blanks": [
+                {{"label": "Наколка", "tool": "1-202", "tool_diameter": 7000,
+                  "near": {{"diameter": 7000, "depth": "through"}}}},
+                {{"label": "Конфирмат 7x50", "tool": "2-15", "tool_diameter": 7000,
+                  "near": {{"diameter": 7000, "depth": {{"blind": 1000}}}},
+                  "far": {{"diameter": 5000, "depth": {{"blind": 50000}}}}}}
+            ]}}}}"#,
+            model::STANDARDS_VERSION
+        );
+        fs::write(standards_path(&store), text).expect("write");
+        let loaded = store.load();
+        assert_eq!(loaded.notice, None, "the file is one this build reads");
+        let blanks = loaded.standards.profile.blanks();
+        assert_eq!(blanks.len(), 2, "the list keeps the file's order");
+        assert_eq!(blanks[0].label().as_str(), "Наколка");
+        assert_eq!(blanks[0].tool(), model::ItemId::new(1, 202).expect("a drill"));
+        assert_eq!(blanks[1].label().as_str(), "Конфирмат 7x50");
+        assert_eq!(loaded.standards.profile.blank(blanks[1].label()), Some(&blanks[1]));
+    }
+
+    #[test]
+    fn a_blank_with_an_empty_label_is_a_notice_naming_the_field_and_the_record_numbers_stay() {
+        let store = standards("standards-blank-label");
+        let text = format!(
+            r#"{{"version": {}, "profile": {{"door_gap": 3000, "blanks": [
+                {{"label": "  ", "tool": "1-202", "tool_diameter": 7000,
+                  "near": {{"diameter": 7000, "depth": "through"}}}}
+            ]}}}}"#,
+            model::STANDARDS_VERSION
+        );
+        fs::write(standards_path(&store), text).expect("write");
+        let loaded = store.load();
+        assert_eq!(loaded.standards, model::Standards::default(), "a blank this build refuses takes the file with it");
+        let notice = loaded.notice.expect("the refusal is a sentence");
+        let text = notice.text(Lang::En);
+        assert!(text.contains("label"), "the sentence names the field a workshop must fix: {text}");
+        assert!(text.contains("blank"), "and what it is in: {text}");
+    }
+
+    #[test]
     fn the_first_run_writes_the_file_a_workshop_then_edits() {
         let directory = scratch("standards-first-run");
         let store = StandardsStore::at(directory.join(STANDARDS_FILE));

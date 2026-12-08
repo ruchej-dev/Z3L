@@ -914,6 +914,7 @@ impl Session {
             instances: self.instances.answer(),
             contact: &*self.contact,
             mesh_boolean: &*self.mesh_boolean,
+            profile: &self.profile,
         };
         let outcome = spec.run(&mut working, &deps, params)?;
         let previous = std::mem::replace(&mut self.project, working);

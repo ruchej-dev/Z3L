@@ -104,6 +104,11 @@ pub struct Deps<'a> {
     /// the result becomes the body; that work needs the kernel, and the kernel is the service the
     /// shell installs beside the contact adapter (ADR 0266, W2).
     pub mesh_boolean: &'a dyn param::MeshBoolean,
+    /// The workshop's numbers, as the workspace settings seed them.
+    ///
+    /// A factory's blank is a preset a command reads rather than a value it stores (O38): the numbers
+    /// copied out of it enter the document, the profile does not.
+    pub profile: &'a model::WorkshopProfile,
 }
 
 /// Metadata and implementation of one document command.
@@ -337,6 +342,7 @@ static COMMANDS: &[CommandSpec] = &[
     mesh_cmds::MESH_VERTICES_MOVE,
     drilling_cmds::DRILLING_CREATE,
     drilling_cmds::DRILLING_REPLACE,
+    drilling_cmds::DRILLING_BLANK_APPLY,
     scene_cmds::CAMERA_CREATE,
     scene_cmds::LIGHT_CREATE,
     scene_cmds::SCENE_ACTIVE_CAMERA_SET,
@@ -483,6 +489,14 @@ pub enum CommandError {
         command: &'static str,
         /// The segment's name, as the person gave it.
         name: String,
+    },
+    /// The workshop's standards hold no blank under the label a command was handed.
+    #[error("`{command}`: this workshop's standards hold no blank called \"{blank}\"")]
+    UnknownBlank {
+        /// The stable command id.
+        command: &'static str,
+        /// The label the command was handed.
+        blank: String,
     },
     /// A blind bore is deeper than the material the panel holds where the axis meets it.
     #[error("`{command}`: a blind bore of {depth} is deeper than the {stack} the axis crosses in \"{panel}\"")]
@@ -781,7 +795,7 @@ mod tests {
         // node stores the reference rather than a copy (O14, ADR 0149).
         let insert = registry.get("catalogue.insert").expect("catalogue.insert is registered");
         assert_eq!(insert.label().text(Lang::En), "Insert from the catalogue");
-        assert_eq!(registry.specs().len(), 77);
+        assert_eq!(registry.specs().len(), 78);
     }
 
     #[test]

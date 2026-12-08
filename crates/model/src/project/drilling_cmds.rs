@@ -61,16 +61,18 @@ impl Project {
         Ok(id)
     }
 
-    /// Replaces a segment's frame and both bores in one revision, which is one undo entry.
+    /// Replaces a segment's frame, both bores and the blank they came from, in one revision.
     ///
     /// The author draws the segment again: the same node, a new mouth and new numbers. A segment that
-    /// would drill nothing is refused before the revision moves.
+    /// would drill nothing is refused before the revision moves. `blank` is the workshop preset the
+    /// numbers are the blank's, or `None` when the author typed them by hand (O38).
     pub fn replace_drilling(
         &mut self,
         id: Id,
         placement: Placement,
         near: Option<Bore>,
         far: Option<Bore>,
+        blank: Option<BlankId>,
     ) -> Result<Revision, ProjectError> {
         if self.drilling(id).is_none() {
             return Err(ProjectError::NotADrilling { id });
@@ -84,6 +86,7 @@ impl Project {
         };
         segment.set_placement(placement);
         segment.set_bores(near, far)?;
+        segment.set_blank(blank);
         self.revision = next_revision;
         Ok(next_revision)
     }
@@ -501,7 +504,7 @@ mod tests {
         };
 
         let (shelf_before, cover_before) = (centre(&project, shelf, 0), centre(&project, cover, 0));
-        project.replace_drilling(id, mouth(130, 100), Some(near), Some(far)).expect("the segment moves");
+        project.replace_drilling(id, mouth(130, 100), Some(near), Some(far), None).expect("the segment moves");
         assert_eq!(centre(&project, shelf, 0) - shelf_before, 30_000, "the shelf's hole moves with the segment");
         assert_eq!(centre(&project, cover, 0) - cover_before, 30_000, "the cover's hole moves with it");
     }
