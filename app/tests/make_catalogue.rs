@@ -25,8 +25,8 @@ use catalog::{
 };
 use geom::{DQuat, DVec3};
 use model::{
-    Bore, BoreDepth, Constructive, Container, DrillingSpec, Extrude, Feature, Geometry, Id, ItemId,
-    Path as ContourPath, Placement, Primitive, Project,
+    Boolean, BooleanOp, BooleanTool, Bore, BoreDepth, Constructive, Container, DrillingSpec, Extrude, Feature,
+    Geometry, Id, ItemId, Path as ContourPath, Placement, Primitive, Project, ToolBody,
 };
 use project::SceneFile;
 use units::Length;
@@ -152,12 +152,6 @@ fn boxed(width_um: i64, depth_um: i64, height_um: i64) -> Geometry {
     Geometry::Constructive(Constructive::new(path, Vec::new(), vec![feature]).expect("a box body"))
 }
 
-/// One round body: a cylinder of `diameter x height` standing on the local `z = 0`.
-fn cylinder(diameter_um: i64, height_um: i64) -> Geometry {
-    let radius = um(diameter_um / 2);
-    Geometry::Primitive(Primitive::cone(radius, radius, um(height_um), 24).expect("a cylinder"))
-}
-
 /// The line a part document carries: the response bore backwards, the main one forwards, and the
 /// line's own length (U131).
 struct Line {
@@ -181,27 +175,88 @@ impl Line {
     }
 }
 
-/// The part document of one record: a body and, when it drills, the line its model carries.
+/// The turn that makes a part's local `+Z` run out of the board and its body into it.
+fn turn() -> Placement {
+    Placement::new(DVec3::ZERO, DQuat::from_rotation_x(std::f64::consts::PI)).expect("a turn")
+}
+
+/// The same turn at `z` along the part's frame.
+fn at_z(z: f64, turn: Placement) -> Placement {
+    Placement::new(DVec3::new(0.0, 0.0, z), turn.rotation()).expect("a part placement")
+}
+
+/// One named body of a part document.
+fn body(name: &str, placement: Placement, geometry: Geometry) -> (String, Placement, Geometry) {
+    (name.to_owned(), placement, geometry)
+}
+
+/// The confirmat's head: Ø9.9 x 3.5 with a hexagonal socket cut from its face.
+fn confirmat_head() -> Geometry {
+    let mut head = Primitive::cone(um(4_950), um(4_950), um(3_500), 32).expect("a head");
+    let socket = Primitive::cone(um(2_309), um(2_309), um(2_500), 6).expect("a hex socket");
+    let tool = BooleanTool::new("Socket", ToolBody::Primitive(socket), Placement::IDENTITY).expect("a socket cutter");
+    head.push_boolean(Boolean::new(BooleanOp::Difference, tool)).expect("the socket cuts the head");
+    Geometry::Primitive(head)
+}
+
+/// The confirmat as primitives: a head, a neck and a threaded shank of fourteen cones.
 ///
-/// The body and the line both run along the local `-Z`, so a placement whose `+Z` is the face normal
-/// puts the fastener into the board it hangs on — the direction the armed insertion gives it.
-fn part(name: &str, body: Geometry, line: Option<Line>) -> Project {
+/// The sketch's coarse thread is not a helix here: the user asked for the shape without the spiral,
+/// and a cone is what the document's primitive vocabulary has (ADR 0138). The outer diameter is 6.8,
+/// the core 4, the pitch 3 and the threaded length 42, so the fourteen cones run from z = -6 to
+/// z = -48 behind the 6 mm head and neck. The flat tip is the last cone's Ø4 face.
+fn confirmat_bodies() -> Vec<(String, Placement, Geometry)> {
+    let turn = turn();
+    let mut bodies = vec![body("Head", turn, confirmat_head())];
+    bodies.push(body(
+        "Neck",
+        at_z(-3.5, turn),
+        Geometry::Primitive(Primitive::cone(um(4_950), um(3_400), um(2_500), 32).expect("a neck")),
+    ));
+    for step in 0..14 {
+        let z = -6.0 - f64::from(step) * 3.0;
+        bodies.push(body(
+            &format!("Thread {}", step + 1),
+            at_z(z, turn),
+            Geometry::Primitive(Primitive::cone(um(3_400), um(2_000), um(3_000), 24).expect("a thread")),
+        ));
+    }
+    bodies
+}
+
+/// The part document of one record: its bodies and, when it drills, the line its model carries.
+///
+/// The bodies and the line both run along the local `-Z`, so a placement whose `+Z` is the face
+/// normal puts the fastener into the board it hangs on — the direction the armed insertion gives it.
+fn part(name: &str, bodies: Vec<(String, Placement, Geometry)>, line: Option<Line>) -> Project {
     let root = Container::new(node(1), name, Placement::IDENTITY, Vec::new());
     let mut project = Project::new(root).expect("a part document");
     let root_id = project.root().id();
-    let turn = Placement::new(DVec3::ZERO, DQuat::from_rotation_x(std::f64::consts::PI)).expect("a turn");
-    project.add_object(root_id, "Body", turn, body).expect("a body");
+    for (object, placement, geometry) in bodies {
+        project.add_object(root_id, object, placement, geometry).expect("a body");
+    }
     if let Some(Line { response, main, length }) = line {
         project
-            .add_drilling(root_id, "Drill", turn, DrillingSpec::new(response, main, length, true).expect("a line spec"))
+            .add_drilling(
+                root_id,
+                "Drill",
+                turn(),
+                DrillingSpec::new(response, main, length, true).expect("a line spec"),
+            )
             .expect("a line of drilling");
     }
     project
 }
 
 /// One part document written into the package, with the reference a record stores.
-fn write_part(parts: &Path, file: &str, name: &str, body: Geometry, line: Option<Line>) -> PartRef {
-    let bytes = SceneFile::new(part(name, body, line)).to_bytes().expect("a part document serializes");
+fn write_part(
+    parts: &Path,
+    file: &str,
+    name: &str,
+    bodies: Vec<(String, Placement, Geometry)>,
+    line: Option<Line>,
+) -> PartRef {
+    let bytes = SceneFile::new(part(name, bodies, line)).to_bytes().expect("a part document serializes");
     fs::write(parts.join(file), &bytes).expect("the part document is written");
     let path = PartPath::new(format!("parts/{file}")).expect("a path inside the package");
     PartRef::new(path, ContentHash::of_bytes(&bytes), None)
@@ -361,7 +416,7 @@ fn regenerate_the_recipe_catalogue() {
         &parts_dir,
         "confirmat-7x50.z3l",
         "Confirmat",
-        cylinder(7_000, 50_000),
+        confirmat_bodies(),
         Some(Line::both(
             Bore::new(mm(7), BoreDepth::Blind(mm(14))).expect("the response bore"),
             Bore::new(mm(5), BoreDepth::Blind(mm(30))).expect("the main bore"),
@@ -372,11 +427,23 @@ fn regenerate_the_recipe_catalogue() {
         &parts_dir,
         "hinge-35.z3l",
         "Hinge 35",
-        boxed(35_000, 35_000, 13_000),
+        vec![body("Body", turn(), boxed(35_000, 35_000, 13_000))],
         Some(Line::main(mm(35), mm(13), mm(13))),
     );
-    let runner = write_part(&parts_dir, "runner-450.z3l", "Runner 450", boxed(450_000, 45_000, 12_000), None);
-    let handle = write_part(&parts_dir, "handle-128.z3l", "Handle 128", boxed(128_000, 12_000, 10_000), None);
+    let runner = write_part(
+        &parts_dir,
+        "runner-450.z3l",
+        "Runner 450",
+        vec![body("Body", turn(), boxed(450_000, 45_000, 12_000))],
+        None,
+    );
+    let handle = write_part(
+        &parts_dir,
+        "handle-128.z3l",
+        "Handle 128",
+        vec![body("Body", turn(), boxed(128_000, 12_000, 10_000))],
+        None,
+    );
 
     // The records: the four the wardrobe recipe names keep their ids, so the recipe and its scenarios
     // stay the same; the rest stock one record of every kind the base declares.
