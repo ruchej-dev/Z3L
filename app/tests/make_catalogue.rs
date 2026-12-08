@@ -230,6 +230,29 @@ const SYSTEM_32: &str = r#"{
 }
 "#;
 
+/// The shop's two-fastener rule: 37 mm from each end of the edge, with no pitch of its own.
+const EDGE_OFFSET: &str = r#"{
+  "version": 1,
+  "id": "edge-offset",
+  "rule": "edge-offset",
+  "label": "Two fasteners, 37 mm from each end",
+  "family": "fastener",
+  "owner": { "kind": "standard" },
+  "axes": [{ "kind": "steps", "key": "thickness", "type": "length", "min": 16000, "max": 22000, "step": 2000 }],
+  "result": [
+    { "key": "pattern", "type": "positions", "required": true },
+    { "key": "min-wall", "type": "length", "required": true },
+    { "key": "engagement", "type": "length", "required": true }
+  ],
+  "cells": [
+    { "keys": [16000], "result": { "pattern": { "pitch": 0, "setback": 37000, "min_corner": 37000, "count": { "kind": "fixed", "count": 2 }, "align": "ends" }, "min-wall": 4000, "engagement": 12000 } },
+    { "keys": [18000], "result": { "pattern": { "pitch": 0, "setback": 37000, "min_corner": 37000, "count": { "kind": "fixed", "count": 2 }, "align": "ends" }, "min-wall": 4000, "engagement": 12000 } },
+    { "keys": [20000], "result": { "pattern": { "pitch": 0, "setback": 37000, "min_corner": 37000, "count": { "kind": "fixed", "count": 2 }, "align": "ends" }, "min-wall": 4000, "engagement": 12000 } },
+    { "keys": [22000], "result": { "pattern": { "pitch": 0, "setback": 37000, "min_corner": 37000, "count": { "kind": "fixed", "count": 2 }, "align": "ends" }, "min-wall": 4000, "engagement": 12000 } }
+  ]
+}
+"#;
+
 /// The base this test writes: the directory root of `app/tests/recipes/catalogue`.
 fn base() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests").join("recipes").join("catalogue")
@@ -251,6 +274,14 @@ fn the_recipe_catalogue_is_a_directory_this_build_reads() {
         parts += 1;
     }
     assert_eq!(parts, 4, "four records carry a model");
+
+    // The confirmat names the shop's two-fastener rule, and the row it derives is one position at
+    // each end: 37 mm from the near edge and 37 mm from the far one, on a 500 mm joint.
+    let confirmat = catalogue.item(item(303)).expect("the confirmat record");
+    assert_eq!(catalogue.text(confirmat, "layout-rule"), Some("edge-offset"));
+    let positions = catalogue.fastener_positions(item(303), mm(18), mm(500)).expect("the edge rule answers");
+    let positions: Vec<i64> = positions.iter().map(|position| position.micrometres() / 1_000).collect();
+    assert_eq!(positions, vec![37, 463], "one fastener at each 37 mm setback");
 }
 
 /// The standards file beside the base is one this build reads, with the factory's two blanks.
@@ -293,7 +324,7 @@ fn regenerate_the_recipe_catalogue() {
         name: "Wardrobe recipe workshop".to_owned(),
         package_version: 1,
         requires: Vec::new(),
-        rules: vec!["system-32-side".to_owned()],
+        rules: vec!["system-32-side".to_owned(), "edge-offset".to_owned()],
     };
     fs::write(
         package.join("manifest.json"),
@@ -303,6 +334,7 @@ fn regenerate_the_recipe_catalogue() {
     let registry_text = format!("{}\n", serde_json::to_string_pretty(&registry()).expect("a registry"));
     fs::write(package.join("registry.json"), &registry_text).expect("the registry is written");
     fs::write(rules_dir.join("system-32-side.json"), SYSTEM_32).expect("the rule is written");
+    fs::write(rules_dir.join("edge-offset.json"), EDGE_OFFSET).expect("the edge rule is written");
 
     // The registries the records are read through, built exactly as the reader builds them.
     let rows = serde_json::from_str::<RegistryWire>(&registry_text)
@@ -529,14 +561,21 @@ fn regenerate_the_recipe_catalogue() {
         record(
             303,
             "fastener",
-            "Confirmat 7 x 50",
+            "Конфирмат 7.0x50",
             "fastener-303",
             "components",
             "piece",
             vec![
                 ("length", PropertyValue::Length(mm(50))),
                 ("diameter", PropertyValue::Length(mm(7))),
-                ("layout-rule", PropertyValue::Text("side-panel-pattern".to_owned())),
+                ("layout-rule", PropertyValue::Text("edge-offset".to_owned())),
+                (
+                    "price",
+                    PropertyValue::Money(catalog::Price::typed(
+                        catalog::Money::from_minor(55),
+                        catalog::Currency::new("RUB", 100).expect("the shop's money"),
+                    )),
+                ),
             ],
         )
         .with_part(confirmat),
