@@ -1,6 +1,6 @@
 # Status
 
-STATE: milestone=M7 phase=T task=K11 state=doing base=45c4f7e updated=2026-12-09
+STATE: milestone=M7 phase=T task=D8 state=idle base=f7ef865 updated=2026-12-10
 STREAMS: agent=J catalog=O prototypes=Q render=Y,L
 
 Read this file first; the two commands print the state and one task, `AGENTS.md` §1.1 orders a broken plan.
@@ -47,8 +47,8 @@ way (O39, ADR 0272).
 
 ## Next
 
-K11 is next: an imported board's bands and material come from the file's element list, and an
-unmapped material is a refusal
+D8 is next: a panel's thickness is authored directly as well as through its material, and the card
+is the mode
 
 ## Index
 

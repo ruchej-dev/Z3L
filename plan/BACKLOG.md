@@ -45,39 +45,58 @@ been reproduced. Taking it moves the line into `## Now` at its place in the work
 name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
-- `[~]` **K11** an imported board's bands and material come from the file's element list, and an unmapped material is a refusal
-  Why: The owner's request, 2026-12-04. The K3 element list is decoded: `ElemName` is the list
-   of a product's elements and `XUnit`, `YUnit`, `ZUnit` are its parallel sizes, where a panel
-   appears as its blank (`Полотно панели`), then one `Кромка` entry per banded edge carrying
-   that edge's length, then the named element (`Полка`, `Стойка`, `Дно`, `Крышка`, `Задняя
-   стенка`, `Фасад 'Глухой'`) — with the band's material id and colour id as the product's own
-   constants (7230 and 260 in the cabinet sample, `docs/domain/k3-file.md`). K9 imports the
-   board, its outline, its thickness and its name; the bands fall to debt because our panel
-   bands an outline *edge* and needs a catalogue record, while the file says only that an edge
-   of a given length is banded. A converted cabinet without its bands is not the shop's
-   cabinet: the parts table, the cost and the cutting list all read them.
-  Shape: The element list is read once per import into a table of name, size and index, and a
-   board's bands are recovered from the `Кромка` entries that follow its blank: each entry's
-   length is matched to the panel's outline edges, and a length that names one edge bands it. A
-   length that names none, or more than one, is a diagnostic naming the length and the panel —
-   never a guess, never the longest edge by default — and a band whose edge is not on the
-   outline leaves the edge unbanded with the diagnostic. The band is written through the
-   panel's own banding record (`panel.edge_banding.set`) with the width from the panel's
-   thickness, so the derived hole and the report read it like a hand-authored band. The file's
-   material id is not ours: the workspace keeps a K3-to-catalogue map beside its profile, and
-   an id with no entry leaves the edge unbanded, names the id in the diagnostic and files the
-   unmet mapping as debt; the colour id is not read at all, because our band inks are the
-   frame's. A panel whose element matched nothing in K9 stays an unbanded board whose name is
-   its path.
-  Done: A cabinet's shelf imports with the bands the file lists for it, each on the outline
-   edge whose length matches, and the parts table's band column names the same edges. An edge
-   whose length matches no outline edge is a diagnostic that names the length and the panel and
-   imports the board unbanded. A material id with no entry in the workspace map leaves the edge
-   unbanded and names the id, and the unmet mapping is written to `plan/debt.md`. The banded
-   board round-trips through the scene file with its bands and their sources, the file's own
-   element list is kept with the import so nothing of it is lost, and `cargo xtask ci` is
-   green.
-  `files: crates/import/src,docs/domain/k3-file.md,crates/engine/src/panel_cmds/banding.rs,app/src/settings_store.rs,crates/export/src/rows.rs`
+- `[ ]` **D8** a panel's thickness is authored directly as well as through its material, and the card is the mode
+  Why: The owner's decision, 2026-12-04, refining the panel's authoring: a panel must be
+   creatable **by thickness** as well as by material, because a board's thickness is the thing
+   a workshop knows first — 16 mm of chipboard is a sentence before "which decor" is one, and a
+   project converted from another program names a thickness and nothing else. Today the card
+   shows thickness as information read from the material's record and offers no way to author
+   it: `Panel::last_known_thickness` is written only by `panel.material.set`, and no command
+   sets a thickness directly. The model is already the right shape — `Panel.material` is an
+   `Option<ItemId>` and the thickness is stored beside it — so what is missing is the mode, its
+   two commands, its field and the rules between the two.
+  Shape: One truth, two ways to author it, and the two are exclusive by construction. **A panel
+   stores its thickness.** It either names a material — and then the thickness is that
+   record's, taken at the moment the material lands, exactly as today — or it names **no
+   material at all** and its own thickness is the board. The owner's decision of 2026-12-04 is
+   that the material is *not* kept when the maker authors a thickness: a panel written by
+   thickness has `material = None`, and its card shows the board as **«Плита 16 мм»** — a
+   sentence built from the thickness, not a catalogue record pretending to be one. So a
+   disagreement between a stored thickness and a material's cannot exist, and neither a
+   diagnostic nor a finding is needed for one. The commands follow that shape.
+   `panel.thickness.set { panel, thickness }` writes the thickness, validated by the same
+   bounds the constructor uses, and clears the material in the same write — one command, one
+   undo entry, no state in which a panel carries both numbers. `panel.material.set` keeps its
+   meaning: naming the board and taking its thickness. Because a panel without a material is
+   already a legal panel (`Panel.material` is an `Option<ItemId>`), no schema field changes and
+   no migration is needed; what changes is that the parts table and the panel card must say
+   «Плита 16 мм» where a record was expected, and a report that prices a board must report a
+   panel without a material as unpriced rather than as free. **The card carries the mode as a
+   two-position switch**, «Материал | Толщина», in the place the thickness row lives now. On
+   «Материал» the material row takes input and the thickness row is the read-only number its
+   record yields; on «Толщина» the thickness row is editable and the material row is disabled
+   and empty, showing «Плита 16 мм» beside it. The switch reads its position from the document:
+   a panel with a material opens on «Материал», a panel without one opens on «Толщина», so a
+   file imported by thickness opens in the state it was written in and the switch never invents
+   a mode. The label is one `text` message with the millimetres as its argument, so the
+   sentence is translated once. Both fields go through the shared scrub (ADR 0092) and the card
+   draws the switch itself, so no new overlay host appears and `cargo xtask ui-rules` stays
+   satisfied. The import half is K9's: a K3 board becomes a panel written by thickness with no
+   material, and its card reads «Плита 16 мм» from the day it lands.
+  Done: A test creates a panel with a material and reads an 18 mm thickness and a card in the
+   «Материал» position, then writes 15.8 mm through `panel.thickness.set` and asserts four
+   things: the panel is 15.8 mm, its material is `None`, its mesh and holes follow the new
+   thickness, and its parts row shows a board of 15.8 mm rather than a material — and that one
+   undo entry takes the whole change back to the 18 mm panel with its material. A thickness
+   outside the panel's bounds is refused naming the number's two ends and nothing is written.
+   Setting a material again returns the panel to the material's own thickness and puts the card
+   back on «Материал». A panel imported by thickness (K9) opens on «Толщина» with the «Плита 16
+   мм» sentence beside it, and the same sentence is the one a translated build draws in its own
+   language. The sheet and cost tables report a panel without a material as unpriced, not as
+   free, and no finding is raised about a thickness disagreeing with a material. `cargo xtask
+   ui-rules` is green (the switch is drawn by the card), the card's two positions are told
+   apart in one look (the task's note says which run was used), and `cargo xtask ci` is green.
+  `files: crates/engine/src/panel_cmds/panel.rs,crates/model/src/panel/mod.rs,crates/ui/src/panel_card.rs,crates/ui/src/scrub.rs,crates/engine/src/inspect.rs`
 
 ## Bugs
 
@@ -399,58 +418,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    whose runner record is missing is refused with both names; a new prototype is authored from
    the window and used without a code change; `cargo xtask ci` is green.
   `files: docs/domain/prototypes.md,docs/domain/classes.md,crates/model/src/class.rs,crates/catalog/src`
-- `[ ]` **D8** a panel's thickness is authored directly as well as through its material, and the card is the mode
-  Why: The owner's decision, 2026-12-04, refining the panel's authoring: a panel must be
-   creatable **by thickness** as well as by material, because a board's thickness is the thing
-   a workshop knows first — 16 mm of chipboard is a sentence before "which decor" is one, and a
-   project converted from another program names a thickness and nothing else. Today the card
-   shows thickness as information read from the material's record and offers no way to author
-   it: `Panel::last_known_thickness` is written only by `panel.material.set`, and no command
-   sets a thickness directly. The model is already the right shape — `Panel.material` is an
-   `Option<ItemId>` and the thickness is stored beside it — so what is missing is the mode, its
-   two commands, its field and the rules between the two.
-  Shape: One truth, two ways to author it, and the two are exclusive by construction. **A panel
-   stores its thickness.** It either names a material — and then the thickness is that
-   record's, taken at the moment the material lands, exactly as today — or it names **no
-   material at all** and its own thickness is the board. The owner's decision of 2026-12-04 is
-   that the material is *not* kept when the maker authors a thickness: a panel written by
-   thickness has `material = None`, and its card shows the board as **«Плита 16 мм»** — a
-   sentence built from the thickness, not a catalogue record pretending to be one. So a
-   disagreement between a stored thickness and a material's cannot exist, and neither a
-   diagnostic nor a finding is needed for one. The commands follow that shape.
-   `panel.thickness.set { panel, thickness }` writes the thickness, validated by the same
-   bounds the constructor uses, and clears the material in the same write — one command, one
-   undo entry, no state in which a panel carries both numbers. `panel.material.set` keeps its
-   meaning: naming the board and taking its thickness. Because a panel without a material is
-   already a legal panel (`Panel.material` is an `Option<ItemId>`), no schema field changes and
-   no migration is needed; what changes is that the parts table and the panel card must say
-   «Плита 16 мм» where a record was expected, and a report that prices a board must report a
-   panel without a material as unpriced rather than as free. **The card carries the mode as a
-   two-position switch**, «Материал | Толщина», in the place the thickness row lives now. On
-   «Материал» the material row takes input and the thickness row is the read-only number its
-   record yields; on «Толщина» the thickness row is editable and the material row is disabled
-   and empty, showing «Плита 16 мм» beside it. The switch reads its position from the document:
-   a panel with a material opens on «Материал», a panel without one opens on «Толщина», so a
-   file imported by thickness opens in the state it was written in and the switch never invents
-   a mode. The label is one `text` message with the millimetres as its argument, so the
-   sentence is translated once. Both fields go through the shared scrub (ADR 0092) and the card
-   draws the switch itself, so no new overlay host appears and `cargo xtask ui-rules` stays
-   satisfied. The import half is K9's: a K3 board becomes a panel written by thickness with no
-   material, and its card reads «Плита 16 мм» from the day it lands.
-  Done: A test creates a panel with a material and reads an 18 mm thickness and a card in the
-   «Материал» position, then writes 15.8 mm through `panel.thickness.set` and asserts four
-   things: the panel is 15.8 mm, its material is `None`, its mesh and holes follow the new
-   thickness, and its parts row shows a board of 15.8 mm rather than a material — and that one
-   undo entry takes the whole change back to the 18 mm panel with its material. A thickness
-   outside the panel's bounds is refused naming the number's two ends and nothing is written.
-   Setting a material again returns the panel to the material's own thickness and puts the card
-   back on «Материал». A panel imported by thickness (K9) opens on «Толщина» with the «Плита 16
-   мм» sentence beside it, and the same sentence is the one a translated build draws in its own
-   language. The sheet and cost tables report a panel without a material as unpriced, not as
-   free, and no finding is raised about a thickness disagreeing with a material. `cargo xtask
-   ui-rules` is green (the switch is drawn by the card), the card's two positions are told
-   apart in one look (the task's note says which run was used), and `cargo xtask ci` is green.
-  `files: crates/engine/src/panel_cmds/panel.rs,crates/model/src/panel/mod.rs,crates/ui/src/panel_card.rs,crates/ui/src/scrub.rs,crates/engine/src/inspect.rs`
 - `[ ]` **K13** the connection is the document's own record: the panels a joint joins, its details and the lines it derives
   Why: O35's domain fixes the shape and stops there (docs/domain/fasteners.md §5, §8): the
    class row 50.13, the two refusals and the purchase line of a one-sided run are in the tree,
@@ -604,6 +571,40 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/catalog/src/write.rs,crates/catalog/src/part.rs,crates/ui/src/catalogue.rs,app/src/catalogue_app.rs,app/src/file_picker.rs`
 
 ## Done
+
+- `[x]` **K11** an imported board's bands and material come from the file's element list, and an unmapped material is a refusal
+  Why: The owner's request, 2026-12-04. The K3 element list is decoded: `ElemName` is the list
+   of a product's elements and `XUnit`, `YUnit`, `ZUnit` are its parallel sizes, where a panel
+   appears as its blank (`Полотно панели`), then one `Кромка` entry per banded edge carrying
+   that edge's length, then the named element (`Полка`, `Стойка`, `Дно`, `Крышка`, `Задняя
+   стенка`, `Фасад 'Глухой'`) — with the band's material id and colour id as the product's own
+   constants (7230 and 260 in the cabinet sample, `docs/domain/k3-file.md`). K9 imports the
+   board, its outline, its thickness and its name; the bands fall to debt because our panel
+   bands an outline *edge* and needs a catalogue record, while the file says only that an edge
+   of a given length is banded. A converted cabinet without its bands is not the shop's
+   cabinet: the parts table, the cost and the cutting list all read them.
+  Shape: The element list is read once per import into a table of name, size and index, and a
+   board's bands are recovered from the `Кромка` entries that follow its blank: each entry's
+   length is matched to the panel's outline edges, and a length that names one edge bands it. A
+   length that names none, or more than one, is a diagnostic naming the length and the panel —
+   never a guess, never the longest edge by default — and a band whose edge is not on the
+   outline leaves the edge unbanded with the diagnostic. The band is written through the
+   panel's own banding record (`panel.edge_banding.set`) with the width from the panel's
+   thickness, so the derived hole and the report read it like a hand-authored band. The file's
+   material id is not ours: the workspace keeps a K3-to-catalogue map beside its profile, and
+   an id with no entry leaves the edge unbanded, names the id in the diagnostic and files the
+   unmet mapping as debt; the colour id is not read at all, because our band inks are the
+   frame's. A panel whose element matched nothing in K9 stays an unbanded board whose name is
+   its path.
+  Done: A cabinet's shelf imports with the bands the file lists for it, each on the outline
+   edge whose length matches, and the parts table's band column names the same edges. An edge
+   whose length matches no outline edge is a diagnostic that names the length and the panel and
+   imports the board unbanded. A material id with no entry in the workspace map leaves the edge
+   unbanded and names the id, and the unmet mapping is written to `plan/debt.md`. The banded
+   board round-trips through the scene file with its bands and their sources, the file's own
+   element list is kept with the import so nothing of it is lost, and `cargo xtask ci` is
+   green.
+  `files: crates/import/src,docs/domain/k3-file.md,crates/engine/src/panel_cmds/banding.rs,app/src/settings_store.rs,crates/export/src/rows.rs` — `f7ef865`
 
 - `[x]` **U132** a drilling line is built three ways: a free segment, a face's phantom with edge offsets, and a copy
   Why: The owner's three ways, 2026-12-08: (1) as an ordinary segment; (2) choose the plane — a
