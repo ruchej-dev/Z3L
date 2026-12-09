@@ -31,6 +31,15 @@ pub const SYSTEM_PROTOTYPE_VERSION: &str = "prototype.version";
 /// The nested prototype parameter record, as a script wrote it.
 pub const SYSTEM_PROTOTYPE_PARAMETERS: &str = "prototype.parameters";
 
+/// The element list of the K3 project a product was imported from, as the file stated it.
+///
+/// One line per element of the file's own list — `name;length;width;thickness`, in whole millimetres,
+/// with an empty field where the file states no size — in the order the file keeps them. A banded
+/// edge, a bought hinge and a shelf are all elements, and the list is what names them, so keeping it
+/// with the import is what makes a scene traceable back to the file it came from (K11, ADR 0096: a
+/// file's own words are data, and the import never rewrites them).
+pub const K3_ELEMENTS: &str = "k3.elements";
+
 /// A typed property value attached to a node.
 ///
 /// Physical values use the domain units; a bare number is never a property value. `Structured` is
@@ -303,6 +312,13 @@ pub(crate) fn validate_property_value(key: &str, value: &PropertyValue) -> Resul
                 message: "must be a structured prototype parameter record".to_owned(),
             }),
         },
+        K3_ELEMENTS => match value {
+            PropertyValue::Text { .. } => Ok(()),
+            _ => Err(PropertyError::Invalid {
+                key: key.to_owned(),
+                message: "must be the file's element list as text".to_owned(),
+            }),
+        },
         _ => Ok(()),
     }
 }
@@ -372,6 +388,15 @@ mod tests {
         {
             assert!(Properties::new().insert(key, PropertyValue::text("wrong")).is_err(), "{key} accepted text");
         }
+        // The import's own key is the one reserved key whose value *is* text.
+        assert!(
+            Properties::new().insert(K3_ELEMENTS, PropertyValue::text("Полка;264;270;16")).is_ok(),
+            "the file's element list is kept as text"
+        );
+        assert!(
+            Properties::new().insert(K3_ELEMENTS, PropertyValue::integer(1)).is_err(),
+            "and an integer is not the list"
+        );
         let mut properties = Properties::new();
         properties.insert(SYSTEM_COMPONENT, PropertyValue::bool(false)).expect("component flag");
         properties.insert(SYSTEM_CLASS, PropertyValue::class(class("10.11"))).expect("class");

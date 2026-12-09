@@ -927,6 +927,26 @@ impl Document {
         Ok(created.len())
     }
 
+    /// The file's element list as one line per element: `name;length;width;thickness` in millimetres.
+    ///
+    /// The order is the file's own, a size the file does not state is an empty field, and the name is
+    /// the decoded CP1251 word the part goes by. Nothing is dropped: a banded edge, a bought hinge and
+    /// a shelf are all elements, and the list is what named the parts of the scene (K11).
+    fn element_list(elements: &[import::k3::Element]) -> String {
+        let mut text = String::new();
+        for element in elements {
+            let field = |index: usize| {
+                element
+                    .size
+                    .and_then(|size| size.get(index).copied())
+                    .map(|value| format!("{value}"))
+                    .unwrap_or_default()
+            };
+            text.push_str(&format!("{};{};{};{}\n", element.name, field(0), field(1), field(2)));
+        }
+        text
+    }
+
     /// Imports a K3-Mebel project into this scene, in one undo entry.
     ///
     /// The file's own reader answers what it proved — one welded body per prototype, one placement
@@ -1018,6 +1038,23 @@ impl Document {
                 skipped.boxed
             );
         }
+        // The file's own element list goes with the import: the scene keeps the names and sizes the
+        // product was built from, so a part traces back to the file that named it (K11).
+        if let Some(product) = ids.first().copied().flatten() {
+            let list = Self::element_list(project.elements());
+            if !list.is_empty() {
+                let params = engine::NodePropertySet {
+                    node: product,
+                    key: model::K3_ELEMENTS.to_owned(),
+                    value: model::PropertyValue::text(&list),
+                };
+                let parsed = serde_json::to_value(params).map_err(|error| error.to_string())?;
+                self.session
+                    .dispatch_in(scope, engine::node_cmds::NODE_PROPERTY_SET_ID, &parsed)
+                    .map_err(|error| error.to_string())?;
+            }
+        }
+
         // The scope closes with the whole import in it, and the objects it made are what the person
         // is looking at: a selected object is what the card, the gizmos and the next gesture act on.
         self.session.end_edit();
@@ -7464,6 +7501,37 @@ mod import_tests {
             Some(testkit::sample_edge_material_id()),
             "the map's record, not the file's number"
         );
+    }
+
+    #[test]
+    fn the_file_own_element_list_is_kept_with_the_imported_product() {
+        // K11: the scene keeps the names and sizes it was built from, so a part traces back to the
+        // file that named it. The order is the file's, a size it does not state is an empty field.
+        let mut document = document();
+        document.import_project(std::path::Path::new(CABINET)).expect("the cabinet imports");
+        let project = document.session.project();
+        let product = project.root().children().iter().find(|node| node.name().ends_with("214")).expect("the product");
+        let Some(model::PropertyValue::Text { value }) =
+            project.properties(product.id()).and_then(|properties| properties.get(model::K3_ELEMENTS))
+        else {
+            panic!("the element list is text on the product");
+        };
+        let lines: Vec<&str> = value.lines().collect();
+        assert_eq!(lines.len(), 74, "every element of the file's list, in its own order");
+        assert_eq!(lines.first().copied(), Some("Полотно панели;263.2;269.2;16"), "the first blank");
+        assert!(lines.contains(&"Полка;264;270;16"), "the part the bands bring it to");
+        assert!(
+            lines.last().is_some_and(|line| line.ends_with(";;;")),
+            "an element the file never sized keeps its name and three empty fields"
+        );
+    }
+
+    #[test]
+    fn an_element_list_line_names_the_element_and_its_three_sizes() {
+        let named = import::k3::Element { name: "Полка".to_owned(), size: Some([264.0, 270.0, 16.0]) };
+        let bare = import::k3::Element { name: "Петля".to_owned(), size: None };
+        let text = Document::element_list(&[named, bare]);
+        assert_eq!(text, "Полка;264;270;16\nПетля;;;\n");
     }
 
     #[test]

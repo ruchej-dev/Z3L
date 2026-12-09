@@ -452,6 +452,11 @@ created by the command that builds that shape from its numbers (`object.cuboid.c
 `object.primitive.create`), so a plinth or a spacer arrives with three typed sides rather than a
 triangle soup; anything else is the mesh it is, and the import counts both (ADR 0270).
 
+The file's own element list travels with the import: the product keeps it as the reserved text
+property `k3.elements` (`model::K3_ELEMENTS`), one line per element — `name;length;width;thickness` in
+whole millimetres, an empty field where the file states no size, in the file's order — so a scene can
+always be traced back to the list that named its parts (K11).
+
 What the panel cannot hold yet — the band strips as geometry, the blind bores, the milling profile,
 the material and the UV — is counted rather than invented (`Plan::skipped`), and `plan/debt.md` names
 each one. A board never becomes sixteen triangles of nothing: its bands are written through
