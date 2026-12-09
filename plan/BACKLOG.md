@@ -45,30 +45,39 @@ been reproduced. Taking it moves the line into `## Now` at its place in the work
 name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
-
-- `[~]` **U132** a drilling line is built three ways: a free segment, a face's phantom with edge offsets, and a copy
-  Why: The owner's three ways, 2026-12-08: (1) as an ordinary segment; (2) choose the plane — a
-   face or an end — and a phantom perpendicular into the panel is built, then a move mode along
-   that plane with the offsets from the edges, the segment's length equal to the main bore's
-   depth; (3) copy a line, the copy following the hand. K3's own gesture is three points — the
-   start of the ruler, a point on the axis and the end of the line — and its free fastener line
-   is placed the same way; our tool takes two clicks and has no phantom, no offsets and no
-   copy.
-  Shape: One click on a surface names the plane and needs no question: the face under the
-   pointer is a face or an end, the model knows which, and the phantom is that face's normal
-   pointing into the material with the length of the main bore's depth. The move mode then
-   carries the offsets from the two edges of that face on the plates, the arrows step them by
-   one millimetre and Shift by thirty-two, and the response bore is drawn greyed on the panel
-   behind so the joint is seen before the commit. The free segment stays for an angled hole,
-   with a key that flips the direction, and a copy is a drag with Alt held: the copy follows
-   the hand, Shift keeps it on the face's axes, and the plate carries the pitch from the
-   original so a row of holes is a few clicks.
-  Done: A frame test clicks a panel's end and asserts the phantom runs into the material along
-   that end's normal with the main bore's depth, then moves it and asserts the offsets the card
-   reports; a second click commits one undo entry. A test copies a line and asserts the copy is
-   the same attributes at a new place, and that Shift keeps the copy's offset on the face's own
-   axes.
-  `files: app/src/drilling_gizmo.rs,crates/ui/src/drilling.rs,app/src/document.rs`
+- `[ ]` **K11** an imported board's bands and material come from the file's element list, and an unmapped material is a refusal
+  Why: The owner's request, 2026-12-04. The K3 element list is decoded: `ElemName` is the list
+   of a product's elements and `XUnit`, `YUnit`, `ZUnit` are its parallel sizes, where a panel
+   appears as its blank (`Полотно панели`), then one `Кромка` entry per banded edge carrying
+   that edge's length, then the named element (`Полка`, `Стойка`, `Дно`, `Крышка`, `Задняя
+   стенка`, `Фасад 'Глухой'`) — with the band's material id and colour id as the product's own
+   constants (7230 and 260 in the cabinet sample, `docs/domain/k3-file.md`). K9 imports the
+   board, its outline, its thickness and its name; the bands fall to debt because our panel
+   bands an outline *edge* and needs a catalogue record, while the file says only that an edge
+   of a given length is banded. A converted cabinet without its bands is not the shop's
+   cabinet: the parts table, the cost and the cutting list all read them.
+  Shape: The element list is read once per import into a table of name, size and index, and a
+   board's bands are recovered from the `Кромка` entries that follow its blank: each entry's
+   length is matched to the panel's outline edges, and a length that names one edge bands it. A
+   length that names none, or more than one, is a diagnostic naming the length and the panel —
+   never a guess, never the longest edge by default — and a band whose edge is not on the
+   outline leaves the edge unbanded with the diagnostic. The band is written through the
+   panel's own banding record (`panel.edge_banding.set`) with the width from the panel's
+   thickness, so the derived hole and the report read it like a hand-authored band. The file's
+   material id is not ours: the workspace keeps a K3-to-catalogue map beside its profile, and
+   an id with no entry leaves the edge unbanded, names the id in the diagnostic and files the
+   unmet mapping as debt; the colour id is not read at all, because our band inks are the
+   frame's. A panel whose element matched nothing in K9 stays an unbanded board whose name is
+   its path.
+  Done: A cabinet's shelf imports with the bands the file lists for it, each on the outline
+   edge whose length matches, and the parts table's band column names the same edges. An edge
+   whose length matches no outline edge is a diagnostic that names the length and the panel and
+   imports the board unbanded. A material id with no entry in the workspace map leaves the edge
+   unbanded and names the id, and the unmet mapping is written to `plan/debt.md`. The banded
+   board round-trips through the scene file with its bands and their sources, the file's own
+   element list is kept with the import so nothing of it is lost, and `cargo xtask ci` is
+   green.
+  `files: crates/import/src,docs/domain/k3-file.md,crates/engine/src/panel_cmds/banding.rs,app/src/settings_store.rs,crates/export/src/rows.rs`
 
 ## Bugs
 
@@ -390,39 +399,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    whose runner record is missing is refused with both names; a new prototype is authored from
    the window and used without a code change; `cargo xtask ci` is green.
   `files: docs/domain/prototypes.md,docs/domain/classes.md,crates/model/src/class.rs,crates/catalog/src`
-- `[ ]` **K11** an imported board's bands and material come from the file's element list, and an unmapped material is a refusal
-  Why: The owner's request, 2026-12-04. The K3 element list is decoded: `ElemName` is the list
-   of a product's elements and `XUnit`, `YUnit`, `ZUnit` are its parallel sizes, where a panel
-   appears as its blank (`Полотно панели`), then one `Кромка` entry per banded edge carrying
-   that edge's length, then the named element (`Полка`, `Стойка`, `Дно`, `Крышка`, `Задняя
-   стенка`, `Фасад 'Глухой'`) — with the band's material id and colour id as the product's own
-   constants (7230 and 260 in the cabinet sample, `docs/domain/k3-file.md`). K9 imports the
-   board, its outline, its thickness and its name; the bands fall to debt because our panel
-   bands an outline *edge* and needs a catalogue record, while the file says only that an edge
-   of a given length is banded. A converted cabinet without its bands is not the shop's
-   cabinet: the parts table, the cost and the cutting list all read them.
-  Shape: The element list is read once per import into a table of name, size and index, and a
-   board's bands are recovered from the `Кромка` entries that follow its blank: each entry's
-   length is matched to the panel's outline edges, and a length that names one edge bands it. A
-   length that names none, or more than one, is a diagnostic naming the length and the panel —
-   never a guess, never the longest edge by default — and a band whose edge is not on the
-   outline leaves the edge unbanded with the diagnostic. The band is written through the
-   panel's own banding record (`panel.edge_banding.set`) with the width from the panel's
-   thickness, so the derived hole and the report read it like a hand-authored band. The file's
-   material id is not ours: the workspace keeps a K3-to-catalogue map beside its profile, and
-   an id with no entry leaves the edge unbanded, names the id in the diagnostic and files the
-   unmet mapping as debt; the colour id is not read at all, because our band inks are the
-   frame's. A panel whose element matched nothing in K9 stays an unbanded board whose name is
-   its path.
-  Done: A cabinet's shelf imports with the bands the file lists for it, each on the outline
-   edge whose length matches, and the parts table's band column names the same edges. An edge
-   whose length matches no outline edge is a diagnostic that names the length and the panel and
-   imports the board unbanded. A material id with no entry in the workspace map leaves the edge
-   unbanded and names the id, and the unmet mapping is written to `plan/debt.md`. The banded
-   board round-trips through the scene file with its bands and their sources, the file's own
-   element list is kept with the import so nothing of it is lost, and `cargo xtask ci` is
-   green.
-  `files: crates/import/src,docs/domain/k3-file.md,crates/engine/src/panel_cmds/banding.rs,app/src/settings_store.rs,crates/export/src/rows.rs`
 - `[ ]` **D8** a panel's thickness is authored directly as well as through its material, and the card is the mode
   Why: The owner's decision, 2026-12-04, refining the panel's authoring: a panel must be
    creatable **by thickness** as well as by material, because a board's thickness is the thing
@@ -628,6 +604,30 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/catalog/src/write.rs,crates/catalog/src/part.rs,crates/ui/src/catalogue.rs,app/src/catalogue_app.rs,app/src/file_picker.rs`
 
 ## Done
+
+- `[x]` **U132** a drilling line is built three ways: a free segment, a face's phantom with edge offsets, and a copy
+  Why: The owner's three ways, 2026-12-08: (1) as an ordinary segment; (2) choose the plane — a
+   face or an end — and a phantom perpendicular into the panel is built, then a move mode along
+   that plane with the offsets from the edges, the segment's length equal to the main bore's
+   depth; (3) copy a line, the copy following the hand. K3's own gesture is three points — the
+   start of the ruler, a point on the axis and the end of the line — and its free fastener line
+   is placed the same way; our tool takes two clicks and has no phantom, no offsets and no
+   copy.
+  Shape: One click on a surface names the plane and needs no question: the face under the
+   pointer is a face or an end, the model knows which, and the phantom is that face's normal
+   pointing into the material with the length of the main bore's depth. The move mode then
+   carries the offsets from the two edges of that face on the plates, the arrows step them by
+   one millimetre and Shift by thirty-two, and the response bore is drawn greyed on the panel
+   behind so the joint is seen before the commit. The free segment stays for an angled hole,
+   with a key that flips the direction, and a copy is a drag with Alt held: the copy follows
+   the hand, Shift keeps it on the face's axes, and the plate carries the pitch from the
+   original so a row of holes is a few clicks.
+  Done: A frame test clicks a panel's end and asserts the phantom runs into the material along
+   that end's normal with the main bore's depth, then moves it and asserts the offsets the card
+   reports; a second click commits one undo entry. A test copies a line and asserts the copy is
+   the same attributes at a new place, and that Shift keeps the copy's offset on the face's own
+   axes.
+  `files: app/src/drilling_gizmo.rs,crates/ui/src/drilling.rs,app/src/document.rs` — `45c4f7e`
 
 - `[x]` **U135** a fastener row draws the record's model, not only the bores it names
   Why: The owner's question, 2026-12-09, after U134: «почему тело конфирмата не рисуется?» A

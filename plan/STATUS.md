@@ -1,6 +1,6 @@
 # Status
 
-STATE: milestone=M7 phase=T task=U132 state=doing base=71022b1 updated=2026-12-09
+STATE: milestone=M7 phase=T task=K11 state=idle base=45c4f7e updated=2026-12-09
 STREAMS: agent=J catalog=O prototypes=Q render=Y,L
 
 Read this file first; the two commands print the state and one task, `AGENTS.md` §1.1 orders a broken plan.
@@ -47,8 +47,8 @@ way (O39, ADR 0272).
 
 ## Next
 
-U132 is next: a drilling line is built three ways: a free segment, a face's phantom with edge
-offsets, and a copy
+K11 is next: an imported board's bands and material come from the file's element list, and an
+unmapped material is a refusal
 
 ## Index
 
