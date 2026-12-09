@@ -1,4 +1,8 @@
-//! The drill tool: two clicks name the mouth and the axis, and one command stores the segment.
+//! The drill tool: a click names the plane and one command stores the segment.
+//!
+//! A click on a panel names the face's phantom — the mouth and the inward normal, so the line runs
+//! into the material for the main bore's depth — and the second click commits; Ctrl keeps the free
+//! two-click segment whose axis is the second place (U132).
 //!
 //! The arm owns the mode and the command: the draft in [`crate::drilling`] collects the two snapped
 //! points and the card's bores, and [`Editor::commit_drilling`] hands them to `drilling.create` — one

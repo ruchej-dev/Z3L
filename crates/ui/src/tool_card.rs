@@ -66,6 +66,10 @@ pub enum ToolParam {
     FarDepth,
     /// How long the drilling line is drawn, in millimetres from the position point (U131).
     LineLength,
+    /// Where the phantom's mouth stands on the face: its distance from the first edge (U132).
+    FirstOffset,
+    /// Its distance from the second edge of that face.
+    SecondOffset,
 }
 
 /// One row of the card: a name, a number and the range the shared field keeps it inside.

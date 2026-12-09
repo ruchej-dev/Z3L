@@ -3728,6 +3728,41 @@ impl Document {
         })
     }
 
+    /// The phantom's own keys: `R` turns the line round and the arrows step its mouth along the
+    /// face's two edges, one millimetre or thirty-two with Shift held (U132).
+    ///
+    /// A free segment has no plane, so it takes none of them: its axis is the second click's.
+    fn drill_phantom_keys(&mut self, ui: &egui::Ui) {
+        let Some(draft) = self.editor.drilling_mut() else {
+            return;
+        };
+        if draft.plane().is_none() {
+            return;
+        }
+        let (flip, steps, large) = ui.input(|input| {
+            (
+                input.key_pressed(egui::Key::R),
+                [
+                    input.key_pressed(egui::Key::ArrowRight),
+                    input.key_pressed(egui::Key::ArrowLeft),
+                    input.key_pressed(egui::Key::ArrowUp),
+                    input.key_pressed(egui::Key::ArrowDown),
+                ],
+                input.modifiers.shift,
+            )
+        });
+        let step = if large { ui::EDGE_STEP_LARGE } else { ui::EDGE_STEP };
+        let mut moved = flip && draft.flip();
+        let [right, left, up, down] = steps;
+        moved |= right && draft.step(0, step);
+        moved |= left && draft.step(0, Length::from_micrometres(step.micrometres().saturating_neg()));
+        moved |= up && draft.step(1, step);
+        moved |= down && draft.step(1, Length::from_micrometres(step.micrometres().saturating_neg()));
+        if moved {
+            ui.ctx().request_repaint();
+        }
+    }
+
     /// Takes what a tool's fields committed into the document's armed state.
     ///
     /// The card at the pointer and the inspector's section both end here: a height re-pulls the box
@@ -3799,6 +3834,20 @@ impl Document {
                 ctx.request_repaint();
                 continue;
             }
+            // Where the phantom's mouth stands on the face is a number of the card too: a typed
+            // offset moves the mouth by the difference, so the hand and the field name one place
+            // (U132).
+            if matches!(edit.param, ToolParam::FirstOffset | ToolParam::SecondOffset)
+                && let Some(draft) = self.editor.drilling_mut()
+            {
+                let Some(next) = Length::from_millimetres(edit.value.round() as i64) else {
+                    continue;
+                };
+                let axis = usize::from(edit.param == ToolParam::SecondOffset);
+                draft.set_offset(axis, next);
+                ctx.request_repaint();
+                continue;
+            }
             // The drill's numbers are its two bores: a diameter and, for a blind bore, its depth.
             // A number the document cannot hold is a sentence and not a stored field (K10).
             if matches!(
@@ -3818,6 +3867,9 @@ impl Document {
                 if let Err(error) = stored {
                     self.last_error = Some(error.message().text(ui::language(ctx)).to_owned());
                 }
+                // The main bore's depth is the phantom's line when it is blind, so a typed number
+                // moves the line the maker sees with it (U132).
+                draft.refresh_axis();
                 ctx.request_repaint();
                 continue;
             }
@@ -4476,8 +4528,9 @@ impl Document {
         }
 
         if drilling {
-            // The first click names the hole's centre and the second a point along its axis; Shift
-            // keeps the axis on one line through the mouth and Alt takes the pointer as it is (K10).
+            // A click on a panel names the face and the axis; Ctrl keeps the free two-click segment,
+            // Shift keeps the axis on one line through the mouth and Alt takes the pointer as it is
+            // (K10, U132).
             let modifiers = PointsModifiers {
                 axis_lock: ui.input(|input| input.modifiers.shift),
                 ignore_snaps: ui.input(|input| input.modifiers.alt),
@@ -4488,6 +4541,7 @@ impl Document {
                 kinds: self.snaps,
                 contact: self.session.contact(),
                 pointer_over_widget,
+                free_segment: ui.input(|input| input.modifiers.ctrl),
                 modifiers,
             };
             let lang = ui::language(ui.ctx());
@@ -5828,9 +5882,13 @@ impl Document {
             }
         } else if self.editor.drilling().is_some() {
             // Escape drops the drill and its two points; the second click is the commit, so the tool
-            // asks Enter for nothing. The draft never reached the document (K10).
+            // asks Enter for nothing. The draft never reached the document (K10). A phantom adds two
+            // keys of its own: `R` turns it round and the arrows step the mouth along the face's
+            // edges, one millimetre or thirty-two with Shift (U132).
             if escape {
                 self.cancel_drilling();
+            } else if !ui.ctx().text_edit_focused() {
+                self.drill_phantom_keys(ui);
             }
         } else if self.editor.box_draft().is_some() || self.box_grips.is_dragging() {
             // Escape drops the base, the pull or the grip drag; the grip's edit scope is rolled

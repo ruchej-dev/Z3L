@@ -94,7 +94,9 @@ impl Side {
             | ToolParam::NearDepth
             | ToolParam::FarDiameter
             | ToolParam::FarDepth
-            | ToolParam::LineLength => None,
+            | ToolParam::LineLength
+            | ToolParam::FirstOffset
+            | ToolParam::SecondOffset => None,
         }
     }
 }

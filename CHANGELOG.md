@@ -22,6 +22,11 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Added
 
+- A drilling starts from the face it drills into: one click on a plate or on an end runs the line into
+  the material along that face's own normal for the main bore's depth, the hand then slides its mouth
+  on that face while the card prints its offsets from the two edges (the arrows step 1 mm, Shift 32 mm),
+  `R` turns the line round, and Ctrl+click keeps the free two-point segment for an angled hole (U132).
+
 - The starter catalogue's confirmat is drawn as the fastener it is: a Ø9.9 head with a hexagonal
   socket, a neck tapering to Ø6.8 and a 42 mm threaded shank of fourteen truncated cones, while its
   drilling line keeps the response Ø7×14 in the face and the main Ø5×30 in the end (O38, O39).

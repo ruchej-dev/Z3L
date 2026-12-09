@@ -9163,9 +9163,10 @@ fn drilled_board_session() -> engine::Session {
 
 #[test]
 fn the_drill_cell_takes_two_clicks_from_the_faces_under_the_pointer() {
-    // K10: the first click names the hole's centre on a face and the second a point along the axis, and
-    // the pair becomes one segment in one command. The mouth is the segment's origin and the vector
-    // between the two clicked places is its axis, so neither is typed on a work plane.
+    // K10: the first click names the hole's centre on a face and the second a point along its axis,
+    // and the pair becomes one segment in one command. The mouth is the segment's origin and the
+    // vector between the two clicked places is its axis, so neither is typed on a work plane. Ctrl
+    // holds the free segment: a plain click on a panel names the face's phantom instead (U132).
     let mut harness = Harness::with_session("drill-face", drilled_board_session());
     harness.settle();
     let draft = ui::product_card::ProductDraft {
@@ -9203,7 +9204,7 @@ fn the_drill_cell_takes_two_clicks_from_the_faces_under_the_pointer() {
     let along = geom::DVec3::new(700.0, 120.0, 9.0);
     for (index, spot) in [mouth, along].into_iter().enumerate() {
         let at = gizmo_math::screen_point(harness.camera(), harness.scene(), spot).expect("the spot is on screen");
-        harness.run(vec![egui::Event::PointerMoved(at)]);
+        harness.run_with(egui::Modifiers::CTRL, vec![egui::Event::PointerMoved(at)]);
         let hovered = harness
             .app
             .tabs
@@ -9216,7 +9217,7 @@ fn the_drill_cell_takes_two_clicks_from_the_faces_under_the_pointer() {
             (crate::scene_snap::world_point(hovered) - spot).length() < 0.5,
             "click {index}: the face under the pointer, not the view plane: {hovered:?} kind {kind:?}"
         );
-        harness.click(at, egui::PointerButton::Primary);
+        harness.click_with(at, egui::Modifiers::CTRL);
         harness.settle();
     }
     let document = harness.app.tabs.active();
@@ -9254,7 +9255,9 @@ fn the_drills_shift_locks_the_axis_to_the_world_axis_the_hand_points_along() {
     let mouth_at = gizmo_math::screen_point(harness.camera(), harness.scene(), mouth).expect("on screen");
     harness.app.tabs.active_mut().editor.start_drilling();
     harness.settle();
-    harness.click(mouth_at, egui::PointerButton::Primary);
+    // Ctrl keeps the free segment, whose axis is the second click's; without it the face's normal
+    // would name the axis and there would be nothing to lock (U132).
+    harness.click_with(mouth_at, egui::Modifiers::CTRL);
     harness.settle();
     assert_eq!(
         harness.app.tabs.active().editor.drilling().map(|draft| draft.points().len()),
@@ -9297,6 +9300,87 @@ fn the_drills_shift_locks_the_axis_to_the_world_axis_the_hand_points_along() {
     let holes = engine::drilled_holes(document.session.project(), document.session.catalogue(), segment);
     assert_eq!(holes.len(), 1, "the perpendicular hole crosses the board once");
     assert!(holes[0].is_through(), "and leaves it, because the card's default bore is through");
+}
+
+#[test]
+fn a_click_on_an_end_names_the_plane_and_the_phantom_runs_into_the_board() {
+    // U132: the maker is asked nothing about the plane. The face under the click is a plate or an
+    // end, the model knows which, and the line runs into the material along that face's normal for
+    // the main bore's depth; the hand then slides the mouth on the face, the card prints the
+    // offsets from its two edges, and the second click is the one undo entry.
+    let mut harness = Harness::with_session("drill-phantom", drilled_board_session());
+    harness.settle();
+    let draft = ui::product_card::ProductDraft {
+        envelope: Envelope::new(testkit::millimetres(900), testkit::millimetres(600), testkit::millimetres(720))
+            .expect("a valid box"),
+        class: ClassCode::GENERAL_PRODUCT,
+    };
+    harness.app.tabs.active_mut().create_product(draft, Lang::En).expect("create the frame");
+    let before = harness.revision();
+    {
+        let document = harness.app.tabs.active_mut();
+        // The end is 18 mm wide, so an edge capture would answer a place on its border instead of
+        // the face the hand means; the test turns it off and aims at the middle of the end.
+        let kinds = model::SnapKinds { edge: false, ..document.snaps() };
+        document.set_snaps(crate::document::SnapChoice { kinds, mode: model::SnapMode::Space });
+    }
+    harness.settle();
+    harness.app.tabs.active_mut().editor.start_drilling();
+    {
+        let draft = harness.app.tabs.active_mut().editor.drilling_mut().expect("the drill is armed");
+        // The main bore's own depth is the phantom's length when the bore is blind (U132).
+        draft.far_mut().set_kind(ui::BoreKind::Blind);
+        draft.far_mut().set_depth(testkit::millimetres(30)).expect("a depth");
+        draft.refresh_axis();
+    }
+    harness.settle();
+    let end = geom::DVec3::new(700.0, 120.0, 9.0);
+    let at = gizmo_math::screen_point(harness.camera(), harness.scene(), end).expect("the end is on screen");
+    harness.click(at, egui::PointerButton::Primary);
+    harness.settle();
+    {
+        let document = harness.app.tabs.active();
+        let phantom = document.editor.drilling().expect("the click named the plane");
+        assert!(phantom.plane().is_some(), "a click on a panel names its face");
+        assert_eq!(phantom.points().len(), 2, "the line is drawn from the face's own normal");
+        assert!(!phantom.is_finished(), "the next click is the commit, not a second point");
+        let mouth = crate::scene_snap::world_point(phantom.points()[0]);
+        let tip = crate::scene_snap::world_point(phantom.points()[1]);
+        assert!((mouth - end).length() < 0.5, "the mouth is the clicked place: {mouth:?}");
+        assert!(
+            (tip - geom::DVec3::new(670.0, 120.0, 9.0)).length() < 0.5,
+            "the line runs into the board along the end's inward normal for the main bore's depth: {tip:?}"
+        );
+    }
+
+    // The hand slides the mouth on the face; the card prints where it stands from the two edges.
+    let moved = geom::DVec3::new(700.0, 200.0, 9.0);
+    let elsewhere = gizmo_math::screen_point(harness.camera(), harness.scene(), moved).expect("on screen");
+    harness.hover(elsewhere);
+    {
+        let document = harness.app.tabs.active();
+        let phantom = document.editor.drilling().expect("the phantom is still live");
+        let offsets = phantom.offsets().expect("the mouth stands on a face");
+        assert_eq!(offsets[0], testkit::millimetres(200), "the mouth's distance from the width's edge");
+        assert_eq!(offsets[1], testkit::millimetres(9), "and from the face B it was clicked on");
+        let view = document.tool_view(Lang::En).expect("the drill's card");
+        let printed = |param: ui::ToolParam| view.rows.iter().find(|row| row.param == param).map(|row| row.value);
+        assert_eq!(printed(ui::ToolParam::FirstOffset), Some(200.0), "the card reports the same place");
+        assert_eq!(printed(ui::ToolParam::SecondOffset), Some(9.0));
+    }
+
+    harness.click(elsewhere, egui::PointerButton::Primary);
+    harness.settle();
+    let document = harness.app.tabs.active();
+    assert!(document.editor.drilling().is_none(), "the second click commits and ends the tool");
+    assert_eq!(harness.revision().get(), before.get() + 1, "the phantom is one command");
+    let segment = document.session.project().drillings().first().map(|at| at.id()).expect("a segment");
+    let stored = document.session.project().drilling(segment).expect("a drilling segment");
+    assert_eq!(stored.placement().translation(), moved, "the mouth is where the hand left it");
+    let axis = stored.placement().transform_vector(geom::DVec3::Z);
+    assert!(axis.abs_diff_eq(geom::DVec3::NEG_X, 1.0e-9), "the axis is the end's own inward normal: {axis:?}");
+    let holes = engine::drilled_holes(document.session.project(), document.session.catalogue(), segment);
+    assert_eq!(holes.len(), 1, "the line crosses the board it starts on");
 }
 
 #[test]

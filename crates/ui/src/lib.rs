@@ -78,7 +78,7 @@ pub use distance::{DistanceFields, DistanceOutcome, DistanceRefusal, Distances, 
 pub use draw::{DrawDraft, DrawDraftError, DrawIntent, DrawTool, DrawnNode};
 pub use draw_fields::{PointRow, PointState, Reference, SketchAngle, XEnd, field_row, sketch_angle};
 pub use draw_menu::{DraftMenu, DraftMenuChoice};
-pub use drilling::{BoreDraft, BoreKind, DrillingDraft, DrillingDraftError};
+pub use drilling::{BoreDraft, BoreKind, DrillPlane, DrillingDraft, DrillingDraftError, EDGE_STEP, EDGE_STEP_LARGE};
 pub use editor::{
     BandRule, BandView, BooleanArm, Editor, FILL_CLASSES, FillArm, FillSpread, PanelBuild, PanelShape, SelectionBand,
 };

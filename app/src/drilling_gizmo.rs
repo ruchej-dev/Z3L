@@ -1,15 +1,18 @@
-//! The drill's pointer: the snapped mouth under the cursor and the bore the two clicks would make.
+//! The drill's pointer: the face a click names and the bore the next click would make.
 //!
-//! The tool takes two clicks and chooses no work plane (K10, ADR 0272): the first click is the hole's
-//! centre on whatever face, edge or corner the resolver names, and the second is a point along the
-//! axis. Both are the snap resolver's own world micrometres, so the mouth may stand on a face that is
-//! not the ground and the axis is the direction between two places the maker pointed at. The draft is
-//! the editor's; this module resolves the pointer, feeds the click and paints what the next one would
-//! make.
+//! One click on a panel is a whole plane (U132): the face under the hand is a plate or an end, the
+//! document knows which, and the line runs into the material along that face's inward normal for the
+//! main bore's depth. The hand then slides the mouth on that face — the card prints its offsets from
+//! the two edges — and the second click is the commit. Ctrl keeps the free two-click segment whose
+//! axis is the second clicked place, which is the angled hole (K10, ADR 0272).
+//!
+//! Both readings are the snap resolver's own world micrometres, so the mouth may stand on a face that
+//! is not the ground. The draft is the editor's; this module resolves the pointer, feeds the click
+//! and paints what the next one would make.
 //!
 //! The painting reads the card's own numbers: the circle at the mouth is the near bore's own
-//! diameter, set square on the axis the hand is drawing, so the picture before the click is the hole
-//! after it (ADR 0122). Nothing writes: no document, no revision and no undo entry until the commit,
+//! diameter, set square on the axis the hand is drawing, and a phantom draws its line with the main
+//! bore's circle at the end, so the picture before the click is the hole after it (ADR 0122). Nothing writes: no document, no revision and no undo entry until the commit,
 //! which is the editor's one command.
 //!
 //! Changes when: the drill's gesture gains a step, a preview or a refusal.
@@ -21,7 +24,7 @@ use scene::Camera;
 use ui::{BoreKind, DrillingDraft, theme};
 use units::Length;
 
-use crate::gizmo_math::{Aim, length_from_millimetres, paint_snap_marker, ray_to, screen_point};
+use crate::gizmo_math::{Aim, length_from_millimetres, paint_snap_marker, ray_to, screen_point, surface_under};
 use crate::points_gizmo::PointsModifiers;
 use crate::scene_snap::{self, ScenePoint, SceneSnap, world_point};
 
@@ -62,6 +65,8 @@ pub(crate) struct DrillingInput<'a> {
     pub(crate) contact: &'a dyn geom::Contact,
     /// Whether the chrome owns the pointer this frame.
     pub(crate) pointer_over_widget: bool,
+    /// Ctrl keeps the free two-click segment instead of the face's phantom (U132).
+    pub(crate) free_segment: bool,
     /// The keyboard state a click carries.
     pub(crate) modifiers: PointsModifiers,
 }
@@ -114,22 +119,48 @@ impl DrillingGizmo {
             self.reset();
             return Ok(DrillingAction::Nothing);
         };
+        let plane = draft.plane();
         let pointer = response.hover_pos().or_else(|| response.interact_pointer_pos());
         let Some(pointer) = pointer else {
             self.hover = None;
             return Ok(DrillingAction::Nothing);
         };
+        let clicked = !input.pointer_over_widget && response.clicked_by(eframe::egui::PointerButton::Primary);
+        let sight = editor.flags().sight();
+        let aim = Aim { camera: input.camera, rect: input.rect, pointer };
+        // A live phantom: the first click named the face, so the hand slides the mouth on that face
+        // and the next click commits at the place it stands (U132).
+        if let Some(plane) = plane {
+            let named = {
+                let snap = SceneSnap {
+                    kinds: input.kinds,
+                    contact: Some(input.contact),
+                    first: None,
+                    axis_lock: false,
+                    ignore_snaps: input.modifiers.ignore_snaps,
+                    sight,
+                };
+                scene_snap::resolve(project, aim, snap)
+            };
+            if let Some(named) = named
+                && let Some(mouth) = plane.mouth(world_point(named.point))
+                && let Some(draft) = editor.drilling_mut()
+            {
+                draft.follow(mouth);
+                self.hover = Some(ScenePoint { point: mouth, ..named });
+            }
+            return Ok(if clicked { DrillingAction::Complete } else { DrillingAction::Nothing });
+        }
         // The mouth is the axis lock's anchor: the second click keeps one axis, as the sketch's does.
-        let first = draft.points().last().copied();
+        let first = editor.drilling().and_then(|draft| draft.points().last().copied());
         let snap = SceneSnap {
             kinds: input.kinds,
             contact: Some(input.contact),
             first,
             axis_lock: input.modifiers.axis_lock,
             ignore_snaps: input.modifiers.ignore_snaps,
-            sight: editor.flags().sight(),
+            sight,
         };
-        let aim = Aim { camera: input.camera, rect: input.rect, pointer };
         let Some(mut point) = scene_snap::resolve(project, aim, snap) else {
             self.hover = None;
             return Ok(DrillingAction::Nothing);
@@ -146,6 +177,17 @@ impl DrillingGizmo {
         if input.pointer_over_widget || !response.clicked_by(eframe::egui::PointerButton::Primary) {
             return Ok(DrillingAction::Nothing);
         }
+        // The first click on a panel names the plane it will drill into and the maker is asked
+        // nothing; Ctrl keeps the free two-click segment for an angled hole (U132).
+        if first.is_none()
+            && !input.free_segment
+            && let Some((plane, mouth)) = clicked_plane(project, input.contact, pointer, aim, sight)
+        {
+            if let Some(draft) = editor.drilling_mut() {
+                draft.start_phantom(mouth, plane);
+            }
+            return Ok(DrillingAction::Point);
+        }
         editor.drilling_push(point.point)?;
         let complete = editor.drilling().is_some_and(DrillingDraft::is_finished);
         Ok(if complete { DrillingAction::Complete } else { DrillingAction::Point })
@@ -158,6 +200,20 @@ impl DrillingGizmo {
         let ghost = theme::text_dim(ui);
         if let Some(mouth) = draft.points().first().and_then(|point| screen_point(camera, rect, world_point(*point))) {
             painter.circle_filled(mouth, MOUTH_RADIUS, ink);
+        }
+        // A phantom has its axis already: the line runs from the mouth into the material for the main
+        // bore's depth, and the circle at its end is the hole the next click leaves (U132).
+        if let (Some(mouth), Some(end)) = (draft.points().first(), draft.points().get(1))
+            && draft.plane().is_some()
+        {
+            if let (Some(from), Some(to)) =
+                (screen_point(camera, rect, world_point(*mouth)), screen_point(camera, rect, world_point(*end)))
+            {
+                painter.line_segment([from, to], Stroke::new(2.0, ink));
+            }
+            if let Some(bore) = bore_circle(*end, *mouth, draft.far().diameter()) {
+                crate::drilling_paint::outline(&painter, camera, rect, &bore, Stroke::new(1.2, ghost));
+            }
         }
         // With one point placed the hand names the axis: the line runs from the mouth to it and the
         // near bore's own diameter is set square on that line, so the hand sees the hole it is aiming.
@@ -180,6 +236,60 @@ impl DrillingGizmo {
         if let Some(hover) = self.hover {
             paint_snap_marker(&painter, hover.screen, hover.kind, hover.locked, ink);
         }
+    }
+}
+
+/// The plane a click on a panel names, and the mouth on that face (U132).
+///
+/// The probe answers the first face the ray meets; when it belongs to a panel, the panel's own frame
+/// says whether the hand is on a plate or an end, which is the question the maker is not asked: the
+/// normal turns into the material, and the two other local axes are the edges the offsets are
+/// measured from. A click that meets a body, a frame or nothing names no plane, so the tool falls
+/// back to the free two-click segment.
+fn clicked_plane(
+    project: &Project,
+    contact: &dyn geom::Contact,
+    pointer: eframe::egui::Pos2,
+    aim: Aim,
+    sight: model::Sight<'_>,
+) -> Option<(ui::DrillPlane, [Length; 3])> {
+    let ray = ray_to(pointer, aim.rect, aim.camera);
+    let probe = surface_under(project, contact, ray.origin(), ray.direction(), sight)?;
+    if probe.hit.kind != model::SurfaceKind::Panel {
+        return None;
+    }
+    let panel = project.panel(probe.hit.id)?;
+    let placement = project.world_placement(probe.hit.id)?;
+    let inverse = placement.inverse().ok()?;
+    let geometry = panel.geometry(panel.last_known_thickness()).ok()?;
+    let face = dominant_axis(inverse.transform_vector(probe.face.normal))?;
+    let local = inverse.transform_point(probe.face.point).to_array();
+    let mut corner = [geometry.core_x().millimetres_f64(), geometry.core_y().millimetres_f64(), 0.0];
+    corner[face] = *local.get(face)?;
+    let other: Vec<usize> = (0..3).filter(|axis| *axis != face).collect();
+    let first = *other.first()?;
+    let second = *other.get(1)?;
+    let corner = placement.transform_point(DVec3::from(corner));
+    let across = placement.transform_vector(unit_axis(first));
+    let along = placement.transform_vector(unit_axis(second));
+    let plane = ui::DrillPlane::new(-probe.face.normal, across, along, corner, [first, second])?;
+    let mouth = plane.mouth(probe.face.point)?;
+    Some((plane, mouth))
+}
+
+/// The local axis a face's normal lies on, or nothing when it lies on none of them.
+fn dominant_axis(vector: DVec3) -> Option<usize> {
+    let parts = vector.abs().to_array();
+    let (axis, value) = parts.iter().enumerate().max_by(|first, second| first.1.total_cmp(second.1))?;
+    (value.is_finite() && *value >= 0.5).then_some(axis)
+}
+
+/// One of the world's three axes, for a local index 0 to 2.
+fn unit_axis(axis: usize) -> DVec3 {
+    match axis {
+        1 => DVec3::Y,
+        2 => DVec3::Z,
+        _ => DVec3::X,
     }
 }
 

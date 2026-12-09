@@ -13,6 +13,13 @@
 //! from *through* to *blind* starts at ten millimetres, because a blind bore's depth is a number a
 //! person must give and a zero would be a refusal (ADR 0272).
 //!
+//! A click on a surface needs no second click to name the axis: the face under the hand is a face or
+//! an end, the document knows which, and the line runs into the material along that face's normal for
+//! the main bore's depth (U132). That is the **phantom**: the first click names the plane and the
+//! mouth, the hand slides the mouth on the plane while the card prints the mouth's offsets from the
+//! face's two edges, and the second click commits. The free two-click segment stays for an angled
+//! hole, and `R` turns a phantom round.
+//!
 //! Refuses a click that repeats the one before it and a second click that leaves the draft short; the
 //! engine refuses a segment whose axis crosses no panel, because that is a question only the document
 //! can answer.
@@ -20,7 +27,7 @@
 //! Changes when: the drill gesture, its defaults or what the card stores changes.
 
 use geom::{DQuat, DVec3};
-use model::{Bore, BoreDepth, DrillingSegment, MAX_BORE_DEPTH, MAX_BORE_DIAMETER, Placement};
+use model::{Bore, BoreDepth, DrillingSegment, MAX_BORE_DEPTH, MAX_BORE_DIAMETER, MAX_LINE_LENGTH, Placement};
 use text::{Lang, Message};
 use units::Length;
 
@@ -206,6 +213,100 @@ impl From<model::DrillingError> for DrillingDraftError {
     }
 }
 
+/// How far one arrow press moves the phantom along the face's own edge, in millimetres.
+pub const EDGE_STEP: Length = Length::from_micrometres(1_000);
+
+/// How far an arrow press moves it with Shift held: the system pitch of a cabinet.
+pub const EDGE_STEP_LARGE: Length = Length::from_micrometres(32_000);
+
+/// The face a click named: the direction into the material and the two edges the mouth is measured
+/// from (U132).
+///
+/// The document decides whether the face under the hand is a plate or an end, so the maker is asked
+/// nothing: the plane's normal is the direction into the material, and the two in-plane directions
+/// are the panel's own edges, so the offsets the card prints are the coordinates a shop thinks in.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DrillPlane {
+    /// The unit direction into the material, in world millimetres.
+    normal: DVec3,
+    /// The unit direction of the first edge the offsets are measured from, in world millimetres.
+    across: DVec3,
+    /// The unit direction of the second edge, in world millimetres.
+    along: DVec3,
+    /// The world point both offsets are measured from: the face's own zero corner.
+    corner: DVec3,
+    /// The panel's local axes the two offsets are measured along, 0 to 2.
+    axes: [usize; 2],
+}
+
+impl DrillPlane {
+    /// The plane a face names, or `None` when its frame is not one a hole can be measured in.
+    ///
+    /// The normal points into the material and the two edge directions run from the face's zero
+    /// corner; a caller that cannot give all three a direction gets no phantom rather than a plane
+    /// made up here.
+    pub fn new(normal: DVec3, across: DVec3, along: DVec3, corner: DVec3, axes: [usize; 2]) -> Option<Self> {
+        let normal = normal.try_normalize()?;
+        let across = across.try_normalize()?;
+        let along = along.try_normalize()?;
+        if !corner.is_finite() || axes.iter().any(|axis| *axis > 2) || axes[0] == axes[1] {
+            return None;
+        }
+        Some(Self { normal, across, along, corner, axes })
+    }
+
+    /// The panel's local axes the two offsets are measured along.
+    pub const fn axes(self) -> [usize; 2] {
+        self.axes
+    }
+
+    /// The same plane with the line running out of the material instead of into it.
+    pub fn flipped(self) -> Self {
+        Self { normal: -self.normal, ..self }
+    }
+
+    /// The mouth on this plane nearest `point`: the point itself flattened onto the face.
+    pub fn mouth(self, point: DVec3) -> Option<[Length; 3]> {
+        if !point.is_finite() {
+            return None;
+        }
+        let flat = point - self.normal * (point - self.corner).dot(self.normal);
+        store(flat)
+    }
+
+    /// Where the line ends when it runs `length` into the material from `mouth`.
+    pub fn end(self, mouth: [Length; 3], length: Length) -> Option<[Length; 3]> {
+        let start = world(mouth);
+        let end = start + self.normal * length.millimetres_f64();
+        store(end)
+    }
+
+    /// The mouth's distance from the face's two edges, in the order [`Self::axes`] names them.
+    pub fn offsets(self, mouth: [Length; 3]) -> [Length; 2] {
+        let from = world(mouth) - self.corner;
+        [
+            Length::from_millimetres_f64(from.dot(self.across)).unwrap_or_default(),
+            Length::from_millimetres_f64(from.dot(self.along)).unwrap_or_default(),
+        ]
+    }
+
+    /// The mouth moved by `delta` along one of the two edges, or `None` for a third axis.
+    pub fn stepped(self, mouth: [Length; 3], axis: usize, delta: Length) -> Option<[Length; 3]> {
+        let direction = match axis {
+            0 => self.across,
+            1 => self.along,
+            _ => return None,
+        };
+        store(world(mouth) + direction * delta.millimetres_f64())
+    }
+}
+
+/// A point back in document lengths, or nothing when it is not a representable micrometre value.
+fn store(point: DVec3) -> Option<[Length; 3]> {
+    let [x, y, z] = point.to_array();
+    Some([Length::from_millimetres_f64(x)?, Length::from_millimetres_f64(y)?, Length::from_millimetres_f64(z)?])
+}
+
 /// The segment being drawn: its two points, its two bores and the refusal of the last click.
 #[derive(Clone, Debug, PartialEq)]
 pub struct DrillingDraft {
@@ -215,6 +316,8 @@ pub struct DrillingDraft {
     /// How long the line is drawn; born as long as the main bore is deep.
     length: Length,
     refusal: Option<Message>,
+    /// The face the first click named, while the hand slides the mouth on it (U132).
+    plane: Option<DrillPlane>,
 }
 
 impl DrillingDraft {
@@ -229,6 +332,7 @@ impl DrillingDraft {
             far: BoreDraft::new(BoreKind::Through),
             length: DEFAULT_DEPTH,
             refusal: None,
+            plane: None,
         }
     }
 
@@ -254,11 +358,109 @@ impl DrillingDraft {
 
     /// Stores the line's length, refusing one that is no segment.
     pub fn set_length(&mut self, length: Length) -> Result<(), DrillingDraftError> {
-        if !length.is_positive() || length.micrometres() > MAX_BORE_DEPTH.micrometres() {
+        if !length.is_positive() || length.micrometres() > MAX_LINE_LENGTH.micrometres() {
             return Err(DrillingDraftError::Bore);
         }
         self.length = length;
+        self.refresh_axis();
         Ok(())
+    }
+
+    /// The face the first click named, or `None` while the tool is the free two-click segment.
+    pub const fn plane(&self) -> Option<DrillPlane> {
+        self.plane
+    }
+
+    /// Starts the phantom: the click named the mouth and the face, so the axis is the face's own
+    /// inward normal and the second click is the commit (U132).
+    pub fn start_phantom(&mut self, mouth: [Length; 3], plane: DrillPlane) {
+        self.plane = Some(plane);
+        self.points.clear();
+        self.points.push(mouth);
+        self.refusal = None;
+        self.refresh_axis();
+    }
+
+    /// Slides the phantom's mouth to the place the hand names on the same face.
+    pub fn follow(&mut self, mouth: [Length; 3]) {
+        if self.plane.is_none() {
+            return;
+        }
+        self.points.truncate(1);
+        if let Some(slot) = self.points.first_mut() {
+            *slot = mouth;
+        }
+        self.refresh_axis();
+    }
+
+    /// Moves the mouth one step along one of the two edges the card prints; false when it did not.
+    pub fn step(&mut self, axis: usize, delta: Length) -> bool {
+        let (Some(plane), Some(mouth)) = (self.plane, self.points.first().copied()) else {
+            return false;
+        };
+        let Some(moved) = plane.stepped(mouth, axis, delta) else {
+            return false;
+        };
+        self.follow(moved);
+        true
+    }
+
+    /// Turns the phantom round: the line runs out of the material instead of into it (`R`).
+    pub fn flip(&mut self) -> bool {
+        let Some(plane) = self.plane else {
+            return false;
+        };
+        self.plane = Some(plane.flipped());
+        self.refresh_axis();
+        true
+    }
+
+    /// Where the mouth stands on the face: its distance from the two edges, in the card's order.
+    pub fn offsets(&self) -> Option<[Length; 2]> {
+        let plane = self.plane?;
+        let mouth = self.points.first().copied()?;
+        Some(plane.offsets(mouth))
+    }
+
+    /// The panel's local axes the two offsets are measured along, for the card's letters.
+    pub const fn offset_axes(&self) -> Option<[usize; 2]> {
+        match self.plane {
+            Some(plane) => Some(plane.axes()),
+            None => None,
+        }
+    }
+
+    /// Stores a typed offset, moving the mouth by the difference; false when it names no offset.
+    pub fn set_offset(&mut self, axis: usize, value: Length) -> bool {
+        let Some(held) = self.offsets().and_then(|offsets| offsets.get(axis).copied()) else {
+            return false;
+        };
+        let delta = Length::from_micrometres(value.micrometres().saturating_sub(held.micrometres()));
+        self.step(axis, delta)
+    }
+
+    /// How long the phantom's line is: the main bore's own depth when it is blind, and the line's
+    /// own length when the bore leaves the material (U132).
+    pub fn axis_length(&self) -> Length {
+        match self.far.kind() {
+            BoreKind::Blind => self.far.depth(),
+            BoreKind::Absent | BoreKind::Through => self.length,
+        }
+    }
+
+    /// Draws the phantom's line again from the mouth, because the length or the face changed.
+    ///
+    /// The card's numbers are the draft's own, so a bore switched to blind or a typed length moves
+    /// the line without a second click; a free segment has no axis to refresh.
+    pub fn refresh_axis(&mut self) {
+        let (Some(plane), Some(mouth)) = (self.plane, self.points.first().copied()) else {
+            return;
+        };
+        let Some(end) = plane.end(mouth, self.axis_length()) else {
+            return;
+        };
+        self.points.truncate(1);
+        self.points.push(end);
     }
 
     /// Sets the state of the bore the card's row `row` names, or reports that it names none.
@@ -272,6 +474,7 @@ impl DrillingDraft {
             1 => self.near.set_kind(kind),
             _ => return false,
         }
+        self.refresh_axis();
         true
     }
 
@@ -291,8 +494,11 @@ impl DrillingDraft {
     }
 
     /// Whether both points have landed, which is the click the segment commits on.
+    ///
+    /// A phantom is finished the moment it is born — the face named the axis — so its points never
+    /// make it finished: its own second click is the commit.
     pub fn is_finished(&self) -> bool {
-        self.points.len() >= 2
+        self.plane.is_none() && self.points.len() >= 2
     }
 
     /// Adds a clicked point, or refuses it and says why.
@@ -301,6 +507,11 @@ impl DrillingDraft {
     /// mouth the maker already placed; a third click changes nothing, because a segment is two
     /// points and the commit takes the second one.
     pub fn push(&mut self, point: [Length; 3]) -> Result<(), DrillingDraftError> {
+        if self.plane.is_some() {
+            // A click on a live phantom is its commit, which the caller takes before this: the
+            // phantom's axis was named by the face and never by a second point.
+            return Ok(());
+        }
         if self.points.last() == Some(&point) {
             self.refusal = Some(Message::DrillingNeedTwoPoints);
             return Err(DrillingDraftError::NoAxis);
@@ -320,6 +531,11 @@ impl DrillingDraft {
     /// commit would leave a finished draft, and every further click would change nothing (K10).
     /// Returns whether a point was dropped.
     pub fn reopen(&mut self) -> bool {
+        if self.plane.is_some() {
+            // A refused phantom keeps the face and the mouth: the maker slides it to a place that
+            // crosses a panel instead of naming the plane again (U132).
+            return false;
+        }
         let was_finished = self.is_finished();
         self.points.truncate(1);
         was_finished
@@ -373,6 +589,7 @@ impl DrillingDraft {
             far: BoreDraft::of(segment.far()),
             length: segment.length(),
             refusal: None,
+            plane: None,
         }
     }
 
@@ -408,6 +625,14 @@ impl DrillingDraft {
                 rows.push(bore_row(depth, depth_label, bore.depth(), MAX_BORE_DEPTH));
             }
         }
+        // A phantom prints where its mouth stands on the face: the two offsets a shop names, in the
+        // panel's own axes, so the arrows and the typed number move the same place (U132).
+        if let (Some(offsets), Some(axes)) = (self.offsets(), self.offset_axes()) {
+            for (index, (offset, axis)) in offsets.into_iter().zip(axes).enumerate() {
+                let param = if index == 0 { ToolParam::FirstOffset } else { ToolParam::SecondOffset };
+                rows.push(offset_row(param, axis, offset));
+            }
+        }
         rows.push(bore_row(ToolParam::LineLength, Message::DrillingLineLength, self.length, MAX_BORE_DEPTH));
         ToolView {
             title: Some(title),
@@ -430,6 +655,27 @@ impl DrillingDraft {
             options: BoreKind::ALL.map(BoreKind::label).to_vec(),
             chosen: bore.kind().index(),
         }
+    }
+}
+
+/// One offset of the drill's card: the mouth's distance from an edge, lettered by the panel's own
+/// axis so a card and a workshop drawing name the same direction.
+fn offset_row(param: ToolParam, axis: usize, value: Length) -> ToolRow {
+    let symbol = match axis {
+        0 => "x",
+        1 => "y",
+        _ => "z",
+    };
+    ToolRow {
+        param,
+        label: Some(FieldLabel::Symbol(symbol)),
+        value: value.millimetres_f64(),
+        unit: "mm",
+        range: 0.0..=MAX_LINE_LENGTH.millimetres_f64(),
+        decimals: 1,
+        locked: false,
+        disabled: false,
+        centre: false,
     }
 }
 
@@ -469,6 +715,10 @@ mod tests {
         [x, y, z].map(|value| Length::from_millimetres(value).unwrap_or_default())
     }
 
+    fn mm(value: i64) -> Length {
+        Length::from_millimetres(value).unwrap_or_default()
+    }
+
     #[test]
     fn two_points_name_a_mouth_and_an_axis_and_the_default_is_one_through_bore() {
         let mut draft = DrillingDraft::new();
@@ -485,6 +735,43 @@ mod tests {
         assert_eq!(far.map(Bore::diameter), Some(DEFAULT_DIAMETER), "the main bore is the one the line drills");
         assert_eq!(far.map(Bore::depth), Some(BoreDepth::Through), "one click pair drills a through hole");
         assert!(near.is_none(), "the response bore is behind the start and is asked for when it exists");
+    }
+
+    #[test]
+    fn a_face_names_the_axis_and_the_phantom_runs_into_the_material_for_the_main_bores_depth() {
+        // The click names the plane, and the program answers the question the maker would have been
+        // asked: an end's inward normal is the axis, and the main bore's depth is the line (U132).
+        let plane = DrillPlane::new(DVec3::NEG_X, DVec3::Y, DVec3::Z, DVec3::new(700.0, 0.0, 0.0), [1, 2])
+            .expect("an end's plane");
+        let mut draft = DrillingDraft::new();
+        draft.far_mut().set_kind(BoreKind::Blind);
+        draft.far_mut().set_depth(mm(30)).expect("a depth");
+        draft.start_phantom(point(700, 120, 9), plane);
+        assert!(!draft.is_finished(), "the face named the axis, so the next click is the commit");
+        assert_eq!(draft.points().len(), 2, "the line is drawn from the mouth already");
+        assert_eq!(world(draft.points()[1]), DVec3::new(670.0, 120.0, 9.0), "thirty millimetres into the board");
+        assert_eq!(draft.offsets(), Some([mm(120), mm(9)]), "the mouth's place from the face's two edges");
+        assert_eq!(draft.offset_axes(), Some([1, 2]), "an end is measured along the panel's y and its thickness");
+
+        // The card prints the offsets the arrows step, so the hand and the field name one place.
+        let view = draft.view(Message::ToolDrill, Lang::En);
+        let printed = |param: ToolParam| view.rows.iter().find(|row| row.param == param).map(|row| row.value);
+        assert_eq!(printed(ToolParam::FirstOffset), Some(120.0));
+        assert_eq!(printed(ToolParam::SecondOffset), Some(9.0));
+
+        // The arrows step one millimetre, or thirty-two with Shift, along the face's own edges.
+        assert!(draft.step(0, EDGE_STEP));
+        assert_eq!(draft.offsets(), Some([mm(121), mm(9)]));
+        assert!(draft.step(0, EDGE_STEP_LARGE));
+        assert_eq!(draft.offsets(), Some([mm(153), mm(9)]), "Shift steps the system pitch");
+        assert!(draft.set_offset(1, mm(20)), "a typed offset moves the mouth too");
+        assert_eq!(draft.offsets(), Some([mm(153), mm(20)]));
+        assert_eq!(world(draft.points()[1]), DVec3::new(670.0, 153.0, 20.0), "and the line moves with it");
+
+        // `R` turns the line round: the same mouth, the opposite direction.
+        assert!(draft.flip());
+        assert_eq!(world(draft.points()[1]), DVec3::new(730.0, 153.0, 20.0), "the line runs out of the material");
+        assert!(!draft.step(2, EDGE_STEP), "a third edge names no direction");
     }
 
     #[test]

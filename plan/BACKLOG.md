@@ -46,7 +46,7 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
 
-- `[ ]` **U132** a drilling line is built three ways: a free segment, a face's phantom with edge offsets, and a copy
+- `[~]` **U132** a drilling line is built three ways: a free segment, a face's phantom with edge offsets, and a copy
   Why: The owner's three ways, 2026-12-08: (1) as an ordinary segment; (2) choose the plane — a
    face or an end — and a phantom perpendicular into the panel is built, then a move mode along
    that plane with the offsets from the edges, the segment's length equal to the main bore's
