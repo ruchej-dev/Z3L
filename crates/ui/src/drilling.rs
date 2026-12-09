@@ -255,6 +255,11 @@ impl DrillPlane {
         Some(Self { normal, across, along, corner, axes })
     }
 
+    /// The unit direction into the material, in world millimetres.
+    pub const fn normal(self) -> DVec3 {
+        self.normal
+    }
+
     /// The panel's local axes the two offsets are measured along.
     pub const fn axes(self) -> [usize; 2] {
         self.axes

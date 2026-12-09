@@ -33,6 +33,7 @@ mod cli;
 mod contour_gizmo;
 mod document;
 mod draw_gizmo;
+mod drill_copy;
 mod drilling_gizmo;
 mod drilling_paint;
 mod extrude_gizmo;

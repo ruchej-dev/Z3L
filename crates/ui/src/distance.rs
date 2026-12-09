@@ -96,7 +96,8 @@ impl Side {
             | ToolParam::FarDepth
             | ToolParam::LineLength
             | ToolParam::FirstOffset
-            | ToolParam::SecondOffset => None,
+            | ToolParam::SecondOffset
+            | ToolParam::Pitch => None,
         }
     }
 }

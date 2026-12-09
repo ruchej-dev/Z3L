@@ -9383,6 +9383,102 @@ fn a_click_on_an_end_names_the_plane_and_the_phantom_runs_into_the_board() {
     assert_eq!(holes.len(), 1, "the line crosses the board it starts on");
 }
 
+/// One board with one drilling line through it: the copy gesture's own scene (U132).
+fn drilled_line_session() -> engine::Session {
+    let size = model::PanelNominalSize::new(testkit::millimetres(700), testkit::millimetres(500)).expect("a size");
+    let board = model::Panel::new(
+        Id::new(2).expect("id"),
+        "Board",
+        size,
+        None,
+        testkit::millimetres(18),
+        model::Placement::IDENTITY,
+    )
+    .expect("a board");
+    let spec = model::DrillingSpec::new(
+        None,
+        Some(model::Bore::through(testkit::millimetres(5)).expect("a bore")),
+        testkit::millimetres(10),
+        true,
+    )
+    .expect("a line's numbers");
+    let down = geom::DQuat::from_rotation_arc(geom::DVec3::Z, geom::DVec3::NEG_Z);
+    let line = model::DrillingSegment::new(
+        Id::new(3).expect("id"),
+        "Drill",
+        model::Placement::new(geom::DVec3::new(350.0, 250.0, 18.0), down).expect("a line"),
+        spec,
+    )
+    .expect("a line");
+    let root = model::Container::new(
+        Id::new(1).expect("id"),
+        "Root",
+        model::Placement::IDENTITY,
+        vec![board.into(), line.into()],
+    );
+    let project = model::Project::new(root).expect("a project");
+    engine::Session::with_directory(project, testkit::sample_catalog())
+}
+
+#[test]
+fn alt_drag_copies_a_drilling_line_as_one_edit() {
+    // U132: Alt+drag on a line carries a copy of it, the copy follows the hand, and the release
+    // writes the duplicate and its place together — one operation, one undo entry. The copy keeps
+    // every attribute of the original, because it is the original duplicated.
+    let mut harness = Harness::with_session("drill-copy", drilled_line_session());
+    harness.settle();
+    let before = harness.revision();
+    let mouth = geom::DVec3::new(350.0, 250.0, 18.0);
+    let target = geom::DVec3::new(400.0, 300.0, 18.0);
+    let from = gizmo_math::screen_point(harness.camera(), harness.scene(), mouth).expect("the line is on screen");
+    let to = gizmo_math::screen_point(harness.camera(), harness.scene(), target).expect("the place is on screen");
+    let alt = egui::Modifiers::ALT;
+    harness.run_with(alt, vec![egui::Event::PointerMoved(from)]);
+    harness.run_with(
+        alt,
+        vec![egui::Event::PointerButton {
+            pos: from,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: alt,
+        }],
+    );
+    harness.run_with(alt, vec![egui::Event::PointerMoved(to)]);
+    // A frame or two of travel so the drag is the gesture and not a click on the line.
+    harness.run_with(alt, vec![egui::Event::PointerMoved(to + egui::vec2(6.0, 0.0))]);
+    harness.run_with(alt, vec![egui::Event::PointerMoved(to)]);
+    assert!(harness.app.tabs.active().drill_copy.is_active(), "the drag carries a copy");
+    assert_eq!(harness.revision(), before, "nothing is written while the hand moves");
+    harness.run(vec![egui::Event::PointerButton {
+        pos: to,
+        button: egui::PointerButton::Primary,
+        pressed: false,
+        modifiers: egui::Modifiers::NONE,
+    }]);
+    harness.settle();
+    let document = harness.app.tabs.active();
+    assert!(!document.drill_copy.is_active(), "the release ends the copy");
+    let lines: Vec<_> = document.session.project().drillings().into_iter().map(|at| at.id()).collect();
+    assert_eq!(lines.len(), 2, "the original stands and its copy joins it");
+    let copy = *lines.iter().find(|id| **id != Id::new(3).expect("id")).expect("the copy");
+    let stored = document.session.project().drilling(copy).expect("a drilling segment");
+    assert_eq!(stored.placement().translation(), target, "the copy stands where the hand left it");
+    assert_eq!(stored.far().map(model::Bore::diameter), Some(testkit::millimetres(5)), "the same main bore");
+    assert_eq!(stored.length(), testkit::millimetres(10), "and the same line length");
+    assert_eq!(document.editor.selected_nodes().first().copied(), Some(copy), "the copy is what is selected");
+
+    // One operation, one undo entry: the duplicate and its place were written inside one edit.
+    let original = document.session.project().drilling(Id::new(3).expect("id")).expect("the original");
+    let at = original.placement().translation();
+    let document = harness.app.tabs.active_mut();
+    document.session.undo().expect("undo the copy");
+    let left: Vec<_> = document.session.project().drillings().into_iter().map(|at| at.id()).collect();
+    assert_eq!(left, [Id::new(3).expect("id")], "the copy went and the original stands");
+    let original = document.session.project().drilling(Id::new(3).expect("id")).expect("the original");
+    assert_eq!(original.placement().translation(), at, "and the original never left its place");
+    assert!(!document.session.can_undo(), "the whole copy was one entry");
+}
+
 #[test]
 fn a_refused_drilling_commit_keeps_the_mouth_and_re_opens_the_axis() {
     // A refusal is the axis' own — it crossed no panel, or left no panel behind the first — so the

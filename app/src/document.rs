@@ -52,6 +52,7 @@ use crate::chat::Chat;
 use crate::contour_gizmo;
 use crate::contour_gizmo::ContourGizmo;
 use crate::draw_gizmo::{DrawAction, DrawGizmo, DrawInput, DrawModifiers};
+use crate::drill_copy::DrillCopy;
 use crate::drilling_gizmo::{DrillingAction, DrillingGizmo, DrillingInput};
 use crate::extrude_gizmo::{ExtrudeEvent, ExtrudeGizmo};
 use crate::file_menu::{FileAction, FileMenu, PreservedSections};
@@ -554,6 +555,8 @@ pub(crate) struct Document {
     pub(crate) points_gizmo: PointsGizmo,
     /// The drill's snapped place; the mouth, the axis and the bores live in the editor (K10).
     pub(crate) drilling_gizmo: DrillingGizmo,
+    /// The drilling line copied by Alt+drag, until the release writes it (U132).
+    pub(crate) drill_copy: DrillCopy,
     /// The niche tool's overlay; the cell itself lives in the editor (ADR 0118).
     pub(crate) void_gizmo: VoidGizmo,
     /// The base node whose overlay holds a contour boolean's preview, while one is armed.
@@ -759,6 +762,7 @@ impl Document {
             measure_gizmo: MeasureGizmo::default(),
             points_gizmo: PointsGizmo::new(),
             drilling_gizmo: DrillingGizmo::new(),
+            drill_copy: DrillCopy::new(),
             void_gizmo: VoidGizmo,
             boolean_preview: None,
             box_grips: BoxGrips::default(),
@@ -5019,9 +5023,90 @@ impl Document {
             }
             // The object move takes the piece the click named, by any part of its body: the click
             // has selected it, and the pointer carries it until the next click puts it down (N24). A
-            // click that opened a container is navigation, not a hand on a piece.
-            if Transform::of(shell.mode) == Some(Transform::Object) && !entered_level {
+            // click that opened a container is navigation, not a hand on a piece, and an Alt press
+            // belongs to the copy, which must not also put the piece in hand (U132).
+            let copying = ui.input(|input| input.modifiers.alt);
+            if Transform::of(shell.mode) == Some(Transform::Object) && !entered_level && !copying {
                 self.take_body(pointer);
+            }
+        }
+
+        // Alt+drag on a drilling line carries a copy of it: nothing is written while the hand moves,
+        // the ghost follows the pointer, Shift keeps it on the face's plane, and the release writes
+        // the copy and its place inside one edit — one operation, one undo entry (U132).
+        // A tool that takes the pointer ends the copy: a line in hand may not hold a click back from
+        // a running draft, exactly as a carried piece may not (N25).
+        if self.drill_copy.is_active()
+            && (contour_editing || drawing || boxing || pulling || filling || measuring || voiding || area_pulling)
+        {
+            self.drill_copy.cancel();
+        }
+        if self.drill_copy.is_active() {
+            if let Some(pointer) = response.interact_pointer_pos() {
+                let aim = gizmo_math::Aim { camera: self.scene.camera, rect, pointer };
+                let snap = crate::scene_snap::SceneSnap {
+                    kinds: self.snaps,
+                    contact: Some(self.session.contact()),
+                    first: None,
+                    axis_lock: false,
+                    ignore_snaps: false,
+                    sight: self.editor.flags().sight(),
+                };
+                if let Some(named) = crate::scene_snap::resolve(self.session.project(), aim, snap) {
+                    self.drill_copy.follow(named.point, ui.input(|input| input.modifiers.shift));
+                }
+            }
+            if let Some(pitch) = self.drill_copy.paint(ui, rect, self.scene.camera, self.session.project()) {
+                self.drill_copy.set_pitch(pitch);
+            }
+            ui.ctx().request_repaint();
+            if response.drag_stopped_by(egui::PointerButton::Primary) || !ui.input(|input| input.pointer.primary_down())
+            {
+                match self.drill_copy.finish(&mut self.session) {
+                    Ok(Some(copy)) => {
+                        self.editor.select_node(Some(copy));
+                        if let Err(error) = self.refresh() {
+                            self.last_error = Some(error);
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(error) => self.last_error = Some(error),
+                }
+            }
+        } else if interactive
+            && !contour_editing
+            && !drawing
+            && !boxing
+            && !pulling
+            && !filling
+            && !measuring
+            && !voiding
+            && !area_pulling
+            && !pointer_over_gizmo
+            && response.drag_started_by(egui::PointerButton::Primary)
+            && ui.input(|input| input.modifiers.alt)
+        {
+            // A drag reports the place the pointer is now; the line is the one the press named, so
+            // the pick and the copy's own origin read where the button went down (U132).
+            let press = ui.input(|input| input.pointer.press_origin()).or_else(|| response.interact_pointer_pos());
+            if let Some(pointer) = press
+                && let Some(id) = self.pick_overlay(rect, pointer, &previewed)
+                && self.session.project().drilling(id).is_some()
+            {
+                let aim = gizmo_math::Aim { camera: self.scene.camera, rect, pointer };
+                let snap = crate::scene_snap::SceneSnap {
+                    kinds: self.snaps,
+                    contact: Some(self.session.contact()),
+                    first: None,
+                    axis_lock: false,
+                    ignore_snaps: false,
+                    sight: self.editor.flags().sight(),
+                };
+                if let Some(named) = crate::scene_snap::resolve(self.session.project(), aim, snap)
+                    && self.drill_copy.start(self.session.project(), id, named.point)
+                {
+                    ui.ctx().request_repaint();
+                }
             }
         }
 
@@ -5879,6 +5964,12 @@ impl Document {
                 && let Err(error) = self.commit_points(ui::language(ui.ctx()))
             {
                 self.last_error = Some(error);
+            }
+        } else if self.drill_copy.is_active() {
+            // Escape lets the copy go: nothing reached the document, so undo has nothing to take
+            // back and the original never left its place (U132).
+            if escape {
+                self.drill_copy.cancel();
             }
         } else if self.editor.drilling().is_some() {
             // Escape drops the drill and its two points; the second click is the commit, so the tool

@@ -75,6 +75,20 @@ pub(crate) struct DrillingInput<'a> {
 #[derive(Debug, Default)]
 pub(crate) struct DrillingGizmo {
     hover: Option<ScenePoint>,
+    /// The greyed response bore the commit would leave in the panel behind, if any (U132).
+    response: Option<ResponsePreview>,
+}
+
+/// The response bore before the commit: where it ends and how wide it is.
+///
+/// The response runs backwards from the mouth into the panel behind the face the click named, so the
+/// maker sees the joint the two boards make before the click that stores it.
+#[derive(Clone, Copy, Debug)]
+struct ResponsePreview {
+    /// The far end of the response bore, in world micrometres.
+    far: [Length; 3],
+    /// The bore's own diameter.
+    diameter: Length,
 }
 
 impl DrillingGizmo {
@@ -86,6 +100,7 @@ impl DrillingGizmo {
     /// Drops the hover, for example when the tool ends.
     pub(crate) fn reset(&mut self) {
         self.hover = None;
+        self.response = None;
     }
 
     /// What captured the pointer in the last frame, for the status bar's readout.
@@ -144,9 +159,12 @@ impl DrillingGizmo {
             };
             if let Some(named) = named
                 && let Some(mouth) = plane.mouth(world_point(named.point))
-                && let Some(draft) = editor.drilling_mut()
             {
-                draft.follow(mouth);
+                let response = response_behind(project, mouth, plane, editor.drilling().map(|draft| draft.near()));
+                if let Some(draft) = editor.drilling_mut() {
+                    draft.follow(mouth);
+                }
+                self.response = response;
                 self.hover = Some(ScenePoint { point: mouth, ..named });
             }
             return Ok(if clicked { DrillingAction::Complete } else { DrillingAction::Nothing });
@@ -214,6 +232,18 @@ impl DrillingGizmo {
             if let Some(bore) = bore_circle(*end, *mouth, draft.far().diameter()) {
                 crate::drilling_paint::outline(&painter, camera, rect, &bore, Stroke::new(1.2, ghost));
             }
+            // The response bore is greyed on the panel behind: the joint is seen before the click
+            // that stores it (U132).
+            if let (Some(response), Some(mouth_screen)) =
+                (self.response, screen_point(camera, rect, world_point(*mouth)))
+            {
+                if let Some(far) = screen_point(camera, rect, world_point(response.far)) {
+                    painter.line_segment([mouth_screen, far], Stroke::new(1.0, ghost));
+                }
+                if let Some(bore) = bore_circle(response.far, *mouth, response.diameter) {
+                    crate::drilling_paint::outline(&painter, camera, rect, &bore, Stroke::new(1.0, ghost));
+                }
+            }
         }
         // With one point placed the hand names the axis: the line runs from the mouth to it and the
         // near bore's own diameter is set square on that line, so the hand sees the hole it is aiming.
@@ -275,6 +305,38 @@ fn clicked_plane(
     let plane = ui::DrillPlane::new(-probe.face.normal, across, along, corner, [first, second])?;
     let mouth = plane.mouth(probe.face.point)?;
     Some((plane, mouth))
+}
+
+/// The greyed response bore: how far it runs backwards into the panel behind the clicked face.
+///
+/// The response is the bore behind the mouth, so it goes where the main one came from: the first panel
+/// the reversed normal meets. Its reach is its own blind depth, or the material of that panel when it
+/// is a through bore; a bore that is not wanted, and a line with nothing behind it, draw nothing
+/// (U132).
+fn response_behind(
+    project: &Project,
+    mouth: [Length; 3],
+    plane: ui::DrillPlane,
+    bore: Option<ui::BoreDraft>,
+) -> Option<ResponsePreview> {
+    let bore = bore?;
+    if bore.kind() == ui::BoreKind::Absent {
+        return None;
+    }
+    let mut resolve =
+        |id: model::Id| project.panel(id).and_then(|panel| panel.geometry(panel.last_known_thickness()).ok());
+    let panels = project.axis_panels(world_point(mouth), -plane.normal(), &mut resolve).ok()?;
+    let behind = panels.into_iter().find(|panel| !panel.grazes())?;
+    let reach = match bore.kind() {
+        ui::BoreKind::Blind => bore.depth(),
+        ui::BoreKind::Through => behind.material(),
+        ui::BoreKind::Absent => return None,
+    };
+    if !reach.is_positive() {
+        return None;
+    }
+    let far = plane.flipped().end(mouth, reach)?;
+    Some(ResponsePreview { far, diameter: bore.diameter() })
 }
 
 /// The local axis a face's normal lies on, or nothing when it lies on none of them.
@@ -350,9 +412,53 @@ mod tests {
     #![allow(clippy::expect_used)]
 
     use super::*;
+    use geom::DQuat;
+    use model::Placement;
 
     fn point(x: i64, y: i64, z: i64) -> [Length; 3] {
         [x, y, z].map(|value| Length::from_millimetres(value).unwrap_or_default())
+    }
+
+    #[test]
+    fn the_response_bore_is_drawn_in_the_panel_behind_the_face() {
+        // The confirmat's joint: the mouth sits on the post's end, the main bore runs into the post and
+        // the response goes backwards into the board behind it, greyed before the commit (U132).
+        let board = |id: u64, x: f64| {
+            let id = model::Id::new(id).expect("an id");
+            let size = model::PanelNominalSize::new(
+                Length::from_millimetres(700).expect("700"),
+                Length::from_millimetres(500).expect("500"),
+            )
+            .expect("a size");
+            let at = Placement::new(DVec3::new(x, 0.0, 0.0), DQuat::IDENTITY).expect("a placement");
+            model::Panel::new(id, "Board", size, None, Length::from_millimetres(18).expect("18"), at).expect("a board")
+        };
+        let root = model::Container::new(
+            model::Id::new(1).expect("an id"),
+            "Root",
+            Placement::IDENTITY,
+            vec![board(2, 0.0).into(), board(3, 700.0).into()],
+        );
+        let project = Project::new(root).expect("a project");
+        let plane = ui::DrillPlane::new(DVec3::NEG_X, DVec3::Y, DVec3::Z, DVec3::new(700.0, 0.0, 0.0), [1, 2])
+            .expect("an end's plane");
+        let mut response = ui::BoreDraft::new(ui::BoreKind::Blind);
+        response.set_depth(Length::from_millimetres(14).expect("14")).expect("a depth");
+        let preview = response_behind(&project, point(700, 120, 9), plane, Some(response)).expect("the board behind");
+        assert_eq!(world_point(preview.far), DVec3::new(714.0, 120.0, 9.0), "fourteen millimetres backwards");
+        assert_eq!(preview.diameter, Length::from_millimetres(5).expect("5"), "the card's own bore");
+
+        // A bore that is not wanted draws nothing, and so does a line with no panel behind it.
+        let absent = ui::BoreDraft::new(ui::BoreKind::Absent);
+        assert!(response_behind(&project, point(700, 120, 9), plane, Some(absent)).is_none());
+        let alone = Project::new(model::Container::new(
+            model::Id::new(1).expect("an id"),
+            "Root",
+            Placement::IDENTITY,
+            vec![board(2, 0.0).into()],
+        ))
+        .expect("a project");
+        assert!(response_behind(&alone, point(700, 120, 9), plane, Some(response)).is_none());
     }
 
     #[test]
