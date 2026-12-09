@@ -45,7 +45,7 @@ been reproduced. Taking it moves the line into `## Now` at its place in the work
 name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
-- `[ ]` **K11** an imported board's bands and material come from the file's element list, and an unmapped material is a refusal
+- `[~]` **K11** an imported board's bands and material come from the file's element list, and an unmapped material is a refusal
   Why: The owner's request, 2026-12-04. The K3 element list is decoded: `ElemName` is the list
    of a product's elements and `XUnit`, `YUnit`, `ZUnit` are its parallel sizes, where a panel
    appears as its blank (`Полотно панели`), then one `Кромка` entry per banded edge carrying

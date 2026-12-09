@@ -22,6 +22,11 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Added
 
+- A K3 project's boards now arrive with the edge banding the file glued to them: each band lands on
+  the end its own strip covers (a shelf all four, an upright three, a door none), and the file's
+  banding material goes through the workshop's K3 map to a catalogue record. A number with no entry
+  leaves that edge bare and says so, and the boards still import (K11).
+
 - A drilling starts from the face it drills into: one click on a plate or on an end runs the line into
   the material along that face's own normal for the main bore's depth, the hand then slides its mouth
   on that face while the card prints its offsets from the two edges (the arrows step 1 mm, Shift 32 mm),

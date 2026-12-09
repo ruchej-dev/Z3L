@@ -684,11 +684,6 @@ module size, layer arrows and duplicated knowledge, `[plan]` the plan tool and i
   that is its own whole part — which the reader now reads instead of skipping its matrix. Also
   measured: `110.k3` (7.6, 1.4 MB) is refused by the pool locator at byte 0, "a pool needs ten
   bytes before its first record", so its pool is framed differently from the samples' (K12).
-- `[scene]` A K3 project's boards arrive as panels cut from their blanks, and the banded edges the
-  file glues to them are counted and left behind (`Plan::skipped().bands`): our panel carries banding
-  as a record per edge, and matching K3's 0.4 mm band sub-meshes to the four ends of a ring is a
-  second geometric reading of the same board. A maker sets the banding by hand until the import
-  writes `panel.edge_banding.set` from the file's own band parts (K9).
 - `[scene]` A K3 board's blind machining is not carried: a ring on one cap alone is counted
   (`Skipped::bores`) and nothing is drilled, because our panel derives a hole from a `Drilling`
   object and the file's cup bore names no fastener this build writes. A through hole is carried as a
@@ -710,3 +705,8 @@ module size, layer arrows and duplicated knowledge, `[plan]` the plan tool and i
   no class and no unit kind this build reads, so `product.create` is never called and the piece
   reserves no envelope even though its own box is right there. What lands it: a product predicate for
   a node whose children are boards and rails, with its raw box as the envelope (K14, K9).
+- `[panel]` A K3 project states its banding width in its own banding-type string (`7230#260#9#16` — the
+  16 is the band's width, which a shop cuts to the board), and `panel.edge_banding.set` takes the
+  width from the catalogue record instead, so an imported band can report a catalogue width that
+  differs from the file's. What lands it: an optional width on `PanelEdgeBandingSet`, and the import
+  passing the string's width or the panel's thickness (K11).

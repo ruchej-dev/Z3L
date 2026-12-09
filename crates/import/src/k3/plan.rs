@@ -34,9 +34,10 @@ use model::{ClassCode, Contour, Envelope, Mesh, PanelNominalSize, PanelOutline, 
 use units::Length;
 
 use crate::error::ImportError;
+use crate::k3::board::Band;
 use crate::k3::class::Recipe;
 use crate::k3::scene::{Kind, Node, Unit};
-use crate::k3::{Project, board, malformed};
+use crate::k3::{Part, Project, board, malformed};
 
 /// How far a group's size may be from an element's and still be that element, in millimetres.
 const SIZE_TOLERANCE: f64 = 0.5;
@@ -58,6 +59,8 @@ const KIND_CARCASS: u16 = 66;
 pub struct Plan {
     nodes: Vec<Planned>,
     skipped: Skipped,
+    /// The scene's banding material, when every banding type it states names the same one.
+    banding: Option<u32>,
 }
 
 impl Plan {
@@ -69,6 +72,13 @@ impl Plan {
     /// What the conversion left behind, so a caller can say what it did not carry.
     pub const fn skipped(&self) -> Skipped {
         self.skipped
+    }
+
+    /// The banding material the scene states, when it states one.
+    ///
+    /// It is the file's own number, not a catalogue record: the workshop's map turns it into a band.
+    pub const fn banding(&self) -> Option<u32> {
+        self.banding
     }
 }
 
@@ -82,7 +92,8 @@ impl Plan {
 pub struct Skipped {
     /// The number of boards the file gave as a parametric solid and the conversion made panels of.
     pub panels: usize,
-    /// The banded edges of those boards, whose geometry our panel does not carry.
+    /// The band strips the file drew beside those boards that name no outline edge this build can
+    /// place, and which therefore leave their edge bare.
     pub bands: usize,
     /// The boards whose own cap did not cover the blank, laid down as the box they occupy.
     pub boxed: usize,
@@ -124,10 +135,12 @@ pub enum PlannedKind {
         /// Whether the file mirrors this instance, so its vertices were reflected to keep the world.
         mirrored: bool,
     },
-    /// A board: the panel its blank draws, with the holes that go through it.
+    /// A board: the panel its blank draws, with the holes that go through it and the edges it bands.
     Panel {
         /// The outline, anchored at the panel's own zero corner.
         outline: PanelOutline,
+        /// The edge bands the file glued to it, each on the end its own strip lies against.
+        bands: Vec<Band>,
         /// The outline's length and width.
         size: PanelNominalSize,
         /// The board's thickness, which picks the material the panel is created with.
@@ -152,7 +165,13 @@ pub(crate) fn plan(project: &Project) -> Result<Plan, ImportError> {
     let mut skipped = Skipped::default();
     let mut builder = Builder { project, bodies: &bodies, names: &mut names, nodes: Vec::new(), skipped: &mut skipped };
     builder.walk()?;
-    Ok(Plan { nodes: builder.nodes, skipped })
+    // A banding type states the file's material for an edge band. When the scene states more than one
+    // material this build cannot tell which band uses which, so it answers none rather than one of
+    // them (K11).
+    let materials: std::collections::BTreeSet<u32> =
+        project.scene().bandings.iter().map(|banding| banding.material).collect();
+    let banding = (materials.len() == 1).then(|| materials.into_iter().next()).flatten();
+    Ok(Plan { nodes: builder.nodes, skipped, banding })
 }
 
 /// The state one walk of the tree keeps: the bodies, the element names not yet used, and the nodes
@@ -339,19 +358,39 @@ impl Builder<'_> {
         };
         let blocks = self.project.blocks();
         let mut blank = None;
-        let mut bands = 0usize;
-        for part in parts {
+        for (index, part) in parts.iter().enumerate() {
             let Kind::Instance { block, .. } = &part.kind else { continue };
             let read = match blocks.get(*block as usize) {
                 Some(block) => board::of(block)?,
                 None => None,
             };
-            match (read, blank.is_none()) {
-                (Some(found), true) => blank = Some((found, part)),
-                _ => bands = bands.saturating_add(1),
+            if blank.is_none()
+                && let Some(found) = read
+            {
+                blank = Some((found, index));
             }
         }
-        let Some((found, instance)) = blank else { return Ok(false) };
+        let Some((found, blank_at)) = blank else { return Ok(false) };
+        let Some(instance) = parts.get(blank_at) else { return Ok(false) };
+        // The file places the board's bands beside the blank as parts of their own, and each strip's
+        // own box names the end it lies against (K11). A strip this build cannot place names no edge
+        // and is counted rather than guessed at.
+        let mut bands = Vec::new();
+        let mut unplaced = 0usize;
+        for (index, part) in parts.iter().enumerate() {
+            if index == blank_at {
+                continue;
+            }
+            let Kind::Instance { local_box, part: what, .. } = &part.kind else { continue };
+            match board::banded(&found, *local_box) {
+                Some(band) => bands.push(band),
+                None => {
+                    if *what == Part::Band {
+                        unplaced = unplaced.saturating_add(1);
+                    }
+                }
+            }
+        }
         // The panel's own frame is the blank's: its turn, moved to the outline's base corner and
         // turned by the axes the blank's cap was read in, so the panel is where the file put the
         // board without a world matrix ever entering the document.
@@ -367,7 +406,7 @@ impl Builder<'_> {
         let class = self.states_class(node).filter(|class| !class.is_product_class());
         let name = self.name_of_board(node);
         self.skipped.panels = self.skipped.panels.saturating_add(1);
-        self.skipped.bands = self.skipped.bands.saturating_add(bands);
+        self.skipped.bands = self.skipped.bands.saturating_add(unplaced);
         self.skipped.bores = self.skipped.bores.saturating_add(found.bores);
         if found.boxed {
             self.skipped.boxed = self.skipped.boxed.saturating_add(1);
@@ -379,6 +418,7 @@ impl Builder<'_> {
             placement,
             kind: PlannedKind::Panel {
                 outline: found.outline,
+                bands,
                 size: found.size,
                 thickness: found.thickness,
                 holes: found.holes,
@@ -862,9 +902,29 @@ mod tests {
             ],
             "the seven blanks, with the back at three millimetres"
         );
+        // Every band the file glued to a board is on the end its own strip lies against, so the
+        // shelf carries all four, an upright three (its bottom is bare) and the top and bottom one.
+        let mut bands: Vec<Vec<u32>> = plan
+            .nodes()
+            .iter()
+            .filter_map(|node| match &node.kind {
+                PlannedKind::Panel { bands, .. } => {
+                    let mut edges: Vec<u32> = bands.iter().map(|band| band.edge.id().get()).collect();
+                    edges.sort_unstable();
+                    Some(edges)
+                }
+                _ => None,
+            })
+            .collect();
+        bands.sort();
+        assert_eq!(
+            bands,
+            vec![vec![], vec![], vec![1, 2, 3, 4], vec![2, 3, 4], vec![2, 3, 4], vec![3], vec![3]],
+            "the shelf's four ends, the uprights' three, the top and bottom one, and the door and back none"
+        );
         let skipped = plan.skipped();
         assert_eq!(skipped.panels, 7, "seven parametric solids became panels");
-        assert_eq!(skipped.bands, 12, "the banded edges the file draws beside them");
+        assert_eq!(skipped.bands, 0, "every band the file drew names an edge of its board");
         assert_eq!(skipped.bores, 1, "the door's hinge cup, which stops inside the board");
         assert_eq!(skipped.boxed, 0, "every board states the whole outline of its blank");
         // The product is placed where the file put it, and the panel's unit is inside it.

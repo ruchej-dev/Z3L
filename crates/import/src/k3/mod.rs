@@ -35,12 +35,13 @@ pub(crate) mod topology;
 
 use crate::error::ImportError;
 
+pub use board::Band;
 pub use body::Body;
 pub use class::{FurnType, PanelType, Recipe, class_of, unit_kind};
 pub use element::Element;
 pub use plan::{Plan, Planned, PlannedKind};
 pub use pool::{Block, MeshRecord};
-pub use scene::{Counts, Kind, Node, Scene};
+pub use scene::{Banding, Counts, Kind, Node, Part, Scene};
 
 /// The extension a shell's file manager filters K3 projects by, without the dot.
 pub const EXTENSIONS: &[&str] = &["k3"];

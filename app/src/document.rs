@@ -419,6 +419,17 @@ impl Target {
     }
 }
 
+/// What a planned board carries beyond its node: its box, its holes, its bands and the file's own
+/// banding material.
+struct PanelPlan<'a> {
+    size: model::PanelNominalSize,
+    thickness: Length,
+    outline: &'a model::PanelOutline,
+    holes: &'a [model::Contour],
+    bands: &'a [import::k3::Band],
+    banding: Option<u32>,
+}
+
 /// One open scene and everything derived from it.
 pub(crate) struct Document {
     pub(crate) session: Session,
@@ -627,6 +638,8 @@ pub(crate) struct Document {
     /// the scene carries none of it, so two shops read one supplier's file by their own tolerance
     /// (W2, ADR 0264).
     weld: units::Length,
+    /// The workshop's map from a K3 banding material number to a catalogue band record (K11).
+    k3_banding: std::collections::BTreeMap<u32, model::ItemId>,
     /// Whether the kinds or the mode changed since the shell last wrote the workspace settings.
     snaps_changed: bool,
     /// This tab's assistant: the conversation, the backend that answers it and the turn in flight.
@@ -787,6 +800,12 @@ impl Document {
             snap_mode: settings.snaps.mode,
             snaps_changed: false,
             weld: settings.files.weld(),
+            k3_banding: settings
+                .files
+                .k3_banding
+                .iter()
+                .filter_map(|(number, text)| Some((*number, text.parse::<model::ItemId>().ok()?)))
+                .collect(),
             chat: Chat::new(),
         })
     }
@@ -927,6 +946,8 @@ impl Document {
         }
         let project = import::k3::read(&bytes).map_err(|error| error.to_string())?;
         let plan = project.plan().map_err(|error| error.to_string())?;
+        // The file's own banding material, which the workshop map turns into a catalogue record.
+        let banding = plan.banding();
         // The file's own name is what a product it did not name is called in the tree.
         let fallback = path
             .file_stem()
@@ -944,15 +965,16 @@ impl Document {
                 import::k3::PlannedKind::Component => format!("Group {}", index.saturating_add(1)),
                 _ => format!("Part {}", index.saturating_add(1)),
             });
-            let created_node = self.create_planned(scope, parent, name, node).and_then(|id| match (id, node) {
-                // A board's class is written by the command that creates its panel, so the file's
-                // own pair of writes is one create and not a create followed by a property.
-                (Some(id), import::k3::Planned { kind: import::k3::PlannedKind::Panel { .. }, .. }) => Ok(Some(id)),
-                (Some(id), import::k3::Planned { class: Some(class), .. }) => {
-                    self.import_class(scope, id, *class).map(|()| Some(id))
-                }
-                (id, _) => Ok(id),
-            });
+            let created_node =
+                self.create_planned(scope, parent, name, node, banding).and_then(|id| match (id, node) {
+                    // A board's class is written by the command that creates its panel, so the file's
+                    // own pair of writes is one create and not a create followed by a property.
+                    (Some(id), import::k3::Planned { kind: import::k3::PlannedKind::Panel { .. }, .. }) => Ok(Some(id)),
+                    (Some(id), import::k3::Planned { class: Some(class), .. }) => {
+                        self.import_class(scope, id, *class).map(|()| Some(id))
+                    }
+                    (id, _) => Ok(id),
+                });
             let id = match created_node {
                 Ok(id) => id,
                 // A refusal half way through would leave a quarter of a cabinet in the scene, so the
@@ -974,11 +996,19 @@ impl Document {
         let skipped = plan.skipped();
         if skipped.panels > 0 {
             log::info!(
-                "{}: {} boards became panels, with {} banded edges and {} bores left behind",
+                "{}: {} boards became panels, {} band strips named no edge and {} bores were left behind",
                 path.display(),
                 skipped.panels,
                 skipped.bands,
                 skipped.bores
+            );
+        }
+        // One sentence about the workshop map, so a shop that has not written its K3 numbers down
+        // reads why its boards arrive bare instead of finding seven warnings with the same cause.
+        if skipped.panels > 0 && plan.banding().is_none() {
+            log::info!(
+                "{}: the file states no banding material (or more than one) this build can name, so the boards' edges stay bare",
+                path.display()
             );
         }
         if skipped.boxed > 0 {
@@ -1012,6 +1042,7 @@ impl Document {
         parent: model::Id,
         name: String,
         node: &import::k3::Planned,
+        banding: Option<u32>,
     ) -> Result<Option<model::Id>, String> {
         use import::k3::PlannedKind;
         let outcome = match &node.kind {
@@ -1052,8 +1083,9 @@ impl Document {
             }
             // A panel is one command and the holes it carries are its own machining, in the same
             // scope: a click on a file is still one undo entry.
-            PlannedKind::Panel { outline, size, thickness, holes } => {
-                return self.create_panel(scope, parent, name, node, *size, *thickness, outline, holes);
+            PlannedKind::Panel { outline, size, thickness, holes, bands } => {
+                let plan = PanelPlan { size: *size, thickness: *thickness, outline, holes, bands, banding };
+                return self.create_panel(scope, parent, name, node, plan);
             }
         };
         let outcome = outcome.map_err(|error| error.to_string())?;
@@ -1067,24 +1099,21 @@ impl Document {
     /// thickness is its material's and no command can set it otherwise. A thickness the set does not
     /// carry takes the nearest row and says so in the log, naming the number the file asked for: a
     /// board is never assumed thicker than the file measured.
-    #[allow(clippy::too_many_arguments)]
     fn create_panel(
         &mut self,
         scope: engine::EditScope,
         parent: model::Id,
         name: String,
         node: &import::k3::Planned,
-        size: model::PanelNominalSize,
-        thickness: Length,
-        outline: &model::PanelOutline,
-        holes: &[model::Contour],
+        plan: PanelPlan<'_>,
     ) -> Result<Option<model::Id>, String> {
+        let PanelPlan { size, thickness, outline, holes, bands, banding } = plan;
         let Some(board) = self.board_for(thickness, &name) else {
             return Err(format!("{name}: the program carries no plain board to cut it from"));
         };
         let params = engine::PanelCreate {
             parent,
-            name,
+            name: name.clone(),
             nominal_size: size,
             material: board.id,
             placement: node.placement,
@@ -1113,7 +1142,39 @@ impl Document {
                 .dispatch_in(scope, engine::panel_cmds::MACHINING_ADD_ID, &params)
                 .map_err(|error| error.to_string())?;
         }
+        // The bands the file glued to the board, each on the end its own strip lay against (K11).
+        // They are written with their thickness outside the panel's size, because the panel is the
+        // blank the file draws and the band is what brings it to the part's finished size.
+        for band in bands {
+            let Some(material) = self.band_record(banding, &name) else { continue };
+            let params = engine::PanelEdgeBandingSet { panel, edge: band.edge.id(), material, included_in_size: false };
+            let params = serde_json::to_value(params).map_err(|error| error.to_string())?;
+            self.session
+                .dispatch_in(scope, engine::panel_cmds::EDGE_BANDING_SET_ID, &params)
+                .map_err(|error| error.to_string())?;
+        }
         Ok(Some(panel))
+    }
+
+    /// The catalogue band a K3 banding number means, or a sentence naming the number instead.
+    ///
+    /// The file states its own material numbers; the workshop map is the one place the two are
+    /// written down. A number with no entry, and a file that states none at all, leave the edge bare
+    /// and say why — a band is never guessed from the catalogue's first record (K11).
+    fn band_record(&self, number: Option<u32>, name: &str) -> Option<model::ItemId> {
+        let Some(number) = number else {
+            log::warn!("{name}: the file states no banding material, so its edge stays bare");
+            return None;
+        };
+        match self.k3_banding.get(&number) {
+            Some(item) => Some(*item),
+            None => {
+                log::warn!(
+                    "{name}: the file's banding material {number} has no catalogue record in the workshop's K3 map, so its edge stays bare"
+                );
+                None
+            }
+        }
     }
 
     /// The plain board a panel of `thickness` is cut from: the exact row, or the nearest one with a
@@ -7357,6 +7418,72 @@ mod import_tests {
     }
 
     #[test]
+    fn the_cabinet_boards_arrive_with_the_bands_the_file_glued_to_them() {
+        // K11: the file places each band as a part of the board's own solid, and the strip's own box
+        // names the end it covers - the shelf carries four, an upright three, the top and bottom one,
+        // and the door and back none. The file's banding material goes through the workshop's map to
+        // a catalogue record, and the band stands outside the panel's own size because the panel is
+        // the blank the file draws.
+        let mut document = document();
+        let before: Vec<model::Id> = panels(document.session.project()).iter().map(|panel| panel.id()).collect();
+        document.k3_banding.insert(7230, testkit::sample_edge_material_id());
+        document.import_project(std::path::Path::new(CABINET)).expect("the cabinet imports");
+        let project = document.session.project();
+        let all: Vec<&model::Panel> =
+            panels(project).into_iter().filter(|panel| !before.contains(&panel.id())).collect();
+        let mut bands: Vec<Vec<u32>> = all
+            .iter()
+            .map(|panel| {
+                let mut edges: Vec<u32> = panel.edge_banding().iter().map(|band| band.edge().get()).collect();
+                edges.sort_unstable();
+                edges
+            })
+            .collect();
+        bands.sort();
+        assert_eq!(
+            bands,
+            vec![vec![], vec![], vec![1, 2, 3, 4], vec![2, 3, 4], vec![2, 3, 4], vec![3], vec![3]],
+            "the shelf's four ends, the uprights' three, the top and bottom one, the door and back none"
+        );
+        let shelf = all.iter().find(|panel| panel.edge_banding().len() == 4).expect("the shelf");
+        let thickness = shelf.last_known_thickness();
+        let geometry = shelf.geometry(thickness).expect("the shelf's geometry");
+        assert_eq!(geometry.core_length(), length(263_200), "the blank the file drew");
+        // A band's own thickness in the document is the catalogue record's, exactly as a hand-authored
+        // band's is; the file's 0.4 mm strip is what it measured, not what the shop glues on (K11).
+        let record =
+            document.session.catalogue().banding(testkit::sample_edge_material_id()).expect("the catalogue's band");
+        let both = length(record.thickness.micrometres().saturating_mul(2));
+        assert_eq!(
+            geometry.overall_length(),
+            length(263_200).checked_add(both).expect("the banded size"),
+            "and the part the two long bands bring it to"
+        );
+        assert_eq!(
+            shelf.edge_banding().first().map(|band| band.material()),
+            Some(testkit::sample_edge_material_id()),
+            "the map's record, not the file's number"
+        );
+    }
+
+    #[test]
+    fn a_band_with_no_record_in_the_workshop_map_leaves_its_edge_bare() {
+        // The file numbers its banding material itself; a workshop that has not written the pair down
+        // gets a bare edge and a sentence naming the number, never a catalogue record picked for it.
+        let mut document = document();
+        let before: Vec<model::Id> = panels(document.session.project()).iter().map(|panel| panel.id()).collect();
+        document.import_project(std::path::Path::new(CABINET)).expect("the cabinet imports");
+        let project = document.session.project();
+        let landed: Vec<&model::Panel> =
+            panels(project).into_iter().filter(|panel| !before.contains(&panel.id())).collect();
+        assert!(
+            landed.iter().all(|panel| panel.edge_banding().is_empty()),
+            "no map entry means no band, and the boards still import"
+        );
+        assert_eq!(landed.len(), 7, "every board is there, bare");
+    }
+
+    #[test]
     fn a_k3_project_lands_as_one_product_whose_boards_are_panels() {
         // K9: the whole project is one product whose frame is its carcass, the groups the file nests
         // are components under it, its seven boards are panels cut from the program's own plain
@@ -7569,6 +7696,7 @@ mod import_tests {
                 size: model::PanelNominalSize::new(length(size.0), length(size.1)).expect("a panel's size"),
                 thickness: length(thickness),
                 holes,
+                bands: Vec::new(),
             },
         }
     }
@@ -7578,7 +7706,7 @@ mod import_tests {
         let root = document.editor.creation_target(document.session.project());
         let scope = document.session.edit_scope();
         let id = document
-            .create_planned(scope, root, "Board".to_owned(), board)
+            .create_planned(scope, root, "Board".to_owned(), board, None)
             .expect("the board is created")
             .expect("the command names what it made");
         document.session.end_edit();

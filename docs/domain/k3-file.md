@@ -407,7 +407,24 @@ children are the sub-meshes of one board — the blank, one part per banded edge
 carries. The conversion makes a panel of it (`crates/import/src/k3/board.rs`):
 
 - **The blank is the board.** The largest sub-mesh whose smallest side is at least a millimetre is
-  the blank; a part thinner than that is a band and belongs to the board, not beside it.
+  the blank; a part thinner than that is a band and belongs to the board, not beside it. The part's
+  own prefix also states what it is — its second byte is `1` for a blank, `3` or `4` for a band (the
+  value differs between the samples) and something else for a hinge, a rail or any other part — so
+  blank-versus-band is the file's word and the millimetre rule is only its fallback.
+- **A band names its edge by its box.** The file places each band as a part of the solid with its own
+  local box; the strip is 0.4 mm thick on one of the blank's in-plane axes and lies against the
+  blank's box on that axis, so which end it covers is geometry and not a length to match. The shelf
+  of `214.k3` carries four such strips (both ends of both axes), an upright three (its bottom is
+  bare), the top and bottom one, and the door and the back none. The band's own thickness in the
+  document is the catalogue record's, as a hand-authored band's is.
+- **A band's material is a parameter string.** The scene's parameter area — the bytes between the
+  geometry pool and the tree, which declare no length — holds one `material#colour#mask#width` string
+  per banding type (`7230#260#9#16` in `214.k3`, `9323#259#9#16` and `9323#259#8#16` in `1.k3`). The
+  mask is `setpan6par`'s `arr[4]`: bit 0 says the band is inside the panel's declared size and bit 3
+  that it covers the front edge. The strings are found by their own shape, exactly as a chunk name is,
+  because that area has no framing of its own; a file that states none (`1-74.k3`) leaves its edges
+  bare with a sentence. The number is K3's, not ours: the workshop's settings carry the map that
+  turns it into a catalogue band record.
 - **The cap is the outline.** The blank's thickness is its smallest side, and the two faces square to
   that side are its caps. The largest cap whose bounds cover the blank's whole box is the outline:
   a four-corner ring whose bounds equal the box is a rectangle, anything else keeps its ring. A
@@ -435,9 +452,11 @@ created by the command that builds that shape from its numbers (`object.cuboid.c
 `object.primitive.create`), so a plinth or a spacer arrives with three typed sides rather than a
 triangle soup; anything else is the mesh it is, and the import counts both (ADR 0270).
 
-What the panel cannot hold yet — the banded edges as geometry, the blind bores, the milling profile,
+What the panel cannot hold yet — the band strips as geometry, the blind bores, the milling profile,
 the material and the UV — is counted rather than invented (`Plan::skipped`), and `plan/debt.md` names
-each one. A board never becomes sixteen triangles of nothing.
+each one. A board never becomes sixteen triangles of nothing: its bands are written through
+`panel.edge_banding.set`, with their thickness outside the panel's own size because the panel is the
+blank the file draws and the part's finished size is the blank plus its bands.
 
 A hinge, a handle or a rail beside a board stays a body in the group the file put it in: the board's
 own unit is not a container in the document, so whatever K3 nested under the board is created in the

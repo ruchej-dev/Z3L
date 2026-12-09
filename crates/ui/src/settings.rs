@@ -895,11 +895,18 @@ impl AssistantSettings {
 pub struct FilesSettings {
     /// How close two corners of an imported body must be to become one, in micrometres.
     pub weld_um: u32,
+    /// The workshop's map from a K3 banding material number to the catalogue band record it means.
+    ///
+    /// K3 states its own material numbers for the bands it glues, and they are not our catalogue's
+    /// records: this is the one place the two are written down. The value is the record's own
+    /// `package-serial` text, as the catalogue prints it, and a number with no entry leaves that
+    /// edge bare with a sentence naming it (K11).
+    pub k3_banding: std::collections::BTreeMap<u32, String>,
 }
 
 impl Default for FilesSettings {
     fn default() -> Self {
-        Self { weld_um: DEFAULT_WELD_UM }
+        Self { weld_um: DEFAULT_WELD_UM, k3_banding: std::collections::BTreeMap::new() }
     }
 }
 
@@ -1880,7 +1887,7 @@ mod tests {
                 scene: PanelState { visible: false, expanded: true },
                 inspector: PanelState { visible: true, expanded: false },
             },
-            files: FilesSettings { weld_um: 4 },
+            files: FilesSettings { weld_um: 4, k3_banding: std::collections::BTreeMap::new() },
             assistant: AssistantSettings {
                 attach: false,
                 agent: String::new(),

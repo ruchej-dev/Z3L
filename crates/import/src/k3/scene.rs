@@ -61,11 +61,49 @@ pub struct Node {
     pub kind: Kind,
 }
 
+/// What one placed part of a board is, as the part's own prefix states it.
+///
+/// The state is the second byte of a type-6 payload: `1` for a board's blank, `3` or `4` for one of
+/// the edge bands glued to it (the value differs between the samples), and something else for a
+/// hinge, a rail or any other part the file places. It is the file's own word for what the part is,
+/// so a band is not guessed from being thinner than a millimetre.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Part {
+    /// A board's blank: the slab the outline is read from.
+    Blank,
+    /// One of the blank's edge bands.
+    Band,
+    /// Anything else the file places.
+    Other(u8),
+}
+
+impl Part {
+    /// What the prefix's byte says the part is.
+    pub const fn of(byte: u8) -> Self {
+        match byte {
+            1 => Self::Blank,
+            3 | 4 => Self::Band,
+            other => Self::Other(other),
+        }
+    }
+
+    /// The byte the file wrote, so a diagnostic can name a part this build does not classify.
+    pub const fn byte(self) -> u8 {
+        match self {
+            Self::Blank => 1,
+            Self::Band => 3,
+            Self::Other(byte) => byte,
+        }
+    }
+}
+
 /// What a node is.
 #[derive(Clone, Debug)]
 pub enum Kind {
     /// A placed prototype: a world matrix and the block it draws.
     Instance {
+        /// What the part is, as its own prefix says.
+        part: Part,
         /// The block's index in the geometry pool.
         block: u32,
         /// The node's world matrix, row-major, in millimetres.
@@ -140,7 +178,7 @@ impl Node {
     /// Whether this node answers a placed prototype.
     pub const fn instance(&self) -> Option<(u32, &[f64; 16], [f64; 6], u16)> {
         match &self.kind {
-            Kind::Instance { block, matrix, local_box, code } => Some((*block, matrix, *local_box, *code)),
+            Kind::Instance { block, matrix, local_box, code, .. } => Some((*block, matrix, *local_box, *code)),
             _ => None,
         }
     }
@@ -151,6 +189,79 @@ impl Node {
 pub struct Scene {
     /// The root nodes, in order.
     pub roots: Vec<Node>,
+    /// The banding types the scene states, in the order the parameter area holds them.
+    pub bandings: Vec<Banding>,
+}
+
+/// One banding type the scene states: the file's own material and colour for an edge band.
+///
+/// K3 writes a banding type as a short string of four numbers - the material, the colour, a bit mask
+/// and the band's width - in the parameter area the scene keeps between the geometry pool and the
+/// tree. The mask is the field the macro interface calls `setpan6par`'s `arr[4]`: the low bit says
+/// the band is inside the panel's declared size and the eighth says it covers the front edge (a full
+/// set of bands reads `9` in the cabinet sample). The string is found by its own shape, exactly as a
+/// chunk name is, because that area declares no length (`docs/domain/k3-file.md`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Banding {
+    /// The file's own material number for the band.
+    pub material: u32,
+    /// The file's colour number, which this build does not read.
+    pub colour: u32,
+    /// The bit mask: `1` for a band inside the declared size, `8` for the front edge.
+    pub mask: u32,
+    /// The band's own width in millimetres, which a shop cuts to the board's thickness.
+    pub width: f64,
+}
+
+impl Banding {
+    /// Whether the band is inside the panel's declared size, which is the mask's low bit.
+    pub const fn included(self) -> bool {
+        self.mask & 1 != 0
+    }
+}
+
+/// The banding types a section states, found by the shape of their parameter string.
+///
+/// The run must stand alone between NULs and parse as exactly four numbers, so a run of digits
+/// inside a matrix cannot be mistaken for one.
+fn bandings(section: &[u8]) -> Vec<Banding> {
+    let mut found = Vec::new();
+    let mut at = 0usize;
+    while at < section.len() {
+        if !section[at].is_ascii_digit() {
+            at = at.saturating_add(1);
+            continue;
+        }
+        let begin = at;
+        let mut end = at;
+        while end < section.len() && (section[end].is_ascii_digit() || section[end] == b'#') {
+            end = end.saturating_add(1);
+        }
+        let alone =
+            (begin == 0 || section[begin.saturating_sub(1)] == 0) && (end >= section.len() || section[end] == 0);
+        if alone
+            && end.saturating_sub(begin) >= 7
+            && let Ok(text) = std::str::from_utf8(&section[begin..end])
+            && let Some(banding) = parse_banding(text)
+        {
+            found.push(banding);
+        }
+        at = end.max(begin.saturating_add(1));
+    }
+    found
+}
+
+/// One banding string: `material#colour#mask#width`.
+fn parse_banding(text: &str) -> Option<Banding> {
+    let mut parts = text.split('#');
+    let material = parts.next()?.parse().ok()?;
+    let colour = parts.next()?.parse().ok()?;
+    let mask = parts.next()?.parse().ok()?;
+    let width: f64 = parts.next()?.parse().ok()?;
+    if parts.next().is_some() || material == 0 || !width.is_finite() || width <= 0.0 {
+        return None;
+    }
+    Some(Banding { material, colour, mask, width })
 }
 
 /// One placed prototype: where it sits in the tree, what it draws and how it is turned.
@@ -225,7 +336,7 @@ pub(crate) fn read(section: &[u8], from: usize, title: &str, blocks: &[super::Bl
             continue;
         }
         match roots(section, at.saturating_add(4), count, blocks) {
-            Ok(roots) => return Ok(Scene { roots }),
+            Ok(roots) => return Ok(Scene { roots, bandings: bandings(section) }),
             Err(error) => first = first.or(Some(error)),
         }
     }
@@ -340,7 +451,8 @@ fn instance(section: &[u8], at: usize, start: usize, end: usize, blocks: &[super
             format!("an instance writes code 0x{code:04x} for prototype {block}, which is 0x{expected:04x}"),
         ));
     }
-    Ok(Kind::Instance { block, matrix, local_box, code })
+    let part = Part::of(section.get(start.saturating_add(1)).copied().unwrap_or(0));
+    Ok(Kind::Instance { part, block, matrix, local_box, code })
 }
 
 /// A type-2 node: 25 bytes of prefix, then two world points.
