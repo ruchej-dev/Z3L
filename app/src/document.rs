@@ -316,6 +316,8 @@ struct ImportNotice {
     since: Instant,
     /// How many nodes the project made, counted so the sentence agrees with the number.
     landed: text::Counted,
+    /// How many things the file stated and this build did not carry, when it stated any.
+    not_carried: Option<text::Counted>,
 }
 
 /// What the last rebuild cost, and whether the pending one has announced itself yet.
@@ -1038,6 +1040,34 @@ impl Document {
                 skipped.boxed
             );
         }
+        if skipped.machining > 0 {
+            log::warn!(
+                "{}: {} machining records (grooves, milling passes) are not carried: a panel has no field for them yet",
+                path.display(),
+                skipped.machining
+            );
+        }
+        if skipped.milling > 0 {
+            log::warn!(
+                "{}: the file states {} milling records; a board becomes a panel with its outline and its holes, and a toolpath is not carried",
+                path.display(),
+                skipped.milling
+            );
+        }
+        if skipped.unconverted > 0 {
+            log::warn!(
+                "{}: {} panel containers were kept as containers: their blank did not state an outline this build reads",
+                path.display(),
+                skipped.unconverted
+            );
+        }
+        if skipped.solids > 0 {
+            log::info!(
+                "{}: {} parts are drawn from the solid their prototype states (a cylinder or a box) and not from a block of meshes",
+                path.display(),
+                skipped.solids
+            );
+        }
         // The file's own element list goes with the import: the scene keeps the names and sizes the
         // product was built from, so a part traces back to the file that named it (K11).
         if let Some(product) = ids.first().copied().flatten() {
@@ -1060,6 +1090,16 @@ impl Document {
         self.session.end_edit();
         self.editor.select_nodes(created.clone());
         self.refresh()?;
+        // A partial import says so: the bar carries the count of what the file stated and this build
+        // did not carry, and the log holds the list one line per kind (K12).
+        let not_carried = (skipped.total() > 0).then(|| {
+            Message::counted(
+                skipped.total(),
+                Message::StatusImportNotCarriedOne,
+                Message::StatusImportNotCarriedFew,
+                Message::StatusImportNotCarriedMany,
+            )
+        });
         self.import_notice = Some(ImportNotice {
             since: Instant::now(),
             landed: Message::counted(
@@ -1068,6 +1108,7 @@ impl Document {
                 Message::StatusImportedFew,
                 Message::StatusImportedMany,
             ),
+            not_carried,
         });
         Ok(created.len())
     }
@@ -1685,6 +1726,11 @@ impl Document {
     /// What the last import made, while the bar still owes the sentence.
     pub(crate) fn import_sentence(&self) -> Option<text::Counted> {
         self.import_notice.map(|notice| notice.landed)
+    }
+
+    /// What the last import stated and did not carry, when it stated anything.
+    pub(crate) fn import_not_carried(&self) -> Option<text::Counted> {
+        self.import_notice.and_then(|notice| notice.not_carried)
     }
 
     /// The world bounds of the latest evaluation, for a test that checks what a fit framed.

@@ -249,10 +249,19 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Fixed
 
-- A K3-Mebel file this build cannot read now says **which** file it is: the refusal carries the title
-  the file itself states, instead of a byte offset that means nothing to the person holding it. The
-  search for the geometry also reports the record that broke instead of the tenth byte of every file
-  it refuses (K12).
+- A K3-Mebel project saved by a **7.4 build now opens as the kitchen its file draws**: its boards
+  arrive as panels, its bought parts as bodies, and the parts it states as parameters — a cylinder of
+  a radius and a height, a box of three sizes — are drawn at exactly those sizes. The reader had
+  assumed three things the 7.4 files do not share: a group's matrix may sit closer to the payload
+  than the scan looked, a geometry chain runs past the block count its page states, and a leaf's
+  prototype is counted with the parts that carry no mesh. `72.k3` reads as 43 objects, 3 024
+  containers, 137 boards and 3 125 placed parts (K12).
+
+- A K3-Mebel import now **says what it could not carry**: the status bar adds how many parts were
+  left behind, and the log lists them by kind — machining (grooves, milling passes) that a panel has
+  no field for, the file's own milling records, panel containers whose board did not read, band
+  strips without an edge, blind bores. A K3-Mebel file this build cannot read names the title the
+  file itself states instead of a byte offset (K12).
 
 - A fastener row draws the **record's model itself**: the confirmat's head, tapered neck and threaded
   shank appear at each position the record's rule places, so the hardware is seen where it stands —

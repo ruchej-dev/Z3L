@@ -43,6 +43,8 @@ struct StatusInfo {
     fitted: Option<Message>,
     /// How many nodes the last import made, while the bar still owes that sentence.
     imported: Option<text::Counted>,
+    /// What the last import stated and did not carry, when it stated anything.
+    not_carried: Option<text::Counted>,
     /// The live contour edit: its segment count, whether it differs from the document and whether
     /// a corner drag follows the contour.
     contour: Option<(usize, bool, bool)>,
@@ -270,8 +272,14 @@ fn status_command_ui(ui: &mut egui::Ui, info: &StatusInfo, center: f32) {
         theme::divider(ui);
     } else if let Some(landed) = info.imported {
         // What a file made is a fact about the last few seconds, said once and then gone: the count
-        // agrees with the number, and what the import left behind is in the log (K9).
-        hint(ui, &landed.text(lang), center);
+        // agrees with the number, what the import left behind is in the log, and a partial import
+        // says how much in the same sentence (K9, K12).
+        let mut sentence = landed.text(lang);
+        if let Some(not_carried) = info.not_carried {
+            sentence.push_str(SUMMARY_SEPARATOR);
+            sentence.push_str(&not_carried.text(lang));
+        }
+        hint(ui, &sentence, center);
         theme::divider(ui);
     } else if let Some(sentence) = info.fitted {
         // A camera that moved with no hand on it says why (X119, X120). The fit is a fact of the last
@@ -665,6 +673,7 @@ impl Document {
             notice: notice.cloned(),
             fitted: self.fit_sentence(),
             imported: self.import_sentence(),
+            not_carried: self.import_not_carried(),
             contour: self
                 .editor
                 .contour_edit()
@@ -734,6 +743,7 @@ mod tests {
             notice: None,
             fitted: None,
             imported: None,
+            not_carried: None,
             contour: None,
             drawing: None,
             preview_error: None,
