@@ -157,6 +157,23 @@ pub fn object_mesh(mesh: &Mesh) -> Result<MeshData, MeshError> {
     let mut normals = Vec::new();
     let mut indices = Vec::new();
     for face in mesh.faces() {
+        // A face of three points is a triangle already, and this function is what a baked mesh pays
+        // per face: a K3 kitchen is 1.2 M faces, nearly every one of them three points, and the
+        // general path below projected each one, checked that it was simple and picked an ear to
+        // reach the same three vertices in the same order — 0.9 µs a face, 1.1 s of the rebuild
+        // (`docs/performance.md` §1.1). The three-point case is the answer, not the work.
+        if let [first, second, third] = face.as_slice() {
+            let points = [face_point(mesh, *first)?, face_point(mesh, *second)?, face_point(mesh, *third)?];
+            let Some(normal) = face_normal(&points) else { continue };
+            push_triangle(
+                &mut positions,
+                &mut normals,
+                &mut indices,
+                points,
+                [normal.x as f32, normal.y as f32, normal.z as f32],
+            )?;
+            continue;
+        }
         let points = face_points(mesh, face)?;
         let Some(normal) = face_normal(&points) else {
             continue;
@@ -168,17 +185,7 @@ pub fn object_mesh(mesh: &Mesh) -> Result<MeshData, MeshError> {
             else {
                 return Err(MeshError::Invalid("a triangle refers to a missing vertex".into()));
             };
-            if positions.len() > (u32::MAX as usize).saturating_sub(3) {
-                return Err(MeshError::Invalid("the object has too many vertices to index".into()));
-            }
-            let Ok(base) = u32::try_from(positions.len()) else {
-                return Err(MeshError::Invalid("the object has too many vertices to index".into()));
-            };
-            for point in [first, second, third] {
-                positions.push([point.x as f32, point.y as f32, point.z as f32]);
-                normals.push(normal);
-            }
-            indices.extend([base, base + 1, base + 2]);
+            push_triangle(&mut positions, &mut normals, &mut indices, [first, second, third], normal)?;
         }
     }
     let data = MeshData { positions, normals, indices };
@@ -189,6 +196,28 @@ pub fn object_mesh(mesh: &Mesh) -> Result<MeshData, MeshError> {
     }
     validate_mesh(&data)?;
     Ok(data)
+}
+
+/// Appends one flat triangle to the render mesh: three vertices carrying one face normal.
+fn push_triangle(
+    positions: &mut Vec<[f32; 3]>,
+    normals: &mut Vec<[f32; 3]>,
+    indices: &mut Vec<u32>,
+    points: [DVec3; 3],
+    normal: [f32; 3],
+) -> Result<(), MeshError> {
+    if positions.len() > (u32::MAX as usize).saturating_sub(3) {
+        return Err(MeshError::Invalid("the object has too many vertices to index".into()));
+    }
+    let Ok(base) = u32::try_from(positions.len()) else {
+        return Err(MeshError::Invalid("the object has too many vertices to index".into()));
+    };
+    for point in points {
+        positions.push([point.x as f32, point.y as f32, point.z as f32]);
+        normals.push(normal);
+    }
+    indices.extend([base, base + 1, base + 2]);
+    Ok(())
 }
 
 /// Two triangles sharing an edge lie on one surface when their normals differ by less than about
@@ -995,20 +1024,25 @@ fn solid_geometry(data: MeshData) -> NodeGeometry {
 fn face_points(mesh: &Mesh, face: &[u32]) -> Result<Vec<DVec3>, MeshError> {
     let mut points = Vec::with_capacity(face.len());
     for index in face {
-        let Some(position) = mesh.positions().get(*index as usize) else {
-            return Err(MeshError::Invalid(format!("face refers to missing vertex {index}")));
-        };
-        let point = DVec3::new(
-            position[0].micrometres() as f64 / 1000.0,
-            position[1].micrometres() as f64 / 1000.0,
-            position[2].micrometres() as f64 / 1000.0,
-        );
-        if !point.is_finite() {
-            return Err(MeshError::Invalid("a vertex is not finite".into()));
-        }
-        points.push(point);
+        points.push(face_point(mesh, *index)?);
     }
     Ok(points)
+}
+
+/// One vertex of a face in local millimetres, refused when the face names no such vertex.
+fn face_point(mesh: &Mesh, index: u32) -> Result<DVec3, MeshError> {
+    let Some(position) = mesh.positions().get(index as usize) else {
+        return Err(MeshError::Invalid(format!("face refers to missing vertex {index}")));
+    };
+    let point = DVec3::new(
+        position[0].micrometres() as f64 / 1000.0,
+        position[1].micrometres() as f64 / 1000.0,
+        position[2].micrometres() as f64 / 1000.0,
+    );
+    if !point.is_finite() {
+        return Err(MeshError::Invalid("a vertex is not finite".into()));
+    }
+    Ok(point)
 }
 
 /// The fan fallback: triangles from the first vertex, valid only while the face is convex.
@@ -1185,6 +1219,28 @@ mod tests {
             assert_eq!(position[1].abs(), half);
             assert_eq!(position[2].abs(), half);
         }
+    }
+
+    #[test]
+    fn a_three_point_face_keeps_its_winding_and_its_face_normal() {
+        // A K3 board arrives as thousands of three-point faces, and that case has its own way
+        // through the conversion (K18): the face's three points in the order it states them, one
+        // normal for the face, so a shortcut that picked another winding would turn the surface
+        // inside out without changing its triangle count.
+        let triangle = model::Mesh::new(
+            vec![
+                [millimetres(0), millimetres(0), millimetres(0)],
+                [millimetres(10), millimetres(0), millimetres(0)],
+                [millimetres(0), millimetres(10), millimetres(0)],
+            ],
+            vec![vec![1, 2, 0]],
+        )
+        .expect("a triangle");
+        let mesh = object_mesh(&triangle).expect("render mesh");
+        assert_eq!(mesh.triangle_count(), 1);
+        assert_eq!(mesh.indices, [0, 1, 2], "the face's own order, not the mesh's");
+        assert_eq!(mesh.positions, [[10.0, 0.0, 0.0], [0.0, 10.0, 0.0], [0.0, 0.0, 0.0]]);
+        assert!(mesh.normals.iter().all(|normal| *normal == [0.0, 0.0, 1.0]), "{:?}", mesh.normals);
     }
 
     #[test]

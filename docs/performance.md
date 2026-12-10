@@ -47,28 +47,38 @@ probe stops after the fixture's part.
 
 | Phase | `1.k3` (287 nodes) | `72.k3` (7 868 nodes) |
 |---|---|---|
-| read + plan | 43 ms | 426–455 ms |
-| create the nodes | 130 ms → **93 ms** | 13.4 s → **3.3 s** |
-| the closing `refresh` (meshing) | 45 ms | 1.7 s |
+| read + plan | 43 ms | 442–497 ms |
+| the commands | 93 ms | 13.4 s → 3.3 s → **0.57–0.65 s** |
+| the closing rebuild (meshing) | 45 ms | 1.7 s → 1.37 s → **1.16–1.21 s** |
 
 The creation phase was 1.7 ms per node and followed the size of the *scene*, not of the file: every
 command ran on a copy of the whole document, so an import is O(n²) and the copies were 10.0 s of the
 13.4 s. An import is now one *planned* edit — the file is read, the plan is what will be created, and
 the commands run on the document itself with one copy for the whole edit, which is the entry `undo`
 restores (`Session::planned_edit_scope`, K18). The cost of a node no longer follows the scene: five
-imports of the room into one document cost 104 → 107 ms where they cost 129 → 267 ms before.
+imports of the room into one document cost 93 → 101 ms where they cost 129 → 267 ms before.
 
-What the 3.3 s of `72.k3` still holds, measured with the same probe: `refresh` 1.7 s (the geometry of
-every imported node, which is the frame's rebuild and not the import's), and 1.4 s inside the commands
-— `InstanceResolve::resolve` re-walks the document on every dispatch because its stamp is the
-document revision (0.6 s), and a command that creates a node walks the tree to find its parent twice
-and once more for its class rule (0.8 s). A single `panel.create` costs 9 µs in a five-node scene and
-201 µs in the kitchen, which is that walk.
+What the commands cost, in the three measured rounds of 2026-12-10 with the same probe:
 
-The walk went with the id → parent index (§1.2): measured again 2026-12-10, the kitchen's creation
-phase is **2.26 s** (read + plan 459 ms), so what is left inside the commands is the fastening
-resolve, and a `panel.create` no longer follows the size of the scene. Five imports of the room into
-one document still cost 93 → 101 ms, which the probe's own ceiling asserts.
+- **the fastening resolve per command — gone.** `InstanceResolve::resolve` keyed its stamp on the
+document revision, which every command moves, so all 8 157 dispatches re-walked the document to
+answer a question one command asks: 0.6 s. A command now declares that it reads the resolved
+instances (`CommandSpec::reading_instances`), the session resolves for those and hands every other
+one `None` (ADR 0276), and the import dispatches no such command. `catalogue.detach` is the one that
+declares it.
+- **the tree walk a command made — gone with the id → parent index** (§1.2). A `panel.create` no
+longer follows the size of the scene.
+- **what is left is the payload.** `72.k3` is 2 717 baked meshes and 5 151 groups: the mesh travels
+in `object.mesh.create`'s parameters as JSON arrays, and the round trip is 142 ms of the 0.6 s
+(27 ms to copy the positions and faces out of the plan, 115 ms in `serde_json::to_value`) before the
+command's own parse and insert. A kitchen of boards alone would not pay it; a K3 project is meshes.
+
+The closing rebuild is the frame's work, not the import's: it is the same evaluation every edit pays,
+and the import only pays more of it at once. It is 1.2 s for these nodes — the profile and the two
+candidates are §4.1, answered 2026-12-10 — and 137 ms of what was 1.37 s went when a three-point
+face stopped being ear-clipped: 1.2 M faces of this kitchen are already triangles, and `object_mesh`
+pushed their three points in the order the face states them instead of projecting the face, checking
+that it was simple and picking an ear to reach the same three vertices.
 
 ### 1.2 A selection of thousands
 
@@ -251,23 +261,31 @@ own filter — at 16 samples a small image nearly is.
 
 ## 4. What to do next, in this order
 
-1. **Find a node without walking the tree** (a parent index in `Project`, kept by every insert and
-   remove): a command pays 96 µs for the tree it writes in at 7 868 nodes and 0.8 s of `72.k3`'s
-   import is that walk (§1.1).
-2. **Resolve the fastenings once per edit** instead of once per command: the stamp is the document
-   revision and a command moves it, so every dispatch re-walks the document for an answer one command
-   reads (0.6 s of the same import).
-3. **Profile the rebuild walk** with the existing probe and name the per-node cost. This is the
-   highest-value unknown in the tree and the cheapest to answer.
-4. **Virtualise the scene tree rows** (9.5 ms → under 2 ms at 5 000 nodes) if a profile still shows
+1. **Stop welding the same edge list twice per mesh object.** The rebuild of `72.k3` (1.2 s,
+   §1.1) is `solid_geometry` for 4 725 baked meshes and nothing else: `mesh_edges` 537 ms and
+   `mesh_all_edges` 377 ms, against `object_mesh` 102 ms. Both walk the same 1.2 M triangles, quantise
+   the same vertices to the micrometre and dedupe the same edges through two hashed sets — one of them
+   (`mesh_all_edges`) serving only the optional *all surface edges* style. The keys are computed per
+   edge instead of per vertex, the hasher is the default SipHash over a 48-byte key, and the second
+   pass repeats the first one's work. The two named candidates: quantise each vertex once into an
+   array indexed by vertex, and dedupe by sorting the keys rather than hashing them; then either the
+   all-edges list is derived when the style is on, or one pass produces both. Missing edges would
+   show as missing model lines, so it lands with a probe of the rebuild and a test that the edge lists
+   of a cube, a sphere and a baked K3 mesh are unchanged, byte for byte.
+2. **Virtualise the scene tree rows** (9.5 ms → under 2 ms at 5 000 nodes) if a profile still shows
    the chrome leading the frame.
-5. **A/B `GpuNode` 48 vs 64** on `z3l render` with a fixed seed and sample count, and keep the answer
+3. **A/B `GpuNode` 48 vs 64** on `z3l render` with a fixed seed and sample count, and keep the answer
    with the number.
-6. **Take the transform out of the vertex buffers**, which removes the last full-frame upload
+4. **Take the transform out of the vertex buffers**, which removes the last full-frame upload
    (~370 ms at 5 000 spheres).
-7. **Shrink the history entry** (delta, or `Box<Panel>`), so a large scene stops paying 400 bytes per
+5. **Shrink the history entry** (delta, or `Box<Panel>`), so a large scene stops paying 400 bytes per
    node per command.
-8. **Shrink `Face` / the BVH build item** if the tracer's build ever shows up in a profile.
+6. **Shrink `Face` / the BVH build item** if the tracer's build ever shows up in a profile.
+
+Landed from this list on 2026-12-10: the id → parent index in `Project`, which took the tree walk out
+of every command (§1.2, K19), and the fastening resolve, which is now asked for where it is read
+instead of on every dispatch (§1.1, ADR 0276). Item 1 above is what is left of the rebuild walk the
+list asked to profile.
 
 Each of these lands with its probe, its before/after number in `plan/debt.md`, and — when the decision
 is not reversible — an ADR. A change that only borrows a faster-looking shape without a number is not

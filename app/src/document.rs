@@ -360,7 +360,7 @@ pub(crate) struct Rebuild {
 impl Rebuild {
     /// Whether the last rebuild overran [`SLOW_REBUILD`].
     pub(crate) fn slow(&self) -> bool {
-        self.last.is_some_and(|last| last >= SLOW_REBUILD)
+        self.last().is_some_and(|last| last >= SLOW_REBUILD)
     }
 
     /// Whether the status bar says «Перестроение…» while a rebuild is pending.
@@ -382,6 +382,11 @@ impl Rebuild {
             return true;
         }
         false
+    }
+
+    /// How long the last evaluation took, if this scene has been evaluated since it opened.
+    pub(crate) fn last(&self) -> Option<Duration> {
+        self.last
     }
 
     /// Records how long a rebuild took.
@@ -7962,7 +7967,15 @@ mod import_tests {
             kitchen.import_step().expect("the kitchen's steps");
         }
         let create = built.elapsed();
-        println!("{path}: {total} nodes, read+plan {read:?}, create {create:?}");
+        // The last step of an import closes it, and closing it meshes every node it made, so the
+        // number is printed in two: what the commands cost and what the one rebuild after them cost.
+        // The frame pays the second one for every edit, and the import's own phase is the first
+        // (K18, `docs/performance.md` §1.1).
+        let meshed = kitchen.rebuild.last().unwrap_or_default();
+        println!(
+            "{path}: {total} nodes, read+plan {read:?}, the commands {:?}, the closing rebuild {meshed:?}, together {create:?}",
+            create.saturating_sub(meshed)
+        );
     }
 
     #[test]
