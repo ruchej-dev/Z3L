@@ -2,7 +2,6 @@
 
 use crate::camera::valid_lens as lens_is_valid;
 use crate::light::{valid_light_color, valid_light_intensity, valid_light_size};
-use crate::tree::{find_container_mut, find_node_mut};
 use crate::*;
 
 impl Project {
@@ -22,10 +21,9 @@ impl Project {
         let next_revision = self.next_revision()?;
         let id = self.allocate_id()?;
         let camera = CameraNode::new(id, name, placement, projection)?;
-        let Some((_depth, children)) = find_container_mut(&mut self.root, parent, 1) else {
+        if self.attach(parent, None, Node::Camera(camera)).is_none() {
             return Err(ProjectError::ContainerNotFound { id: parent });
-        };
-        children.push(Node::Camera(camera));
+        }
         self.revision = next_revision;
         Ok(id)
     }
@@ -44,10 +42,9 @@ impl Project {
         let next_revision = self.next_revision()?;
         let id = self.allocate_id()?;
         let light = LightNode::new(id, name, placement, spec)?;
-        let Some((_depth, children)) = find_container_mut(&mut self.root, parent, 1) else {
+        if self.attach(parent, None, Node::Light(light)).is_none() {
             return Err(ProjectError::ContainerNotFound { id: parent });
-        };
-        children.push(Node::Light(light));
+        }
         self.revision = next_revision;
         Ok(id)
     }
@@ -61,7 +58,7 @@ impl Project {
             return Err(CameraError::InvalidProjection.into());
         }
         let next_revision = self.next_revision()?;
-        let Some(camera) = find_node_mut(&mut self.root, id).and_then(Node::as_camera_mut) else {
+        let Some(camera) = self.node_mut(id).and_then(Node::as_camera_mut) else {
             return Err(ProjectError::CameraNotFound { id });
         };
         camera.set_projection(projection)?;
@@ -78,7 +75,7 @@ impl Project {
             return Err(CameraError::InvalidLens.into());
         }
         let next_revision = self.next_revision()?;
-        let Some(camera) = find_node_mut(&mut self.root, id).and_then(Node::as_camera_mut) else {
+        let Some(camera) = self.node_mut(id).and_then(Node::as_camera_mut) else {
             return Err(ProjectError::CameraNotFound { id });
         };
         camera.set_lens(lens)?;
@@ -101,7 +98,7 @@ impl Project {
             return Err(LightError::InvalidSize.into());
         }
         let next_revision = self.next_revision()?;
-        let Some(light) = find_node_mut(&mut self.root, id).and_then(Node::as_light_mut) else {
+        let Some(light) = self.node_mut(id).and_then(Node::as_light_mut) else {
             return Err(ProjectError::LightNotFound { id });
         };
         light.set_params(spec)?;

@@ -22,7 +22,6 @@
 use geom::DVec3;
 use units::Length;
 
-use crate::tree::{find_container_mut, find_node_mut};
 use crate::*;
 
 /// The shortest distance along an axis that tells two panels apart, in millimetres.
@@ -59,10 +58,9 @@ impl Project {
         let next_revision = self.next_revision()?;
         let id = self.allocate_id()?;
         let segment = DrillingSegment::new(id, name, placement, spec)?;
-        let Some((_depth, children)) = find_container_mut(&mut self.root, parent, 1) else {
+        if self.attach(parent, None, Node::Drilling(segment)).is_none() {
             return Err(ProjectError::ContainerNotFound { id: parent });
-        };
-        children.push(Node::Drilling(segment));
+        }
         self.revision = next_revision;
         Ok(id)
     }
@@ -83,7 +81,7 @@ impl Project {
             return Err(ProjectError::NotADrilling { id });
         }
         let next_revision = self.next_revision()?;
-        let Some(node) = find_node_mut(&mut self.root, id) else {
+        let Some(node) = self.node_mut(id) else {
             return Err(ProjectError::NodeNotFound { id });
         };
         let Some(segment) = node.as_drilling_mut() else {
@@ -106,7 +104,7 @@ impl Project {
         let next_revision = self.next_revision()?;
         let mut moved = 0_usize;
         for id in ids {
-            let Some(node) = find_node_mut(&mut self.root, *id) else {
+            let Some(node) = self.node_mut(*id) else {
                 continue;
             };
             let Some(segment) = node.as_drilling_mut() else {

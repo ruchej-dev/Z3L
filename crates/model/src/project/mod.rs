@@ -9,6 +9,8 @@ use std::collections::{BTreeMap, HashSet};
 
 use serde::Serialize;
 
+use crate::tree::{Parents, attach, detach, find_container_mut, find_node_mut, forget_node, index_node};
+
 mod camera_light_cmds;
 mod contact_shape;
 mod drilling_cmds;
@@ -64,6 +66,13 @@ pub struct Project {
     root: Container,
     #[serde(skip_serializing_if = "Option::is_none")]
     active_camera: Option<Id>,
+    /// Where every node below the root hangs, so a lookup costs a lookup and not a walk (K19).
+    ///
+    /// Derived from `root` and never written: the tree is the document, and this map is what makes
+    /// reading one node out of it cheap. It is skipped by the serializer and by `same_content`,
+    /// because a file that carried it could disagree with the tree it came with.
+    #[serde(skip)]
+    parents: Parents,
 }
 
 impl Project {
@@ -82,7 +91,8 @@ impl Project {
     /// The root defines the world frame, so its pivot is forced to zero even if the supplied
     /// container was built with children.
     pub fn new(root: Container) -> Result<Self, ProjectError> {
-        let max_id = scan_tree(&root)?;
+        let mut parents = Parents::default();
+        let max_id = scan_tree(&root, &mut parents)?;
         let next_id = next_id_after(max_id)?;
         let mut root = root;
         root.set_pivot(PivotLocal::ZERO);
@@ -92,6 +102,7 @@ impl Project {
             next_id,
             root,
             active_camera: None,
+            parents,
         })
     }
 
@@ -172,6 +183,7 @@ impl Project {
         self.schema_version = snapshot.schema_version;
         self.next_id = self.next_id.max(snapshot.next_id);
         self.root = snapshot.root.clone();
+        self.parents = snapshot.parents.clone();
         self.active_camera = snapshot.active_camera;
         self.revision = next_revision;
         Ok(next_revision)
@@ -193,6 +205,70 @@ impl Project {
         self.schema_version == other.schema_version
             && self.root == other.root
             && self.active_camera == other.active_camera
+    }
+
+    /// A container's child list for mutation, the root included, with its depth.
+    ///
+    /// `attach` and `detach` are the doors a command inserts and removes a child through, because
+    /// they also tell the index. This is the direct view for the two commands that rearrange one
+    /// list in place — grouping and ungrouping — and each of them declares the move it made
+    /// (`index_hanging`) before the revision lands.
+    pub(crate) fn children_mut(&mut self, container: Id) -> Option<(u32, &mut Vec<Node>)> {
+        find_container_mut(&mut self.root, &self.parents, container)
+    }
+
+    /// A node below the root, for mutation.
+    pub(crate) fn node_mut(&mut self, id: Id) -> Option<&mut Node> {
+        find_node_mut(&mut self.root, &self.parents, id)
+    }
+
+    /// Attaches `node` to `parent`'s children and records where it hangs.
+    ///
+    /// `index` places it among the siblings; `None` appends. Answers `None` when `parent` is not a
+    /// container, and then nothing was attached.
+    pub(crate) fn attach(&mut self, parent: Id, index: Option<usize>, node: Node) -> Option<Id> {
+        attach(&mut self.root, &mut self.parents, parent, index, node)
+    }
+
+    /// Removes `id` and its whole subtree, forgetting every id it held.
+    pub(crate) fn detach(&mut self, id: Id) -> Option<Node> {
+        detach(&mut self.root, &mut self.parents, id)
+    }
+
+    /// Records `parent` as the owner of `id` and of everything that hangs under it.
+    ///
+    /// A move re-parents a subtree without touching its interior, so the interior ids are already
+    /// right and only the root of the move is written; a command that rearranges one container's
+    /// children calls this once per child it moved. The node is found under `parent`, because a
+    /// subtree that was just attached is not in the index yet.
+    pub(crate) fn index_hanging(&mut self, id: Id, parent: Id) {
+        let mut added = Parents::default();
+        if let Some(container) = crate::tree::container_at(&self.root, &self.parents, parent)
+            && let Some(node) = container.children().iter().find(|child| child.id() == id)
+        {
+            index_node(node, parent, &mut added);
+        }
+        self.parents.extend(added);
+    }
+
+    /// Replaces the subtree rooted at `id` and records where its new contents hang.
+    ///
+    /// A conversion that keeps the node's id but changes what is inside it — an instance dissolved
+    /// into the part it named — is one document node with a new interior, so the index learns the
+    /// ids the new contents carry and forgets the ones that left.
+    pub(crate) fn replace_contents(&mut self, id: Id, node: Node) -> bool {
+        let Some(parent) = self.parents.get(&id).copied() else {
+            return false;
+        };
+        let mut added = Parents::default();
+        index_node(&node, parent, &mut added);
+        let Some(slot) = self.node_mut(id) else {
+            return false;
+        };
+        let old = std::mem::replace(slot, node);
+        forget_node(&old, &mut self.parents);
+        self.parents.extend(added);
+        true
     }
 
     fn next_revision(&self) -> Result<Revision, ProjectError> {
@@ -224,8 +300,8 @@ impl Project {
     }
 }
 
-/// Validates the tree and returns the largest id it uses.
-fn scan_tree(root: &Container) -> Result<u64, ProjectError> {
+/// Validates the tree, records where each node hangs and returns the largest id it uses.
+fn scan_tree(root: &Container, parents: &mut Parents) -> Result<u64, ProjectError> {
     let mut seen = HashSet::new();
     let mut max_id = 0u64;
     let mut stack = vec![(root, 1u32, false)];
@@ -250,6 +326,7 @@ fn scan_tree(root: &Container) -> Result<u64, ProjectError> {
         }
         let inside_product = inside_product || is_product;
         for child in container.children() {
+            parents.insert(child.id(), id);
             match child {
                 Node::Container(container) => {
                     stack.push((container, depth.saturating_add(1), inside_product));
@@ -389,6 +466,62 @@ mod tests {
         assert_eq!(project.root().id(), Id::new(1).expect("id"));
         assert_eq!(project.next_id().get(), 5);
         assert_eq!(project.root().children().len(), 2);
+    }
+
+    #[test]
+    fn every_change_to_the_shape_of_the_tree_keeps_the_index_true() {
+        // The document reads its nodes through an id → parent index, so a command that moved a node
+        // without saying so would answer about a tree that no longer exists — and every surface of
+        // the frame reads through it (K19). `validate` compares the index with a fresh scan of the
+        // tree, and each step below is one way the shape changes.
+        let mut project = sample_project();
+        project.validate().expect("the fixture");
+        let root = project.root().id();
+        let drawer = Id::new(3).expect("drawer id");
+        let front = Id::new(4).expect("front id");
+        let shelf = Id::new(2).expect("shelf id");
+
+        let panel = project
+            .add_panel(root, "Back", sample_nominal(), None, sample_thickness(), Placement::IDENTITY)
+            .expect("add a panel");
+        project.validate().expect("a new panel");
+        assert_eq!(project.node(panel).map(Node::id), Some(panel), "a new node is found at once");
+
+        // A group is a container inserted among the moved children: both ends of the move change
+        // owner, and the children below the group keep the group as their parent.
+        let group = project.group_nodes(&[shelf, drawer], "Group").expect("group two siblings");
+        project.validate().expect("a group");
+        assert_eq!(project.parent_of(group), Some(root));
+        assert_eq!(project.parent_of(shelf), Some(group));
+        assert_eq!(project.parent_of(drawer), Some(group));
+        assert_eq!(project.parent_of(front), Some(drawer), "an untouched subtree keeps its interior");
+
+        // A copy is a fresh subtree under a new id space, inserted beside its original.
+        let copy = project.duplicate_node(group).expect("duplicate the group");
+        project.validate().expect("a copy");
+        assert_eq!(project.parent_of(copy), Some(root));
+        let copied: Vec<Id> = project.container(copy).expect("the copy").children().iter().map(Node::id).collect();
+        assert_eq!(copied.len(), 2, "the copy holds the two nodes the group held");
+        for node in &copied {
+            assert_eq!(project.parent_of(*node), Some(copy), "the copy's children hang under it");
+            assert_ne!(*node, shelf);
+        }
+
+        // Ungrouping puts the children back in the grandparent's list, in order.
+        project.ungroup_group(copy).expect("flatten the copy");
+        project.validate().expect("an ungrouped copy");
+        for node in &copied {
+            assert_eq!(project.parent_of(*node), Some(root));
+        }
+
+        // A removal takes the whole subtree with it, and every id it held stops answering.
+        project.remove_node(group).expect("remove the group");
+        project.validate().expect("a removed group");
+        for gone in [group, shelf, drawer, front] {
+            assert!(project.node(gone).is_none(), "{gone:?} left the tree with its group");
+            assert!(project.parent_of(gone).is_none());
+        }
+        assert!(project.node(panel).is_some(), "a node beside the removed group is untouched");
     }
 
     #[test]

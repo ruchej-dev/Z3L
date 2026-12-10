@@ -13,7 +13,7 @@ use serde::de::{self, Deserializer};
 use serde_json::Value;
 
 use crate::project::Project;
-use crate::tree::find_node;
+use crate::tree::{Parents, node_at};
 use crate::*;
 
 use super::{next_id_after, scan_tree};
@@ -85,7 +85,8 @@ impl TryFrom<ProjectWire> for Project {
         if root.pivot_local() != PivotLocal::ZERO {
             return Err(ProjectError::RootPivotNotZero { found: root.pivot_local() });
         }
-        let max_id = scan_tree(&root)?;
+        let mut parents = Parents::default();
+        let max_id = scan_tree(&root, &mut parents)?;
         let next_id = match wire.next_id {
             Some(next_id) if next_id.get() <= max_id => {
                 return Err(ProjectError::NextIdNotAfterMax { next: next_id, max: max_id });
@@ -94,7 +95,7 @@ impl TryFrom<ProjectWire> for Project {
             None => next_id_after(max_id)?,
         };
         let active_camera = match wire.active_camera {
-            Some(id) if find_node(&root, id).is_some_and(|node| node.as_camera().is_some()) => Some(id),
+            Some(id) if node_at(&root, &parents, id).is_some_and(|node| node.as_camera().is_some()) => Some(id),
             Some(id) => return Err(ProjectError::CameraNotFound { id }),
             None => None,
         };
@@ -104,6 +105,7 @@ impl TryFrom<ProjectWire> for Project {
             next_id,
             root,
             active_camera,
+            parents,
         })
     }
 }

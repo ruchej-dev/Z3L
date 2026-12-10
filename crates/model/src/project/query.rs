@@ -6,13 +6,31 @@
 use geom::{DQuat, DVec3};
 
 use crate::project::Project;
-use crate::tree::{find_container, find_node, find_panel_with_depth, find_parent, object_bounds_mm, panel_bounds};
+use crate::tree::{chain, container_at, container_path, node_at, object_bounds_mm, panel_bounds};
 use crate::*;
 
 impl Project {
     /// Finds a container anywhere in the tree, including the root.
     pub fn container(&self, id: Id) -> Option<&Container> {
-        find_container(&self.root, id, 1).map(|(_, container)| container)
+        container_at(&self.root, &self.parents, id)
+    }
+
+    /// Finds a container anywhere in the tree, including the root, with its depth.
+    ///
+    /// The root is depth one; `None` for an id that names a leaf, an id the tree does not hold and
+    /// a chain deeper than [`Project::MAX_ASSEMBLY_DEPTH`].
+    pub(crate) fn container_with_depth(&self, id: Id) -> Option<(u32, &Container)> {
+        let path = chain(&self.parents, self.root.id(), id)?;
+        Some((path.depth(), container_path(&self.root, path.as_slice())?))
+    }
+
+    /// The depth of a node: the number of containers from the root down to it, the root being one.
+    ///
+    /// `None` for an unknown id. The number is the one [`Project::MAX_ASSEMBLY_DEPTH`] bounds, so a
+    /// command that plans to nest one level deeper asks here instead of counting a walk.
+    pub(crate) fn depth_of(&self, id: Id) -> Option<u32> {
+        let path = chain(&self.parents, self.root.id(), id)?;
+        Some(path.depth())
     }
 
     /// The name a new child of `container` takes when it would be called `base`.
@@ -54,7 +72,14 @@ impl Project {
 
     /// Finds a panel anywhere in the tree.
     pub fn panel(&self, id: Id) -> Option<&Panel> {
-        find_panel_with_depth(&self.root, id, 1).map(|(_, panel)| panel)
+        self.node(id)?.as_panel()
+    }
+
+    /// Finds a panel for mutation, with its depth.
+    pub(crate) fn panel_mut(&mut self, id: Id) -> Option<(u32, &mut Panel)> {
+        let depth = self.depth_of(id)?;
+        let panel = self.node_mut(id)?.as_panel_mut()?;
+        Some((depth, panel))
     }
 
     /// Finds a geometry object anywhere in the tree.
@@ -92,12 +117,12 @@ impl Project {
     /// The root container is not a [`Node`]; use [`Project::container`] with the root id to reach
     /// it.
     pub fn node(&self, id: Id) -> Option<&Node> {
-        find_node(&self.root, id)
+        node_at(&self.root, &self.parents, id)
     }
 
     /// The id of the container that directly owns `id`, or `None` for the root and unknown ids.
     pub fn parent_of(&self, id: Id) -> Option<Id> {
-        find_parent(&self.root, id)
+        self.parents.get(&id).copied()
     }
 
     /// The given nodes that have no ancestor in the same list, in their original order.
@@ -154,37 +179,9 @@ impl Project {
     /// its children is measured as the tree would hold them afterwards. An override naming the root is
     /// ignored: the root's placement is the world frame, and no command writes it.
     pub fn world_placement_with(&self, id: Id, overrides: &[(Id, Placement)]) -> Option<Placement> {
-        fn walk(
-            node: &Node,
-            id: Id,
-            parent: Placement,
-            overrides: &[(Id, Placement)],
-            depth: u32,
-        ) -> Option<Placement> {
-            if depth > Project::MAX_ASSEMBLY_DEPTH {
-                return None;
-            }
-            let own = overrides
-                .iter()
-                .find(|(node_id, _)| *node_id == node.id())
-                .map_or_else(|| node.placement(), |(_, placement)| *placement);
-            let world = Placement::compose(parent, own).ok()?;
-            if node.id() == id {
-                return Some(world);
-            }
-            let children = node.children()?;
-            for child in children {
-                if let Some(found) = walk(child, id, world, overrides, depth.saturating_add(1)) {
-                    return Some(found);
-                }
-            }
-            None
-        }
-
+        // The world frame is the root's own placement, and no command writes it: an override that
+        // names the root is a contradiction, not a placement.
         let root_world = self.root.placement();
-        if self.root.id() == id {
-            return Some(root_world);
-        }
         let root_own = overrides
             .iter()
             .find(|(node_id, _)| *node_id == self.root.id())
@@ -192,12 +189,20 @@ impl Project {
         if root_own != root_world {
             return None;
         }
-        for child in self.root.children() {
-            if let Some(found) = walk(child, id, root_world, overrides, 1) {
-                return Some(found);
-            }
+        let path = chain(&self.parents, self.root.id(), id)?;
+        let mut world = root_world;
+        let mut level: Option<&Container> = None;
+        for step in path.as_slice().iter().skip(1) {
+            let children = level.map_or_else(|| self.root.children(), Container::children);
+            let node = children.iter().find(|child| child.id() == *step)?;
+            let own = overrides
+                .iter()
+                .find(|(node_id, _)| node_id == step)
+                .map_or_else(|| node.placement(), |(_, placement)| *placement);
+            world = Placement::compose(world, own).ok()?;
+            level = node.as_container();
         }
-        None
+        Some(world)
     }
 
     /// The same world placement expressed in `parent`'s frame.
@@ -325,7 +330,7 @@ impl Project {
             let point = |values: [f64; 3]| DVec3::new(values[0], values[1], values[2]);
             return Some((point(bounds.min_mm()), point(bounds.max_mm())));
         }
-        let (_, container) = find_container(&self.root, id, 0)?;
+        let (_, container) = self.container_with_depth(id)?;
         panel_bounds(container.children(), Placement::IDENTITY, 0)
     }
 

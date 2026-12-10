@@ -2,7 +2,6 @@
 
 use super::product_cmds::validate_class_change;
 use crate::properties::validate_property_value;
-use crate::tree::find_node_mut;
 use crate::*;
 
 impl Project {
@@ -38,7 +37,7 @@ impl Project {
         }
         let next_revision = self.next_revision()?;
         for change in changes {
-            let Some(node) = find_node_mut(&mut self.root, change.node) else {
+            let Some(node) = self.node_mut(change.node) else {
                 return Err(ProjectError::NodeNotFound { id: change.node });
             };
             match node {
@@ -64,7 +63,7 @@ impl Project {
             validate_class_change(self, id, ClassCode::UNCLASSIFIED)?;
         }
         let next_revision = self.next_revision()?;
-        let Some(node) = find_node_mut(&mut self.root, id) else {
+        let Some(node) = self.node_mut(id) else {
             return Err(ProjectError::NodeNotFound { id });
         };
         let removed = match node {

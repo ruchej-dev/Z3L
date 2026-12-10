@@ -6,10 +6,7 @@ use geom::DVec3;
 use units::Length;
 
 use crate::frame::children_center;
-use crate::tree::{
-    assign_new_ids, count_nodes, find_container, find_container_mut, find_node_mut, node_height, remap_references,
-    remove_child,
-};
+use crate::tree::{assign_new_ids, count_nodes, node_height, remap_references};
 use crate::*;
 
 impl Project {
@@ -26,7 +23,7 @@ impl Project {
             return Err(ProjectError::PanelPivotIsDerived { panel: id });
         }
         let next_revision = self.next_revision()?;
-        let Some(node) = find_node_mut(&mut self.root, id) else {
+        let Some(node) = self.node_mut(id) else {
             return Err(ProjectError::NodeNotFound { id });
         };
         match node {
@@ -59,7 +56,7 @@ impl Project {
         let node = self.node(id).ok_or(ProjectError::NodeNotFound { id })?.clone();
         let next_revision = self.next_revision()?;
         let rebased = rebase_node_origin(node, strategy)?;
-        let Some(current) = find_node_mut(&mut self.root, id) else {
+        let Some(current) = self.node_mut(id) else {
             return Err(ProjectError::NodeNotFound { id });
         };
         *current = rebased;
@@ -95,7 +92,7 @@ impl Project {
             return Err(ProjectError::RootImmutable { id });
         }
         let next_revision = self.next_revision()?;
-        let Some(node) = find_node_mut(&mut self.root, id) else {
+        let Some(node) = self.node_mut(id) else {
             return Err(ProjectError::NodeNotFound { id });
         };
         match node {
@@ -123,7 +120,7 @@ impl Project {
             return Err(ProjectError::RootImmutable { id });
         }
         let next_revision = self.next_revision()?;
-        let Some(node) = find_node_mut(&mut self.root, id) else {
+        let Some(node) = self.node_mut(id) else {
             return Err(ProjectError::NodeNotFound { id });
         };
         match node {
@@ -172,7 +169,7 @@ impl Project {
         }
         let parent_id = parent.ok_or(ProjectError::TooFewNodes { minimum: 2, found: nodes.len() })?;
         let (parent_depth, _) =
-            find_container(&self.root, parent_id, 1).ok_or(ProjectError::ContainerNotFound { id: parent_id })?;
+            self.container_with_depth(parent_id).ok_or(ProjectError::ContainerNotFound { id: parent_id })?;
         for id in nodes {
             let node = self.node(*id).ok_or(ProjectError::NodeNotFound { id: *id })?;
             let deepest = parent_depth
@@ -195,7 +192,7 @@ impl Project {
         name: impl Into<String>,
         placement: Placement,
     ) -> Result<Id, ProjectError> {
-        let Some((depth, _)) = find_container(&self.root, parent, 1) else {
+        let Some((depth, _)) = self.container_with_depth(parent) else {
             return Err(ProjectError::ContainerNotFound { id: parent });
         };
         if depth >= Self::MAX_ASSEMBLY_DEPTH {
@@ -205,10 +202,9 @@ impl Project {
         let id = self.allocate_id()?;
         let mut container = Container::new(id, name, placement, Vec::new());
         container.set_component_marker(true)?;
-        let Some((_depth, children)) = find_container_mut(&mut self.root, parent, 1) else {
+        if self.attach(parent, None, Node::Container(container)).is_none() {
             return Err(ProjectError::ContainerNotFound { id: parent });
-        };
-        children.push(Node::Container(container));
+        }
         self.revision = next_revision;
         Ok(id)
     }
@@ -224,7 +220,7 @@ impl Project {
             self.revision = next_revision;
             return Ok(next_revision);
         }
-        let Some(node) = find_node_mut(&mut self.root, id) else {
+        let Some(node) = self.node_mut(id) else {
             return Err(ProjectError::NodeNotFound { id });
         };
         node.set_name(name);
@@ -241,7 +237,7 @@ impl Project {
             return Err(ProjectError::RootImmutable { id });
         }
         let next_revision = self.next_revision()?;
-        let Some(node) = find_node_mut(&mut self.root, id) else {
+        let Some(node) = self.node_mut(id) else {
             return Err(ProjectError::NodeNotFound { id });
         };
         node.set_placement(placement);
@@ -273,7 +269,7 @@ impl Project {
         }
         let next_revision = self.next_revision()?;
         for (id, placement) in placements {
-            let Some(node) = find_node_mut(&mut self.root, *id) else {
+            let Some(node) = self.node_mut(*id) else {
                 return Err(ProjectError::NodeNotFound { id: *id });
             };
             node.set_placement(*placement);
@@ -293,7 +289,7 @@ impl Project {
             return Err(ProjectError::NodeNotFound { id });
         }
         let next_revision = self.next_revision()?;
-        if !remove_child(&mut self.root, id) {
+        if self.detach(id).is_none() {
             return Err(ProjectError::NodeNotFound { id });
         }
         // A deleted active camera, or a container that held it, returns the scene to the built-in
@@ -323,7 +319,7 @@ impl Project {
         }
         let next_revision = self.next_revision()?;
         for id in &targets {
-            if !remove_child(&mut self.root, *id) {
+            if self.detach(*id).is_none() {
                 return Err(ProjectError::NodeNotFound { id: *id });
             }
         }
@@ -356,13 +352,13 @@ impl Project {
         let mut map = BTreeMap::new();
         let new_id = assign_new_ids(&mut copy, &mut ids.into_iter(), &mut map)?;
         remap_references(&mut copy, &map);
-        let Some((_depth, children)) = find_container_mut(&mut self.root, parent_id, 1) else {
+        let index = self
+            .container(parent_id)
+            .and_then(|container| container.children().iter().position(|child| child.id() == id))
+            .ok_or(ProjectError::NodeNotFound { id })?;
+        if self.attach(parent_id, Some(index.saturating_add(1)), copy).is_none() {
             return Err(ProjectError::ContainerNotFound { id: parent_id });
-        };
-        let Some(index) = children.iter().position(|child| child.id() == id) else {
-            return Err(ProjectError::NodeNotFound { id });
-        };
-        children.insert(index.saturating_add(1), copy);
+        }
         self.revision = next_revision;
         Ok(new_id)
     }
@@ -381,7 +377,7 @@ impl Project {
         let id = self.allocate_id()?;
         let name = name.into();
         let selected: HashSet<u64> = nodes.iter().map(|id| id.get()).collect();
-        let Some((_depth, parent)) = find_container(&self.root, parent_id, 1) else {
+        let Some((_depth, parent)) = self.container_with_depth(parent_id) else {
             return Err(ProjectError::ContainerNotFound { id: parent_id });
         };
         // The frame is resolved on a copy of the selection and the copy is what the group holds, so
@@ -397,7 +393,7 @@ impl Project {
             Err(FrameError::NoBounds) => (Placement::IDENTITY, moved),
             Err(_) => return Err(ProjectError::CreationFrame { id }),
         };
-        let Some((_depth, children)) = find_container_mut(&mut self.root, parent_id, 1) else {
+        let Some((_depth, children)) = self.children_mut(parent_id) else {
             return Err(ProjectError::ContainerNotFound { id: parent_id });
         };
         let mut rest = Vec::with_capacity(children.len());
@@ -414,6 +410,8 @@ impl Project {
         let index = insert_at.unwrap_or(rest.len());
         rest.insert(index, Node::Container(Container::new(id, name, placement, moved)));
         *children = rest;
+        // The moved children hang under the new group now, and the group under their old parent.
+        self.index_hanging(id, parent_id);
         self.revision = next_revision;
         Ok(id)
     }
@@ -467,7 +465,8 @@ impl Project {
             child.set_placement(placement);
             children.push(child);
         }
-        let Some((_depth, parent)) = find_container_mut(&mut self.root, parent_id, 1) else {
+        let moved: Vec<Id> = children.iter().map(Node::id).collect();
+        let Some((_depth, parent)) = self.children_mut(parent_id) else {
             return Err(ProjectError::ContainerNotFound { id: parent_id });
         };
         let Some(index) = parent.iter().position(|child| child.id() == id) else {
@@ -475,6 +474,11 @@ impl Project {
         };
         parent.remove(index);
         parent.splice(index..index, children);
+        // The container is gone and its children hang under its parent now.
+        self.parents.remove(&id);
+        for child in moved {
+            self.index_hanging(child, parent_id);
+        }
         self.revision = next_revision;
         Ok(next_revision)
     }

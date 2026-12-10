@@ -4,118 +4,183 @@
 //! [`Project::MAX_ASSEMBLY_DEPTH`], so a hostile file cannot overflow the stack; a walk returns
 //! `None` or an error rather than recursing forever. Ids are never reused while a document is open.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use geom::DVec3;
 
-use crate::{Container, Geometry, Id, Node, Panel, Placement, Project, ProjectError};
+use crate::{Container, Geometry, Id, Node, Placement, Project, ProjectError};
 
-/// The node with `id` at or below `children`, with its depth.
+/// Where every node of the document hangs: the id of the container that owns it.
 ///
-/// This is the one walk every lookup shares: container, panel, node and parent searches differ only
-/// in what they do with the result.
-fn find_in(children: &[Node], id: Id, depth: u32) -> Option<(u32, &Node)> {
-    if depth > Project::MAX_ASSEMBLY_DEPTH {
-        return None;
-    }
-    for child in children {
-        if child.id() == id {
-            return Some((depth, child));
-        }
-        if let Node::Container(container) = child
-            && let Some(found) = find_in(container.children(), id, depth.saturating_add(1))
-        {
-            return Some(found);
-        }
-    }
-    None
+/// The document nests its nodes, so without this index finding one is a walk of the whole tree and
+/// every consumer that asks per selected member pays the document (K19). It is derived data built
+/// with the tree and kept by every insert, remove and move: never serialized, never compared, and
+/// never a second source of truth about what the tree holds.
+///
+/// A `HashMap` rather than a `Vec` of child positions, because a position shifts when a sibling
+/// before it leaves and the document may hold thousands of children under one container.
+pub(crate) type Parents = HashMap<Id, Id>;
+
+/// A path from the root down to one node, root first.
+///
+/// It lives on the stack, because a lookup happens per selected node per surface and a heap
+/// allocation per lookup would be the cost the index was built to remove (K19). The length is the
+/// document's own nesting limit, so nothing is capped here that `Project` does not already cap.
+pub(crate) struct Chain {
+    ids: [Id; Project::MAX_ASSEMBLY_DEPTH as usize],
+    len: usize,
 }
 
-/// The node with `id` at or below `children`, with its depth, for mutation.
-fn find_in_mut(children: &mut [Node], id: Id, depth: u32) -> Option<(u32, &mut Node)> {
-    if depth > Project::MAX_ASSEMBLY_DEPTH {
-        return None;
+impl Chain {
+    /// The ids, the root first.
+    pub(crate) fn as_slice(&self) -> &[Id] {
+        self.ids.get(..self.len).unwrap_or_default()
     }
-    for child in children {
-        if child.id() == id {
-            return Some((depth, child));
-        }
-        if let Node::Container(container) = child
-            && let Some(found) = find_in_mut(container.children_mut(), id, depth.saturating_add(1))
-        {
-            return Some(found);
-        }
+
+    /// How many containers the path names, the root included: the depth of its last node.
+    pub(crate) const fn depth(&self) -> u32 {
+        self.len as u32
     }
-    None
 }
 
-/// Finds a container, including the root, and its depth.
-pub(crate) fn find_container(root: &Container, id: Id, depth: u32) -> Option<(u32, &Container)> {
-    if root.id() == id {
-        return Some((depth, root));
+/// The containers from the root down to `id`, the root first and `id` last.
+///
+/// `None` for an id the index does not hold and for a chain deeper than
+/// [`Project::MAX_ASSEMBLY_DEPTH`], so every reader is bounded by the document's own rule. The root
+/// answers with itself alone, which is what makes a lookup of an unknown id and a lookup of the
+/// root differ in the answer and not in the walk.
+pub(crate) fn chain(parents: &Parents, root: Id, id: Id) -> Option<Chain> {
+    let mut chain = Chain { ids: [root; Project::MAX_ASSEMBLY_DEPTH as usize], len: 0 };
+    let mut current = id;
+    loop {
+        if chain.len == chain.ids.len() {
+            return None;
+        }
+        if let Some(slot) = chain.ids.get_mut(chain.len) {
+            *slot = current;
+        }
+        chain.len = chain.len.saturating_add(1);
+        if current == root {
+            break;
+        }
+        current = *parents.get(&current)?;
     }
-    match find_in(root.children(), id, depth.saturating_add(1)) {
-        Some((depth, Node::Container(container))) => Some((depth, container)),
-        _ => None,
+    chain.ids.get_mut(..chain.len)?.reverse();
+    Some(chain)
+}
+
+/// The container a chain names, the root first in the path.
+pub(crate) fn container_path<'a>(root: &'a Container, path: &[Id]) -> Option<&'a Container> {
+    container_in(root, path.get(1..)?)
+}
+
+/// The container reached by descending `path` from `root`, one child id per step.
+fn container_in<'a>(root: &'a Container, path: &[Id]) -> Option<&'a Container> {
+    let mut current = root;
+    for id in path {
+        current = current.children().iter().find(|child| child.id() == *id)?.as_container()?;
     }
+    Some(current)
+}
+
+/// The nested container `id` at or below `root`.
+pub(crate) fn container_at<'a>(root: &'a Container, parents: &Parents, id: Id) -> Option<&'a Container> {
+    let path = chain(parents, root.id(), id)?;
+    container_in(root, path.as_slice().get(1..)?)
+}
+
+/// The node `id` below `root` — the root itself is not a node.
+pub(crate) fn node_at<'a>(root: &'a Container, parents: &Parents, id: Id) -> Option<&'a Node> {
+    let path = chain(parents, root.id(), id)?;
+    let (last, through) = path.as_slice().split_last()?;
+    let parent = container_in(root, through.get(1..)?)?;
+    parent.children().iter().find(|child| child.id() == *last)
+}
+
+/// The nested container `id`, for mutation, with its depth — the root is depth one.
+fn container_mut<'a>(root: &'a mut Container, path: &[Id]) -> Option<&'a mut Container> {
+    let mut current = root;
+    for id in path {
+        let position = current.children().iter().position(|child| child.id() == *id)?;
+        match current.children_mut().get_mut(position)? {
+            Node::Container(container) => current = container,
+            _ => return None,
+        }
+    }
+    Some(current)
 }
 
 /// Finds a container's child list for mutation, including the root.
-pub(crate) fn find_container_mut(root: &mut Container, id: Id, depth: u32) -> Option<(u32, &mut Vec<Node>)> {
-    if root.id() == id {
-        return Some((depth, root.children_mut()));
-    }
-    match find_in_mut(root.children_mut(), id, depth.saturating_add(1)) {
-        Some((depth, Node::Container(container))) => Some((depth, container.children_mut())),
-        _ => None,
-    }
-}
-
-/// Finds a panel and its depth.
-pub(crate) fn find_panel_with_depth(root: &Container, id: Id, depth: u32) -> Option<(u32, &Panel)> {
-    match find_in(root.children(), id, depth) {
-        Some((depth, Node::Panel(panel))) => Some((depth, panel)),
-        _ => None,
-    }
-}
-
-/// Finds a panel for mutation and its depth.
-pub(crate) fn find_panel_mut(root: &mut Container, id: Id, depth: u32) -> Option<(u32, &mut Panel)> {
-    match find_in_mut(root.children_mut(), id, depth) {
-        Some((depth, Node::Panel(panel))) => Some((depth, panel)),
-        _ => None,
-    }
-}
-
-/// Finds any node below the root.
-pub(crate) fn find_node(root: &Container, id: Id) -> Option<&Node> {
-    find_in(root.children(), id, 1).map(|(_, node)| node)
+pub(crate) fn find_container_mut<'a>(
+    root: &'a mut Container,
+    parents: &Parents,
+    id: Id,
+) -> Option<(u32, &'a mut Vec<Node>)> {
+    let path = chain(parents, root.id(), id)?;
+    let depth = u32::try_from(path.len).ok()?;
+    let container = container_mut(root, path.as_slice().get(1..)?)?;
+    Some((depth, container.children_mut()))
 }
 
 /// Finds any node below the root for mutation.
-pub(crate) fn find_node_mut(root: &mut Container, id: Id) -> Option<&mut Node> {
-    find_in_mut(root.children_mut(), id, 1).map(|(_, node)| node)
+pub(crate) fn find_node_mut<'a>(root: &'a mut Container, parents: &Parents, id: Id) -> Option<&'a mut Node> {
+    let path = chain(parents, root.id(), id)?;
+    let (last, through) = path.as_slice().split_last()?;
+    let parent = container_mut(root, through.get(1..)?)?;
+    let position = parent.children().iter().position(|child| child.id() == *last)?;
+    parent.children_mut().get_mut(position)
 }
 
-/// Finds the container that owns `id`.
-pub(crate) fn find_parent(root: &Container, id: Id) -> Option<Id> {
-    fn walk(children: &[Node], id: Id, parent: Id, depth: u32) -> Option<Id> {
-        if depth > Project::MAX_ASSEMBLY_DEPTH {
-            return None;
-        }
+/// Records `parent` as the owner of `node` and of everything it holds.
+pub(crate) fn index_node(node: &Node, parent: Id, parents: &mut Parents) {
+    parents.insert(node.id(), parent);
+    if let Some(children) = node.children() {
         for child in children {
-            if child.id() == id {
-                return Some(parent);
-            }
-            if let Some(children) = child.children()
-                && let Some(found) = walk(children, id, child.id(), depth.saturating_add(1))
-            {
-                return Some(found);
-            }
+            index_node(child, node.id(), parents);
         }
-        None
     }
-    walk(root.children(), id, root.id(), 1)
+}
+
+/// Forgets `node` and everything it holds.
+pub(crate) fn forget_node(node: &Node, parents: &mut Parents) {
+    parents.remove(&node.id());
+    if let Some(children) = node.children() {
+        for child in children {
+            forget_node(child, parents);
+        }
+    }
+}
+
+/// Attaches `node` to `parent`'s children — at `index` when one is named — and records where it
+/// hangs, so the one place that changes the shape of the tree is also the one place that keeps the
+/// index true.
+pub(crate) fn attach(
+    root: &mut Container,
+    parents: &mut Parents,
+    parent: Id,
+    index: Option<usize>,
+    node: Node,
+) -> Option<Id> {
+    let mut added = Parents::default();
+    index_node(&node, parent, &mut added);
+    let id = node.id();
+    let (_, children) = find_container_mut(root, parents, parent)?;
+    match index {
+        Some(index) => children.insert(index.min(children.len()), node),
+        None => children.push(node),
+    }
+    parents.extend(added);
+    Some(id)
+}
+
+/// Removes `id` and its whole subtree, forgetting every id it held.
+pub(crate) fn detach(root: &mut Container, parents: &mut Parents, id: Id) -> Option<Node> {
+    let parent = *parents.get(&id)?;
+    let (_, children) = find_container_mut(root, parents, parent)?;
+    let position = children.iter().position(|child| child.id() == id)?;
+    let node = children.remove(position);
+    forget_node(&node, parents);
+    Some(node)
 }
 
 /// The local axis-aligned bounding box of the nominal panel boxes below `children`.
@@ -263,25 +328,6 @@ pub(crate) fn count_nodes(node: &Node) -> u64 {
 /// The ids a copy of one container's whole subtree needs, the container itself included.
 pub(crate) fn count_container_nodes(container: &Container) -> u64 {
     1u64.saturating_add(container.children().iter().map(count_nodes).fold(0, u64::saturating_add))
-}
-
-pub(crate) fn remove_child(root: &mut Container, id: Id) -> bool {
-    remove_child_in(root.children_mut(), id)
-}
-
-pub(crate) fn remove_child_in(children: &mut Vec<Node>, id: Id) -> bool {
-    if let Some(index) = children.iter().position(|child| child.id() == id) {
-        children.remove(index);
-        return true;
-    }
-    for child in children {
-        if let Some(nested) = child.children_mut()
-            && remove_child_in(nested, id)
-        {
-            return true;
-        }
-    }
-    false
 }
 
 /// Gives a copied subtree the ids `count_nodes` accounted for, and records where each node went.

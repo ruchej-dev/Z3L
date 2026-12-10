@@ -5,7 +5,7 @@
 
 use crate::contour::{MAX_SELF_INTERSECTION_PAIRS, SELF_INTERSECTION_TOLERANCE_MICROMETRES, SegBounds, segments_touch};
 use crate::panel::{core_violation_of, rects_overlap, validate_ring_banding};
-use crate::tree::{find_container_mut, find_panel_mut};
+use crate::tree::Parents;
 use geom::Region;
 
 use super::scan_tree;
@@ -31,7 +31,7 @@ impl Project {
     pub fn set_panel_nominal_size(&mut self, id: Id, nominal_size: PanelNominalSize) -> Result<Revision, ProjectError> {
         self.validate_panel_resize(id, nominal_size)?;
         let next_revision = self.revision.checked_next().ok_or(ProjectError::RevisionExhausted)?;
-        let Some((_depth, panel)) = find_panel_mut(&mut self.root, id, 1) else {
+        let Some((_depth, panel)) = self.panel_mut(id) else {
             return Err(ProjectError::PanelNotFound { id });
         };
         panel.set_nominal_size(nominal_size);
@@ -93,7 +93,7 @@ impl Project {
     pub fn set_panel_trims(&mut self, id: Id, trims: PanelTrims) -> Result<Revision, ProjectError> {
         self.validate_panel_trims(id, trims)?;
         let next_revision = self.next_revision()?;
-        let Some((_depth, panel)) = find_panel_mut(&mut self.root, id, 1) else {
+        let Some((_depth, panel)) = self.panel_mut(id) else {
             return Err(ProjectError::PanelNotFound { id });
         };
         panel.set_trims(trims);
@@ -134,7 +134,7 @@ impl Project {
         let anchored = Panel::anchored_contour(&contour)?;
         let nominal_size = Panel::contour_size(&anchored)?;
         let next_revision = self.next_revision()?;
-        let Some((_depth, panel)) = find_panel_mut(&mut self.root, id, 1) else {
+        let Some((_depth, panel)) = self.panel_mut(id) else {
             return Err(ProjectError::PanelNotFound { id });
         };
         panel.move_frame_to(min)?;
@@ -181,7 +181,7 @@ impl Project {
             return Err(ProjectError::BevelRemovesBody { panel: id });
         }
         let next_revision = self.next_revision()?;
-        let Some((_depth, slot)) = find_panel_mut(&mut self.root, id, 1) else {
+        let Some((_depth, slot)) = self.panel_mut(id) else {
             return Err(ProjectError::PanelNotFound { id });
         };
         *slot = candidate;
@@ -209,7 +209,7 @@ impl Project {
     pub fn convert_panel_to_contour(&mut self, id: Id) -> Result<Revision, ProjectError> {
         let candidate = self.converted_panel(id)?;
         let next_revision = self.next_revision()?;
-        let Some((_depth, panel)) = find_panel_mut(&mut self.root, id, 1) else {
+        let Some((_depth, panel)) = self.panel_mut(id) else {
             return Err(ProjectError::PanelNotFound { id });
         };
         *panel = candidate;
@@ -247,7 +247,7 @@ impl Project {
             return Err(ProjectError::PanelNotFound { id });
         }
         let next_revision = self.revision.checked_next().ok_or(ProjectError::RevisionExhausted)?;
-        let Some((_depth, panel)) = find_panel_mut(&mut self.root, id, 1) else {
+        let Some((_depth, panel)) = self.panel_mut(id) else {
             return Err(ProjectError::PanelNotFound { id });
         };
         panel.set_name(name);
@@ -268,7 +268,7 @@ impl Project {
         let panel = self.panel(id).ok_or(ProjectError::PanelNotFound { id })?;
         panel.geometry_for(panel.nominal_size(), thickness)?;
         let next_revision = self.revision.checked_next().ok_or(ProjectError::RevisionExhausted)?;
-        let Some((_depth, panel)) = find_panel_mut(&mut self.root, id, 1) else {
+        let Some((_depth, panel)) = self.panel_mut(id) else {
             return Err(ProjectError::PanelNotFound { id });
         };
         panel.set_material(Some(material));
@@ -294,7 +294,7 @@ impl Project {
     pub fn set_edge_banding(&mut self, id: Id, band: EdgeBanding) -> Result<Revision, ProjectError> {
         self.validate_edge_banding(id, band.clone())?;
         let next_revision = self.revision.checked_next().ok_or(ProjectError::RevisionExhausted)?;
-        let Some((_depth, panel)) = find_panel_mut(&mut self.root, id, 1) else {
+        let Some((_depth, panel)) = self.panel_mut(id) else {
             return Err(ProjectError::PanelNotFound { id });
         };
         let edge = band.edge();
@@ -311,7 +311,7 @@ impl Project {
             return Err(ProjectError::EdgeBandingNotFound { panel: id, edge });
         }
         let next_revision = self.revision.checked_next().ok_or(ProjectError::RevisionExhausted)?;
-        let Some((_depth, panel)) = find_panel_mut(&mut self.root, id, 1) else {
+        let Some((_depth, panel)) = self.panel_mut(id) else {
             return Err(ProjectError::PanelNotFound { id });
         };
         panel.clear_edge_banding_path(edge)?;
@@ -342,7 +342,7 @@ impl Project {
     pub fn set_corner_banding(&mut self, id: Id, band: CornerBanding) -> Result<Revision, ProjectError> {
         self.validate_corner_banding(id, band.clone())?;
         let next_revision = self.revision.checked_next().ok_or(ProjectError::RevisionExhausted)?;
-        let Some((_depth, panel)) = find_panel_mut(&mut self.root, id, 1) else {
+        let Some((_depth, panel)) = self.panel_mut(id) else {
             return Err(ProjectError::PanelNotFound { id });
         };
         let corner = band.corner();
@@ -359,7 +359,7 @@ impl Project {
             return Err(ProjectError::CornerBandingNotFound { panel: id, corner });
         }
         let next_revision = self.revision.checked_next().ok_or(ProjectError::RevisionExhausted)?;
-        let Some((_depth, panel)) = find_panel_mut(&mut self.root, id, 1) else {
+        let Some((_depth, panel)) = self.panel_mut(id) else {
             return Err(ProjectError::PanelNotFound { id });
         };
         panel.remove_corner_banding(corner);
@@ -384,7 +384,7 @@ impl Project {
     pub fn set_corner_feature(&mut self, id: Id, feature: CornerFeature) -> Result<Revision, ProjectError> {
         self.validate_corner_feature(id, feature)?;
         let next_revision = self.revision.checked_next().ok_or(ProjectError::RevisionExhausted)?;
-        let Some((_depth, panel)) = find_panel_mut(&mut self.root, id, 1) else {
+        let Some((_depth, panel)) = self.panel_mut(id) else {
             return Err(ProjectError::PanelNotFound { id });
         };
         panel.upsert_corner_feature(feature);
@@ -402,7 +402,7 @@ impl Project {
             return Err(ProjectError::CornerFeatureNotFound { panel: id, corner });
         }
         let next_revision = self.revision.checked_next().ok_or(ProjectError::RevisionExhausted)?;
-        let Some((_depth, panel)) = find_panel_mut(&mut self.root, id, 1) else {
+        let Some((_depth, panel)) = self.panel_mut(id) else {
             return Err(ProjectError::PanelNotFound { id });
         };
         panel.remove_corner_banding(corner);
@@ -427,7 +427,7 @@ impl Project {
     pub fn set_edge_bow(&mut self, id: Id, bow: EdgeBow) -> Result<Revision, ProjectError> {
         self.validate_edge_bow(id, bow)?;
         let next_revision = self.revision.checked_next().ok_or(ProjectError::RevisionExhausted)?;
-        let Some((_depth, panel)) = find_panel_mut(&mut self.root, id, 1) else {
+        let Some((_depth, panel)) = self.panel_mut(id) else {
             return Err(ProjectError::PanelNotFound { id });
         };
         panel.upsert_edge_bow(bow);
@@ -442,7 +442,7 @@ impl Project {
             return Err(ProjectError::EdgeBowNotFound { panel: id, edge });
         }
         let next_revision = self.revision.checked_next().ok_or(ProjectError::RevisionExhausted)?;
-        let Some((_depth, panel)) = find_panel_mut(&mut self.root, id, 1) else {
+        let Some((_depth, panel)) = self.panel_mut(id) else {
             return Err(ProjectError::PanelNotFound { id });
         };
         panel.remove_edge_bow(edge);
@@ -475,7 +475,7 @@ impl Project {
     pub fn set_panel_bevel(&mut self, id: Id, bevel: EdgeBevel) -> Result<Revision, ProjectError> {
         self.validate_panel_bevel(id, bevel)?;
         let next_revision = self.revision.checked_next().ok_or(ProjectError::RevisionExhausted)?;
-        let Some((_depth, panel)) = find_panel_mut(&mut self.root, id, 1) else {
+        let Some((_depth, panel)) = self.panel_mut(id) else {
             return Err(ProjectError::PanelNotFound { id });
         };
         panel.upsert_bevel(bevel);
@@ -490,7 +490,7 @@ impl Project {
             return Err(ProjectError::BevelNotFound { panel: id, on });
         }
         let next_revision = self.revision.checked_next().ok_or(ProjectError::RevisionExhausted)?;
-        let Some((_depth, panel)) = find_panel_mut(&mut self.root, id, 1) else {
+        let Some((_depth, panel)) = self.panel_mut(id) else {
             return Err(ProjectError::PanelNotFound { id });
         };
         panel.remove_bevel(on);
@@ -515,7 +515,7 @@ impl Project {
     pub fn set_ring_banding(&mut self, id: Id, band: RingBanding) -> Result<Revision, ProjectError> {
         self.validate_ring_banding(id, band.clone())?;
         let next_revision = self.revision.checked_next().ok_or(ProjectError::RevisionExhausted)?;
-        let Some((_depth, panel)) = find_panel_mut(&mut self.root, id, 1) else {
+        let Some((_depth, panel)) = self.panel_mut(id) else {
             return Err(ProjectError::PanelNotFound { id });
         };
         let segment = band.segment();
@@ -532,7 +532,7 @@ impl Project {
             return Err(ProjectError::RingBandingNotFound { panel: id, segment });
         }
         let next_revision = self.revision.checked_next().ok_or(ProjectError::RevisionExhausted)?;
-        let Some((_depth, panel)) = find_panel_mut(&mut self.root, id, 1) else {
+        let Some((_depth, panel)) = self.panel_mut(id) else {
             return Err(ProjectError::PanelNotFound { id });
         };
         panel.remove_ring_banding(segment);
@@ -581,7 +581,7 @@ impl Project {
         self.validate_machining(panel, anchor, &params)?;
         let next_revision = self.revision.checked_next().ok_or(ProjectError::RevisionExhausted)?;
         let id = self.allocate_id()?;
-        let Some((_depth, panel_node)) = find_panel_mut(&mut self.root, panel, 1) else {
+        let Some((_depth, panel_node)) = self.panel_mut(panel) else {
             return Err(ProjectError::PanelNotFound { id: panel });
         };
         let machining = MachiningId::from_id(id);
@@ -618,7 +618,7 @@ impl Project {
     ) -> Result<Revision, ProjectError> {
         self.validate_machining_update(panel, machining, anchor, &params)?;
         let next_revision = self.revision.checked_next().ok_or(ProjectError::RevisionExhausted)?;
-        let Some((_depth, panel_node)) = find_panel_mut(&mut self.root, panel, 1) else {
+        let Some((_depth, panel_node)) = self.panel_mut(panel) else {
             return Err(ProjectError::PanelNotFound { id: panel });
         };
         let Some((index, _existing)) = panel_node.machining_at(machining) else {
@@ -639,7 +639,7 @@ impl Project {
             return Err(ProjectError::MachiningNotFound { panel, machining });
         };
         let next_revision = self.revision.checked_next().ok_or(ProjectError::RevisionExhausted)?;
-        let Some((_depth, panel_node)) = find_panel_mut(&mut self.root, panel, 1) else {
+        let Some((_depth, panel_node)) = self.panel_mut(panel) else {
             return Err(ProjectError::PanelNotFound { id: panel });
         };
         panel_node.remove_machining_at(index);
@@ -666,7 +666,7 @@ impl Project {
             return Err(ProjectError::MachiningIndexOutOfRange { panel, machining, index, len });
         }
         let next_revision = self.revision.checked_next().ok_or(ProjectError::RevisionExhausted)?;
-        let Some((_depth, panel_node)) = find_panel_mut(&mut self.root, panel, 1) else {
+        let Some((_depth, panel_node)) = self.panel_mut(panel) else {
             return Err(ProjectError::PanelNotFound { id: panel });
         };
         panel_node.move_machining_to(from, index);
@@ -683,7 +683,12 @@ impl Project {
             });
         }
 
-        let max_id = scan_tree(&self.root)?;
+        // The tree is validated on a fresh index and the document's own is compared with it: a
+        // command that moved a node without saying so would make every lookup answer about a tree
+        // that no longer exists, and that has to fail a test rather than a person (K19).
+        let mut parents = Parents::default();
+        let max_id = scan_tree(&self.root, &mut parents)?;
+        debug_assert!(parents == self.parents, "the document's node index does not match its tree");
         if self.next_id.get() <= max_id {
             return Err(ProjectError::NextIdNotAfterMax { next: self.next_id, max: max_id });
         }
@@ -710,10 +715,9 @@ impl Project {
         let next_revision = self.next_revision()?;
         let id = self.allocate_id()?;
         let panel = Panel::new(id, name, nominal_size, material, last_known_thickness, placement)?;
-        let Some((_depth, children)) = find_container_mut(&mut self.root, parent, 1) else {
+        if self.attach(parent, None, Node::Panel(panel)).is_none() {
             return Err(ProjectError::ContainerNotFound { id: parent });
-        };
-        children.push(Node::Panel(panel));
+        }
         self.revision = next_revision;
         Ok(id)
     }
@@ -769,10 +773,9 @@ impl Project {
                 return Err(ProjectError::BevelRemovesBody { panel: id });
             }
         }
-        let Some((_depth, children)) = find_container_mut(&mut self.root, parent, 1) else {
+        if self.attach(parent, None, Node::Panel(panel)).is_none() {
             return Err(ProjectError::ContainerNotFound { id: parent });
-        };
-        children.push(Node::Panel(panel));
+        }
         self.revision = next_revision;
         Ok(id)
     }
@@ -829,10 +832,9 @@ impl Project {
                 return Err(ProjectError::BevelRemovesBody { panel: id });
             }
         }
-        let Some((_depth, children)) = find_container_mut(&mut self.root, parent, 1) else {
+        if self.attach(parent, None, Node::Panel(panel)).is_none() {
             return Err(ProjectError::ContainerNotFound { id: parent });
-        };
-        children.push(Node::Panel(panel));
+        }
         self.revision = next_revision;
         Ok(id)
     }

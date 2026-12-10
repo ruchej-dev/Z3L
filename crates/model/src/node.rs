@@ -162,6 +162,19 @@ impl Node {
         }
     }
 
+    /// The panel for mutation, or `None` for another node kind.
+    pub const fn as_panel_mut(&mut self) -> Option<&mut Panel> {
+        match self {
+            Self::Panel(panel) => Some(panel),
+            Self::Container(_)
+            | Self::Object(_)
+            | Self::Camera(_)
+            | Self::Light(_)
+            | Self::Instance(_)
+            | Self::Drilling(_) => None,
+        }
+    }
+
     /// The geometry object, or `None` for another node kind.
     pub const fn as_object(&self) -> Option<&Object> {
         match self {
