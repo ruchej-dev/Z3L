@@ -46,7 +46,7 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
 
-- `[ ]` **K12** a K3 project is read by the version its own title states, or refused by that name
+- `[~]` **K12** a K3 project is read by the version its own title states, or refused by that name
   Why: The owner's report, 2026-12-04: `/home/alx/Downloads/Telegram Desktop/72.k3` would not
    import. It is not a defect in the reader but a second dialect: its own title says `Система
    "K3-Mebel PKM" Версия 7.4.2295 30 июля 2020г.`, and every number this build was measured on
