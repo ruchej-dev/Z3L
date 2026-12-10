@@ -539,8 +539,59 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    ui-rules` is green (the switch is drawn by the card), the card's two positions are told
    apart in one look (the task's note says which run was used), and `cargo xtask ci` is green.
   `files: crates/engine/src/panel_cmds/panel.rs,crates/model/src/panel/mod.rs,crates/ui/src/panel_card.rs,crates/ui/src/scrub.rs,crates/engine/src/inspect.rs`
+- `[ ]` **K17** K17 a K3 product document imports the boards it carries and names the rest
+  Why: The owner's report, 2026-12-10: 110.k3 (7.4.2295, 1 436 886 B) does not import.
+   Measured: section 6 holds 34 block-shaped records at 41 436, 45 117 and 173 449 inside and
+   after the attribute chunks, and a tree at 1 290 311 with one root and 143 leaves whose ids
+   run 0..142 — so the file is one product whose prototypes are the catalogue's records, 34 of
+   which carry a mesh and the rest state none. This build reads neither: its pool locator
+   refuses a geometry chain that no page header or parameter record announces, and a leaf whose
+   prototype has no block is a refusal rather than a counted part.
+  Shape: Read the prototype table these files carry (the ProtoInfo records, one per prototype,
+   143 of them), take the chain of blocks wherever it starts — a page header is a convenience
+   and not a promise — and map the blocks to the records they belong to. A leaf of a record
+   with no mesh is counted and reported like the machining, not refused; a leaf of a record
+   with one is a body. The numbers are written into docs/domain/k3-file.md §Versions.
+  Done: 110.k3 imports its boards as panels and the parts whose records carry a mesh as bodies,
+   with the rest counted in Skipped and named in the log; 1517.k3, the other product document,
+   is refused with a sentence that says it carries no geometry; the 7.6 fixtures, 1-74.k3 and
+   72.k3 read as they do today; cargo xtask ci is green.
+  `files: crates/import/src/k3,docs/domain/k3-file.md`
+- `[ ]` **K18** K18 a K3 import creates a kitchen in the time the file deserves
+  Why: Measured 2026-12-10 on the owner's 72.k3 (6.9 MB, 7 868 objects): the reader takes 171
+   ms and the conversion 433 ms, and creating the nodes takes 13.1 s in a release build — about
+   1.7 ms per node, which is a JSON round trip and a command dispatch each. The import now runs
+   a batch a frame so the window keeps drawing, but thirteen seconds of a person's time for one
+   file is the number to fix.
+  Shape: Measure one command first (mesh create, assembly create, panel create) and find what
+   dominates: the plan's mesh copied into JSON, the command's own write, the undo entry, or the
+   session's bookkeeping. Then take the biggest one: likely the mesh payload travels as JSON
+   arrays instead of bytes, and a batch of creates could reach the document through one command
+   rather than N. The number lands in docs/performance.md and in the plan's [perf] debt, with
+   the import's own timing kept in a test.
+  Done: Importing 72.k3 in a release build takes under a second on the owner's machine,
+   measured and written in docs/performance.md; the commands the import uses are the same ones
+   a person runs (no second path into the document); the cabinet import test and the app's test
+   suite pass.
+  `files: app/src/document.rs,crates/engine,docs/performance.md`
 
 ## Done
+
+- `[x]` **X152** a K3 7.4 board is its blank and its strips are bands on it
+  Why: The owner's report, 2026-12-10: 72.k3 opens but many panels stand in the wrong place and
+   some edge strips arrive as bodies of their own. Measured: the board's blank was taken as the
+   first part of its solid that read as a plank, so on 24 boards a strip (1 to 4 mm) became the
+   panel, and the room sample writes the blank's part byte as 14 where the cabinet writes 1. A
+   leaf's prototype was also resolved by its code alone, which two prototypes can share, so 591
+   leaves named the neighbour of the block they meant.
+  Shape: Choose the blank by the file's own word when it states one and by volume otherwise (a
+   strip is a sliver of the blank), treat every other part of the board's solid as a band and
+   count the strip that names no edge, and prove a block leaf by the box it states as well as
+   by its code — the box must hold the block's own surface.
+  Done: 72.k3 imports 155 panels carrying 320 bands with no panel outside its blank's box, the
+   room sample keeps its 86 panels and 116 strips, the cabinet keeps its 7 and 12, and a leaf
+   whose box is not its block's is refused by a sentence.
+  `files: crates/import/src/k3/plan.rs,crates/import/src/k3/scene.rs,docs/domain/k3-file.md` — `8ab1602`
 
 - `[x]` **K12** a K3 project is read by the version its own title states, or refused by that name
   Why: The owner's report, 2026-12-04: `/home/alx/Downloads/Telegram Desktop/72.k3` would not

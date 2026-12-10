@@ -1,6 +1,6 @@
 # Status
 
-STATE: milestone=M7 phase=T task=- state=idle base=7b74a4a updated=2026-12-10
+STATE: milestone=M7 phase=T task=- state=idle base=4da261e updated=2026-12-10
 STREAMS: agent=J catalog=O prototypes=Q render=Y,L
 
 Read this file first; the two commands print the state and one task, `AGENTS.md` §1.1 orders a broken plan.
@@ -47,8 +47,8 @@ way (O39, ADR 0272).
 
 ## Next
 
-Nothing is scheduled: K12 delivered; the plan is idle until the owner takes the next entry from ##
-Next
+Nothing is scheduled: K18 is next: an import creates a kitchen in the time the file deserves, and
+K17 reads a 7.4 product document
 
 ## Index
 
