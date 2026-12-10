@@ -31,6 +31,7 @@ pub(crate) mod face;
 pub(crate) mod plan;
 pub(crate) mod pool;
 pub(crate) mod scene;
+mod shape;
 pub(crate) mod topology;
 
 use crate::error::ImportError;
@@ -40,6 +41,7 @@ pub use body::Body;
 pub use class::{FurnType, PanelType, Recipe, class_of, unit_kind};
 pub use element::Element;
 pub use plan::{Plan, Planned, PlannedKind};
+pub use pool::Prototype;
 pub use pool::{Block, MeshRecord};
 pub use scene::{Banding, Counts, Kind, Node, Part, Scene};
 
@@ -64,6 +66,8 @@ pub struct Project {
     title: String,
     pool_end: usize,
     blocks: Vec<Block>,
+    prototypes: Vec<Prototype>,
+    milling: usize,
     elements: Vec<Element>,
     furn_types: Vec<FurnType>,
     recipes: Vec<Recipe>,
@@ -94,6 +98,18 @@ impl Project {
     /// The prototype blocks, in storage order.
     pub fn blocks(&self) -> &[Block] {
         &self.blocks
+    }
+
+    /// Every prototype the file states, in its own order: a block's index, or the parameters of a
+    /// solid the conversion builds itself.
+    pub fn prototypes(&self) -> &[Prototype] {
+        &self.prototypes
+    }
+
+    /// How many milling records the file states: the toolpaths a board is cut with, which a panel has
+    /// no field for yet, so they are counted and the import says how many it left behind.
+    pub const fn milling(&self) -> usize {
+        self.milling
     }
 
     /// The product's element list: what its parts are called and how big the file says they are.
@@ -152,17 +168,32 @@ pub fn read(bytes: &[u8]) -> Result<Project, ImportError> {
     // writes that says what the file is, and a person holding it can act on that and not on a byte.
     let pool = pool::locate(scene).map_err(|error| scene::named(error, container.title()))?;
     let elements = element::read(scene);
-    let tree = scene::read(scene, pool.span.end, container.title(), &pool.blocks)?;
+    let tree = scene::read(scene, pool.span.end, container.title(), &pool)?;
     Ok(Project {
         world_box: container.world_box(),
         title: container.title().to_owned(),
         pool_end: pool.span.end,
         blocks: pool.blocks,
+        prototypes: pool.prototypes,
+        milling: milling(scene),
         elements,
         furn_types: class::read(scene),
         recipes: class::recipes(scene),
         scene: tree,
     })
+}
+
+/// How many milling records the file states, which this build counts and does not carry.
+///
+/// The `Frezerovka` chunk holds the toolpaths a board is cut with. A panel has an outline and its
+/// machining, and a milling pass is not one of the things this build can place there yet, so the
+/// records are counted and the import says how many it left behind instead of drawing nothing and
+/// staying quiet. The payload's length is read the way every chunk's is — up to the next chunk's
+/// name — so the count is what the file states and not a proof of each record.
+pub(crate) fn milling(scene: &[u8]) -> usize {
+    let chunks = container::chunks(scene);
+    let Some(index) = chunks.iter().position(|chunk| chunk.name == "Frezerovka") else { return 0 };
+    container::payload(scene, &chunks, index).map(container::values).map_or(0, |values| values.len())
 }
 
 /// One reason a K3 project is not shaped the way its own grammar says.
@@ -373,7 +404,7 @@ mod tests {
         assert_eq!(cube.scene().roots.len(), 1, "the cube has one root");
         assert_eq!(
             cube.scene().counts(),
-            Counts { instances: 1, lines: 0, groups: 0, panels: 0, opaque: 0 },
+            Counts { instances: 1, solids: 0, lines: 0, groups: 0, panels: 0, opaque: 0 },
             "one placed prototype and nothing else"
         );
         let placed = cube.scene().instances()[0].clone();
@@ -385,10 +416,16 @@ mod tests {
         );
 
         let hinge = read(HINGE).expect("the hinge");
-        assert_eq!(hinge.scene().counts(), Counts { instances: 8, lines: 3, groups: 2, panels: 0, opaque: 0 });
+        assert_eq!(
+            hinge.scene().counts(),
+            Counts { instances: 8, solids: 0, lines: 3, groups: 2, panels: 0, opaque: 0 }
+        );
 
         let cabinet = read(CABINET).expect("the cabinet");
-        assert_eq!(cabinet.scene().counts(), Counts { instances: 55, lines: 32, groups: 63, panels: 7, opaque: 0 });
+        assert_eq!(
+            cabinet.scene().counts(),
+            Counts { instances: 55, solids: 0, lines: 32, groups: 63, panels: 7, opaque: 0 }
+        );
         assert_eq!(cabinet.scene().instances().len(), 55, "every leaf names one block");
 
         // A file that holds types this build does not model: the room is one node of type 16 and
@@ -399,7 +436,7 @@ mod tests {
         assert_eq!(room.scene().roots.len(), 8, "the room and seven products");
         assert_eq!(
             room.scene().counts(),
-            Counts { instances: 248, lines: 146, groups: 204, panels: 86, opaque: 50 },
+            Counts { instances: 248, solids: 0, lines: 146, groups: 204, panels: 86, opaque: 50 },
             "seven products of ten boards each, with their rails, guides and machining"
         );
         assert_eq!(room.scene().roots.len(), 8, "the room and seven products");

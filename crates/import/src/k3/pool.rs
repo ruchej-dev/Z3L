@@ -127,52 +127,111 @@ pub(crate) struct ContourRecord {
     pub(crate) next_contour: i16,
 }
 
-/// The pool, framed: where it begins and ends, and what it holds.
+/// One prototype the file states, in the file's own order.
+///
+/// A prototype is usually a block of mesh records. It may instead state only its parameters — a
+/// cylinder's radius, height and sides, or a box's three sizes — and this build draws that solid
+/// itself. `72.k3` states 15 such prototypes among its 368, and each leaf of one states the solid's
+/// own box, which is how the parameters are proved: a cylinder of radius `a`, height `b` and `c`
+/// sides fills a box `2a × 2a × b`, and a box fills `a × b × c`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Prototype {
+    /// A block of mesh records, by its index in [`Pool::blocks`].
+    Block(usize),
+    /// A cylinder standing on its own `z = 0` and centred on its axis.
+    Cylinder {
+        /// The radius.
+        radius: f64,
+        /// The height.
+        height: f64,
+        /// How many sides its polygon has.
+        sides: u16,
+    },
+    /// A box whose zero corner is its own origin.
+    Cuboid {
+        /// The three sizes.
+        size: [f64; 3],
+    },
+}
+
+/// How far a solid's own size may be from the box a leaf states, in millimetres.
+///
+/// The leaf states the solid's own box, and a cylinder's polygonal radius is rounded in it (a
+/// 60 mm handle states 29.99), so the check is a tolerance and not an equality.
+const SOLID_TOLERANCE: f64 = 0.5;
+
+impl Prototype {
+    /// Whether the box a leaf states is this solid's own.
+    pub(crate) fn states(self, local_box: [f64; 6]) -> bool {
+        let stated = [local_box[3] - local_box[0], local_box[4] - local_box[1], local_box[5] - local_box[2]];
+        let own = match self {
+            Self::Cylinder { radius, height, .. } => [radius * 2.0, radius * 2.0, height],
+            Self::Cuboid { size } => size,
+            Self::Block(_) => return false,
+        };
+        own.iter().zip(stated).all(|(own, stated)| (own - stated).abs() <= SOLID_TOLERANCE)
+    }
+}
+
+/// The pool, framed: where its prototypes begin and end, and what it holds.
 #[derive(Clone, Debug)]
 pub(crate) struct Pool {
-    /// Where the pool begins in section six, and where its last record ends.
+    /// Where the prototypes begin in section six, and where the last one ends.
     pub(crate) span: Range<usize>,
     /// The blocks, in storage order.
     pub(crate) blocks: Vec<Block>,
+    /// Every prototype, in the file's own order: a block's index, or the parameters of a solid.
+    pub(crate) prototypes: Vec<Prototype>,
 }
 
-/// Finds the pool in section six and frames every record in it.
+/// The kind and type a parameter-only prototype states, and the bytes its record takes.
+///
+/// A record is `u16 kind, u16 type, f64 a, f64 b, f64 c`, then the bytes this build does not read:
+/// `(2, 27)` states a cylinder — radius `a`, height `b`, `c` sides — in 31 bytes, and `(1, 30)` a box
+/// `a × b × c` in 34. Measured on `72.k3` (15 records) and proved by the box each leaf of one states.
+const CYLINDER: (u16, u16) = (2, 27);
+const CUBOID: (u16, u16) = (1, 30);
+const CYLINDER_BYTES: usize = 31;
+const CUBOID_BYTES: usize = 34;
+
+/// The most sides a cylinder may state, so a corrupt record cannot ask for an unbounded mesh.
+const MAX_SIDES: f64 = 1024.0;
+
+/// Finds the prototypes in section six and frames every record of every block.
 ///
 /// A mesh header is not self-identifying — a run of bytes can look like five plausible counts — so a
-/// candidate is only a pool when the whole run from it frames exactly, every count is spent exactly,
-/// every block-local id is unique, and every record's own topology walks. The first candidate that
-/// answers all of that wins; when none does, the sentence names the fault of the walk that framed
-/// the most records, because a search that reports where its first candidate stopped reports byte
-/// zero of every file it refuses, and a candidate that framed no record is not evidence of a pool.
+/// candidate is only a block when every count is spent exactly, every block-local id is unique, and
+/// every record's own topology walks. The geometry itself must be *announced*: by the parameter
+/// record of a prototype in front of it, or by the page header an older layout writes (`u32
+/// block_count`, a zero separator and the block's own record count). That check is what keeps a run
+/// of bytes inside the attribute chunks from being taken for the pool; a file whose geometry is
+/// announced nowhere is refused, and the sentence names the fault that framed the most records.
 pub(crate) fn locate(section: &[u8]) -> Result<Pool, ImportError> {
     let mut deepest: Option<Fault> = None;
+    // The first block a page header announces, kept in case no prototype record announces a later one.
+    let mut page: Option<(usize, Block, usize)> = None;
     let last = section.len().saturating_sub(HEADER);
     for start in 0..last {
-        match walk(section, start) {
-            Ok(mut pool) => {
-                // A project may hold more than one pool, and they are not adjacent: the 7.4 dialect
-                // stores three of 64 blocks each with tables between them, and a leaf's prototype
-                // index counts across all three. So the section is searched again after each pool,
-                // and the blocks are numbered in the order they are stored.
-                let mut at = pool.span.end;
-                while at < last {
-                    let Some(next) = find_from(section, at) else { break };
-                    let was = pool.span.end;
-                    pool.span = pool.span.start..next.span.end;
-                    pool.blocks.extend(next.blocks);
-                    if pool.span.end <= was {
-                        break;
-                    }
-                    at = pool.span.end;
+        let mut framed = 0usize;
+        match block_at(section, start, &mut framed) {
+            Ok((block, end)) => {
+                let (before_start, before) = descriptors_before(section, start);
+                if !before.is_empty() {
+                    return chain(section, before_start, before, start, block, end);
                 }
-                return Ok(pool);
+                if page.is_none() && announced(section, start) {
+                    page = Some((start, block, end));
+                }
             }
-            Err(fault) => {
-                if deepest.as_ref().is_none_or(|best| fault.records > best.records) {
-                    deepest = Some(fault);
+            Err(error) => {
+                if deepest.as_ref().is_none_or(|best| framed > best.records) {
+                    deepest = Some(Fault { error, records: framed });
                 }
             }
         }
+    }
+    if let Some((start, block, end)) = page {
+        return chain(section, start, Vec::new(), start, block, end);
     }
     Err(match deepest {
         Some(fault) if fault.records > 0 => fault.error,
@@ -180,105 +239,161 @@ pub(crate) fn locate(section: &[u8]) -> Result<Pool, ImportError> {
     })
 }
 
-/// Why one candidate pool did not frame, and how many records it framed before it stopped.
+/// Why one candidate block did not frame, and how many records it framed before it stopped.
 ///
 /// The count is what tells a corrupt pool from a run of bytes that merely looks like one: only a
-/// walk that consumed a whole record is evidence that a pool begins where it started.
+/// candidate that consumed a whole record is evidence that geometry begins where it started.
 struct Fault {
     error: ImportError,
     records: usize,
 }
 
-/// The first pool whose first record starts at or after `from`.
-fn find_from(section: &[u8], from: usize) -> Option<Pool> {
-    let last = section.len().saturating_sub(HEADER);
-    (from..last).find_map(|start| walk(section, start).ok())
-}
-
-/// Frames the pool whose first record starts at `start`.
+/// Whether a page header announces the block at `start`: a `u32 block_count` right in front of the
+/// block's own separator, in the range a count of blocks can have.
 ///
-/// The refusal carries how many records the walk framed, because a corrupt pool and a run of bytes
-/// that merely looks like one are told apart by that count and not by where the walk stopped.
-fn walk(section: &[u8], start: usize) -> Result<Pool, Fault> {
-    let mut records = 0usize;
-    let failed = |error: ImportError, records: usize| Fault { error, records };
-    let pool_start = start
-        .checked_sub(BLOCK_GAP + 4)
-        .ok_or_else(|| failed(malformed(start, "a pool needs ten bytes before its first record"), records))?;
-    let block_count = bytes::u32_at(section, pool_start)
-        .ok_or_else(|| failed(malformed(pool_start, "the pool's block count is missing"), records))?;
-    let Ok(block_count) = usize::try_from(block_count) else {
-        return Err(failed(malformed(pool_start, "the pool's block count does not fit"), records));
-    };
-    if block_count == 0 || block_count > MAX_COUNT {
-        return Err(failed(malformed(pool_start, format!("a pool of {block_count} blocks is not a pool")), records));
-    }
-    let separator = bytes::u16_at(section, pool_start.saturating_add(4));
-    if separator != Some(0) {
-        return Err(failed(
-            malformed(pool_start.saturating_add(4), "the separator between records is not zero"),
-            records,
-        ));
-    }
-    let mut blocks = Vec::with_capacity(block_count);
-    let mut at = start;
-    let mut count = u32_at(section, pool_start.saturating_add(6)).map_err(|error| failed(error, records))?;
-    for block_index in 0..block_count {
-        if block_index > 0 {
-            // The gap belongs to the block that follows it: a zero and its own count.
-            let separator_at = at;
-            if bytes::u16_at(section, separator_at) != Some(0) {
-                return Err(failed(
-                    malformed(separator_at, format!("block {block_index} is not separated by a zero")),
-                    records,
-                ));
-            }
-            at = separator_at.saturating_add(2);
-            count = bytes::u32_at(section, at)
-                .ok_or_else(|| failed(malformed(at, "a block's mesh count is missing"), records))?;
-            at = at.saturating_add(4);
+/// The 7.6 layout opens a pool with `u32 block_count, u16 0, u32 count`, so the four bytes before the
+/// first block's separator state how many blocks the page holds. A block that merely frames inside
+/// the chunks has no such word in front of it.
+fn announced(section: &[u8], start: usize) -> bool {
+    let Some(header) = start.checked_sub(4) else { return false };
+    matches!(bytes::u32_at(section, header), Some(count) if count > 0 && usize::try_from(count).is_ok_and(|count| count <= MAX_COUNT))
+}
+
+/// Every parameter-only prototype that ends at `at`, in the file's own order, and where the earliest
+/// one starts.
+fn descriptors_before(section: &[u8], at: usize) -> (usize, Vec<Prototype>) {
+    let mut found = Vec::new();
+    let mut cursor = at;
+    while let Some((start, prototype)) = descriptor_ending_at(section, cursor) {
+        found.push(prototype);
+        cursor = start;
+        if found.len() > MAX_COUNT {
+            break;
         }
-        let block =
-            read_block(section, at, count, block_index, &mut records).map_err(|error| failed(error, records))?;
-        at = block.end;
-        blocks.push(block.block);
     }
-    Ok(Pool { span: pool_start..at, blocks })
+    found.reverse();
+    (cursor, found)
 }
 
-/// One block, read, with the byte its last record ends at.
-struct Framed {
-    block: Block,
-    end: usize,
+/// The parameter record that ends exactly at `at`, with the byte it starts at.
+fn descriptor_ending_at(section: &[u8], at: usize) -> Option<(usize, Prototype)> {
+    [CYLINDER_BYTES, CUBOID_BYTES].into_iter().find_map(|length| {
+        let start = at.checked_sub(length)?;
+        let (read, prototype) = descriptor_at(section, start)?;
+        (read == length).then_some((start, prototype))
+    })
 }
 
-/// Reads a block's records from `at`, adding the records it framed to `framed`.
-fn read_block(
+/// The parameter record at `at`, with the bytes it takes, when the bytes there are one.
+fn descriptor_at(section: &[u8], at: usize) -> Option<(usize, Prototype)> {
+    let kind = bytes::u16_at(section, at)?;
+    let shape = bytes::u16_at(section, at.checked_add(2)?)?;
+    let mut values = [0.0f64; 3];
+    for (index, slot) in values.iter_mut().enumerate() {
+        let offset = at.checked_add(4)?.checked_add(index.checked_mul(8)?)?;
+        *slot = bytes::f64_at(section, offset)?;
+        if !slot.is_finite() || *slot < 0.0 || *slot > MAX_COORDINATE {
+            return None;
+        }
+    }
+    match (kind, shape) {
+        CYLINDER => {
+            let sides = values[2].round();
+            if sides.fract() != 0.0 || !(3.0..=MAX_SIDES).contains(&sides) || values[1] <= 0.0 {
+                return None;
+            }
+            Some((
+                CYLINDER_BYTES,
+                Prototype::Cylinder { radius: values[0], height: values[1], sides: u16::try_from(sides as u32).ok()? },
+            ))
+        }
+        CUBOID => {
+            if values.iter().any(|value| *value <= 0.0) {
+                return None;
+            }
+            Some((CUBOID_BYTES, Prototype::Cuboid { size: values }))
+        }
+        _ => None,
+    }
+}
+
+/// Reads every prototype from the first block on: blocks chained by their six bytes, and the
+/// parameter-only prototypes that sit between the chains.
+fn chain(
     section: &[u8],
-    at: usize,
-    count: u32,
-    block_index: usize,
-    framed: &mut usize,
-) -> Result<Framed, ImportError> {
+    span_start: usize,
+    before: Vec<Prototype>,
+    start: usize,
+    first: Block,
+    first_end: usize,
+) -> Result<Pool, ImportError> {
+    let mut blocks = vec![first];
+    let mut prototypes = before;
+    prototypes.push(Prototype::Block(0));
+    let mut at = first_end;
+    let last = section.len().saturating_sub(HEADER);
+    while at < last && prototypes.len() < MAX_COUNT {
+        let mut framed = 0usize;
+        match block_at(section, at, &mut framed) {
+            Ok((block, end)) if end > at => {
+                prototypes.push(Prototype::Block(blocks.len()));
+                blocks.push(block);
+                at = end;
+                continue;
+            }
+            // A block header that states a plausible count and whose records do not frame is a
+            // corrupt pool, not the end of the geometry: refusing names the record that broke
+            // instead of dropping every prototype after it without a word.
+            Err(error) if announces_a_block(section, at) => return Err(error),
+            Ok(_) | Err(_) => {}
+        }
+        match descriptor_at(section, at) {
+            Some((length, prototype)) => {
+                prototypes.push(prototype);
+                at = at.saturating_add(length);
+            }
+            None => break,
+        }
+    }
+    Ok(Pool { span: span_start.min(start)..at, blocks, prototypes })
+}
+
+/// Whether the bytes at `at` announce a block: a zero separator and a record count a block can have.
+fn announces_a_block(section: &[u8], at: usize) -> bool {
+    bytes::u16_at(section, at) == Some(0)
+        && matches!(bytes::u32_at(section, at.saturating_add(2)), Some(count) if count > 0 && usize::try_from(count).is_ok_and(|count| count <= MAX_COUNT))
+}
+
+/// Reads one block at `at`: its separator, its record count and its records.
+///
+/// `framed` counts the records read, so a section searched for the pool can report the candidate
+/// that got furthest before it stopped.
+fn block_at(section: &[u8], at: usize, framed: &mut usize) -> Result<(Block, usize), ImportError> {
+    let separator = bytes::u16_at(section, at).ok_or_else(|| malformed(at, "a block ends inside its separator"))?;
+    if separator != 0 {
+        return Err(malformed(at, "a block is not separated by a zero"));
+    }
+    let count = bytes::u32_at(section, at.saturating_add(2))
+        .ok_or_else(|| malformed(at.saturating_add(2), "a block's mesh count is missing"))?;
     let Ok(count) = usize::try_from(count) else {
-        return Err(malformed(at, "a block's mesh count does not fit"));
+        return Err(malformed(at.saturating_add(2), "a block's mesh count does not fit"));
     };
     if count == 0 || count > MAX_COUNT {
-        return Err(malformed(at, format!("block {block_index} declares {count} meshes")));
+        return Err(malformed(at.saturating_add(2), format!("a block declares {count} meshes")));
     }
     let mut meshes = Vec::with_capacity(count);
     let mut ids: HashSet<u16> = HashSet::with_capacity(count);
-    let mut cursor = at;
+    let mut cursor = at.saturating_add(BLOCK_GAP);
     for _ in 0..count {
         let record = read_record(section, cursor)?;
         *framed = framed.saturating_add(1);
         if !ids.insert(record.id) {
-            return Err(malformed(record.start, format!("block {block_index} reuses the mesh id {}", record.id)));
+            return Err(malformed(record.start, format!("a block reuses the mesh id {}", record.id)));
         }
         cursor = record.end;
         meshes.push(record);
     }
-    Ok(Framed { block: Block { meshes }, end: cursor })
+    Ok((Block { meshes }, cursor))
 }
 
 /// Reads one record and frames its end.
@@ -457,16 +572,66 @@ fn i16_at(section: &[u8], at: usize) -> Result<i16, ImportError> {
     bytes::i16_at(section, at).ok_or_else(|| malformed(at, "the record ends inside an index"))
 }
 
-/// An unsigned thirty-two-bit integer at `at`.
-fn u32_at(section: &[u8], at: usize) -> Result<u32, ImportError> {
-    bytes::u32_at(section, at).ok_or_else(|| malformed(at, "the record ends inside a count"))
-}
-
 #[cfg(test)]
 mod tests {
     #![allow(clippy::expect_used)]
 
     use super::*;
+
+    /// A parameter record: `u16 kind, u16 type, f64 a, f64 b, f64 c`, then the bytes not read.
+    fn cylinder_record(radius: f64, height: f64, sides: f64) -> [u8; CYLINDER_BYTES] {
+        let mut record = [0u8; CYLINDER_BYTES];
+        record[0..2].copy_from_slice(&CYLINDER.0.to_le_bytes());
+        record[2..4].copy_from_slice(&CYLINDER.1.to_le_bytes());
+        for (index, value) in [radius, height, sides].into_iter().enumerate() {
+            record[4 + index * 8..12 + index * 8].copy_from_slice(&value.to_le_bytes());
+        }
+        record
+    }
+
+    const CABINET: &[u8] = include_bytes!("../../tests/fixtures/k3/214.k3");
+
+    fn cabinet_section() -> Vec<u8> {
+        let container = crate::k3::container::Container::read(CABINET).expect("the cabinet's container");
+        container.scene().expect("section six").to_vec()
+    }
+
+    #[test]
+    fn a_chain_is_read_past_the_page_its_header_states() {
+        // The word a 7.6 pool opens with counts the blocks of one page, and a 7.4 file keeps
+        // chaining blocks past it: `72.k3` states 64 and holds 119 in its first chain. Reading the
+        // chain instead of the page is what finds its 353 blocks instead of 192.
+        let section = cabinet_section();
+        let pool = locate(&section).expect("the cabinet's pool");
+        let mut lied = section.clone();
+        // The page's own count is the word in front of the first block's separator.
+        let page = pool.span.start.saturating_sub(4);
+        lied[page..page.saturating_add(4)].copy_from_slice(&1u32.to_le_bytes());
+        let again = locate(&lied).expect("the chain reads past the page");
+        assert_eq!(again.blocks.len(), pool.blocks.len(), "every block of the chain, not the page");
+        assert_eq!(again.prototypes.len(), pool.prototypes.len());
+    }
+
+    #[test]
+    fn a_prototype_stated_as_parameters_sits_in_the_list_with_the_blocks() {
+        // A parameter record ends exactly on the first block's separator, so it is announced by its
+        // own bytes and holds a place in the prototype list like any block does.
+        let section = cabinet_section();
+        let pool = locate(&section).expect("the cabinet's pool");
+        // The record ends exactly on the first block's separator.
+        let block = pool.span.start;
+        let mut spliced = section[..block].to_vec();
+        spliced.extend_from_slice(&cylinder_record(2.0, 30.0, 24.0));
+        spliced.extend_from_slice(&section[block..]);
+        let again = locate(&spliced).expect("the pool with a parametric prototype");
+        assert_eq!(
+            again.prototypes.first(),
+            Some(&Prototype::Cylinder { radius: 2.0, height: 30.0, sides: 24 }),
+            "the record comes before the block it precedes"
+        );
+        assert_eq!(again.blocks.len(), pool.blocks.len(), "the blocks after it are unchanged");
+        assert_eq!(again.prototypes.len(), pool.prototypes.len().saturating_add(1));
+    }
 
     #[test]
     fn a_section_with_no_pool_says_so_and_not_where_byte_zero_is() {
@@ -483,14 +648,10 @@ mod tests {
         // The cabinet's own pool with one byte broken in its last record: the walk from the pool's
         // start frames every record before that one, and a stray candidate frames none. The
         // sentence must name the broken record and not the first byte the search happened to try.
-        const CABINET: &[u8] = include_bytes!("../../tests/fixtures/k3/214.k3");
-        let container = crate::k3::container::Container::read(CABINET).expect("the cabinet's container");
-        let section = container.scene().expect("section six");
-        let pool = locate(section).expect("the cabinet's pool");
+        let mut broken = cabinet_section();
+        let pool = locate(&broken).expect("the cabinet's pool");
         let record = pool.blocks.last().and_then(|block| block.records().last()).expect("a record");
-        let mut broken = section.to_vec();
-        // A record's reserved word must be zero, so one byte breaks this record and nothing before it.
-        broken[record.start + 10] = 1;
+        broken[record.start.saturating_add(10)] = 1;
         let error = locate(&broken).expect_err("the record no longer frames");
         let sentence = error.to_string();
         assert!(sentence.contains("reserved word"), "the refusal names the broken record: {sentence}");

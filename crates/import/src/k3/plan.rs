@@ -37,7 +37,7 @@ use crate::error::ImportError;
 use crate::k3::board::Band;
 use crate::k3::class::Recipe;
 use crate::k3::scene::{Kind, Node, Unit};
-use crate::k3::{Part, Project, board, malformed};
+use crate::k3::{Part, Project, board, malformed, shape};
 
 /// How far a group's size may be from an element's and still be that element, in millimetres.
 const SIZE_TOLERANCE: f64 = 0.5;
@@ -101,6 +101,32 @@ pub struct Skipped {
     pub bores: usize,
     /// The nodes of a type this build does not read, kept counts rather than made into objects.
     pub nodes: usize,
+    /// The machining records K3 nests under a board — a groove, a milling pass — which a panel has no
+    /// field for and which are therefore counted and not drawn.
+    pub machining: usize,
+    /// The file's own milling records (the `Frezerovka` chunk): a board's outline is a panel's, but
+    /// the toolpaths that cut it are not, so they are counted and not carried.
+    pub milling: usize,
+    /// The panel containers the conversion could not turn into a panel, which stay as containers
+    /// holding whatever parts of them read.
+    pub unconverted: usize,
+    /// The placed parts drawn as the solid their prototype states (a cylinder or a box) rather than
+    /// as a block of meshes, so a shop knows how many parts are the file's parameters and not its
+    /// own surface.
+    pub solids: usize,
+}
+
+impl Skipped {
+    /// How many things the conversion left behind, for one sentence that says the import was partial.
+    pub const fn total(&self) -> usize {
+        self.bands
+            .saturating_add(self.boxed)
+            .saturating_add(self.bores)
+            .saturating_add(self.nodes)
+            .saturating_add(self.machining)
+            .saturating_add(self.milling)
+            .saturating_add(self.unconverted)
+    }
 }
 
 /// One node the document should hold.
@@ -162,7 +188,7 @@ pub(crate) fn plan(project: &Project) -> Result<Plan, ImportError> {
     let bodies = project.bodies()?;
     let mut names: Vec<(bool, String, Option<[f64; 3]>)> =
         project.elements().iter().map(|element| (false, element.name.clone(), element.size)).collect();
-    let mut skipped = Skipped::default();
+    let mut skipped = Skipped { milling: project.milling(), ..Skipped::default() };
     let mut builder = Builder { project, bodies: &bodies, names: &mut names, nodes: Vec::new(), skipped: &mut skipped };
     builder.walk()?;
     // A banding type states the file's material for an edge band. When the scene states more than one
@@ -250,6 +276,9 @@ impl Builder<'_> {
                 if unit.as_ref().is_some_and(Unit::is_board) && self.board(node, children, parent, parent_world)? {
                     return Ok(());
                 }
+                if matches!(node.kind, Kind::Group { panel: true, .. }) {
+                    self.skipped.unconverted = self.skipped.unconverted.saturating_add(1);
+                }
                 let class = self.class_of(node);
                 let name = self.name_of(&node.kind);
                 let index = self.push(Planned { parent, name, class, placement, kind: PlannedKind::Component });
@@ -264,6 +293,23 @@ impl Builder<'_> {
                 };
                 let reflected = world.mirrored;
                 let mesh = if reflected { reflect(&body.mesh) } else { body.mesh.clone() };
+                let name = self.name_of_mesh(&mesh);
+                self.push(Planned {
+                    parent,
+                    name,
+                    class: None,
+                    placement,
+                    kind: PlannedKind::Body { mesh, mirrored: reflected },
+                });
+                Ok(())
+            }
+            // A prototype the file states as parameters is the solid those parameters name: the mesh
+            // is built here and placed exactly as a block's body is.
+            Kind::Solid { shape, .. } => {
+                self.skipped.solids = self.skipped.solids.saturating_add(1);
+                let solid = shape::mesh(shape)?;
+                let reflected = world.mirrored;
+                let mesh = if reflected { reflect(&solid) } else { solid };
                 let name = self.name_of_mesh(&mesh);
                 self.push(Planned {
                     parent,
@@ -290,8 +336,15 @@ impl Builder<'_> {
             }
             // A node of a type this build does not read is counted and left out: it is a board's
             // machining in the surfaces measured so far, and a part of it is not a node of ours.
-            Kind::Opaque { .. } => {
+            // A type this build does not read is counted and left out. Types 0 and 8 are the
+            // machining K3 nests under a board — a groove, a milling pass — and they are named apart
+            // from a node of a type nobody has decoded, because the first is a feature the shop asked
+            // for and this build does not have.
+            Kind::Opaque { kind } => {
                 self.skipped.nodes = self.skipped.nodes.saturating_add(1);
+                if matches!(kind, 0 | 8) {
+                    self.skipped.machining = self.skipped.machining.saturating_add(1);
+                }
                 Ok(())
             }
         }
@@ -648,7 +701,7 @@ struct Transform {
 /// The world transform a node's matrix states.
 fn world_of(node: &Node) -> Transform {
     let matrix = match &node.kind {
-        Kind::Group { matrix, .. } | Kind::Instance { matrix, .. } => *matrix,
+        Kind::Group { matrix, .. } | Kind::Instance { matrix, .. } | Kind::Solid { matrix, .. } => *matrix,
         Kind::Line { .. } | Kind::Opaque { .. } => {
             [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0]
         }

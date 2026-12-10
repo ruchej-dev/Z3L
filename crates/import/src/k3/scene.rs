@@ -12,6 +12,7 @@
 
 use crate::error::ImportError;
 use crate::k3::class::{self, PanelType};
+use crate::k3::pool::{Pool, Prototype};
 use crate::k3::{bytes, malformed};
 
 /// The bytes a type-6 node spends after its matrix: two unknown bytes, a block code, a box and an
@@ -47,6 +48,9 @@ const MAX_DEPTH: usize = 128;
 
 /// The end of a node's payload where a type-6 matrix begins, counted back from the node's end.
 const MATRIX_FROM_END: usize = INSTANCE_SUFFIX;
+
+/// How far a matrix's last row may be from `[0, 0, 0, 1]` and still be one, as a number.
+const AFFINE_TOLERANCE: f64 = 1.0e-9;
 
 /// Where a group's child count lies, counted forward from the start of its matrix.
 const GROUP_CHILDREN: usize = 176;
@@ -106,12 +110,31 @@ pub enum Kind {
         part: Part,
         /// The block's index in the geometry pool.
         block: u32,
+        /// The prototype the file names, as the leaf itself writes it.
+        prototype: u32,
         /// The node's world matrix, row-major, in millimetres.
         matrix: [f64; 16],
         /// The block's own box, `[xmin, ymin, zmin, xmax, ymax, zmax]` in its local frame.
         local_box: [f64; 6],
         /// The code the file writes beside the index, which is a check and not a reference.
         code: u16,
+    },
+    /// A placed prototype the file states as parameters rather than as a block of meshes.
+    ///
+    /// The leaf states the solid's own box, so the parameters are proved by the geometry the file
+    /// itself gives them: a cylinder of radius `a`, height `b` and `c` sides whose box is
+    /// `2a × 2a × b`, or a box `a × b × c`.
+    Solid {
+        /// What the part is, as its own prefix says.
+        part: Part,
+        /// The prototype the file names, as the leaf itself writes it.
+        prototype: u32,
+        /// The solid the parameters state.
+        shape: Prototype,
+        /// The node's world matrix, row-major, in millimetres.
+        matrix: [f64; 16],
+        /// The solid's own box, as the leaf states it.
+        local_box: [f64; 6],
     },
     /// A node whose type this build does not read, kept only for its own length.
     ///
@@ -309,8 +332,10 @@ impl Scene {
 /// How many nodes of each kind a tree holds.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Counts {
-    /// Placed prototypes.
+    /// Placed prototypes drawn from a block of mesh records.
     pub instances: usize,
+    /// Placed prototypes the file states as parameters, drawn as the solid they name.
+    pub solids: usize,
     /// Guide lines.
     pub lines: usize,
     /// Groups.
@@ -327,7 +352,7 @@ pub struct Counts {
 /// the section, and a count that a nested group also happens to answer is not a root stream. The
 /// first position whose stream accounts for the section wins, and a file whose tree cannot be found
 /// is refused rather than imported as a pile of unplaced bodies.
-pub(crate) fn read(section: &[u8], from: usize, title: &str, blocks: &[super::Block]) -> Result<Scene, ImportError> {
+pub(crate) fn read(section: &[u8], from: usize, title: &str, pool: &Pool) -> Result<Scene, ImportError> {
     let mut first: Option<ImportError> = None;
     for at in from..section.len().saturating_sub(4) {
         let Some(count) = bytes::u32_at(section, at) else { continue };
@@ -335,7 +360,7 @@ pub(crate) fn read(section: &[u8], from: usize, title: &str, blocks: &[super::Bl
         if count == 0 || count > MAX_NODES {
             continue;
         }
-        match roots(section, at.saturating_add(4), count, blocks) {
+        match roots(section, at.saturating_add(4), count, pool) {
             Ok(roots) => return Ok(Scene { roots, bandings: bandings(section) }),
             Err(error) => first = first.or(Some(error)),
         }
@@ -369,11 +394,11 @@ pub(crate) fn no_tree(offset: usize, title: &str) -> ImportError {
 }
 
 /// The `count` nodes that start at `at` and must end at the end of the section.
-fn roots(section: &[u8], at: usize, count: usize, blocks: &[super::Block]) -> Result<Vec<Node>, ImportError> {
+fn roots(section: &[u8], at: usize, count: usize, pool: &Pool) -> Result<Vec<Node>, ImportError> {
     let mut nodes = Vec::with_capacity(count.min(MAX_NODES));
     let mut cursor = at;
     for _ in 0..count {
-        let (node, end) = read_node(section, cursor, 0, blocks)?;
+        let (node, end) = read_node(section, cursor, 0, pool)?;
         nodes.push(node);
         cursor = end;
     }
@@ -384,7 +409,7 @@ fn roots(section: &[u8], at: usize, count: usize, blocks: &[super::Block]) -> Re
 }
 
 /// One node, and the byte after it.
-fn read_node(section: &[u8], at: usize, depth: usize, blocks: &[super::Block]) -> Result<(Node, usize), ImportError> {
+fn read_node(section: &[u8], at: usize, depth: usize, pool: &Pool) -> Result<(Node, usize), ImportError> {
     if depth > MAX_DEPTH {
         return Err(malformed(at, "the scene tree nests deeper than this build reads"));
     }
@@ -400,9 +425,9 @@ fn read_node(section: &[u8], at: usize, depth: usize, blocks: &[super::Block]) -
         return Err(malformed(at, format!("a node of {size} bytes runs past the end of section 6")));
     }
     let kind = match kind {
-        6 => instance(section, at, start, end, blocks)?,
+        6 => instance(section, at, start, end, pool)?,
         2 => line(section, at, start, end)?,
-        7 | 14 => group(section, start, end, kind == 14, depth, blocks)?,
+        7 | 14 => group(section, start, end, kind == 14, depth, pool)?,
         // A type this build does not model is carried by its own length: refusing it would refuse a
         // whole file over one machining record, and its framing is already proved by the size.
         other => Kind::Opaque { kind: other },
@@ -411,7 +436,15 @@ fn read_node(section: &[u8], at: usize, depth: usize, blocks: &[super::Block]) -
 }
 
 /// A type-6 node: its suffix is at the end, so the matrix is found from the end.
-fn instance(section: &[u8], at: usize, start: usize, end: usize, blocks: &[super::Block]) -> Result<Kind, ImportError> {
+///
+/// The leaf is proved by the prototype it names. The id is an index into the file's prototype list,
+/// and the build that wrote the file may count that list from zero or from one: `72.k3` (7.4.2295)
+/// writes one-based ids, the three 7.6 samples zero-based, and no byte in the file states which. So
+/// both readings are tried and the *geometry the leaf states* is the proof — the code beside the id
+/// must be the one the block computes, and a solid's stated box must be the one its parameters give.
+/// A leaf that answers neither is refused, which is what keeps a wrongly chosen group from parsing
+/// into parts that look right and name nothing.
+fn instance(section: &[u8], at: usize, start: usize, end: usize, pool: &Pool) -> Result<Kind, ImportError> {
     let matrix_at = end.checked_sub(MATRIX_FROM_END).ok_or_else(|| malformed(at, "a type 6 node is too short"))?;
     if matrix_at < start {
         return Err(malformed(at, "a type 6 node's suffix begins before its payload"));
@@ -428,27 +461,47 @@ fn instance(section: &[u8], at: usize, start: usize, end: usize, blocks: &[super
         }
         *slot = value;
     }
-    let block = bytes::u32_at(section, matrix_at.saturating_add(180))
-        .ok_or_else(|| malformed(matrix_at.saturating_add(180), "an instance's block index is missing"))?;
-    // A leaf is proved by the prototype it names: the index must be one the pool holds, and the
-    // code beside it must be the one the pool computes for that block. Without this a group whose
-    // matrix was chosen wrongly parses into leaves that look right and name nothing — which is how a
-    // 7.4 tree produced prototype 268 out of a pool of 192.
-    let Some(held) = blocks.get(block as usize) else {
-        return Err(malformed(
-            matrix_at.saturating_add(180),
-            format!("an instance names prototype {block} and the geometry holds {}", blocks.len()),
-        ));
-    };
-    let expected = 0x8000 | held.highest_id().saturating_add(1);
-    if code != expected {
-        return Err(malformed(
-            matrix_at.saturating_add(130),
-            format!("an instance writes code 0x{code:04x} for prototype {block}, which is 0x{expected:04x}"),
-        ));
-    }
+    let named = bytes::u32_at(section, matrix_at.saturating_add(180))
+        .ok_or_else(|| malformed(matrix_at.saturating_add(180), "an instance's prototype id is missing"))?;
     let part = Part::of(section.get(start.saturating_add(1)).copied().unwrap_or(0));
-    Ok(Kind::Instance { part, block, matrix, local_box, code })
+    let mut refusal = None;
+    for base in [named as usize, (named as usize).wrapping_sub(1)] {
+        let Some(prototype) = pool.prototypes.get(base) else { continue };
+        match *prototype {
+            Prototype::Block(index) => {
+                let Some(held) = pool.blocks.get(index) else { continue };
+                let expected = 0x8000 | held.highest_id().saturating_add(1);
+                if code != expected {
+                    refusal.get_or_insert(malformed(
+                        matrix_at.saturating_add(130),
+                        format!(
+                            "an instance writes code 0x{code:04x} for prototype {named}, which is 0x{expected:04x}"
+                        ),
+                    ));
+                    continue;
+                }
+                let block = u32::try_from(index)
+                    .map_err(|_| malformed(matrix_at.saturating_add(180), "a prototype index does not fit"))?;
+                return Ok(Kind::Instance { part, block, prototype: named, matrix, local_box, code });
+            }
+            shape @ (Prototype::Cylinder { .. } | Prototype::Cuboid { .. }) => {
+                if !shape.states(local_box) {
+                    refusal.get_or_insert(malformed(
+                        matrix_at.saturating_add(132),
+                        format!("an instance names prototype {named} and the box it states is not that solid's"),
+                    ));
+                    continue;
+                }
+                return Ok(Kind::Solid { part, prototype: named, shape, matrix, local_box });
+            }
+        }
+    }
+    Err(refusal.unwrap_or_else(|| {
+        malformed(
+            matrix_at.saturating_add(180),
+            format!("an instance names prototype {named} and the file holds {}", pool.prototypes.len()),
+        )
+    }))
 }
 
 /// A type-2 node: 25 bytes of prefix, then two world points.
@@ -502,31 +555,45 @@ fn group(
     end: usize,
     panel: bool,
     depth: usize,
-    blocks: &[super::Block],
+    pool: &Pool,
 ) -> Result<Kind, ImportError> {
     // A unit states where its own block ends, and the matrix follows it: that is a better place to
     // look than a scan, because a block that carries a matrix of its own — an attribute a newer
     // export writes — would otherwise be read as the node's placement.
     if let Some(matrix_at) = unit_matrix_at(section, start, end)
-        && let Ok(kind) = group_with(section, start, matrix_at, end, panel, depth, blocks)
+        && let Ok(kind) = group_with(section, start, matrix_at, end, panel, depth, pool)
     {
         return Ok(kind);
     }
-    let pattern = 1.0f64.to_le_bytes();
-    let mut cursor = start.saturating_add(120);
+    // The matrix is found by its own last row and proved by its children, at every offset the payload
+    // can hold it: a 7.4 group writes `0.9999999999999998` where a 7.6 group writes `1.0`, so the row
+    // is compared inside a tolerance and never by the bytes of one.
     let mut fault = None;
-    while let Some(found) = find(section, &pattern, cursor, end) {
-        cursor = found.saturating_add(1);
-        let Some(matrix_at) = found.checked_sub(120) else { continue };
-        if matrix_at < start {
+    let mut matrix_at = start;
+    while matrix_at.saturating_add(128) <= end {
+        if !last_row_is_affine(section, matrix_at) {
+            matrix_at = matrix_at.saturating_add(1);
             continue;
         }
-        match group_with(section, start, matrix_at, end, panel, depth, blocks) {
+        match group_with(section, start, matrix_at, end, panel, depth, pool) {
             Ok(kind) => return Ok(kind),
             Err(error) => fault = fault.or(Some(error)),
         }
+        matrix_at = matrix_at.saturating_add(1);
     }
     Err(fault.unwrap_or_else(|| malformed(start, "a group's matrix is not in its payload")))
+}
+
+/// Whether the four doubles at `at + 96` are the affine row of a world matrix, `[0, 0, 0, 1]`.
+fn last_row_is_affine(section: &[u8], at: usize) -> bool {
+    let Some(one) = bytes::f64_at(section, at.saturating_add(120)) else { return false };
+    if (one - 1.0).abs() > AFFINE_TOLERANCE {
+        return false;
+    }
+    [0usize, 8, 16].into_iter().all(|offset| {
+        bytes::f64_at(section, at.saturating_add(96).saturating_add(offset))
+            .is_some_and(|value| value.abs() <= AFFINE_TOLERANCE)
+    })
 }
 
 /// A group whose matrix is at `matrix_at`, proved by its children filling the node exactly.
@@ -537,7 +604,7 @@ fn group_with(
     end: usize,
     panel: bool,
     depth: usize,
-    blocks: &[super::Block],
+    pool: &Pool,
 ) -> Result<Kind, ImportError> {
     let matrix = matrix_at_offset(section, matrix_at)?;
     let count_at = matrix_at.saturating_add(GROUP_CHILDREN);
@@ -557,7 +624,7 @@ fn group_with(
     let mut children = Vec::with_capacity(count.min(MAX_NODES));
     let mut cursor = matrix_at.saturating_add(GROUP_CHILDREN_START);
     for _ in 0..count {
-        let (child, next) = read_node(section, cursor, depth.saturating_add(1), blocks)?;
+        let (child, next) = read_node(section, cursor, depth.saturating_add(1), pool)?;
         children.push(child);
         cursor = next;
     }
@@ -609,12 +676,6 @@ fn unit_of(section: &[u8], start: usize, matrix_at: usize) -> Option<Unit> {
     Some(Unit { kind, record, position, finish })
 }
 
-/// The next place `pattern` occurs in `section` between `from` and `to`.
-fn find(section: &[u8], pattern: &[u8; 8], from: usize, to: usize) -> Option<usize> {
-    let haystack = section.get(from..to)?;
-    haystack.windows(pattern.len()).position(|window| window == pattern).map(|at| at.saturating_add(from))
-}
-
 /// Walks one node, gathering its instances with the path that names them.
 fn walk(node: &Node, path: &[usize], into: &mut Vec<Placed>) {
     match &node.kind {
@@ -628,7 +689,7 @@ fn walk(node: &Node, path: &[usize], into: &mut Vec<Placed>) {
                 walk(child, &child_path, into);
             }
         }
-        Kind::Line { .. } | Kind::Opaque { .. } => {}
+        Kind::Line { .. } | Kind::Opaque { .. } | Kind::Solid { .. } => {}
     }
 }
 
@@ -638,7 +699,7 @@ fn collect_lines(node: &Node, into: &mut Vec<([f64; 3], [f64; 3])>) {
         Kind::Line { from, to } => into.push((*from, *to)),
         Kind::Opaque { .. } => {}
         Kind::Group { children, .. } => children.iter().for_each(|child| collect_lines(child, into)),
-        Kind::Instance { .. } => {}
+        Kind::Instance { .. } | Kind::Solid { .. } => {}
     }
 }
 
@@ -646,6 +707,7 @@ fn collect_lines(node: &Node, into: &mut Vec<([f64; 3], [f64; 3])>) {
 fn count(node: &Node, into: &mut Counts) {
     match &node.kind {
         Kind::Instance { .. } => into.instances = into.instances.saturating_add(1),
+        Kind::Solid { .. } => into.solids = into.solids.saturating_add(1),
         Kind::Line { .. } => into.lines = into.lines.saturating_add(1),
         Kind::Opaque { .. } => into.opaque = into.opaque.saturating_add(1),
         Kind::Group { panel, children, .. } => {
@@ -668,6 +730,116 @@ mod tests {
 
     const CABINET: &[u8] = include_bytes!("../../tests/fixtures/k3/214.k3");
 
+    /// A pool with no prototype: enough for the nodes a test builds by hand.
+    fn empty_pool() -> super::super::pool::Pool {
+        super::super::pool::Pool { span: 0..0, blocks: Vec::new(), prototypes: Vec::new() }
+    }
+
+    /// A block holding one record with a known id, so the code a leaf must state is known.
+    fn block_of(id: u16) -> super::super::pool::MeshRecord {
+        super::super::pool::MeshRecord {
+            start: 0,
+            end: 0,
+            id,
+            vertices: Vec::new(),
+            edges: Vec::new(),
+            sides: Vec::new(),
+            faces: Vec::new(),
+            contours: Vec::new(),
+        }
+    }
+
+    /// A type-6 leaf: a 25-byte prefix and the 184-byte suffix the file writes.
+    fn leaf(named: u32, code: u16, boxed: [f64; 6]) -> Vec<u8> {
+        let mut suffix = Vec::new();
+        let mut matrix = [0.0f64; 16];
+        matrix[0] = 1.0;
+        matrix[5] = 1.0;
+        matrix[10] = 1.0;
+        matrix[15] = 1.0;
+        for value in matrix {
+            suffix.extend_from_slice(&value.to_le_bytes());
+        }
+        suffix.extend_from_slice(&[0u8; 2]);
+        suffix.extend_from_slice(&code.to_le_bytes());
+        for value in boxed {
+            suffix.extend_from_slice(&value.to_le_bytes());
+        }
+        suffix.extend_from_slice(&named.to_le_bytes());
+        let mut payload = vec![0u8; 25];
+        payload.extend_from_slice(&suffix);
+        let mut node = Vec::new();
+        node.extend_from_slice(&6u16.to_le_bytes());
+        node.extend_from_slice(&u32::try_from(payload.len()).expect("a short node").to_le_bytes());
+        node.extend_from_slice(&payload);
+        node
+    }
+
+    #[test]
+    fn a_group_matrix_before_the_old_cursor_is_found_and_read_to_a_tolerance() {
+        // A 7.4 group writes its matrix 31 bytes into the payload and its last row as
+        // 0.9999999999999998. A search for the bytes of 1.0 from 120 bytes in finds neither, which
+        // is how the tree of a 7.4 project was once read as a catalogue of element records.
+        let mut payload = vec![0u8; 31];
+        let mut matrix = [0.0f64; 16];
+        matrix[0] = 1.0;
+        matrix[5] = 1.0;
+        matrix[10] = 1.0;
+        matrix[15] = 0.999_999_999_999_999_8;
+        matrix[3] = 10.0;
+        matrix[7] = 20.0;
+        matrix[11] = 30.0;
+        for value in matrix {
+            payload.extend_from_slice(&value.to_le_bytes());
+        }
+        payload.extend_from_slice(&[0u8; 48]);
+        payload.extend_from_slice(&1u32.to_le_bytes());
+        payload.extend_from_slice(&2u16.to_le_bytes());
+        payload.extend_from_slice(&73u32.to_le_bytes());
+        payload.extend_from_slice(&[0u8; 73]);
+        let mut node = Vec::new();
+        node.extend_from_slice(&7u16.to_le_bytes());
+        node.extend_from_slice(&u32::try_from(payload.len()).expect("a short node").to_le_bytes());
+        node.extend_from_slice(&payload);
+        let (read, end) = read_node(&node, 0, 0, &empty_pool()).expect("the group frames");
+        assert_eq!(end, node.len(), "the child ends where the group does");
+        assert!(matches!(read.kind, Kind::Group { .. }));
+    }
+
+    #[test]
+    fn a_leaf_resolves_the_prototype_whether_the_file_counts_from_zero_or_one() {
+        // 7.6 counts a project's prototypes from zero and 7.4.2295 from one, and no byte says which;
+        // the proof is the code the leaf states beside the id.
+        let pool = super::super::pool::Pool {
+            span: 0..0,
+            blocks: vec![super::super::pool::Block { meshes: vec![block_of(1)] }],
+            prototypes: vec![Prototype::Block(0)],
+        };
+        for named in [0u32, 1] {
+            let node = leaf(named, 0x8002, [0.0; 6]);
+            let (read, _) = read_node(&node, 0, 0, &pool).expect("the leaf names the block");
+            assert!(matches!(read.kind, Kind::Instance { block: 0, .. }), "id {named}");
+        }
+        let wrong = leaf(0, 0x8004, [0.0; 6]);
+        assert!(read_node(&wrong, 0, 0, &pool).is_err(), "a code the block does not compute is refused");
+    }
+
+    #[test]
+    fn a_prototype_stated_as_parameters_is_proved_by_the_box_the_leaf_states() {
+        // A cylinder states a radius and a height, and the leaf that places it states the solid's own
+        // box: `2r × 2r × h`. A box that is not that one is a refusal, not a wrong-sized cylinder.
+        let pool = super::super::pool::Pool {
+            span: 0..0,
+            blocks: Vec::new(),
+            prototypes: vec![Prototype::Cylinder { radius: 2.0, height: 30.0, sides: 24 }],
+        };
+        let node = leaf(0, 0, [-2.0, -2.0, 0.0, 2.0, 2.0, 30.0]);
+        let (read, _) = read_node(&node, 0, 0, &pool).expect("the solid is the box the leaf states");
+        assert!(matches!(read.kind, Kind::Solid { .. }));
+        let wrong = leaf(0, 0, [-1.0, -1.0, 0.0, 1.0, 1.0, 30.0]);
+        assert!(read_node(&wrong, 0, 0, &pool).is_err(), "another solid's box is refused");
+    }
+
     /// Every unit in a tree, in the order a walk meets them.
     fn units(node: &Node, into: &mut Vec<Unit>) {
         if let Kind::Group { unit, children, .. } = &node.kind {
@@ -684,7 +856,7 @@ mod tests {
         // on that sentence and not on a byte offset. A section of zeros frames no stream at all,
         // so the refusal is the fallback — and it still names the title.
         let section = [0u8; 96];
-        let error = read(&section, 0, "K3-Mebel 9.9.9999", &[]).expect_err("no tree frames");
+        let error = read(&section, 0, "K3-Mebel 9.9.9999", &empty_pool()).expect_err("no tree frames");
         let sentence = error.to_string();
         assert!(sentence.contains("scene nodes"), "the refusal says what was not found: {sentence}");
         assert!(sentence.contains("9.9.9999"), "and names the file's own title: {sentence}");
@@ -698,7 +870,7 @@ mod tests {
         section[8..12].copy_from_slice(&1u32.to_le_bytes());
         section[12..14].copy_from_slice(&6u16.to_le_bytes());
         section[14..18].copy_from_slice(&4096u32.to_le_bytes());
-        let error = read(&section, 0, "K3-Mebel 9.9.9999", &[]).expect_err("the node runs past the section");
+        let error = read(&section, 0, "K3-Mebel 9.9.9999", &empty_pool()).expect_err("the node runs past the section");
         let sentence = error.to_string();
         assert!(sentence.contains("the file's own title is «K3-Mebel 9.9.9999»"), "the title travels: {sentence}");
     }
@@ -758,7 +930,7 @@ mod tests {
         node.resize(node.len() + 48, 0); // the group's own box
         node.extend_from_slice(&0u32.to_le_bytes()); // no children
         assert_eq!(node.len(), 306, "the node ends where its matrix's child list would begin");
-        let (read, end) = read_node(&node, 0, 0, &[]).expect("a childless group is a group");
+        let (read, end) = read_node(&node, 0, 0, &empty_pool()).expect("a childless group is a group");
         assert_eq!(end, node.len(), "the node ends on its payload");
         match read.kind {
             Kind::Group { children, panel, .. } => {

@@ -40,16 +40,15 @@ the tag is a per-unit value whose meaning is unproven and a unit is proved by it
 fitting the prefix, the matrix at `25 + block` ending in `[0, 0, 0, 1]`, the children filling the
 node — rather than by a tag a build may spell otherwise (K16).
 
-**A 7.4.2295 project is a scene of the same grammar, and this build does not read it yet.** Measured
-on `72.k3` (6 942 097 B) on 2026-12-10: section 6 ends with `u32 43` and 43 roots whose declared
-sizes end exactly on the section (6 280 nodes, 2 982 type-6 leaves), every matrix is world with the
-translation in the fourth column, and the leaves stand inside section 2's box — a room of
-1750 × 2800 × 2752 mm. Its 2 860 `ElemName` values name plinths, screws, eccentrics and feet, and
-its 1 077 `ProtoParams` recipes carry cabinet and shelf parameters, so the file is a kitchen. Three
-reader assumptions are what stop it: a group's matrix is searched from `start + 120` while this
-build's group prefixes are 31–49 bytes, a pool's declared 64 blocks are a page and not the end of
-its chain (`72.k3` holds 353 blocks in eight chains), and a leaf's prototype id counts entries that
-carry no mesh (the 31-byte descriptors between the chains).
+**A 7.4.2295 project reads as a scene too.** Measured on `72.k3` (6 942 097 B, a kitchen) on
+2026-12-10: section 6 ends with `u32 43` and 43 roots whose declared sizes end exactly on the section
+— 6 280 nodes, 2 403 leaves drawn from a block, 579 from a parameter record and 2 218 guide lines —
+every matrix is world with the translation in the fourth column, and the parts stand in section 2's
+frame. Its 2 860 `ElemName` values name plinths, screws, eccentrics and feet, and its 1 077
+`ProtoParams` recipes carry cabinet and shelf parameters. Three things this build had assumed were
+what stopped it, and all three are now rules: a group's matrix may start 31 bytes into the payload,
+a pool's declared blocks are a page and the chain continues past it (353 blocks in eight chains),
+and a leaf's prototype id counts the parameter records between the chains as well (368 prototypes).
 
 `110.k3` (1 436 886 B) and `1517.k3` (71 453 B) are a different question: both are 7.4.2295 files
 with no geometry pool — `110.k3` holds chunks and recipes, `1517.k3` a 76-byte prefix, a `u32 1` and
@@ -178,20 +177,33 @@ sample yields 48 candidates.
 
 ## The geometry pool
 
-One continuous pool of prototype blocks lives in section 6:
+Section 6 holds the project's prototypes as chains of blocks:
 
 ```text
-u32 block_count
-repeat block_count times:
-    u16 separator (0)
-    u32 mesh_count
-    repeat mesh_count times:
-        MeshRecord
+chain = u16 separator (0), u32 mesh_count, repeat mesh_count times: MeshRecord
 ```
 
-Given the offset `p` of the first mesh of the pool: `block_count = u32(p - 10)`, the separator is at
-`p - 6`, the first block's count at `p - 4`. Between two blocks there are exactly six bytes;
-between two records of one block there are none.
+Between two blocks of a chain there are exactly six bytes — a zero and the next block's count —
+and between two records of one block there are none. A chain ends where a parameter record or the
+scene tree begins. A 7.6 file opens its geometry with a page header (`u32 block_count` before the
+first separator, which is the count of blocks in that page), and a 7.4 file may keep chaining blocks
+past it — `72.k3` states 64 and holds 119 in its first chain, 353 in eight chains altogether — so the
+chain is read to its end and the page's count is only where the chain is announced (K12).
+
+A **parameter record** states a prototype without a mesh, and it comes between two chains:
+
+```text
+u16 kind, u16 type, f64 a, f64 b, f64 c, bytes[3]  # (2, 27): a cylinder, 31 bytes
+u16 kind, u16 type, f64 a, f64 b, f64 c, bytes[6]  # (1, 30): a box, 34 bytes
+```
+
+`(2, 27)` is a cylinder of radius `a`, height `b` and `c` sides (`c` is 24 in each of `72.k3`'s 14
+records); `(1, 30)` is a box `a × b × c`. A leaf that places one states the solid's own box — the
+cylinder's `2a × 2a × b`, the box's `a × b × c` — which is how the parameters are proved. A record
+the reader cannot parse where a prototype is expected is a refusal.
+
+The prototypes are numbered in the file's own order, records included: `72.k3` has 368 of them, 353
+blocks and 15 parameter records. The leaf's `u32` names one of them.
 
 A mesh record:
 
@@ -255,15 +267,19 @@ A node's end is `start + 6 + payload_size`. The types this build knows:
 | 14 | a panel container | the same as type 7, with a longer unknown prefix |
 
 A type-6 suffix, counted from `node_end - 184`: the `f64[16]` world matrix (row-major), two unknown
-bytes, a `u16` block code, six `f64` of the block's local box, and a `u32` block index. The prefix in
+bytes, a `u16` block code, six `f64` of the block's local box, and a `u32` prototype id. The prefix in
 front of it is 25 to 67 bytes and varies, so the matrix is found from the end and never from the
 start. The block code equals `0x8000 | (highest block-local mesh id + 1)` and is a check, not a
-reference; the block index is the reference.
+reference; the prototype id is the reference. The id counts the file's prototype list, and the
+builds differ in where that list starts: 7.6 writes it from zero, `72.k3` from one, and nothing in
+the file says which — so both readings are tried and the code (or a solid's box) is the proof.
 
 A type-7 or type-14 node's children follow a matrix, a raw box and a `u32` child count at the fixed
-place from the matrix. The prefix before the matrix is not decoded: the reader finds a candidate by
-its last matrix row `[0, 0, 0, 1]`, checks that exactly `child_count` length-delimited nodes fill the
-rest of the node, and prefers the earliest candidate whose later ones are its own descendants.
+place from the matrix. The prefix before the matrix is not decoded, and it is 25 to 67 bytes long —
+a 7.4 group's can be 31. The reader therefore tries every offset of the payload as the matrix's
+start and keeps the candidate whose last row is `[0, 0, 0, 1]` within `1e-9` (a 7.4 file writes
+`0.9999999999999998`) and whose exactly `child_count` length-delimited children fill the rest of the
+node, preferring the earliest candidate whose later ones are its own descendants.
 
 Every matrix in the tree is **world**, leaves included: a leaf's matrix alone reproduces section 2's
 box, and multiplying a parent's matrix into a leaf breaks it. A group's child is therefore
@@ -295,9 +311,11 @@ cursor like any other. Refusing it would refuse a whole file over one record, an
 much that costs: the type-16 room is what makes its root stream frame, so without the rule the scan
 skipped the true tree and read a false candidate inside a product — one panel per product instead of
 the eighty-six boards the seven products hold. A type-6 node is read from its end — the fixed 184-byte
-suffix — and a group is read from its matrix, which is found by its last row `[0, 0, 0, 1]` and then
-proved by exactly `child_count` nodes filling the rest of the group. A node of a type this build does
-not know, and a group whose children do not reach its end, are refusals.
+suffix — and a group is read from its matrix, which is found by its last row within `1e-9` of
+`[0, 0, 0, 1]` and then proved by exactly `child_count` nodes filling the rest of the group. A node of
+a type this build does not know, and a group whose children do not reach its end, are refusals.
+Machining — the type 0 and type 8 nodes K3 nests under a board — is counted apart from a type nobody
+has decoded, because the shop asked for it and this build cannot place it yet.
 
 The box a leaf states beside its matrix is the *prototype's* box, not the part's: the hinge carries
 one that is seven millimetres wider than the plate it draws. So a world box is measured from the
@@ -507,7 +525,9 @@ the cube matches it exactly at 112, the hinge and the cabinet read 2548 and 6794
 ## What the fixtures hold
 
 The numbers below are the reader's expectations; a change in the reader that moves one of them is a
-defect, not a new baseline.
+defect, not a new baseline. `72.k3` (7.4.2295) is measured but not a fixture — 6.9 MB is too much to
+carry in the tree — so its numbers live in §Versions and the rules it proved are tested on the
+fixtures and on sections built by hand.
 
 | | `215.k3` | `Накладная.k3` | `214.k3` | `1.k3` | `1-74.k3` |
 |---|---:|---:|---:|---:|---:|
