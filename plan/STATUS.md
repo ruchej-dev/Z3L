@@ -1,6 +1,6 @@
 # Status
 
-STATE: milestone=M7 phase=T task=K19 state=idle base=f5534a2 updated=2026-12-10
+STATE: milestone=M7 phase=T task=K18 state=idle base=f0be403 updated=2026-12-10
 STREAMS: agent=J catalog=O prototypes=Q render=Y,L
 
 Read this file first; the two commands print the state and one task, `AGENTS.md` §1.1 orders a broken plan.
@@ -44,11 +44,14 @@ bores and the panels the axis crosses (K10, ADR 0272). A fastener drills through
 model: the placed instance composes the part document's segment into the scene, and the placement's
 own switch turns the drilling off without deleting the line, which the instance card lists either
 way (O39, ADR 0272).
+A document lookup is a hash and a short walk down the branch instead of a scan of the tree, so a
+selection of thousands costs the frame its own size and not the document's: 7 868 selected
+nodes cost 10 ms where they cost 745 (K19, `docs/performance.md` §1.2).
 
 ## Next
 
-K19 is next: a selection of thousands costs a frame, and the document is walked to find one node;
-K23 waits on the element table for the same-band ties K20 left.
+K18 is next: a K3 import creates a kitchen in the time the file deserves, and only the fastening
+resolve is left of the per-command walk.
 
 ## Index
 

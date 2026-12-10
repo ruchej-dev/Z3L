@@ -727,13 +727,6 @@ module size, layer arrows and duplicated knowledge, `[plan]` the plan tool and i
   writes the table in the interface, so the import picks a band by the board's thickness instead. The
   owner's shape for closing it is a mapping table shown at import time — K3 material on the left, our
   record on the right — written from the same card, not only by hand. (K11)
-- `[perf]` A command that writes in the tree pays for the whole tree: `Project` nests its nodes, so
-  finding a parent (`is_container` and then `find_container_mut` for one insertion) and finding a
-  node's class rule are walks of every node. Measured 2026-12-10: one `panel.create` costs 9 µs in a
-  five-node scene and 201 µs in the owner's 7 868-node kitchen, and 0.8 s of that import's 3.3 s is
-  these walks. What lands it: an id → parent index kept by every insert and remove, so a node is
-  found in a hash lookup and a short walk down, with the invariant that a node appears in the index
-  exactly when it is in the tree (K18, `docs/performance.md` §1.1).
 - `[perf]` The fastening resolve runs on every command and walks the whole document each time:
   `InstanceResolve::resolve` keys its stamp on `project.revision()`, which every command moves, so
   even a command that never reads the answer (all of them but one) pays for it — 0.6 s of the import
@@ -741,11 +734,3 @@ module size, layer arrows and duplicated knowledge, `[plan]` the plan tool and i
   answer asked for where it is read, so the walk happens for the one command that names an instance
   and not for the rest, or a stamp that moves only when a node carrying an instance changed (K18,
   `docs/performance.md` §1.1).
-- `[perf]` Every consumer of the selection asks the document per member, and a document lookup is a
-  walk of the tree, so a big selection costs the whole document on every frame: measured 2026-12-10 on
-  the owner's imported `72.z3l` (7 868 nodes), a frame is 5 ms with nothing selected, 13 ms at 1 000,
-  82 ms at 3 000 and 745 ms with all of them — quadratic in the selection. The viewport is 390 ms
-  (`gizmo_math::move_targets`, `scene_gizmo::paint` and the drilling filter's `is_under_any`), the
-  scene tree 190 ms and the ribbon with the status bar 176 ms. What lands it: the id → parent index
-  the `[perf]` entry above asks for, and each surface asking once where the answer is the same for
-  every member (K19, `plan/notes/K19.md`).

@@ -58,7 +58,7 @@ The plan gate does not check this file; a stale row is a defect the reader fixes
 | Panel outline trims | `crates/engine/src/panel_cmds/banding.rs` (`panel.edge_banding.*`, `panel.corner_banding.*`, `panel.ring_banding.*`, `panel.corner.*`, `panel.bow.*`) | whole file; what a panel stores on one outline edge or corner |
 | Panel machining commands | `crates/engine/src/panel_cmds/machining.rs` (`panel.machining.*`) | whole file; add, update, remove and reorder the anchored records |
 | Model panel | `crates/model/src/panel/` (`Panel`, `geometry.rs`, `banding.rs`, `machining.rs`, `contour.rs`) | whole files |
-| Model project | `crates/model/src/project/mod.rs` (`Project`, ids, revision, `scan_tree`) | whole file |
+| Model project | `crates/model/src/project/mod.rs` (`Project`, ids, revision, `scan_tree`, `attach`, `detach`, `index_hanging`), `crates/model/src/tree.rs` (`Parents`, `Chain`, `chain`, `node_at`, `container_at`, `find_node_mut`) | whole file |
 | Project envelope | `crates/model/src/project/wire.rs` (`ProjectWire`, `TryFrom`, `Project::from_value`, `check_schema`, `SCHEMA_FIELD`) | whole file; the schema number is read from the value before the tree is typed, so a body from another build answers with its version and not with the field that moved (ADR 0096) |
 | Project commands | `crates/model/src/project/{panel,object,node,camera_light,property}_cmds.rs` | whole files |
 | Project queries and errors | `crates/model/src/project/query.rs`, `crates/model/src/project/error.rs` | whole files |
