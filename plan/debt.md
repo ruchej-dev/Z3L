@@ -677,13 +677,25 @@ module size, layer arrows and duplicated knowledge, `[plan]` the plan tool and i
   `Editor`, a highlight of that end under the hand and one `panel.machining.update` on the click
   (O14).
 
-- [scene] A K3 project saved with a catalogue export is read as the wrong stream; measured
-  2026-12-05 and filed as K14 rather than left accepted: `1.k3` (7.6.1289, 788 762 B) returns six
-  roots with twelve bodies and no unit, while the file's own roots end at 507 033 and seven product
-  units of 25-39 KB follow them to the section end. A group may also declare no children — a unit
-  that is its own whole part — which the reader now reads instead of skipping its matrix. Also
-  measured: `110.k3` (7.6, 1.4 MB) is refused by the pool locator at byte 0, "a pool needs ten
-  bytes before its first record", so its pool is framed differently from the samples' (K12).
+- [scene] A K3-Mebel project whose geometry is not in the file is refused, and rightly so, but the
+  door is not explained: `110.k3` (7.4.2295, 1 436 886 B) holds chunks and recipes and no mesh
+  record, and `1517.k3` (71 453 B) one 209-byte leaf and no pool — they are product documents whose
+  geometry lives beside them, and `File › Import` makes a scene. Whether such a file is read as a
+  catalogue (the `crates/catalog` door) or refused with a sentence that says it is not a scene is
+  the owner's (K12).
+- [scene] A 7.4 K3 project's boards whose unit states a position but whose blank is not a panel
+  container stay containers rather than panels: `72.k3` has 22 of 159, and their geometry is drawn
+  as the body the file's own block holds, so nothing is lost but the outline is not editable. Which
+  of the two is the rule that build writes — a blank block, or a panel container this build did not
+  read — is not measured (K12).
+- [scene] A multi-product K3 project's parts overhang section 2's box: `72.k3` states
+  1750 × 2800 × 2752 and its bodies run to 2865 wide and 3472 high (a panel and a profile that hang
+  outside the room), so "the world box is the box section 2 states" holds for a one-product file and
+  not for this one (K12).
+- [scene] A K3 project's milling is counted and not carried: the `Frezerovka` chunk (30 records in
+  `72.k3`) is the toolpath a board is cut with, and a panel has an outline and holes, not a pass;
+  machining nodes (type 0 and 8) are counted the same way (`Skipped::machining`, `Skipped::milling`)
+  (K12).
 - `[scene]` A K3 board's blind machining is not carried: a ring on one cap alone is counted
   (`Skipped::bores`) and nothing is drilled, because our panel derives a hole from a `Drilling`
   object and the file's cup bore names no fastener this build writes. A through hole is carried as a

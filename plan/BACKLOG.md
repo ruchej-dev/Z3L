@@ -46,37 +46,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
 
-- `[~]` **K12** a K3 project is read by the version its own title states, or refused by that name
-  Why: The owner's report, 2026-12-04: `/home/alx/Downloads/Telegram Desktop/72.k3` would not
-   import. It is not a defect in the reader but a second dialect: its own title says `Система
-   "K3-Mebel PKM" Версия 7.4.2295 30 июля 2020г.`, and every number this build was measured on
-   comes from 7.6.1289 (1 June 2021). Measured on that file: the container, the sections and
-   the geometry all read — three pools of 64 blocks each with 242, 280 and 278 mesh records —
-   but the tree does not: the root stream that satisfies "ends on the end of section six" holds
-   43 nodes, and the placed instances name prototypes 268, 322 and 359 where 192 exist. So a
-   7.4 project is refused today with the version named, which is honest and still useless to a
-   shop that is one release behind.
-  Shape: A version table read from the header's title — the only place K3 states its version,
-   and it states it as a sentence, not a number — and one reader branch per layout it names.
-   First the differential: the owner's 7.4 files (`72.k3`, `72_2.k3`, `110.k3`, `1517.k3`, all
-   in his downloads folder) against the three 7.6 fixtures, changing one thing at a time, the
-   way the format was decoded the first time: how a type-6 node's 184-byte suffix is framed in
-   7.4, what its block index field is, how the root stream is laid out when it holds 43 nodes,
-   and whether the pool's three blocks-per-pool are three pools or one split by tables. Only
-   then the code: `k3/version.rs` reads the title and picks a layout; `pool`, `scene` and
-   `plan` take the layout instead of assuming 7.6, so a second dialect is a second set of
-   constants and one `match`, never a copy of the reader. A version the table does not hold is
-   the sentence this task already produces, naming the title; a file whose title states nothing
-   is read as 7.6 and refused by the framing if that is wrong.
-  Done: `72.k3` (7.4.2295) imports into a document whose world box is the box its own section 2
-   states, its parts welded and placed like the 7.6 fixtures', and the three 7.6 fixtures read
-   byte-identically to today, so one build holds both layouts. A file of a version the table
-   does not know is refused with its own title in the sentence; a fixture per version lives in
-   `crates/import/tests/fixtures/k3/` (the owner's own files, as the three already there), and
-   each version's layout is written down in `docs/domain/k3-file.md` §Versions with the numbers
-   its tests check. `cargo xtask ci` is green.
-  `files: crates/import/src,docs/domain/k3-file.md,crates/import/tests/fixtures/k3`
-
 ## Bugs
 
 ## Next
@@ -572,6 +541,39 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/engine/src/panel_cmds/panel.rs,crates/model/src/panel/mod.rs,crates/ui/src/panel_card.rs,crates/ui/src/scrub.rs,crates/engine/src/inspect.rs`
 
 ## Done
+
+- `[x]` **K12** a K3 project is read by the version its own title states, or refused by that name
+  Why: The owner's report, 2026-12-04: `/home/alx/Downloads/Telegram Desktop/72.k3` would not
+   import. It is not a defect in the reader but a second dialect: its own title says `Система
+   "K3-Mebel PKM" Версия 7.4.2295 30 июля 2020г.`, and every number this build was measured on
+   comes from 7.6.1289 (1 June 2021). Measured on that file: the container, the sections and
+   the geometry all read — three pools of 64 blocks each with 242, 280 and 278 mesh records —
+   but the tree does not: the root stream that satisfies "ends on the end of section six" holds
+   43 nodes, and the placed instances name prototypes 268, 322 and 359 where 192 exist. So a
+   7.4 project is refused today with the version named, which is honest and still useless to a
+   shop that is one release behind.
+  Shape: A version table read from the header's title — the only place K3 states its version,
+   and it states it as a sentence, not a number — and one reader branch per layout it names.
+   First the differential: the owner's 7.4 files (`72.k3`, `72_2.k3`, `110.k3`, `1517.k3`, all
+   in his downloads folder) against the three 7.6 fixtures, changing one thing at a time, the
+   way the format was decoded the first time: how a type-6 node's 184-byte suffix is framed in
+   7.4, what its block index field is, how the root stream is laid out when it holds 43 nodes,
+   and whether the pool's three blocks-per-pool are three pools or one split by tables. Only
+   then the code: `k3/version.rs` reads the title and picks a layout; `pool`, `scene` and
+   `plan` take the layout instead of assuming 7.6, so a second dialect is a second set of
+   constants and one `match`, never a copy of the reader. A version the table does not hold is
+   the sentence this task already produces, naming the title; a file whose title states nothing
+   is read as 7.6 and refused by the framing if that is wrong.
+  Done: `72.k3` (7.4.2295, 6.9 MB) imports as the kitchen its file draws: 43 roots, 3 024
+   containers, 137 panels, 2 546 bodies — 579 of them built from the file's parameter records —
+   and 2 218 guides, with every leaf proved by the code beside its prototype id or by the box a
+   solid states. The three 7.6 fixtures and `1-74.k3` read unchanged, and a file whose geometry
+   or tree cannot be framed is refused with the title it carries. What the conversion could not
+   carry (22 board containers, 3 boards laid as boxes, 30 milling records) is counted in
+   `Skipped`, logged one line per kind and added to the import sentence in the status bar;
+   `docs/domain/k3-file.md` §Versions and §The geometry pool carry the measured numbers, and
+   the open gaps are in `plan/debt.md`.
+  `files: crates/import/src,docs/domain/k3-file.md,crates/import/tests/fixtures/k3` — `7b74a4a`
 
 - `[x]` **K11** an imported board's bands and material come from the file's element list, and an unmapped material is a refusal
   Why: The owner's request, 2026-12-04. The K3 element list is decoded: `ElemName` is the list

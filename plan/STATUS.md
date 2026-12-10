@@ -1,6 +1,6 @@
 # Status
 
-STATE: milestone=M7 phase=T task=K12 state=doing base=cca1619 updated=2026-12-10
+STATE: milestone=M7 phase=T task=- state=idle base=7b74a4a updated=2026-12-10
 STREAMS: agent=J catalog=O prototypes=Q render=Y,L
 
 Read this file first; the two commands print the state and one task, `AGENTS.md` §1.1 orders a broken plan.
@@ -47,7 +47,8 @@ way (O39, ADR 0272).
 
 ## Next
 
-K12 is next: a K3 project is read by the version its own title states, or refused by that name
+Nothing is scheduled: K12 delivered; the plan is idle until the owner takes the next entry from ##
+Next
 
 ## Index
 
