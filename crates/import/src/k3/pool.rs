@@ -141,9 +141,11 @@ pub(crate) struct Pool {
 /// A mesh header is not self-identifying — a run of bytes can look like five plausible counts — so a
 /// candidate is only a pool when the whole run from it frames exactly, every count is spent exactly,
 /// every block-local id is unique, and every record's own topology walks. The first candidate that
-/// answers all of that wins; when none does, the sentence names where the walk stopped.
+/// answers all of that wins; when none does, the sentence names the fault of the walk that framed
+/// the most records, because a search that reports where its first candidate stopped reports byte
+/// zero of every file it refuses, and a candidate that framed no record is not evidence of a pool.
 pub(crate) fn locate(section: &[u8]) -> Result<Pool, ImportError> {
-    let mut first_fault: Option<ImportError> = None;
+    let mut deepest: Option<Fault> = None;
     let last = section.len().saturating_sub(HEADER);
     for start in 0..last {
         match walk(section, start) {
@@ -165,14 +167,26 @@ pub(crate) fn locate(section: &[u8]) -> Result<Pool, ImportError> {
                 }
                 return Ok(pool);
             }
-            Err(error) => {
-                if first_fault.is_none() {
-                    first_fault = Some(error);
+            Err(fault) => {
+                if deepest.as_ref().is_none_or(|best| fault.records > best.records) {
+                    deepest = Some(fault);
                 }
             }
         }
     }
-    Err(first_fault.unwrap_or_else(|| malformed(0, "section 6 holds no geometry pool")))
+    Err(match deepest {
+        Some(fault) if fault.records > 0 => fault.error,
+        _ => malformed(0, "section 6 holds no run of mesh records that frames from any offset"),
+    })
+}
+
+/// Why one candidate pool did not frame, and how many records it framed before it stopped.
+///
+/// The count is what tells a corrupt pool from a run of bytes that merely looks like one: only a
+/// walk that consumed a whole record is evidence that a pool begins where it started.
+struct Fault {
+    error: ImportError,
+    records: usize,
 }
 
 /// The first pool whose first record starts at or after `from`.
@@ -182,37 +196,50 @@ fn find_from(section: &[u8], from: usize) -> Option<Pool> {
 }
 
 /// Frames the pool whose first record starts at `start`.
-fn walk(section: &[u8], start: usize) -> Result<Pool, ImportError> {
+///
+/// The refusal carries how many records the walk framed, because a corrupt pool and a run of bytes
+/// that merely looks like one are told apart by that count and not by where the walk stopped.
+fn walk(section: &[u8], start: usize) -> Result<Pool, Fault> {
+    let mut records = 0usize;
+    let failed = |error: ImportError, records: usize| Fault { error, records };
     let pool_start = start
         .checked_sub(BLOCK_GAP + 4)
-        .ok_or_else(|| malformed(start, "a pool needs ten bytes before its first record"))?;
-    let block_count =
-        bytes::u32_at(section, pool_start).ok_or_else(|| malformed(pool_start, "the pool's block count is missing"))?;
+        .ok_or_else(|| failed(malformed(start, "a pool needs ten bytes before its first record"), records))?;
+    let block_count = bytes::u32_at(section, pool_start)
+        .ok_or_else(|| failed(malformed(pool_start, "the pool's block count is missing"), records))?;
     let Ok(block_count) = usize::try_from(block_count) else {
-        return Err(malformed(pool_start, "the pool's block count does not fit"));
+        return Err(failed(malformed(pool_start, "the pool's block count does not fit"), records));
     };
     if block_count == 0 || block_count > MAX_COUNT {
-        return Err(malformed(pool_start, format!("a pool of {block_count} blocks is not a pool")));
+        return Err(failed(malformed(pool_start, format!("a pool of {block_count} blocks is not a pool")), records));
     }
     let separator = bytes::u16_at(section, pool_start.saturating_add(4));
     if separator != Some(0) {
-        return Err(malformed(pool_start.saturating_add(4), "the separator between records is not zero"));
+        return Err(failed(
+            malformed(pool_start.saturating_add(4), "the separator between records is not zero"),
+            records,
+        ));
     }
     let mut blocks = Vec::with_capacity(block_count);
     let mut at = start;
-    let mut count = u32_at(section, pool_start.saturating_add(6))?;
+    let mut count = u32_at(section, pool_start.saturating_add(6)).map_err(|error| failed(error, records))?;
     for block_index in 0..block_count {
         if block_index > 0 {
             // The gap belongs to the block that follows it: a zero and its own count.
             let separator_at = at;
             if bytes::u16_at(section, separator_at) != Some(0) {
-                return Err(malformed(separator_at, format!("block {block_index} is not separated by a zero")));
+                return Err(failed(
+                    malformed(separator_at, format!("block {block_index} is not separated by a zero")),
+                    records,
+                ));
             }
             at = separator_at.saturating_add(2);
-            count = bytes::u32_at(section, at).ok_or_else(|| malformed(at, "a block's mesh count is missing"))?;
+            count = bytes::u32_at(section, at)
+                .ok_or_else(|| failed(malformed(at, "a block's mesh count is missing"), records))?;
             at = at.saturating_add(4);
         }
-        let block = read_block(section, at, count, block_index)?;
+        let block =
+            read_block(section, at, count, block_index, &mut records).map_err(|error| failed(error, records))?;
         at = block.end;
         blocks.push(block.block);
     }
@@ -225,8 +252,14 @@ struct Framed {
     end: usize,
 }
 
-/// Reads a block's records from `at`.
-fn read_block(section: &[u8], at: usize, count: u32, block_index: usize) -> Result<Framed, ImportError> {
+/// Reads a block's records from `at`, adding the records it framed to `framed`.
+fn read_block(
+    section: &[u8],
+    at: usize,
+    count: u32,
+    block_index: usize,
+    framed: &mut usize,
+) -> Result<Framed, ImportError> {
     let Ok(count) = usize::try_from(count) else {
         return Err(malformed(at, "a block's mesh count does not fit"));
     };
@@ -238,6 +271,7 @@ fn read_block(section: &[u8], at: usize, count: u32, block_index: usize) -> Resu
     let mut cursor = at;
     for _ in 0..count {
         let record = read_record(section, cursor)?;
+        *framed = framed.saturating_add(1);
         if !ids.insert(record.id) {
             return Err(malformed(record.start, format!("block {block_index} reuses the mesh id {}", record.id)));
         }
@@ -427,50 +461,42 @@ fn i16_at(section: &[u8], at: usize) -> Result<i16, ImportError> {
 fn u32_at(section: &[u8], at: usize) -> Result<u32, ImportError> {
     bytes::u32_at(section, at).ok_or_else(|| malformed(at, "the record ends inside a count"))
 }
-#[test]
-fn probe_after_three_pools() {
-    #![allow(clippy::print_stdout)]
-    let Ok(bytes) = std::fs::read("/home/alx/Downloads/Telegram Desktop/72.k3") else { return };
-    let container = crate::k3::container::Container::read(&bytes).expect("container");
-    let scene = container.scene().expect("scene");
-    let from = 2_458_653usize;
-    let mut found = 0usize;
-    let mut reasons: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
-    for at in from..scene.len().saturating_sub(24) {
-        let Some(blocks) = crate::k3::bytes::u32_at(scene, at) else { continue };
-        if blocks == 0 || blocks > 4096 || crate::k3::bytes::u16_at(scene, at + 4) != Some(0) {
-            continue;
-        }
-        let Some(count) = crate::k3::bytes::u32_at(scene, at + 6) else { continue };
-        if count == 0 || count > 20_000 {
-            continue;
-        }
-        let start = at + 10;
-        let Some(code) = crate::k3::bytes::u16_at(scene, start + 8) else { continue };
-        if code & 0x8000 == 0 {
-            continue;
-        }
-        match walk(scene, start) {
-            Ok(pool) => {
-                let meshes: usize = pool.blocks.iter().map(|block| block.meshes.len()).sum();
-                println!(
-                    "pool at {at}: {}..{} blocks {} meshes {}",
-                    pool.span.start,
-                    pool.span.end,
-                    pool.blocks.len(),
-                    meshes
-                );
-                found += 1;
-            }
-            Err(error) => {
-                let text = error.to_string();
-                let text = text.split(':').next_back().unwrap_or(&text).trim().to_owned();
-                *reasons.entry(text).or_default() += 1;
-            }
-        }
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::expect_used)]
+
+    use super::*;
+
+    #[test]
+    fn a_section_with_no_pool_says_so_and_not_where_byte_zero_is() {
+        // Every candidate before the tenth byte fails on the ten bytes a pool needs, so a search
+        // that reports its first fault names byte zero of every file it refuses. When no walk gets
+        // anywhere, the sentence is about the section and not about a byte.
+        let section = [0u8; 96];
+        let error = locate(&section).expect_err("no pool frames");
+        assert!(error.to_string().contains("no run of mesh records"), "the refusal describes the section: {error}");
     }
-    println!("pools after the third: {found}");
-    for (reason, count) in reasons.iter().take(8) {
-        println!("  {count} x {reason}");
+
+    #[test]
+    fn the_fault_a_search_reports_is_the_one_that_framed_the_most_records() {
+        // The cabinet's own pool with one byte broken in its last record: the walk from the pool's
+        // start frames every record before that one, and a stray candidate frames none. The
+        // sentence must name the broken record and not the first byte the search happened to try.
+        const CABINET: &[u8] = include_bytes!("../../tests/fixtures/k3/214.k3");
+        let container = crate::k3::container::Container::read(CABINET).expect("the cabinet's container");
+        let section = container.scene().expect("section six");
+        let pool = locate(section).expect("the cabinet's pool");
+        let record = pool.blocks.last().and_then(|block| block.records().last()).expect("a record");
+        let mut broken = section.to_vec();
+        // A record's reserved word must be zero, so one byte breaks this record and nothing before it.
+        broken[record.start + 10] = 1;
+        let error = locate(&broken).expect_err("the record no longer frames");
+        let sentence = error.to_string();
+        assert!(sentence.contains("reserved word"), "the refusal names the broken record: {sentence}");
+        assert!(
+            sentence.contains(&record.start.saturating_add(10).to_string()),
+            "at the record's own byte: {sentence}"
+        );
     }
 }

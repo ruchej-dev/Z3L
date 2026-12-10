@@ -24,30 +24,36 @@ map. Those are counted and refused rather than guessed.
 A K3 file states its version in exactly one place: the title sentence in the header, in CP1251, as
 `sentence … Версия 7.6.1289 1 июня 2021г.`. The header's version byte is not it — every sample
 carries `01`. The numbers in this document, and every test behind them, were measured on
-**7.6.1289 (1 June 2021)**.
+**7.6.1289 (1 June 2021)** and against one small scene of **7.4.1659 (1 November 2018)**.
 
-A file from another version is a different dialect, and the difference is not cosmetic. Measured on
-a 7.4.2295 project (July 2020): the container, the eight sections and the geometry all read — three
-prototype pools of 64 blocks each — but the scene tree does not. The root stream that satisfies "the
-nodes end on the end of section six" holds 43 nodes instead of one, and the placed instances name
-prototypes 268, 322 and 359 where the pools hold 192. So that 7.4 project is **refused today**, and
-the refusal names the title the file carries rather than a byte offset that means nothing to the
-person holding it (K12).
+**A build is not a dialect.** Measured on that 7.4 scene (`1-74.k3`, 230 674 B): the container, the
+eight sections, the pool (6 blocks, 79 records), the element list and the scene tree all read by the
+same rules as 7.6 — one root, an upright and a shelf as type-7 units over type-14 panels, and a
+unit-66 carcass carrying its skeleton. So the reader has one set of rules and no layout table; what
+one build spells differently is a unit's four-byte tag, not the grammar.
 
-A build is not a dialect, though. Measured on a small 7.4 scene (`1-74.k3`, build 7.4.1659, 1
-November 2018, 230 674 B): the container, the eight sections, the pool (6 blocks, 79 records), the
-element list and the scene tree all read by the same rules as 7.6 — one root, an upright and a shelf
-as type-7 units over type-14 panels, and a unit-66 carcass carrying its skeleton. Its board units open
-with `00 01 00 00` where every 7.6 sample opens with `ff f2 ff 00`, and the header behind the four
-bytes is identical (`+23` block, `+25` kind, `+27` record, `+31` position, `+35` finish). The four
-bytes are **not** a version constant: one 7.4.2295 file holds `ff f2 ff 00`, `00 01 00 00` and
-`ff 18 ff 00` for the same kinds, and another holds only `ff f2 ff 00`. So they are a per-unit tag
-whose meaning is unproven, and a unit is proved by its block — `+23` fitting the prefix, the matrix
-at `25 + block` ending in `[0, 0, 0, 1]`, the children filling the node — rather than by a tag a
-build may spell otherwise (K16).
+That tag is **not** a version constant either. A 7.4 scene's board units open with `00 01 00 00`
+where every 7.6 sample opens with `ff f2 ff 00`, and the header behind the four bytes is identical
+(`+23` block, `+25` kind, `+27` record, `+31` position, `+35` finish). One 7.4.2295 file holds
+`ff f2 ff 00`, `00 01 00 00` and `ff 18 ff 00` for the same kinds, another only `ff f2 ff 00`. So
+the tag is a per-unit value whose meaning is unproven and a unit is proved by its block — `+23`
+fitting the prefix, the matrix at `25 + block` ending in `[0, 0, 0, 1]`, the children filling the
+node — rather than by a tag a build may spell otherwise (K16).
 
-Reading a second dialect means a layout table keyed by the version the title states, and one set of
-constants per layout — never a second copy of the reader.
+**A file whose tree is not a scene is refused by its own title.** The three 7.4.2295 files measured
+on 2026-12-10 are not scenes: `72.k3` (6 942 097 B) and `72_2.k3` (7 374 020 B) carry a catalogue —
+three pools of 64 blocks, 2 860 `ElemName` values, 1 077 `ProtoParams` recipes and, after the pools,
+4.3 MB of element definitions with their toolpaths — and the only run of nodes whose declared sizes
+end exactly on section six is a table of 43 element records, which is not a tree either (one of them
+nests a group with no matrix); `110.k3` (1 436 886 B) holds chunks and no geometry pool at all, and
+`1517.k3` (71 453 B) holds a 76-byte prefix and one 209-byte type-6 leaf that ends exactly on the
+section end, with no pool either. So a product or a catalogue export of a 7.4 build is a different
+*document*, not a second byte layout, and `File › Import` — which makes a scene — refuses it: the
+sentence names where the reader stopped and the title the file itself carries, never a version this
+build does not read.
+
+Reading such a file as a catalogue (its element names, recipes and models) is a different door than
+importing a scene; the decision is the owner's (K12, `plan/questions.md`).
 
 ## Container
 

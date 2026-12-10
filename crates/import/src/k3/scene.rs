@@ -340,35 +340,31 @@ pub(crate) fn read(section: &[u8], from: usize, title: &str, blocks: &[super::Bl
             Err(error) => first = first.or(Some(error)),
         }
     }
-    Err(first.map_or_else(|| other_version(from, title), |error| named(error, title)))
+    Err(first.map_or_else(|| no_tree(from, title), |error| named(error, title)))
 }
 
 /// The same refusal with the file's own title on the end of it.
 ///
-/// A tree that cannot be proved is either a wrong candidate or another version, and the person
-/// holding the file can only act on the second — so the title travels with the sentence.
-fn named(error: ImportError, title: &str) -> ImportError {
+/// A tree that cannot be proved is either a wrong candidate or a stream that is not a scene at all,
+/// and the person holding the file can only act on what the file says it is — so the title, the one
+/// place K3 writes its own sentence, travels with the refusal wherever the reader stopped.
+pub(crate) fn named(error: ImportError, title: &str) -> ImportError {
     match error {
-        ImportError::K3 { offset, reason } if !reason.contains("7.6") => ImportError::K3 {
-            offset,
-            reason: format!("{reason} (this build reads the 7.6 layout; the file's own title is «{title}»)"),
-        },
+        ImportError::K3 { offset, reason } if !title.is_empty() && !reason.contains(title) => {
+            ImportError::K3 { offset, reason: format!("{reason} (the file's own title is «{title}»)") }
+        }
         other => other,
     }
 }
 
-/// The sentence a file of another version gets: the title it carries, named, and what a reader can
-/// do about it.
+/// The sentence a file whose tree cannot be found gets.
 ///
-/// K3 writes its own version into the title and nothing else states it. The three fixtures this
-/// build was measured on are 7.6.1289; a project from another version frames its tree differently,
-/// and reading it as 7.6 turns into a byte offset that means nothing to the person holding the file.
-pub(crate) fn other_version(offset: usize, title: &str) -> ImportError {
+/// K3 writes its own version into the title and nothing else states it, so the sentence names the
+/// title rather than a byte offset that means nothing to the person holding the file.
+pub(crate) fn no_tree(offset: usize, title: &str) -> ImportError {
     malformed(
         offset,
-        format!(
-            "this build reads the 7.6 layout of a K3 project and cannot find the scene tree of this one; the file's own title is «{title}»"
-        ),
+        format!("no run of scene nodes in section 6 accounts for the whole section; the file's own title is «{title}»"),
     )
 }
 
@@ -680,6 +676,31 @@ mod tests {
                 units(child, into);
             }
         }
+    }
+
+    #[test]
+    fn a_section_with_no_scene_tree_is_refused_by_the_file_title() {
+        // The title is the only place K3 states what the file is, and a person holding it can act
+        // on that sentence and not on a byte offset. A section of zeros frames no stream at all,
+        // so the refusal is the fallback — and it still names the title.
+        let section = [0u8; 96];
+        let error = read(&section, 0, "K3-Mebel 9.9.9999", &[]).expect_err("no tree frames");
+        let sentence = error.to_string();
+        assert!(sentence.contains("scene nodes"), "the refusal says what was not found: {sentence}");
+        assert!(sentence.contains("9.9.9999"), "and names the file's own title: {sentence}");
+    }
+
+    #[test]
+    fn a_tree_that_stops_part_way_keeps_the_title_in_its_sentence() {
+        // A count the scan believes and nodes that run past the section: the reader stops inside a
+        // node, and the sentence carries both the byte and the file's own sentence.
+        let mut section = vec![0u8; 96];
+        section[8..12].copy_from_slice(&1u32.to_le_bytes());
+        section[12..14].copy_from_slice(&6u16.to_le_bytes());
+        section[14..18].copy_from_slice(&4096u32.to_le_bytes());
+        let error = read(&section, 0, "K3-Mebel 9.9.9999", &[]).expect_err("the node runs past the section");
+        let sentence = error.to_string();
+        assert!(sentence.contains("the file's own title is «K3-Mebel 9.9.9999»"), "the title travels: {sentence}");
     }
 
     #[test]

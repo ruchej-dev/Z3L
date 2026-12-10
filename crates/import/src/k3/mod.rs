@@ -148,7 +148,9 @@ pub fn read(bytes: &[u8]) -> Result<Project, ImportError> {
     }
     let container = container::Container::read(bytes)?;
     let scene = container.scene()?;
-    let pool = pool::locate(scene)?;
+    // Every refusal past the container names the file's own title: it is the only sentence K3
+    // writes that says what the file is, and a person holding it can act on that and not on a byte.
+    let pool = pool::locate(scene).map_err(|error| scene::named(error, container.title()))?;
     let elements = element::read(scene);
     let tree = scene::read(scene, pool.span.end, container.title(), &pool.blocks)?;
     Ok(Project {
@@ -184,28 +186,54 @@ mod tests {
     const SMALL_74: &[u8] = include_bytes!("../../tests/fixtures/k3/1-74.k3");
 
     #[test]
-    fn a_file_from_another_version_is_refused_by_its_own_title() {
-        // The reader was measured on 7.6.1289. A project from another version frames its tree
-        // differently, so the refusal has to be the version the file states and not a byte offset:
-        // the fixtures all carry a title, and a file of a version this build does not know is read
-        // by nobody's guess.
-        let bytes = std::fs::read("/home/alx/Downloads/Telegram Desktop/72.k3");
-        let Ok(bytes) = bytes else {
-            // The sample lives on the owner's machine and not in the tree; the test still proves
-            // the sentence for a file whose title says another version.
-            return;
-        };
-        let sentence = match read(&bytes) {
-            Err(error) => error.to_string(),
-            Ok(project) => match project.plan() {
-                // The container and the pools of this file read; its tree does not, and a leaf that
-                // names a prototype the geometry does not hold is where another version shows.
-                Ok(_) => panic!("7.4 is not the layout this build reads"),
-                Err(error) => error.to_string(),
-            },
-        };
-        assert!(sentence.contains("7.4.2295"), "the refusal names the file's version: {sentence}");
-        assert!(sentence.contains("7.6"), "and the layout this build reads: {sentence}");
+    fn a_project_of_another_layout_is_refused_by_the_title_it_carries() {
+        // The title is the only place K3 states its own version, and that sentence is what a person
+        // holding the file can act on. Here the container is a real one of this build's shape —
+        // header, section table, box — whose section six holds no geometry at all, so the refusal
+        // comes from the pool and still carries the title.
+        let title = "K3-Mebel PKM Versiya 9.9.9999 1 yanvarya 2030g.";
+        let bytes = container(title, &[0u8; 96]);
+        let sentence = read(&bytes).expect_err("no geometry pool").to_string();
+        assert!(sentence.contains(title), "the refusal names the file's own title: {sentence}");
+        assert!(sentence.contains("mesh records"), "and says what it could not find: {sentence}");
+    }
+
+    /// A K3 container of this build's shape, made by hand around a given title and section six.
+    fn container(title: &str, six: &[u8]) -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend_from_slice(b"\xca3Scene");
+        out.push(0xff);
+        out.push(0x01);
+        // The title is stated with its terminator inside the length.
+        let mut title_bytes = title.as_bytes().to_vec();
+        title_bytes.push(0);
+        out.push(u8::try_from(title_bytes.len()).expect("a short title"));
+        out.extend_from_slice(&title_bytes);
+        // The one header record is the section table: sixteen unknown bytes, a service word, and
+        // the eight (offset, length) pairs.
+        let table_at = out.len();
+        out.push(4);
+        out.push(80);
+        let world_at = table_at + 2 + 80 + 1;
+        let six_at = world_at + 48;
+        let mut table = vec![0u8; 16];
+        table.extend_from_slice(&0u32.to_le_bytes());
+        for index in 0..8usize {
+            let (offset, length) = match index {
+                2 => (world_at, 48usize),
+                6 => (six_at, six.len()),
+                _ => (0, 0),
+            };
+            table.extend_from_slice(&u32::try_from(offset).expect("a short file").to_le_bytes());
+            table.extend_from_slice(&u32::try_from(length).expect("a short section").to_le_bytes());
+        }
+        out.extend_from_slice(&table);
+        out.push(0);
+        for value in [0.0f64, 0.0, 0.0, 100.0, 100.0, 100.0] {
+            out.extend_from_slice(&value.to_le_bytes());
+        }
+        out.extend_from_slice(six);
+        out
     }
 
     #[test]
