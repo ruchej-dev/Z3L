@@ -1,14 +1,14 @@
 # Session
 
 ```text
-task: K19
-goal: a selection of thousands costs a frame, and the document is walked to find one node
+task: K20
+goal: a K3 node is named by the index the file states, not by a size match
 
 steps:
   [ ] starting the task
 
-now: orientation: the walk is crates/model/src/tree.rs (find_node/find_parent/find_container/find_panel_with_depth), called from Project::node/parent_of/container/panel/world_placement; no code changed yet
+now: the element list is one block per product, closed by the product's element; 17 of the 21 roots match a block by band-count multiset, and the owner's carcass matches 1303..1325 exactly
 blocked: nothing
-run: cargo xtask task K19
-resume: read crates/model/src/tree.rs and the Project struct, decide where the parent index lives without serialising derived data (AGENTS 4.2), then measure the frame with 7868 selected
+run: cargo xtask task K20
+resume: rewrite plan.rs: read the list as product blocks, take each root a block by band multiset, bind names by (position code, box, band count); tests for the carcass's five children, no board wearing a Группа name, and 36 «Стойка» against 36 code-11 boards
 ```
