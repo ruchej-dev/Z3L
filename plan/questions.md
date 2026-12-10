@@ -136,3 +136,14 @@ this file only when a task touches the question.
   segment node, the node's kind following from them, which makes the segment's own frame the axis and
   lets one node be a guide before it is a hole. Confirm which one carries the attributes a report
   reads.
+
+- What "importing a K3 project takes under a second" counts (K18). The owner's answer to the shape of
+  the fix is recorded and landed: an import is one planned edit, no copy per command, and a plan that
+  is refused never half lands. Measured after it: `72.k3` is 0.43 s of read and plan, 1.6 s of node
+  creation, and 1.7 s of `refresh`, which meshes the 7 868 new nodes before the picture appears.
+  The 1.6 s can be cut to about 0.5 s by the two `[perf]` entries K18 filed (the tree walk a command
+  makes, the per-command fastening resolve), but the 1.7 s of meshing is the frame's rebuild and
+  cannot be — it is the same work every edit pays, and making it cheaper or incremental is its own
+  item. Confirm that the import's number is read + plan + create, with the meshing left to the frame
+  (and said so in `docs/performance.md`), or that K18 is not done until the whole file, meshing
+  included, lands under a second.

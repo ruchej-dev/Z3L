@@ -7905,8 +7905,15 @@ mod import_tests {
         let Ok(path) = std::env::var("Z3L_K3") else { return };
         let mut kitchen = self::document();
         let started = Instant::now();
-        let made = kitchen.import_project(std::path::Path::new(&path)).expect("the kitchen imports");
-        println!("{path}: {made} nodes imported in {:?}", started.elapsed());
+        kitchen.start_import(std::path::Path::new(&path)).expect("the kitchen starts");
+        let read = started.elapsed();
+        let total = kitchen.import_progress().map(|(_, total)| total).unwrap_or(0);
+        let built = Instant::now();
+        while kitchen.import_running() {
+            kitchen.import_step().expect("the kitchen's steps");
+        }
+        let create = built.elapsed();
+        println!("{path}: {total} nodes, read+plan {read:?}, create {create:?}");
     }
 
     #[test]

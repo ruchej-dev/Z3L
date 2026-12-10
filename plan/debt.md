@@ -727,3 +727,17 @@ module size, layer arrows and duplicated knowledge, `[plan]` the plan tool and i
   writes the table in the interface, so the import picks a band by the board's thickness instead. The
   owner's shape for closing it is a mapping table shown at import time — K3 material on the left, our
   record on the right — written from the same card, not only by hand. (K11)
+- `[perf]` A command that writes in the tree pays for the whole tree: `Project` nests its nodes, so
+  finding a parent (`is_container` and then `find_container_mut` for one insertion) and finding a
+  node's class rule are walks of every node. Measured 2026-12-10: one `panel.create` costs 9 µs in a
+  five-node scene and 201 µs in the owner's 7 868-node kitchen, and 0.8 s of that import's 3.3 s is
+  these walks. What lands it: an id → parent index kept by every insert and remove, so a node is
+  found in a hash lookup and a short walk down, with the invariant that a node appears in the index
+  exactly when it is in the tree (K18, `docs/performance.md` §1.1).
+- `[perf]` The fastening resolve runs on every command and walks the whole document each time:
+  `InstanceResolve::resolve` keys its stamp on `project.revision()`, which every command moves, so
+  even a command that never reads the answer (all of them but one) pays for it — 0.6 s of the import
+  of `72.k3` (8 193 dispatches) and the same share of every batch and every drag. What lands it: the
+  answer asked for where it is read, so the walk happens for the one command that names an instance
+  and not for the rest, or a stamp that moves only when a node carrying an instance changed (K18,
+  `docs/performance.md` §1.1).

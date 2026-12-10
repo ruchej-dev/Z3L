@@ -38,6 +38,32 @@ turned 16 / 64 / 161 ms into 0.06 / 0.25 / 0.62 ms). Before X56 and X57 the same
 frame and runs the work on the next one, so the window answers input while a large scene builds
 (`app/src/document.rs`).
 
+### 1.1 An import
+
+Release build, 2026-12-10, one run each; probe `an_import_costs_the_nodes_and_not_the_document`
+(`app/src/document.rs`), which takes the owner's `72.k3` from `Z3L_K3` because the file lives outside
+the tree.
+
+| Phase | `1.k3` (287 nodes) | `72.k3` (7 868 nodes) |
+|---|---|---|
+| read + plan | 43 ms | 426–455 ms |
+| create the nodes | 130 ms → **93 ms** | 13.4 s → **3.3 s** |
+| the closing `refresh` (meshing) | 45 ms | 1.7 s |
+
+The creation phase was 1.7 ms per node and followed the size of the *scene*, not of the file: every
+command ran on a copy of the whole document, so an import is O(n²) and the copies were 10.0 s of the
+13.4 s. An import is now one *planned* edit — the file is read, the plan is what will be created, and
+the commands run on the document itself with one copy for the whole edit, which is the entry `undo`
+restores (`Session::planned_edit_scope`, K18). The cost of a node no longer follows the scene: five
+imports of the room into one document cost 104 → 107 ms where they cost 129 → 267 ms before.
+
+What the 3.3 s of `72.k3` still holds, measured with the same probe: `refresh` 1.7 s (the geometry of
+every imported node, which is the frame's rebuild and not the import's), and 1.4 s inside the commands
+— `InstanceResolve::resolve` re-walks the document on every dispatch because its stamp is the
+document revision (0.6 s), and a command that creates a node walks the tree to find its parent twice
+and once more for its class rule (0.8 s). A single `panel.create` costs 9 µs in a five-node scene and
+201 µs in the kitchen, which is that walk.
+
 ## 2. Memory layout and alignment
 
 ### 2.1 The four mechanisms, and what each is good for
@@ -145,11 +171,12 @@ walk inside `authored_lighting_with`, the per-panel `PanelEval` and `HoleInputs:
 `SipHash` lookups in `EvaluationCache`. This is the first thing to profile, because it is the cost
 the owner feels as "the editor thinks before it draws" on every drag.
 
-**History — a full document clone per command.** `Session` keeps `undo: Vec<Project>`, so one command
-copies the whole tree: 400 bytes per node plus every heap payload. A kitchen of 10 000 nodes is 4 MB
-per undo entry and a deep copy on each keystroke-sized edit. The fix is not alignment or padding: it
-is a delta entry, or boxing `Panel` out of the `Node` enum so a camera no longer costs a panel's
-width.
+**History — one document copy per edit, not per command.** A guarded edit (§1.1) still copies the
+document for every command, because that copy is what protects a refused command from the steps
+before it; an edit whose steps are planned copies it once. `Session` keeps `undo: Vec<Project>`, so
+the entry itself is still the whole tree: 400 bytes per node plus every heap payload, and a kitchen of
+10 000 nodes is 4 MB per undo entry. The fix is not alignment or padding: it is a delta entry, or
+boxing `Panel` out of the `Node` enum so a camera no longer costs a panel's width.
 
 **The tracer — GPU, laid out by hand, unmeasured in the small.** The BVH build on the CPU produces
 `Face` at 144 bytes and a 216-byte build item per triangle; the traversal is a compute shader over
@@ -174,17 +201,23 @@ own filter — at 16 samples a small image nearly is.
 
 ## 4. What to do next, in this order
 
-1. **Profile the rebuild walk** with the existing probe and name the per-node cost. This is the
+1. **Find a node without walking the tree** (a parent index in `Project`, kept by every insert and
+   remove): a command pays 96 µs for the tree it writes in at 7 868 nodes and 0.8 s of `72.k3`'s
+   import is that walk (§1.1).
+2. **Resolve the fastenings once per edit** instead of once per command: the stamp is the document
+   revision and a command moves it, so every dispatch re-walks the document for an answer one command
+   reads (0.6 s of the same import).
+3. **Profile the rebuild walk** with the existing probe and name the per-node cost. This is the
    highest-value unknown in the tree and the cheapest to answer.
-2. **Virtualise the scene tree rows** (9.5 ms → under 2 ms at 5 000 nodes) if a profile still shows
+4. **Virtualise the scene tree rows** (9.5 ms → under 2 ms at 5 000 nodes) if a profile still shows
    the chrome leading the frame.
-3. **A/B `GpuNode` 48 vs 64** on `z3l render` with a fixed seed and sample count, and keep the answer
+5. **A/B `GpuNode` 48 vs 64** on `z3l render` with a fixed seed and sample count, and keep the answer
    with the number.
-4. **Take the transform out of the vertex buffers**, which removes the last full-frame upload
+6. **Take the transform out of the vertex buffers**, which removes the last full-frame upload
    (~370 ms at 5 000 spheres).
-5. **Shrink the history entry** (delta, or `Box<Panel>`), so a large scene stops paying 400 bytes per
+7. **Shrink the history entry** (delta, or `Box<Panel>`), so a large scene stops paying 400 bytes per
    node per command.
-6. **Shrink `Face` / the BVH build item** if the tracer's build ever shows up in a profile.
+8. **Shrink `Face` / the BVH build item** if the tracer's build ever shows up in a profile.
 
 Each of these lands with its probe, its before/after number in `plan/debt.md`, and — when the decision
 is not reversible — an ADR. A change that only borrows a faster-looking shape without a number is not

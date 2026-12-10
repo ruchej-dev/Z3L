@@ -46,6 +46,24 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
 
+- `[~]` **K18** K18 a K3 import creates a kitchen in the time the file deserves
+  Why: Measured 2026-12-10 on the owner's 72.k3 (6.9 MB, 7 868 objects): the reader takes 171
+   ms and the conversion 433 ms, and creating the nodes takes 13.1 s in a release build — about
+   1.7 ms per node, which is a JSON round trip and a command dispatch each. The import now runs
+   a batch a frame so the window keeps drawing, but thirteen seconds of a person's time for one
+   file is the number to fix.
+  Shape: Measure one command first (mesh create, assembly create, panel create) and find what
+   dominates: the plan's mesh copied into JSON, the command's own write, the undo entry, or the
+   session's bookkeeping. Then take the biggest one: likely the mesh payload travels as JSON
+   arrays instead of bytes, and a batch of creates could reach the document through one command
+   rather than N. The number lands in docs/performance.md and in the plan's [perf] debt, with
+   the import's own timing kept in a test.
+  Done: Importing 72.k3 in a release build takes under a second on the owner's machine,
+   measured and written in docs/performance.md; the commands the import uses are the same ones
+   a person runs (no second path into the document); the cabinet import test and the app's test
+   suite pass.
+  `files: app/src/document.rs,crates/engine,docs/performance.md`
+
 ## Bugs
 
 ## Next
@@ -557,23 +575,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    is refused with a sentence that says it carries no geometry; the 7.6 fixtures, 1-74.k3 and
    72.k3 read as they do today; cargo xtask ci is green.
   `files: crates/import/src/k3,docs/domain/k3-file.md`
-- `[ ]` **K18** K18 a K3 import creates a kitchen in the time the file deserves
-  Why: Measured 2026-12-10 on the owner's 72.k3 (6.9 MB, 7 868 objects): the reader takes 171
-   ms and the conversion 433 ms, and creating the nodes takes 13.1 s in a release build — about
-   1.7 ms per node, which is a JSON round trip and a command dispatch each. The import now runs
-   a batch a frame so the window keeps drawing, but thirteen seconds of a person's time for one
-   file is the number to fix.
-  Shape: Measure one command first (mesh create, assembly create, panel create) and find what
-   dominates: the plan's mesh copied into JSON, the command's own write, the undo entry, or the
-   session's bookkeeping. Then take the biggest one: likely the mesh payload travels as JSON
-   arrays instead of bytes, and a batch of creates could reach the document through one command
-   rather than N. The number lands in docs/performance.md and in the plan's [perf] debt, with
-   the import's own timing kept in a test.
-  Done: Importing 72.k3 in a release build takes under a second on the owner's machine,
-   measured and written in docs/performance.md; the commands the import uses are the same ones
-   a person runs (no second path into the document); the cabinet import test and the app's test
-   suite pass.
-  `files: app/src/document.rs,crates/engine,docs/performance.md`
 
 ## Done
 
