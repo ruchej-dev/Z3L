@@ -149,6 +149,12 @@ pub(crate) struct Target<'a> {
     pub(crate) contact: &'a dyn geom::Contact,
     /// The selected nodes, oldest first; the last movable one anchors the gizmo.
     pub(crate) selection: &'a [Id],
+    /// The movable nodes the selection grooms to, read once for the whole frame.
+    ///
+    /// A frame asks one question of the document and every surface — the gizmo, the overlay and
+    /// the drilling filter — acts on the same answer, instead of each of them paying the selection
+    /// again (K19).
+    pub(crate) targets: &'a [MoveTarget],
     /// What an object drag snaps to and stops at, as the workspace settings chose it (ADR 0146,
     /// ADR 0177).
     ///
@@ -236,7 +242,7 @@ impl RotateKind {
     }
 }
 
-impl Target<'_> {
+impl<'a> Target<'a> {
     /// The rule a ring drag of this kind is measured by, or `None` when the hand turns alone.
     ///
     /// It is read once, when the drag starts, exactly as the move rule is: the document does not
@@ -246,8 +252,8 @@ impl Target<'_> {
     }
 
     /// The movable nodes the active gizmo acts on, in selection order.
-    pub(crate) fn move_targets(&self) -> Vec<MoveTarget> {
-        move_targets(self.project, self.selection)
+    pub(crate) fn targets(&self) -> &'a [MoveTarget] {
+        self.targets
     }
 
     /// The node the gizmo sits on: the last movable node in selection order.
@@ -256,7 +262,7 @@ impl Target<'_> {
     /// movable; when the primary is the root or covered by a selected ancestor, the gizmo falls
     /// back to the ancestor that will actually move.
     pub(crate) fn anchor(&self) -> Option<Id> {
-        self.move_targets().last().map(|target| target.node)
+        self.targets.last().map(|target| target.node)
     }
 
     /// The world pivot of the node the gizmo sits on.
@@ -270,7 +276,7 @@ impl Target<'_> {
     /// the frame follows an object drag instead of staying behind until the release.
     pub(crate) fn drawables(&self) -> Vec<Id> {
         let mut drawables = Vec::new();
-        for target in self.move_targets() {
+        for target in self.targets {
             if self.project.container(target.node).is_some_and(|container| container.envelope().is_some()) {
                 drawables.push(target.node);
             }
@@ -1391,12 +1397,15 @@ mod tests {
         camera
     }
 
-    fn target<'a>(project: &'a Project, selection: &'a [Id]) -> Target<'a> {
+    /// A target with the selection already groomed, as one frame grooms it before the gizmos read
+    /// it: the list is the caller's because the gizmo borrows it (K19).
+    fn target<'a>(project: &'a Project, selection: &'a [Id], groomed: &'a [MoveTarget]) -> Target<'a> {
         Target {
             camera: Camera::default(),
             project,
             contact: &engine::NoContact,
             selection,
+            targets: groomed,
             moves: MoveSettings::default(),
             move_kind: MoveKind::Free,
             rotate_kind: RotateKind::Free,
@@ -1594,9 +1603,10 @@ mod tests {
             vec![camera, light],
             "a camera and a light carry a placement, so the gizmo moves them"
         );
-        assert_eq!(target(&project, &[camera]).anchor(), Some(camera));
+        let groomed = move_targets(&project, &[camera]);
+        assert_eq!(target(&project, &[camera], &groomed).anchor(), Some(camera));
         assert!(
-            target(&project, &[camera]).drawables().is_empty(),
+            target(&project, &[camera], &groomed).drawables().is_empty(),
             "an icon stands for itself and has no geometry to preview"
         );
     }
@@ -1645,14 +1655,16 @@ mod tests {
         let project = nested_project();
         let (cabinet, outer, inner) = (id(2), id(3), id(4));
         let selection = [outer, cabinet, inner];
-        let gizmo_target = target(&project, &selection);
+        let groomed = move_targets(&project, &selection);
+        let gizmo_target = target(&project, &selection, &groomed);
 
         assert_eq!(gizmo_target.anchor(), Some(cabinet), "the last movable node anchors the gizmo");
         assert_eq!(gizmo_target.anchor_pivot(), project.pivot_world(cabinet));
         assert_eq!(gizmo_target.drawables(), vec![outer, inner], "each drawable is listed once, in target order");
 
         let inner_only = [inner];
-        let leaf_target = target(&project, &inner_only);
+        let leaf_groomed = move_targets(&project, &inner_only);
+        let leaf_target = target(&project, &inner_only, &leaf_groomed);
         assert_eq!(leaf_target.anchor(), Some(inner), "a selected leaf is its own anchor");
         assert_eq!(leaf_target.drawables(), vec![inner]);
     }
@@ -2004,15 +2016,17 @@ mod tests {
         let class: ClassCode = "10.01.01".parse().expect("a base cabinet");
         let product = project.add_product(root, "Cabinet", class, envelope, Placement::IDENTITY).expect("a product");
         let selection = [product];
+        let groomed = move_targets(&project, &selection);
         assert!(
-            target(&project, &selection).drawables().contains(&product),
+            target(&project, &selection, &groomed).drawables().contains(&product),
             "the dashed frame is a scene item of the product's own id and must follow the drag"
         );
 
         // A loose panel carries its own id too; a panel is a drawable, not an envelope.
         let panel = Id::new(2).expect("id");
         let loose = [panel];
-        assert_eq!(target(&project, &loose).drawables(), vec![panel]);
+        let loose_groomed = move_targets(&project, &loose);
+        assert_eq!(target(&project, &loose, &loose_groomed).drawables(), vec![panel]);
     }
 
     #[test]

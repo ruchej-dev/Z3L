@@ -258,6 +258,12 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Fixed
 
+- A kitchen with thousands of parts selected answers the hand again: the window found every selected
+  node by walking the whole document once per node and per surface, so a frame took 745 ms with all
+  7 868 nodes of the imported kitchen selected and 13 ms with a thousand — it now costs 10.5 ms and
+  2.4 ms, and the curve is linear in the selection. Every window is faster, not only a large one: a
+  document lookup no longer scans the tree (K19).
+
 - An imported K3-Mebel board now wears **its own name**: the list of the file's elements is read as
   one block per product — a board's blank, its banded edges, then the part — and a product's boards
   take the parts whose band counts are their own, so a side panel is «Стойка» instead of the name of a

@@ -804,7 +804,7 @@ impl TranslateGizmo {
         if pointer_over_widget {
             return Ok(None);
         }
-        let targets = target.move_targets();
+        let targets = target.targets();
         let Some(anchor) = targets.last() else {
             return Ok(None);
         };
@@ -868,7 +868,7 @@ impl TranslateGizmo {
                 measured: true,
                 capture: None,
                 drawables: target.drawables(),
-                targets,
+                targets: targets.to_vec(),
                 start_origin: origin_world,
                 start_parameter: 0.0,
                 delta: DVec3::ZERO,
@@ -913,7 +913,7 @@ impl TranslateGizmo {
             measured,
             capture: None,
             drawables: target.drawables(),
-            targets,
+            targets: targets.to_vec(),
             start_origin: origin_world,
             start_parameter: parameter,
             delta: DVec3::ZERO,

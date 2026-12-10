@@ -204,7 +204,7 @@ impl RotateGizmo {
         let Some(start_angle) = pointer_angle(pointer, viewport, target.camera, pivot, axis_world) else {
             return Ok(None);
         };
-        let targets = target.move_targets();
+        let targets = target.targets().to_vec();
         let Some(anchor) = targets.last() else {
             return Ok(None);
         };

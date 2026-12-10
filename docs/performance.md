@@ -65,6 +65,55 @@ document revision (0.6 s), and a command that creates a node walks the tree to f
 and once more for its class rule (0.8 s). A single `panel.create` costs 9 µs in a five-node scene and
 201 µs in the kitchen, which is that walk.
 
+The walk went with the id → parent index (§1.2): measured again 2026-12-10, the kitchen's creation
+phase is **2.26 s** (read + plan 459 ms), so what is left inside the commands is the fastening
+resolve, and a `panel.create` no longer follows the size of the scene. Five imports of the room into
+one document still cost 93 → 101 ms, which the probe's own ceiling asserts.
+
+### 1.2 A selection of thousands
+
+Release, 2026-12-10, best of five headless frames of the owner's `72.z3l` (19 MB, 7 868 nodes);
+probe `a_frame_of_a_selected_kitchen_costs_the_selection_and_not_the_document`
+(`app/src/frame_tests.rs`), which reads the scene into a session and drives `App::frame` with
+`RawInput`. The file is the owner's, so the probe runs only when `Z3L_SCENE` names a scene or the
+gitignored `local/scenes/72.z3l` is checked out.
+
+| selection | before (2026-12-10) | now |
+|---|---|---|
+| nothing | 5.1 ms | 1.5 ms |
+| 1 000 nodes | 13 ms | 2.3 ms |
+| 3 000 nodes | 82 ms | 4.7 ms |
+| 7 868 nodes (all) | 745 ms | 10.4 ms |
+| the 272 nodes at the deepest level | — | 2.3 ms |
+
+The before column was quadratic in the selection and linear in the document, because a document
+lookup was a walk of the tree: `node`, `container`, `panel`, `parent_of` and `world_placement` each
+scanned all 7 868 nodes, and the card, the gizmo, the ribbon, the tree and the drilling filter asked
+per selected member. Where the 745 ms went, timed around the frame's surfaces: the viewport 390 ms,
+the scene tree 165 ms and the ribbon 160 ms — the last one entirely `line_selected`, one
+`Project::drilling` lookup per member. Inside the viewport, grooming the movable nodes cost 466 ms
+across the three times that frame asked for it.
+
+`Project` now keeps an id → parent index (`crates/model/src/tree.rs`, `Parents`), built with the tree
+and kept by the four functions that change its shape (`attach`, `detach`, `index_hanging`,
+`replace_contents`), skipped by the serializer and by `same_content`. A lookup is one hash per level
+and one scan of the siblings — 45 at the widest container of this scene — and the path it walks lives
+on the stack (`Chain`, 64 ids, the document's own depth limit), so no lookup allocates.
+`Project::validate` rebuilds the index and compares it in a debug build, which is what makes a
+command that forgot to declare a move a failing test rather than a slow frame.
+
+The deepest level is measured apart because it is what a rubber band takes: a band of parts that
+contains none of the others, so every member needs its own branch for a world placement and no
+container above it is selected in its place. Those 272 nodes cost 2.3 ms a frame, because
+`world_placement` — which used to scan the tree for the one node — composes the stored placements
+down the chain.
+
+What is left is the selection's own cost, now linear: grooming the movable nodes (3.2 ms of the
+10.4, asked once a frame and shared by the interaction, the overlay and the drilling filter), the
+tree's retaining of the selection and its rows (2.9 ms), the ribbon's `line_selected` (2.0 ms) and
+the overlay's paint (1.3 ms). The index costs one `HashMap` entry per node — about 300 KB on this
+scene — and it travels with an undo snapshot.
+
 ## 2. Memory layout and alignment
 
 ### 2.1 The four mechanisms, and what each is good for
@@ -100,7 +149,7 @@ Measured with `size_of` on the shipped crates, 2026-11-24:
 | `model::Node` (enum, largest variant `Panel`) | 400 | 8 | ≤ 7 |
 | `model::Container` | 280 | 8 | ≤ 7 |
 | `model::CameraNode` | 152 | 8 | — |
-| `model::Project` | 312 | 8 | — |
+| `model::Project` | 360 | 8 | — |
 | `scene::Drawable` | 312 | 8 | 0 |
 | `scene::SceneFrame` | 584 | 8 | — |
 | `geom::Aabb` | 48 | 8 | 0 |

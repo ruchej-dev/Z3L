@@ -4968,11 +4968,16 @@ impl Document {
             self.insert_gizmo.reset();
         }
 
+        // The selection is groomed once per frame: the interaction, the overlay and the gizmos all
+        // act on the same movable nodes, so a selection of thousands is walked once instead of once
+        // per surface (K19).
+        let targets = gizmo_math::move_targets(self.session.project(), self.editor.selected_nodes());
         let target = gizmo_math::Target {
             camera: self.scene.camera,
             project: self.session.project(),
             contact: self.session.contact(),
             selection: self.editor.selected_nodes(),
+            targets: &targets,
             moves: settings.snaps.move_settings(),
             move_kind: MoveKind::of(shell.mode),
             rotate_kind: RotateKind::of(shell.mode),
@@ -5455,10 +5460,7 @@ impl Document {
         // does, and not the placements the document still holds (X75).
         // The nodes a live drag carries: the gizmo moves the top-most selected one and everything below
         // it, and a line under it takes its cylinders along (U131).
-        let moved_targets: Vec<Id> = gizmo_math::move_targets(self.session.project(), self.editor.selected_nodes())
-            .into_iter()
-            .map(|target| target.node)
-            .collect();
+        let moved_targets: Vec<Id> = targets.iter().map(|target| target.node).collect();
         let open_boxes = open_frame::OpenBoxes::collect(
             &self.level_bounds,
             self.editor.open_containers(),
@@ -5512,6 +5514,7 @@ impl Document {
             project: self.session.project(),
             contact: self.session.contact(),
             selection: self.editor.selected_nodes(),
+            targets: &targets,
             moves: settings.snaps.move_settings(),
             move_kind: MoveKind::of(shell.mode),
             rotate_kind: RotateKind::of(shell.mode),

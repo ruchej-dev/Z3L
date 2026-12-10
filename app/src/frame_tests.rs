@@ -10097,3 +10097,103 @@ fn a_click_with_no_record_chosen_says_so_and_writes_nothing() {
         "the click says what it waits for instead of refusing quietly"
     );
 }
+
+/// The worst frame the shell can be asked for: a kitchen with every node selected.
+///
+/// The owner's report (K19) is one frame a second after an import, and the measurement names the
+/// scene: `72.z3l`, 7 868 nodes, 10 ms with a whole kitchen selected against a 745 ms frame before
+/// the document kept an id → parent index. The file is nineteen megabytes and belongs to the owner,
+/// so the probe runs only when `Z3L_SCENE` names a scene or the gitignored copy is checked out, and
+/// asserts the budget only in release: a debug build is ten times slower and no invariant is about
+/// a machine's absolute speed.
+#[test]
+#[ignore = "the owner's scene: run with Z3L_SCENE or local/scenes/72.z3l, in release"]
+fn a_frame_of_a_selected_kitchen_costs_the_selection_and_not_the_document() {
+    use std::time::Instant;
+    const SCENE: &str = "../local/scenes/72.z3l";
+    let path = match std::env::var("Z3L_SCENE") {
+        Ok(path) => path,
+        Err(_) if std::path::Path::new(SCENE).is_file() => SCENE.to_owned(),
+        Err(_) => return,
+    };
+    let scene = project::SceneFile::read(std::path::Path::new(&path)).expect("the owner's scene reads");
+    let session = engine::Session::with_directory(scene.into_document(), testkit::sample_catalog())
+        .with_contact(crate::scene_build::contact_engine())
+        .with_mesh_boolean(crate::mesh_boolean::mesh_boolean_engine());
+    let mut harness = Harness::in_folder("frame-selected-kitchen", session, |_| {});
+    harness.settle();
+    let ctx = harness.ctx.clone();
+    // The best of five, as every probe here reads a machine: a busy one then reports its best case
+    // instead of nothing.
+    let best = |app: &mut App| {
+        let mut fastest = f64::MAX;
+        for _ in 0..5 {
+            let started = Instant::now();
+            let mut output = ctx.run_ui(
+                egui::RawInput { screen_rect: Some(screen()), events: Vec::new(), ..Default::default() },
+                |ui| {
+                    app.frame(ui);
+                },
+            );
+            output.textures_delta.clear();
+            fastest = fastest.min(started.elapsed().as_secs_f64());
+        }
+        fastest * 1000.0
+    };
+    let empty = best(&mut harness.app);
+    let nodes = {
+        let document = harness.app.tabs.active();
+        document.session.project().query(&model::NodeQuery::any())
+    };
+    // A rubber band takes a band of parts, not the whole document, and none of them contains
+    // another: the deepest level of the tree is that selection at its worst, because every member
+    // then needs its whole branch for a world placement and none is covered by an ancestor (K19).
+    let deepest = {
+        fn level(children: &[model::Node], depth: usize, found: &mut Vec<(usize, Id)>) {
+            for child in children {
+                found.push((depth, child.id()));
+                if let Some(children) = child.children() {
+                    level(children, depth.saturating_add(1), found);
+                }
+            }
+        }
+        let document = harness.app.tabs.active();
+        let mut found = Vec::new();
+        level(document.session.project().root().children(), 1, &mut found);
+        let deepest = found.iter().map(|(depth, _)| *depth).max().unwrap_or(0);
+        found.into_iter().filter(|(depth, _)| *depth == deepest).map(|(_, id)| id).collect::<Vec<Id>>()
+    };
+    let mut curve = |picks: &[Vec<Id>]| {
+        let mut measured = Vec::new();
+        for chosen in picks {
+            let count = chosen.len();
+            harness.app.tabs.active_mut().editor.select_nodes(chosen.clone());
+            measured.push((count, best(&mut harness.app)));
+        }
+        measured
+    };
+    let total = nodes.len();
+    let every = curve(
+        &[1_000, 3_000, total]
+            .iter()
+            .map(|count| nodes.get(..(*count).min(total)).map(<[Id]>::to_vec).unwrap_or_default())
+            .collect::<Vec<_>>(),
+    );
+    let deepest_only = curve(std::slice::from_ref(&deepest));
+    println!(
+        "{path}: {total} nodes, a frame is {empty:.1} ms with nothing selected, {every:?} with a \
+         selection taken from the top of the tree and {deepest_only:?} with every node at the deepest \
+         level selected"
+    );
+    let all = every.last().map(|(_, ms)| *ms).unwrap_or(f64::MAX);
+    let deep = deepest_only.first().map(|(_, ms)| *ms).unwrap_or(f64::MAX);
+    if !cfg!(debug_assertions) {
+        for (cost, what) in [(all, "every node"), (deep, "every deepest node")] {
+            assert!(
+                cost < 50.0,
+                "a frame with {what} of {total} nodes selected cost {cost:.1} ms: the selection is \
+                 paying the document again (K19)"
+            );
+        }
+    }
+}
