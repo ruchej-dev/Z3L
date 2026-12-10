@@ -1035,7 +1035,11 @@ impl Document {
             .filter(|stem| !stem.trim().is_empty())
             .unwrap_or_else(|| "K3 project".to_owned());
         let root = self.editor.creation_target(self.session.project());
-        let scope = self.session.edit_scope();
+        // The plan is the whole file's answer, decided before the first node is created, so the
+        // import is one planned edit: the document is copied once instead of once per command, and a
+        // step that refuses ends the import instead of leaving a quarter of a kitchen in the scene
+        // (K18).
+        let scope = self.session.planned_edit_scope();
         let ids: Vec<Option<model::Id>> = vec![None; plan.nodes().len()];
         self.import_run = Some(ImportRun {
             path: path.to_path_buf(),
@@ -1330,10 +1334,19 @@ impl Document {
             let params = serde_json::to_value(params).map_err(|error| error.to_string())?;
             // A class that admits no edge banding keeps its edge bare with a sentence: the board is
             // the file's, and its own class is what refuses the band, so the import does not die for
-            // it and no other board loses its bands (K11).
-            if let Err(error) = self.session.dispatch_in(scope, engine::panel_cmds::EDGE_BANDING_SET_ID, &params) {
-                log::warn!("{name}: the board's class admits no edge banding here: {error}");
+            // it and no other board loses its bands (K11). The import is one planned edit (K18), and
+            // a refused step ends it, so the band is asked whether it will be taken *before* it is
+            // written — the command's own `enabled`, not a copy of its rule.
+            let takes = engine::CommandRegistry::new()
+                .get(engine::panel_cmds::EDGE_BANDING_SET_ID)
+                .is_some_and(|spec| spec.enabled(&self.session, &params));
+            if !takes {
+                log::warn!("{name}: the board takes no edge banding here, so its edge stays bare");
+                continue;
             }
+            self.session
+                .dispatch_in(scope, engine::panel_cmds::EDGE_BANDING_SET_ID, &params)
+                .map_err(|error| error.to_string())?;
         }
         Ok(Some(panel))
     }
@@ -7856,6 +7869,44 @@ mod import_tests {
             !document.session.project().root().children().iter().any(|node| node.name().ends_with("214")),
             "nothing of the cabinet is left"
         );
+    }
+
+    /// An import costs its nodes, and the document it lands in is copied once for the whole file.
+    ///
+    /// The probe imports the room fixture five times into one document, so each import lands in a
+    /// scene that holds every node the imports before it made. A guarded edit copies the document
+    /// once per command, and the cost of a node then follows the size of that document — five
+    /// imports of 287 nodes then cost about ten times what the first one did and a kitchen of seven
+    /// thousand takes thirteen seconds (measured: `plan/notes/K18.md`). The import is one planned
+    /// edit (K18), so the cost of a node follows the plan and not the scene, and the fifth import
+    /// costs about what the first did. The ceiling is the shape of that curve, not the machine: the
+    /// slowest import may cost at most twice the fastest, which no per-command copy can satisfy.
+    #[test]
+    fn an_import_costs_the_nodes_and_not_the_document() {
+        use std::time::Instant;
+        const ROOM: &str = "../crates/import/tests/fixtures/k3/1.k3";
+        let mut room = document();
+        let mut took = Vec::new();
+        for _ in 0..5 {
+            let started = Instant::now();
+            room.import_project(std::path::Path::new(ROOM)).expect("the room imports");
+            took.push(started.elapsed());
+        }
+        println!("one import of 287 nodes, five times into one document: {took:?}");
+        let first = took.first().copied().unwrap_or_default().as_secs_f64();
+        let last = took.last().copied().unwrap_or_default().as_secs_f64();
+        assert!(
+            last <= first * 2.0,
+            "the last import cost {last:.3} s against the first import's {first:.3} s: the cost of a \
+             node is following the scene and not the plan"
+        );
+        // The same for the file itself: 72.k3 is the owner's kitchen and lives outside the tree, so
+        // the probe runs it only when a session names the path (K18).
+        let Ok(path) = std::env::var("Z3L_K3") else { return };
+        let mut kitchen = self::document();
+        let started = Instant::now();
+        let made = kitchen.import_project(std::path::Path::new(&path)).expect("the kitchen imports");
+        println!("{path}: {made} nodes imported in {:?}", started.elapsed());
     }
 
     #[test]
