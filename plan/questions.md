@@ -137,16 +137,23 @@ this file only when a task touches the question.
   lets one node be a guide before it is a hole. Confirm which one carries the attributes a report
   reads.
 
-- What "importing a K3 project takes under a second" counts (K18). The owner's answer to the shape of
-  the fix is recorded and landed: an import is one planned edit, no copy per command, and a plan that
-  is refused never half lands. Measured after it: `72.k3` is 0.43 s of read and plan, 1.6 s of node
-  creation, and 1.7 s of `refresh`, which meshes the 7 868 new nodes before the picture appears.
-  The 1.6 s can be cut to about 0.5 s by the two `[perf]` entries K18 filed (the tree walk a command
-  makes, the per-command fastening resolve), but the 1.7 s of meshing is the frame's rebuild and
-  cannot be — it is the same work every edit pays, and making it cheaper or incremental is its own
-  item. Confirm that the import's number is read + plan + create, with the meshing left to the frame
-  (and said so in `docs/performance.md`), or that K18 is not done until the whole file, meshing
-  included, lands under a second.
+- What "importing a K3 project takes under a second" counts (K18), asked again 2026-12-10 with the
+  three costs now measured apart. The shape of the fix landed and both `[perf]` entries it filed are
+  paid: an import is one planned edit (ADR 0275), the tree walk went with the id → parent index
+  (K19), and the fastening resolve is asked for where it is read (ADR 0276). The owner's `72.k3` is
+  now, release build, one run each: **read + plan 442–497 ms** (the file's own cost), **the commands
+  570–650 ms** (2 717 baked meshes whose mesh travels as JSON arrays; the round trip is 142 ms of
+  it), and **the closing rebuild 1.16–1.21 s**, which is the frame's work and profiled in
+  `docs/performance.md` §4.1 — 913 ms of it is `mesh_edges` and `mesh_all_edges` welding the same
+  1.2 M triangles twice, and it is now its own `[perf]` entry. So read + plan + create is **around
+  1.00 s** — the clause as it is written is met on a good run and missed on a busy one — and the
+  whole import, meshing included, is ~1.8 s. Three readings, and the owner picks one: (a) the number
+  is read + plan + create, and K18 closes when that is comfortably under a second — which needs
+  about 0.2 s more, and the mesh parameters' JSON round trip is the only named candidate left;
+  (b) the number includes the rebuild, so K18 waits for the `[perf]` entry above (candidate: ~0.35 s
+  instead of 1.16 s, measured shapes in the entry) and then lands at ~1.3 s, still not under a
+  second without (a) too; (c) the number is the wall time in the window, where K12's per-frame
+  batch interleaves the rebuild with the creation — ~2.2 s today, and it is (a) + (b) together.
 
 - Naming a K3 node as K3 names it (K20). The measurement is in `plan/notes/K20.md`: `ElemName` is the
   element tree written out in the shop's own stored order (post-order, a board as blank, its bands,
