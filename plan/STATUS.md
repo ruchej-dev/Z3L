@@ -1,6 +1,6 @@
 # Status
 
-STATE: milestone=M7 phase=T task=K20 state=doing base=3cf6400 updated=2026-12-10
+STATE: milestone=M7 phase=T task=K19 state=idle base=7b71685 updated=2026-12-10
 STREAMS: agent=J catalog=O prototypes=Q render=Y,L
 
 Read this file first; the two commands print the state and one task, `AGENTS.md` §1.1 orders a broken plan.
@@ -47,7 +47,8 @@ way (O39, ADR 0272).
 
 ## Next
 
-K20 is next: a K3 node is named by the index the file states, not by a size match
+K19 is next: a selection of thousands costs a frame, and the document is walked to find one node;
+K23 waits on the element table for the same-band ties K20 left.
 
 ## Index
 
