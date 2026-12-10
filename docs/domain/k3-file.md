@@ -40,20 +40,23 @@ the tag is a per-unit value whose meaning is unproven and a unit is proved by it
 fitting the prefix, the matrix at `25 + block` ending in `[0, 0, 0, 1]`, the children filling the
 node — rather than by a tag a build may spell otherwise (K16).
 
-**A file whose tree is not a scene is refused by its own title.** The three 7.4.2295 files measured
-on 2026-12-10 are not scenes: `72.k3` (6 942 097 B) and `72_2.k3` (7 374 020 B) carry a catalogue —
-three pools of 64 blocks, 2 860 `ElemName` values, 1 077 `ProtoParams` recipes and, after the pools,
-4.3 MB of element definitions with their toolpaths — and the only run of nodes whose declared sizes
-end exactly on section six is a table of 43 element records, which is not a tree either (one of them
-nests a group with no matrix); `110.k3` (1 436 886 B) holds chunks and no geometry pool at all, and
-`1517.k3` (71 453 B) holds a 76-byte prefix and one 209-byte type-6 leaf that ends exactly on the
-section end, with no pool either. So a product or a catalogue export of a 7.4 build is a different
-*document*, not a second byte layout, and `File › Import` — which makes a scene — refuses it: the
-sentence names where the reader stopped and the title the file itself carries, never a version this
-build does not read.
+**A 7.4.2295 project is a scene of the same grammar, and this build does not read it yet.** Measured
+on `72.k3` (6 942 097 B) on 2026-12-10: section 6 ends with `u32 43` and 43 roots whose declared
+sizes end exactly on the section (6 280 nodes, 2 982 type-6 leaves), every matrix is world with the
+translation in the fourth column, and the leaves stand inside section 2's box — a room of
+1750 × 2800 × 2752 mm. Its 2 860 `ElemName` values name plinths, screws, eccentrics and feet, and
+its 1 077 `ProtoParams` recipes carry cabinet and shelf parameters, so the file is a kitchen. Three
+reader assumptions are what stop it: a group's matrix is searched from `start + 120` while this
+build's group prefixes are 31–49 bytes, a pool's declared 64 blocks are a page and not the end of
+its chain (`72.k3` holds 353 blocks in eight chains), and a leaf's prototype id counts entries that
+carry no mesh (the 31-byte descriptors between the chains).
 
-Reading such a file as a catalogue (its element names, recipes and models) is a different door than
-importing a scene; the decision is the owner's (K12, `plan/questions.md`).
+`110.k3` (1 436 886 B) and `1517.k3` (71 453 B) are a different question: both are 7.4.2295 files
+with no geometry pool — `110.k3` holds chunks and recipes, `1517.k3` a 76-byte prefix, a `u32 1` and
+one 209-byte type-6 leaf — so they are product documents whose geometry lives beside them.
+
+A file the reader cannot place is refused with the title the file itself carries, never with a
+version this build does not read (K12).
 
 ## Container
 

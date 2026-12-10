@@ -250,10 +250,9 @@ already says what happened; history before this file is `git log --oneline`.
 ### Fixed
 
 - A K3-Mebel file this build cannot read now says **which** file it is: the refusal carries the title
-  the file itself states, so a project or catalogue export from a build whose document is not a scene
-  is named instead of a byte offset that means nothing to the person holding it. The search for the
-  geometry also reports the record that broke instead of the tenth byte of every file it refuses
-  (K12).
+  the file itself states, instead of a byte offset that means nothing to the person holding it. The
+  search for the geometry also reports the record that broke instead of the tenth byte of every file
+  it refuses (K12).
 
 - A fastener row draws the **record's model itself**: the confirmat's head, tapered neck and threaded
   shank appear at each position the record's rule places, so the hardware is seen where it stands —
