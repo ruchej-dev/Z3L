@@ -46,7 +46,30 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
 
-- `[~]` **K19** a selection of thousands costs a frame, and the document is walked to find one node
+- `[~]` **K20** a K3 node is named by the index the file states, not by a size match
+  Why: The owner's report, 2026-12-10: importing 72.k3 names the parts wrong. A side panel
+   arrives as «Группа крепежа Саморез 4.0х16», the carcass as «Саморез 4,0х16», and a node the
+   file names arrives as «Group 5156». Measured on both originals: the file states the name of
+   every node as an index into the ElemName list — the group of the owner's screenshot carries
+   CommonPos 755 and ElemName[755] is «Группа крепежа Саморез 4.0х16», the very name K3 draws
+   for it — and 72.k3 and 3.k3 carry the same 73 chunks, so this is not a version difference.
+   Our reader ignores CommonPos and pairs a name with a node by matching the two sizes
+   (plan.rs, name_for/agrees), consuming each name once, which is the guess that swaps a screw
+   line with a board and leaves the rest as Group N.
+  Shape: Name a node by the index it carries: read CommonPos (and the index the leaf states)
+   with the ElemName, XUnit, YUnit and ZUnit arrays, so a leaf's name is ElemName[CommonPos]
+   and its size is that entry's three numbers, and keep the size matching only as the fallback
+   the reader prints a sentence about. A node whose CommonPos names nothing keeps the shell's
+   own name and says so in the log. Record the mapping in docs/domain/k3-file.md and prove it
+   against both 7.4 and 7.6 fixtures.
+  Done: Importing 72.k3 and 3.k3, every node the file names is named as K3 names it (the
+   owner's «Группа крепежа Саморез 4.0х16» stays a fastening group and no board wears it), no
+   node falls back to «Group N» unless its CommonPos names nothing, the sizes come from the
+   same entry, and a test asserts the names of a named group, a board and a fastening line from
+   each fixture; cargo xtask ci is green.
+  `files: crates/import/src/k3/plan.rs,crates/import/src/k3/element.rs,docs/domain/k3-file.md`
+
+- `[ ]` **K19** a selection of thousands costs a frame, and the document is walked to find one node
   Why: The owner's report, 2026-12-10: after importing 72.k3 the window runs at one frame a
    second. Measured headless on the scene they saved (72.z3l, 7 868 nodes): a frame costs 5 ms
    with nothing selected and 745 ms with all of them selected, and the curve is quadratic in
@@ -596,6 +619,42 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    is refused with a sentence that says it carries no geometry; the 7.6 fixtures, 1-74.k3 and
    72.k3 read as they do today; cargo xtask ci is green.
   `files: crates/import/src/k3,docs/domain/k3-file.md`
+- `[ ]` **K21** a band keeps the thickness the file states, and a missing record is made rather than guessed
+  Why: The owner's report, 2026-12-10: the project states an edge band of 0.45 or 0.5 mm and
+   the import put 2 mm on it, in a base that certainly holds a 0.5 band. Measured: the file
+   lists a band as its own element — ElemName[63] and ElemName[1131] are «Кромка» — with its
+   own numbers in the parallel XUnit, YUnit and ZUnit arrays, while Document::band_record picks
+   a catalogue record by the board it covers and takes that record's thickness (2 mm), which is
+   a guess and not the file's number.
+  Shape: Wear the band the file states: read the strip's own size out of the element list at
+   its index and set the banding from those numbers, and let the catalogue record only name the
+   material. When no record carries that thickness, make a temporary record of the file's
+   numbers rather than substituting another — a band of 0.45 is a band of 0.45, and the card
+   and the order package both read it. A band the file does not size keeps the current
+   nearest-record rule with a sentence.
+  Done: The 0.45/0.5 mm bands of 72.k3 and 3.k3 arrive as 0.45/0.5 mm and the panel's edges
+   report the file's thickness; a test asserts one band's thickness and width against the
+   file's numbers; a board whose file states no size still gets the nearest record with the
+   sentence K11 wrote; no record is invented silently and a temporary one is named as such on
+   the card; cargo xtask ci is green.
+  `files: crates/import/src/k3/board.rs,crates/import/src/k3/plan.rs,crates/catalog/src,docs/domain/nomenclature.md`
+- `[ ]` **K22** selecting and dragging one part of the imported kitchen does not stall
+  Why: The owner's report, 2026-12-10: in the imported 72 scene, selecting a стойка to move it
+   makes the program hang for a moment, and dragging the arrow stutters. Not measured yet, and
+   the three suspects are all in the way from a click to a frame: the drag opens a guarded
+   edit, so every dispatched placement copies the whole document (3 ms at 7 868 nodes), the
+   move rule and the resting guard measure obstacles against the whole scene per pointer move,
+   and a preview re-uploads every drawable's world vertices. Each of them is already a known
+   cost in docs/performance.md; what is missing is the number for this gesture.
+  Shape: Measure first, on the owner's 72.z3l: the time from the click to the gizmo appearing,
+   one frame of a drag and the dispatch inside it, and which of the three is the second. Then
+   take the biggest: a planned-style edit for a drag that is its own transaction, a move rule
+   that reads an index instead of walking the scene, or a preview that uploads one drawable.
+   The numbers go into docs/performance.md.
+  Done: Selecting a part of the imported 72.z3l and dragging its arrow holds the frame budget:
+   the click answers in under 100 ms and a drag frame costs what a still frame costs, measured
+   in docs/performance.md and asserted by a probe; cargo xtask ci is green.
+  `files: app/src/translate_gizmo.rs,app/src/document.rs,crates/model/src/project/move_query.rs,crates/model/src/project,crates/engine`
 
 ## Done
 
