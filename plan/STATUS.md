@@ -1,6 +1,6 @@
 # Status
 
-STATE: milestone=M7 phase=T task=K18 state=doing base=4da261e updated=2026-12-10
+STATE: milestone=M7 phase=T task=K19 state=doing base=a8984d6 updated=2026-12-10
 STREAMS: agent=J catalog=O prototypes=Q render=Y,L
 
 Read this file first; the two commands print the state and one task, `AGENTS.md` §1.1 orders a broken plan.
@@ -47,7 +47,7 @@ way (O39, ADR 0272).
 
 ## Next
 
-K18 is next: K18 a K3 import creates a kitchen in the time the file deserves
+K19 is next: a selection of thousands costs a frame, and the document is walked to find one node
 
 ## Index
 

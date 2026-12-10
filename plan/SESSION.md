@@ -1,14 +1,14 @@
 # Session
 
 ```text
-task: K18
-goal: K18 a K3 import creates a kitchen in the time the file deserves
+task: K19
+goal: a selection of thousands costs a frame, and the document is walked to find one node
 
 steps:
   [ ] starting the task
 
-now: measured 72.k3 (13.4 s, the per-command document copy is 10 s); the three owner decisions are in plan/questions.md
+now: starting the task
 blocked: nothing
-run: cargo xtask task K18
-resume: the owner's answer on what a refusal costs inside a scope
+run: cargo xtask task K19
+resume: read the first `files:` path and its callers
 ```

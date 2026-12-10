@@ -1116,7 +1116,7 @@ impl Document {
     /// sentence the bar owes and the selection the person sees.
     fn finish_import(&mut self) -> Result<(), String> {
         let Some(run) = self.import_run.take() else { return Ok(()) };
-        let ImportRun { path, plan, scope, mut created, ids, elements, .. } = run;
+        let ImportRun { path, plan, scope, created, ids, elements, .. } = run;
         let made = created.len();
         // The file's own element list goes with the import: the scene keeps the names and sizes the
         // product was built from, so a part traces back to the file that named it (K11).
@@ -1134,10 +1134,23 @@ impl Document {
                 .map_err(|error| error.to_string())?;
         }
         self.log_import(&path, &plan);
-        // The scope closes with the whole import in it, and the objects it made are what the person
-        // is looking at: a selected object is what the card, the gizmos and the next gesture act on.
+        // The scope closes with the whole import in it and the top of what it put in the scene is
+        // selected: a selected object is what the card, the gizmos and the next gesture act on, and
+        // the top is one node of a kitchen — the product — where every part of it is thousands.
+        //
+        // Selecting all of them is what the shell did until 2026-12-10, and a selection of seven
+        // thousand made every frame cost the whole document: the card, the gizmo, the ribbon and the
+        // tree each read the selection per member, so the window ran at one frame a second after a
+        // kitchen landed (measured: 745 ms against 5 ms with nothing selected, K18).
         self.session.end_edit();
-        self.editor.select_nodes(std::mem::take(&mut created));
+        let top: Vec<model::Id> = plan
+            .nodes()
+            .iter()
+            .zip(ids.iter())
+            .filter(|(node, _)| node.parent.is_none())
+            .filter_map(|(_, id)| *id)
+            .collect();
+        self.editor.select_nodes(top);
         self.refresh()?;
         let skipped = plan.skipped();
         let not_carried = (skipped.total() > 0).then(|| {
@@ -7650,6 +7663,26 @@ mod import_tests {
         assert_eq!(document.import_progress(), None, "the job is spent");
         let landed = document.import_sentence().map(|landed| landed.text(Lang::En)).unwrap_or_default();
         assert!(landed.contains("131"), "the bar says what the import made: {landed}");
+    }
+
+    #[test]
+    fn an_import_selects_the_top_of_what_it_made_and_not_every_part() {
+        // K18: a kitchen is thousands of nodes, and a selection of thousands makes every frame read
+        // the whole document — the card, the gizmos, the ribbon and the tree each ask per member —
+        // which put the window at one frame a second after `72.k3` landed (745 ms a frame against
+        // 5 ms with nothing selected). The person is looking at the product the import made, so the
+        // product is what is selected.
+        let mut document = document();
+        document.import_project(std::path::Path::new(CABINET)).expect("the cabinet imports");
+        let selected = document.editor.selected_nodes().to_vec();
+        assert_eq!(selected.len(), 1, "the product alone, not the 131 nodes the import made: {selected:?}");
+        let project = document.session.project();
+        let node = project.node(selected[0]).expect("the selected node is in the document");
+        assert!(node.name().ends_with("214"), "the file names the product: {}", node.name());
+        assert!(
+            project.container(selected[0]).is_some_and(|container| container.is_product()),
+            "and it is the product, not a part of it"
+        );
     }
 
     #[test]

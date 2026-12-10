@@ -46,7 +46,28 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
 
-- `[~]` **K18** K18 a K3 import creates a kitchen in the time the file deserves
+- `[~]` **K19** a selection of thousands costs a frame, and the document is walked to find one node
+  Why: The owner's report, 2026-12-10: after importing 72.k3 the window runs at one frame a
+   second. Measured headless on the scene they saved (72.z3l, 7 868 nodes): a frame costs 5 ms
+   with nothing selected and 745 ms with all of them selected, and the curve is quadratic in
+   the selection (1 000 → 13 ms, 3 000 → 82 ms). The import selected every node it made; it now
+   selects the top of what it made (K18), which answers the reported case, but a rubber-band
+   over a kitchen still selects thousands, and every consumer of the selection asks the
+   document per member while a project lookup is a walk of the tree: the card, the gizmo, the
+   ribbon and the tree pay the whole document for every selected node.
+  Shape: Make a document lookup cost a lookup and not a walk: Project keeps an id → parent
+   index, kept by every insert, remove and move, so node(), container(), panel() and
+   world_placement() answer in a hash and a short walk down the branch. Then go through what
+   reads a selection on every frame and ask once where the answer is the same for everybody:
+   the gizmo's groomed set, the ribbon's activity, the status bar's summary and the tree's
+   rows. The measured curve goes into docs/performance.md beside the probe, which stays in the
+   tree.
+  Done: A frame of the imported 72.z3l with all 7 868 nodes selected costs under 50 ms in
+   release where it costs 745 ms today, the probe that measures it lives in the tree, and
+   docs/performance.md carries both numbers; cargo xtask ci is green.
+  `files: crates/model/src/project,crates/ui/src,crates/ui/src/editor,app/src/document.rs,app/src/status_bar.rs`
+
+- `[ ]` **K18** K18 a K3 import creates a kitchen in the time the file deserves
   Why: Measured 2026-12-10 on the owner's 72.k3 (6.9 MB, 7 868 objects): the reader takes 171
    ms and the conversion 433 ms, and creating the nodes takes 13.1 s in a release build — about
    1.7 ms per node, which is a JSON round trip and a command dispatch each. The import now runs
