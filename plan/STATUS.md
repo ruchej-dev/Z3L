@@ -1,6 +1,6 @@
 # Status
 
-STATE: milestone=M7 phase=T task=D8 state=idle base=f7ef865 updated=2026-12-10
+STATE: milestone=M7 phase=T task=K12 state=idle base=cca1619 updated=2026-12-10
 STREAMS: agent=J catalog=O prototypes=Q render=Y,L
 
 Read this file first; the two commands print the state and one task, `AGENTS.md` §1.1 orders a broken plan.
@@ -47,8 +47,7 @@ way (O39, ADR 0272).
 
 ## Next
 
-D8 is next: a panel's thickness is authored directly as well as through its material, and the card
-is the mode
+K12 is next: a K3 project is read by the version its own title states, or refused by that name
 
 ## Index
 
