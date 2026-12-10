@@ -258,6 +258,12 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Fixed
 
+- An imported K3-Mebel board now wears **its own name**: the list of the file's elements is read as
+  one block per product — a board's blank, its banded edges, then the part — and a product's boards
+  take the parts whose band counts are their own, so a side panel is «Стойка» instead of the name of a
+  screw line, and a node the file names no longer arrives as «Group 5156». A board the list states no
+  part for keeps the shell's own name and the import says how many did (K20).
+
 - A K3-Mebel board arrives as its **own panel**, and its edge strips as **bands on that panel**: the
   conversion used to pick any part of the board's solid that read as a plank, so a 7.4 board's edge
   strip became a one-millimetre panel standing in the wrong place and the strip itself was lost. The

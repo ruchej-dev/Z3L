@@ -36,15 +36,12 @@ use units::Length;
 use crate::error::ImportError;
 use crate::k3::board::Band;
 use crate::k3::class::Recipe;
+use crate::k3::element::{self, Record};
 use crate::k3::scene::{Kind, Node, Unit};
 use crate::k3::{Part, Project, board, malformed, shape};
 
 /// How far a group's size may be from an element's and still be that element, in millimetres.
 const SIZE_TOLERANCE: f64 = 0.5;
-
-/// What the element list calls a panel's blank, and what it calls one of its banded edges.
-const BLANK: &str = "Полотно панели";
-const BAND: &str = "Кромка";
 
 /// The unit kind K3 writes on the object that is a product's carcass — its own «Изделие».
 ///
@@ -110,6 +107,9 @@ pub struct Skipped {
     /// The panel containers the conversion could not turn into a panel, which stay as containers
     /// holding whatever parts of them read.
     pub unconverted: usize,
+    /// The panels whose part the element list does not name: a board the shop's element tree holds no
+    /// entry for, so the shell's own name is the honest one.
+    pub unnamed: usize,
     /// The placed parts drawn as the solid their prototype states (a cylinder or a box) rather than
     /// as a block of meshes, so a shop knows how many parts are the file's parameters and not its
     /// own surface.
@@ -189,18 +189,38 @@ pub enum PlannedKind {
 /// Turns a read project into the nodes a document would create.
 pub(crate) fn plan(project: &Project) -> Result<Plan, ImportError> {
     let bodies = project.bodies()?;
-    let mut names: Vec<(bool, String, Option<[f64; 3]>)> =
-        project.elements().iter().map(|element| (false, element.name.clone(), element.size)).collect();
+    // The board records leave the pool the other nodes are named from: a board is named by its
+    // product's block of the list (K20), and only a group, a product and a body are named by size.
+    let (records, spent) = element::records(project.elements());
+    let mut names: Vec<(bool, String, Option<[f64; 3]>)> = project
+        .elements()
+        .iter()
+        .zip(&spent)
+        .filter(|(_, spent)| !**spent)
+        .map(|(element, _)| (false, element.name.clone(), element.size))
+        .collect();
     let mut skipped = Skipped { milling: project.milling(), ..Skipped::default() };
-    let mut builder = Builder { project, bodies: &bodies, names: &mut names, nodes: Vec::new(), skipped: &mut skipped };
+    let mut builder = Builder {
+        project,
+        bodies: &bodies,
+        names: &mut names,
+        nodes: Vec::new(),
+        boards: Vec::new(),
+        root: 0,
+        skipped: &mut skipped,
+    };
     builder.walk()?;
+    let unnamed = bind_boards(&mut builder.nodes, &builder.boards, &records);
+    let nodes = builder.nodes;
+    let mut skipped = *builder.skipped;
+    skipped.unnamed = unnamed;
     // A banding type states the file's material for an edge band. When the scene states more than one
     // material this build cannot tell which band uses which, so it answers none rather than one of
     // them (K11).
     let materials: std::collections::BTreeSet<u32> =
         project.scene().bandings.iter().map(|banding| banding.material).collect();
     let banding = (materials.len() == 1).then(|| materials.into_iter().next()).flatten();
-    Ok(Plan { nodes: builder.nodes, skipped, banding })
+    Ok(Plan { nodes, skipped, banding })
 }
 
 /// The state one walk of the tree keeps: the bodies, the element names not yet used, and the nodes
@@ -210,8 +230,23 @@ struct Builder<'a> {
     bodies: &'a [crate::k3::Body],
     names: &'a mut Vec<(bool, String, Option<[f64; 3]>)>,
     nodes: Vec<Planned>,
+    /// Every board the walk met, in the order it met them, so its names can be bound afterwards.
+    boards: Vec<Board>,
+    /// Which top-level root the walk stands in: a product's boards are one block of the list.
+    root: usize,
     /// What the conversion replaced instead of creating.
     skipped: &'a mut Skipped,
+}
+
+/// One board the walk met: where it stands and what the file says about its edges.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Board {
+    /// The top-level root the board is under, so one product's boards are matched as one block.
+    root: usize,
+    /// The byte the board's node starts at, relative to section six.
+    offset: usize,
+    /// The parts beside the blank the file calls bands: `3` or `4` in most samples, `14` in others.
+    band_parts: usize,
 }
 
 impl Builder<'_> {
@@ -227,7 +262,8 @@ impl Builder<'_> {
         // The roots land at the document's root and keep the tree they have.
         let identity = Transform { at: DVec3::ZERO, turn: DMat3::IDENTITY, mirrored: false };
         if scene.roots.len() > 1 {
-            for node in &scene.roots {
+            for (index, node) in scene.roots.iter().enumerate() {
+                self.root = index;
                 self.at_root(node, identity)?;
             }
             return Ok(());
@@ -428,6 +464,11 @@ impl Builder<'_> {
         parent: Option<usize>,
         parent_world: Transform,
     ) -> Result<bool, ImportError> {
+        // The board is written down before it can be refused: a product's block of the element list
+        // holds one record per board the tree states, so a board that does not become a panel still
+        // keeps its place in the block and the other boards' names (K20).
+        let at = self.boards.len();
+        self.boards.push(Board { root: self.root, offset: node.offset, band_parts: 0 });
         let Some(solid) = children.iter().position(|child| matches!(child.kind, Kind::Group { panel: true, .. }))
         else {
             return Ok(false);
@@ -436,6 +477,21 @@ impl Builder<'_> {
             Some(Kind::Group { children, .. }) => children,
             _ => return Ok(false),
         };
+        // What the file calls this board's banded edges, in its own word: a part beside the blank
+        // whose prefix byte is a band. The element list states one `Кромка` per such part, which is
+        // the one content a board and its record share, so it is counted even where the geometry
+        // refuses a strip.
+        let mut band_parts = parts
+            .iter()
+            .filter(|part| {
+                matches!(&part.kind, Kind::Instance { part: what, .. } if matches!(what, Part::Band | Part::Other(14)))
+            })
+            .count();
+        // Kept even where the rest of the board does not read: a product's block is matched on these
+        // counts, so a board this build cannot make a panel still states its own edges.
+        if let Some(entry) = self.boards.get_mut(at) {
+            entry.band_parts = band_parts;
+        }
         let blocks = self.project.blocks();
         // The blank is the part the file calls one when it says so — the prefix byte is its own
         // word for what a part is — and otherwise the largest part that reads as a board: a strip
@@ -464,6 +520,12 @@ impl Builder<'_> {
         let blank = blank.or_else(|| largest.map(|(_, found, index)| (found, index)));
         let Some((found, blank_at)) = blank else { return Ok(false) };
         let Some(instance) = parts.get(blank_at) else { return Ok(false) };
+        // A sample that writes the blank with a band's byte must not count it as one of its edges.
+        let blank_is_band =
+            matches!(&instance.kind, Kind::Instance { part: what, .. } if matches!(what, Part::Band | Part::Other(14)));
+        if blank_is_band {
+            band_parts = band_parts.saturating_sub(1);
+        }
         // The file places the board's bands beside the blank as parts of their own, and each strip's
         // own box names the end it lies against (K11). A strip this build cannot place names no edge
         // and is counted rather than guessed at.
@@ -473,15 +535,24 @@ impl Builder<'_> {
             if index == blank_at {
                 continue;
             }
-            let Kind::Instance { local_box, .. } = &part.kind else { continue };
+            let Kind::Instance { local_box, part: what, .. } = &part.kind else { continue };
             // Every part beside the blank is a strip of the board's own solid; the geometry says
             // which end each covers, and a strip this build cannot place is counted rather than
-            // guessed at. The prefix byte names a band in the 7.6 samples and is 14 in a 7.4 file,
-            // so it is the geometry that decides and the byte that is only a hint.
+            // guessed at. The prefix byte names a band in most samples and is 14 in others, so it is
+            // the geometry that places a strip and the byte that counts it for the element list.
+            let hinted = matches!(what, Part::Band | Part::Other(14));
             match board::banded(&found, *local_box) {
-                Some(band) => bands.push(band),
+                Some(band) => {
+                    bands.push(band);
+                    if !hinted {
+                        band_parts = band_parts.saturating_add(1);
+                    }
+                }
                 None => unplaced = unplaced.saturating_add(1),
             }
+        }
+        if let Some(entry) = self.boards.get_mut(at) {
+            entry.band_parts = band_parts;
         }
         // The panel's own frame is the blank's: its turn, moved to the outline's base corner and
         // turned by the axes the blank's cap was read in, so the panel is where the file put the
@@ -496,7 +567,6 @@ impl Builder<'_> {
         let panel_world = Transform { at, turn: world.turn * axes, mirrored: world.mirrored };
         let placement = placement_of(panel_world, parent_world.turn, parent_world.at)?;
         let class = self.states_class(node).filter(|class| !class.is_product_class());
-        let name = self.name_of_board(node);
         self.skipped.panels = self.skipped.panels.saturating_add(1);
         self.skipped.bands = self.skipped.bands.saturating_add(unplaced);
         self.skipped.bores = self.skipped.bores.saturating_add(found.bores);
@@ -506,7 +576,7 @@ impl Builder<'_> {
         self.push(Planned {
             offset: node.offset,
             parent,
-            name,
+            name: None,
             class,
             placement,
             kind: PlannedKind::Panel {
@@ -592,7 +662,7 @@ impl Builder<'_> {
         let sides = sides_of(raw_box)?;
         let mut found: Option<(usize, String)> = None;
         for (index, (used, name, size)) in self.names.iter().enumerate() {
-            if *used || name == BLANK || name == BAND || !size.is_some_and(|own| agrees(own, sides)) {
+            if *used || !size.is_some_and(|own| agrees(own, sides)) {
                 continue;
             }
             match &found {
@@ -608,45 +678,10 @@ impl Builder<'_> {
         Some(name)
     }
 
-    /// The element a body is named after: its blank, then the part the blank carries.
+    /// The element a body is named after, when one of its own size is left.
     fn name_of_mesh(&mut self, mesh: &Mesh) -> Option<String> {
-        self.sides_of_mesh(mesh).and_then(|sides| self.name_for(sides))
-    }
-
-    /// The element a board is named after: the part's own entry, which follows its blank's and its
-    /// bands' entries in the list, so the blank is skipped rather than named.
-    fn name_of_board(&mut self, node: &Node) -> Option<String> {
-        let Kind::Group { raw_box, .. } = &node.kind else { return None };
-        self.name_for(sides_of(raw_box)?)
-    }
-
-    /// The part's own name in the element list, given the size the part finally has.
-    fn name_for(&mut self, sides: [f64; 3]) -> Option<String> {
-        let found =
-            self.names.iter().position(|(used, _, size)| !*used && size.is_some_and(|own| agrees(own, sides)))?;
-        if let Some((used, _, _)) = self.names.get_mut(found) {
-            *used = true;
-        }
-        let blank = self.names.get(found).is_some_and(|(_, name, _)| name == BLANK);
-        if !blank {
-            return self.names.get(found).map(|(_, name, _)| name.clone());
-        }
-        // Past the blank come its bands, then the part: a banded edge is never a part of its own.
-        for (used, name, size) in self.names.iter_mut().skip(found.saturating_add(1)) {
-            if *used {
-                continue;
-            }
-            if name == BAND {
-                *used = true;
-                continue;
-            }
-            if size.is_some() {
-                *used = true;
-                return Some(name.clone());
-            }
-            break;
-        }
-        self.names.get(found).map(|(_, name, _)| name.clone())
+        let sides = self.sides_of_mesh(mesh)?;
+        self.take_element(|size| size.is_some_and(|own| agrees(own, sides)))
     }
 
     /// Takes the first unused element whose size the predicate accepts.
@@ -813,11 +848,133 @@ fn reflect(mesh: &Mesh) -> Mesh {
     Mesh::new(positions, faces.collect()).unwrap_or_else(|_| mesh.clone())
 }
 
+/// Names every panel after the part its product's block of the element list states, and answers how
+/// many panels the list named nothing.
+///
+/// The list is one block per product, written in the shop's stored order rather than the scene's, so a
+/// block is found by the one content a board and its record share: how many edges it bands (K20). A
+/// root takes a window of records whose band counts are its boards' own; inside the window a board
+/// takes the next part with its own count, because parts the file makes identical — `Дно` and `Крышка`
+/// of one carcass — are told apart by nothing else.
+///
+/// The window may hold one record more or one fewer than the root has boards: the room sample states
+/// a board the element list does not hold, and the owner's kitchen states an element for a board the
+/// tree does not hold (both measured, K20). A window is chosen by the *fewest* candidates first, so a
+/// product whose content is unique never loses its block to one of several identical products.
+fn bind_boards(nodes: &mut [Planned], boards: &[Board], records: &[Record]) -> usize {
+    let mut roots: Vec<Vec<&Board>> = Vec::new();
+    for board in boards {
+        match roots.iter_mut().find(|root| root.first().is_some_and(|first| first.root == board.root)) {
+            Some(root) => root.push(board),
+            None => roots.push(vec![board]),
+        }
+    }
+    let mut named = vec![false; roots.len()];
+    let mut at = 0usize;
+    while at < records.len() {
+        // The block the list states here, for the first product whose boards it is.
+        let mut taken = None;
+        for (index, root) in roots.iter().enumerate() {
+            if named.get(index).copied().unwrap_or(true) {
+                continue;
+            }
+            let Some(window) = records.get(at..at.saturating_add(root.len())) else { continue };
+            if same_band_counts(window, root) {
+                taken = Some((index, root.len()));
+                break;
+            }
+        }
+        // Then one record fewer or one more, which is how a sample whose element tree and scene
+        // disagree by one board reads: the room lists one board less, the kitchen one more (K20).
+        if taken.is_none() {
+            for (index, root) in roots.iter().enumerate() {
+                if named.get(index).copied().unwrap_or(true) {
+                    continue;
+                }
+                for length in [root.len().saturating_sub(1), root.len().saturating_add(1)] {
+                    let Some(window) = records.get(at..at.saturating_add(length)) else { continue };
+                    if window.len() == root.len() || window.len() <= 1 {
+                        continue;
+                    }
+                    if band_distance(window, root).is_some_and(|distance| distance == 1) {
+                        taken = Some((index, length));
+                        break;
+                    }
+                }
+                if taken.is_some() {
+                    break;
+                }
+            }
+        }
+        let Some((index, length)) = taken else {
+            at = at.saturating_add(1);
+            continue;
+        };
+        let Some(root) = roots.get(index) else { break };
+        let Some(window) = records.get(at..at.saturating_add(length)) else { break };
+        bind_root(nodes, root, window);
+        if let Some(slot) = named.get_mut(index) {
+            *slot = true;
+        }
+        at = at.saturating_add(length);
+    }
+    nodes.iter().filter(|node| matches!(node.kind, PlannedKind::Panel { .. }) && node.name.is_none()).count()
+}
+
+/// Whether a block and a product's boards state the same band counts, in any order.
+fn same_band_counts(window: &[Record], boards: &[&Board]) -> bool {
+    window.len() == boards.len() && band_distance(window, boards) == Some(0)
+}
+
+/// How far apart a block of records and a product's boards are, within one record, in any order.
+fn band_distance(window: &[Record], boards: &[&Board]) -> Option<usize> {
+    let mut stated: Vec<usize> = window.iter().map(|record| record.bands).collect();
+    let mut banded: Vec<usize> = boards.iter().map(|board| board.band_parts).collect();
+    stated.sort_unstable();
+    banded.sort_unstable();
+    if stated == banded {
+        return Some(0);
+    }
+    let (longer, shorter) = if stated.len() >= banded.len() { (stated, banded) } else { (banded, stated) };
+    if longer.len() != shorter.len().saturating_add(1) {
+        return None;
+    }
+    for skip in 0..longer.len() {
+        let mut rest = longer.clone();
+        rest.remove(skip);
+        if rest == shorter {
+            return Some(1);
+        }
+    }
+    None
+}
+
+/// Binds one product's boards to its block: a board takes the next part with its own band count.
+fn bind_root(nodes: &mut [Planned], boards: &[&Board], block: &[Record]) {
+    let mut queues: Vec<(usize, std::collections::VecDeque<&str>)> = Vec::new();
+    for record in block {
+        match queues.iter_mut().find(|(bands, _)| *bands == record.bands) {
+            Some((_, queue)) => queue.push_back(&record.part),
+            None => queues.push((record.bands, std::collections::VecDeque::from([record.part.as_str()]))),
+        }
+    }
+    for board in boards {
+        let Some((_, queue)) = queues.iter_mut().find(|(bands, _)| *bands == board.band_parts) else { continue };
+        let Some(name) = queue.pop_front() else { continue };
+        let panel =
+            nodes.iter_mut().find(|node| node.offset == board.offset && matches!(node.kind, PlannedKind::Panel { .. }));
+        if let Some(node) = panel {
+            node.name = Some(name.to_owned());
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::expect_used)]
 
     use super::*;
+    use crate::k3::element::{BAND, BLANK};
 
     const CUBE: &[u8] = include_bytes!("../../tests/fixtures/k3/215.k3");
     const CABINET: &[u8] = include_bytes!("../../tests/fixtures/k3/214.k3");
@@ -859,6 +1016,50 @@ mod tests {
     }
 
     #[test]
+    fn a_board_is_named_by_the_block_its_product_states() {
+        // 214.k3's element list is one block for the whole product: a blank, one `Кромка` per banded
+        // edge, then the part. The seven boards take the seven parts, and the parts the file makes
+        // identical — the two uprights, and the shelf and the top, whose band counts are their own —
+        // are told apart by nothing but the block's order (K20).
+        let plan = plan_of(CABINET);
+        let mut names: Vec<&str> = plan
+            .nodes()
+            .iter()
+            .filter_map(|node| match &node.kind {
+                PlannedKind::Panel { .. } => node.name.as_deref(),
+                _ => None,
+            })
+            .collect();
+        names.sort_unstable();
+        assert_eq!(
+            names,
+            vec!["Дно", "Задняя стенка", "Крышка", "Полка", "Стойка", "Стойка", "фсГл"],
+            "every board wears a part's name from its product's block, and none wears a fixing's"
+        );
+        assert_eq!(plan.skipped().unnamed, 0, "the block names every board");
+    }
+
+    #[test]
+    fn a_board_the_element_list_states_no_record_for_keeps_the_shells_name() {
+        // The room states eighty-six boards and the element list eighty-five records: one board has
+        // no part to take, so it keeps the shell's own name and is counted, rather than wearing a
+        // neighbour's name (K20).
+        let plan = plan_of(ROOM);
+        let panels: Vec<&Planned> =
+            plan.nodes().iter().filter(|node| matches!(node.kind, PlannedKind::Panel { .. })).collect();
+        assert_eq!(panels.len(), 86, "the room's boards");
+        assert_eq!(plan.skipped().unnamed, 1, "the board the list holds no record for");
+        assert_eq!(panels.iter().filter(|node| node.name.is_none()).count(), 1);
+        for panel in panels {
+            let name = panel.name.as_deref().unwrap_or_default();
+            assert!(
+                name != BLANK && name != BAND && !name.starts_with("Группа") && !name.starts_with("Линия"),
+                "a board is never named after a blank, a band or a fixing: {name:?}"
+            );
+        }
+    }
+
+    #[test]
     fn a_room_of_products_lands_as_its_products_and_their_boards() {
         // 1.k3 is a room and seven products standing in it. The room is one node of a type this
         // build does not model — read as opaque, it is what lets the stream frame at all — and each
@@ -881,8 +1082,8 @@ mod tests {
             .sum();
         assert_eq!(bands, 116, "the strips of the room's eighty-six boards");
         assert_eq!(count(&|node| matches!(node.kind, PlannedKind::Product { .. })), 7, "seven carcasses");
-        // A product is named by its carcass's element when the list states one unambiguously, and a
-        // panel's blank or band is never a product's name.
+        // A product is named by the element the list states for it at its own size, and never after a
+        // board: a blank, a band and a part are records of the list and not candidates (K20).
         for product in plan.nodes().iter().filter(|node| matches!(node.kind, PlannedKind::Product { .. })) {
             assert!(
                 product.name.as_deref().is_none_or(|name| name != BLANK && name != BAND),

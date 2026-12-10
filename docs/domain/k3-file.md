@@ -151,6 +151,30 @@ its reals. So the reals are filtered out of the record list and paired by their 
 element past the end of a size array has no size rather than a zero. A hardware element the shop
 never sized reads as `0, 0, 0`.
 
+### A node's name is its product's block, not its size (K20)
+
+The list is **one block per product**, in the order the shop stores its elements and not the scene's:
+a board is its blank, one `Кромка` per banded edge and then the part's own name, and the product's own
+element closes its block. Measured on the owner's `72.k3` and his 7.6 re-save `3.k3`: the room's 22
+roots read as 20 blocks whose board counts are `12, 10, 1, 15, 12, 8, 8, 8, 9, 6, 6, 6, 7, 12, 14, 6,
+6, 6, 8, 2`, and the pairing with the scene's roots is *not* the scene order (the dishwasher is third,
+the two plinth roots share the last block).
+
+Nothing ties a record to a node: no node states an element index (`UnitPos`, `ParentPos` and
+`CommonPos` appear nowhere in the tree, and the chunks named for them hold sorted sets of values, not
+columns), and a record states no position code and no box — the size arrays reach 953 entries against
+2 862 names, and past that a record has none. So a board is named by the one content it shares with
+its record, **how many edges it bands**: a product takes a block whose band counts are its boards'
+own, and inside the block a board takes the next part with its own count. Parts the file makes
+identical — `Дно` and `Крышка` of one carcass — are told apart by that order alone.
+
+The band count is the file's own word about a part beside the blank: the prefix byte `3` or `4`, or
+`14` (both measured), and a strip whose cap does not cover the blank still counts. A block may hold one
+record more or one fewer than the tree has boards — the room lists one board less, the kitchen one
+more — and that one record is matched rather than losing the product its names. What remains inexact
+is the same-count tie and it is filed with the owner: the shop's stored order is K3's own `TElems`
+rows, which this build does not have.
+
 ### The set a project made with a database export carries
 
 A project saved after the programme linked it to its own catalogues writes more chunks than the

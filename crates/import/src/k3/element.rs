@@ -5,10 +5,19 @@
 //! the same element on each axis. Entry `i` of the names belongs to entry `i` of the sizes — which is
 //! what makes the list useful at all, because a scene node carries no name of its own.
 //!
+//! The list is also **one block per product**, in the shop's own stored order rather than the scene's:
+//! a board is its blank, one `Кромка` per banded edge and then the part's own name, and the product's
+//! own element closes its block. [`records`] reads the board records out of it, which is the only
+//! content of a name a node can be matched on (K20, `docs/domain/k3-file.md` › *The element list*).
+//!
 //! The names are CP1251, so they are decoded here and nowhere else: a name that cannot be decoded is
 //! kept as the bytes it was, because a part the shop called something is worth more than a blank.
 
 use crate::k3::container::{self, Value};
+
+/// What the element list calls a panel's blank, and what it calls one of its banded edges.
+pub(crate) const BLANK: &str = "Полотно панели";
+pub(crate) const BAND: &str = "Кромка";
 
 /// One element of the list: its name and the size the file gives it.
 #[derive(Clone, Debug, PartialEq)]
@@ -17,6 +26,49 @@ pub struct Element {
     pub name: String,
     /// The size the file states for it, in millimetres, when it states one.
     pub size: Option<[f64; 3]>,
+}
+
+/// One board as the element list writes it: its blank, its banded edges, then the part itself.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Record {
+    /// How many `Кромка` entries stand between the blank and the part: the board's banded edges.
+    pub bands: usize,
+    /// The part's own name, at the end of the record.
+    pub part: String,
+}
+
+/// Reads the board records out of the list, and answers which entries they spend.
+///
+/// A record is a blank, one `Кромка` per banded edge and a part's name; everything else in the list
+/// — a group's name, a fixing, a product — is left to the caller. A blank with no part after it is
+/// not a record: the list is a semantic layer, so a short record leaves its entries where they were
+/// rather than inventing a name.
+pub(crate) fn records(elements: &[Element]) -> (Vec<Record>, Vec<bool>) {
+    let mut records = Vec::new();
+    let mut spent = vec![false; elements.len()];
+    let mut index = 0usize;
+    while let Some(element) = elements.get(index) {
+        if element.name != BLANK {
+            index = index.saturating_add(1);
+            continue;
+        }
+        let mut end = index.saturating_add(1);
+        let mut bands = 0usize;
+        while elements.get(end).is_some_and(|element| element.name == BAND) {
+            bands = bands.saturating_add(1);
+            end = end.saturating_add(1);
+        }
+        let Some(part) = elements.get(end).filter(|element| element.name != BLANK) else {
+            index = index.saturating_add(1);
+            continue;
+        };
+        records.push(Record { bands, part: part.name.clone() });
+        for spent_entry in spent.iter_mut().take(end.saturating_add(1)).skip(index) {
+            *spent_entry = true;
+        }
+        index = end.saturating_add(1);
+    }
+    (records, spent)
 }
 
 /// Reads the element list out of section six.
@@ -114,5 +166,39 @@ mod tests {
         assert_eq!(decode_cp1251(b"\xa8"), "Ё");
         assert_eq!(decode_cp1251(b"\xb8"), "ё");
         assert_eq!(decode_cp1251(b"\x98"), "\u{fffd}");
+    }
+
+    fn element(name: &str) -> Element {
+        Element { name: name.to_owned(), size: None }
+    }
+
+    #[test]
+    fn a_board_record_is_its_blank_its_bands_and_its_part() {
+        let list = vec![
+            element(BLANK),
+            element(BAND),
+            element(BAND),
+            element("Стойка"),
+            element("Корпус прямой"),
+            element(BLANK),
+            element("Задняя стенка"),
+        ];
+        let (records, spent) = records(&list);
+        assert_eq!(
+            records,
+            vec![Record { bands: 2, part: "Стойка".to_owned() }, Record { bands: 0, part: "Задняя стенка".to_owned() },],
+            "the part is the name after the bands, and a bare blank is a board with no band"
+        );
+        assert_eq!(spent, vec![true, true, true, true, false, true, true], "a group's name is not spent");
+    }
+
+    #[test]
+    fn a_blank_with_no_part_is_not_a_record() {
+        // A list this build cannot read to the end leaves its entries alone: a record without a part
+        // names nothing, and inventing a part would name a board after its own blank.
+        let list = vec![element(BLANK), element(BAND)];
+        let (records, spent) = records(&list);
+        assert!(records.is_empty());
+        assert_eq!(spent, vec![false, false]);
     }
 }

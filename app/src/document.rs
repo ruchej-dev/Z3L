@@ -1194,6 +1194,13 @@ impl Document {
                 path.display()
             );
         }
+        if skipped.unnamed > 0 {
+            log::warn!(
+                "{}: {} boards kept the shell's own name: the element list states no part for them",
+                path.display(),
+                skipped.unnamed
+            );
+        }
         if skipped.boxed > 0 {
             log::warn!(
                 "{}: {} boards did not state the whole outline of their blank and were laid down as their box",
