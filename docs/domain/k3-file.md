@@ -155,7 +155,7 @@ never sized reads as `0, 0, 0`.
 
 The list is **one block per product**, in the order the shop stores its elements and not the scene's:
 a board is its blank, one `Кромка` per banded edge and then the part's own name, and the product's own
-element closes its block. Measured on the owner's `72.k3` and his 7.6 re-save `3.k3`: the room's 22
+element closes its block. Measured on the owner's `72.k3` and his 7.6 re-save `3.k3`: `3.k3`'s 22 scene
 roots read as 20 blocks whose board counts are `12, 10, 1, 15, 12, 8, 8, 8, 9, 6, 6, 6, 7, 12, 14, 6,
 6, 6, 8, 2`, and the pairing with the scene's roots is *not* the scene order (the dishwasher is third,
 the two plinth roots share the last block).
