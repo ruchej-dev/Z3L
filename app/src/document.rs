@@ -7918,6 +7918,7 @@ mod import_tests {
     fn an_import_costs_the_nodes_and_not_the_document() {
         use std::time::Instant;
         const ROOM: &str = "../crates/import/tests/fixtures/k3/1.k3";
+        const KITCHEN: &str = "../local/k3/72.k3";
         let mut room = document();
         let mut took = Vec::new();
         for _ in 0..5 {
@@ -7933,9 +7934,14 @@ mod import_tests {
             "the last import cost {last:.3} s against the first import's {first:.3} s: the cost of a \
              node is following the scene and not the plan"
         );
-        // The same for the file itself: 72.k3 is the owner's kitchen and lives outside the tree, so
-        // the probe runs it only when a session names the path (K18).
-        let Ok(path) = std::env::var("Z3L_K3") else { return };
+        // The same for the file itself: 72.k3 is the owner's kitchen, too large to be a fixture, so
+        // the probe runs it only when `Z3L_K3` names a path or the gitignored copy is checked out
+        // (K18, K20).
+        let path = match std::env::var("Z3L_K3") {
+            Ok(path) => path,
+            Err(_) if std::path::Path::new(KITCHEN).is_file() => KITCHEN.to_owned(),
+            Err(_) => return,
+        };
         let mut kitchen = self::document();
         let started = Instant::now();
         kitchen.start_import(std::path::Path::new(&path)).expect("the kitchen starts");

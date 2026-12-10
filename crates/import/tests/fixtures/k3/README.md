@@ -16,4 +16,6 @@ time, or treated as a format we write.
 The numbers a reader must reproduce from them are in `docs/domain/k3-file.md` › *What the
 fixtures hold*. A change that moves one of those numbers is a defect.
 
-The originals and the research that decoded them are in `docs/research/k3/`.
+The originals and the research that decoded them are in `docs/research/k3/`. The owner's files that
+are too large to be fixtures — `72.k3`, `72_2.k3` and `3.k3` — sit in the gitignored `local/k3/` at
+the root of the checkout, which is where a session opens them.

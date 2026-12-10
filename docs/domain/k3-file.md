@@ -544,6 +544,10 @@ defect, not a new baseline. `72.k3` (7.4.2295) is measured but not a fixture —
 carry in the tree — so its numbers live in §Versions and the rules it proved are tested on the
 fixtures and on sections built by hand.
 
+The owner's originals that are too large to be fixtures — `72.k3`, `72_2.k3` and `3.k3` (his re-save
+in 7.6.1289) — are copied into `local/k3/` at the root of the checkout, which git ignores: that is
+the path a session opens to measure them, and it never has to look for the folder they came from.
+
 | | `215.k3` | `Накладная.k3` | `214.k3` | `1.k3` | `1-74.k3` |
 |---|---:|---:|---:|---:|---:|
 | What it is | a cube with a through hole | a hinge | a kitchen cabinet | a room and seven products in it | a 7.4 project: a carcass, an upright, a shelf, two confirmats |

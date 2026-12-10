@@ -41,8 +41,9 @@ frame and runs the work on the next one, so the window answers input while a lar
 ### 1.1 An import
 
 Release build, 2026-12-10, one run each; probe `an_import_costs_the_nodes_and_not_the_document`
-(`app/src/document.rs`), which takes the owner's `72.k3` from `Z3L_K3` because the file lives outside
-the tree.
+(`app/src/document.rs`), which takes the owner's `72.k3` from `Z3L_K3` and otherwise from the
+gitignored `local/k3/72.k3`; neither exists on a machine without the owner's files, and then the
+probe stops after the fixture's part.
 
 | Phase | `1.k3` (287 nodes) | `72.k3` (7 868 nodes) |
 |---|---|---|
