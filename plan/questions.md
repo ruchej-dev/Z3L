@@ -147,3 +147,15 @@ this file only when a task touches the question.
   item. Confirm that the import's number is read + plan + create, with the meshing left to the frame
   (and said so in `docs/performance.md`), or that K18 is not done until the whole file, meshing
   included, lands under a second.
+
+- Naming a K3 node as K3 names it (K20). The measurement is in `plan/notes/K20.md`: `ElemName` is the
+  element tree written out in the shop's own stored order (post-order, a board as blank, its bands,
+  then the part), and **no node states its position in that list** — `UnitPos`, `ParentPos` and
+  `CommonPos` do not appear anywhere in the tree, in either the 7.4 original or the 7.6 re-save, and
+  the chunk arrays named for them are sorted value sets, not columns. So the name cannot be derived
+  from the file as it stands, and the size match that stands in for it is the reported defect (a side
+  panel wears «Группа крепежа Саморез 4.0х16»). What unblocks it: the element table of this kitchen as
+  K3 exports it — TElems rows with `UnitPos`, `ParentPos`, `CommonPos`, `ElemName`, `X/Y/Z` — or at
+  least the rows around `UnitPos` 2212…2265 of one product. With those a session can say whether the
+  list is in `UnitPos` order, and then look for the stored field that reproduces it (the header
+  counter at `+14` and each part's prototype id are the two candidates left).

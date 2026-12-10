@@ -1,14 +1,14 @@
 # Session
 
 ```text
-task: K20
-goal: a K3 node is named by the index the file states, not by a size match
+task: K19
+goal: a selection of thousands costs a frame, and the document is walked to find one node
 
 steps:
   [ ] starting the task
 
-now: the lead is UnitPos (unit index) → CommonPos (element index) → ElemName[name,size]; recorded in the note
+now: orientation: the walk is crates/model/src/tree.rs (find_node/find_parent/find_container/find_panel_with_depth), called from Project::node/parent_of/container/panel/world_placement; no code changed yet
 blocked: nothing
-run: cargo xtask task K20
-resume: print per framed node the u32 candidates for UnitPos (0..3516) and CommonPos (0..2860) and prove the pair on both files
+run: cargo xtask task K19
+resume: read crates/model/src/tree.rs and the Project struct, decide where the parent index lives without serialising derived data (AGENTS 4.2), then measure the frame with 7868 selected
 ```

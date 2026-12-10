@@ -46,30 +46,7 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
 
-- `[~]` **K20** a K3 node is named by the index the file states, not by a size match
-  Why: The owner's report, 2026-12-10: importing 72.k3 names the parts wrong. A side panel
-   arrives as «Группа крепежа Саморез 4.0х16», the carcass as «Саморез 4,0х16», and a node the
-   file names arrives as «Group 5156». Measured on both originals: the file states the name of
-   every node as an index into the ElemName list — the group of the owner's screenshot carries
-   CommonPos 755 and ElemName[755] is «Группа крепежа Саморез 4.0х16», the very name K3 draws
-   for it — and 72.k3 and 3.k3 carry the same 73 chunks, so this is not a version difference.
-   Our reader ignores CommonPos and pairs a name with a node by matching the two sizes
-   (plan.rs, name_for/agrees), consuming each name once, which is the guess that swaps a screw
-   line with a board and leaves the rest as Group N.
-  Shape: Name a node by the index it carries: read CommonPos (and the index the leaf states)
-   with the ElemName, XUnit, YUnit and ZUnit arrays, so a leaf's name is ElemName[CommonPos]
-   and its size is that entry's three numbers, and keep the size matching only as the fallback
-   the reader prints a sentence about. A node whose CommonPos names nothing keeps the shell's
-   own name and says so in the log. Record the mapping in docs/domain/k3-file.md and prove it
-   against both 7.4 and 7.6 fixtures.
-  Done: Importing 72.k3 and 3.k3, every node the file names is named as K3 names it (the
-   owner's «Группа крепежа Саморез 4.0х16» stays a fastening group and no board wears it), no
-   node falls back to «Group N» unless its CommonPos names nothing, the sizes come from the
-   same entry, and a test asserts the names of a named group, a board and a fastening line from
-   each fixture; cargo xtask ci is green.
-  `files: crates/import/src/k3/plan.rs,crates/import/src/k3/element.rs,docs/domain/k3-file.md`
-
-- `[ ]` **K19** a selection of thousands costs a frame, and the document is walked to find one node
+- `[~]` **K19** a selection of thousands costs a frame, and the document is walked to find one node
   Why: The owner's report, 2026-12-10: after importing 72.k3 the window runs at one frame a
    second. Measured headless on the scene they saved (72.z3l, 7 868 nodes): a frame costs 5 ms
    with nothing selected and 745 ms with all of them selected, and the curve is quadratic in
@@ -655,6 +632,28 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    the click answers in under 100 ms and a drag frame costs what a still frame costs, measured
    in docs/performance.md and asserted by a probe; cargo xtask ci is green.
   `files: app/src/translate_gizmo.rs,app/src/document.rs,crates/model/src/project/move_query.rs,crates/model/src/project,crates/engine`
+- `[ ]` **K20** a K3 node is named by the index the file states, not by a size match
+  Why: The owner's report, 2026-12-10: importing 72.k3 names the parts wrong. A side panel
+   arrives as «Группа крепежа Саморез 4.0х16», the carcass as «Саморез 4,0х16», and a node the
+   file names arrives as «Group 5156». Measured on both originals: the file states the name of
+   every node as an index into the ElemName list — the group of the owner's screenshot carries
+   CommonPos 755 and ElemName[755] is «Группа крепежа Саморез 4.0х16», the very name K3 draws
+   for it — and 72.k3 and 3.k3 carry the same 73 chunks, so this is not a version difference.
+   Our reader ignores CommonPos and pairs a name with a node by matching the two sizes
+   (plan.rs, name_for/agrees), consuming each name once, which is the guess that swaps a screw
+   line with a board and leaves the rest as Group N.
+  Shape: Name a node by the index it carries: read CommonPos (and the index the leaf states)
+   with the ElemName, XUnit, YUnit and ZUnit arrays, so a leaf's name is ElemName[CommonPos]
+   and its size is that entry's three numbers, and keep the size matching only as the fallback
+   the reader prints a sentence about. A node whose CommonPos names nothing keeps the shell's
+   own name and says so in the log. Record the mapping in docs/domain/k3-file.md and prove it
+   against both 7.4 and 7.6 fixtures.
+  Done: Importing 72.k3 and 3.k3, every node the file names is named as K3 names it (the
+   owner's «Группа крепежа Саморез 4.0х16» stays a fastening group and no board wears it), no
+   node falls back to «Group N» unless its CommonPos names nothing, the sizes come from the
+   same entry, and a test asserts the names of a named group, a board and a fastening line from
+   each fixture; cargo xtask ci is green.
+  `files: crates/import/src/k3/plan.rs,crates/import/src/k3/element.rs,docs/domain/k3-file.md`
 
 ## Done
 
