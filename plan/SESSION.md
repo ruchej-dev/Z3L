@@ -7,8 +7,8 @@ goal: a K3 project is read by the version its own title states, or refused by th
 steps:
   [ ] starting the task
 
-now: the refusal now names the file's title on every path, and the pool search reports the record that broke; docs §Versions rewritten
+now: 72.k3 measured again: it is a kitchen scene (43 roots, 6 280 nodes, 2 982 leaves ending on section 6); the reader's three faults are located and written down
 blocked: nothing
 run: cargo xtask task K12
-resume: ask the owner whether a 7.4.2295 catalogue file is read as a catalogue or refused in the file manager, then close K12 or file the catalogue door
+resume: owner approves the shape: group matrix from start, pool as chains with the parameter-only descriptors counted as prototypes, leaf id = prototype entry — then implement and prove on 72.k3
 ```
