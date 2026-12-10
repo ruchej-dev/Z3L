@@ -7972,9 +7972,18 @@ mod import_tests {
         // The frame pays the second one for every edit, and the import's own phase is the first
         // (K18, `docs/performance.md` §1.1).
         let meshed = kitchen.rebuild.last().unwrap_or_default();
+        let commands = create.saturating_sub(meshed);
         println!(
-            "{path}: {total} nodes, read+plan {read:?}, the commands {:?}, the closing rebuild {meshed:?}, together {create:?}",
-            create.saturating_sub(meshed)
+            "{path}: {total} nodes, read+plan {read:?}, the commands {commands:?}, the closing rebuild {meshed:?}, together {create:?}"
+        );
+        // The commands and the reader are both CPU-bound on one machine, so their ratio is what the
+        // code says rather than what the machine was doing: it was 1.2–1.4 while every command
+        // cloned its parameter payload before deserializing it (`parse`, `node_cmds.rs`), and 0.9
+        // with the borrow. A kitchen of meshes makes that difference in the one place it shows (K18).
+        assert!(
+            commands <= read + read / 10,
+            "the commands cost {commands:?} against the reader's {read:?}: a command is paying for \
+             the size of its own parameters rather than for the work it does"
         );
     }
 

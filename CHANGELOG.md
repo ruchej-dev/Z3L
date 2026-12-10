@@ -195,10 +195,11 @@ already says what happened; history before this file is `git log --oneline`.
   part of it, so the window keeps its frame rate where a kitchen of seven thousand parts used to
   drop it to one a second (K19, K18).
 
-- A K3 project lands its parts several times faster: the import is one planned edit instead of one
-  edit per command, so the owner's 6.9 MB kitchen goes from 13.4 s to 3.9 s and the cost of a node no
-  longer follows the size of the scene it lands in. A step the plan gets wrong now ends the import and
-  puts the document back where it was, instead of leaving a quarter of a kitchen behind (K18).
+- A K3 project lands its parts in the time the file deserves: the owner's 6.9 MB kitchen of 7 868
+  parts goes from 13.4 s to 0.9 s of importing, with the picture that follows it paid as the rebuild
+  every edit pays. The import is one planned edit instead of one edit per command, and a step the plan
+  gets wrong now ends the import and puts the document back where it was, instead of leaving a quarter
+  of a kitchen behind (K18, ADR 0275, ADR 0276).
 
 - The drilling card's two chip rows switch the bore they sit on: the card draws the **main** bore first,
   so pressing «Глухое» on that row makes the main bore blind with its depth instead of switching the

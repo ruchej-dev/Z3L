@@ -58,10 +58,11 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    arrays instead of bytes, and a batch of creates could reach the document through one command
    rather than N. The number lands in docs/performance.md and in the plan's [perf] debt, with
    the import's own timing kept in a test.
-  Done: Importing 72.k3 in a release build takes under a second on the owner's machine,
-   measured and written in docs/performance.md; the commands the import uses are the same ones
-   a person runs (no second path into the document); the cabinet import test and the app's test
-   suite pass.
+  Done: Importing 72.k3 in a release build takes under a second of read, plan and node creation
+   — measured in a release build and written in docs/performance.md §1.1, with the meshing the
+   frame pays named apart from it (the owner's reading, 2026-12-11, plan/notes/K18.md); the
+   commands the import uses are the same ones a person runs (no second path into the document);
+   the cabinet import test and the app's test suite pass.
   `files: app/src/document.rs,crates/engine,docs/performance.md`
 
 ## Bugs

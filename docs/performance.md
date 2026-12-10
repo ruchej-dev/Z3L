@@ -48,8 +48,9 @@ probe stops after the fixture's part.
 | Phase | `1.k3` (287 nodes) | `72.k3` (7 868 nodes) |
 |---|---|---|
 | read + plan | 43 ms | 442–497 ms |
-| the commands | 93 ms | 13.4 s → 3.3 s → **0.57–0.65 s** |
-| the closing rebuild (meshing) | 45 ms | 1.7 s → 1.37 s → **1.16–1.21 s** |
+| the commands | 93 ms | 13.4 s → 3.3 s → 0.57–0.65 s → **0.42–0.45 s** |
+| the closing rebuild (meshing) | 45 ms | 1.7 s → 1.37 s → **1.15–1.17 s** |
+| **read + plan + the commands** | **136 ms** | **0.89–0.95 s** |
 
 The creation phase was 1.7 ms per node and followed the size of the *scene*, not of the file: every
 command ran on a copy of the whole document, so an import is O(n²) and the copies were 10.0 s of the
@@ -68,17 +69,27 @@ one `None` (ADR 0276), and the import dispatches no such command. `catalogue.det
 declares it.
 - **the tree walk a command made — gone with the id → parent index** (§1.2). A `panel.create` no
 longer follows the size of the scene.
-- **what is left is the payload.** `72.k3` is 2 717 baked meshes and 5 151 groups: the mesh travels
-in `object.mesh.create`'s parameters as JSON arrays, and the round trip is 142 ms of the 0.6 s
-(27 ms to copy the positions and faces out of the plan, 115 ms in `serde_json::to_value`) before the
-command's own parse and insert. A kitchen of boards alone would not pay it; a K3 project is meshes.
+- **the parameter payload was copied, and that was the last 0.2 s.** `72.k3` is 2 717 baked meshes
+  and 5 151 groups, so `object.mesh.create` carries the mesh itself: 615 k vertices and 1.22 M
+  triangles in the parameters of one command. `parse` cloned the whole `Value` tree before
+  deserializing it — `serde_json::from_value(params.clone())` — which is a second copy of 5.5 M
+  numbers per command. Deserializing from the borrowed `&Value` took the parse from **234 ms to
+  41 ms** of the import, and it is a change no command's behaviour can see. What a mesh command
+  still costs, in the same measurement: 27 ms copying positions and faces out of the plan, 115 ms in
+  `serde_json::to_value` on the sending side, 41 ms to parse, 95 ms in `Mesh::new`'s own checks and
+  37 ms to insert the node. A kitchen of boards alone would not pay any of it; a K3 project is meshes.
+
+The import's own number — what a person waits for before the last rebuild starts — is the first
+three rows: **0.89–0.95 s** on this machine, release build, three runs. The meshing is the frame's
+work and not the import's, which is why the probe prints it apart and why the table has a fourth row
+(the owner's reading of the clause, 2026-12-11, `plan/notes/K18.md`).
 
 The closing rebuild is the frame's work, not the import's: it is the same evaluation every edit pays,
-and the import only pays more of it at once. It is 1.2 s for these nodes — the profile and the two
-candidates are §4.1, answered 2026-12-10 — and 137 ms of what was 1.37 s went when a three-point
-face stopped being ear-clipped: 1.2 M faces of this kitchen are already triangles, and `object_mesh`
-pushed their three points in the order the face states them instead of projecting the face, checking
-that it was simple and picking an ear to reach the same three vertices.
+and the import only pays more of it at once. It is 1.15–1.17 s for these nodes, and the profile and
+the candidate that remains are §4.1. Inside it, a three-point face stopped being ear-clipped: 1.2 M
+faces of this kitchen are triangles already, and `object_mesh` now pushes their three points in the
+order the face states them instead of projecting the face, checking that it was simple and picking an
+ear to reach the same three vertices — 155 ms → 102 ms of the rebuild, measured before and after.
 
 ### 1.2 A selection of thousands
 

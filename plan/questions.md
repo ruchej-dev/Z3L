@@ -137,24 +137,6 @@ this file only when a task touches the question.
   lets one node be a guide before it is a hole. Confirm which one carries the attributes a report
   reads.
 
-- What "importing a K3 project takes under a second" counts (K18), asked again 2026-12-10 with the
-  three costs now measured apart. The shape of the fix landed and both `[perf]` entries it filed are
-  paid: an import is one planned edit (ADR 0275), the tree walk went with the id → parent index
-  (K19), and the fastening resolve is asked for where it is read (ADR 0276). The owner's `72.k3` is
-  now, release build, one run each: **read + plan 442–497 ms** (the file's own cost), **the commands
-  570–650 ms** (2 717 baked meshes whose mesh travels as JSON arrays; the round trip is 142 ms of
-  it), and **the closing rebuild 1.16–1.21 s**, which is the frame's work and profiled in
-  `docs/performance.md` §4.1 — 913 ms of it is `mesh_edges` and `mesh_all_edges` welding the same
-  1.2 M triangles twice, and it is now its own `[perf]` entry. So read + plan + create is **around
-  1.00 s** — the clause as it is written is met on a good run and missed on a busy one — and the
-  whole import, meshing included, is ~1.8 s. Three readings, and the owner picks one: (a) the number
-  is read + plan + create, and K18 closes when that is comfortably under a second — which needs
-  about 0.2 s more, and the mesh parameters' JSON round trip is the only named candidate left;
-  (b) the number includes the rebuild, so K18 waits for the `[perf]` entry above (candidate: ~0.35 s
-  instead of 1.16 s, measured shapes in the entry) and then lands at ~1.3 s, still not under a
-  second without (a) too; (c) the number is the wall time in the window, where K12's per-frame
-  batch interleaves the rebuild with the creation — ~2.2 s today, and it is (a) + (b) together.
-
 - Naming a K3 node as K3 names it (K20). The measurement is in `plan/notes/K20.md`: `ElemName` is the
   element tree written out in the shop's own stored order (post-order, a board as blank, its bands,
   then the part), and **no node states its position in that list** — `UnitPos`, `ParentPos` and
