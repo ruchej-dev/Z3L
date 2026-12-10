@@ -81,6 +81,7 @@ messages! {
     StatusImportedOne = ["Imported {} object", "Импортирован {} объект"],
     StatusImportedFew = ["Imported {} objects", "Импортировано {} объекта"],
     StatusImportedMany = ["Imported {} objects", "Импортировано {} объектов"],
+    StatusImportRunning = ["Importing {} of {} parts", "Импорт: {} из {} частей"],
     StatusImportNotCarriedOne = ["{} part was not carried", "{} элемент не перенесён"],
     StatusImportNotCarriedFew = ["{} parts were not carried", "{} элемента не перенесены"],
     StatusImportNotCarriedMany = ["{} parts were not carried", "{} элементов не перенесено"],

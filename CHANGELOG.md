@@ -249,6 +249,16 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Fixed
 
+- A K3-Mebel board arrives as its **own panel**, and its edge strips as **bands on that panel**: the
+  conversion used to pick any part of the board's solid that read as a plank, so a 7.4 board's edge
+  strip became a one-millimetre panel standing in the wrong place and the strip itself was lost. The
+  blank is now the part the file calls one, or the largest part of the board's solid, and every other
+  part is a strip on the end it covers (`72.k3`: 155 panels and 320 bands instead of 137 panels with
+  285 bands and parts adrift) (K12).
+
+- A K3-Mebel import now runs a **batch a frame** and says how far it has got: the status bar counts
+  the parts as they land with a turning dot, instead of the window freezing for the whole file (K12).
+
 - A K3-Mebel project saved by a **7.4 build now opens as the kitchen its file draws**: its boards
   arrive as panels, its bought parts as bodies, and the parts it states as parameters — a cylinder of
   a radius and a height, a box of three sizes — are drawn at exactly those sizes. The reader had

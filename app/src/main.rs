@@ -965,7 +965,9 @@ impl App {
             // The import is an edit of the scene in front, so it is the active tab's and one undo
             // entry; a file the reader refuses is a sentence in the status bar.
             FileAction::Import(path) => self.tabs.active_mut().import_model(&path).map(|_| ()),
-            FileAction::ImportProject(path) => self.tabs.active_mut().import_project(&path).map(|_| ()),
+            // The reading and the plan happen now; the nodes land a batch a frame, so the window
+            // keeps drawing and the status bar counts them (K12).
+            FileAction::ImportProject(path) => self.tabs.active_mut().start_import(&path),
             // The file manager is asked, not waited for: the window keeps drawing and the answer
             // lands at the next frame boundary (ADR 0182).
             FileAction::Pick(order) => match self.picker.start(ctx, order) {
@@ -1957,6 +1959,15 @@ impl App {
         // An agent's call is answered here, between frames, before anything this frame derives: a
         // command lands in the active document and the scene is built from what it left (ADR 0187).
         self.serve_channel(ui.ctx());
+        // An import in flight creates one batch here, at the frame boundary, before anything this
+        // frame derives: the count in the status bar is the batch's, not a guess (K12).
+        if self.tabs.active_mut().import_running() {
+            let stepped = self.tabs.active_mut().import_step();
+            if let Err(error) = stepped {
+                self.failed(error);
+            }
+            ui.ctx().request_repaint();
+        }
         // A chat turn takes the same boundary: one answer per frame, so the person's stop lands
         // between two calls and the scene this frame draws is what the agent left (ADR 0187).
         let lang = ui::language(ui.ctx());

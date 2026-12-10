@@ -45,6 +45,8 @@ struct StatusInfo {
     imported: Option<text::Counted>,
     /// What the last import stated and did not carry, when it stated anything.
     not_carried: Option<text::Counted>,
+    /// The import in flight: the parts it has made and the parts the file asks for.
+    importing: Option<(usize, usize)>,
     /// The live contour edit: its segment count, whether it differs from the document and whether
     /// a corner drag follows the contour.
     contour: Option<(usize, bool, bool)>,
@@ -269,6 +271,15 @@ fn status_command_ui(ui: &mut egui::Ui, info: &StatusInfo, center: f32) {
         // A workspace that fell back to its defaults is a fact, not a failure: it uses the quiet
         // text colour and keeps the rest of the bar usable.
         hint(ui, &notice.text(lang), center);
+        theme::divider(ui);
+    } else if let Some((made, total)) = info.importing {
+        // An import runs a batch a frame, so the bar counts the parts as they land and a turning dot
+        // says the window is working even between two batches (K12).
+        let turns = ["·  ", "·· ", "···"];
+        let phase = (ui.input(|input| input.time) * 3.0) as usize % turns.len();
+        let sentence = Message::StatusImportRunning.with(lang, [made, total]);
+        hint(ui, &format!("{sentence} {}", turns.get(phase).copied().unwrap_or_default()), center);
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(120));
         theme::divider(ui);
     } else if let Some(landed) = info.imported {
         // What a file made is a fact about the last few seconds, said once and then gone: the count
@@ -674,6 +685,7 @@ impl Document {
             fitted: self.fit_sentence(),
             imported: self.import_sentence(),
             not_carried: self.import_not_carried(),
+            importing: self.import_progress(),
             contour: self
                 .editor
                 .contour_edit()
@@ -744,6 +756,7 @@ mod tests {
             fitted: None,
             imported: None,
             not_carried: None,
+            importing: None,
             contour: None,
             drawing: None,
             preview_error: None,

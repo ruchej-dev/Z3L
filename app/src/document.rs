@@ -309,6 +309,26 @@ struct FitNotice {
     message: Message,
 }
 
+/// An import in flight: the plan it is creating and how far it has got.
+///
+/// The file is read and planned once, in `start_import`; the nodes are then created a batch a frame
+/// in one edit scope, so a kitchen of thousands of parts is one undo entry and the window keeps
+/// drawing while it lands (K12).
+struct ImportRun {
+    path: std::path::PathBuf,
+    plan: import::k3::Plan,
+    /// The file's own element list, formatted once.
+    elements: String,
+    banding: Option<u32>,
+    fallback: String,
+    scope: engine::EditScope,
+    root: model::Id,
+    ids: Vec<Option<model::Id>>,
+    created: Vec<model::Id>,
+    /// How many nodes of the plan are created.
+    next: usize,
+}
+
 /// What the last import made, and when the bar started saying so.
 #[derive(Clone, Copy, Debug)]
 struct ImportNotice {
@@ -319,6 +339,14 @@ struct ImportNotice {
     /// How many things the file stated and this build did not carry, when it stated any.
     not_carried: Option<text::Counted>,
 }
+
+/// How many nodes one frame of an import creates.
+///
+/// A whole kitchen is thousands of nodes and each is a command, so a file of 7 MB takes seconds;
+/// the import therefore runs a batch a frame, and the status bar counts the parts while it does
+/// (K12). The batch is small enough that the window keeps drawing and large enough that the file
+/// lands in a few dozen frames.
+const IMPORT_BATCH: usize = 128;
 
 /// What the last rebuild cost, and whether the pending one has announced itself yet.
 #[derive(Clone, Copy, Debug, Default)]
@@ -455,6 +483,8 @@ pub(crate) struct Document {
     fit_notice: Option<FitNotice>,
     /// What the last import made, while the bar still owes the sentence.
     import_notice: Option<ImportNotice>,
+    /// The import in flight, if one is creating its nodes a batch a frame.
+    import_run: Option<ImportRun>,
     scene_revision: Revision,
     /// The editor's visibility revision the frame was built from. A hidden subtree changes the
     /// frame without touching the document revision, so the rebuild watches both (ADR 0065).
@@ -761,6 +791,7 @@ impl Document {
             scene_bounds,
             fit_notice: None,
             import_notice: None,
+            import_run: None,
             target,
             file: FileMenu::new(),
             extra,
@@ -961,16 +992,43 @@ impl Document {
     ///
     /// A part the document's model cannot hold yet — the machining, the material, the UV — is not
     /// invented: the reader counts it and the shell says how many things it placed.
+    #[cfg(test)]
     pub(crate) fn import_project(&mut self, path: &Path) -> Result<usize, String> {
+        self.start_import(path)?;
+        let mut made = 0;
+        while self.import_running() {
+            made = self.import_step()?;
+        }
+        Ok(made)
+    }
+
+    /// Whether an import is still creating its nodes.
+    pub(crate) fn import_running(&self) -> bool {
+        self.import_run.is_some()
+    }
+
+    /// How far the import in flight has got: the nodes made and the nodes the file asks for.
+    pub(crate) fn import_progress(&self) -> Option<(usize, usize)> {
+        self.import_run.as_ref().map(|run| (run.next, run.plan.nodes().len()))
+    }
+
+    /// Reads a K3 project and opens one edit scope for it, without creating a node yet.
+    ///
+    /// The reading and the conversion are the file's whole answer — what a document would hold — and
+    /// they happen here, once. The nodes themselves are created by [`Self::import_step`], a batch a
+    /// frame, so the shell can count them and the window keeps drawing. A file the reader refuses
+    /// leaves the scene and the undo history exactly as they were.
+    pub(crate) fn start_import(&mut self, path: &Path) -> Result<(), String> {
+        if self.import_run.is_some() {
+            return Err("an import is already running".to_owned());
+        }
         let bytes = std::fs::read(path).map_err(|error| format!("{}: {error}", path.display()))?;
         if !import::k3::starts(&bytes) {
             return Err(format!("{}: the file is not a K3 project", path.display()));
         }
         let project = import::k3::read(&bytes).map_err(|error| error.to_string())?;
         let plan = project.plan().map_err(|error| error.to_string())?;
-        // The file's own banding material, which the workshop map turns into a catalogue record.
-        let banding = plan.banding();
-        // The file's own name is what a product it did not name is called in the tree.
+        let elements = Self::element_list(project.elements());
         let fallback = path
             .file_stem()
             .map(|stem| stem.to_string_lossy().into_owned())
@@ -978,43 +1036,129 @@ impl Document {
             .unwrap_or_else(|| "K3 project".to_owned());
         let root = self.editor.creation_target(self.session.project());
         let scope = self.session.edit_scope();
-        let mut ids: Vec<Option<model::Id>> = vec![None; plan.nodes().len()];
-        let mut created = Vec::new();
-        for (index, node) in plan.nodes().iter().enumerate() {
-            let parent = node.parent.and_then(|parent| ids.get(parent).copied().flatten()).unwrap_or(root);
+        let ids: Vec<Option<model::Id>> = vec![None; plan.nodes().len()];
+        self.import_run = Some(ImportRun {
+            path: path.to_path_buf(),
+            banding: plan.banding(),
+            plan,
+            elements,
+            fallback,
+            scope,
+            root,
+            ids,
+            created: Vec::new(),
+            next: 0,
+        });
+        Ok(())
+    }
+
+    /// Creates the next batch of the import in flight, and closes it when the plan is spent.
+    ///
+    /// Answers how many objects the whole import has made so far. A command the document refuses,
+    /// half way through a kitchen, takes the whole scope back — a quarter of a cabinet in the scene
+    /// would be worse than a sentence — and the job ends with the error.
+    pub(crate) fn import_step(&mut self) -> Result<usize, String> {
+        let Some(mut run) = self.import_run.take() else { return Ok(0) };
+        let scope = run.scope;
+        let root = run.root;
+        let banding = run.banding;
+        let fallback = run.fallback.clone();
+        let budget = run.next.saturating_add(IMPORT_BATCH).min(run.plan.nodes().len());
+        while run.next < budget {
+            let index = run.next;
+            let Some(node) = run.plan.nodes().get(index) else { break };
+            let parent = node.parent.and_then(|parent| run.ids.get(parent).copied().flatten()).unwrap_or(root);
             let name = node.name.clone().unwrap_or_else(|| match node.kind {
                 import::k3::PlannedKind::Product { .. } => fallback.clone(),
                 import::k3::PlannedKind::Component => format!("Group {}", index.saturating_add(1)),
                 _ => format!("Part {}", index.saturating_add(1)),
             });
-            let created_node =
-                self.create_planned(scope, parent, name, node, banding).and_then(|id| match (id, node) {
-                    // A board's class is written by the command that creates its panel, so the file's
-                    // own pair of writes is one create and not a create followed by a property.
-                    (Some(id), import::k3::Planned { kind: import::k3::PlannedKind::Panel { .. }, .. }) => Ok(Some(id)),
-                    (Some(id), import::k3::Planned { class: Some(class), .. }) => {
-                        self.import_class(scope, id, *class).map(|()| Some(id))
-                    }
-                    (id, _) => Ok(id),
-                });
-            let id = match created_node {
+            let created = self.create_planned(scope, parent, name, node, banding).and_then(|id| match (id, node) {
+                // A board's class is written by the command that creates its panel, so the file's
+                // own pair of writes is one create and not a create followed by a property.
+                (Some(id), import::k3::Planned { kind: import::k3::PlannedKind::Panel { .. }, .. }) => Ok(Some(id)),
+                (Some(id), import::k3::Planned { class: Some(class), .. }) => {
+                    self.import_class(scope, id, *class).map(|()| Some(id))
+                }
+                (id, _) => Ok(id),
+            });
+            let id = match created {
                 Ok(id) => id,
-                // A refusal half way through would leave a quarter of a cabinet in the scene, so the
-                // whole import is taken back and the person reads the one sentence that says why.
                 Err(error) => {
                     self.session.cancel_edit(scope);
                     return Err(error);
                 }
             };
-            if let Some(slot) = ids.get_mut(index) {
+            if let Some(slot) = run.ids.get_mut(index) {
                 *slot = id;
             }
             if let Some(id) = id {
-                created.push(id);
+                run.created.push(id);
             }
+            run.next = index.saturating_add(1);
         }
-        // The parts the document cannot hold are counted rather than invented, and the count goes to
-        // the log: the status bar owes one sentence and a shop can read the rest when it asks.
+        let finished = run.next >= run.plan.nodes().len();
+        let made = run.created.len();
+        if !finished {
+            self.import_run = Some(run);
+            return Ok(made);
+        }
+        self.import_run = Some(run);
+        self.finish_import()?;
+        Ok(made)
+    }
+
+    /// Closes an import whose nodes are all created: the file's element list, the edit scope, the
+    /// sentence the bar owes and the selection the person sees.
+    fn finish_import(&mut self) -> Result<(), String> {
+        let Some(run) = self.import_run.take() else { return Ok(()) };
+        let ImportRun { path, plan, scope, mut created, ids, elements, .. } = run;
+        let made = created.len();
+        // The file's own element list goes with the import: the scene keeps the names and sizes the
+        // product was built from, so a part traces back to the file that named it (K11).
+        if let Some(product) = ids.first().copied().flatten()
+            && !elements.is_empty()
+        {
+            let params = engine::NodePropertySet {
+                node: product,
+                key: model::K3_ELEMENTS.to_owned(),
+                value: model::PropertyValue::text(&elements),
+            };
+            let parsed = serde_json::to_value(params).map_err(|error| error.to_string())?;
+            self.session
+                .dispatch_in(scope, engine::node_cmds::NODE_PROPERTY_SET_ID, &parsed)
+                .map_err(|error| error.to_string())?;
+        }
+        self.log_import(&path, &plan);
+        // The scope closes with the whole import in it, and the objects it made are what the person
+        // is looking at: a selected object is what the card, the gizmos and the next gesture act on.
+        self.session.end_edit();
+        self.editor.select_nodes(std::mem::take(&mut created));
+        self.refresh()?;
+        let skipped = plan.skipped();
+        let not_carried = (skipped.total() > 0).then(|| {
+            Message::counted(
+                skipped.total(),
+                Message::StatusImportNotCarriedOne,
+                Message::StatusImportNotCarriedFew,
+                Message::StatusImportNotCarriedMany,
+            )
+        });
+        self.import_notice = Some(ImportNotice {
+            since: Instant::now(),
+            landed: Message::counted(
+                made,
+                Message::StatusImportedOne,
+                Message::StatusImportedFew,
+                Message::StatusImportedMany,
+            ),
+            not_carried,
+        });
+        Ok(())
+    }
+
+    /// Says what a finished import replaced instead of creating, one line per kind.
+    fn log_import(&self, path: &Path, plan: &import::k3::Plan) {
         let skipped = plan.skipped();
         if skipped.panels > 0 {
             log::info!(
@@ -1068,49 +1212,6 @@ impl Document {
                 skipped.solids
             );
         }
-        // The file's own element list goes with the import: the scene keeps the names and sizes the
-        // product was built from, so a part traces back to the file that named it (K11).
-        if let Some(product) = ids.first().copied().flatten() {
-            let list = Self::element_list(project.elements());
-            if !list.is_empty() {
-                let params = engine::NodePropertySet {
-                    node: product,
-                    key: model::K3_ELEMENTS.to_owned(),
-                    value: model::PropertyValue::text(&list),
-                };
-                let parsed = serde_json::to_value(params).map_err(|error| error.to_string())?;
-                self.session
-                    .dispatch_in(scope, engine::node_cmds::NODE_PROPERTY_SET_ID, &parsed)
-                    .map_err(|error| error.to_string())?;
-            }
-        }
-
-        // The scope closes with the whole import in it, and the objects it made are what the person
-        // is looking at: a selected object is what the card, the gizmos and the next gesture act on.
-        self.session.end_edit();
-        self.editor.select_nodes(created.clone());
-        self.refresh()?;
-        // A partial import says so: the bar carries the count of what the file stated and this build
-        // did not carry, and the log holds the list one line per kind (K12).
-        let not_carried = (skipped.total() > 0).then(|| {
-            Message::counted(
-                skipped.total(),
-                Message::StatusImportNotCarriedOne,
-                Message::StatusImportNotCarriedFew,
-                Message::StatusImportNotCarriedMany,
-            )
-        });
-        self.import_notice = Some(ImportNotice {
-            since: Instant::now(),
-            landed: Message::counted(
-                created.len(),
-                Message::StatusImportedOne,
-                Message::StatusImportedFew,
-                Message::StatusImportedMany,
-            ),
-            not_carried,
-        });
-        Ok(created.len())
     }
 
     /// Creates one planned node with the command its kind calls for.
@@ -7517,6 +7618,28 @@ mod import_tests {
     }
 
     #[test]
+    fn an_import_runs_a_batch_a_frame_and_the_bar_counts_it() {
+        // A whole kitchen is thousands of commands, so the import is stepped: the file is read and
+        // planned once, the nodes land a batch a frame in one edit scope, and the bar counts them
+        // while the window keeps drawing (K12).
+        let mut document = document();
+        document.start_import(std::path::Path::new(CABINET)).expect("the cabinet starts");
+        let (made, total) = document.import_progress().expect("a job in flight");
+        assert_eq!(made, 0, "no node before the first batch");
+        assert!(total > super::IMPORT_BATCH, "the cabinet takes more than one batch");
+        document.import_step().expect("the first batch");
+        let (made, seen) = document.import_progress().expect("still running");
+        assert_eq!(made, super::IMPORT_BATCH.min(total), "one batch of nodes");
+        assert_eq!(seen, total);
+        while document.import_running() {
+            document.import_step().expect("the rest");
+        }
+        assert_eq!(document.import_progress(), None, "the job is spent");
+        let landed = document.import_sentence().map(|landed| landed.text(Lang::En)).unwrap_or_default();
+        assert!(landed.contains("131"), "the bar says what the import made: {landed}");
+    }
+
+    #[test]
     fn the_cabinet_boards_arrive_with_the_bands_the_file_glued_to_them() {
         // K11: the file places each band as a part of the board's own solid, and the strip's own box
         // names the end it covers - the shelf carries four, an upright three, the top and bottom one,
@@ -7823,6 +7946,7 @@ mod import_tests {
     /// One board as the reader would plan it, for a figure the fixtures do not carry.
     fn board(size: (i64, i64), thickness: i64, holes: Vec<model::Contour>) -> import::k3::Planned {
         import::k3::Planned {
+            offset: 0,
             parent: None,
             name: Some("Board".to_owned()),
             class: None,
