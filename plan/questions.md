@@ -158,4 +158,10 @@ this file only when a task touches the question.
   K3 exports it — TElems rows with `UnitPos`, `ParentPos`, `CommonPos`, `ElemName`, `X/Y/Z` — or at
   least the rows around `UnitPos` 2212…2265 of one product. With those a session can say whether the
   list is in `UnitPos` order, and then look for the stored field that reproduces it (the header
-  counter at `+14` and each part's prototype id are the two candidates left).
+  counter at `+14` and each part's prototype id are the two candidates left). Measured in a second
+  pass (`plan/notes/K20.md` > *The block binding*): the list really is one block per product (20
+  blocks in `3.k3`, paired with the scene's roots by board-count sequence), but a block's records
+  carry no position code and no box past element 951, so a same-band part can only be bound by the
+  record's order — 31 of 36 «Стойка» land right and 5 on code-12 boards. The unit header counter is
+  per unit (162 distinct values on 162 boards) but does not order them as the list does, so it is
+  ruled out. The `TElems` rows remain the fact that makes this exact.
