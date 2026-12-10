@@ -1,6 +1,6 @@
 # Status
 
-STATE: milestone=M7 phase=T task=K18 state=doing base=c0be40c updated=2026-12-11
+STATE: milestone=M7 phase=T task=- state=idle base=338eda7 updated=2026-12-11
 STREAMS: agent=J catalog=O prototypes=Q render=Y,L
 
 Read this file first; the two commands print the state and one task, `AGENTS.md` §1.1 orders a broken plan.
@@ -50,8 +50,10 @@ nodes cost 10 ms where they cost 745 (K19, `docs/performance.md` §1.2).
 
 ## Next
 
-K18 is next: a K3 import creates a kitchen in the time the file deserves, and only the fastening
-resolve is left of the per-command walk.
+Nothing is scheduled: K18 is done, and the app stream's Now is empty: the next application task is
+not filed yet. The rebuild that follows an import is still §4.1 of docs/performance.md — two hashed
+edge passes over the same 1.2 M triangles, filed in plan/debt.md as [perf] — and J12, Q1 and Q2 wait
+in their own stream checkouts.
 
 ## Index
 
