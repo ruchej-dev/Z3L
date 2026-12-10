@@ -52,6 +52,12 @@ const MATRIX_FROM_END: usize = INSTANCE_SUFFIX;
 /// How far a matrix's last row may be from `[0, 0, 0, 1]` and still be one, as a number.
 const AFFINE_TOLERANCE: f64 = 1.0e-9;
 
+/// How far a leaf's stated box may be from the box of what it names, in millimetres.
+///
+/// A prototype's box is the file's own rounded number and may be wider than the surface it draws, so
+/// the check is containment inside this tolerance and never an equality.
+const SOLID_TOLERANCE: f64 = 0.5;
+
 /// Where a group's child count lies, counted forward from the start of its matrix.
 const GROUP_CHILDREN: usize = 176;
 const GROUP_CHILDREN_START: usize = 180;
@@ -471,7 +477,10 @@ fn instance(section: &[u8], at: usize, start: usize, end: usize, pool: &Pool) ->
             Prototype::Block(index) => {
                 let Some(held) = pool.blocks.get(index) else { continue };
                 let expected = 0x8000 | held.highest_id().saturating_add(1);
-                if code != expected {
+                // The box the leaf states is the prototype's own, so it must hold the block's
+                // surface: a candidate that merely shares the code with another prototype (the two
+                // id bases name different blocks for one leaf) is otherwise accepted silently.
+                if code != expected || !states_the_block(held, local_box) {
                     refusal.get_or_insert(malformed(
                         matrix_at.saturating_add(130),
                         format!(
@@ -502,6 +511,18 @@ fn instance(section: &[u8], at: usize, start: usize, end: usize, pool: &Pool) ->
             format!("an instance names prototype {named} and the file holds {}", pool.prototypes.len()),
         )
     }))
+}
+
+/// Whether the box a leaf states holds the block's own surface.
+///
+/// The file writes the *prototype's* box beside the leaf's matrix, and a prototype box may be wider
+/// than the surface it draws (the hinge's is seven millimetres wider than its plate), so the box
+/// must contain the block's corners rather than equal them. The tolerance is the file's own rounding.
+fn states_the_block(block: &super::Block, local_box: [f64; 6]) -> bool {
+    let Some(bounds) = block.bounds() else { return false };
+    (0..3).all(|axis| {
+        local_box[axis] <= bounds[axis] + SOLID_TOLERANCE && local_box[axis + 3] + SOLID_TOLERANCE >= bounds[axis + 3]
+    })
 }
 
 /// A type-2 node: 25 bytes of prefix, then two world points.
@@ -741,7 +762,7 @@ mod tests {
             start: 0,
             end: 0,
             id,
-            vertices: Vec::new(),
+            vertices: vec![[0.0, 0.0, 0.0], [1.0, 1.0, 1.0]],
             edges: Vec::new(),
             sides: Vec::new(),
             faces: Vec::new(),
@@ -816,12 +837,16 @@ mod tests {
             prototypes: vec![Prototype::Block(0)],
         };
         for named in [0u32, 1] {
-            let node = leaf(named, 0x8002, [0.0; 6]);
+            let node = leaf(named, 0x8002, [0.0, 0.0, 0.0, 1.0, 1.0, 1.0]);
             let (read, _) = read_node(&node, 0, 0, &pool).expect("the leaf names the block");
             assert!(matches!(read.kind, Kind::Instance { block: 0, .. }), "id {named}");
         }
-        let wrong = leaf(0, 0x8004, [0.0; 6]);
+        let wrong = leaf(0, 0x8004, [0.0, 0.0, 0.0, 1.0, 1.0, 1.0]);
         assert!(read_node(&wrong, 0, 0, &pool).is_err(), "a code the block does not compute is refused");
+        // A box that does not hold the block's own surface is refused too: two prototypes can share a
+        // code, and the box is what tells the leaf's own block from its neighbour (K12).
+        let other = leaf(0, 0x8002, [10.0, 10.0, 10.0, 11.0, 11.0, 11.0]);
+        assert!(read_node(&other, 0, 0, &pool).is_err(), "a box away from the block is refused");
     }
 
     #[test]

@@ -64,6 +64,26 @@ impl Block {
         &self.meshes
     }
 
+    /// The corners of the block's own box, `[xmin, ymin, zmin, xmax, ymax, zmax]`, in its frame.
+    ///
+    /// This is the box a leaf states beside its matrix: the file writes the prototype's box there, so
+    /// the two are compared to prove that a leaf names the block it says it does.
+    pub fn bounds(&self) -> Option<[f64; 6]> {
+        let mut out =
+            [f64::INFINITY, f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY];
+        let mut any = false;
+        for record in &self.meshes {
+            for vertex in &record.vertices {
+                any = true;
+                for (axis, value) in vertex.iter().enumerate() {
+                    out[axis] = out[axis].min(*value);
+                    out[axis + 3] = out[axis + 3].max(*value);
+                }
+            }
+        }
+        any.then_some(out)
+    }
+
     /// The mesh whose block-local id is `id`.
     pub fn mesh(&self, id: u16) -> Option<&MeshRecord> {
         self.meshes.iter().find(|mesh| mesh.id == id)

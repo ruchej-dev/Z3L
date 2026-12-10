@@ -190,6 +190,12 @@ first separator, which is the count of blocks in that page), and a 7.4 file may 
 past it — `72.k3` states 64 and holds 119 in its first chain, 353 in eight chains altogether — so the
 chain is read to its end and the page's count is only where the chain is announced (K12).
 
+A leaf's prototype is proved by both its id and its box: the code beside the id must be the one the
+block computes, and the box the leaf states must *hold* the block's own surface (a prototype's box
+may be wider than the surface it draws, so this is containment and never equality). The id alone is
+not enough — two prototypes can share a code, and a 7.4 file counts its list from one where a 7.6
+file counts from zero — and the box is what tells one from the other (K12).
+
 A **parameter record** states a prototype without a mesh, and it comes between two chains:
 
 ```text
@@ -428,6 +434,15 @@ A code outside the table is not classified: the edge band, the profiles, the fas
 machining runs and the niches have no class in this build, and the import counts them.
 
 ## From a solid to a panel
+
+A board's part list names its blank, and the file's byte for it is not a constant: the cabinet writes
+`1`, the room sample writes `14`, and a 7.4 kitchen writes `1` with its strips at `14`. So the blank
+is the part the file calls one **when it says so**, and otherwise the part with the largest volume
+that reads as a board — a strip is a sliver of the blank it is glued to. Every other part of the
+board's solid is a band strip, and the geometry of its own box names the end it covers; a strip this
+build cannot place is counted, never guessed at. Reading the blank by the byte alone lost six boards
+of the room sample and made a 7.4 board's strip into a panel (K12).
+
 
 A board is a *unit* whose kind is 61, and its parametric solid is the type-14 container under it: its
 children are the sub-meshes of one board — the blank, one part per banded edge, the front or back it

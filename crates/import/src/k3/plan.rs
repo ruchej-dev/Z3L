@@ -132,6 +132,9 @@ impl Skipped {
 /// One node the document should hold.
 #[derive(Clone, Debug)]
 pub struct Planned {
+    /// The byte of the node this was planned from, relative to section six, or zero when the file
+    /// states no node for it (a product's own frame). A diagnostic, never a coordinate.
+    pub offset: usize,
     /// What it is created in: the document's root when this is the product.
     pub parent: Option<usize>,
     /// What the file calls it, or `None` when the file states no name for it.
@@ -254,7 +257,14 @@ impl Builder<'_> {
             Kind::Group { .. } => placement_of(transform, DMat3::IDENTITY, DVec3::ZERO)?,
             _ => Placement::IDENTITY,
         };
-        let node = Planned { parent: None, name: None, class, placement, kind: PlannedKind::Product { envelope } };
+        let node = Planned {
+            offset: root.offset,
+            parent: None,
+            name: None,
+            class,
+            placement,
+            kind: PlannedKind::Product { envelope },
+        };
         let index = self.push(node);
         match &root.kind {
             Kind::Group { children, .. } => self.children_planned(children, index, transform),
@@ -281,7 +291,14 @@ impl Builder<'_> {
                 }
                 let class = self.class_of(node);
                 let name = self.name_of(&node.kind);
-                let index = self.push(Planned { parent, name, class, placement, kind: PlannedKind::Component });
+                let index = self.push(Planned {
+                    offset: node.offset,
+                    parent,
+                    name,
+                    class,
+                    placement,
+                    kind: PlannedKind::Component,
+                });
                 self.children_planned(children, index, world)
             }
             Kind::Instance { block, .. } => {
@@ -295,6 +312,7 @@ impl Builder<'_> {
                 let mesh = if reflected { reflect(&body.mesh) } else { body.mesh.clone() };
                 let name = self.name_of_mesh(&mesh);
                 self.push(Planned {
+                    offset: node.offset,
                     parent,
                     name,
                     class: None,
@@ -312,6 +330,7 @@ impl Builder<'_> {
                 let mesh = if reflected { reflect(&solid) } else { solid };
                 let name = self.name_of_mesh(&mesh);
                 self.push(Planned {
+                    offset: node.offset,
                     parent,
                     name,
                     class: None,
@@ -326,6 +345,7 @@ impl Builder<'_> {
                 let from = local_point(*from, parent_world)?;
                 let to = local_point(*to, parent_world)?;
                 self.push(Planned {
+                    offset: node.offset,
                     parent,
                     name: None,
                     class: None,
@@ -375,7 +395,14 @@ impl Builder<'_> {
         let name = self.name_of_product(&carcass.kind);
         let world = world_of(carcass);
         let placement = placement_of(world, parent_world.turn, parent_world.at)?;
-        let index = self.push(Planned { parent, name, class, placement, kind: PlannedKind::Product { envelope } });
+        let index = self.push(Planned {
+            offset: carcass.offset,
+            parent,
+            name,
+            class,
+            placement,
+            kind: PlannedKind::Product { envelope },
+        });
         if let Kind::Group { children: skeleton, .. } = &carcass.kind {
             self.skipped.nodes = self.skipped.nodes.saturating_add(skeleton.len());
         }
@@ -410,19 +437,31 @@ impl Builder<'_> {
             _ => return Ok(false),
         };
         let blocks = self.project.blocks();
-        let mut blank = None;
+        // The blank is the part the file calls one when it says so — the prefix byte is its own
+        // word for what a part is — and otherwise the largest part that reads as a board: a strip
+        // lies along one of the blank's ends and is a sliver of its volume, and the 7.6 room writes
+        // the blank's byte as 14 while the cabinet writes 1.
+        let mut blank: Option<(board::Board, usize)> = None;
+        let mut largest: Option<(f64, board::Board, usize)> = None;
         for (index, part) in parts.iter().enumerate() {
-            let Kind::Instance { block, .. } = &part.kind else { continue };
+            let Kind::Instance { block, part: what, .. } = &part.kind else { continue };
             let read = match blocks.get(*block as usize) {
                 Some(block) => board::of(block)?,
                 None => None,
             };
-            if blank.is_none()
-                && let Some(found) = read
-            {
+            let Some(found) = read else { continue };
+            let volume = found.size.length().micrometres() as f64
+                * found.size.width().micrometres() as f64
+                * found.thickness.micrometres() as f64;
+            if *what == Part::Blank {
                 blank = Some((found, index));
+                break;
+            }
+            if largest.as_ref().is_none_or(|(best, _, _)| *best < volume) {
+                largest = Some((volume, found, index));
             }
         }
+        let blank = blank.or_else(|| largest.map(|(_, found, index)| (found, index)));
         let Some((found, blank_at)) = blank else { return Ok(false) };
         let Some(instance) = parts.get(blank_at) else { return Ok(false) };
         // The file places the board's bands beside the blank as parts of their own, and each strip's
@@ -434,14 +473,14 @@ impl Builder<'_> {
             if index == blank_at {
                 continue;
             }
-            let Kind::Instance { local_box, part: what, .. } = &part.kind else { continue };
+            let Kind::Instance { local_box, .. } = &part.kind else { continue };
+            // Every part beside the blank is a strip of the board's own solid; the geometry says
+            // which end each covers, and a strip this build cannot place is counted rather than
+            // guessed at. The prefix byte names a band in the 7.6 samples and is 14 in a 7.4 file,
+            // so it is the geometry that decides and the byte that is only a hint.
             match board::banded(&found, *local_box) {
                 Some(band) => bands.push(band),
-                None => {
-                    if *what == Part::Band {
-                        unplaced = unplaced.saturating_add(1);
-                    }
-                }
+                None => unplaced = unplaced.saturating_add(1),
             }
         }
         // The panel's own frame is the blank's: its turn, moved to the outline's base corner and
@@ -465,6 +504,7 @@ impl Builder<'_> {
             self.skipped.boxed = self.skipped.boxed.saturating_add(1);
         }
         self.push(Planned {
+            offset: node.offset,
             parent,
             name,
             class,
@@ -828,6 +868,18 @@ mod tests {
         let plan = plan_of(ROOM);
         let count = |want: &dyn Fn(&Planned) -> bool| plan.nodes().iter().filter(|node| want(node)).count();
         assert_eq!(count(&|node| matches!(node.kind, PlannedKind::Panel { .. })), 86, "the boards of seven products");
+        // Every strip of a board's own solid lands on the end it covers, whatever byte the file
+        // writes for the blank: this sample writes 14 where the cabinet writes 1, and reading the
+        // part byte alone lost six boards and their strips (K12).
+        let bands: usize = plan
+            .nodes()
+            .iter()
+            .filter_map(|node| match &node.kind {
+                PlannedKind::Panel { bands, .. } => Some(bands.len()),
+                _ => None,
+            })
+            .sum();
+        assert_eq!(bands, 116, "the strips of the room's eighty-six boards");
         assert_eq!(count(&|node| matches!(node.kind, PlannedKind::Product { .. })), 7, "seven carcasses");
         // A product is named by its carcass's element when the list states one unambiguously, and a
         // panel's blank or band is never a product's name.
