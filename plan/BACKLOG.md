@@ -46,7 +46,7 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
 
-- `[ ]` **K18** K18 a K3 import creates a kitchen in the time the file deserves
+- `[~]` **K18** K18 a K3 import creates a kitchen in the time the file deserves
   Why: Measured 2026-12-10 on the owner's 72.k3 (6.9 MB, 7 868 objects): the reader takes 171
    ms and the conversion 433 ms, and creating the nodes takes 13.1 s in a release build — about
    1.7 ms per node, which is a JSON round trip and a command dispatch each. The import now runs

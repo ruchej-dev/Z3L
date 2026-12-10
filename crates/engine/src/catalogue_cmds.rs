@@ -131,7 +131,8 @@ pub struct CatalogueDetach {
 
 /// The registry entry for `catalogue.detach`.
 pub(crate) const DETACH: CommandSpec =
-    CommandSpec::new::<CatalogueDetach>(CATALOGUE_DETACH_ID, CATALOGUE_DETACH_LABEL, detach_enabled, detach_run);
+    CommandSpec::new::<CatalogueDetach>(CATALOGUE_DETACH_ID, CATALOGUE_DETACH_LABEL, detach_enabled, detach_run)
+        .reading_instances();
 
 /// Whether the node is an instance whose part document the session resolved.
 ///
@@ -153,6 +154,7 @@ fn detach_run(project: &mut Project, deps: &Deps<'_>, params: &Value) -> Result<
     }
     let contents = deps
         .instances
+        .ok_or(CommandError::UndeclaredResolve { command: CATALOGUE_DETACH_ID })?
         .document(params.node)
         .ok_or(CommandError::Unresolved { command: CATALOGUE_DETACH_ID, node: params.node })?;
     project.detach_instance(params.node, contents)?;
@@ -431,6 +433,29 @@ mod tests {
         session.undo().expect("undo the detach");
         assert!(session.project().is_instance(hinge), "the instance is back");
         assert!(session.project().container(hinge).is_none());
+    }
+
+    #[test]
+    fn the_instances_are_resolved_for_the_command_that_reads_them_and_no_other() {
+        let item = ItemId::new(2, 7).expect("an item");
+        let catalog = directory([record(item, "parts/hinge.z3l")]);
+        let mut project = sample_project();
+        let root = project.root().id();
+        let hinge = project.add_instance(root, "Left hinge", item, Placement::IDENTITY, None).expect("an instance");
+        let source: Arc<dyn PartSource> = Arc::new(PartMap { documents: BTreeMap::from([(item, resolved())]) });
+        let mut session = Session::with_directory(project, catalog).with_parts(source);
+        assert_eq!(session.instances().states().count(), 0, "a session resolves nothing until something asks");
+
+        // A command that never looks at the answer does not walk the document to build it: the walk
+        // is what cost 0.6 s of the import of `72.k3` (K18).
+        let params = serde_json::json!({ "node": hinge, "name": "Hinge 35" });
+        session.dispatch(crate::node_cmds::NODE_RENAME_ID, &params).expect("the rename");
+        assert_eq!(session.instances().states().count(), 0, "a command that reads no instance pays for none");
+
+        // The command that declared it reads the answer finds it resolved, and copies the part in.
+        session.dispatch(CATALOGUE_DETACH_ID, &serde_json::json!({ "node": hinge })).expect("detach");
+        assert!(session.instances().state(hinge).is_some(), "the detach resolved the record it copied");
+        assert!(!session.project().is_instance(hinge), "and the contents are the scene's now");
     }
 
     #[test]

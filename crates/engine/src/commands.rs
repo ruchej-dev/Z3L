@@ -94,8 +94,13 @@ type ParamsSchema = fn() -> Value;
 pub struct Deps<'a> {
     /// The catalogue snapshot the session holds.
     pub catalogue: &'a Catalogue,
-    /// What the session resolved its instances to, empty until a resolve ran.
-    pub instances: &'a crate::parts::Resolve,
+    /// What the session resolved its instances to, and `None` for a command that declares nothing.
+    ///
+    /// The resolve walks the whole document, so the session runs it for the commands that read the
+    /// answer and for no others: a command that reads this field declares
+    /// [`CommandSpec::reading_instances`], and one that does not is handed `None` rather than an
+    /// answer that may be older than the document it is about (K18).
+    pub instances: Option<&'a crate::parts::Resolve>,
     /// The session's contact adapter.
     pub contact: &'a dyn Contact,
     /// The session's geometry kernel service: what a body no parameter describes is cut with.
@@ -125,6 +130,7 @@ pub struct CommandSpec {
     enabled_fn: fn(&Session, &Value) -> bool,
     run_fn: fn(&mut Project, &Deps<'_>, &Value) -> Result<CommandOutcome, CommandError>,
     creation: Option<Creation>,
+    reads_instances: bool,
 }
 
 impl CommandSpec {
@@ -139,7 +145,25 @@ impl CommandSpec {
         enabled_fn: fn(&Session, &Value) -> bool,
         run_fn: fn(&mut Project, &Deps<'_>, &Value) -> Result<CommandOutcome, CommandError>,
     ) -> Self {
-        Self { id, label, schema: params_schema::<P>, enabled_fn, run_fn, creation: None }
+        Self { id, label, schema: params_schema::<P>, enabled_fn, run_fn, creation: None, reads_instances: false }
+    }
+
+    /// Declares that this command reads [`Deps::instances`], so the session resolves them first.
+    ///
+    /// A command that reads the field must say so here: the session resolves the instances for the
+    /// commands that declared it and hands every other one `None`, because the resolve walks the
+    /// whole document and a command that never looks at the answer must not pay for it (K18,
+    /// `docs/performance.md` §1.1). The declaration is per command and not per dispatch, so a
+    /// command cannot be handed a stale answer by a caller that forgot to ask.
+    #[must_use]
+    pub const fn reading_instances(mut self) -> Self {
+        self.reads_instances = true;
+        self
+    }
+
+    /// Whether this command declared that it reads [`Deps::instances`].
+    pub const fn reads_instances(self) -> bool {
+        self.reads_instances
     }
 
     /// The JSON Schema of the parameters this command takes.
@@ -394,6 +418,15 @@ pub enum CommandError {
         /// A human-readable parse or validation message.
         message: String,
     },
+    /// The command reads the resolved instances without declaring it, so the session handed none.
+    #[error(
+        "`{command}` reads the instances the session resolved and does not declare it: a command \
+         says `CommandSpec::reading_instances` when it reads `Deps::instances`"
+    )]
+    UndeclaredResolve {
+        /// The stable command id.
+        command: &'static str,
+    },
     /// The instance's part document is not resolved, so there is nothing to copy.
     #[error("`{command}` cannot detach node {node}: its record or its part document is not there")]
     Unresolved {
@@ -550,6 +583,17 @@ fn part_name(project: &Project, id: Id) -> String {
 mod tests {
     use super::*;
     use text::Lang;
+
+    #[test]
+    fn only_a_command_that_reads_the_instances_declares_it() {
+        // The session resolves the instances, and walks the whole document to do it, for the
+        // commands whose spec says they read `Deps::instances` — and for no others (K18). A command
+        // that reads the field without declaring it is handed `None` and refuses with
+        // `UndeclaredResolve`, so this list is the inventory the compiler cannot check.
+        let declared: Vec<&str> =
+            CommandRegistry::new().specs().iter().filter(|spec| spec.reads_instances()).map(|spec| spec.id()).collect();
+        assert_eq!(declared, ["catalogue.detach"], "the commands that read `Deps::instances`");
+    }
 
     #[test]
     fn every_schema_that_takes_a_length_says_which_unit_it_is_in() {

@@ -727,10 +727,11 @@ module size, layer arrows and duplicated knowledge, `[plan]` the plan tool and i
   writes the table in the interface, so the import picks a band by the board's thickness instead. The
   owner's shape for closing it is a mapping table shown at import time — K3 material on the left, our
   record on the right — written from the same card, not only by hand. (K11)
-- `[perf]` The fastening resolve runs on every command and walks the whole document each time:
-  `InstanceResolve::resolve` keys its stamp on `project.revision()`, which every command moves, so
-  even a command that never reads the answer (all of them but one) pays for it — 0.6 s of the import
-  of `72.k3` (8 193 dispatches) and the same share of every batch and every drag. What lands it: the
-  answer asked for where it is read, so the walk happens for the one command that names an instance
-  and not for the rest, or a stamp that moves only when a node carrying an instance changed (K18,
-  `docs/performance.md` §1.1).
+- `[perf]` A mesh object's rebuild welds the same edges twice: `solid_geometry` runs `mesh_edges`
+  and `mesh_all_edges` over the same triangles, quantising the same vertices to the micrometre and
+  deduplicating the same edges through two hashed sets, one of which serves only the optional *all
+  surface edges* style. Measured on the rebuild of `72.k3` (2026-12-10): 537 ms and 377 ms of the
+  1.2 s, against 102 ms for `object_mesh` and 1.2 M faces. What lands it: the vertex key computed once
+  per vertex, dedup by sorting instead of hashing, and the all-edges list derived only when that
+  style is on; with a test that the two lists are unchanged for a cube, a sphere and a baked mesh
+  (K18 filed it, `docs/performance.md` §4.1).

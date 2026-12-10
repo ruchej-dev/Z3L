@@ -769,11 +769,17 @@ impl Session {
     /// resolve and the same follow-the-product rule — so no command can tell the two apart.
     fn run_in_place(&mut self, id: &str, params: &Value) -> Result<CommandOutcome, CommandError> {
         let spec = CommandRegistry::new().get(id).ok_or_else(|| CommandError::UnknownCommand { id: id.to_owned() })?;
-        self.resolve_instances();
+        // A command that declared it reads the instances finds the answer fresh from any door; the
+        // others are handed none, because the resolve walks the whole document and a command that
+        // never looks at it must not pay for it (K18, `docs/performance.md` §1.1).
+        let reads_instances = spec.reads_instances();
+        if reads_instances {
+            self.resolve_instances();
+        }
         let Session { project, catalogue, instances, contact, mesh_boolean, profile, .. } = self;
         let deps = crate::commands::Deps {
             catalogue,
-            instances: instances.answer(),
+            instances: reads_instances.then(|| instances.answer()),
             contact: &**contact,
             mesh_boolean: &**mesh_boolean,
             profile,
@@ -1011,14 +1017,17 @@ impl Session {
     /// (ADR 0100, X112).
     fn run(&mut self, id: &str, params: &Value) -> Result<(CommandOutcome, Project), CommandError> {
         let spec = CommandRegistry::new().get(id).ok_or_else(|| CommandError::UnknownCommand { id: id.to_owned() })?;
-        // A command that reads what the instances resolved to must find the answer fresh from any
-        // door — the window resolves before a frame, a batch and the command line before a step —
-        // and the stamp makes this one comparison when nothing moved (O13).
-        self.resolve_instances();
+        // What the instances resolved to is resolved for the commands that declared they read it and
+        // for no others: the walk visits the whole document, and a command that never looks at the
+        // answer must not pay for it (K18, `docs/performance.md` §1.1).
+        let reads_instances = spec.reads_instances();
+        if reads_instances {
+            self.resolve_instances();
+        }
         let mut working = self.project.clone();
         let deps = crate::commands::Deps {
             catalogue: &self.catalogue,
-            instances: self.instances.answer(),
+            instances: reads_instances.then(|| self.instances.answer()),
             contact: &*self.contact,
             mesh_boolean: &*self.mesh_boolean,
             profile: &self.profile,
