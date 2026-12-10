@@ -710,3 +710,8 @@ module size, layer arrows and duplicated knowledge, `[plan]` the plan tool and i
   width from the catalogue record instead, so an imported band can report a catalogue width that
   differs from the file's. What lands it: an optional width on `PanelEdgeBandingSet`, and the import
   passing the string's width or the panel's thickness (K11).
+- `[scene]` A K3 band has no catalogue record of its own: the file names its material and colour
+  (`7230`, `260`), and `Settings.files.k3_banding` can map that number by hand but nothing reads or
+  writes the table in the interface, so the import picks a band by the board's thickness instead. The
+  owner's shape for closing it is a mapping table shown at import time — K3 material on the left, our
+  record on the right — written from the same card, not only by hand. (K11)

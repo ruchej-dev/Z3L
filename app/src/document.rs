@@ -1183,31 +1183,47 @@ impl Document {
         // They are written with their thickness outside the panel's size, because the panel is the
         // blank the file draws and the band is what brings it to the part's finished size.
         for band in bands {
-            let Some(material) = self.band_record(banding, &name) else { continue };
+            let Some(material) = self.band_record(banding, thickness, &name) else { continue };
             let params = engine::PanelEdgeBandingSet { panel, edge: band.edge.id(), material, included_in_size: false };
             let params = serde_json::to_value(params).map_err(|error| error.to_string())?;
-            self.session
-                .dispatch_in(scope, engine::panel_cmds::EDGE_BANDING_SET_ID, &params)
-                .map_err(|error| error.to_string())?;
+            // A class that admits no edge banding keeps its edge bare with a sentence: the board is
+            // the file's, and its own class is what refuses the band, so the import does not die for
+            // it and no other board loses its bands (K11).
+            if let Err(error) = self.session.dispatch_in(scope, engine::panel_cmds::EDGE_BANDING_SET_ID, &params) {
+                log::warn!("{name}: the board's class admits no edge banding here: {error}");
+            }
         }
         Ok(Some(panel))
     }
 
-    /// The catalogue band a K3 banding number means, or a sentence naming the number instead.
+    /// The catalogue band an imported edge wears, or a sentence why it wears none.
     ///
-    /// The file states its own material numbers; the workshop map is the one place the two are
-    /// written down. A number with no entry, and a file that states none at all, leave the edge bare
-    /// and say why — a band is never guessed from the catalogue's first record (K11).
-    fn band_record(&self, number: Option<u32>, name: &str) -> Option<model::ItemId> {
-        let Some(number) = number else {
-            log::warn!("{name}: the file states no banding material, so its edge stays bare");
-            return None;
-        };
-        match self.k3_banding.get(&number) {
-            Some(item) => Some(*item),
+    /// The file states its own material numbers, and the workshop's map is where the two are meant to
+    /// be written down; that table is not built yet (K11), so until it is a band is picked by the
+    /// board it covers: the narrowest catalogue record whose width is at least the panel's thickness,
+    /// which is the rule a shop uses when it trims a stock band to the end. A map entry, when a
+    /// workshop has written one, always wins. A board no record is wide enough for stays bare with a
+    /// sentence naming its thickness.
+    fn band_record(&self, number: Option<u32>, thickness: Length, name: &str) -> Option<model::ItemId> {
+        if let Some(item) = number.and_then(|number| self.k3_banding.get(&number)) {
+            return Some(*item);
+        }
+        let band =
+            self.session.catalogue().bandings().filter(|band| band.width >= thickness).min_by_key(|band| band.width);
+        match band {
+            Some(band) => {
+                log::info!(
+                    "{name}: the file's banding material {} is not in the workshop's K3 map, so the {} mm band {} covers its edge",
+                    number.map_or_else(|| "unknown".to_owned(), |number| number.to_string()),
+                    band.width.millimetres_f64(),
+                    band.name
+                );
+                Some(band.id)
+            }
             None => {
                 log::warn!(
-                    "{name}: the file's banding material {number} has no catalogue record in the workshop's K3 map, so its edge stays bare"
+                    "{name}: the catalogue carries no band wide enough for a {} mm board, so its edge stays bare",
+                    thickness.millimetres_f64()
                 );
                 None
             }
@@ -7535,20 +7551,26 @@ mod import_tests {
     }
 
     #[test]
-    fn a_band_with_no_record_in_the_workshop_map_leaves_its_edge_bare() {
-        // The file numbers its banding material itself; a workshop that has not written the pair down
-        // gets a bare edge and a sentence naming the number, never a catalogue record picked for it.
+    fn an_unmapped_band_is_picked_by_the_board_it_covers() {
+        // The workshop's K3-to-catalogue table is not built yet, so until it is a band is picked by
+        // the board it covers: the narrowest catalogue record wide enough for the panel's thickness.
+        // Every banded end still lands, and the file's own number is what the log names (K11).
         let mut document = document();
         let before: Vec<model::Id> = panels(document.session.project()).iter().map(|panel| panel.id()).collect();
         document.import_project(std::path::Path::new(CABINET)).expect("the cabinet imports");
-        let project = document.session.project();
-        let landed: Vec<&model::Panel> =
-            panels(project).into_iter().filter(|panel| !before.contains(&panel.id())).collect();
-        assert!(
-            landed.iter().all(|panel| panel.edge_banding().is_empty()),
-            "no map entry means no band, and the boards still import"
-        );
-        assert_eq!(landed.len(), 7, "every board is there, bare");
+        let mut landed: Vec<&model::Panel> =
+            panels(document.session.project()).into_iter().filter(|panel| !before.contains(&panel.id())).collect();
+        assert_eq!(landed.len(), 7, "every board is there");
+        landed.retain(|panel| !panel.edge_banding().is_empty());
+        assert_eq!(landed.len(), 5, "the five banded boards kept their bands");
+        let catalogue = document.session.catalogue();
+        let sample = catalogue.banding(testkit::sample_edge_material_id()).expect("the sample band");
+        for panel in &landed {
+            for band in panel.edge_banding() {
+                assert_eq!(band.material(), testkit::sample_edge_material_id(), "the catalogue's own band");
+                assert!(sample.width >= panel.last_known_thickness(), "the record covers the board it is picked for");
+            }
+        }
     }
 
     #[test]

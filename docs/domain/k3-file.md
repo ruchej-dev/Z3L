@@ -422,17 +422,12 @@ carries. The conversion makes a panel of it (`crates/import/src/k3/board.rs`):
   per banding type (`7230#260#9#16` in `214.k3`, `9323#259#9#16` and `9323#259#8#16` in `1.k3`). The
   mask is `setpan6par`'s `arr[4]`: bit 0 says the band is inside the panel's declared size and bit 3
   that it covers the front edge. The strings are found by their own shape, exactly as a chunk name is,
-  because that area has no framing of its own; a file that states none (`1-74.k3`) leaves its edges
-  bare with a sentence. The number is K3's, not ours: the workshop's settings carry the map that
-  turns it into a catalogue band record.
-- **The cap is the outline.** The blank's thickness is its smallest side, and the two faces square to
-  that side are its caps. The largest cap whose bounds cover the blank's whole box is the outline:
-  a four-corner ring whose bounds equal the box is a rectangle, anything else keeps its ring. A
-  blank whose cap does not cover it — a board split into pieces, or an end this build did not read —
-  is laid down as its box and counted, because half a ring is not a board.
-- **A hole goes through.** An inner contour that appears on both caps is material missing through
-  the whole board and becomes a cutout. A ring on one cap alone is a bore that stops inside the
-  board — the hinge cup of 214's door is exactly that — and it is counted and not drilled.
+  because that area has no framing of its own. The number is K3's, not ours: the workshop's settings
+  carry the map that turns it into a catalogue band record (`Settings.files.k3_banding`), and until a
+  workshop writes that table a band is picked by the board it covers — the narrowest catalogue record
+  whose width is at least the panel's thickness, which is how a shop trims a stock band to an end.
+  A board whose class admits no edge banding keeps its edge bare with a sentence, and so does a board
+  no catalogue record is wide enough for.
 - **The frame is the blank's.** A panel's zero corner is its outline's base corner (ADR 0083), so the
   placement is the blank's own matrix moved to that corner and turned by the axes its cap was read
   in; no world matrix enters the document and the panel is a rigid turn of the board the file drew.
