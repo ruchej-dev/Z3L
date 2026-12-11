@@ -46,26 +46,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
 
-- `[ ]` **U137** a carried piece keeps its numbers live and loses the two gap rows
-  Why: The owner, 2026-12-11: moving a furniture panel puts two fields, lower gap and upper
-   gap, into the right card, which is useless, while the coordinates and the angles are what
-   should change; and the default step of a move is a fraction of a millimetre, not the one
-   millimetre asked for before.
-  Shape: The inspector mirrors the armed tool's rows (ADR 0119), so a translate drag copies
-   Distances::rows there as two gap fields while the scene already draws the same two numbers
-   on their arrows. The carry keeps the card at the pointer and drops its inspector mirror:
-   Document::tool_view answers no view for move_distances, and the placement card already
-   re-reads the placement every frame, so a carried piece shows its own X, Y, Z and angles. The
-   placement card's scrub gets a whole-millimetre step (speed 1.0, decimals 0), so one point of
-   the drag is one millimetre, while a typed fraction is still read. ADR 0119 is amended: the
-   mirror serves a tool that types a number, not a hand carrying a piece.
-  Done: A frame test carries a panel along an axis and reads the card: no Low gap or High gap
-   row is drawn in the inspector, and the X, Y and Z fields hold the piece's live coordinates
-   on every frame; a one-point drag of an X field moves it 1 mm and the field prints whole
-   millimetres; the ADR amendment is written and docs/decisions/README.md lists it; cargo xtask
-   ci is green.
-  `files: app/src/document.rs,crates/ui/src/placement_card.rs,crates/ui/src/tool_card.rs,app/src/frame_tests.rs,docs/decisions`
-
 - `[ ]` **K26** a K3 8.0 project reads, and no rule is keyed to a version
   Why: The owner, 2026-12-11: 81_1.k3 (8.0.1093.25324, 28 395 796 B, a kitchen) and 80_7.k3
    (the same build, 1 883 576 B, one wardrobe) are refused with "section 6 holds no run of mesh
@@ -843,6 +823,26 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/ui/src/panel_card.rs,crates/text/src/messages.rs`
 
 ## Done
+
+- `[x]` **U137** a carried piece keeps its numbers live and loses the two gap rows
+  Why: The owner, 2026-12-11: moving a furniture panel puts two fields, lower gap and upper
+   gap, into the right card, which is useless, while the coordinates and the angles are what
+   should change; and the default step of a move is a fraction of a millimetre, not the one
+   millimetre asked for before.
+  Shape: The inspector mirrors the armed tool's rows (ADR 0119), so a translate drag copies
+   Distances::rows there as two gap fields while the scene already draws the same two numbers
+   on their arrows. The carry keeps the card at the pointer and drops its inspector mirror:
+   Document::tool_view answers no view for move_distances, and the placement card already
+   re-reads the placement every frame, so a carried piece shows its own X, Y, Z and angles. The
+   placement card's scrub gets a whole-millimetre step (speed 1.0, decimals 0), so one point of
+   the drag is one millimetre, while a typed fraction is still read. ADR 0119 is amended: the
+   mirror serves a tool that types a number, not a hand carrying a piece.
+  Done: A frame test carries a panel along an axis and reads the card: no Low gap or High gap
+   row is drawn in the inspector, and the X, Y and Z fields hold the piece's live coordinates
+   on every frame; a one-point drag of an X field moves it 1 mm and the field prints whole
+   millimetres; the ADR amendment is written and docs/decisions/README.md lists it; cargo xtask
+   ci is green.
+  `files: app/src/document.rs,crates/ui/src/placement_card.rs,crates/ui/src/tool_card.rs,app/src/frame_tests.rs,docs/decisions` — `89ecc6e`
 
 - `[x]` **P31** the interface skills learn the state row inventory and the worst-case content check
   Why: The owner, 2026-12-11: the session applied the interface skills badly. It verified the
