@@ -814,13 +814,14 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    already filters the class. The card carries the mode as a two-position switch, «Материал |
    Толщина», in the place the thickness row lives now. On «Материал» the material row takes
    input and the name and thickness rows are the read-only values its record yields; on
-   «Толщина» the name and thickness rows are editable and the material row is disabled and
-   empty, showing «Плита 16 мм» beside it. The switch reads its position from the document: a
-   panel with a material opens on «Материал», a panel without one opens on «Толщина», so a file
-   imported by thickness opens in the state it was written in and the switch never invents a
-   mode. The label is one `text` message with the millimetres as its argument, so the sentence
-   is translated once. Both fields go through the shared scrub and the name through a text
-   field, and the card draws the switch itself, so no new overlay host appears and `cargo xtask
+   «Толщина» the name and thickness rows are editable and the record row is not drawn at all —
+   there is no record to name — so both sides draw the same width and switching moves no edge
+   (owner, 2026-12-11). The switch reads its position from the document: a panel with a
+   material opens on «Материал», a panel without one opens on «Толщина», so a file imported by
+   thickness opens in the state it was written in and the switch never invents a mode. The
+   label is one `text` message with the millimetres as its argument, so the sentence is
+   translated once. Both fields go through the shared scrub and the name through a text field,
+   and the card draws the switch itself, so no new overlay host appears and `cargo xtask
    ui-rules` stays satisfied. The import half is K9's: a K3 board becomes a panel written by
    thickness with no material, and its card reads «Плита 16 мм» from the day it lands.
   Done: A test creates a panel with a material and reads an 18 mm thickness and a card in the
@@ -832,14 +833,14 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    refused naming the number's two ends and nothing is written; a name that is empty after
    trimming stores no property. Setting a material again returns the panel to the material's
    own thickness, clears the manual name and puts the card back on «Материал». A panel imported
-   by thickness (K9) opens on «Толщина» with the «Плита 16 мм» sentence beside it, and the same
-   sentence is the one a translated build draws in its own language. The sheet and cost tables
-   report a panel without a material as unpriced, not as free, and no finding is raised about a
-   thickness disagreeing with a material. The Properties section does not list `material.name`.
-   No schema version moves and every golden still loads. `cargo xtask ui-rules` is green, the
-   card's two positions are told apart in one look (the task's note says which run was used),
-   and `cargo xtask ci` is green.
-  `files: crates/engine/src/panel_cmds/panel.rs,crates/engine/src/diagnostics.rs,crates/model/src/panel/mod.rs,crates/model/src/project/panel_cmds.rs,crates/model/src/properties.rs,crates/ui/src/panel_card.rs,crates/ui/src/properties_card.rs,crates/ui/src/inventory.rs,crates/export/src,crates/text/src/messages.rs,crates/units/src/lib.rs,app/src/document.rs,app/src/status_bar.rs` — `3ab1a35`
+   by thickness (K9) opens on «Толщина» with its name field and its number, and draws no record
+   row and no board caption. The sheet and cost tables report a panel without a material as
+   unpriced, not as free, and no finding is raised about a thickness disagreeing with a
+   material. The Properties section does not list `material.name`. No schema version moves and
+   every golden still loads. `cargo xtask ui-rules` is green, the card's two positions are told
+   apart in one look and draw the same width, so switching moves no edge (the task's note says
+   which run was used), and `cargo xtask ci` is green.
+  `files: crates/engine/src/panel_cmds/panel.rs,crates/engine/src/diagnostics.rs,crates/model/src/panel/mod.rs,crates/model/src/project/panel_cmds.rs,crates/model/src/properties.rs,crates/ui/src/panel_card.rs,crates/ui/src/properties_card.rs,crates/ui/src/inventory.rs,crates/export/src,crates/text/src/messages.rs,crates/units/src/lib.rs,app/src/document.rs,app/src/status_bar.rs` — `390fc7d`
 
 - `[x]` **U145** the panel card's frame: a folded transform, one left edge for labels, no sideways scroll and no filler
   Why: The owner, 2026-12-11: the Location/Rotation block must fold; the panel body needs air
