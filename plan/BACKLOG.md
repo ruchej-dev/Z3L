@@ -46,6 +46,59 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
 
+- `[ ]` **D8** a panel's thickness is authored directly as well as through its material, and the card is the mode
+  Why: The owner's decision, 2026-12-04, refining the panel's authoring: a panel must be
+   creatable **by thickness** as well as by material, because a board's thickness is the thing
+   a workshop knows first — 16 mm of chipboard is a sentence before "which decor" is one, and a
+   project converted from another program names a thickness and nothing else. Today the card
+   shows thickness as information read from the material's record and offers no way to author
+   it: `Panel::last_known_thickness` is written only by `panel.material.set`, and no command
+   sets a thickness directly. The model is already the right shape — `Panel.material` is an
+   `Option<ItemId>` and the thickness is stored beside it — so what is missing is the mode, its
+   two commands, its field and the rules between the two.
+  Shape: One truth, two ways to author it, and the two are exclusive by construction. **A panel
+   stores its thickness.** It either names a material — and then the thickness is that
+   record's, taken at the moment the material lands, exactly as today — or it names **no
+   material at all** and its own thickness is the board. The owner's decision of 2026-12-04 is
+   that the material is *not* kept when the maker authors a thickness: a panel written by
+   thickness has `material = None`, and its card shows the board as **«Плита 16 мм»** — a
+   sentence built from the thickness, not a catalogue record pretending to be one. So a
+   disagreement between a stored thickness and a material's cannot exist, and neither a
+   diagnostic nor a finding is needed for one. The commands follow that shape.
+   `panel.thickness.set { panel, thickness }` writes the thickness, validated by the same
+   bounds the constructor uses, and clears the material in the same write — one command, one
+   undo entry, no state in which a panel carries both numbers. `panel.material.set` keeps its
+   meaning: naming the board and taking its thickness. Because a panel without a material is
+   already a legal panel (`Panel.material` is an `Option<ItemId>`), no schema field changes and
+   no migration is needed; what changes is that the parts table and the panel card must say
+   «Плита 16 мм» where a record was expected, and a report that prices a board must report a
+   panel without a material as unpriced rather than as free. **The card carries the mode as a
+   two-position switch**, «Материал | Толщина», in the place the thickness row lives now. On
+   «Материал» the material row takes input and the thickness row is the read-only number its
+   record yields; on «Толщина» the thickness row is editable and the material row is disabled
+   and empty, showing «Плита 16 мм» beside it. The switch reads its position from the document:
+   a panel with a material opens on «Материал», a panel without one opens on «Толщина», so a
+   file imported by thickness opens in the state it was written in and the switch never invents
+   a mode. The label is one `text` message with the millimetres as its argument, so the
+   sentence is translated once. Both fields go through the shared scrub (ADR 0092) and the card
+   draws the switch itself, so no new overlay host appears and `cargo xtask ui-rules` stays
+   satisfied. The import half is K9's: a K3 board becomes a panel written by thickness with no
+   material, and its card reads «Плита 16 мм» from the day it lands.
+  Done: A test creates a panel with a material and reads an 18 mm thickness and a card in the
+   «Материал» position, then writes 15.8 mm through `panel.thickness.set` and asserts four
+   things: the panel is 15.8 mm, its material is `None`, its mesh and holes follow the new
+   thickness, and its parts row shows a board of 15.8 mm rather than a material — and that one
+   undo entry takes the whole change back to the 18 mm panel with its material. A thickness
+   outside the panel's bounds is refused naming the number's two ends and nothing is written.
+   Setting a material again returns the panel to the material's own thickness and puts the card
+   back on «Материал». A panel imported by thickness (K9) opens on «Толщина» with the «Плита 16
+   мм» sentence beside it, and the same sentence is the one a translated build draws in its own
+   language. The sheet and cost tables report a panel without a material as unpriced, not as
+   free, and no finding is raised about a thickness disagreeing with a material. `cargo xtask
+   ui-rules` is green (the switch is drawn by the card), the card's two positions are told
+   apart in one look (the task's note says which run was used), and `cargo xtask ci` is green.
+  `files: crates/engine/src/panel_cmds/panel.rs,crates/model/src/panel/mod.rs,crates/ui/src/panel_card.rs,crates/ui/src/scrub.rs,crates/engine/src/inspect.rs`
+
 - `[ ]` **U137** a carried piece keeps its numbers live and loses the two gap rows
   Why: The owner, 2026-12-11: moving a furniture panel puts two fields, lower gap and upper
    gap, into the right card, which is useless, while the coordinates and the angles are what
@@ -539,58 +592,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    one copy; and a fake card request reaches the shell, which owns the dialog. cargo xtask ci
    is green.
   `files: crates/catalog/src/write.rs,crates/catalog/src/part.rs,crates/ui/src/catalogue.rs,app/src/catalogue_app.rs,app/src/file_picker.rs`
-- `[ ]` **D8** a panel's thickness is authored directly as well as through its material, and the card is the mode
-  Why: The owner's decision, 2026-12-04, refining the panel's authoring: a panel must be
-   creatable **by thickness** as well as by material, because a board's thickness is the thing
-   a workshop knows first — 16 mm of chipboard is a sentence before "which decor" is one, and a
-   project converted from another program names a thickness and nothing else. Today the card
-   shows thickness as information read from the material's record and offers no way to author
-   it: `Panel::last_known_thickness` is written only by `panel.material.set`, and no command
-   sets a thickness directly. The model is already the right shape — `Panel.material` is an
-   `Option<ItemId>` and the thickness is stored beside it — so what is missing is the mode, its
-   two commands, its field and the rules between the two.
-  Shape: One truth, two ways to author it, and the two are exclusive by construction. **A panel
-   stores its thickness.** It either names a material — and then the thickness is that
-   record's, taken at the moment the material lands, exactly as today — or it names **no
-   material at all** and its own thickness is the board. The owner's decision of 2026-12-04 is
-   that the material is *not* kept when the maker authors a thickness: a panel written by
-   thickness has `material = None`, and its card shows the board as **«Плита 16 мм»** — a
-   sentence built from the thickness, not a catalogue record pretending to be one. So a
-   disagreement between a stored thickness and a material's cannot exist, and neither a
-   diagnostic nor a finding is needed for one. The commands follow that shape.
-   `panel.thickness.set { panel, thickness }` writes the thickness, validated by the same
-   bounds the constructor uses, and clears the material in the same write — one command, one
-   undo entry, no state in which a panel carries both numbers. `panel.material.set` keeps its
-   meaning: naming the board and taking its thickness. Because a panel without a material is
-   already a legal panel (`Panel.material` is an `Option<ItemId>`), no schema field changes and
-   no migration is needed; what changes is that the parts table and the panel card must say
-   «Плита 16 мм» where a record was expected, and a report that prices a board must report a
-   panel without a material as unpriced rather than as free. **The card carries the mode as a
-   two-position switch**, «Материал | Толщина», in the place the thickness row lives now. On
-   «Материал» the material row takes input and the thickness row is the read-only number its
-   record yields; on «Толщина» the thickness row is editable and the material row is disabled
-   and empty, showing «Плита 16 мм» beside it. The switch reads its position from the document:
-   a panel with a material opens on «Материал», a panel without one opens on «Толщина», so a
-   file imported by thickness opens in the state it was written in and the switch never invents
-   a mode. The label is one `text` message with the millimetres as its argument, so the
-   sentence is translated once. Both fields go through the shared scrub (ADR 0092) and the card
-   draws the switch itself, so no new overlay host appears and `cargo xtask ui-rules` stays
-   satisfied. The import half is K9's: a K3 board becomes a panel written by thickness with no
-   material, and its card reads «Плита 16 мм» from the day it lands.
-  Done: A test creates a panel with a material and reads an 18 mm thickness and a card in the
-   «Материал» position, then writes 15.8 mm through `panel.thickness.set` and asserts four
-   things: the panel is 15.8 mm, its material is `None`, its mesh and holes follow the new
-   thickness, and its parts row shows a board of 15.8 mm rather than a material — and that one
-   undo entry takes the whole change back to the 18 mm panel with its material. A thickness
-   outside the panel's bounds is refused naming the number's two ends and nothing is written.
-   Setting a material again returns the panel to the material's own thickness and puts the card
-   back on «Материал». A panel imported by thickness (K9) opens on «Толщина» with the «Плита 16
-   мм» sentence beside it, and the same sentence is the one a translated build draws in its own
-   language. The sheet and cost tables report a panel without a material as unpriced, not as
-   free, and no finding is raised about a thickness disagreeing with a material. `cargo xtask
-   ui-rules` is green (the switch is drawn by the card), the card's two positions are told
-   apart in one look (the task's note says which run was used), and `cargo xtask ci` is green.
-  `files: crates/engine/src/panel_cmds/panel.rs,crates/model/src/panel/mod.rs,crates/ui/src/panel_card.rs,crates/ui/src/scrub.rs,crates/engine/src/inspect.rs`
 - `[ ]` **K17** K17 a K3 product document imports the boards it carries and names the rest
   Why: The owner's report, 2026-12-10: 110.k3 (7.4.2295, 1 436 886 B) does not import.
    Measured: section 6 holds 34 block-shaped records at 41 436, 45 117 and 173 449 inside and
@@ -714,20 +715,20 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    fixed the direction of the count: a shelf is read from above counter-clockwise from the
    rear, a post from the left clockwise, a wall frontally counter-clockwise, and the words
    follow the product frame and not the panel's local axes.
-  Shape: The four ends are named per type in the product frame, and the table is the owner's,
-   edge 1 to edge 4: a shelf reads rear, left, front, right; a post reads rear, top, front,
-   bottom; a wall reads right, top, left, bottom. The owner's cyclic instructions give exactly
-   these words: a shelf counter-clockwise from the rear, a post clockwise from the rear, a wall
-   counter-clockwise from the bottom. The mapping is one table in model::panel_type (RectEdge
-   to a Message) and the trim rows, the band picker and the corner rows read it, so no card
-   invents a word. A panel whose type is unknown keeps the local edge names until U139 gives
-   every panel a type. U139 lands first: a panel's type is document data there, and the class
-   code is only the fallback.
-  Done: For each of the three types a headless test draws the four trim rows and reads the four
-   words: a shelf rear/left/front/right, a post rear/top/front/bottom (the owner's report: edge
-   1 is the rear and edge 2 the top), a wall right/top/left/bottom; the band picker and the
-   corner rows print the same words; an unclassified panel still prints the local names; cargo
-   xtask ci is green.
+  Shape: The owner, 2026-12-11, asks whether the ends should keep their numbers rather than
+   carry physical names, because a panel that is not a rectangle has more than four ends and
+   only numbers can name them. The decision is numbers for every panel, one name for the four
+   ends of a rectangle as the field's hover: edge 1 rear, 2 left, 3 front, 4 right for a shelf;
+   1 rear, 2 top, 3 front, 4 bottom for a post; 1 right, 2 top, 3 left, 4 bottom for a wall.
+   The labels are the stable ids the document already uses, so a contour segment needs nothing
+   invented; the hover carries the word a maker knows. The mapping is one table in
+   model::panel_type (RectEdge to a Message) read by the trim rows, the band picker and the
+   corner rows. U139 lands first: a panel's type is document data there, and the class code is
+   only the fallback.
+  Done: A headless test draws the four trim rows and reads the numbers 1 to 4 for a shelf, a
+   post and a wall; each row's hover carries the owner's word (a post's edge 1 rear and edge 2
+   top, which is the report); a contour panel's segment rows print their ids and no name; the
+   band picker and the corner rows print the same labels; cargo xtask ci is green.
   `files: crates/model/src/panel_type.rs,crates/model/src/panel/geometry.rs,crates/ui/src/panel_card.rs,crates/text/src/messages.rs,crates/model/src/class.rs`
 - `[ ]` **U141** the material is chosen in a browser window, not a combo box
   Why: The owner, 2026-12-11: the panel's material is a combo box and must be a button that
@@ -770,18 +771,88 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    is a wall of headers and text; all sections should start folded.
   Shape: PanelCard, ObjectCard, ContainerCard, CameraCard, LightCard, InstanceCard,
    DrillingCard and PropertiesCard pass default_open false to section(), and the pivot section
-   follows. The transform block is the one exception and stops being a collapsible section at
-   all (U136): its rows stay visible because it is the live readout of a carried piece. Fold
+   follows. The transform is one section of its own now (U145) and stays open by default,
+   because it is the live readout of a carried piece; every other section starts folded. Fold
    state stays egui memory, so a section the person opens stays open for the session and per
    card. The tests that read a section body open it by clicking its disclosure header through
-   one helper; U136 lands first because it settles which block never folds.
+   one helper; U136, U144 and U145 land first because they settle the card's reading order and
+   which block never folds.
   Done: A headless test draws each card fresh and asserts the section titles are drawn and
-   their bodies are not; a click on one header draws its body; the object, panel and container
-   tests still read their inner rows through the helper; the offscreen card shots are looked at
-   in both themes; cargo xtask ci is green.
+   their bodies are not, except the Transform block, which is open; a click on one header draws
+   its body; the object, panel and container tests still read their inner rows through the
+   helper; the offscreen card shots are looked at in both themes; cargo xtask ci is green.
   `files: crates/ui/src,crates/text/src/messages.rs,app/src/ui_shots.rs`
+- `[ ]` **U146** a corner treatment is a button and a parameter window, not a row of fields
+  Why: The owner, 2026-12-11: choosing a corner shape is a combo box that grows its radius or
+   two chamfer fields to the right, which does not fit the card; the same problem is coming for
+   every parametric treatment, because each will carry several parameters. The main card must
+   stay short: a button with the chosen operation's name, whose hover lists its parameters, and
+   a window that holds the type and the fields.
+  Shape: One window host in ui draws an operation's parameter card: an area on Order::Middle
+   over the scene, declared to Chrome and to one HOST_OWNERS row, opened by the control in the
+   card, closed by its own close or Escape, committing one command and one undo entry. The
+   corner row becomes a button labelled with the chosen treatment's name (None, Radius,
+   Chamfer) and a hover that lists the angles and lengths it holds; pressing it opens the
+   window with the treatment list and that treatment's fields, which is where the radius, the
+   incoming and the outgoing lengths live. The window is the first consumer of a shape the
+   fastener line reuses in U147, so it is built in ui and named as an operation card, not as a
+   corner dialog. The old inline combo and its fields leave the card; `panel.corner.set` and
+   its clear stay. An ADR records the parameter card as the panel card's pattern.
+  Done: A headless test presses the corner button of a rectangle panel, sees the window with
+   the three treatments, picks a radius, types it, confirms, and the document holds it as one
+   undo entry; Escape closes without a write; the button prints the chosen treatment and its
+   hover names the radius; the window is chrome, so a click on it picks nothing in the scene;
+   the card is no wider than the panel; the shot is looked at in both themes; cargo xtask ci is
+   green.
+  `files: crates/ui/src,app/src/main.rs,app/src/side_panels.rs,xtask/src/ui_rules.rs,crates/text/src/messages.rs,docs/decisions`
+- `[ ]` **U147** a fastener line is one row and a parameter card, and the section adds with a plus
+  Why: The owner, 2026-12-11: the fastener section offers a menu with one item, "add a fastener
+   line", which reads badly and cannot grow; and the inline editor (record, span mode, end,
+   inset, run) is already too wide for the card and will grow. The rule for the panel card is
+   short information plus a button that opens the parameter card, and the fastener line is the
+   second consumer of the operation window U146 builds.
+  Shape: The fastener section stops being an inline editor. In the main card a line is one row:
+   the end it runs along, a button carrying the fastener record's name, and a delete button; no
+   numbers and no combos. The name button opens the fastener's parameter card (the window host
+   U146 builds) with the record, the end, the span mode, the inset and the run or clearance;
+   confirm writes the same `machining.set` the row writes today, one undo entry, Escape
+   cancels. A `+` button in the section header opens the same card blank and appends a line on
+   confirm; the single-item "add a fastener line" menu goes. The card's fields are the ones
+   `fasten::show` draws now, moved into the window; the row keeps the diagnostics bound to the
+   line. No command and no document field changes; the row's delete stays the record removal.
+  Done: A headless test shows a bolted panel: the section draws one row per line with the end,
+   the record's name and the delete, and no inset or run fields; pressing the name opens the
+   card with the line's four values; pressing `+` opens a blank card and confirm appends a
+   line; the delete removes it; each is one undo entry; Escape closes a card without a write;
+   the card is chrome; the section no longer draws an add menu with one item; the shot is
+   looked at in both themes; cargo xtask ci is green.
+  `files: crates/ui/src,crates/ui/src/machining/fasten.rs,crates/ui/src/machining/mod.rs,crates/ui/src/panel_card.rs,app/src/main.rs,xtask/src/ui_rules.rs,crates/text/src/messages.rs`
 
 ## Done
+
+- `[x]` **U145** the panel card's frame: a folded transform, one left edge for labels, no sideways scroll and no filler
+  Why: The owner, 2026-12-11: the Location/Rotation block must fold; the panel body needs air
+   on its left edge; the field labels stand centred in their column instead of on its left
+   edge; the body still scrolls sideways although Blender's properties never do; the Made and
+   Resolved lines and the 'no machining/banding/fasteners/properties' sentences are filler; and
+   the same kind of end is called a кромка in one section and a торец in another.
+  Shape: The body scrolls vertically only (ScrollArea::vertical, a clipped row instead of a
+   sideways bar), and the panel's inner margin gains four points on the left. form::labeled
+   reserves the 96 pt column and draws the label into that rectangle with a left-to-right
+   layout, so every word starts on the column's left edge. The placement card's two captions
+   and their rows go inside one section('placement.transform', Transform, true), which folds
+   like Blender's. The dimensions block loses MadeRow and the Resolved block (the thickness
+   arrives as a field in D8), SectionBowedEdges becomes 'Изогнутые торцы' and NoBevelledEnds
+   speaks of a straight end, not an edge. The empty-state sentences NoMachining, NoFastening,
+   NoBanding, NoBevelledEnds and NoProperties are deleted: an empty list draws its add control
+   and nothing else. No command, no document field, no new surface.
+  Done: A headless test drags a long fake row into scroll_body and finds no horizontal bar and
+   no sideways offset; form::tests asserts two labels' left edges equal the column's left; the
+   placement section folds and hides both captions, and opens by default; the panel card draws
+   no Made, Resolved, 'No machining', 'No banding', 'No fasteners', 'No properties' or 'no
+   straight edge' sentence in either language; the card shots are looked at in both themes;
+   cargo xtask ci is green.
+  `files: app/src/side_panels.rs,crates/ui/src/form.rs,crates/ui/src/placement_card.rs,crates/ui/src/panel_card.rs,crates/ui/src/machining/mod.rs,crates/ui/src/machining/fasten.rs,crates/text/src/messages.rs,app/src/ui_shots.rs` — `dffd3c2`
 
 - `[x]` **U144** the inspector reads like Blender's object tab: the name first, then Location and Rotation
   Why: The owner, 2026-12-11, with Blender's Object tab as the bar: the name belongs at the
