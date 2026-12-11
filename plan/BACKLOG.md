@@ -615,6 +615,31 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Done
 
+- `[x]` **K24** a K3 7.4 project reads the tree its shop saved, and 110.k3 opens
+  Why: The owner's report, 2026-12-11: 72.k3 (7.4.2295) imports with errors and not every part
+   is in place, while 3.k3 (7.6.1289) — the same shop's re-save — imports; 110.k3 (7.4.2295) is
+   refused outright. Measured: 72.k3's pool was begun at the first parameter record that
+   announces a block, which left the three blocks the file writes before that record out of the
+   prototype list. Every leaf then named a prototype three entries away: the reader accepted
+   113 ambiguous leaves whose neighbouring block was contained in the board's box, four boards
+   became containers because their blank read as a 1 mm strip, and the 43-root false tree it
+   framed hid the file's real 22 roots. 110.k3 failed the same way and stopped the tree scan at
+   a leaf whose id named prototype 9 instead of the block with code 0x800a.
+  Shape: Begin the pool at the earliest announced block: keep the page candidate and prefer it
+   when its own chain reaches a later descriptor-announced block, discard it when its chain
+   stops before that block. Prove it with a pool test that inserts a parameter record between
+   the first and second block of the cabinet fixture, and re-measure the owner's files: 72.k3
+   and 3.k3 must hold the same 22 roots, 354 blocks, 369 prototypes, 1 963 mesh records, 2 011
+   block leaves, 981 solids and 2 218 guides; 110.k3 must open as 34 blocks and one 7-child
+   root.
+  Done: 72.k3 and 3.k3 import the same tree (22 roots, 354 blocks, 369 prototypes, 1 963
+   meshes, 2 011 block leaves, 981 solids, 2 218 guides); 72.k3 makes 160 panels with no
+   unconverted container and no panel outside its blank's box, against 162 in the re-save whose
+   two extra boards are the shop's own edit; 110.k3 imports 317 nodes (8 panels, 119 bodies, 64
+   guides, one product) instead of a malformed-byte refusal; the pool test fails without the
+   fix and passes with it; cargo xtask ci is green.
+  `files: crates/import/src/k3/pool.rs,crates/import/src/k3/scene.rs,docs/domain/k3-file.md,plan/notes` — `dbf3579`
+
 - `[x]` **K18** K18 a K3 import creates a kitchen in the time the file deserves
   Why: Measured 2026-12-10 on the owner's 72.k3 (6.9 MB, 7 868 objects): the reader takes 171
    ms and the conversion 433 ms, and creating the nodes takes 13.1 s in a release build — about
