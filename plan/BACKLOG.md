@@ -46,7 +46,27 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
 
-- `[~]` **K26** a K3 8.0 project reads, and no rule is keyed to a version
+- `[ ]` **U137** a carried piece keeps its numbers live and loses the two gap rows
+  Why: The owner, 2026-12-11: moving a furniture panel puts two fields, lower gap and upper
+   gap, into the right card, which is useless, while the coordinates and the angles are what
+   should change; and the default step of a move is a fraction of a millimetre, not the one
+   millimetre asked for before.
+  Shape: The inspector mirrors the armed tool's rows (ADR 0119), so a translate drag copies
+   Distances::rows there as two gap fields while the scene already draws the same two numbers
+   on their arrows. The carry keeps the card at the pointer and drops its inspector mirror:
+   Document::tool_view answers no view for move_distances, and the placement card already
+   re-reads the placement every frame, so a carried piece shows its own X, Y, Z and angles. The
+   placement card's scrub gets a whole-millimetre step (speed 1.0, decimals 0), so one point of
+   the drag is one millimetre, while a typed fraction is still read. ADR 0119 is amended: the
+   mirror serves a tool that types a number, not a hand carrying a piece.
+  Done: A frame test carries a panel along an axis and reads the card: no Low gap or High gap
+   row is drawn in the inspector, and the X, Y and Z fields hold the piece's live coordinates
+   on every frame; a one-point drag of an X field moves it 1 mm and the field prints whole
+   millimetres; the ADR amendment is written and docs/decisions/README.md lists it; cargo xtask
+   ci is green.
+  `files: app/src/document.rs,crates/ui/src/placement_card.rs,crates/ui/src/tool_card.rs,app/src/frame_tests.rs,docs/decisions`
+
+- `[ ]` **K26** a K3 8.0 project reads, and no rule is keyed to a version
   Why: The owner, 2026-12-11: 81_1.k3 (8.0.1093.25324, 28 395 796 B, a kitchen) and 80_7.k3
    (the same build, 1 883 576 B, one wardrobe) are refused with "section 6 holds no run of mesh
    records that frames from any offset", while 7.4 and 7.6 projects read. Measured on both 8.0
@@ -644,8 +664,131 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    a size match, the tie and its source are written in docs/domain/k3-file.md, a test proves
    the tie rule on the rows or on a fixture, and cargo xtask ci is green.
   `files: crates/import/src/k3/element.rs,crates/import/src/k3/plan.rs,docs/domain/k3-file.md`
+- `[ ]` **U138** a number field is a calculator
+  Why: The owner, 2026-12-11: every numeric field in every card must be a calculator — any
+   computable expression typed into it is evaluated — because a maker adds a gap to a board or
+   halves a span without leaving the field.
+  Shape: Scrub::parse is the one place a typed string becomes a number, so the evaluator lives
+   beside it: a small recursive-descent arithmetic parser (integers, decimals, + - * /,
+   parentheses, unary minus) that answers f64, and a division by zero or an overflow a readable
+   refusal in both languages. Every field passes its unit parser through the same evaluator, so
+   millimetres, degrees, counts and angles all accept an expression; the shared field, the tool
+   card and the inspector gain it without a private copy. No dependency: the grammar is a few
+   dozen lines. After Enter the field shows the evaluated number and the unit stays outside the
+   box.
+  Done: Typing 1000/2-18 into an X field writes 482 mm; (12+8)*2 into a trim field writes 40;
+   3/0 and 2+ are refused with a sentence and write nothing; the parser is tested on
+   precedence, parentheses, unary minus and a hostile 1e308*10; the shared field, a tool card
+   field and a placement field each take an expression in a headless test; cargo xtask ci is
+   green.
+  `files: crates/ui/src/scrub.rs,crates/text/src/messages.rs,app/src/frame_tests.rs`
+- `[ ]` **U139** a panel's angles are read against its type, so a post is born at zero
+  Why: The owner, 2026-12-11: a post is created with Y = -90 although every panel type should
+   read 0/0/0 at birth, and the angles the card shows are the document's quaternion, not what
+   the maker turned.
+  Shape: A panel is born in its type's stance (PanelType::rotation), so the stored quaternion
+   is not identity even when the maker turned nothing. The sheet keeps one quaternion; the card
+   shows the turn relative to the type's stance (angles of stored times stance inverse, a typed
+   angle writes stance times the typed one). The type is read from the node's class (10.10
+   upright, 10.11 horizontal, 10.12 back) and a node with no class keeps the absolute reading.
+   The world column, the gizmos and the document are untouched, so ADR 0082/0088 are not
+   reversed. The owner decides the wording: a relative reading is not the world orientation, so
+   one word on the card says which frame the numbers are in. If the owner instead wants the
+   stance stored beside the quaternion, that is a document field and a separate entry.
+  Done: A shelf, a post and a wall are created through the engine and each card reads 0/0/0;
+   typing 90 in Y turns a post about the product's own Y and the stored quaternion equals
+   stance times turn; undo restores both; a node whose class is not a panel type reads the
+   absolute angles; cargo xtask ci is green.
+  `files: crates/model/src/panel_type.rs,crates/ui/src/placement_card.rs,crates/model/src/class.rs,crates/engine/src/panel_cmds/panel.rs,app/src/frame_tests.rs`
+- `[ ]` **U140** a panel end is named in the product's words, per panel type
+  Why: The owner, 2026-12-11: the end-trim section and the naming of the ends in general are
+   wrong — on a post the bottom trim is physically the rear and the right trim is physically
+   the top — and the same words are used by the band picker and the corner rows.
+  Shape: The four sides of a rectangular board are named in the product frame by the panel's
+   type: a shelf reads front, rear, left and right; a post reads front, rear, bottom and top; a
+   wall reads left, right, bottom and top. The mapping is one table in model::panel_type
+   (RectEdge to a Message), read by the trim rows, the band picker and the corner rows, so no
+   card invents a word; an unclassified panel keeps the local edge names. The owner confirms
+   the four words per type before the table is fixed, and a rectangular panel's type comes from
+   its class rather than from a new field.
+  Done: For each of the three types, a headless test draws the four trim rows and reads the
+   four words; a post's -Y edge reads rear and its +X edge reads top, which is the owner's
+   report; the band picker and the corner rows print the same words; an unclassified panel
+   still prints the local names; cargo xtask ci is green.
+  `files: crates/model/src/panel_type.rs,crates/model/src/panel/geometry.rs,crates/ui/src/panel_card.rs,crates/text/src/messages.rs,crates/model/src/class.rs`
+- `[ ]` **U141** the material is chosen in a browser window, not a combo box
+  Why: The owner, 2026-12-11: the panel's material is a combo box and must be a button that
+   opens a modal picker, because a material or a fitting is later chosen by group and by
+   filter, not from one long list.
+  Shape: One module in ui owns a picker window: an area on Order::Middle over the scene,
+   declared to Chrome and to one HOST_OWNERS row, with the catalogue's families on the left, a
+   search field and a preview on the right, and the rows the directory already holds (boards,
+   items, edge bands) and nothing invented. The panel's material row becomes a button naming
+   the current record, and choosing a row dispatches the same panel.material.set as today;
+   hardware and edge banding reach the same surface later. MaterialWindow (the render library)
+   is not reused: it edits records, this one chooses one. A search and a family filter ship in
+   the first version, because the future list is the reason for the window. An ADR and an
+   inventory row for the capability land with it.
+  Done: A headless test opens the panel card, presses the material button, sees the picker,
+   filters it and picks a record; the document holds the new material and the card names it;
+   Escape closes without a write; the window is chrome, so a click on it picks nothing in the
+   scene; an offscreen shot is looked at in both themes; cargo xtask ci is green.
+  `files: app/src/main.rs,app/src/side_panels.rs,crates/ui/src,xtask/src/ui_rules.rs,crates/ui/src/inventory.rs,docs/decisions`
+- `[ ]` **U142** the interface calls the pivot what the shop calls it
+  Why: The owner, 2026-12-11: the word пивот is not understood by a Russian-speaking maker and
+   must be replaced by a plain Russian term in every place the interface says it.
+  Shape: One term replaces Pivot in every Russian message: the pivot card, the rotate mode's
+   hover, the node menu, the tool hints and the guide. The owner picks it from точка вращения,
+   центр вращения or ось вращения; the English side keeps Pivot, which is the term in the ADRs
+   and the code. Only the message table and the guide change; docs/domain and the ADRs keep the
+   internal word.
+  Done: No user-facing Russian message carries пивот; a test over Message::ALL proves the table
+   holds the chosen term and not the old word; the pivot card, the rotate hover, the node menu
+   and the guide all read the term; cargo xtask ci is green.
+  `files: crates/text/src/messages.rs,crates/ui/src/pivot_card.rs,docs/domain`
+- `[ ]` **U143** every inspector section starts folded
+  Why: The owner, 2026-12-11: every section of the right panel starts open, so the first screen
+   is a wall of headers and text; all sections should start folded.
+  Shape: PanelCard, ObjectCard, ContainerCard, CameraCard, LightCard, InstanceCard,
+   DrillingCard and PropertiesCard pass default_open false to section(), and the pivot section
+   follows. The transform block is the one exception and stops being a collapsible section at
+   all (U136): its rows stay visible because it is the live readout of a carried piece. Fold
+   state stays egui memory, so a section the person opens stays open for the session and per
+   card. The tests that read a section body open it by clicking its disclosure header through
+   one helper; U136 lands first because it settles which block never folds.
+  Done: A headless test draws each card fresh and asserts the section titles are drawn and
+   their bodies are not; a click on one header draws its body; the object, panel and container
+   tests still read their inner rows through the helper; the offscreen card shots are looked at
+   in both themes; cargo xtask ci is green.
+  `files: crates/ui/src,crates/text/src/messages.rs,app/src/ui_shots.rs`
 
 ## Done
+
+- `[x]` **U136** the inspector fits a furniture panel: one column of numbers, a live name and no filler
+  Why: The owner, 2026-12-11: the right panel is 226 pt and a furniture panel's card does not
+   fit it — plan/debt.md measures the widest rows at about 355 pt — the number boxes start at a
+   different x on every row because each label is as wide as its word, the Name field has a
+   Rename button beside it although the object card already commits a name when the field is
+   left, and three sentences say nothing a maker can act on: the world-origin row under Place
+   at world zero, the pivot caption and the pivot world row under the rotation fields, and the
+   end-trim hint. A panel's read-only pivot card is a fourth.
+  Shape: The floating panel keeps its geometry and grows to 300 pt, and the card stops being
+   wider than it: every number row goes through one shared label column (a new
+   ui::form::labeled, 96 pt, the scrub field beside it), the name becomes the card's head with
+   no button and commits as it is typed inside one edit scope (losing focus ends the entry, an
+   empty name is refused when the field is left), the world-zero button stays and the read-only
+   world-origin row goes, the pivot card draws nothing for a panel and becomes one folded
+   section for an authored pivot with no caption and no world row, and Message::EndTrimHint is
+   deleted from both languages. Removing the Rename button is the owner's instruction; folding
+   every section is a separate entry because the transform block must stay visible while a
+   piece is carried. No command, no document field, no new dependency.
+  Done: A headless test draws a panel card at 300 pt and finds the X, Y, Z, Length and Width
+   boxes on one left edge through ui::form::labeled; typing into the name field writes
+   panel.rename before the field loses focus and the typing run is one undo entry; the card
+   draws no world-origin, pivot-caption or end-trim-hint text in either language, and a panel
+   draws no pivot card; both languages read correctly and the offscreen inspector shot at 300
+   pt is looked at; cargo xtask ci is green.
+  `files: app/src/side_panels.rs,app/src/ui_shots.rs,crates/ui/src,crates/text/src/messages.rs,plan/map.md` — `75fe7cc`
 
 - `[x]` **K25** a catalogue part is drawn at the size its matrix states
   Why: The owner's report, 2026-12-11: in 110.k3 the screws are gigantic. Measured: a K3 leaf's
@@ -7980,7 +8123,7 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    preserves world vertices and pivot_world, set_pivot/center_pivot change only pivot_local,
    placement.world_zero changes only translation, a panel's pivot is read-only zero, old
    goldens load unchanged through the alias, ADR 0088 exists, cargo xtask ci is green.
-  `files: crates/model/src/frame.rs, crates/model/src/placement.rs, crates/model/src/contour.rs, crates/model/src/project/object_cmds.rs, crates/model/src/project/node_cmds.rs, crates/model/src/project/panel_cmds.rs, crates/model/src/project/query.rs, crates/model/src/project/wire.rs, crates/model/src/project/frame_contract.rs, crates/engine/src/node_cmds.rs, crates/engine/src/session.rs, crates/ui/src/pivot_card.rs, crates/ui/src/placement_card.rs, crates/ui/src/coords.rs, crates/text/src/messages.rs, docs/decisions/0088-origin-and-pivot-are-different-points.md, docs/decisions/0026-the-manipulation-pivot-is-stored-node-data.md, docs/decisions/0082-the-local-zero-is-the-creation-anchor.md, docs/decisions/0083-a-panel-is-anchored-at-its-base-corner.md, docs/domain/document.md, docs/domain/geometry.md, docs/domain/panels.md, docs/domain/scene-file.md, crates/project/tests/golden/scene.z3l, PROJECT.md, AGENTS.md, plan/map.md` — `c250d09`
+  `files: crates/model/src/frame.rs, crates/model/src/placement.rs, crates/model/src/contour.rs, crates/model/src/project/object_cmds.rs, crates/model/src/project/node_cmds.rs, crates/model/src/project/panel_cmds.rs, crates/model/src/project/query.rs, crates/model/src/project/wire.rs, crates/model/src/project/frame_contract.rs, crates/engine/src/node_cmds.rs, crates/engine/src/session.rs, crates/ui/src/pivot_card.rs, crates/ui/src/placement_card.rs, crates/text/src/messages.rs, docs/decisions/0088-origin-and-pivot-are-different-points.md, docs/decisions/0026-the-manipulation-pivot-is-stored-node-data.md, docs/decisions/0082-the-local-zero-is-the-creation-anchor.md, docs/decisions/0083-a-panel-is-anchored-at-its-base-corner.md, docs/domain/document.md, docs/domain/geometry.md, docs/domain/panels.md, docs/domain/scene-file.md, crates/project/tests/golden/scene.z3l, PROJECT.md, AGENTS.md, plan/map.md` — `c250d09`
 
 - `[x]` **X8** the scene stays dark in the light theme: with the workspace on *Light*, the viewport
   still clears to the dark chrome, the floor grid keeps its light-on-dark lines, and the rendered
