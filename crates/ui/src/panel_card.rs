@@ -343,22 +343,8 @@ impl PanelCard {
                             actions.push(Action::SetTrim { panel: panel_id, edge: edge_id, trim });
                         }
                     }
-                    // What the four numbers make of the board, beside the fields that make it: a lap
-                    // lengthens it here and a cut shortens it, so the person reads the size the saw
-                    // takes before it is cut rather than two numbers that must be added up.
-                    match panel.manufactured_size() {
-                        Ok(made) => {
-                            ui.label(Message::MadeRow.with(lang, [made.length(), made.width()]));
-                        }
-                        Err(error) => {
-                            ui.colored_label(theme::danger(ui), Message::GeometryError.with(lang, [error]));
-                        }
-                    }
                 }
             }
-            ui.add_space(theme::STEP * 2.0);
-            ui.label(RichText::new(Message::SectionResolved.text(lang)).color(theme::text_dim(ui)));
-            show_resolved(ui, session, panel_id);
         });
 
         ui.separator();
@@ -547,9 +533,7 @@ impl PanelCard {
     /// *Clear* button, so an unset edge needs no second control.
     fn show_bevels(&self, ui: &mut Ui, panel_id: Id, panel: &Panel, actions: &mut Vec<Action>) {
         let lang = crate::language(ui.ctx());
-        let mut rows = 0;
         for (source, label) in bevel_sources(panel, lang) {
-            rows += 1;
             let current = panel.bevel_at(source);
             labeled(ui, label, |ui| {
                 let (committed, _) = degrees_field(
@@ -571,10 +555,6 @@ impl PanelCard {
                 }
             });
         }
-        if rows == 0 {
-            ui.label(Message::NoBevelledEnds.text(lang));
-        }
-        ui.label(Message::BevelAngleHint.text(lang));
     }
 
     fn show_outline(&self, ui: &mut Ui, panel_id: Id, panel: &Panel, actions: &mut Vec<Action>) {
@@ -683,9 +663,6 @@ impl PanelCard {
     ) {
         let lang = crate::language(ui.ctx());
         let listed = listed_band_sources(panel);
-        if listed.is_empty() {
-            ui.label(Message::NoBanding.text(lang));
-        }
         for source in &listed {
             match *source {
                 SegmentSource::Edge(edge) => {
@@ -715,11 +692,6 @@ impl PanelCard {
         ui.add_space(4.0);
         let available = available_band_segments(panel);
         if available.is_empty() {
-            if listed.is_empty() {
-                ui.label(Message::AddChamferOrRadius.text(lang));
-            } else {
-                ui.label(Message::AllSegmentsBanded.text(lang));
-            }
             return;
         }
         let bands: Vec<catalog::BandingView> = session.catalogue().bandings().collect();
@@ -782,20 +754,6 @@ impl PanelCard {
         }
         if listed == 0 && bound == 0 {
             ui.label(Message::NoIssues.text(lang));
-        }
-    }
-}
-
-fn show_resolved(ui: &mut Ui, session: &Session, panel_id: Id) {
-    let lang = crate::language(ui.ctx());
-    match session.panel_geometry(panel_id) {
-        Ok(geometry) => {
-            ui.label(Message::ThicknessRow.with(lang, [geometry.thickness()]));
-            ui.label(Message::CoreRow.with(lang, [geometry.core_length(), geometry.core_width()]));
-            ui.label(Message::OverallRow.with(lang, [geometry.overall_length(), geometry.overall_width()]));
-        }
-        Err(error) => {
-            ui.colored_label(theme::danger(ui), Message::GeometryError.with(lang, [error]));
         }
     }
 }
@@ -1747,9 +1705,10 @@ mod tests {
         let lapped = Action::SetTrim { panel: panel_id, edge: RectEdge::Top.id(), trim: lap };
         run_action(&mut session, &lapped).expect("a lap at the other end");
         let made = session.project().panel(panel_id).expect("panel").manufactured_size().expect("the board");
+        assert_eq!(made.length(), Length::from_millimetres(700).expect("a length"), "the X pair is untouched");
+        assert_eq!(made.width(), Length::from_millimetres(512).expect("a width"), "a cut and a lap make the board");
         let texts = drawn_texts(&context, &mut session, panel_id);
-        let expected = Message::MadeRow.with(crate::Lang::En, [made.length(), made.width()]);
-        assert!(texts.contains(&expected), "the made size is on the card: {texts:?}");
+        assert!(!texts.iter().any(|text| text.contains("Made")), "the made row is gone: {texts:?}");
 
         // A ring stores a curve, not four nominal ends, and the card says so instead of drawing fields.
         let (mut session, ringed) = contour_session();

@@ -345,7 +345,6 @@ messages! {
     ],
 
     // ── Machining ───────────────────────────────────────────────────────────
-    NoMachining = ["No machining.", "Обработок нет."],
     MachiningClassNotAdmitted = [
         "The class does not allow this machining.",
         "Класс не допускает эту обработку."
@@ -374,7 +373,6 @@ messages! {
     MachiningFasten = ["Fastener line", "Линия крепёжа"],
     MachiningCategoryFasten = ["Fasten", "Крепёж"],
     SectionFasteners = ["Fasteners", "Крепежи"],
-    NoFastening = ["No fasteners.", "Крепежей нет."],
     AddFastenerLine = ["Add a fastener line", "Добавить линию крепёжа"],
     FieldEnd = ["End", "Торец"],
     FieldFastener = ["Fastener", "Крепёж"],
@@ -521,7 +519,6 @@ messages! {
     Width = ["Width", "Ширина"],
     LengthField = ["Length: {}", "Длина: {}"],
     WidthField = ["Width: {}", "Ширина: {}"],
-    SectionResolved = ["Resolved", "Расчётные"],
     SectionMaterial = ["Material", "Материал"],
     SectionSurface = ["Surface", "Поверхность"],
     SectionShape = ["Shape", "Форма"],
@@ -556,23 +553,12 @@ messages! {
         "Reshapes the ring in the viewport. Undo restores it.",
         "Изменяет кольцо в области просмотра. Отмена вернёт прежнее."
     ],
-    SectionBowedEdges = ["Bowed edges", "Изогнутые кромки"],
+    SectionBowedEdges = ["Bowed ends", "Изогнутые торцы"],
     SectionBevels = ["End bevels", "Скосы торцов"],
-    NoBevelledEnds = ["This outline has no straight edge to bevel.", "В этом контуре нет прямой кромки для скоса."],
-    BevelAngleHint = [
-        "The end face tilts by this angle across the thickness; 0 to 89°.",
-        "Торец наклоняется на этот угол по толщине; от 0 до 89°."
-    ],
     CornerWith = ["Corner {}", "Угол {}"],
     Inward = ["in", "внутрь"],
     Outward = ["out", "наружу"],
     Clear = ["Clear", "Очистить"],
-    NoBanding = ["No banding.", "Кромок нет."],
-    AddChamferOrRadius = [
-        "Add a chamfer or radius to band a segment.",
-        "Добавьте фаску или радиус, чтобы оклеить сегмент."
-    ],
-    AllSegmentsBanded = ["All existing segments are banded.", "Все существующие сегменты оклеены."],
     AddEdgeMaterial = [
         "Add an edge material to the catalogue first.",
         "Сначала добавьте материал кромки в каталог."
@@ -583,10 +569,6 @@ messages! {
     MachiningIssueFew = ["{} machining issues are shown with their operations.", "{} замечания по обработке показаны у операций."],
     MachiningIssueMany = ["{} machining issues are shown with their operations.", "{} замечаний по обработке показаны у операций."],
     NoIssues = ["No issues.", "Замечаний нет."],
-    ThicknessRow = ["Thickness  {}", "Толщина: {}"],
-    CoreRow = ["Core  {} × {}", "Сердцевина: {} × {}"],
-    OverallRow = ["Overall  {} × {}", "Габарит: {} × {}"],
-    MadeRow = ["Made  {} × {}", "Изготовляемый: {} × {}"],
     GeometryError = ["Geometry: {}", "Геометрия: {}"],
     EdgeBottom = ["Bottom", "Нижняя"],
     EdgeRight = ["Right", "Правая"],
@@ -818,7 +800,6 @@ messages! {
 
     // ── Properties card ─────────────────────────────────────────────────────
     PropertiesTitle = ["Properties", "Свойства"],
-    NoProperties = ["No properties.", "Нет свойств."],
     KeyHint = ["key", "ключ"],
     Add = ["Add", "Добавить"],
     Unclassified = ["unclassified", "без классификации"],
@@ -911,6 +892,7 @@ messages! {
 
     // ── Placement and pivot cards ───────────────────────────────────────────
     Origin = ["Origin", "Начало координат"],
+    Transform = ["Transform", "Положение и поворот"],
     Location = ["Location", "Положение"],
     OriginOutOfRange = [
         "The stored origin is outside the editable millimetre range.",

@@ -23,6 +23,7 @@ use text::{Lang, Message};
 use crate::command::json;
 use crate::form::labeled;
 use crate::scrub::{self, CommitPolicy, Parse, Scrub};
+use crate::section::section;
 use crate::theme;
 
 /// Persistent state of the placement card.
@@ -171,13 +172,11 @@ impl PlacementCard {
         let mut cancelled: Vec<EditScope> = Vec::new();
         let mut refused: Option<Message> = None;
 
-        // The transform is the card's live readout, not a folded section: a carried piece shows its
-        // own numbers on every frame (U137), and the owner asked for one column instead of nested
-        // headers (U136).
-        // The rows sit one step in, where every section body puts its own rows, so the whole card
-        // shares one number column (U136).
-        ui.label(RichText::new(Message::Location.text(lang)).strong());
-        ui.indent(("placement.origin", node.get()), |ui| {
+        // The transform folds like Blender's, and is open by default because it is the live
+        // readout of a carried piece (U137). Its two captions and their rows sit in the one column
+        // the section body gives every card (U136, U145).
+        section(ui, "placement.transform", Message::Transform.text(lang), true, |ui| {
+            ui.label(RichText::new(Message::Location.text(lang)).strong());
             for axis in Axis::TRANSLATION {
                 labeled(ui, axis.label(), |ui| {
                     let outcome = draw_axis(ui, axis, draft.axis(axis), fresh);
@@ -190,10 +189,8 @@ impl PlacementCard {
                     cancelled.extend(outcome.cancelled);
                 });
             }
-        });
-        ui.add_space(theme::STEP);
-        ui.label(RichText::new(Message::Rotation.text(lang)).strong());
-        ui.indent(("placement.rotation", node.get()), |ui| {
+            ui.add_space(theme::STEP);
+            ui.label(RichText::new(Message::Rotation.text(lang)).strong());
             for axis in Axis::ROTATION {
                 labeled(ui, axis.label(), |ui| {
                     let outcome = draw_axis(ui, axis, draft.axis(axis), fresh);

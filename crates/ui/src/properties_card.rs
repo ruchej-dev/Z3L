@@ -185,9 +185,6 @@ impl PropertiesCard {
                 }
             });
 
-            if properties.is_empty() {
-                ui.label(Message::NoProperties.text(lang));
-            }
             for (key, value) in properties.iter() {
                 if key == SYSTEM_CLASS {
                     continue;

@@ -108,14 +108,6 @@ impl Group {
         fasten == matches!(self, Self::Fasteners)
     }
 
-    /// The line a section shows when the panel has no record of its own kind.
-    const fn empty(self) -> Message {
-        match self {
-            Self::Cuts => Message::NoMachining,
-            Self::Fasteners => Message::NoFastening,
-        }
-    }
-
     /// What the section's add menu says.
     const fn add_label(self) -> Message {
         match self {
@@ -148,7 +140,6 @@ impl MachiningSection {
         group: Group,
     ) -> Option<MachiningId> {
         self.retain_existing(context.panel);
-        let lang = crate::language(ui.ctx());
 
         // The rows this section draws, each with its own position in the panel's whole list: a move
         // is a final position there, so a filtered list still moves against the record it neighbours
@@ -161,9 +152,6 @@ impl MachiningSection {
             .filter(|(_, record)| group.admits(record.params().kind()))
             .collect();
         let admitted = admitted_groups(context.rules, group);
-        if visible.is_empty() && !admitted.is_empty() {
-            ui.label(group.empty().text(lang));
-        }
         let mut contour_request = None;
         for (at, (_, record)) in visible.iter().enumerate() {
             let earlier = at.checked_sub(1).map(|before| visible[before].0);

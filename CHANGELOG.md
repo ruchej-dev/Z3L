@@ -191,6 +191,11 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Changed
 
+- The inspector's card folds its **Transform** block, starts every field label on the column's left
+  edge, clips a row that does not fit instead of scrolling the card sideways, and drops the *Made* and
+  *Resolved* lines and the "no machining / banding / fasteners / properties" sentences; the bowed
+  section speaks of ends, not edges (U145).
+
 - The inspector begins with the node's name, then **Location** and **Rotation** the way Blender's
   object tab does: the sentence naming the parent frame and the *Place at world zero* button are gone,
   and the coordinates fill the card's width (U144).

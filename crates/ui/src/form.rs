@@ -11,7 +11,7 @@
 //!
 //! Changes when: the inspector's label column width or the row height changes.
 
-use egui::{Align, Label, Sense, TextWrapMode, Ui, vec2};
+use egui::{Align, Label, Layout, TextWrapMode, Ui, vec2};
 
 use crate::scrub::FIELD_HEIGHT;
 
@@ -29,8 +29,19 @@ pub(crate) fn labeled<R>(ui: &mut Ui, label: impl Into<egui::WidgetText>, add: i
     ui.horizontal(|ui| {
         // The label takes the whole column even though its word is shorter: a reserved box is what
         // puts every control on one x, and the box is what the next row measures from.
-        let (rect, _) = ui.allocate_exact_size(vec2(LABEL_WIDTH, FIELD_HEIGHT), Sense::hover());
-        ui.put(rect, Label::new(label).wrap_mode(TextWrapMode::Truncate).halign(Align::LEFT));
+        // The label's own box is as wide as its word, so the rest of the column is reserved by
+        // hand: without it every control starts where its label ended, which is the ladder the
+        // owner saw (U136, U145). The word itself stands on the column's left edge.
+        let used = ui
+            .allocate_ui_with_layout(vec2(LABEL_WIDTH, FIELD_HEIGHT), Layout::left_to_right(Align::Center), |ui| {
+                ui.add(Label::new(label).wrap_mode(TextWrapMode::Truncate).halign(Align::LEFT));
+            })
+            .response
+            .rect
+            .width();
+        if used < LABEL_WIDTH {
+            ui.add_space(LABEL_WIDTH - used);
+        }
         add(ui)
     })
     .inner

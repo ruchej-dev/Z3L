@@ -319,10 +319,15 @@ pub(crate) struct PanelSlot<'a> {
 /// at the bottom: the last row can always be scrolled clear of it, and the panel ends with the same
 /// air as its sides instead of cutting the row off (X39). Both panels scroll through this one
 /// helper, so their bodies keep one inset and one route.
-pub(crate) fn scroll_body(ui: &mut egui::Ui, body: impl FnOnce(&mut egui::Ui)) {
+pub(crate) fn scroll_body(
+    ui: &mut egui::Ui,
+    body: impl FnOnce(&mut egui::Ui),
+) -> egui::scroll_area::ScrollAreaOutput<()> {
     let bottom = theme::STEP + scroll_bar_height(ui);
     let margin = egui::Margin { left: 0, right: 0, top: 0, bottom: bottom.round() as i8 };
-    egui::ScrollArea::both().auto_shrink([false, false]).content_margin(margin).show(ui, body);
+    // Vertical only: Blender's properties never scroll sideways, and a row that does not fit is
+    // clipped rather than moving every row off its column (U145).
+    egui::ScrollArea::vertical().auto_shrink([false, false]).content_margin(margin).show(ui, body)
 }
 
 /// The height a floating scroll bar reaches once the pointer expands it, in points.
@@ -375,7 +380,12 @@ pub(crate) fn show(
                 }
                 rule(ui);
                 egui::Frame::new()
-                    .inner_margin(egui::Margin::symmetric(theme::STEP as i8, theme::STEP as i8))
+                    .inner_margin(egui::Margin {
+                        left: (theme::STEP * 2.0) as i8,
+                        right: theme::STEP as i8,
+                        top: theme::STEP as i8,
+                        bottom: theme::STEP as i8,
+                    })
                     .show(ui, |ui| body(ui));
             } else if collapsed_strip(ui, side, &head) {
                 event = PanelEvent::Restore;
@@ -561,24 +571,27 @@ mod tests {
     }
 
     #[test]
-    fn a_panel_body_never_widens_the_panel() {
-        // The inspector's rows are wider than the panel, so its body scrolls sideways: a painted
-        // rect wider than `PanelRects` would cover the scene and steal the widget's free corner.
+    fn a_panel_body_clips_a_row_wider_than_the_panel() {
+        // The inspector's rows are wider than the panel. There is no horizontal scroll any more
+        // (U145): a row that does not fit is clipped to the body's viewport, so the painted rect
+        // cannot cover the scene and steal the widget's free corner.
         let ctx = context();
         let input = input();
-        let mut width = 0.0_f32;
+        let mut viewport = 0.0_f32;
+        let mut content = 0.0_f32;
         for _ in 0..2 {
             let output = ctx.run_ui(input.clone(), |ui| {
                 ui.set_width(EXPANDED_WIDTH);
-                let left = ui.min_rect().left();
-                scroll_body(ui, |ui| {
+                let scrolled = scroll_body(ui, |ui| {
                     ui.allocate_exact_size(egui::vec2(400.0, 20.0), egui::Sense::hover());
                 });
-                width = ui.min_rect().right() - left;
+                viewport = scrolled.inner_rect.width();
+                content = scrolled.content_size.x;
             });
             output.drop_without_applying_deltas();
         }
-        assert!(width <= EXPANDED_WIDTH + 1.0, "the panel keeps its width: {width}");
+        assert!(viewport <= EXPANDED_WIDTH + 1.0, "the body stays the panel's width: {viewport}");
+        assert!(content > viewport, "the wide row is clipped, not scrolled sideways");
     }
 
     /// The panel's rectangle and the body viewport the scroller hands it, measured on a real frame.
@@ -628,15 +641,18 @@ mod tests {
             for side in [PanelSide::Left, PanelSide::Right] {
                 let (panel, body) = body_viewport(&ctx, side);
                 let inset = body.left() - panel.left();
+                let right = panel.right() - body.right();
                 let bottom = panel.bottom() - body.bottom();
-                assert!((inset - theme::STEP).abs() < 0.5, "{preference:?}/{side:?}: one step at the side: {inset}");
+                // The owner asked for air on the left edge, so the body keeps two steps there and
+                // one on the right (U145).
                 assert!(
-                    (panel.right() - body.right() - inset).abs() < 0.5,
-                    "{preference:?}/{side:?}: the same on the right"
+                    (inset - theme::STEP * 2.0).abs() < 0.5,
+                    "{preference:?}/{side:?}: two steps at the left: {inset}"
                 );
+                assert!((right - theme::STEP).abs() < 0.5, "{preference:?}/{side:?}: one on the right: {right}");
                 assert!(
-                    bottom >= inset + bar - 0.5,
-                    "{preference:?}/{side:?}: {bottom} pt reserved under the last row, {inset} at the side, a {bar} pt bar"
+                    bottom >= theme::STEP + bar - 0.5,
+                    "{preference:?}/{side:?}: {bottom} pt reserved under the last row, a {bar} pt bar"
                 );
                 assert!(body.bottom() <= panel.bottom(), "{preference:?}/{side:?}: the body stays inside the panel");
                 measured.push((preference, side, inset, bottom));
