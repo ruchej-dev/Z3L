@@ -196,11 +196,16 @@ impl PropertiesCard {
             }
 
             ui.separator();
+            // Two rows, because the key, the kind and the button do not fit the inspector's column
+            // together, and a row that overflows it scrolls the whole card sideways (U136).
             ui.horizontal(|ui| {
+                let width = (ui.available_width() - 120.0).max(90.0);
                 ui.add(
-                    TextEdit::singleline(&mut self.new_key).hint_text(Message::KeyHint.text(lang)).desired_width(140.0),
+                    TextEdit::singleline(&mut self.new_key).hint_text(Message::KeyHint.text(lang)).desired_width(width),
                 );
                 egui::ComboBox::from_id_salt("properties.new_kind")
+                    // Its menu holds longer words than the field shows; the box keeps the column.
+                    .width(90.0)
                     .selected_text(
                         NEW_KIND_NAMES.get(self.new_kind).copied().unwrap_or(Message::PropertyKindText).text(lang),
                     )
@@ -209,15 +214,15 @@ impl PropertiesCard {
                             ui.selectable_value(&mut self.new_kind, index, name.text(lang));
                         }
                     });
-                let can_add = valid_new_key(&self.new_key) && !properties.contains_key(self.new_key.trim());
-                if ui.add_enabled(can_add, egui::Button::new(Message::Add.text(lang))).clicked() {
-                    let key = self.new_key.trim().to_owned();
-                    changes.edits.push(Edit::Set { key: key.clone(), value: new_value(self.new_kind), scope: None });
-                    self.drafts.text.remove(&key);
-                    self.drafts.numbers.remove(&key);
-                    self.new_key.clear();
-                }
             });
+            let can_add = valid_new_key(&self.new_key) && !properties.contains_key(self.new_key.trim());
+            if ui.add_enabled(can_add, egui::Button::new(Message::Add.text(lang))).clicked() {
+                let key = self.new_key.trim().to_owned();
+                changes.edits.push(Edit::Set { key: key.clone(), value: new_value(self.new_kind), scope: None });
+                self.drafts.text.remove(&key);
+                self.drafts.numbers.remove(&key);
+                self.new_key.clear();
+            }
         });
         if folded.is_none() {
             self.class_picker.close();

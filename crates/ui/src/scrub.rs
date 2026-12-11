@@ -669,7 +669,7 @@ fn clamped(value: f64, range: &RangeInclusive<f64>) -> Option<f64> {
 }
 
 /// Selects the whole number when the field starts editing, so typing replaces it.
-fn select_all(ui: &Ui, id: Id, text: &str) {
+pub(crate) fn select_all(ui: &Ui, id: Id, text: &str) {
     let mut state = TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
     state.cursor.set_char_range(Some(CCursorRange::select_all_str(text)));
     state.store(ui.ctx(), id);

@@ -191,6 +191,11 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Changed
 
+- The inspector fits a furniture panel: the right panel is 300 points wide, every number in a card
+  starts on one label column instead of stepping with the width of its word, and the panel card has
+  no read-only world-origin row, no derived-pivot card, no end-trim hint and no *Rename* button — a
+  name is written as it is typed, and one typing run is one undo entry (U136).
+
 - After importing a K3 project one node is selected — the product the file made — instead of every
   part of it, so the window keeps its frame rate where a kitchen of seven thousand parts used to
   drop it to one a second (K19, K18).

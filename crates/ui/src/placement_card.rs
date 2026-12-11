@@ -22,9 +22,8 @@ use text::{Lang, Message};
 use units::Length;
 
 use crate::command::{dispatch, json};
-use crate::coords;
+use crate::form::labeled;
 use crate::scrub::{self, CommitPolicy, Parse, Scrub};
-use crate::section::section;
 use crate::theme;
 
 /// Persistent state of the placement card.
@@ -162,7 +161,6 @@ impl PlacementCard {
             self.draft = Draft::new(node, current);
         }
 
-        ui.label(RichText::new(Message::Origin.text(crate::language(ui.ctx()))).strong());
         let parent_name = session
             .project()
             .parent_of(node)
@@ -179,59 +177,53 @@ impl PlacementCard {
             return;
         };
 
-        let world = coords::world_origin(session.project(), node);
         let can_zero = draft.base.translation_lengths().is_some_and(|translation| translation != [Length::ZERO; 3]);
         let mut zero = false;
         let mut edits: Vec<(Axis, f64, EditScope)> = Vec::new();
         let mut cancelled: Vec<EditScope> = Vec::new();
         let mut refused: Option<Message> = None;
 
-        section(ui, "placement.transform", Message::SectionTransform.text(lang), true, |ui| {
-            section(ui, "placement.transform.origin", origin_title.clone(), true, |ui| {
-                for axis in Axis::TRANSLATION {
-                    ui.horizontal(|ui| {
-                        ui.label(axis.label());
-                        let outcome = draw_axis(ui, axis, draft.axis(axis), fresh);
-                        if outcome.commit
-                            && let Some(scope) = outcome.scope
-                        {
-                            edits.push((axis, *draft.axis(axis), scope));
-                        }
-                        refused = refused.or(outcome.error);
-                        cancelled.extend(outcome.cancelled);
-                    });
-                }
-                ui.horizontal(|ui| {
-                    if ui.add_enabled(can_zero, egui::Button::new(Message::CmdPlaceAtWorldZero.text(lang))).clicked() {
-                        zero = true;
+        // The transform is the card's live readout, not a folded section: a carried piece shows its
+        // own numbers on every frame (U137), and the owner asked for one column instead of nested
+        // headers (U136).
+        // The rows sit one step in, where every section body puts its own rows, so the whole card
+        // shares one number column (U136).
+        ui.label(RichText::new(origin_title).strong());
+        ui.indent(("placement.origin", node.get()), |ui| {
+            for axis in Axis::TRANSLATION {
+                labeled(ui, axis.label(), |ui| {
+                    let outcome = draw_axis(ui, axis, draft.axis(axis), fresh);
+                    if outcome.commit
+                        && let Some(scope) = outcome.scope
+                    {
+                        edits.push((axis, *draft.axis(axis), scope));
                     }
+                    refused = refused.or(outcome.error);
+                    cancelled.extend(outcome.cancelled);
                 });
-                match &world {
-                    Some(world) => ui.label(Message::WorldOrigin.with(lang, [world])),
-                    None => ui.label(Message::WorldOriginOutOfRange.text(lang)),
-                };
+            }
+            ui.add_space(theme::STEP);
+            ui.add_enabled_ui(can_zero, |ui| {
+                if ui.button(Message::CmdPlaceAtWorldZero.text(lang)).clicked() {
+                    zero = true;
+                }
             });
-            section(
-                ui,
-                "placement.transform.rotation",
-                Message::RotationWithOrder.with(lang, [EulerAngles::ORDER_LABEL]),
-                true,
-                |ui| {
-                    for axis in Axis::ROTATION {
-                        ui.horizontal(|ui| {
-                            ui.label(axis.label());
-                            let outcome = draw_axis(ui, axis, draft.axis(axis), fresh);
-                            if outcome.commit
-                                && let Some(scope) = outcome.scope
-                            {
-                                edits.push((axis, *draft.axis(axis), scope));
-                            }
-                            refused = refused.or(outcome.error);
-                            cancelled.extend(outcome.cancelled);
-                        });
+        });
+        ui.add_space(theme::STEP);
+        ui.label(RichText::new(Message::RotationWithOrder.with(lang, [EulerAngles::ORDER_LABEL])).strong());
+        ui.indent(("placement.rotation", node.get()), |ui| {
+            for axis in Axis::ROTATION {
+                labeled(ui, axis.label(), |ui| {
+                    let outcome = draw_axis(ui, axis, draft.axis(axis), fresh);
+                    if outcome.commit
+                        && let Some(scope) = outcome.scope
+                    {
+                        edits.push((axis, *draft.axis(axis), scope));
                     }
-                },
-            );
+                    refused = refused.or(outcome.error);
+                    cancelled.extend(outcome.cancelled);
+                });
+            }
         });
         if let Some(message) = refused {
             ui.colored_label(theme::danger(ui), message.text(lang));

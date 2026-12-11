@@ -21,7 +21,8 @@ use model::{CameraLens, CameraProjection, Id};
 use text::{Lang, Message};
 use units::{Degrees, Length};
 
-use crate::command::{dispatch, json};
+use crate::command::{dispatch, dispatch_in, json};
+use crate::form::labeled;
 use crate::scrub::{self, CommitPolicy, Scrub};
 use crate::section::section;
 use crate::theme;
@@ -47,6 +48,9 @@ pub(crate) struct CameraCard {
 struct Draft {
     camera: Id,
     base: (CameraProjection, CameraLens),
+    /// The name the document held when the draft last agreed with it, so an undo re-reads the
+    /// field and a trailing space does not (U136).
+    base_name: String,
     name: String,
     perspective: bool,
     fov: f64,
@@ -65,6 +69,7 @@ impl Draft {
         Self {
             camera,
             base: (projection, lens),
+            base_name: name.to_owned(),
             name: name.to_owned(),
             perspective,
             fov,
@@ -90,7 +95,7 @@ impl CameraCard {
         if self
             .draft
             .as_ref()
-            .is_none_or(|draft| draft.camera != camera_id || draft.base != project || draft.name != name)
+            .is_none_or(|draft| draft.camera != camera_id || draft.base != project || draft.base_name != name)
         {
             self.error = None;
             self.draft = Some(Draft::new(camera_id, &name, project.0, project.1));
@@ -100,19 +105,35 @@ impl CameraCard {
         };
 
         let lang = crate::language(ui.ctx());
+        let name_id = ui.make_persistent_id(("camera_name", camera_id.get()));
+        let mut name_scope = ui.data(|data| data.get_temp::<EditScope>(name_id));
         let mut rename = None;
         let mut name_error = None;
         ui.separator();
         section(ui, "camera.name", Message::SectionName.text(lang), true, |ui| {
-            ui.horizontal(|ui| {
-                let response = ui.add(TextEdit::singleline(&mut draft.name).desired_width(180.0));
-                let clicked = ui.button(Message::CmdRename.text(lang)).clicked();
-                if response.lost_focus() || clicked {
+            labeled(ui, Message::SectionName.text(lang), |ui| {
+                let width = ui.available_width().max(64.0);
+                let response = ui.add(TextEdit::singleline(&mut draft.name).desired_width(width));
+                if response.gained_focus() {
+                    if name_scope.is_none() {
+                        name_scope = Some(fresh);
+                        ui.data_mut(|data| data.insert_temp(name_id, fresh));
+                    }
+                    crate::scrub::select_all(ui, response.id, &draft.name);
+                }
+                if response.changed()
+                    && let Some(scope) = name_scope
+                {
                     let trimmed = draft.name.trim();
-                    if trimmed.is_empty() {
+                    if !trimmed.is_empty() && trimmed != name {
+                        draft.base_name = trimmed.to_owned();
+                        rename = Some((trimmed.to_owned(), scope));
+                    }
+                }
+                if response.lost_focus() {
+                    ui.data_mut(|data| data.remove::<EditScope>(name_id));
+                    if draft.name.trim().is_empty() {
                         name_error = Some(Message::CameraNameEmpty.text(lang).to_owned());
-                    } else if trimmed != name {
-                        rename = Some(trimmed.to_owned());
                     }
                 }
             });
@@ -237,8 +258,8 @@ impl CameraCard {
             session.cancel_edit(scope);
         }
 
-        if let Some(name) = rename {
-            match apply_rename(session, camera_id, name) {
+        if let Some((name, scope)) = rename {
+            match apply_rename(session, camera_id, name, scope) {
                 Ok(()) => {
                     self.error = None;
                     self.draft = None;
@@ -378,9 +399,9 @@ fn projection_from_draft(draft: &Draft, lang: Lang) -> Result<CameraProjection, 
     }
 }
 
-fn apply_rename(session: &mut Session, camera: Id, name: String) -> Result<(), String> {
+fn apply_rename(session: &mut Session, camera: Id, name: String, scope: EditScope) -> Result<(), String> {
     let params = json(&NodeRename { node: camera, name })?;
-    dispatch(session, NODE_RENAME_ID, &params).map(|_| ())
+    dispatch_in(Some(scope), session, NODE_RENAME_ID, &params).map(|_| ())
 }
 
 /// Sets the projection; with a scope, the whole drag is one undo entry.

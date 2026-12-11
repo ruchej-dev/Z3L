@@ -1610,7 +1610,7 @@ impl App {
         let head = PanelHead { title: text::Message::PanelInspector, icon: icons::actions::SETTINGS };
         let slot = PanelSlot { side: PanelSide::Right, id: "panel_card", rect, state: shell.panels.inspector, head };
         // The inspector's rows (the name field and its button, the property rows) are wider than a
-        // 226 pt panel, so the body scrolls sideways instead of widening the panel (U73).
+        // panel, so the body scrolls sideways instead of widening the panel (U73).
         match show_panel(ctx, slot, settings.appearance.panel_opacity, |ui| {
             scroll_body(ui, |ui| tabs.active_mut().show_card(ui));
         }) {

@@ -6553,13 +6553,21 @@ fn a_carried_piece_gives_its_hand_back_when_the_mouse_leaves_the_work_area() {
 
     let body = harness.node_point(panel);
     harness.click(body, egui::PointerButton::Primary);
-    let at = body + egui::vec2(40.0, -60.0);
+    // The pointer under the carry must stay in the work area: the wheel is read where the system
+    // pointer is, and a panel that floats over that point owns it (U136 widened the inspector).
+    let scene = harness.scene();
+    let at = egui::pos2(
+        (body.x + 40.0).clamp(scene.left() + 20.0, scene.right() - 20.0),
+        (body.y - 60.0).clamp(scene.top() + 20.0, scene.bottom() - 20.0),
+    );
     harness.hover(at);
     assert!(harness.app.tabs.active().holding_piece(), "the panel is in hand");
     let carried = harness.app.tabs.active().carried_delta();
 
-    // A pan puts the hand on the piece; it is not where the system pointer is any more.
-    let pan = egui::vec2(300.0, 20.0);
+    // A pan puts the hand on the piece; it is not where the system pointer is any more. The pan is
+    // kept short enough that the pointer it leaves behind stays in the work area: the wheel is read
+    // where the system pointer is, and the widened inspector owns the right edge (U136).
+    let pan = egui::vec2(200.0, 20.0);
     harness.drag(at, pan, egui::PointerButton::Secondary);
     harness.run(Vec::new());
     assert!(harness.app.tabs.active().carry_hand().is_some(), "the hand came back to the piece");
@@ -6666,7 +6674,13 @@ fn a_pan_under_a_carried_piece_leaves_the_piece_where_it_was() {
     };
     let body = harness.node_point(panel);
     harness.click(body, egui::PointerButton::Primary);
-    let at = body + egui::vec2(40.0, -60.0);
+    // The pointer under the carry must stay in the work area: the wheel is read where the system
+    // pointer is, and a panel that floats over that point owns it (U136 widened the inspector).
+    let scene = harness.scene();
+    let at = egui::pos2(
+        (body.x + 40.0).clamp(scene.left() + 20.0, scene.right() - 20.0),
+        (body.y - 60.0).clamp(scene.top() + 20.0, scene.bottom() - 20.0),
+    );
     harness.hover(at);
     assert!(harness.app.tabs.active().holding_piece(), "the panel is in hand");
     let carried = harness.app.tabs.active().carried_delta();

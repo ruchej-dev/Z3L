@@ -18,7 +18,8 @@ use model::{Id, LightKind, LightNode, LightSize};
 use text::{Lang, Message};
 use units::Length;
 
-use crate::command::{dispatch, json};
+use crate::command::{dispatch, dispatch_in, json};
+use crate::form::labeled;
 use crate::scrub::{CommitPolicy, Scrub};
 use crate::section::section;
 use crate::theme;
@@ -41,6 +42,8 @@ pub(crate) struct LightCard {
 struct Draft {
     light: Id,
     base: (LightKind, [f32; 3], f32, LightSize),
+    /// The name the document held when the draft last agreed with it (U136).
+    base_name: String,
     name: String,
     kind: LightKind,
     color: [f32; 3],
@@ -54,6 +57,7 @@ impl Draft {
         Self {
             light,
             base: (kind, color, intensity, size),
+            base_name: name.to_owned(),
             name: name.to_owned(),
             kind,
             color,
@@ -74,7 +78,11 @@ impl LightCard {
         };
         let name = light.name().to_owned();
         let base = (light.kind(), light.color(), light.intensity(), light.size());
-        if self.draft.as_ref().is_none_or(|draft| draft.light != light_id || draft.base != base || draft.name != name) {
+        if self
+            .draft
+            .as_ref()
+            .is_none_or(|draft| draft.light != light_id || draft.base != base || draft.base_name != name)
+        {
             self.error = None;
             self.draft = Some(Draft::new(light_id, &name, base.0, base.1, base.2, base.3));
         }
@@ -86,19 +94,35 @@ impl LightCard {
         // One token per frame for the colour and intensity fields: the edit that takes it is one
         // undo entry.
         let fresh = session.edit_scope();
+        let name_id = ui.make_persistent_id(("light_name", light_id.get()));
+        let mut name_scope = ui.data(|data| data.get_temp::<EditScope>(name_id));
         let mut rename = None;
         let mut name_error = None;
         ui.separator();
         section(ui, "light.name", Message::SectionName.text(lang), true, |ui| {
-            ui.horizontal(|ui| {
-                let response = ui.add(TextEdit::singleline(&mut draft.name).desired_width(180.0));
-                let clicked = ui.button(Message::CmdRename.text(lang)).clicked();
-                if response.lost_focus() || clicked {
+            labeled(ui, Message::SectionName.text(lang), |ui| {
+                let width = ui.available_width().max(64.0);
+                let response = ui.add(TextEdit::singleline(&mut draft.name).desired_width(width));
+                if response.gained_focus() {
+                    if name_scope.is_none() {
+                        name_scope = Some(fresh);
+                        ui.data_mut(|data| data.insert_temp(name_id, fresh));
+                    }
+                    crate::scrub::select_all(ui, response.id, &draft.name);
+                }
+                if response.changed()
+                    && let Some(scope) = name_scope
+                {
                     let trimmed = draft.name.trim();
-                    if trimmed.is_empty() {
+                    if !trimmed.is_empty() && trimmed != name {
+                        draft.base_name = trimmed.to_owned();
+                        rename = Some((trimmed.to_owned(), scope));
+                    }
+                }
+                if response.lost_focus() {
+                    ui.data_mut(|data| data.remove::<EditScope>(name_id));
+                    if draft.name.trim().is_empty() {
                         name_error = Some(Message::LightNameEmpty.text(lang).to_owned());
-                    } else if trimmed != name {
-                        rename = Some(trimmed.to_owned());
                     }
                 }
             });
@@ -177,8 +201,8 @@ impl LightCard {
             ui.colored_label(theme::danger(ui), error);
         }
 
-        if let Some(name) = rename {
-            match apply_rename(session, light_id, name) {
+        if let Some((name, scope)) = rename {
+            match apply_rename(session, light_id, name, scope) {
                 Ok(()) => {
                     self.error = None;
                     self.draft = None;
@@ -282,9 +306,9 @@ fn whole_millimetres(value: f64) -> Length {
     Length::from_millimetres_f64(value).unwrap_or(Length::ZERO)
 }
 
-fn apply_rename(session: &mut Session, light: Id, name: String) -> Result<(), String> {
+fn apply_rename(session: &mut Session, light: Id, name: String, scope: EditScope) -> Result<(), String> {
     let params = json(&NodeRename { node: light, name })?;
-    dispatch(session, NODE_RENAME_ID, &params).map(|_| ())
+    dispatch_in(Some(scope), session, NODE_RENAME_ID, &params).map(|_| ())
 }
 
 /// Applies the parameters; with a scope, the whole drag is one undo entry.
@@ -350,6 +374,7 @@ mod tests {
         let bad_color = Draft {
             light,
             base: (LightKind::Sun, [1.0; 3], 1.0, LightSize::DEFAULT),
+            base_name: "Key".to_owned(),
             name: "Key".to_owned(),
             kind: LightKind::Point,
             color: [1.5, 0.0, 0.0],
@@ -364,6 +389,7 @@ mod tests {
         let bad_face = Draft {
             light,
             base: (LightKind::Area, [1.0; 3], 40.0, LightSize::DEFAULT),
+            base_name: "Window".to_owned(),
             name: "Window".to_owned(),
             kind: LightKind::Area,
             color: [1.0; 3],

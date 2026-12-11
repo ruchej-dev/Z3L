@@ -921,9 +921,6 @@ messages! {
         "The stored origin is outside the editable millimetre range.",
         "Сохранённое начало выходит за редактируемый диапазон миллиметров."
     ],
-    SectionTransform = ["Transform", "Преобразование"],
-    WorldOrigin = ["World origin  {}", "Мировое начало: {}"],
-    WorldOriginOutOfRange = ["World origin  outside the editable range", "Мировое начало: вне редактируемого диапазона"],
     RotationWithOrder = ["Rotation ({})", "Поворот ({})"],
     Apply = ["Apply", "Применить"],
     NodeNotInScene = ["node {} is not in the scene", "узел {} отсутствует в сцене"],
@@ -945,11 +942,6 @@ messages! {
     DegreesErrorOutOfRange = ["angle is outside the supported range", "угол выходит за поддерживаемый диапазон"],
     NumberInvalid = ["enter a number", "введите число"],
     Pivot = ["Pivot", "Пивот"],
-    PivotLocalOffset = ["Pivot (local offset)", "Пивот (локальное смещение)"],
-    PanelPivotFollowsOrigin = ["Pivot follows origin (offset 0)", "Пивот следует за началом (смещение 0)"],
-    PivotWorld = ["Pivot (world)  {}", "Пивот (мир): {}"],
-    PivotWorldOutOfRange = ["Pivot (world)  outside the editable range", "Пивот (мир): вне редактируемого диапазона"],
-    PivotInNodeFrame = ["Offset from the node's origin", "Смещение от начала узла"],
     PivotNotEditable = ["The stored pivot is not editable.", "Сохранённый пивот нельзя редактировать."],
     Center = ["Center", "Центр"],
 
@@ -1941,10 +1933,6 @@ messages! {
     CmdSetPanelMaterial = ["Set panel material", "Задать материал панели"],
     CmdSetPanelTrim = ["Set an end trim", "Задать подрезку торца"],
     SectionEndTrims = ["End trims", "Подрезка торцов"],
-    EndTrimHint = [
-        "A positive number cuts the end in, a negative one lets the board out past the nominal rectangle.",
-        "Положительное число подрезает торец, отрицательное выпускает доску за номинальный габарит."
-    ],
     FillMountInset = ["Inset", "Вкладная"],
     FillMountOverlay = ["Overlay", "Накладная"],
     PanelTrimNotARectangle = [

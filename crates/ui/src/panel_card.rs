@@ -3,7 +3,7 @@
 //! The card renders session state and turns edits into engine commands. Text fields commit on Enter,
 //! on losing focus or through an explicit button; combo boxes and checkboxes dispatch immediately.
 
-use egui::{ComboBox, TextEdit, Ui};
+use egui::{ComboBox, RichText, TextEdit, Ui};
 use engine::node_cmds::NODE_MATERIAL_SET_ID;
 use engine::panel_cmds::{
     BEVEL_CLEAR_ID, BEVEL_SET_ID, BOW_CLEAR_ID, BOW_SET_ID, CORNER_BANDING_CLEAR_ID, CORNER_BANDING_SET_ID,
@@ -27,6 +27,7 @@ use units::{Degrees, Length};
 
 use crate::command::{dispatch as dispatch_command, json};
 use crate::contour_edit::{ContourEntry, ContourTarget};
+use crate::form::labeled;
 use crate::machining::{Group, MachiningAction, MachiningSection, diagnostic_machining};
 use crate::scrub::{self, CommitPolicy, Scrub};
 use crate::section::section;
@@ -53,6 +54,9 @@ pub(crate) struct PanelCard {
 #[derive(Clone, Debug)]
 struct Draft {
     panel: Id,
+    /// The name the document held when the draft last agreed with it: a change made elsewhere —
+    /// undo, the tree — re-reads the field instead of letting stale text win (U136).
+    base: String,
     name: String,
     length: f64,
     width: f64,
@@ -63,6 +67,7 @@ impl Draft {
         let nominal = panel.nominal_size();
         Self {
             panel: panel.id(),
+            base: panel.name().to_owned(),
             name: panel.name().to_owned(),
             length: nominal.length().millimetres_f64(),
             width: nominal.width().millimetres_f64(),
@@ -76,6 +81,9 @@ enum Action {
     Rename {
         panel: Id,
         name: String,
+        /// The edit the typing run belongs to, so a name written keystroke by keystroke is one
+        /// undo entry.
+        scope: EditScope,
     },
     Resize {
         panel: Id,
@@ -244,7 +252,9 @@ impl PanelCard {
             return PanelAction::None;
         };
 
-        if self.draft.as_ref().is_none_or(|draft| draft.panel != panel_id) {
+        if self.draft.as_ref().is_none_or(|draft| {
+            draft.panel != panel_id || session.project().panel(panel_id).is_none_or(|panel| panel.name() != draft.base)
+        }) {
             self.error = None;
             self.draft = session.project().panel(panel_id).map(Draft::from_panel);
         }
@@ -272,102 +282,124 @@ impl PanelCard {
             .panel_geometry(panel_id)
             .map_or_else(|_| panel.last_known_thickness(), |geometry| geometry.thickness());
         ui.separator();
-        section(ui, "panel.name", Message::SectionName.text(lang), true, |ui| {
-            ui.horizontal(|ui| {
-                let response = ui.add(TextEdit::singleline(&mut draft.name).desired_width(180.0));
-                let clicked = ui.button(Message::CmdRename.text(lang)).clicked();
-                if response.lost_focus() || clicked {
-                    let name = draft.name.trim();
-                    if name.is_empty() {
-                        errors.push(Message::PanelNameEmpty.text(lang).to_owned());
-                    } else if name != panel.name() {
-                        actions.push(Action::Rename { panel: panel_id, name: name.to_owned() });
-                    }
+        // The name is the card's head, not a folded section: a maker reads and writes it before any
+        // number, and it is written as it is typed (U136). `base` is what the document holds, so a
+        // trailing space does not re-read the field and an undo does.
+        let name_id = ui.make_persistent_id(("panel_name", panel_id.get()));
+        let mut name_scope = ui.data(|data| data.get_temp::<EditScope>(name_id));
+        let mut name_error = None;
+        labeled(ui, Message::SectionName.text(lang), |ui| {
+            let width = ui.available_width().max(64.0);
+            let response = ui.add(TextEdit::singleline(&mut draft.name).desired_width(width));
+            if response.gained_focus() {
+                if name_scope.is_none() {
+                    name_scope = Some(fresh);
+                    ui.data_mut(|data| data.insert_temp(name_id, fresh));
                 }
-            });
+                // Typing replaces the name the way a number field replaces its number.
+                scrub::select_all(ui, response.id, &draft.name);
+            }
+            if response.changed() {
+                let name = draft.name.trim();
+                if !name.is_empty()
+                    && name != panel.name()
+                    && let Some(scope) = name_scope
+                {
+                    draft.base = name.to_owned();
+                    actions.push(Action::Rename { panel: panel_id, name: name.to_owned(), scope });
+                }
+            }
+            if response.lost_focus() {
+                ui.data_mut(|data| data.remove::<EditScope>(name_id));
+                if draft.name.trim().is_empty() {
+                    name_error = Some(Message::PanelNameEmpty.text(lang).to_owned());
+                }
+            }
         });
+        if let Some(error) = name_error {
+            errors.push(error);
+        }
 
         section(ui, "panel.dimensions", Message::SectionDimensions.text(lang), true, |ui| {
-            section(ui, "panel.dimensions.nominal_size", Message::SectionNominalSize.text(lang), true, |ui| {
-                if panel.is_contour() {
-                    ui.label(Message::PanelContourSetsSize.text(lang));
-                } else {
-                    // The class says which sides of the size a person may change; a field the class
-                    // fixes stays visible as the current value and says why it cannot move.
-                    let editable = [rules.may_resize(Dimension::Length), rules.may_resize(Dimension::Width)];
-                    let mut commit = None;
-                    for (index, (label, value)) in
-                        [(Message::Length.text(lang), &mut draft.length), (Message::Width.text(lang), &mut draft.width)]
-                            .into_iter()
-                            .enumerate()
-                    {
-                        let allowed = editable.get(index).copied().unwrap_or(false);
-                        ui.horizontal(|ui| {
-                            ui.label(label);
-                            ui.add_enabled_ui(allowed, |ui| {
-                                let outcome = Scrub::new(value)
-                                    .speed(0.5)
-                                    .range(1.0..=MAX_SIZE_MM)
-                                    .decimals(3)
-                                    .unit("mm")
-                                    .parse(scrub::parse_millimetres)
-                                    .policy(CommitPolicy::Live)
-                                    .edit(fresh)
-                                    .show(ui);
-                                if let Some(message) = outcome.error {
-                                    errors.push(message.text(lang).to_owned());
-                                }
-                                if let Some(scope) = outcome.cancelled {
-                                    actions.push(Action::CancelEdit(scope));
-                                }
-                                if outcome.commit {
-                                    commit = outcome.scope;
-                                }
-                            });
+            if panel.is_contour() {
+                ui.label(Message::PanelContourSetsSize.text(lang));
+            } else {
+                // The class says which sides of the size a person may change; a field the class
+                // fixes stays visible as the current value and says why it cannot move.
+                let editable = [rules.may_resize(Dimension::Length), rules.may_resize(Dimension::Width)];
+                let mut commit = None;
+                for (index, (label, value)) in
+                    [(Message::Length.text(lang), &mut draft.length), (Message::Width.text(lang), &mut draft.width)]
+                        .into_iter()
+                        .enumerate()
+                {
+                    let allowed = editable.get(index).copied().unwrap_or(false);
+                    labeled(ui, label, |ui| {
+                        ui.add_enabled_ui(allowed, |ui| {
+                            let outcome = Scrub::new(value)
+                                .speed(0.5)
+                                .range(1.0..=MAX_SIZE_MM)
+                                .decimals(3)
+                                .unit("mm")
+                                .parse(scrub::parse_millimetres)
+                                .policy(CommitPolicy::Live)
+                                .edit(fresh)
+                                .show(ui);
+                            if let Some(message) = outcome.error {
+                                errors.push(message.text(lang).to_owned());
+                            }
+                            if let Some(scope) = outcome.cancelled {
+                                actions.push(Action::CancelEdit(scope));
+                            }
+                            if outcome.commit {
+                                commit = outcome.scope;
+                            }
                         });
-                    }
-                    if editable.iter().any(|allowed| !allowed) {
-                        let message = if rules.extent() == Extent::None {
-                            Message::PanelClassSizeFixed
-                        } else {
-                            Message::PanelClassLengthOnly
-                        };
-                        ui.label(message.text(lang));
-                    }
-                    if let Some(scope) = commit {
-                        match (scrub::millimetres(draft.length), scrub::millimetres(draft.width)) {
-                            (Some(length), Some(width)) => match PanelNominalSize::new(length, width) {
-                                Ok(nominal_size) if nominal_size != panel.nominal_size() => {
-                                    actions.push(Action::Resize { panel: panel_id, nominal_size, scope });
-                                }
-                                Ok(_) => {}
-                                Err(error) => errors.push(error.to_string()),
-                            },
-                            _ => errors.push(Message::LengthErrorOutOfRange.text(lang).to_owned()),
-                        }
+                    });
+                }
+                if editable.iter().any(|allowed| !allowed) {
+                    let message = if rules.extent() == Extent::None {
+                        Message::PanelClassSizeFixed
+                    } else {
+                        Message::PanelClassLengthOnly
+                    };
+                    ui.label(message.text(lang));
+                }
+                if let Some(scope) = commit {
+                    match (scrub::millimetres(draft.length), scrub::millimetres(draft.width)) {
+                        (Some(length), Some(width)) => match PanelNominalSize::new(length, width) {
+                            Ok(nominal_size) if nominal_size != panel.nominal_size() => {
+                                actions.push(Action::Resize { panel: panel_id, nominal_size, scope });
+                            }
+                            Ok(_) => {}
+                            Err(error) => errors.push(error.to_string()),
+                        },
+                        _ => errors.push(Message::LengthErrorOutOfRange.text(lang).to_owned()),
                     }
                 }
-            });
-
+            }
             // The workshop's «подрезка торца»: one signed number per nominal end, positive cutting
             // the end in and negative letting the board out past its size (ADR 0240). It sits beside
             // the size because it is one: the number moves the side it names.
-            section(ui, "panel.dimensions.trims", Message::SectionEndTrims.text(lang), true, |ui| {
+            ui.add_space(theme::STEP * 2.0);
+            ui.label(RichText::new(Message::SectionEndTrims.text(lang)).color(theme::text_dim(ui)));
+            {
                 if panel.is_contour() {
                     ui.label(Message::PanelTrimNotARectangle.text(lang));
                 } else {
                     for edge in RectEdge::ALL {
                         let edge_id = edge.id();
                         let current = panel.trims().get(edge_id);
-                        ui.horizontal(|ui| {
-                            ui.label(edge_label(edge_id.get()).text(lang));
+                        let mut trim = None;
+                        labeled(ui, edge_label(edge_id.get()).text(lang), |ui| {
                             let (committed, _) = millimetre_field(ui, current, -MAX_TRIM_MM..=MAX_TRIM_MM);
-                            if let Some(trim) = committed.and_then(signed_length)
-                                && trim != current
-                            {
-                                actions.push(Action::SetTrim { panel: panel_id, edge: edge_id, trim });
-                            }
+                            trim = committed.and_then(signed_length);
                         });
+                        if let Some(trim) = trim
+                            && trim != current
+                        {
+                            actions.push(Action::SetTrim { panel: panel_id, edge: edge_id, trim });
+                        }
                     }
                     // What the four numbers make of the board, beside the fields that make it: a lap
                     // lengthens it here and a cut shortens it, so the person reads the size the saw
@@ -380,13 +412,11 @@ impl PanelCard {
                             ui.colored_label(theme::danger(ui), Message::GeometryError.with(lang, [error]));
                         }
                     }
-                    ui.label(Message::EndTrimHint.text(lang));
                 }
-            });
-
-            section(ui, "panel.dimensions.resolved", Message::SectionResolved.text(lang), true, |ui| {
-                show_resolved(ui, session, panel_id);
-            });
+            }
+            ui.add_space(theme::STEP * 2.0);
+            ui.label(RichText::new(Message::SectionResolved.text(lang)).color(theme::text_dim(ui)));
+            show_resolved(ui, session, panel_id);
         });
 
         ui.separator();
@@ -459,7 +489,7 @@ impl PanelCard {
                 if matches!(action, Action::ToContour { .. }) {
                     contour_request = PanelAction::StartContour;
                 }
-                if matches!(action, Action::Rename { .. } | Action::Resize { .. }) {
+                if matches!(action, Action::Resize { .. }) {
                     self.draft = None;
                 }
             }
@@ -529,7 +559,8 @@ impl PanelCard {
             return PanelAction::None;
         }
         let mut request = PanelAction::None;
-        section(ui, "panel.shape.outline", Message::SectionOutline.text(lang), true, |ui| {
+        ui.label(RichText::new(Message::SectionOutline.text(lang)).color(theme::text_dim(ui)));
+        {
             if panel.is_contour() {
                 if let Some(contour) = panel.outline_contour() {
                     let segments = contour.segments().len();
@@ -555,15 +586,15 @@ impl PanelCard {
                     actions.push(Action::ToContour { panel: panel_id });
                 }
             }
-        });
-        if !panel.is_contour() {
-            section(ui, "panel.shape.bowed_edges", Message::SectionBowedEdges.text(lang), true, |ui| {
-                self.show_bowed_edges(ui, panel_id, panel, actions);
-            });
         }
-        section(ui, "panel.shape.bevels", Message::SectionBevels.text(lang), true, |ui| {
-            self.show_bevels(ui, panel_id, panel, actions);
-        });
+        if !panel.is_contour() {
+            ui.add_space(theme::STEP * 2.0);
+            ui.label(RichText::new(Message::SectionBowedEdges.text(lang)).color(theme::text_dim(ui)));
+            self.show_bowed_edges(ui, panel_id, panel, actions);
+        }
+        ui.add_space(theme::STEP * 2.0);
+        ui.label(RichText::new(Message::SectionBevels.text(lang)).color(theme::text_dim(ui)));
+        self.show_bevels(ui, panel_id, panel, actions);
         request
     }
 
@@ -578,8 +609,7 @@ impl PanelCard {
         for (source, label) in bevel_sources(panel, lang) {
             rows += 1;
             let current = panel.bevel_at(source);
-            ui.horizontal(|ui| {
-                ui.label(label);
+            labeled(ui, label, |ui| {
                 let (committed, _) = degrees_field(
                     ui,
                     current.map_or(Degrees::ZERO, |bevel| bevel.angle()),
@@ -681,8 +711,7 @@ impl PanelCard {
         for edge in RectEdge::ALL {
             let edge_id = edge.id();
             let current = panel.edge_bow(edge_id);
-            ui.horizontal(|ui| {
-                ui.label(edge_label(edge_id.get()).text(lang));
+            labeled(ui, edge_label(edge_id.get()).text(lang), |ui| {
                 let current_sagitta = current.map_or(Length::ZERO, |bow| bow.sagitta());
                 let (committed, _) = millimetre_field(ui, current_sagitta, -1_000.0..=1_000.0);
                 if let Some(sagitta) = committed.and_then(signed_length) {
@@ -831,9 +860,9 @@ fn show_resolved(ui: &mut Ui, session: &Session, panel_id: Id) {
 
 fn run_action(session: &mut Session, action: &Action) -> Result<(), String> {
     match action {
-        Action::Rename { panel, name } => {
+        Action::Rename { panel, name, scope } => {
             let params = json(&PanelRename { panel: *panel, name: name.clone() })?;
-            dispatch(session, RENAME_ID, &params)
+            dispatch_in(session, *scope, RENAME_ID, &params)
         }
         Action::Resize { panel, nominal_size, scope } => {
             let params = json(&PanelResize { panel: *panel, nominal_size: *nominal_size })?;
@@ -1526,7 +1555,9 @@ mod tests {
         let mut session = Session::with_directory(testkit::sample_project(), testkit::sample_catalog());
         let panel_id = Id::new(2).expect("panel id");
 
-        run_action(&mut session, &Action::Rename { panel: panel_id, name: "Renamed".to_owned() }).expect("rename");
+        let scope = session.edit_scope();
+        run_action(&mut session, &Action::Rename { panel: panel_id, name: "Renamed".to_owned(), scope })
+            .expect("rename");
         assert_eq!(session.project().panel(panel_id).expect("panel").name(), "Renamed");
 
         let material = testkit::sample_material_id();
@@ -2058,6 +2089,51 @@ mod tests {
         let actions =
             typed_corner_field(CornerFeatureKind::Radius { radius: mm(20) }, 2, "12", vec![key_event(egui::Key::Tab)]);
         assert_corner_feature(&actions, CornerFeatureKind::Radius { radius: mm(12) });
+    }
+
+    /// Draws the panel card for one frame with `events`, so a test can type into its name field.
+    fn name_frame(context: &egui::Context, card: &mut PanelCard, session: &mut Session, events: Vec<egui::Event>) {
+        let panel = Id::new(2).expect("panel id");
+        let mut output = context.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 1600.0))),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                let _ = card.show(ui, session, Some(panel), None, true);
+            },
+        );
+        output.textures_delta.clear();
+    }
+
+    #[test]
+    fn a_typed_name_is_written_before_the_field_is_left_and_is_one_undo_entry() {
+        // U136: the owner asked for the name to change as it is typed, without a Rename button, and
+        // a typing run is one gesture, so undo takes the whole run back.
+        let mut session = Session::with_directory(testkit::sample_project(), testkit::sample_catalog());
+        let panel = Id::new(2).expect("panel id");
+        let original = session.project().panel(panel).expect("panel").name().to_owned();
+        let mut card = PanelCard::default();
+        let context = egui::Context::default();
+        crate::theme::install(&context);
+        crate::set_language(&context, crate::Lang::En);
+
+        name_frame(&context, &mut card, &mut session, Vec::new());
+        name_frame(&context, &mut card, &mut session, vec![key_event(egui::Key::Tab)]);
+        name_frame(&context, &mut card, &mut session, Vec::new());
+        name_frame(&context, &mut card, &mut session, vec![egui::Event::Text("Desk".to_owned())]);
+        assert_eq!(
+            session.project().panel(panel).expect("panel").name(),
+            "Desk",
+            "the name is written while the field still has the focus"
+        );
+        name_frame(&context, &mut card, &mut session, vec![egui::Event::Text(" top".to_owned())]);
+        assert_eq!(session.project().panel(panel).expect("panel").name(), "Desk top");
+        assert!(session.can_undo());
+        session.undo().expect("undo the typing run");
+        assert_eq!(session.project().panel(panel).expect("panel").name(), original);
+        assert!(!session.can_undo(), "a typing run is one undo entry");
     }
 
     #[test]

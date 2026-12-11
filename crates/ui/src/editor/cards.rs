@@ -366,6 +366,98 @@ mod tests {
     }
 
     #[test]
+    fn every_number_in_the_panel_card_starts_on_one_x() {
+        // U136: the owner reported the fields standing like a ladder. Every 76 pt scrub field of the
+        // panel card — the transform's six, the size's two, the four trims, the bows and the bevels —
+        // is drawn at one left edge, so a column of numbers reads down one line.
+        let (mut session, panel, _, _) = three_kinds();
+        let mut editor = Editor::new();
+        editor.selection.replace(panel);
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        crate::set_language(&ctx, crate::Lang::En);
+        let mut edges = std::collections::BTreeSet::new();
+        for _ in 0..2 {
+            let output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(300.0, 1600.0))),
+                    ..Default::default()
+                },
+                |ui| {
+                    ui.set_width(300.0);
+                    let _ = editor.show_card(ui, &mut session, None);
+                },
+            );
+            use egui::epaint::Shape;
+            fn walk(shape: &Shape, out: &mut Vec<(f32, f32, f32)>) {
+                match shape {
+                    Shape::Rect(rect) => out.push((rect.rect.left(), rect.rect.width(), rect.rect.height())),
+                    Shape::Vec(shapes) => {
+                        for shape in shapes {
+                            walk(shape, out);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            let mut rects = Vec::new();
+            for clipped in &output.shapes {
+                walk(&clipped.shape, &mut rects);
+            }
+            for (left, width, height) in rects {
+                if (width - crate::scrub::FIELD_WIDTH).abs() < 0.6 && (height - crate::scrub::FIELD_HEIGHT).abs() < 0.6
+                {
+                    edges.insert((left * 10.0) as i64);
+                }
+            }
+            output.drop_without_applying_deltas();
+        }
+        assert_eq!(edges.len(), 1, "the number fields draw on one column, not a ladder: {edges:?}");
+    }
+
+    #[test]
+    fn the_inspector_card_fits_the_widened_panel() {
+        // U136: the owner reported that the card did not fit the 226 pt panel and scrolled sideways.
+        // The panel is 300 pt; a card that draws wider still is the defect this test names.
+        let (mut session, panel, cube, product) = three_kinds();
+        let mut editor = Editor::new();
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        crate::set_language(&ctx, crate::Lang::En);
+        for id in [panel, cube, product] {
+            editor.selection.replace(id);
+            let mut width = 0.0;
+            for _ in 0..2 {
+                let output = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(300.0, 1600.0))),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        ui.set_width(300.0);
+                        let _ = editor.show_card(ui, &mut session, None);
+                        width = ui.min_rect().width();
+                    },
+                );
+                output.drop_without_applying_deltas();
+            }
+            assert!(width <= 300.5, "the card of {id:?} draws {width} pt wide");
+        }
+    }
+
+    #[test]
+    fn a_panel_card_keeps_no_read_only_world_row_and_no_pivot_card() {
+        // U136: the world-origin row, the pivot caption and the pivot's world row are filler the
+        // owner removed, and a panel's derived pivot draws nothing at all.
+        let (mut session, panel, _, _) = three_kinds();
+        let mut editor = Editor::new();
+        let texts = inspector_texts(&mut editor, &mut session, panel);
+        for gone in ["World origin", "Pivot follows origin", "Pivot (world)", "Offset from the node"] {
+            assert!(!drew(&texts, gone), "the panel card still says {gone:?}: {texts:?}");
+        }
+    }
+
+    #[test]
     fn the_inspector_gives_a_panel_and_an_object_the_same_render_material_row() {
         use std::sync::Arc;
 

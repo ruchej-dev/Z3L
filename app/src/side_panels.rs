@@ -15,7 +15,11 @@ use ui::settings::PanelState;
 use ui::{icons, theme};
 
 /// The width of an unfolded panel, in points.
-pub(crate) const EXPANDED_WIDTH: f32 = 226.0;
+///
+/// 300 points is what a furniture panel's card needs: the shared label column, the 76-point scrub
+/// field and the units beside it, and the name field at full width. The 226 points this was drew
+/// the widest rows clipped and scrolled them sideways (U136).
+pub(crate) const EXPANDED_WIDTH: f32 = 300.0;
 
 /// The width of a folded panel's strip, in points.
 pub(crate) const STRIP_WIDTH: f32 = theme::COLLAPSED_PANEL_WIDTH;

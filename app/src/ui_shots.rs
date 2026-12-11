@@ -1785,7 +1785,7 @@ fn the_work_cursor_is_painted_offscreen_in_both_themes() {
 /// Draws the inspector card of a panel, an object and a product frame in both theme variants.
 ///
 /// The three cards are the inspector's only reading surface, and U93 rebuilt the object card as one
-/// reading order (ADR 0116). Whether the head fits the panel's 226 pt column, whether the fields read
+/// reading order (ADR 0116). Whether the head fits the panel's 300 pt column, whether the fields read
 /// as one group and whether the action row carries in the light theme cannot be decided from
 /// rectangles, so these six pictures are the eye check the task names: `card-<kind>-<variant>.png`.
 /// The scene is left out: the question is the card's own order, not how it sits over the model,
@@ -1850,7 +1850,7 @@ fn the_three_cards_are_painted_offscreen_in_both_themes() {
 const CARD_CANVAS: egui::Vec2 = egui::vec2(420.0, 1900.0);
 
 /// The width of the inspector panel's column, in points (mirrors `side_panels::EXPANDED_WIDTH`).
-const CARD_COLUMN: f32 = 226.0;
+const CARD_COLUMN: f32 = 300.0;
 
 /// The gap between the canvas edge and the panel column, in points.
 const CARD_MARGIN: f32 = 8.0;
