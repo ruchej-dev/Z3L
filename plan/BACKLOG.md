@@ -99,6 +99,22 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/import/src/k3`
 
 ## Bugs
+- `[ ]` **X153** a long record name widens the panel card, and the section's height moves when the side flips
+  Why: The owner's report, 2026-12-11: the material section's width still jumps when switching
+   «Материал» for «Толщина». Measured headlessly on the sample shelf at the inspector's 300 pt
+   column: a board named «White melamine chipboard 18 mm» makes the card draw 390 pt on
+   «Материал» and 300 pt on «Толщина»; with the fixture's «Chipboard» both are 300, which is
+   why the offscreen shot did not show it. The widest drawn text is the read-only name row (the
+   record's name, right edge 356), which the card repeats and does not truncate.
+  Shape: The Material side draws the record's name a second time as a read-only row
+   (show_material's MaterialName row) and that row is unbounded, while the combo itself
+   truncates; the two sides also draw a different number of rows, so the section's height moves
+   with the width.
+  Done: Measured with the record named «White melamine chipboard 18 mm»: a test draws the card
+   at the inspector's 300 pt column on both sides and asserts neither side draws wider than the
+   column and the section's height is the same on both; the offscreen shot is re-taken with
+   that name and looked at; flipping the switch moves neither an edge nor a row.
+  `files: crates/ui/src/panel_card.rs`
 
 ## Next
 - `[ ]` **J12** the profile becomes skill cards, and a card becomes a recorded prototype
@@ -774,8 +790,81 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    the card is chrome; the section no longer draws an add menu with one item; the shot is
    looked at in both themes; cargo xtask ci is green.
   `files: crates/ui/src,crates/ui/src/machining/fasten.rs,crates/ui/src/machining/mod.rs,crates/ui/src/panel_card.rs,app/src/main.rs,xtask/src/ui_rules.rs,crates/text/src/messages.rs`
+- `[ ]` **U148** the material section is three rows on both sides: a record and a number, or a name and a number
+  Why: The owner, 2026-12-11: the material section must read as one grid. «Материал» shows only
+   the material row and the thickness row; «Толщина» only the name row and the thickness row,
+   so the section's height does not jump. The material row and the name row drop their labels
+   (the switch above already names the side), and an unnamed board's name defaults to «Плита
+   <thickness>».
+  Shape: «Материал»: the switch, one full-width record control without a «Материал» label, and
+   the read-only thickness. «Толщина»: the switch, one full-width name field without a «Name»
+   label, and the thickness scrub. The name field's placeholder is the one message «Плита {}
+   мм» built from the board's number, so an empty name reads as the board; the property stays
+   empty until the maker types, and the package's own fallback stays. The record control keeps
+   its truncation. This drops the read-only name row that widens the card and equalises the two
+   sides' row count.
+  Done: A headless test with a record named «White melamine chipboard 18 mm» draws both sides
+   in the inspector's 300 pt column and asserts neither draws wider than 300.5 pt and that the
+   record-or-name row and the thickness row stand at the same y on both sides; the material
+   side draws no name row and no «Материал» label, the thickness side no record row and no
+   «Name» label; an unnamed board's field shows «Плита 18 мм» and its property is still empty;
+   one undo still takes a typed name and number back; the offscreen shot is re-taken with that
+   record name and looked at; cargo xtask ci is green.
+  `files: crates/ui/src/panel_card.rs,crates/text/src/messages.rs`
+- `[ ]` **U149** the X/Y/Z labels sit against their fields, and the coordinate fields are the size fields' width
+  Why: The owner, 2026-12-11: in the transform the axis letters stand in the label column far
+   from their boxes and should be right-aligned against the field, and the coordinate and
+   rotation fields are wider than the panel size fields, so the card draws two field widths.
+  Shape: form::labeled gains the axis row's layout: the label column right-aligns the letter
+   against the field, so X, Y and Z touch the box. draw_axis drops its available - 28
+   arithmetic and asks the shared scrub for the size fields' width (scrub::FIELD_WIDTH), so the
+   transform, the panel's size and the end trims draw one column of boxes. The values, the
+   ranges and the drag are unchanged.
+  Done: A headless test reads each X/Y/Z label's right edge and its field's left edge and
+   asserts the gap is the row's own spacing, not the label column; the transform fields' width
+   equals the panel size fields' width; the rotation rows do the same; a drag still writes
+   through node.placement.set as one undo entry; the offscreen shot is looked at in both
+   themes; cargo xtask ci is green.
+  `files: crates/ui/src/placement_card.rs,crates/ui/src/form.rs,crates/ui/src/scrub.rs`
+- `[ ]` **U150** the panel card puts banding and fasteners above the shape, and the end trims inside it
+  Why: The owner, 2026-12-11: the panel card's sections are in the wrong order. Edge banding
+   belongs under the material, fasteners under the banding, and the end trims belong in the
+   shape beside the outline. «Изогнутые торцы» is the wrong word: a bow is a «прогиб».
+  Shape: The card's sections read Material, Surface, Banding, Fasteners, Shape (Outline, end
+   trims, «Прогибы торцов», end bevels), Machining (cuts), Diagnostics. The four end-trim rows
+   move out of Dimensions into Shape; the SectionBowedEdges message becomes «Прогибы торцов»;
+   the fasteners section leaves the machining block for its own place above Shape, so the
+   machining block keeps the cuts only. Each section keeps the rows and the commands it has
+   today, so only their order moves.
+  Done: A headless test reads the section headers in draw order and asserts the sequence; the
+   end-trim rows draw inside Shape after Outline; the Russian table reads «Прогибы торцов» (and
+   the English the matching word); the fasteners list still draws and its actions still
+   dispatch; the offscreen shot is looked at in both themes; cargo xtask ci is green.
+  `files: crates/ui/src/panel_card.rs,crates/text/src/messages.rs`
 
 ## Done
+
+- `[x]` **P31** the interface skills learn the state row inventory and the worst-case content check
+  Why: The owner, 2026-12-11: the session applied the interface skills badly. It verified the
+   panel card with the fixture's short word («Chipboard») and never with the real vocabulary,
+   so a 90 pt overflow from a long material name reached the owner; it treated a mode as two
+   independent lists of rows and added a read-only row that broke both the width and the
+   height; and it invented a caption the section did not need. The skills named verification
+   and the eyes-only checks but not the worst-case content, not the row inventory of a mode,
+   and not the rule that a state switch changes controls in place.
+  Shape: The ui-design skill gains three rules where the failure happened: the brief carries a
+   row inventory for every state of the surface (which rows, which fact each edits, which are
+   the same on both sides); an invariant says a mode switch changes controls in place, one row
+   per fact, so neither the width nor the height moves, and no user string widens a row;
+   verification names the worst-case content — the longest real material or node string, the
+   narrowest panel, every state — because a picture of «Chipboard» proves nothing about «White
+   melamine chipboard 18 mm». The review form gains a layout section (rows in place, no row
+   over the column, no row that repeats a fact or is empty) and the eyes-only list asks for
+   both states of a mode with the longest real value. The line budgets stay: the skill under
+   200 lines, the reference under 150.
+  Done: The skill and its checklist carry the three rules and the layout section; cargo xtask
+   skills and cargo xtask ci are green; the owner's next UI task can cite them by line.
+  `files: .pi/skills/ui-design/SKILL.md,.pi/skills/ui-design/references/checklist.md` — `c2f1a29`
 
 - `[x]` **D8** a panel's thickness is authored directly as well as through its material, and the card is the mode
   Why: The owner's decision, 2026-12-04, refining the panel's authoring: a panel must be
