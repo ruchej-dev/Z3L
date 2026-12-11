@@ -169,6 +169,7 @@ this file only when a task touches the question.
   axis picker and the two step rows. The order of the work is the plan's (U153, then U154, then U155
   and U156); what is still open is whether the redesign goes before K26 in the order, since the
   integration session takes the head of `## Now`.
-- The tree by role (U158): the «комната» group the owner named has nothing to hold yet — no class in the
-  registry is a room, and a maker's own group or container is the nearest thing. Confirm whether the
-  group waits for room objects, or whether the maker's groups take that row.
+- The room's objects (U158, later): the owner puts walls, windows, doors and skirting in the tree's room
+  group, and no class family describes them yet — the registry starts at furniture (`10` cabinets, `20`
+  boards and trim). A room is a domain of its own: before one is drawn, decide whether it is a family
+  of classes (`30`?), a document node of its own, or the maker's group named as a room.

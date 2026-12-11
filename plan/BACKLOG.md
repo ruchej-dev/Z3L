@@ -208,14 +208,18 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   Shape: The root row goes and the meaning groups take its place: **elements of the top**
    (products whose class mounts on a wall), **elements of the bottom** (products that stand on
    the floor), **long parts** (a class supplied from linear stock and measured by length — a
-   worktop, a wall panel, a plinth), **other** (objects, groups, cameras, lights and any class
-   this build does not carry). Each group is a row with a count that opens and closes as the
-   tree's containers already do, and a product's own parts stay inside the product. The
-   grouping is **presentation only** (the owner, 2026-12-11): the document keeps its flat tree
-   and its commands, no revision moves when a group opens, and nothing about it is an undo
-   entry. Every role is read from the class traits the registry already answers —
-   `TraitSet::mount`, `Measure`/`Supply` — never from a name match, so a title typed by a maker
-   cannot move a part from one group to another.
+   worktop, a wall panel), **the room** (the objects that belong to the room rather than to a
+   piece of furniture — walls, windows, doors, skirting — which has no class family of its own
+   yet, so the group waits for it) and **other** (objects, groups, cameras, lights and any
+   class this build does not carry). Each group is a row with a count that opens and closes as
+   the tree's containers already do, and a product's own parts stay inside the product; a group
+   with nothing in it draws no row, so the room appears the day the document holds a room
+   object (plan/questions.md). The grouping is **presentation only** (the owner, 2026-12-11):
+   the document keeps its flat tree and its commands, no revision moves when a group opens, and
+   nothing about it is an undo entry. Every role is read from the class traits the registry
+   already answers — `TraitSet::mount`, `Measure`/`Supply`, and later the room's own family —
+   never from a name match, so a title typed by a maker cannot move a part from one group to
+   another.
   Done: The tree draws no Scene row; the top level is the four meaning groups with a count
    each, a floor product under the bottom group and a wall one under the top, a worktop and a
    wall panel under the long parts, and everything else under *Other*; opening and closing a
