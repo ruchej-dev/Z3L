@@ -259,6 +259,12 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Fixed
 
+- A catalogue part of an imported K3 scene is drawn at the size the file gives it: a screw, a hinge
+  and a fitting carry the factor that fits their model into the shop's world in the part's own
+  matrix, and the reader was taking only the turn, so a 7 mm screw arrived 90 mm wide and a fitting
+  authored in metres arrived a thousand times too small. The factor is now applied to the part's
+  surface, and the parts a scaled group holds stand at the world points the file states (K25).
+
 - A K3 project saved by 7.4.2295 imports the shop's own tree again: the reader began a project's
   geometry at the first parameter record instead of at the page that opens it, so the blocks before
   that record lost their place in the list of prototypes and every part named the wrong one. Boards

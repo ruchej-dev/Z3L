@@ -373,13 +373,21 @@ research used to prove the tree.
 ## From a matrix to a placement
 
 A matrix becomes a `Placement`: the translation is its fourth column and the rotation is the 3×3 that
-is left. A determinant of −1 is a mirror, and a placement cannot carry one, so the reflection is baked
-into that instance's vertices — every z negated and every face wound the other way — and the
-placement keeps the proper turn `R · diag(1, 1, −1)`. The pair still draws exactly the world the file
-did, and the body stays a rigid mesh the document can move and boolean.
+is left, with each column made unit. The column's length is a **scale**, not part of the turn. A
+placement is rigid, so the scale is baked into the instance's vertices on the same pass as the
+mirror: a determinant of −1 reflects z and winds every face the other way, then the vertex takes its
+axis's factor, and the placement keeps the proper turn `R · diag(1, 1, −1)`. The pair still draws
+exactly the world the file did, and the body stays a mesh the document can move and boolean.
 
-A matrix with scale or shear is not a rotation and is refused rather than approximated; none of the
-three samples has one.
+The scale is not rare: `110.k3`'s screws state `0.082`, a catalogue hinge in `72.k3`, `3.k3` and
+`110.k3` states `2.13828`, and two of `72.k3`'s fittings state `1000`. Every one measured is uniform,
+but the reader takes the three columns separately because a mesh can. A group's own scale does not
+enter its children's placements: every matrix in the tree is world, so a child's offset is the
+parent's rotation applied to the difference of the two world points — dividing by the parent's scale
+moved `110.k3`'s screws by `0.082²`.
+
+A shear — columns that are not perpendicular — has not been measured, and the turn-and-scale reading
+would lose it; a file that states one is not approximated by a second rule yet.
 
 ## Which element names a part
 

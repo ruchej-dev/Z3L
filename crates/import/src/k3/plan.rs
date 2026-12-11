@@ -18,7 +18,9 @@
 //! rigid and composed from the root, so a node's placement is `inverse(parent) * this`. A matrix
 //! whose determinant is −1 is a mirror, and a mirror has no placement to live in: the reflection is
 //! taken out of that node's own turn (`R · diag(1, 1, −1)`) and baked into the mesh of every body it
-//! draws, so the pair still draws exactly the world the file did.
+//! draws, so the pair still draws exactly the world the file did. A matrix also carries a **scale** —
+//! a catalogue model fitted into the shop's world — as the length of its columns; a placement cannot
+//! hold one either, so the scale is baked into the same vertices ([`placed_mesh`], K25).
 //!
 //! **A thing gets the class the file states.** A board's unit block states its position code, which
 //! names the classifier's type and the registry's class; a prototype-created object is matched to its
@@ -260,7 +262,7 @@ impl Builder<'_> {
         // product was never grouped. Then the file states no product, and inventing one — with a
         // frame around parts that lie apart in the shop's own layout — would be a box nobody drew.
         // The roots land at the document's root and keep the tree they have.
-        let identity = Transform { at: DVec3::ZERO, turn: DMat3::IDENTITY, mirrored: false };
+        let identity = Transform { at: DVec3::ZERO, turn: DMat3::IDENTITY, scale: [1.0; 3], mirrored: false };
         if scene.roots.len() > 1 {
             for (index, node) in scene.roots.iter().enumerate() {
                 self.root = index;
@@ -288,7 +290,7 @@ impl Builder<'_> {
             }
             _ => (self.envelope_of_world()?, None),
         };
-        let transform = world_of(root);
+        let transform = world_of(root)?;
         let placement = match &root.kind {
             Kind::Group { .. } => placement_of(transform, DMat3::IDENTITY, DVec3::ZERO)?,
             _ => Placement::IDENTITY,
@@ -304,7 +306,11 @@ impl Builder<'_> {
         let index = self.push(node);
         match &root.kind {
             Kind::Group { children, .. } => self.children_planned(children, index, transform),
-            _ => self.node(root, Some(index), Transform { at: DVec3::ZERO, turn: DMat3::IDENTITY, mirrored: false }),
+            _ => self.node(
+                root,
+                Some(index),
+                Transform { at: DVec3::ZERO, turn: DMat3::IDENTITY, scale: [1.0; 3], mirrored: false },
+            ),
         }
     }
 
@@ -313,7 +319,7 @@ impl Builder<'_> {
     /// `parent` is `None` only for a project that states no product: those roots land at the
     /// document's own root and keep the tree they have.
     fn node(&mut self, node: &Node, parent: Option<usize>, parent_world: Transform) -> Result<(), ImportError> {
-        let world = world_of(node);
+        let world = world_of(node)?;
         let placement = placement_of(world, parent_world.turn, parent_world.at)?;
         match &node.kind {
             Kind::Group { unit, children, .. } => {
@@ -345,7 +351,7 @@ impl Builder<'_> {
                     ));
                 };
                 let reflected = world.mirrored;
-                let mesh = if reflected { reflect(&body.mesh) } else { body.mesh.clone() };
+                let mesh = placed_mesh(body.mesh.clone(), reflected, world.scale)?;
                 let name = self.name_of_mesh(&mesh);
                 self.push(Planned {
                     offset: node.offset,
@@ -363,7 +369,7 @@ impl Builder<'_> {
                 self.skipped.solids = self.skipped.solids.saturating_add(1);
                 let solid = shape::mesh(shape)?;
                 let reflected = world.mirrored;
-                let mesh = if reflected { reflect(&solid) } else { solid };
+                let mesh = placed_mesh(solid, reflected, world.scale)?;
                 let name = self.name_of_mesh(&mesh);
                 self.push(Planned {
                     offset: node.offset,
@@ -429,7 +435,7 @@ impl Builder<'_> {
         let envelope = self.envelope_of(carcass)?;
         let class = self.states_class(carcass).filter(|class| class.is_product_class());
         let name = self.name_of_product(&carcass.kind);
-        let world = world_of(carcass);
+        let world = world_of(carcass)?;
         let placement = placement_of(world, parent_world.turn, parent_world.at)?;
         let index = self.push(Planned {
             offset: carcass.offset,
@@ -557,14 +563,14 @@ impl Builder<'_> {
         // The panel's own frame is the blank's: its turn, moved to the outline's base corner and
         // turned by the axes the blank's cap was read in, so the panel is where the file put the
         // board without a world matrix ever entering the document.
-        let world = world_of(instance);
+        let world = world_of(instance)?;
         let axes = DMat3::from_cols(
             DVec3::from_array(found.axes[0]),
             DVec3::from_array(found.axes[1]),
             DVec3::from_array(found.axes[2]),
         );
         let at = world.at + world.turn * DVec3::from_array(found.corner);
-        let panel_world = Transform { at, turn: world.turn * axes, mirrored: world.mirrored };
+        let panel_world = Transform { at, turn: world.turn * axes, scale: world.scale, mirrored: world.mirrored };
         let placement = placement_of(panel_world, parent_world.turn, parent_world.at)?;
         let class = self.states_class(node).filter(|class| !class.is_product_class());
         self.skipped.panels = self.skipped.panels.saturating_add(1);
@@ -764,17 +770,25 @@ fn unit_class(unit: Option<&Unit>) -> Option<ClassCode> {
     unit.and_then(|unit| unit.position).and_then(|position| position.class())
 }
 
-/// A node's world transform: its translation, its turn with any mirror taken out, and whether it
-/// draws a reflected surface.
+/// A node's world transform: its translation, its turn with any mirror taken out, the scale the
+/// matrix states, and whether it draws a reflected surface.
+///
+/// A K3 matrix is not always rigid: a catalogue part — a screw, a hinge, a fitting — carries the
+/// factor that fits its model into the shop's world in the matrix's own columns (`0.082` on
+/// `110.k3`'s screws, `1000` on two of `72.k3`'s fittings, `2.138` on a catalogue hinge). A
+/// placement cannot hold a scale, so [`world_of`] takes the scale out of the rotation and the mesh
+/// carries it ([`placed_mesh`], K25).
 #[derive(Clone, Copy)]
 struct Transform {
     at: DVec3,
     turn: DMat3,
+    scale: [f64; 3],
     mirrored: bool,
 }
 
-/// The world transform a node's matrix states.
-fn world_of(node: &Node) -> Transform {
+/// The world transform a node's matrix states, or the sentence a matrix with no length on an axis
+/// gets.
+fn world_of(node: &Node) -> Result<Transform, ImportError> {
     let matrix = match &node.kind {
         Kind::Group { matrix, .. } | Kind::Instance { matrix, .. } | Kind::Solid { matrix, .. } => *matrix,
         Kind::Line { .. } | Kind::Opaque { .. } => {
@@ -782,16 +796,31 @@ fn world_of(node: &Node) -> Transform {
         }
     };
     let at = DVec3::new(matrix[3], matrix[7], matrix[11]);
-    let turn = DMat3::from_cols(
+    let columns = [
         DVec3::new(matrix[0], matrix[4], matrix[8]),
         DVec3::new(matrix[1], matrix[5], matrix[9]),
         DVec3::new(matrix[2], matrix[6], matrix[10]),
-    );
+    ];
+    let mut scale = [0.0f64; 3];
+    let mut unit = [DVec3::ZERO; 3];
+    for (index, column) in columns.iter().enumerate() {
+        let length = column.length();
+        if !length.is_finite() || length <= 0.0 {
+            return Err(malformed(0, "a placement's matrix has no length on one of its axes"));
+        }
+        if let Some(slot) = scale.get_mut(index) {
+            *slot = length;
+        }
+        if let Some(slot) = unit.get_mut(index) {
+            *slot = *column / length;
+        }
+    }
+    let turn = DMat3::from_cols(unit[0], unit[1], unit[2]);
     let mirrored = turn.determinant() < 0.0;
     // With the reflection taken out of the rotation what is left is a proper turn, and the surface
     // carried instead — the pair together still draws the world the file did.
     let turn = if mirrored { DMat3::from_cols(turn.x_axis, turn.y_axis, -turn.z_axis) } else { turn };
-    Transform { at, turn, mirrored }
+    Ok(Transform { at, turn, scale, mirrored })
 }
 
 /// The placement that puts a node where its world transform says, relative to its parent's.
@@ -828,24 +857,48 @@ fn agrees(left: [f64; 3], right: [f64; 3]) -> bool {
     left.iter().zip(right).all(|(one, other)| (one - other).abs() <= SIZE_TOLERANCE)
 }
 
-/// The same surface with one axis reflected, which is what a mirror instance needs.
-fn reflect(mesh: &Mesh) -> Mesh {
-    let positions = mesh
-        .positions()
-        .iter()
-        .map(|position| {
-            [position[0], position[1], Length::from_micrometres(position[2].micrometres().saturating_neg())]
-        })
-        .collect();
+/// The surface a leaf draws: its prototype with a mirror and the matrix's scale baked in.
+///
+/// A placement is rigid, so a matrix that states a scale cannot live in it. The scale is the length
+/// of the matrix's own columns, uniform in every sample this build has measured but taken per axis
+/// because the mesh can carry one; a mirror is the z-reflection the placement's turn had removed,
+/// and the surface is wound back the other way because a reflection turns it inside out. The pair
+/// of the rigid placement and this surface still draws exactly the world the file stated (K25).
+fn placed_mesh(mesh: Mesh, mirrored: bool, scale: [f64; 3]) -> Result<Mesh, ImportError> {
+    let unit = scale.iter().all(|factor| (factor - 1.0).abs() <= 1.0e-9);
+    if !mirrored && unit {
+        return Ok(mesh);
+    }
+    let mut positions = Vec::with_capacity(mesh.positions().len());
+    for position in mesh.positions() {
+        let source = [
+            position[0].micrometres() as f64 / 1_000.0,
+            position[1].micrometres() as f64 / 1_000.0,
+            if mirrored {
+                position[2].micrometres().saturating_neg() as f64 / 1_000.0
+            } else {
+                position[2].micrometres() as f64 / 1_000.0
+            },
+        ];
+        let mut scaled = [Length::ZERO; 3];
+        for (axis, slot) in scaled.iter_mut().enumerate() {
+            let factor = scale.get(axis).copied().unwrap_or(1.0);
+            *slot = Length::from_millimetres_f64(source[axis] * factor)
+                .ok_or_else(|| malformed(0, "a placed part stands outside the lengths a document holds"))?;
+        }
+        positions.push(scaled);
+    }
     let faces = mesh.faces().iter().map(|face| {
         // A reflection turns the surface inside out, so every triangle is wound back the other way.
         let mut face = face.clone();
-        face.reverse();
+        if mirrored {
+            face.reverse();
+        }
         face
     });
-    // The mesh was valid before the reflection and every index still names a vertex, so the only
-    // reason this could fail is a mesh the document itself refused on the way in.
-    Mesh::new(positions, faces.collect()).unwrap_or_else(|_| mesh.clone())
+    // The indices still name vertices the mesh held, and every coordinate was checked above; a
+    // refusal here would be a mesh the document itself does not accept.
+    Mesh::new(positions, faces.collect()).map_err(|error| malformed(0, format!("a placed part is not a mesh: {error}")))
 }
 
 /// Names every panel after the part its product's block of the element list states, and answers how
@@ -1240,5 +1293,60 @@ mod tests {
             (at - DVec3::new(230.0, 456.0, 1438.0)).length() < 1.0e-6,
             "the product stands where the file put it: {at:?}"
         );
+    }
+
+    #[test]
+    fn a_matrix_scale_leaves_the_turn_and_the_surface_carries_the_factor() {
+        // A catalogue model is fitted into the shop's world by a scale in the leaf's own matrix:
+        // 110.k3's screws state 0.082, 72.k3's fittings 1000 and a catalogue hinge 2.138. The turn
+        // is the matrix with its columns made unit; the scale is their length and belongs to the
+        // surface, because a placement is rigid (K25).
+        let matrix = [
+            0.0, 10.0, 0.0, 1.0, //
+            -10.0, 0.0, 0.0, 2.0, //
+            0.0, 0.0, 10.0, 3.0, //
+            0.0, 0.0, 0.0, 1.0,
+        ];
+        let node = Node {
+            offset: 0,
+            kind: Kind::Group { panel: false, unit: None, matrix, raw_box: [0.0; 6], children: Vec::new() },
+        };
+        let world = world_of(&node).expect("a matrix with a scale");
+        assert_eq!(world.scale, [10.0, 10.0, 10.0], "the columns' lengths are the scale");
+        assert!((world.turn.determinant() - 1.0).abs() < 1.0e-12, "the turn is proper: {:?}", world.turn);
+        assert_eq!(world.at, DVec3::new(1.0, 2.0, 3.0), "the translation is the fourth column");
+    }
+
+    #[test]
+    fn a_scaled_parent_does_not_shrink_its_children_off_their_world_point() {
+        // Every matrix in the tree is world, so a child's offset from its parent is the parent's
+        // rotation applied to the difference — never divided by the parent's scale. 110.k3's screw
+        // group states 0.082, and using its transpose as the inverse moved its screws by 0.082².
+        let parent = Transform { at: DVec3::ZERO, turn: DMat3::IDENTITY, scale: [0.082; 3], mirrored: false };
+        let child =
+            Transform { at: DVec3::new(20.0, 0.0, 0.0), turn: DMat3::IDENTITY, scale: [0.082; 3], mirrored: false };
+        let placement = placement_of(child, parent.turn, parent.at).expect("a placement under a scaled parent");
+        assert_eq!(placement.translation(), DVec3::new(20.0, 0.0, 0.0), "the world point keeps its distance");
+    }
+
+    #[test]
+    fn a_placed_surface_carries_the_scale_and_the_mirror_of_its_leaf() {
+        let triangle = || {
+            let positions = vec![
+                [Length::ZERO, Length::ZERO, Length::ZERO],
+                [Length::from_micrometres(1_000), Length::ZERO, Length::ZERO],
+                [Length::ZERO, Length::from_micrometres(1_000), Length::from_micrometres(1_000)],
+            ];
+            Mesh::new(positions, vec![vec![0, 1, 2]]).expect("a triangle")
+        };
+        let scaled = placed_mesh(triangle(), false, [2.0, 3.0, 4.0]).expect("a scaled surface");
+        assert_eq!(scaled.positions()[1][0].micrometres(), 2_000, "the x axis takes its factor");
+        assert_eq!(scaled.positions()[2][1].micrometres(), 3_000, "the y axis takes its factor");
+        assert_eq!(scaled.positions()[2][2].micrometres(), 4_000, "the z axis takes its factor");
+        assert_eq!(scaled.faces(), &[vec![0, 1, 2]], "a scale does not change the winding");
+
+        let mirrored = placed_mesh(triangle(), true, [1.0; 3]).expect("a mirrored surface");
+        assert_eq!(mirrored.positions()[2][2].micrometres(), -1_000, "the mirror is the z reflection");
+        assert_eq!(mirrored.faces(), &[vec![2, 1, 0]], "the reflection winds the surface back");
     }
 }
