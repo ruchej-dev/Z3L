@@ -199,24 +199,29 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: app/src/side_panels.rs,crates/ui/src/scene_tree.rs,crates/ui/src/settings.rs,app/src/frame_tests.rs`
 - `[ ]` **U158** the tree drops the Scene row and gathers a product's parts by role
   Why: The owner, 2026-12-11: the tree's top row says *Scene* and holds everything, which tells
-   a maker nothing while there is only one root; what a maker looks for is the meaning of a
-   part — the top elements, the bottom ones, the long parts, the room, the rest — so the tree
-   should read by role and not by container. Which roles exist, and whether the grouping is a
-   view or a document structure, is the decision this task starts with (plan/questions.md).
-  Shape: The root row goes and the product is the tree's first level: inside it, the panels are
-   gathered into one row per role, in the order the class registry names them (a top element, a
-   bottom element, a long part, the room's objects, everything else), each row a folder with a
-   count that opens and closes as the existing containers do. The role is read from the node's
-   class and its place in the product — the registry's own trait, never a name match — so a
-   part whose class this build does not carry falls to *Other* instead of being guessed. Groups
-   and containers that are the maker's own keep their own rows inside the group they belong to.
-   The grouping is view state: no document field, no command, no undo entry, and the document
-   lookup stays the same flat tree.
-  Done: The tree draws no Scene row; a product's parts are grouped by role with a count per
-   row, the rows open and close, and a part whose class is unknown lands in *Other*; grouping
-   writes no revision and survives only as view state; a frame test builds a product with a
-   top, a bottom and a long part and asserts the three rows and their counts, and that pressing
-   a part still selects it; the decision is recorded and cargo xtask ci is green.
+   a maker nothing while there is only one root; what a maker looks for is the meaning of an
+   object — standing on the floor, hung on a wall, cut from linear stock, the rest — so the
+   tree should read by role and not by container. The roles are in the document already: a
+   product's class carries its `Mount` (floor or wall, ADR 0097) and a long part is a class
+   measured by length from linear stock (`20.01` worktop, `20.02` plinth, `20.04` wall panel,
+   `Supply::MadeFromLinear`).
+  Shape: The root row goes and the meaning groups take its place: **elements of the top**
+   (products whose class mounts on a wall), **elements of the bottom** (products that stand on
+   the floor), **long parts** (a class supplied from linear stock and measured by length — a
+   worktop, a wall panel, a plinth), **other** (objects, groups, cameras, lights and any class
+   this build does not carry). Each group is a row with a count that opens and closes as the
+   tree's containers already do, and a product's own parts stay inside the product. The
+   grouping is **presentation only** (the owner, 2026-12-11): the document keeps its flat tree
+   and its commands, no revision moves when a group opens, and nothing about it is an undo
+   entry. Every role is read from the class traits the registry already answers —
+   `TraitSet::mount`, `Measure`/`Supply` — never from a name match, so a title typed by a maker
+   cannot move a part from one group to another.
+  Done: The tree draws no Scene row; the top level is the four meaning groups with a count
+   each, a floor product under the bottom group and a wall one under the top, a worktop and a
+   wall panel under the long parts, and everything else under *Other*; opening and closing a
+   group writes no revision; a frame test builds a floor product, a wall product and a worktop
+   and asserts the three rows, their counts and that pressing a part inside a group still
+   selects it; the decision is recorded and cargo xtask ci is green.
   `files: crates/ui/src/scene_tree.rs,crates/model/src/class.rs,app/src/frame_tests.rs,docs/decisions,crates/text/src/messages.rs`
 
 ## Bugs

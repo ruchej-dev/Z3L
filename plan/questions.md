@@ -165,15 +165,10 @@ this file only when a task touches the question.
 - The local orientation (U152): where the switch lives and how it is reached. A header cell beside the
   five mode cells has a width budget (the band already fills the narrowest window), and the free
   letters of the key table beside `Q`/`W`/`E` are few — name the key, or accept a menu row alone.
-- The tree by role (U158): which roles a furniture product groups its parts into, and where each comes
-  from. The owner named «элементы верха, элементы низа, длиномеры, комната, прочее»; the class registry
-  carries levels and a product role, so the mapping from a class to one of these five is the decision —
-  and a part whose class this build does not carry needs its fallback confirmed (*Other*).
-- The tree by role (U158): grouping as view state over the same flat document, or as real container
-  nodes. The first costs no format change and no undo entry; the second changes what a click selects
-  and what a command addresses. The entry proposes the first.
 - The bottom bar (U153–U156): the cluster grows from navigation and display to the transform tools, the
-  axis picker and the two step rows. Confirm the order of the work — the modes and the picker first
-  (U153), the icons after it (U154), the shading cell and the step rows when they fit (U155, U156) —
-  and whether the picker is offered for the free turn as well as the free move (the object tools draw
-  none).
+  axis picker and the two step rows. The order of the work is the plan's (U153, then U154, then U155
+  and U156); what is still open is whether the redesign goes before K26 in the order, since the
+  integration session takes the head of `## Now`.
+- The tree by role (U158): the «комната» group the owner named has nothing to hold yet — no class in the
+  registry is a room, and a maker's own group or container is the nearest thing. Confirm whether the
+  group waits for room objects, or whether the maker's groups take that row.
