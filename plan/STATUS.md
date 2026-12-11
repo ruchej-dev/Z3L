@@ -1,6 +1,6 @@
 # Status
 
-STATE: milestone=M7 phase=T task=D8 state=idle base=dffd3c2 updated=2026-12-11
+STATE: milestone=M7 phase=T task=U137 state=idle base=3ab1a35 updated=2026-12-11
 STREAMS: agent=J catalog=O prototypes=Q render=Y,L
 
 Read this file first; the two commands print the state and one task, `AGENTS.md` §1.1 orders a broken plan.
@@ -50,8 +50,7 @@ nodes cost 10 ms where they cost 745 (K19, `docs/performance.md` §1.2).
 
 ## Next
 
-D8 is next: a panel's thickness is authored directly as well as through its material, and the card
-is the mode
+U137 is next: a carried piece keeps its numbers live and loses the two gap rows
 
 ## Index
 

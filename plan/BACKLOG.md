@@ -46,59 +46,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
 
-- `[ ]` **D8** a panel's thickness is authored directly as well as through its material, and the card is the mode
-  Why: The owner's decision, 2026-12-04, refining the panel's authoring: a panel must be
-   creatable **by thickness** as well as by material, because a board's thickness is the thing
-   a workshop knows first — 16 mm of chipboard is a sentence before "which decor" is one, and a
-   project converted from another program names a thickness and nothing else. Today the card
-   shows thickness as information read from the material's record and offers no way to author
-   it: `Panel::last_known_thickness` is written only by `panel.material.set`, and no command
-   sets a thickness directly. The model is already the right shape — `Panel.material` is an
-   `Option<ItemId>` and the thickness is stored beside it — so what is missing is the mode, its
-   two commands, its field and the rules between the two.
-  Shape: One truth, two ways to author it, and the two are exclusive by construction. **A panel
-   stores its thickness.** It either names a material — and then the thickness is that
-   record's, taken at the moment the material lands, exactly as today — or it names **no
-   material at all** and its own thickness is the board. The owner's decision of 2026-12-04 is
-   that the material is *not* kept when the maker authors a thickness: a panel written by
-   thickness has `material = None`, and its card shows the board as **«Плита 16 мм»** — a
-   sentence built from the thickness, not a catalogue record pretending to be one. So a
-   disagreement between a stored thickness and a material's cannot exist, and neither a
-   diagnostic nor a finding is needed for one. The commands follow that shape.
-   `panel.thickness.set { panel, thickness }` writes the thickness, validated by the same
-   bounds the constructor uses, and clears the material in the same write — one command, one
-   undo entry, no state in which a panel carries both numbers. `panel.material.set` keeps its
-   meaning: naming the board and taking its thickness. Because a panel without a material is
-   already a legal panel (`Panel.material` is an `Option<ItemId>`), no schema field changes and
-   no migration is needed; what changes is that the parts table and the panel card must say
-   «Плита 16 мм» where a record was expected, and a report that prices a board must report a
-   panel without a material as unpriced rather than as free. **The card carries the mode as a
-   two-position switch**, «Материал | Толщина», in the place the thickness row lives now. On
-   «Материал» the material row takes input and the thickness row is the read-only number its
-   record yields; on «Толщина» the thickness row is editable and the material row is disabled
-   and empty, showing «Плита 16 мм» beside it. The switch reads its position from the document:
-   a panel with a material opens on «Материал», a panel without one opens on «Толщина», so a
-   file imported by thickness opens in the state it was written in and the switch never invents
-   a mode. The label is one `text` message with the millimetres as its argument, so the
-   sentence is translated once. Both fields go through the shared scrub (ADR 0092) and the card
-   draws the switch itself, so no new overlay host appears and `cargo xtask ui-rules` stays
-   satisfied. The import half is K9's: a K3 board becomes a panel written by thickness with no
-   material, and its card reads «Плита 16 мм» from the day it lands.
-  Done: A test creates a panel with a material and reads an 18 mm thickness and a card in the
-   «Материал» position, then writes 15.8 mm through `panel.thickness.set` and asserts four
-   things: the panel is 15.8 mm, its material is `None`, its mesh and holes follow the new
-   thickness, and its parts row shows a board of 15.8 mm rather than a material — and that one
-   undo entry takes the whole change back to the 18 mm panel with its material. A thickness
-   outside the panel's bounds is refused naming the number's two ends and nothing is written.
-   Setting a material again returns the panel to the material's own thickness and puts the card
-   back on «Материал». A panel imported by thickness (K9) opens on «Толщина» with the «Плита 16
-   мм» sentence beside it, and the same sentence is the one a translated build draws in its own
-   language. The sheet and cost tables report a panel without a material as unpriced, not as
-   free, and no finding is raised about a thickness disagreeing with a material. `cargo xtask
-   ui-rules` is green (the switch is drawn by the card), the card's two positions are told
-   apart in one look (the task's note says which run was used), and `cargo xtask ci` is green.
-  `files: crates/engine/src/panel_cmds/panel.rs,crates/model/src/panel/mod.rs,crates/ui/src/panel_card.rs,crates/ui/src/scrub.rs,crates/engine/src/inspect.rs`
-
 - `[ ]` **U137** a carried piece keeps its numbers live and loses the two gap rows
   Why: The owner, 2026-12-11: moving a furniture panel puts two fields, lower gap and upper
    gap, into the right card, which is useless, while the coordinates and the angles are what
@@ -829,6 +776,70 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/ui/src,crates/ui/src/machining/fasten.rs,crates/ui/src/machining/mod.rs,crates/ui/src/panel_card.rs,app/src/main.rs,xtask/src/ui_rules.rs,crates/text/src/messages.rs`
 
 ## Done
+
+- `[x]` **D8** a panel's thickness is authored directly as well as through its material, and the card is the mode
+  Why: The owner's decision, 2026-12-04, refining the panel's authoring: a panel must be
+   creatable **by thickness** as well as by material, because a board's thickness is the thing
+   a workshop knows first — 16 mm of chipboard is a sentence before "which decor" is one, and a
+   project converted from another program names a thickness and nothing else. Today the card
+   shows thickness as information read from the material's record and offers no way to author
+   it: `Panel::last_known_thickness` is written only by `panel.material.set`, and no command
+   sets a thickness directly. The model is already the right shape — `Panel.material` is an
+   `Option<ItemId>` and the thickness is stored beside it — so what is missing is the mode, its
+   two commands, its field and the rules between the two.
+  Shape: One truth, two ways to author it, and the two are exclusive by construction. A panel
+   stores its thickness. It either names a material — and then the thickness is that record's,
+   taken at the moment the material lands, exactly as today — or it names no material at all
+   and its own thickness is the board. The owner's decision of 2026-12-04 is that the material
+   is not kept when the maker authors a thickness: a panel written by thickness has `material =
+   None`, and its card shows the board as «Плита 16 мм» — a sentence built from the thickness,
+   not a catalogue record pretending to be one. So a disagreement between a stored thickness
+   and a material's cannot exist, and neither a diagnostic nor a finding is needed for one. The
+   commands follow that shape. `panel.thickness.set { panel, thickness, name }` writes the
+   thickness, validated by the same bounds the constructor uses, and clears the material in the
+   same write — one command, one undo entry, no state in which a panel carries both numbers.
+   `panel.material.set` keeps its meaning: naming the board and taking its thickness. Because a
+   panel without a material is already a legal panel (`Panel.material` is an `Option<ItemId>`),
+   no schema field changes and no migration is needed; what changes is that the parts table and
+   the panel card must say «Плита 16 мм» where a record was expected, and a report that prices
+   a board must report a panel without a material as unpriced rather than as free. The owner's
+   addition of 2026-12-11: the board by thickness also carries a material name the maker types.
+   It is one text field, stored as the panel's `material.name` property — a text property in
+   the existing bag, so the file layout does not move and no schema version changes — and
+   `panel.thickness.set` writes it in the same command (`SYSTEM_MATERIAL_NAME` in the model),
+   trimmed, empty meaning none. `panel.material.set` clears the property when a catalogue
+   record lands. The card draws the name only on the «Толщина» position; the parts table and
+   the order package print it where they print the material, falling back to «Плита 16 мм» when
+   it is empty. The generic Properties section filters the system key out, exactly as it
+   already filters the class. The card carries the mode as a two-position switch, «Материал |
+   Толщина», in the place the thickness row lives now. On «Материал» the material row takes
+   input and the name and thickness rows are the read-only values its record yields; on
+   «Толщина» the name and thickness rows are editable and the material row is disabled and
+   empty, showing «Плита 16 мм» beside it. The switch reads its position from the document: a
+   panel with a material opens on «Материал», a panel without one opens on «Толщина», so a file
+   imported by thickness opens in the state it was written in and the switch never invents a
+   mode. The label is one `text` message with the millimetres as its argument, so the sentence
+   is translated once. Both fields go through the shared scrub and the name through a text
+   field, and the card draws the switch itself, so no new overlay host appears and `cargo xtask
+   ui-rules` stays satisfied. The import half is K9's: a K3 board becomes a panel written by
+   thickness with no material, and its card reads «Плита 16 мм» from the day it lands.
+  Done: A test creates a panel with a material and reads an 18 mm thickness and a card in the
+   «Материал» position, then writes 15.8 mm through `panel.thickness.set` and asserts five
+   things: the panel is 15.8 mm, its material is `None`, its mesh and holes follow the new
+   thickness, its `material.name` property holds the typed name, and its parts row shows that
+   name or a board of 15.8 mm rather than a material — and that one undo entry takes the whole
+   change back to the 18 mm panel with its material. A thickness outside the panel's bounds is
+   refused naming the number's two ends and nothing is written; a name that is empty after
+   trimming stores no property. Setting a material again returns the panel to the material's
+   own thickness, clears the manual name and puts the card back on «Материал». A panel imported
+   by thickness (K9) opens on «Толщина» with the «Плита 16 мм» sentence beside it, and the same
+   sentence is the one a translated build draws in its own language. The sheet and cost tables
+   report a panel without a material as unpriced, not as free, and no finding is raised about a
+   thickness disagreeing with a material. The Properties section does not list `material.name`.
+   No schema version moves and every golden still loads. `cargo xtask ui-rules` is green, the
+   card's two positions are told apart in one look (the task's note says which run was used),
+   and `cargo xtask ci` is green.
+  `files: crates/engine/src/panel_cmds/panel.rs,crates/engine/src/diagnostics.rs,crates/model/src/panel/mod.rs,crates/model/src/project/panel_cmds.rs,crates/model/src/properties.rs,crates/ui/src/panel_card.rs,crates/ui/src/properties_card.rs,crates/ui/src/inventory.rs,crates/export/src,crates/text/src/messages.rs,crates/units/src/lib.rs,app/src/document.rs,app/src/status_bar.rs` — `3ab1a35`
 
 - `[x]` **U145** the panel card's frame: a folded transform, one left edge for labels, no sideways scroll and no filler
   Why: The owner, 2026-12-11: the Location/Rotation block must fold; the panel body needs air
