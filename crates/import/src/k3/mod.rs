@@ -32,6 +32,7 @@ pub(crate) mod plan;
 pub(crate) mod pool;
 pub(crate) mod scene;
 mod shape;
+mod text;
 pub(crate) mod topology;
 
 use crate::error::ImportError;
@@ -525,6 +526,32 @@ mod tests {
     }
 
     #[test]
+    fn an_8_0_project_names_its_chunks_and_its_elements_in_two_byte_text() {
+        // K26: the wardrobe is written by K3 8.0, which spells every string in UTF-16LE; the chunk
+        // layer reads it through the same scan as the 7.x files.
+        const WARDROBE: &[u8] = include_bytes!("../../tests/fixtures/k3/80_7.k3");
+        let container = container::Container::read(WARDROBE).expect("a container");
+        let scene = container.scene().expect("section six");
+        let chunks = container::chunks(scene);
+        assert!(container.title().contains("8.0.1093"), "the title is {}", container.title());
+        for name in ["$Material", "ElemName", "XUnit", "YUnit", "ZUnit", "ProtoParams", "FurnType"] {
+            assert!(chunks.iter().any(|chunk| chunk.name == name), "the file carries {name}");
+        }
+        let list = chunks.iter().find(|chunk| chunk.name == "ElemName").expect("the element list");
+        let payload = scene.get(list.payload..).expect("the payload starts inside the section");
+        let names: Vec<String> = container::values(payload)
+            .into_iter()
+            .filter_map(|value| match value {
+                container::Value::Text(text) => Some(crate::k3::text::first(text)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(chunks.len(), 70, "the wardrobe's named chunks");
+        assert_eq!(names.len(), 661, "the wardrobe's elements");
+        assert!(names.iter().any(|name| name == "Полотно панели"), "the list names a blank");
+    }
+
+    #[test]
     fn the_chunks_of_a_cabinet_are_named_and_hold_its_elements() {
         let container = container::Container::read(CABINET).expect("a container");
         let chunks = container::chunks(container.scene().expect("section 6"));
@@ -534,11 +561,12 @@ mod tests {
         }
         let elements = chunks.iter().find(|chunk| chunk.name == "ElemName").expect("the element list");
         let scene = container.scene().expect("section 6");
-        let payload = &scene[elements.payload..];
-        let names: Vec<&[u8]> = container::values(payload)
+        let offset = elements.payload;
+        let payload = scene.get(offset..).expect("the payload starts inside the section");
+        let names: Vec<String> = container::values(payload)
             .into_iter()
             .filter_map(|value| match value {
-                container::Value::Text(text) => Some(text),
+                container::Value::Text(text) => Some(crate::k3::text::first(text)),
                 _ => None,
             })
             .collect();

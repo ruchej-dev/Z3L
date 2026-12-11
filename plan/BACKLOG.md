@@ -46,6 +46,38 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
 
+- `[~]` **K26** a K3 8.0 project reads, and no rule is keyed to a version
+  Why: The owner, 2026-12-11: 81_1.k3 (8.0.1093.25324, 28 395 796 B, a kitchen) and 80_7.k3
+   (the same build, 1 883 576 B, one wardrobe) are refused with "section 6 holds no run of mesh
+   records that frames from any offset", while 7.4 and 7.6 projects read. Measured on both 8.0
+   files: every string in the file is UTF-16LE and its length byte counts characters, not
+   bytes, so no chunk name is found (chunk names, descriptions, element names and text records
+   alike); the chunk list is the same names plus a material and colour family; and a mesh
+   record still opens with u16 nv/ne/nf/nc, a code with its high bit set and a zero reserved
+   word, still stores f64 vertices, u16 edges, i16 sides and f32 angles, but its tail is a
+   different, self-describing structure, so the 7.4/7.6 tail table cannot frame a single
+   record. The owner requires every K3 version to import, with no rule keyed to a sample or to
+   a version number.
+  Shape: Two rules replace two assumptions. First, a string is read by its bytes: a run whose
+   odd bytes are zero is UTF-16LE and one whose bytes are ASCII or Cyrillic is CP1251, with the
+   same length rule for both, and chunk names, descriptions and text records all go through it.
+   Second, a mesh record is framed from what it states rather than from a table of known tails:
+   the pool is located by walking records whose length follows from their own counts and their
+   tail, and the grammar that frames the whole block is the one the file chose; a tail this
+   build cannot frame is a refusal naming the byte, never a guess. The version sentence stays
+   in refusal text only. Fixtures: 80_7.k3 joins the checked-in set, 81_1.k3 sits in the
+   gitignored local/k3 beside 72.k3, and the five existing fixtures keep every number
+   docs/domain/k3-file.md records.
+  Done: 80_7.k3 and 81_1.k3 import their products, panels, names and sizes, and the numbers
+   they produce are recorded in docs/domain/k3-file.md and checked by the gate; a chunk name, a
+   description and a text record are read in CP1251 and in UTF-16LE through one rule proved by
+   tests on the 7.6 fixtures and on the 8.0 pair; the geometry pool is located and framed for
+   an 8.0 file, and a tail the build does not know is a sentence naming the byte rather than an
+   empty pool; no rule selects a layout by version — one test reads a 7.4, a 7.6 and an 8.0
+   project through the same path — and the five existing fixtures reproduce their recorded
+   numbers unchanged.
+  `files: crates/import/src/k3`
+
 ## Bugs
 
 ## Next

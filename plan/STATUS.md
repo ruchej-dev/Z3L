@@ -1,6 +1,6 @@
 # Status
 
-STATE: milestone=M7 phase=T task=- state=idle base=8c0d868 updated=2026-12-11
+STATE: milestone=M7 phase=T task=K26 state=doing base=8c0d868 updated=2026-12-11
 STREAMS: agent=J catalog=O prototypes=Q render=Y,L
 
 Read this file first; the two commands print the state and one task, `AGENTS.md` §1.1 orders a broken plan.
@@ -50,7 +50,7 @@ nodes cost 10 ms where they cost 745 (K19, `docs/performance.md` §1.2).
 
 ## Next
 
-Nothing is scheduled: 29 open tasks wait in `## Next`.
+K26 is next: a K3 8.0 project reads, and no rule is keyed to a version
 
 ## Index
 

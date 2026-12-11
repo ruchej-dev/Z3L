@@ -54,6 +54,26 @@ declared blocks are a page and the chain continues past it (354 blocks in eight 
 prototype id counts the parameter records between the chains as well (369 prototypes), and the pool
 begins at the earliest announced block, not at the first parameter record (K24).
 
+**An 8.x project is spelled in two-byte text (K26).** Measured on two files of **8.0.1093.25324 (23
+октября 2020)** — `80_7.k3`, a wardrobe of 1 883 576 B, and `81_1.k3`, a kitchen of 28 395 796 B, the
+latter in `local/k3/` because it is too large to carry. The container, its ten-pair section table
+(the reader's eight start sixteen bytes into it), the world box and the chunk list read by the same
+rules as 7.x — but **every string is UTF-16LE, two bytes per character, and a chunk header's length
+counts characters rather than bytes**. `$Material` opens the wardrobe's section six as
+`0a 24 00 4d 00 61 …`: ten characters, twenty bytes; `$ProtoInfo` opens the cabinet's as
+`0b 24 50 72 6f …`: eleven characters, eleven bytes. Descriptions follow the same rule, and a text
+record states its length in bytes in both builds while holding the same `\0`-separated fields in the
+build's own encoding. The title in the header stays CP1251 in every build measured, 8.x included.
+The wardrobe's chunk list is 70 names against the cabinet's 48: the 7.6 set plus the material and
+colour family (`$Material`, `$TSmooth`, `$TMix`, `$LookNum`, `$Color`, `$Specular`, `$Texture`,
+`$TScale`) and the shop's own columns (`AngleType`, `Article`, `FurnKind`, `PrimM`, `HoleType`,
+`EuroCut`, `FixHzs`, `SumCost`, `AccPlace`, `NSysDoor`, `MoveDoor`, `VirtID`, `VirtClass`). Its
+element list reads 661 names, the first of them `Полотно панели`, `Цоколь`, `Стенка накладная`.
+The **geometry pool does not read yet**: a record still opens with the same 14 bytes, still stores
+`f64` vertices, `u16` edges, `i16` sides and `f32` angles, but its tail states its own arrays at
+lengths the 7.4/7.6 table does not cover, so no block frames and the file is refused with its title.
+`docs/domain/k3-file.md` is the promise and this paragraph is what the promise does not yet cover.
+
 `110.k3` (1 436 886 B) is a 7.4.2295 cabinet and reads as one too: its pool begins with a page
 header at 41 436, before three blocks and three parameter records, and holds 34 blocks, 41
 prototypes and 391 mesh records; its tree is one root at 129 0315 with seven children and 8 boards.
@@ -121,10 +141,15 @@ yet.
 The section opens with named chunks, each a name, a description and a payload:
 
 ```text
-chunk = u8 name_length, bytes[name_length] name_ascii_with_NUL,
-        u8 desc_length, bytes[desc_length] description_cp1251_with_NUL,
+chunk = u8 name_length,   characters[name_length] name_ascii_with_NUL,
+        u8 desc_length,   characters[desc_length] description_with_NUL,
         payload
 ```
+
+A `characters[n]` field is `n` characters including the terminator, one byte each in CP1251 or two
+bytes each in UTF-16LE; the build says which by its own bytes and no version number decides it
+(`crates/import/src/k3/text.rs`, K26). A UTF-16 field of ten characters spends twenty bytes, so the
+payload that follows starts where the field ends and never at `at + 1 + length`.
 
 A payload is a 5-byte header followed by records of `u8 type`, `u32 length`, `length` bytes:
 
@@ -594,9 +619,15 @@ defect, not a new baseline. `72.k3` (7.4.2295) is measured but not a fixture —
 carry in the tree — so its numbers live in §Versions and the rules it proved are tested on the
 fixtures and on sections built by hand.
 
-The owner's originals that are too large to be fixtures — `72.k3`, `72_2.k3` and `3.k3` (his re-save
-in 7.6.1289) — are copied into `local/k3/` at the root of the checkout, which git ignores: that is
-the path a session opens to measure them, and it never has to look for the folder they came from.
+The owner's originals that are too large to be fixtures — `72.k3`, `72_2.k3`, `3.k3` (his re-save in
+7.6.1289) and `81_1.k3` (a kitchen in 8.0) — are copied into `local/k3/` at the root of the checkout,
+which git ignores: that is the path a session opens to measure them, and it never has to look for the
+folder they came from.
+
+`80_7.k3` (1 883 576 B) is the 8.0 fixture: a wardrobe written by 8.0.1093.25324, in UTF-16LE. It
+proves the chunk layer against two-byte text — 70 named chunks and 661 element names whose first
+entries are `Полотно панели`, `Цоколь`, `Стенка накладная` — and it refuses at the geometry pool,
+which is the next thing K26 measures.
 
 | | `215.k3` | `Накладная.k3` | `214.k3` | `1.k3` | `1-74.k3` |
 |---|---:|---:|---:|---:|---:|
@@ -619,7 +650,7 @@ hinge's and the cabinet's products are open in places the source is open; nothin
 
 ## What is not decoded
 
-Sections 0, 1, 4, 5 and 7; the tail's two arrays; the `edge_flag`, `edge_extra` and `face.flags`
+Sections 0, 1, 4, 5 and 7; the tail's two arrays and the 8.0 tail's own arrays; the `edge_flag`, `edge_extra` and `face.flags`
 values; the prefix of a group or a panel container; materials and UV; the products' machining; the
 chunk payload grammar beyond its record list; a matrix with scale or shear; and every object class
 the samples do not contain. None of these is guessed: a reader that meets one reports it with its
