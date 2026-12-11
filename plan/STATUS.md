@@ -1,6 +1,6 @@
 # Status
 
-STATE: milestone=M7 phase=T task=U152 state=idle base=813fbcf updated=2026-12-12
+STATE: milestone=M7 phase=T task=H2 state=doing base=813fbcf updated=2026-12-12
 STREAMS: agent=J catalog=O prototypes=Q render=Y,L
 
 Read this file first; the two commands print the state and one task, `AGENTS.md` §1.1 orders a broken plan.
@@ -50,7 +50,8 @@ nodes cost 10 ms where they cost 745 (K19, `docs/performance.md` §1.2).
 
 ## Next
 
-U152 is next: the gizmo answers in the object's own axes, and one switch chooses global or local
+H2 is next: the Basis-Mebelshchik furniture file is measured and documented, so a workshop's own
+hardware can be read
 
 ## Index
 

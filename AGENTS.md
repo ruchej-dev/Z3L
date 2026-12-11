@@ -531,9 +531,12 @@ line in the commit that closes the task after the merge.
   GPU boundary), and the ordered list of what to speed up next. Read it before optimising anything,
   and put a new number in it (and in `plan/debt.md` `[perf]`) when one lands.
 - `docs/domain/classes.md` — the semantic class registry: encoding, traits and lifecycle; `docs/domain/products.md` — the product, its authored envelope and the workspace rules; `docs/domain/order-export.md` — the published order-package contract other programs read.
+- `docs/domain/fr3d-file.md` — the Basis-Mebelshchik furniture file: the measured `.fr3d` grammar, what a reader may rely on and what is still unknown. The evidence and the Russian account are in `docs/research/fr3d/`.
 - `docs/research/k3/` — the prior art kept as evidence: the project file's measured grammar and the
   nomenclature base's runbook, with the scripts that measured them. Never built, never shipped; the
   document says what may be taken from each.
+- `docs/research/fr3d/` — the Basis-Mebelshchik research: «Импорт из Базис-Мебельщик», the
+  reader/exporter and the sample's field tree; the source of truth is `docs/domain/fr3d-file.md`.
 - `plan/STATUS.md` — the `STATE` line, where the project stands and what comes next; rewritten at the end of every task, never appended to.
 - `plan/BACKLOG.md` — one entry per task with a stable id, its order, its labelled fields and a `files:` hint; the single list of what is done, in progress and next.
 - `plan/notes/<ID>.md` — the research note of one task: what a session measured, decided and ruled out. Printed by `cargo xtask task <ID>`, read by nothing else, and kept after the task lands.
