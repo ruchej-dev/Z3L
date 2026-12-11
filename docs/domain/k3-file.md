@@ -40,19 +40,28 @@ the tag is a per-unit value whose meaning is unproven and a unit is proved by it
 fitting the prefix, the matrix at `25 + block` ending in `[0, 0, 0, 1]`, the children filling the
 node — rather than by a tag a build may spell otherwise (K16).
 
-**A 7.4.2295 project reads as a scene too.** Measured on `72.k3` (6 942 097 B, a kitchen) on
-2026-12-10: section 6 ends with `u32 43` and 43 roots whose declared sizes end exactly on the section
-— 6 280 nodes, 2 403 leaves drawn from a block, 579 from a parameter record and 2 218 guide lines —
-every matrix is world with the translation in the fourth column, and the parts stand in section 2's
-frame. Its 2 860 `ElemName` values name plinths, screws, eccentrics and feet, and its 1 077
-`ProtoParams` recipes carry cabinet and shelf parameters. Three things this build had assumed were
-what stopped it, and all three are now rules: a group's matrix may start 31 bytes into the payload,
-a pool's declared blocks are a page and the chain continues past it (353 blocks in eight chains),
-and a leaf's prototype id counts the parameter records between the chains as well (368 prototypes).
+**A 7.4.2295 project reads as a scene too.** Measured on `72.k3` (6 942 097 B, a kitchen) and its
+7.6.1289 re-save `3.k3` (6 838 179 B, the same shop) on 2026-12-11: both files have 22 roots whose
+declared sizes end exactly on section 6, 354 blocks, 369 prototypes and 1 963 mesh records, and both
+place 2 011 leaves from a block, 981 from a parameter record and 2 218 guide lines. The 7.4 file is
+8 532 nodes against the re-save's 8 530, and the difference is the shop's own edit, not the reader's:
+`3.k3` holds two more boards (a plinth and a resized bottom) and one less machining node. Every
+matrix is world with the translation in the fourth column, and the parts stand in section 2's frame.
+Its 2 860 `ElemName` values name plinths, screws, eccentrics and feet, and its 1 077 `ProtoParams`
+recipes carry cabinet and shelf parameters. Four things this build had assumed were what stopped
+it, and all four are now rules: a group's matrix may start 31 bytes into the payload, a pool's
+declared blocks are a page and the chain continues past it (354 blocks in eight chains), a leaf's
+prototype id counts the parameter records between the chains as well (369 prototypes), and the pool
+begins at the earliest announced block, not at the first parameter record (K24).
 
-`110.k3` (1 436 886 B) and `1517.k3` (71 453 B) are a different question: both are 7.4.2295 files
-with no geometry pool — `110.k3` holds chunks and recipes, `1517.k3` a 76-byte prefix, a `u32 1` and
-one 209-byte type-6 leaf — so they are product documents whose geometry lives beside them.
+`110.k3` (1 436 886 B) is a 7.4.2295 cabinet and reads as one too: its pool begins with a page
+header at 41 436, before three blocks and three parameter records, and holds 34 blocks, 41
+prototypes and 391 mesh records; its tree is one root at 129 0315 with seven children and 8 boards.
+Measured on 2026-12-11 after the pool's start was fixed: the reader had begun the pool at the first
+parameter record in front of a block, which left the first three blocks out of the prototype list,
+so every leaf named a block three entries away and the file was refused. `1517.k3` (71 453 B) is a
+different question: it holds a 76-byte prefix, a `u32 1` and one 209-byte type-6 leaf, so it is a
+product document whose geometry lives beside it.
 
 A file the reader cannot place is refused with the title the file itself carries, never with a
 version this build does not read (K12).
@@ -211,14 +220,22 @@ Between two blocks of a chain there are exactly six bytes — a zero and the nex
 and between two records of one block there are none. A chain ends where a parameter record or the
 scene tree begins. A 7.6 file opens its geometry with a page header (`u32 block_count` before the
 first separator, which is the count of blocks in that page), and a 7.4 file may keep chaining blocks
-past it — `72.k3` states 64 and holds 119 in its first chain, 353 in eight chains altogether — so the
+past it — `72.k3` states 64 and holds 119 in its first chain, 354 in eight chains altogether — so the
 chain is read to its end and the page's count is only where the chain is announced (K12).
+
+A page header in front of the first blocks is the pool's start even when a parameter record in front
+of a later block announces that block too. `110.k3` opens with three blocks before its first such
+record; beginning the pool at the record costs those blocks their places in the prototype list, and
+every leaf then names a prototype three entries away. The rule is the earliest announced start: a
+page candidate whose own chain reaches the later record is the pool, and one whose chain stops
+before it is a run of bytes in the chunks and is discarded (K24).
 
 A leaf's prototype is proved by both its id and its box: the code beside the id must be the one the
 block computes, and the box the leaf states must *hold* the block's own surface (a prototype's box
 may be wider than the surface it draws, so this is containment and never equality). The id alone is
-not enough — two prototypes can share a code, and a 7.4 file counts its list from one where a 7.6
-file counts from zero — and the box is what tells one from the other (K12).
+not enough — two prototypes can share a code — and the box is what tells one from the other. Every
+measured file counts the list from zero; a pool that begins after its first blocks makes the list
+look one-based, which is why both readings are tried and the geometry is the proof (K12, K24).
 
 A **parameter record** states a prototype without a mesh, and it comes between two chains:
 
@@ -300,9 +317,10 @@ A type-6 suffix, counted from `node_end - 184`: the `f64[16]` world matrix (row-
 bytes, a `u16` block code, six `f64` of the block's local box, and a `u32` prototype id. The prefix in
 front of it is 25 to 67 bytes and varies, so the matrix is found from the end and never from the
 start. The block code equals `0x8000 | (highest block-local mesh id + 1)` and is a check, not a
-reference; the prototype id is the reference. The id counts the file's prototype list, and the
-builds differ in where that list starts: 7.6 writes it from zero, `72.k3` from one, and nothing in
-the file says which — so both readings are tried and the code (or a solid's box) is the proof.
+reference; the prototype id is the reference. The id counts the file's prototype list, which every
+measured build counts from zero — 7.6 and 7.4.2295 alike — but nothing in the file states the base,
+so both readings are tried and the code (or a solid's box) is the proof. A one-based reading is a
+symptom of a pool that began after its first blocks (`pool::locate`, K24).
 
 A type-7 or type-14 node's children follow a matrix, a raw box and a `u32` child count at the fixed
 place from the matrix. The prefix before the matrix is not decoded, and it is 25 to 67 bytes long —

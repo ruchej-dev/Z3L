@@ -444,12 +444,13 @@ fn read_node(section: &[u8], at: usize, depth: usize, pool: &Pool) -> Result<(No
 /// A type-6 node: its suffix is at the end, so the matrix is found from the end.
 ///
 /// The leaf is proved by the prototype it names. The id is an index into the file's prototype list,
-/// and the build that wrote the file may count that list from zero or from one: `72.k3` (7.4.2295)
-/// writes one-based ids, the three 7.6 samples zero-based, and no byte in the file states which. So
-/// both readings are tried and the *geometry the leaf states* is the proof — the code beside the id
-/// must be the one the block computes, and a solid's stated box must be the one its parameters give.
-/// A leaf that answers neither is refused, which is what keeps a wrongly chosen group from parsing
-/// into parts that look right and name nothing.
+/// which every measured build counts from zero — `72.k3`, `3.k3`, `110.k3` and `1-74.k3` alike —
+/// but no byte in the file states the base, so both readings are still tried and the *geometry the
+/// leaf states* is the proof: the code beside the id must be the one the block computes, and a
+/// solid's stated box must be the one its parameters give. A leaf that answers neither is refused,
+/// which is what keeps a wrongly chosen group from parsing into parts that look right and name
+/// nothing. A file whose pool starts after its first blocks makes a zero-based list look one-based;
+/// that is the pool's fault and is fixed in `pool::locate`, not here.
 fn instance(section: &[u8], at: usize, start: usize, end: usize, pool: &Pool) -> Result<Kind, ImportError> {
     let matrix_at = end.checked_sub(MATRIX_FROM_END).ok_or_else(|| malformed(at, "a type 6 node is too short"))?;
     if matrix_at < start {
@@ -829,8 +830,8 @@ mod tests {
 
     #[test]
     fn a_leaf_resolves_the_prototype_whether_the_file_counts_from_zero_or_one() {
-        // 7.6 counts a project's prototypes from zero and 7.4.2295 from one, and no byte says which;
-        // the proof is the code the leaf states beside the id.
+        // Every measured file counts a project's prototypes from zero, but no byte states the base,
+        // so a file that counts from one is still read when the code beside the id proves it.
         let pool = super::super::pool::Pool {
             span: 0..0,
             blocks: vec![super::super::pool::Block { meshes: vec![block_of(1)] }],

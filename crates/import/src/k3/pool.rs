@@ -226,9 +226,15 @@ const MAX_SIDES: f64 = 1024.0;
 /// block_count`, a zero separator and the block's own record count). That check is what keeps a run
 /// of bytes inside the attribute chunks from being taken for the pool; a file whose geometry is
 /// announced nowhere is refused, and the sentence names the fault that framed the most records.
+///
+/// The pool begins at the **earliest** announced block. A parameter record in front of a block is
+/// how a chain continues, so a block announced that way can sit after the page header's own first
+/// blocks; beginning there would leave those blocks out of the prototype list and shift every
+/// leaf's id (110.k3). The page candidate is therefore kept and wins when its own chain reaches the
+/// later record; a page candidate whose chain stops before it is a run of bytes in the chunks.
 pub(crate) fn locate(section: &[u8]) -> Result<Pool, ImportError> {
     let mut deepest: Option<Fault> = None;
-    // The first block a page header announces, kept in case no prototype record announces a later one.
+    // The first block a page header announces: the pool's own start when nothing earlier is announced.
     let mut page: Option<(usize, Block, usize)> = None;
     let last = section.len().saturating_sub(HEADER);
     for start in 0..last {
@@ -237,6 +243,19 @@ pub(crate) fn locate(section: &[u8]) -> Result<Pool, ImportError> {
             Ok((block, end)) => {
                 let (before_start, before) = descriptors_before(section, start);
                 if !before.is_empty() {
+                    // A chain that began earlier already contains this block. The earliest
+                    // announced start is the pool's own, so a page header in front of the first
+                    // blocks is preferred over a descriptor block the same run reaches (110.k3
+                    // opens with three such blocks and its leaves name their prototypes only when
+                    // they are counted from there). A page candidate whose own run stops before
+                    // this block is a run of bytes in the chunks, and it is discarded.
+                    let earlier = page.take().filter(|(page_start, _, _)| *page_start < start);
+                    if let Some((page_start, page_block, page_end)) = earlier
+                        && let Ok(chained) = chain(section, page_start, Vec::new(), page_start, page_block, page_end)
+                        && chained.span.end > start
+                    {
+                        return Ok(chained);
+                    }
                     return chain(section, before_start, before, start, block, end);
                 }
                 if page.is_none() && announced(section, start) {
@@ -630,6 +649,34 @@ mod tests {
         let again = locate(&lied).expect("the chain reads past the page");
         assert_eq!(again.blocks.len(), pool.blocks.len(), "every block of the chain, not the page");
         assert_eq!(again.prototypes.len(), pool.prototypes.len());
+    }
+
+    #[test]
+    fn a_page_before_a_descriptor_block_is_the_start_of_the_pool() {
+        // A 7.4 pool opens with a page header and keeps chaining, and a parameter record in front of
+        // a later block announces that block as well. The later record must not move the pool past
+        // the page: `110.k3` opens with three blocks before its first parameter record, and reading
+        // from that record costs those blocks their places in the prototype list, so every leaf
+        // names the wrong prototype (110.k3 would not open at all).
+        let section = cabinet_section();
+        let pool = locate(&section).expect("the cabinet's pool");
+        let first = pool.blocks.first().expect("a first block");
+        let end = first.records().last().expect("a record").end;
+        let mut spliced = section[..end].to_vec();
+        spliced.extend_from_slice(&cylinder_record(2.0, 30.0, 24.0));
+        spliced.extend_from_slice(&section[end..]);
+        let again = locate(&spliced).expect("the pool with a record between its blocks");
+        assert_eq!(again.blocks.len(), pool.blocks.len(), "the blocks before the record are part of the same pool");
+        assert_eq!(
+            again.prototypes.first(),
+            Some(&Prototype::Block(0)),
+            "the pool begins at the page, not at the record"
+        );
+        assert_eq!(
+            again.prototypes.get(1),
+            Some(&Prototype::Cylinder { radius: 2.0, height: 30.0, sides: 24 }),
+            "the record sits between the blocks it was written between"
+        );
     }
 
     #[test]

@@ -259,6 +259,13 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Fixed
 
+- A K3 project saved by 7.4.2295 imports the shop's own tree again: the reader began a project's
+  geometry at the first parameter record instead of at the page that opens it, so the blocks before
+  that record lost their place in the list of prototypes and every part named the wrong one. Boards
+  whose blank had been read as a 1 mm strip now arrive as the panels they are, a kitchen of 22 roots
+  no longer reads as a false tree of 43, and a cabinet project that was refused outright before now
+  opens (K24).
+
 - A kitchen with thousands of parts selected answers the hand again: the window found every selected
   node by walking the whole document once per node and per surface, so a frame took 745 ms with all
   7 868 nodes of the imported kitchen selected and 13 ms with a thousand — it now costs 10.5 ms and
