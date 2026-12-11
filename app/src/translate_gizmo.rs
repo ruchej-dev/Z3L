@@ -44,10 +44,11 @@ use egui::{Response, Ui};
 use geom::DVec3;
 use model::{Capture, Id, MoveRule, Placement};
 use scene::{Camera, MAX_DISTANCE_MM};
+use units::Length;
 
 use crate::gizmo_math::{
     Axis, CarryPlane, HandleSpec, MoveKind, MoveTarget, PlacementCommit, Preview, PreviewKey, Target,
-    commit_translation, dominant_axis, hit_axis, named_axis, paint_axis_handles, planar, ray_to, screen_point,
+    commit_translation, dominant_axis, hit_axis, named_axis, on_step, paint_axis_handles, planar, ray_to, screen_point,
     stop_text, travel_frame,
 };
 
@@ -416,7 +417,7 @@ impl TranslateGizmo {
                 })
                 .map(|parameter| {
                     let scalar = (parameter - drag.start_parameter).clamp(-MAX_DISTANCE_MM, MAX_DISTANCE_MM);
-                    constrained_distance(drag.rule.as_ref(), axis, scalar)
+                    constrained_distance(drag.rule.as_ref(), axis, scalar, target.step)
                 })
                 .map_or((None, None), |(distance, capture)| (Some(distance), capture)),
         };
@@ -561,7 +562,11 @@ impl TranslateGizmo {
             if let (false, Some(offset)) = (held_now, offset)
                 && let Some(hit) = plane.point(hand.at + offset, viewport, target.camera, drag.start_origin)
             {
-                let asked = bounded(hit - drag.start_origin);
+                // The hand's whole delta lands on the step axis by axis, so a carry on the plane
+                // moves in whole steps both ways; a rule that captures still answers the place.
+                let free = bounded(hit - drag.start_origin);
+                let step = target.step.millimetres_f64();
+                let asked = DVec3::new(on_step(free.x, step), on_step(free.y, step), on_step(free.z, step));
                 proposed = asked;
                 hand_world = Some(hit);
                 // The cut is measured from where the piece stands, not from the start of the drag: a
@@ -730,7 +735,7 @@ impl TranslateGizmo {
             Some(typed) => (Some(typed), None),
             None => carried
                 .map(|scalar| scalar.clamp(-MAX_DISTANCE_MM, MAX_DISTANCE_MM))
-                .map(|scalar| constrained_distance(drag.rule.as_ref(), axis, scalar))
+                .map(|scalar| constrained_distance(drag.rule.as_ref(), axis, scalar, target.step))
                 .map_or((None, None), |(distance, capture)| (Some(distance), capture)),
         };
         if let Some(distance) = distance.filter(|distance| distance.is_finite()) {
@@ -1028,9 +1033,12 @@ fn settled_carry(
 /// drag started and the document still holds those placements, so the preview and the release read
 /// the same answer. The free move's rule snaps to nothing, so its distance is the pointer's own
 /// micrometre travel up to the first surface in the way.
-fn constrained_distance(rule: Option<&MoveRule>, axis: Axis, distance: f64) -> (f64, Option<Capture>) {
-    rule.map_or((distance, None), |rule| {
-        let limit = rule.limit(axis.move_axis(), distance);
+fn constrained_distance(rule: Option<&MoveRule>, axis: Axis, distance: f64, step: Length) -> (f64, Option<Capture>) {
+    // The step is taken first and the document is asked about the place it landed on, so a surface
+    // that captures the drag still wins over the grid (U151, ADR 0279).
+    let landed = on_step(distance, step.millimetres_f64());
+    rule.map_or((landed, None), |rule| {
+        let limit = rule.limit(axis.move_axis(), landed);
         (limit.distance_mm, limit.capture)
     })
 }
@@ -1202,7 +1210,7 @@ mod tests {
         let neighbour = add_cabinet(&mut project, 1000);
         // The pointer pulls 1000 mm, the neighbour's wall is at 1000: the drag keeps 400.
         let rule = project.move_rule(&[cabinet], MoveSettings::default(), None).expect("an object drag");
-        let (distance, capture) = constrained_distance(Some(&rule), Axis::X, 1000.0);
+        let (distance, capture) = constrained_distance(Some(&rule), Axis::X, 1000.0, Length::ZERO);
         assert_eq!(distance, 400.0);
         assert_eq!(capture, None, "a stop is the contact's, not a snap's");
 
@@ -1224,10 +1232,18 @@ mod tests {
         // document measure the object tool, not the hand that asks for nothing (ADR 0180).
         let mut project = sample_project();
         let loose = Id::new(2).expect("id");
-        assert_eq!(constrained_distance(None, Axis::X, 97.4), (97.4, None), "no rule is the pointer's own travel");
+        assert_eq!(
+            constrained_distance(None, Axis::X, 97.4, Length::ZERO),
+            (97.4, None),
+            "no rule is the pointer's own travel"
+        );
         let free =
             project.move_rule(&[loose], MoveSettings::default().free(), None).expect("a loose board is still measured");
-        assert_eq!(constrained_distance(Some(&free), Axis::Y, 97.4), (97.4, None), "and it snaps to nothing");
+        assert_eq!(
+            constrained_distance(Some(&free), Axis::Y, 97.4, Length::ZERO),
+            (97.4, None),
+            "and it snaps to nothing"
+        );
         // A third board beside the sample shelf is carried straight through it: nothing stands in a
         // free move's way.
         let root = project.root().id();
@@ -1244,7 +1260,7 @@ mod tests {
         let free =
             project.move_rule(&[beside], MoveSettings::default().free(), None).expect("the board has a contact rule");
         assert_eq!(
-            constrained_distance(Some(&free), Axis::X, -500.0),
+            constrained_distance(Some(&free), Axis::X, -500.0, Length::ZERO),
             (-500.0, None),
             "it passes the shelf instead of stopping at it"
         );
@@ -1279,7 +1295,7 @@ mod tests {
         let cabinet = add_cabinet(&mut project, 0);
         let neighbour = add_cabinet(&mut project, 1000);
         let rule = project.move_rule(&[cabinet], MoveSettings::default(), None).expect("an object drag");
-        let (distance, capture) = constrained_distance(Some(&rule), Axis::X, 398.0);
+        let (distance, capture) = constrained_distance(Some(&rule), Axis::X, 398.0, Length::ZERO);
         assert_eq!(distance, 400.0, "the drag jumps the 2 mm gap");
         let capture = capture.expect("a frame face captured it");
         assert_eq!(capture.at_mm, 1000.0);

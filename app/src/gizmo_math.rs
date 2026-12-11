@@ -16,7 +16,7 @@ use geom::{Contact, DMat4, DQuat, DVec2, DVec3};
 use model::{Id, MoveAxis, MoveSettings, Placement, Project, Sight};
 use scene::{Camera, MAX_PITCH, MIN_PITCH, Projection, Ray};
 use ui::TransformMode;
-use units::Length;
+use units::{Degrees, Length};
 
 /// Radius inside which a pointer hits a handle, in points: the largest a handle may have.
 ///
@@ -166,6 +166,15 @@ pub(crate) struct Target<'a> {
     pub(crate) move_kind: MoveKind,
     /// Which turn a ring drag is: the free one, or the one the document's bodies stop (X88).
     pub(crate) rotate_kind: RotateKind,
+    /// The step a translate drag lands on, read from the workspace every frame; zero leaves the hand
+    /// exact, and holding Alt lifts it for the gesture (U151, ADR 0279).
+    ///
+    /// It travels here rather than being captured with the drag because the keys decide it: a maker
+    /// carries a piece, feels it click, and holds Alt to place it exactly — so the step is read where
+    /// the hand is read, not where the drag started.
+    pub(crate) step: Length,
+    /// The step a turn lands on, in degrees; `None` leaves the hand exact, and Alt lifts it (U151).
+    pub(crate) turn: Option<Degrees>,
 }
 
 /// Which move a translate drag makes.
@@ -299,6 +308,20 @@ pub(crate) fn stop_text(stop: model::Stop) -> String {
             min.x, min.y, min.z, max.x, max.y, max.z
         ),
     }
+}
+
+/// A distance rounded to the step a hand lands on, or the distance itself when there is no step.
+///
+/// The step is the workspace's and the gesture's, never the document's: the two gizmos both read it
+/// here, so a move and a turn land on their steps in one way (U151, ADR 0279). A step that is not a
+/// positive length is no step at all — a zero, a negative number or a value from a hand-edited file
+/// leaves the pointer's own distance, which is what the workspace had before steps existed.
+pub(crate) fn on_step(distance: f64, step: f64) -> f64 {
+    if !step.is_finite() || step <= 0.0 || !distance.is_finite() {
+        return distance;
+    }
+    let landed = (distance / step).round() * step;
+    if landed.is_finite() { landed } else { distance }
 }
 
 /// One node a gizmo drag moves, with the frame it started in.
@@ -1397,6 +1420,21 @@ mod tests {
         camera
     }
 
+    #[test]
+    fn a_distance_lands_on_the_step_and_a_zero_step_leaves_it_alone() {
+        // U151, ADR 0279: the step is the gesture's, so it is rounded here and nowhere in the model.
+        assert_eq!(on_step(12.4, 1.0), 12.0);
+        assert_eq!(on_step(12.6, 1.0), 13.0);
+        assert_eq!(on_step(12.6, 5.0), 15.0);
+        assert_eq!(on_step(-7.4, 5.0), -5.0, "the step is signed like the drag");
+        // No step is the pointer's own distance: a zero, a hand-edited negative and the two numbers a
+        // file can hold that are not lengths at all.
+        for no_step in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+            assert_eq!(on_step(12.6, no_step), 12.6, "step {no_step} is no step");
+        }
+        assert!(on_step(f64::NAN, 1.0).is_nan(), "a hostile distance is handed back, not hidden");
+    }
+
     /// A target with the selection already groomed, as one frame grooms it before the gizmos read
     /// it: the list is the caller's because the gizmo borrows it (K19).
     fn target<'a>(project: &'a Project, selection: &'a [Id], groomed: &'a [MoveTarget]) -> Target<'a> {
@@ -1409,6 +1447,9 @@ mod tests {
             moves: MoveSettings::default(),
             move_kind: MoveKind::Free,
             rotate_kind: RotateKind::Free,
+            // The tests drive the hand itself; the step is a workspace value with its own tests.
+            step: Length::ZERO,
+            turn: None,
         }
     }
 

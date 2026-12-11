@@ -22,10 +22,11 @@ use egui::{Align2, Color32, FontId, Pos2, Response, Stroke, Ui};
 use geom::{DQuat, DVec3};
 use model::{Id, Placement};
 use scene::Camera;
+use units::Degrees;
 
 use crate::gizmo_math::{
     ACTIVE_COLOR, Axis, MoveTarget, PlacementCommit, Preview, PreviewKey, Target, commit_rotation, distance_to_segment,
-    ray_plane, ray_to, screen_point, stop_text,
+    on_step, ray_plane, ray_to, screen_point, stop_text,
 };
 
 /// Number of line segments in a ring.
@@ -66,13 +67,17 @@ impl Drag {
     ///
     /// The bisection runs on the rule's own boxes and bodies, never on the document: the drag still
     /// writes nothing until the release, and every frame asks the same question of the same snapshot.
-    fn measure(&mut self) {
+    fn measure(&mut self, step: Option<Degrees>) {
+        // The hand asks in whole steps while the workspace sets one, and the raw angle keeps
+        // accumulating, so a pointer that moves by half a step carries its travel to the next one
+        // instead of losing it (U151, ADR 0279).
+        let asked = on_step(self.angle.to_degrees(), step.map_or(0.0, Degrees::degrees_f64)).to_radians();
         let (granted, stop) = match &self.rule {
             Some(rule) => {
-                let limit = rule.limit(self.axis.direction(), self.angle);
+                let limit = rule.limit(self.axis.direction(), asked);
                 (limit.angle, limit.contact)
             }
-            None => (self.angle, None),
+            None => (asked, None),
         };
         self.granted = if granted.is_finite() { granted } else { 0.0 };
         self.stop = stop;
@@ -173,7 +178,7 @@ impl RotateGizmo {
                     drag.previous_angle = angle;
                 }
             }
-            drag.measure();
+            drag.measure(target.turn);
             log::debug!(
                 target: "z3l::rotate",
                 "turn node={:?} axis={} pivot=({:.1},{:.1},{:.1}) asked={:.4} granted={:.4} contact={:?} blocked={}",
@@ -652,13 +657,13 @@ mod tests {
         measured.pivot = rule.pivot();
         measured.rule = Some(rule);
         measured.measured = true;
-        measured.measure();
+        measured.measure(None);
         assert!(measured.granted > 0.0 && measured.granted < FRAC_PI_2, "the turn is cut: {measured:?}");
         assert_eq!(measured.stop.and_then(model::Stop::node), Some(wall), "and the wall is what stopped it");
         assert!(measured.measured, "the object turn's release is measured");
 
         let mut free = drag(Axis::Z, FRAC_PI_2);
-        free.measure();
+        free.measure(None);
         assert_eq!(free.granted, FRAC_PI_2, "the free turn keeps the hand's own angle");
         assert_eq!(free.stop, None);
         assert!(!free.measured, "and its release writes what it showed");

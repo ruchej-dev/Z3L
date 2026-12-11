@@ -4986,6 +4986,13 @@ impl Document {
         // act on the same movable nodes, so a selection of thousands is walked once instead of once
         // per surface (K19).
         let targets = gizmo_math::move_targets(self.session.project(), self.editor.selected_nodes());
+        // Alt is the exact hand: the drawing tools already read it to ignore the pointer's snaps, and
+        // a step is the same question asked of a drag, so one modifier lifts both (U151, ADR 0279).
+        let (step, turn) = if ui.input(|input| input.modifiers.alt) {
+            (units::Length::ZERO, None)
+        } else {
+            (settings.snaps.move_step(), settings.snaps.turn_step())
+        };
         let target = gizmo_math::Target {
             camera: self.scene.camera,
             project: self.session.project(),
@@ -4995,6 +5002,8 @@ impl Document {
             moves: settings.snaps.move_settings(),
             move_kind: MoveKind::of(shell.mode),
             rotate_kind: RotateKind::of(shell.mode),
+            step,
+            turn,
         };
         // A locked node keeps its transform: the guard is checked before the gizmo is updated, so a
         // drag never starts and no command is ever dispatched (ADR 0065). The status bar names the
@@ -5532,6 +5541,10 @@ impl Document {
             moves: settings.snaps.move_settings(),
             move_kind: MoveKind::of(shell.mode),
             rotate_kind: RotateKind::of(shell.mode),
+            // Paint reads neither: the handles are drawn where the gizmo put them, and the step
+            // belongs to the hand that drags them (U151).
+            step: units::Length::ZERO,
+            turn: None,
         };
         // The object gizmo is hidden in mesh mode: it acts on the whole selection, not on vertices.
         if let Some(edit) = self.editor.contour_edit() {

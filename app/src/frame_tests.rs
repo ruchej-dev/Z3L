@@ -1286,6 +1286,104 @@ fn the_object_turn_stops_on_the_face_where_the_free_turn_passes_through() {
 }
 
 #[test]
+fn a_move_lands_on_the_workspaces_step_and_alt_hands_it_back() {
+    // U151, ADR 0279: a step is what a hand lands on, so it is the workspace's and it holds for both
+    // move tools. The ramp is five millimetres; Alt is the exact hand, the modifier the drawing tools
+    // already read to ignore the pointer's snaps.
+    let (session, shelf) = a_shelf_at(0, 0, 1200);
+    let mut harness = Harness::with_session("frame-move-step", session);
+    harness.settle();
+    harness.app.tabs.active_mut().frame_all();
+    harness.settle();
+    harness.app.shell.mode = TransformMode::Object;
+    harness.app.settings.snaps.move_step_mm = 5;
+    harness.settle();
+    let axes = harness.app.tabs.active().session.project().move_axes(&[shelf]);
+    let (_, up) = handle_point_on(&harness, shelf, axes, Some(gizmo_math::Axis::Z))
+        .expect("the direction Z runs in is on screen");
+    let body = harness.node_point(shelf);
+    let travel = -up * 33.0;
+    // Takes the piece, carries it by the same travel and answers the distance the drag resolved.
+    let carry = |harness: &mut Harness, modifiers: egui::Modifiers| {
+        harness.click(body, egui::PointerButton::Primary);
+        assert!(harness.app.tabs.active().holding_piece(), "the shelf is in hand");
+        harness.run_with(modifiers, vec![egui::Event::PointerMoved(body + travel)]);
+        let carried = harness.app.tabs.active().carried_delta();
+        harness.press(egui::Key::Escape, egui::Modifiers::NONE);
+        assert!(!harness.app.tabs.active().holding_piece(), "Escape puts the piece back");
+        carried
+    };
+
+    let stepped = carry(&mut harness, egui::Modifiers::NONE).z;
+    assert!(stepped.abs() > 0.0, "the hand carried the shelf down: {stepped}");
+    assert_eq!(stepped % 5.0, 0.0, "the ramp of 5 mm is what the drag landed on: {stepped}");
+    let exact = carry(&mut harness, egui::Modifiers::ALT).z;
+    assert!(exact.abs() > 0.0, "Alt still carries the shelf: {exact}");
+    assert_ne!(exact, stepped, "Alt hands the pointer's own distance back: {exact} against {stepped}");
+
+    // A zero in the row is no step at all: the same travel is the hand's own distance again.
+    harness.app.settings.snaps.move_step_mm = 0;
+    harness.settle();
+    let free = carry(&mut harness, egui::Modifiers::NONE).z;
+    assert_eq!(free, exact, "with no step the gesture is the exact hand: {free} against {exact}");
+}
+
+#[test]
+fn a_turn_lands_on_the_workspaces_step() {
+    // U151, ADR 0279: the ring asks for the angle in whole steps while the workspace sets one, and the
+    // hand's own angle still accumulates between them, so a slow hand carries its travel to the next
+    // step instead of losing it.
+    let (project, board) = board_beside_a_wall();
+    let session = engine::Session::with_directory(project, testkit::sample_catalog());
+    let mut harness = Harness::with_session("frame-turn-step", session);
+    harness.settle();
+    harness.app.tabs.active_mut().frame_all();
+    harness.settle();
+    harness.app.tabs.active_mut().editor.select_node(Some(board));
+    harness.settle();
+    harness.press(egui::Key::E, egui::Modifiers::NONE);
+    assert_eq!(harness.app.shell.mode, TransformMode::Rotate, "`E` arms the free turn");
+    let turn = std::f64::consts::FRAC_PI_3;
+    let turned = |harness: &Harness| {
+        harness
+            .app
+            .tabs
+            .active()
+            .session
+            .project()
+            .object(board)
+            .expect("the board")
+            .placement()
+            .rotation_euler()
+            .z
+            .degrees_f64()
+    };
+    // One ring drag under this workspace's step, released the way a hand releases it.
+    let turn_by = |harness: &mut Harness, modifiers: egui::Modifiers| {
+        let (from, delta) = ring_drag(harness, board, turn);
+        harness.press_at(from, egui::PointerButton::Primary);
+        harness.run_with(modifiers, vec![egui::Event::PointerMoved(from + delta)]);
+        harness.run_with(modifiers, vec![Harness::button(from + delta, egui::PointerButton::Primary, false)]);
+        harness.settle();
+        turned(harness)
+    };
+
+    let whole = turn_by(&mut harness, egui::Modifiers::NONE);
+    assert_eq!(whole, 60.0, "a whole degree is what the ring lands on");
+
+    harness.app.tabs.active_mut().session.undo().expect("one undo step");
+    harness.app.settings.snaps.turn_step_degrees = 7;
+    harness.settle();
+    let ramp = turn_by(&mut harness, egui::Modifiers::NONE);
+    assert_eq!(ramp, 63.0, "the ramp of 7 degrees rounds the hand's 60 up to 63: {ramp}");
+
+    harness.app.tabs.active_mut().session.undo().expect("one undo step");
+    let exact = turn_by(&mut harness, egui::Modifiers::ALT);
+    assert!((exact - 60.0).abs() < 0.05, "Alt turns the ring by the hand's own angle: {exact}");
+    assert_ne!(exact, ramp, "and not by the step: {exact} against {ramp}");
+}
+
+#[test]
 fn a_turn_under_the_hand_prints_the_angle_the_release_writes() {
     // U137, ADR 0278: the card shows the placement a drag would write, and the turn is the second
     // gizmo that previews one. The angle a maker reads mid-turn is the angle the release stores, and

@@ -198,6 +198,12 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Changed
 
+- A move and a turn land on a step the workspace sets: **Settings › Snapping** has «Шаг смещения» in
+  millimetres and «Шаг угла поворота» in degrees, 1 mm and 1° in a fresh workspace, and a zero leaves
+  the hand exact in fractions. Both steps hold for the free and the measured move and for both
+  turns, a surface that captures the drag still wins over the step, and **Alt** lifts both for the
+  gesture (U151, ADR 0279).
+
 - Carrying a piece no longer puts two gap fields into the inspector: the gaps are read on the arrows
   that measure them, and the panel shows the piece's own X, Y, Z and angles instead — live, so the
   numbers follow the hand while the piece is carried or turned. A coordinate's scrub now moves whole

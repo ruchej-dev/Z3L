@@ -47,6 +47,24 @@ pub const MAX_SNAP_MM: u32 = 50;
 /// The tolerance a fresh workspace snaps at, in millimetres.
 pub const DEFAULT_SNAP_MM: u32 = 5;
 
+/// The smallest step a moved piece lands on, in millimetres: zero, which is no step at all.
+pub const MIN_MOVE_STEP_MM: u32 = 0;
+
+/// The largest step a moved piece lands on, in millimetres.
+pub const MAX_MOVE_STEP_MM: u32 = 1000;
+
+/// The step a fresh workspace lands a move on: the whole millimetre the object move always used.
+pub const DEFAULT_MOVE_STEP_MM: u32 = 1;
+
+/// The smallest step a turn lands on, in degrees: zero, which is no step at all.
+pub const MIN_TURN_STEP_DEGREES: u32 = 0;
+
+/// The largest step a turn lands on, in degrees.
+pub const MAX_TURN_STEP_DEGREES: u32 = 90;
+
+/// The step a fresh workspace lands a turn on: the whole degree a maker reads on a drawing (U151).
+pub const DEFAULT_TURN_STEP_DEGREES: u32 = 1;
+
 /// The smallest hand-turn step of the roll ring, in degrees.
 pub const MIN_ROLL_STEP_DEGREES: u32 = 1;
 
@@ -426,6 +444,19 @@ pub struct SnapSettings {
     /// How a snap reads a corner above the drawing plane: the point itself, or its foot on the
     /// plane (U119, `model::SnapMode`).
     pub mode: model::SnapMode,
+    /// The step a moved piece lands on, in millimetres; zero leaves the hand exact (U151).
+    ///
+    /// A step is what a hand lands on, so it belongs beside the grid and the tolerance and belongs to
+    /// the workspace: turning it off costs no undo entry and leaves no revision behind. It reaches
+    /// every move — the pointer's own and the one the document measures — and holding Alt lifts it
+    /// for the gesture (ADR 0279).
+    pub move_step_mm: u32,
+    /// The step a turn lands on, in degrees; zero leaves the hand exact (U151).
+    ///
+    /// The turn keeps counting the hand's own angle and lands on the step, so a ring clicks in whole
+    /// degrees while a slow hand carries half a step into the next one (ADR 0279). Alt lifts it here
+    /// as it does for a move.
+    pub turn_step_degrees: u32,
 }
 
 /// The pointer's snap kinds: what one click may capture in the scene.
@@ -496,6 +527,8 @@ impl Default for SnapSettings {
             floor: true,
             kinds: PointerKinds::default(),
             mode: model::SnapMode::default(),
+            move_step_mm: DEFAULT_MOVE_STEP_MM,
+            turn_step_degrees: DEFAULT_TURN_STEP_DEGREES,
         }
     }
 }
@@ -531,6 +564,18 @@ impl SnapSettings {
             face: kinds.face,
             grid: kinds.grid,
         };
+    }
+
+    /// The step a translate drag lands on, in the document's own unit; a zero step is no step.
+    pub fn move_step(&self) -> units::Length {
+        let millimetres = i64::from(self.move_step_mm);
+        units::Length::from_micrometres(millimetres.saturating_mul(1000))
+    }
+
+    /// The step a turn lands on, or `None` when the workspace asks for the hand's own angle.
+    pub fn turn_step(&self) -> Option<units::Degrees> {
+        let degrees = i64::from(self.turn_step_degrees);
+        (degrees > 0).then(|| units::Degrees::from_millidegrees(degrees.saturating_mul(1000)))
     }
 
     /// The value the move rule reads: the same facts, with the tolerance as the document's own unit so
@@ -1047,6 +1092,8 @@ impl Settings {
         self.gizmo.handle_points = self.gizmo.handle_points.clamp(MIN_HANDLE_POINTS, MAX_HANDLE_POINTS);
         self.gizmo.ring_percent = self.gizmo.ring_percent.clamp(MIN_RING_PERCENT, MAX_RING_PERCENT);
         self.snaps.tolerance_mm = self.snaps.tolerance_mm.clamp(MIN_SNAP_MM, MAX_SNAP_MM);
+        self.snaps.move_step_mm = self.snaps.move_step_mm.clamp(MIN_MOVE_STEP_MM, MAX_MOVE_STEP_MM);
+        self.snaps.turn_step_degrees = self.snaps.turn_step_degrees.clamp(MIN_TURN_STEP_DEGREES, MAX_TURN_STEP_DEGREES);
         self.pointer.cursor_size = self.pointer.cursor_size.clamp(MIN_CURSOR_POINTS, MAX_CURSOR_POINTS);
         self.files.weld_um = self.files.weld_um.min(MAX_WELD_UM);
         let mut seen = Vec::new();
@@ -1652,6 +1699,33 @@ fn viewport_ui(ui: &mut Ui, settings: &mut Settings, lang: Lang) -> bool {
     // piece lands on when it is dragged (N21, ADR 0146).
     ui.add_space(theme::STEP);
     ui.label(egui::RichText::new(Message::Snapping.text(lang)).strong());
+    // The two steps come first: they are what a hand lands on, and a capture is the finer answer
+    // only after the step has been taken (U151, ADR 0279).
+    ui.horizontal(|ui| {
+        ui.label(Message::MoveStep.text(lang));
+        changed |= ui
+            .add(
+                Scrub::new(&mut settings.snaps.move_step_mm)
+                    .range(MIN_MOVE_STEP_MM..=MAX_MOVE_STEP_MM)
+                    .unit("mm")
+                    .speed(0.2),
+            )
+            .on_hover_text(Message::MoveStepHint.text(lang))
+            .changed();
+    });
+    ui.horizontal(|ui| {
+        ui.label(Message::TurnStep.text(lang));
+        changed |= ui
+            .add(
+                Scrub::new(&mut settings.snaps.turn_step_degrees)
+                    .range(MIN_TURN_STEP_DEGREES..=MAX_TURN_STEP_DEGREES)
+                    .unit("°")
+                    .speed(0.2),
+            )
+            .on_hover_text(Message::TurnStepHint.text(lang))
+            .changed();
+    });
+    ui.add_space(theme::STEP);
     // How a capture reads a corner above the plane is the section's first choice: the switches
     // below decide what may capture, this decides what the capture is (U119).
     ui.horizontal(|ui| {
@@ -1802,6 +1876,7 @@ mod tests {
     #![allow(clippy::expect_used)]
 
     use model::{Container, Id, Placement, Project};
+    use units::Length;
 
     use super::*;
 
@@ -1873,6 +1948,8 @@ mod tests {
                 floor: false,
                 kinds: PointerKinds { grid: false, ..PointerKinds::default() },
                 mode: model::SnapMode::Foot,
+                move_step_mm: 5,
+                turn_step_degrees: 15,
             },
             pointer: PointerSettings { cursor_size: 20, crosshair: true },
             recent: vec![PathBuf::from("/tmp/cabinet.z3l"), PathBuf::from("/tmp/shelf.z3l")],
@@ -1920,8 +1997,46 @@ mod tests {
                 floor: false,
                 kinds: PointerKinds { grid: false, ..PointerKinds::default() },
                 mode: model::SnapMode::Foot,
+                move_step_mm: 5,
+                turn_step_degrees: 15,
             }
         );
+    }
+
+    #[test]
+    fn the_two_steps_are_the_workspace_units_and_zero_is_no_step() {
+        // U151, ADR 0279: the rows are whole numbers a maker type, the document takes micrometres and
+        // millidegrees, and a zero is the absence of a step rather than a step of nothing.
+        let fresh = Settings::default();
+        assert_eq!(fresh.snaps.move_step(), Length::from_micrometres(1000), "a fresh workspace lands on 1 mm");
+        assert_eq!(
+            fresh.snaps.turn_step(),
+            Some(units::Degrees::from_millidegrees(1000)),
+            "and turns in whole degrees"
+        );
+
+        let mut no_step = Settings::default();
+        no_step.snaps.move_step_mm = 0;
+        no_step.snaps.turn_step_degrees = 0;
+        assert_eq!(no_step.snaps.move_step(), Length::ZERO, "zero millimetres is no step");
+        assert_eq!(no_step.snaps.turn_step(), None, "and zero degrees is the hand's own angle");
+
+        // A file from another machine is clamped, not trusted: the step never exceeds what the row
+        // offers, and the turn step cannot become finer than the degree the drawing reads.
+        let mut wild = Settings::default();
+        wild.snaps.move_step_mm = 5000;
+        wild.snaps.turn_step_degrees = 4000;
+        wild.sanitize();
+        assert_eq!(wild.snaps.move_step_mm, MAX_MOVE_STEP_MM);
+        assert_eq!(wild.snaps.turn_step_degrees, MAX_TURN_STEP_DEGREES);
+    }
+
+    #[test]
+    fn a_workspace_file_without_the_two_steps_reads_the_fresh_defaults() {
+        let settings = Settings::from_json(r#"{"version":1,"snaps":{"planes":false}}"#).expect("an older file");
+        assert_eq!(settings.snaps.move_step_mm, DEFAULT_MOVE_STEP_MM, "the move keeps its millimetre");
+        assert_eq!(settings.snaps.turn_step_degrees, DEFAULT_TURN_STEP_DEGREES, "the turn its degree");
+        assert!(!settings.snaps.planes, "and the keys the file does hold are kept");
     }
 
     #[test]

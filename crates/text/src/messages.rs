@@ -1587,6 +1587,16 @@ messages! {
         "This body has more places than a snap answers in full: only the corners, edges and middles the eye can see capture, and the box it was baked with stands beside them.",
         "В этом теле больше мест, чем привязка перебирает целиком: захватываются только видимые глазу углы, рёбра и середины, а рядом с ними остаётся коробка, в которую тело было запечено."
     ],
+    MoveStep = ["Move step", "Шаг смещения"],
+    MoveStepHint = [
+        "The step a moved piece lands on, in millimetres: 1 keeps every move on whole millimetres and 0 leaves the hand exact in fractions. It holds for both move tools, and holding Alt lifts it for one gesture.",
+        "Шаг, на который ложится перемещаемая деталь, в миллиметрах: 1 держит любое перемещение на целых миллиметрах, 0 оставляет руку точной, долями. Действует на оба инструмента перемещения; удержание Alt снимает шаг на один жест."
+    ],
+    TurnStep = ["Turn step", "Шаг угла поворота"],
+    TurnStepHint = [
+        "The step a turn lands on, in degrees: 1 turns in whole degrees and 0 leaves the hand's own angle. The ring keeps the hand's travel between steps, and holding Alt lifts the step for one turn.",
+        "Шаг, на который ложится поворот, в градусах: 1 поворачивает целыми градусами, 0 оставляет угол руки как есть. Кольцо копит ход руки между шагами; удержание Alt снимает шаг на один поворот."
+    ],
     SnapTolerance = ["Tolerance", "Допуск"],
     SnapToleranceHint = [
         "How near a surface has to be to capture the drag, in millimetres; the piece lands flush on it, because the tolerance is where the snap fires.",
