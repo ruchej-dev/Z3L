@@ -37,16 +37,17 @@ number stored beside it.
 - **The card is the mode.** The «Материал | Толщина» switch in the panel card reads its position from
   the document — a panel with a record opens on «Материал», a board by thickness on «Толщина» — and
   flipping it writes nothing. On «Материал» the record row takes input and the name and number are
-  read out of it; on «Толщина» the record row is empty and disabled, and the name and number are
-  fields. A board with no name reads «Плита 16 мм», one text message whose translation carries the
-  unit.
+  read out of it; on «Толщина» the name and number are fields and the record row is **not drawn at
+  all**, because there is no record to name (owner, 2026-12-11). Both sides therefore draw one width
+  and switching moves no edge.
 - **A panel with no material is not a defect.** `PanelDiagnostic::NoMaterial` and its `no_material`
   code leave the published list; a record the catalogue lost is still `MissingMaterial`, and the
   status bar warns about that alone.
 - **The order package reports an unpriced part as unpriced.** A part with no record has an empty
   `material_id`, no `materials` row and no `sheets` row, so its zero price claims nothing; and an
   appended `parts.material` text column prints the board's name — the record's, the maker's, or
-  `Plain <n> mm board` — because `material_id` is the directory's id by contract (0095).
+  `Plain <n> mm board` when it has neither, the one fallback the card no longer draws — because
+  `material_id` is the directory's id by contract (0095).
 - **The K3 import authors by thickness.** It creates the panel through the plain board
   `panel.create` must name and then dispatches `panel.thickness.set` with the file's exact number and
   no name, in the same planned edit. A thickness no plain board carries stays the panel's own number

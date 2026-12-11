@@ -861,33 +861,29 @@ fn show_material(
         state.thickness = effective.millimetres_f64();
     }
 
-    labeled(ui, Message::SectionMaterial.text(lang), |ui| {
-        if state.mode == BoardMode::Thickness {
-            // The record is empty on this side, and the board is the sentence under it: the
-            // inspector's column is too narrow for both on one line (U136).
-            ui.vertical(|ui| {
-                ui.add_enabled_ui(false, |ui| {
-                    ComboBox::from_id_salt(("panel_material", panel.id().get()))
-                        .selected_text(String::new())
-                        .show_ui(ui, |_| {});
-                });
-                ui.label(Message::PanelBoardByThickness.with(lang, [effective.millimetres_text()]));
-            });
-            return;
-        }
+    // The record is one side's row: a board by thickness has no record to name, so the row is not
+    // drawn at all rather than left empty, and nothing shifts down when the side changes (D8).
+    if state.mode == BoardMode::Material {
         let selected_text = match material {
             Some(id) => record_name.clone().unwrap_or_else(|| Message::MissingMaterial.with(lang, [id])),
             None => Message::NoMaterial.text(lang).to_owned(),
         };
-        ComboBox::from_id_salt(("panel_material", panel.id().get())).selected_text(selected_text).show_ui(ui, |ui| {
-            for board in session.catalogue().boards().collect::<Vec<_>>() {
-                let selected = material == Some(board.id);
-                if ui.selectable_label(selected, board.name).clicked() && !selected {
-                    actions.push(Action::SetMaterial { panel: panel.id(), material: board.id });
-                }
-            }
+        labeled(ui, Message::SectionMaterial.text(lang), |ui| {
+            // The row fills the column, exactly as the name field below does, so switching sides
+            // moves no edge in the section.
+            ComboBox::from_id_salt(("panel_material", panel.id().get()))
+                .width(ui.available_width())
+                .selected_text(selected_text)
+                .show_ui(ui, |ui| {
+                    for board in session.catalogue().boards().collect::<Vec<_>>() {
+                        let selected = material == Some(board.id);
+                        if ui.selectable_label(selected, board.name).clicked() && !selected {
+                            actions.push(Action::SetMaterial { panel: panel.id(), material: board.id });
+                        }
+                    }
+                });
         });
-    });
+    }
 
     labeled(ui, Message::MaterialName.text(lang), |ui| {
         if state.mode == BoardMode::Thickness {
@@ -2302,12 +2298,42 @@ mod tests {
         assert!(hinge.iter().any(|text| text.contains("fixes the size")), "a hinge's fixed size is named: {hinge:?}");
     }
 
-    /// The card's material section in the language a person reads it.
-    fn material_texts(context: &egui::Context, session: &mut Session, panel: Id, lang: crate::Lang) -> Vec<String> {
-        crate::set_language(context, lang);
-        let texts = drawn_texts(context, session, panel);
-        crate::set_language(context, crate::Lang::En);
-        texts
+    #[test]
+    fn the_material_section_does_not_widen_the_card_on_either_side() {
+        // D8, the owner's report: switching «Материал» for «Толщина» must not move the section's
+        // edges. A row wider than the inspector's 300 pt column grows the card, so both sides are
+        // drawn in that column and must stay inside it.
+        let context = egui::Context::default();
+        crate::theme::install(&context);
+        crate::set_language(&context, crate::Lang::En);
+        let mut session = Session::with_directory(testkit::sample_project(), testkit::sample_catalog());
+        let panel = Id::new(2).expect("panel id");
+        let mut widths = Vec::new();
+        for with_material in [false, true] {
+            if with_material {
+                let request = PanelMaterialSet { panel, material: testkit::sample_material_id() };
+                session
+                    .dispatch(MATERIAL_SET_ID, &crate::command::json(&request).expect("parameters"))
+                    .expect("the record lands");
+            }
+            let mut width = 0.0;
+            let output = context.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(340.0, 1600.0))),
+                    ..Default::default()
+                },
+                |ui| {
+                    ui.set_max_width(300.0);
+                    let mut card = PanelCard::default();
+                    let _ = card.show(ui, &mut session, Some(panel), None, true);
+                    width = ui.min_rect().width();
+                },
+            );
+            output.drop_without_applying_deltas();
+            widths.push(width);
+        }
+        assert!(widths.iter().all(|width| *width <= 300.5), "no row grows the card past the column: {widths:?}");
+        assert_eq!(widths[0], widths[1], "the two sides draw the same width: {widths:?}");
     }
 
     #[test]
@@ -2322,40 +2348,24 @@ mod tests {
         let panel = Id::new(2).expect("panel id");
 
         let typed = drawn_texts(&context, &mut session, panel);
-        assert!(typed.iter().any(|text| text == "Plain 18 mm board"), "the board by thickness says so: {typed:?}");
         assert!(typed.iter().any(|text| text == "Material"), "the side that names a record is there");
         assert!(typed.iter().any(|text| text == "Thickness"), "and the side that types one");
         assert!(typed.iter().any(|text| text == "board name"), "the name field is offered, not a record");
+        assert!(
+            !typed.iter().any(|text| text == "Chipboard"),
+            "a board by thickness draws no record row at all: {typed:?}"
+        );
 
         let request = PanelMaterialSet { panel, material: testkit::sample_material_id() };
         session
             .dispatch(MATERIAL_SET_ID, &crate::command::json(&request).expect("parameters"))
             .expect("the record lands");
         let recorded = drawn_texts(&context, &mut session, panel);
-        assert!(
-            !recorded.iter().any(|text| text == "Plain 18 mm board"),
-            "a board cut from a record shows the record, not a sentence: {recorded:?}"
-        );
         assert!(recorded.iter().any(|text| text == "Chipboard"), "the record's name is the row: {recorded:?}");
         assert!(recorded.iter().any(|text| text == "18 mm"), "and its thickness is read out: {recorded:?}");
         assert!(
             !recorded.iter().any(|text| text == "board name"),
             "the name is the record's, not a field: {recorded:?}"
-        );
-    }
-
-    #[test]
-    fn the_board_sentence_is_translated_with_its_own_unit() {
-        let context = egui::Context::default();
-        crate::theme::install(&context);
-        let mut session = Session::with_directory(testkit::sample_project(), testkit::sample_catalog());
-        let panel = Id::new(2).expect("panel id");
-        let english = material_texts(&context, &mut session, panel, crate::Lang::En);
-        let russian = material_texts(&context, &mut session, panel, crate::Lang::Ru);
-        assert!(english.iter().any(|text| text == "Plain 18 mm board"), "{english:?}");
-        assert!(
-            russian.iter().any(|text| text == "Плита 18 мм"),
-            "the unit is the table's, not the number's: {russian:?}"
         );
     }
 

@@ -23,10 +23,11 @@ already says what happened; history before this file is `git log --oneline`.
 ### Added
 
 - A panel's thickness is authored directly as well as through a material: the card carries a
-  «Материал | Толщина» switch, a board written by thickness keeps its own name beside the number
-  («Плита 16 мм» until the maker names it), and choosing a catalogue record again returns the panel
-  to that record's thickness. One command writes the number and the name, so one undo takes the whole
-  change back, and the parts table prints the board's name where it printed a record (D8, ADR 0277).
+  «Материал | Толщина» switch, the thickness side has its own name and number fields and draws no
+  record row, and choosing a catalogue record again returns the panel to that record's thickness.
+  One command writes the number and the name, so one undo takes the whole change back, the two sides
+  draw the same width so switching moves no edge, and the parts table prints the board's name where
+  it printed a record (D8, ADR 0277).
 
 - A K3 project's boards now arrive with the edge banding the file glued to them: each band lands on
   the end its own strip covers (a shelf all four, an upright three, a door none), and each end wears
