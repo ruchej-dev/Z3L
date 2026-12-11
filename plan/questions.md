@@ -154,3 +154,14 @@ this file only when a task touches the question.
   record's order — 31 of 36 «Стойка» land right and 5 on code-12 boards. The unit header counter is
   per unit (162 distinct values on 162 boards) but does not order them as the list does, so it is
   ruled out. The `TElems` rows remain the fact that makes this exact.
+- The local orientation (U152): how far the frame reaches into the document's rules. The object move's
+  rule answers a world `MoveAxis` — the coordinate planes, virtual faces, the floor and the step — so
+  either it learns to resolve along a rotated direction (a change in `model`), or the local frame
+  governs the handles, the travel and the readout while the object move keeps its world axes. The
+  owner's answer decides whether U152 is one gesture or a rule change as well.
+- The local orientation (U152): confirm that the turn's rings follow the same switch, which amends
+  ADR 0027's world-aligned rings, and that a multi-selection's local frame is the anchor node's own
+  (the primary, as Blender's active object).
+- The local orientation (U152): where the switch lives and how it is reached. A header cell beside the
+  five mode cells has a width budget (the band already fills the narrowest window), and the free
+  letters of the key table beside `Q`/`W`/`E` are few — name the key, or accept a menu row alone.

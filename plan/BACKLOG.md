@@ -77,6 +77,33 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    project through the same path — and the five existing fixtures reproduce their recorded
    numbers unchanged.
   `files: crates/import/src/k3`
+- `[ ]` **U152** the gizmo answers in the object's own axes, and one switch chooses global or local
+  Why: The owner, 2026-12-11: as in Blender, the transform gizmo must answer in the object's
+   own axes. A cube turned by N degrees keeps world-aligned handles today, so a maker who wants
+   to slide it along its own face has no handle for that direction and no way to say which
+   frame they mean. ADR 0027 fixed the turn's rings to the world on purpose, and
+   model::MoveAxis is a world axis, so this is a decision to make rather than a bug.
+  Shape: One orientation value with two states, global and local, beside the five transform
+   modes the window already holds, and the gizmo draws and reads its three axes through it:
+   local is the world rotation of the selection's anchor — the node the gizmo stands on, which
+   is the primary of a multi-selection — so a turned body's handles lean with it, and the
+   turn's rings become its own axes (amending ADR 0027). The travel, the preview and the one
+   release read the same frame: a drag along a local axis proposes a world delta along that
+   axis, which commit_translation already converts per target. What has to be decided before
+   the first edit is how far the frame reaches into the document's rules: the move rule answers
+   a world MoveAxis (planes, faces, the floor, the 1 mm grid), so either it learns to resolve
+   along a rotated direction or the object move keeps its world axes while the local frame
+   governs only the free tools, and the owner's call picks which (plan/questions.md). The
+   exact-distance fields and the coordinate readout follow the same frame, so a gap is measured
+   along the axis the hand travels.
+  Done: With the switch on local, a cube turned 30° about Z draws its handles on its own axes
+   and a drag along one moves it along that axis while the document stays rigid; the rings turn
+   about the body's own axes; the switch is one value the window holds, drawn beside the mode
+   cells, reachable by a key and by the node menu, and remembered per workspace; a frame test
+   turns a cube, switches the orientation, drags one handle and asserts the world placement,
+   and the same with the global frame; the ADR records what the object move's rule does in the
+   local frame and ADR 0027 is amended; cargo xtask ci is green.
+  `files: app/src/gizmo_math.rs,app/src/translate_gizmo.rs,app/src/rotate_gizmo.rs,app/src/document.rs,app/src/header.rs,crates/model/src/project/move_query.rs,crates/ui/src/inventory.rs,crates/ui/src/transform.rs,app/src/frame_tests.rs,docs/decisions`
 
 ## Bugs
 - `[ ]` **X153** a long record name widens the panel card, and the section's height moves when the side flips
@@ -823,6 +850,32 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/ui/src/panel_card.rs,crates/text/src/messages.rs`
 
 ## Done
+
+- `[x]` **U151** a move and a turn land on the workspace's step, and Alt gives the exact hand
+  Why: The owner, 2026-12-11: a turn writes a fractional angle and a move lands on coordinates
+   nobody asked for, while the workspace should say what a hand lands on; both steps act on
+   every move and every turn, zero means no step, and a key has to give the exact hand back for
+   a precise place.
+  Shape: Settings › Snapping gains two rows, both beside the move grid and the tolerance: «Шаг
+   смещения» in millimetres and «Шаг угла поворота» in degrees, 0 meaning no step; they are the
+   workspace's, so they cost no undo entry. model::MoveSettings carries the step and the move
+   rule rounds the drag's delta to it, which is what the hard-wired 1 mm grid is today
+   (GRID_MM); the free move stops being unsnapped, because a step is what a hand lands on and
+   not a property of one tool. The turn keeps the hand's raw angle and quantises it for the
+   preview, the rule and the write, so the ring clicks in steps while a contact may still stop
+   it short; a panel's thickness is its own axis, so a stepped board still moves along it.
+   Holding Alt turns both steps off for the gesture — the modifier the drawing tools already
+   read to ignore the pointer's snaps — and the status bar says so while it is held. A number
+   typed or dragged in the inspector stays exact: the maker's own number is never snapped (ADR
+   0103, ADR 0146).
+  Done: With 1 mm and 1° set, a carried board lands on whole millimetres and a ring turn on
+   whole degrees; Alt held gives the same gesture in fractions, and the document stores what
+   the hand made; 0 in either row gives today's hand back for both tools; a frame test drives
+   each gesture with the steps on, with Alt held and with 0, and reads the document rather than
+   the field; a settings.json without the two keys loads with the defaults and a value outside
+   the range is clamped; the ADR (01xx amended, the step's own record with the 0-means-none
+   rule and Alt) is written and docs/decisions/README.md lists it; cargo xtask ci is green.
+  `files: crates/ui/src/settings.rs,crates/text/src/messages.rs,crates/model/src/project/move_query.rs,app/src/settings_store.rs,app/src/translate_gizmo.rs,app/src/rotate_gizmo.rs,app/src/document.rs,app/src/frame_tests.rs,docs/decisions` — `4456341`
 
 - `[x]` **U137** a carried piece keeps its numbers live and loses the two gap rows
   Why: The owner, 2026-12-11: moving a furniture panel puts two fields, lower gap and upper

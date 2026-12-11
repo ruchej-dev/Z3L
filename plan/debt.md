@@ -735,3 +735,7 @@ module size, layer arrows and duplicated knowledge, `[plan]` the plan tool and i
   per vertex, dedup by sorting instead of hashing, and the all-edges list derived only when that
   style is on; with a test that the two lists are unchanged for a cube, a sphere and a baked mesh
   (K18 filed it, `docs/performance.md` §4.1).
+- `[ui]` The two steps are lifted by holding Alt, and nothing on screen says so while a drag runs: the
+  Settings hints name it, and a maker at the model does not read Settings. A status-bar line for the
+  length of the gesture — the step in force and the key that lifts it — would say it where the hand
+  is, and would also show when Alt is already held (U151, ADR 0279).
