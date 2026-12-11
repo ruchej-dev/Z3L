@@ -59,6 +59,16 @@ the same change.
     `assets/README.md`, and means the action it draws; a live button without art is a finding
     (AGENTS.md §4.12).
 
+## H. Layout in every state
+
+25. A mode or a state switch changes controls in place: the same rows in the same order, one row
+    per fact, so neither the width nor the height of the surface moves between the states.
+26. No row exceeds its column, and a user string is truncated or wrapped instead of widening the
+    surface. The check uses the longest real value (a material's full name), never the fixture's
+    short one, and both sides of every mode.
+27. A row says one fact once: it does not repeat a value another row shows, it does not repeat the
+    section's caption, and it is not drawn empty.
+
 ## Eyes only
 
 These cannot be decided from code, a rectangle or a test. Name the check that was used:
@@ -67,6 +77,9 @@ These cannot be decided from code, a rectangle or a test. Name the check that wa
 - the light theme (a colour that passes on graphite can disappear on paper);
 - 55 %, 92 % and 100 % panel opacity with both panels folded and hidden;
 - 100 % and 200 % UI scale, and a long node name in a narrow panel;
+- both states of a mode over the same section, with the longest real value in it (a record named
+  `White melamine chipboard 18 mm`): does an edge, a row or the surface's height move when the
+  state flips;
 - the feel of a drag: does the object follow the pointer, does it overshoot, is the snap visible;
 - the icon at the size it is drawn: is the action clear at 16 px without its label.
 
