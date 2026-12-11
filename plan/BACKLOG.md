@@ -684,37 +684,50 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/ui/src/scrub.rs,crates/text/src/messages.rs,app/src/frame_tests.rs`
 - `[ ]` **U139** a panel's angles are read against its type, so a post is born at zero
   Why: The owner, 2026-12-11: a post is created with Y = -90 although every panel type should
-   read 0/0/0 at birth, and the angles the card shows are the document's quaternion, not what
-   the maker turned.
-  Shape: A panel is born in its type's stance (PanelType::rotation), so the stored quaternion
-   is not identity even when the maker turned nothing. The sheet keeps one quaternion; the card
-   shows the turn relative to the type's stance (angles of stored times stance inverse, a typed
-   angle writes stance times the typed one). The type is read from the node's class (10.10
-   upright, 10.11 horizontal, 10.12 back) and a node with no class keeps the absolute reading.
-   The world column, the gizmos and the document are untouched, so ADR 0082/0088 are not
-   reversed. The owner decides the wording: a relative reading is not the world orientation, so
-   one word on the card says which frame the numbers are in. If the owner instead wants the
-   stance stored beside the quaternion, that is a document field and a separate entry.
-  Done: A shelf, a post and a wall are created through the engine and each card reads 0/0/0;
-   typing 90 in Y turns a post about the product's own Y and the stored quaternion equals
-   stance times turn; undo restores both; a node whose class is not a panel type reads the
-   absolute angles; cargo xtask ci is green.
-  `files: crates/model/src/panel_type.rs,crates/ui/src/placement_card.rs,crates/model/src/class.rs,crates/engine/src/panel_cmds/panel.rs,app/src/frame_tests.rs`
+   read 0/0/0 at birth. The owner's second answer closes the reading: a panel is not a shelf
+   turned into a post — each type is built in its own plane, so the placement of a fresh part
+   stays identity and the angles are zero because nothing was turned. The document must say
+   which type a board is, rather than carrying the turn in a quaternion.
+  Shape: The owner's decision, 2026-12-11: a panel is built in its own plane, not a shelf
+   turned by a quaternion. The panel gains its type as document data (kind: PanelType), the
+   placement of a fresh part is identity for every type, and the type's stance is composed
+   where the panel-local frame becomes the product frame: the mesh and param evaluation, the
+   picking box, the bounds, the export and the render. Every machining coordinate, vertex and
+   edge id stays panel-local; only the frame between the part and the product comes from the
+   type. The creation paths (typed create, fill, points) stop writing the stance into the
+   placement. A schema bump follows: before 1.0 the old loader is deleted and old scene files
+   stop opening (ADR 0096), and the changelog names that line. The inspector then reads 0/0/0
+   for a fresh post because the placement is identity. The display-only alternative (angles
+   read relative to the stance, document untouched) is rejected by the owner.
+  Done: A shelf, a post and a wall created through each creation path (typed create, fill,
+   points) have an identity placement and read 0/0/0; the same board's world vertices, bounds,
+   machining and order-package rows are unchanged from the version that carried the turn in the
+   placement; a box picked in the viewport is the board; an old scene file is refused with the
+   schema sentence and the changelog carries that line; a test compares the world geometry of a
+   type built both ways; typing 90 in Y writes the placement quaternion directly and undo
+   restores it; cargo xtask ci is green.
+  `files: crates/model/src/panel_type.rs,crates/model/src/panel/mod.rs,crates/model/src/project/wire.rs,crates/model/src/project/panel_cmds.rs,crates/model/src/class.rs,crates/engine/src/panel_cmds/panel.rs,crates/param/src/lib.rs,crates/ui/src/placement_card.rs,app/src/frame_tests.rs,docs/decisions`
 - `[ ]` **U140** a panel end is named in the product's words, per panel type
   Why: The owner, 2026-12-11: the end-trim section and the naming of the ends in general are
    wrong — on a post the bottom trim is physically the rear and the right trim is physically
-   the top — and the same words are used by the band picker and the corner rows.
-  Shape: The four sides of a rectangular board are named in the product frame by the panel's
-   type: a shelf reads front, rear, left and right; a post reads front, rear, bottom and top; a
-   wall reads left, right, bottom and top. The mapping is one table in model::panel_type
-   (RectEdge to a Message), read by the trim rows, the band picker and the corner rows, so no
-   card invents a word; an unclassified panel keeps the local edge names. The owner confirms
-   the four words per type before the table is fixed, and a rectangular panel's type comes from
-   its class rather than from a new field.
-  Done: For each of the three types, a headless test draws the four trim rows and reads the
-   four words; a post's -Y edge reads rear and its +X edge reads top, which is the owner's
-   report; the band picker and the corner rows print the same words; an unclassified panel
-   still prints the local names; cargo xtask ci is green.
+   the top — and the same words are used by the band picker and the corner rows. The owner then
+   fixed the direction of the count: a shelf is read from above counter-clockwise from the
+   rear, a post from the left clockwise, a wall frontally counter-clockwise, and the words
+   follow the product frame and not the panel's local axes.
+  Shape: The four ends are named per type in the product frame, and the table is the owner's,
+   edge 1 to edge 4: a shelf reads rear, left, front, right; a post reads rear, top, front,
+   bottom; a wall reads right, top, left, bottom. The owner's cyclic instructions give exactly
+   these words: a shelf counter-clockwise from the rear, a post clockwise from the rear, a wall
+   counter-clockwise from the bottom. The mapping is one table in model::panel_type (RectEdge
+   to a Message) and the trim rows, the band picker and the corner rows read it, so no card
+   invents a word. A panel whose type is unknown keeps the local edge names until U139 gives
+   every panel a type. U139 lands first: a panel's type is document data there, and the class
+   code is only the fallback.
+  Done: For each of the three types a headless test draws the four trim rows and reads the four
+   words: a shelf rear/left/front/right, a post rear/top/front/bottom (the owner's report: edge
+   1 is the rear and edge 2 the top), a wall right/top/left/bottom; the band picker and the
+   corner rows print the same words; an unclassified panel still prints the local names; cargo
+   xtask ci is green.
   `files: crates/model/src/panel_type.rs,crates/model/src/panel/geometry.rs,crates/ui/src/panel_card.rs,crates/text/src/messages.rs,crates/model/src/class.rs`
 - `[ ]` **U141** the material is chosen in a browser window, not a combo box
   Why: The owner, 2026-12-11: the panel's material is a combo box and must be a button that
@@ -736,12 +749,18 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: app/src/main.rs,app/src/side_panels.rs,crates/ui/src,xtask/src/ui_rules.rs,crates/ui/src/inventory.rs,docs/decisions`
 - `[ ]` **U142** the interface calls the pivot what the shop calls it
   Why: The owner, 2026-12-11: the word пивот is not understood by a Russian-speaking maker and
-   must be replaced by a plain Russian term in every place the interface says it.
-  Shape: One term replaces Pivot in every Russian message: the pivot card, the rotate mode's
-   hover, the node menu, the tool hints and the guide. The owner picks it from точка вращения,
-   центр вращения or ось вращения; the English side keeps Pivot, which is the term in the ADRs
-   and the code. Only the message table and the guide change; docs/domain and the ADRs keep the
-   internal word.
+   must be replaced by a plain Russian term wherever it is still a real control. The owner also
+   questioned the concept itself: for a panel it is not a pivot but the origin, and U136
+   already removed that card, so the remaining term belongs to the authored manipulation point
+   of a container, an object, a camera and a light.
+  Shape: The owner, 2026-12-11, asked whether the program has a pivot at all: a panel does not
+   — its pivot is derived from the base corner and zero, and U136 stopped drawing that card, so
+   the word must not appear beside a panel's angles. A real authored pivot exists only for a
+   container, an object, a camera and a light: a manipulation point the maker places, separate
+   from the origin. That card keeps the concept and gets one plain Russian term in every
+   message; the owner still picks it from точка вращения, центр вращения or ось вращения, and
+   the default is точка вращения. The English side keeps Pivot, the ADRs keep the internal
+   word, and the guide says what the point is for. Only the message table and the guide change.
   Done: No user-facing Russian message carries пивот; a test over Message::ALL proves the table
    holds the chosen term and not the old word; the pivot card, the rotate hover, the node menu
    and the guide all read the term; cargo xtask ci is green.
@@ -763,6 +782,30 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/ui/src,crates/text/src/messages.rs,app/src/ui_shots.rs`
 
 ## Done
+
+- `[x]` **U144** the inspector reads like Blender's object tab: the name first, then Location and Rotation
+  Why: The owner, 2026-12-11, with Blender's Object tab as the bar: the name belongs at the
+   very top of the card, the coordinates must not carry a sentence saying what they are
+   relative to, and the Place at world zero button is not wanted. U136 already gave the card
+   one label column, a live name and no pivot caption; this is the reading order around it.
+  Shape: One ui::name_field::NameField owns the name of the selected node: a full-width text
+   box with no label, drawn by Editor::show_card before the placement card, written as it is
+   typed inside one edit scope (U136's rule), and an empty name refused when the field is left
+   with the document's name restored. The panel, container, object, camera and light cards stop
+   drawing their own name and drop the draft fields and rename plumbing; node.rename already
+   covers every kind, so no command is added. The placement card loses the parent sentence and
+   the world-zero button: two short group captions, Location and Rotation, each over its X/Y/Z
+   rows on the shared column. Place at world zero stays in the command registry and the node
+   menus; only the card's button goes. Blender is the quality bar, not a specification: the
+   group captions, the full-width field and the field-beside-label row are decomposed into our
+   own choice, and the card keeps our theme, units and one number column.
+  Done: A headless test selects a panel, an object, a container, a camera and a light and finds
+   the name field above the first Location row on each; typing writes node.rename before the
+   field is left and the run is one undo entry; an empty name is refused and the field shows
+   the document's name; the card draws Location and Rotation and neither the parent sentence
+   nor Place at world zero; the offscreen card matrix is looked at in both themes; cargo xtask
+   ci is green.
+  `files: crates/ui/src,app/src/ui_shots.rs,crates/text/src/messages.rs,app/src/frame_tests.rs` — `4002f00`
 
 - `[x]` **U136** the inspector fits a furniture panel: one column of numbers, a live name and no filler
   Why: The owner, 2026-12-11: the right panel is 226 pt and a furniture panel's card does not
