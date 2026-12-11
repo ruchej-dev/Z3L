@@ -26,6 +26,7 @@ use crate::draw::{DrawDraft, DrawIntent};
 use crate::instance_card::InstanceCard;
 use crate::light_card::LightCard;
 use crate::mesh_edit::MeshEdit;
+use crate::name_field::NameField;
 use crate::object_card::ObjectCard;
 use crate::panel_card::PanelCard;
 use crate::panel_points::PointsDraft;
@@ -118,6 +119,7 @@ pub struct Editor {
     /// records the wish here and the shell writes it once per frame (U113).
     mode_request: Option<crate::transform::TransformMode>,
     toolbars: toolbars::Toolbars,
+    name_field: NameField,
     card: PanelCard,
     container_card: ContainerCard,
     object_card: ObjectCard,

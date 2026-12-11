@@ -3,17 +3,17 @@
 //! The card renders session state and turns edits into engine commands. Text fields commit on Enter,
 //! on losing focus or through an explicit button; combo boxes and checkboxes dispatch immediately.
 
-use egui::{ComboBox, RichText, TextEdit, Ui};
+use egui::{ComboBox, RichText, Ui};
 use engine::node_cmds::NODE_MATERIAL_SET_ID;
 use engine::panel_cmds::{
     BEVEL_CLEAR_ID, BEVEL_SET_ID, BOW_CLEAR_ID, BOW_SET_ID, CORNER_BANDING_CLEAR_ID, CORNER_BANDING_SET_ID,
     CORNER_CLEAR_ID, CORNER_SET_ID, EDGE_BANDING_CLEAR_ID, EDGE_BANDING_SET_ID, MATERIAL_SET_ID, OUTLINE_CONTOUR_ID,
-    RENAME_ID, RESIZE_ID, RING_BANDING_CLEAR_ID, RING_BANDING_SET_ID, TRIM_SET_ID,
+    RESIZE_ID, RING_BANDING_CLEAR_ID, RING_BANDING_SET_ID, TRIM_SET_ID,
 };
 use engine::{
     Dimension, EditScope, NodeMaterialSet, NodeRules, PanelBevelClear, PanelBevelSet, PanelBowClear, PanelBowSet,
     PanelCornerBandingClear, PanelCornerBandingSet, PanelCornerClear, PanelCornerSet, PanelDiagnostic,
-    PanelEdgeBandingClear, PanelEdgeBandingSet, PanelMaterialSet, PanelOutlineToContour, PanelRename, PanelResize,
+    PanelEdgeBandingClear, PanelEdgeBandingSet, PanelMaterialSet, PanelOutlineToContour, PanelResize,
     PanelRingBandingClear, PanelRingBandingSet, PanelTrimSet, Session,
 };
 use model::{
@@ -54,10 +54,6 @@ pub(crate) struct PanelCard {
 #[derive(Clone, Debug)]
 struct Draft {
     panel: Id,
-    /// The name the document held when the draft last agreed with it: a change made elsewhere —
-    /// undo, the tree — re-reads the field instead of letting stale text win (U136).
-    base: String,
-    name: String,
     length: f64,
     width: f64,
 }
@@ -65,26 +61,13 @@ struct Draft {
 impl Draft {
     fn from_panel(panel: &Panel) -> Self {
         let nominal = panel.nominal_size();
-        Self {
-            panel: panel.id(),
-            base: panel.name().to_owned(),
-            name: panel.name().to_owned(),
-            length: nominal.length().millimetres_f64(),
-            width: nominal.width().millimetres_f64(),
-        }
+        Self { panel: panel.id(), length: nominal.length().millimetres_f64(), width: nominal.width().millimetres_f64() }
     }
 }
 
 /// One command the card wants to dispatch after the immutable UI borrow ends.
 #[derive(Clone, Debug)]
 enum Action {
-    Rename {
-        panel: Id,
-        name: String,
-        /// The edit the typing run belongs to, so a name written keystroke by keystroke is one
-        /// undo entry.
-        scope: EditScope,
-    },
     Resize {
         panel: Id,
         nominal_size: PanelNominalSize,
@@ -252,9 +235,7 @@ impl PanelCard {
             return PanelAction::None;
         };
 
-        if self.draft.as_ref().is_none_or(|draft| {
-            draft.panel != panel_id || session.project().panel(panel_id).is_none_or(|panel| panel.name() != draft.base)
-        }) {
+        if self.draft.as_ref().is_none_or(|draft| draft.panel != panel_id) {
             self.error = None;
             self.draft = session.project().panel(panel_id).map(Draft::from_panel);
         }
@@ -281,45 +262,6 @@ impl PanelCard {
         let thickness = session
             .panel_geometry(panel_id)
             .map_or_else(|_| panel.last_known_thickness(), |geometry| geometry.thickness());
-        ui.separator();
-        // The name is the card's head, not a folded section: a maker reads and writes it before any
-        // number, and it is written as it is typed (U136). `base` is what the document holds, so a
-        // trailing space does not re-read the field and an undo does.
-        let name_id = ui.make_persistent_id(("panel_name", panel_id.get()));
-        let mut name_scope = ui.data(|data| data.get_temp::<EditScope>(name_id));
-        let mut name_error = None;
-        labeled(ui, Message::SectionName.text(lang), |ui| {
-            let width = ui.available_width().max(64.0);
-            let response = ui.add(TextEdit::singleline(&mut draft.name).desired_width(width));
-            if response.gained_focus() {
-                if name_scope.is_none() {
-                    name_scope = Some(fresh);
-                    ui.data_mut(|data| data.insert_temp(name_id, fresh));
-                }
-                // Typing replaces the name the way a number field replaces its number.
-                scrub::select_all(ui, response.id, &draft.name);
-            }
-            if response.changed() {
-                let name = draft.name.trim();
-                if !name.is_empty()
-                    && name != panel.name()
-                    && let Some(scope) = name_scope
-                {
-                    draft.base = name.to_owned();
-                    actions.push(Action::Rename { panel: panel_id, name: name.to_owned(), scope });
-                }
-            }
-            if response.lost_focus() {
-                ui.data_mut(|data| data.remove::<EditScope>(name_id));
-                if draft.name.trim().is_empty() {
-                    name_error = Some(Message::PanelNameEmpty.text(lang).to_owned());
-                }
-            }
-        });
-        if let Some(error) = name_error {
-            errors.push(error);
-        }
-
         section(ui, "panel.dimensions", Message::SectionDimensions.text(lang), true, |ui| {
             if panel.is_contour() {
                 ui.label(Message::PanelContourSetsSize.text(lang));
@@ -860,10 +802,6 @@ fn show_resolved(ui: &mut Ui, session: &Session, panel_id: Id) {
 
 fn run_action(session: &mut Session, action: &Action) -> Result<(), String> {
     match action {
-        Action::Rename { panel, name, scope } => {
-            let params = json(&PanelRename { panel: *panel, name: name.clone() })?;
-            dispatch_in(session, *scope, RENAME_ID, &params)
-        }
         Action::Resize { panel, nominal_size, scope } => {
             let params = json(&PanelResize { panel: *panel, nominal_size: *nominal_size })?;
             dispatch_in(session, *scope, RESIZE_ID, &params)
@@ -1555,11 +1493,6 @@ mod tests {
         let mut session = Session::with_directory(testkit::sample_project(), testkit::sample_catalog());
         let panel_id = Id::new(2).expect("panel id");
 
-        let scope = session.edit_scope();
-        run_action(&mut session, &Action::Rename { panel: panel_id, name: "Renamed".to_owned(), scope })
-            .expect("rename");
-        assert_eq!(session.project().panel(panel_id).expect("panel").name(), "Renamed");
-
         let material = testkit::sample_material_id();
         run_action(&mut session, &Action::SetMaterial { panel: panel_id, material }).expect("set material");
         assert_eq!(session.project().panel(panel_id).expect("panel").material(), Some(material));
@@ -2089,51 +2022,6 @@ mod tests {
         let actions =
             typed_corner_field(CornerFeatureKind::Radius { radius: mm(20) }, 2, "12", vec![key_event(egui::Key::Tab)]);
         assert_corner_feature(&actions, CornerFeatureKind::Radius { radius: mm(12) });
-    }
-
-    /// Draws the panel card for one frame with `events`, so a test can type into its name field.
-    fn name_frame(context: &egui::Context, card: &mut PanelCard, session: &mut Session, events: Vec<egui::Event>) {
-        let panel = Id::new(2).expect("panel id");
-        let mut output = context.run_ui(
-            egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 1600.0))),
-                events,
-                ..Default::default()
-            },
-            |ui| {
-                let _ = card.show(ui, session, Some(panel), None, true);
-            },
-        );
-        output.textures_delta.clear();
-    }
-
-    #[test]
-    fn a_typed_name_is_written_before_the_field_is_left_and_is_one_undo_entry() {
-        // U136: the owner asked for the name to change as it is typed, without a Rename button, and
-        // a typing run is one gesture, so undo takes the whole run back.
-        let mut session = Session::with_directory(testkit::sample_project(), testkit::sample_catalog());
-        let panel = Id::new(2).expect("panel id");
-        let original = session.project().panel(panel).expect("panel").name().to_owned();
-        let mut card = PanelCard::default();
-        let context = egui::Context::default();
-        crate::theme::install(&context);
-        crate::set_language(&context, crate::Lang::En);
-
-        name_frame(&context, &mut card, &mut session, Vec::new());
-        name_frame(&context, &mut card, &mut session, vec![key_event(egui::Key::Tab)]);
-        name_frame(&context, &mut card, &mut session, Vec::new());
-        name_frame(&context, &mut card, &mut session, vec![egui::Event::Text("Desk".to_owned())]);
-        assert_eq!(
-            session.project().panel(panel).expect("panel").name(),
-            "Desk",
-            "the name is written while the field still has the focus"
-        );
-        name_frame(&context, &mut card, &mut session, vec![egui::Event::Text(" top".to_owned())]);
-        assert_eq!(session.project().panel(panel).expect("panel").name(), "Desk top");
-        assert!(session.can_undo());
-        session.undo().expect("undo the typing run");
-        assert_eq!(session.project().panel(panel).expect("panel").name(), original);
-        assert!(!session.can_undo(), "a typing run is one undo entry");
     }
 
     #[test]

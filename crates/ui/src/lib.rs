@@ -44,6 +44,7 @@ mod material_slot;
 pub mod material_window;
 mod measure;
 mod mesh_edit;
+mod name_field;
 mod node_actions;
 mod object_card;
 mod palette;

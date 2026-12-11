@@ -80,6 +80,9 @@ impl Editor {
             ui.label(Message::SelectNodeInTree.text(crate::language(ui.ctx())));
             return outcome;
         };
+        // The name is the card's first row for every kind, above the transform (U144).
+        self.name_field.show(ui, session, primary);
+        ui.separator();
         if session.project().parent_of(primary).is_some() {
             self.placement_card.show(ui, session, primary);
             self.pivot_card.show(ui, session, primary);
@@ -442,6 +445,66 @@ mod tests {
                 output.drop_without_applying_deltas();
             }
             assert!(width <= 300.5, "the card of {id:?} draws {width} pt wide");
+        }
+    }
+
+    #[test]
+    fn the_name_is_the_first_row_above_location_on_every_card() {
+        // U144, after Blender's object tab: the name field is the first row of the card for every
+        // kind, the coordinates follow under Location and Rotation, and the frame sentence and the
+        // world-zero button are gone.
+        use engine::scene_cmds::{CAMERA_CREATE_ID, LIGHT_CREATE_ID};
+        use engine::{CameraCreate, LightCreate};
+        use model::{CameraProjection, LightKind, LightSize};
+
+        let (mut session, panel, cube, product) = three_kinds();
+        let root = session.project().root().id();
+        let camera = session
+            .dispatch(
+                CAMERA_CREATE_ID,
+                &json(&CameraCreate {
+                    parent: root,
+                    name: "Lens".to_owned(),
+                    placement: Placement::IDENTITY,
+                    projection: CameraProjection::DEFAULT,
+                })
+                .expect("camera parameters"),
+            )
+            .expect("a camera")
+            .created_id()
+            .expect("the camera's id");
+        let light = session
+            .dispatch(
+                LIGHT_CREATE_ID,
+                &json(&LightCreate {
+                    parent: root,
+                    name: "Key".to_owned(),
+                    placement: Placement::IDENTITY,
+                    kind: LightKind::Sun,
+                    color: [1.0, 1.0, 1.0],
+                    intensity: 1.0,
+                    size: LightSize::DEFAULT,
+                })
+                .expect("light parameters"),
+            )
+            .expect("a light")
+            .created_id()
+            .expect("the light's id");
+
+        let mut editor = Editor::new();
+        for id in [panel, cube, product, camera, light] {
+            let name = session.project().node(id).expect("node").name().to_owned();
+            let texts = inspector_texts(&mut editor, &mut session, id);
+            let name_at =
+                texts.iter().position(|text| *text == name).unwrap_or_else(|| panic!("{id:?}: no name row: {texts:?}"));
+            let location_at = texts
+                .iter()
+                .position(|text| text == "Location")
+                .unwrap_or_else(|| panic!("{id:?}: no Location row: {texts:?}"));
+            assert!(name_at < location_at, "{id:?}: the name comes before Location: {texts:?}");
+            assert!(drew(&texts, "Rotation"), "{id:?}: and before Rotation: {texts:?}");
+            assert!(!drew(&texts, "Place at world zero"), "{id:?}: the button is gone: {texts:?}");
+            assert!(!drew(&texts, "Origin (local"), "{id:?}: no frame sentence: {texts:?}");
         }
     }
 

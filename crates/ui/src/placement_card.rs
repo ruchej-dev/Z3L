@@ -15,13 +15,12 @@
 use std::ops::RangeInclusive;
 
 use egui::{RichText, Ui};
-use engine::node_cmds::{NODE_PLACEMENT_SET_ID, NODE_PLACEMENT_WORLD_ZERO_ID};
-use engine::{EditScope, NodePlacementSet, NodePlacementWorldZero, Session};
-use model::{EulerAngles, Id, Placement};
+use engine::node_cmds::NODE_PLACEMENT_SET_ID;
+use engine::{EditScope, NodePlacementSet, Session};
+use model::{Id, Placement};
 use text::{Lang, Message};
-use units::Length;
 
-use crate::command::{dispatch, json};
+use crate::command::json;
 use crate::form::labeled;
 use crate::scrub::{self, CommitPolicy, Parse, Scrub};
 use crate::theme;
@@ -161,24 +160,13 @@ impl PlacementCard {
             self.draft = Draft::new(node, current);
         }
 
-        let parent_name = session
-            .project()
-            .parent_of(node)
-            .and_then(|parent| session.project().container(parent))
-            .map(|container| container.name().to_owned());
         let lang = crate::language(ui.ctx());
-        let origin_title = match parent_name {
-            Some(name) => Message::OriginLocalTo.with(lang, [name]),
-            None => Message::OriginLocalToParent.text(lang).to_owned(),
-        };
 
         let Some(draft) = self.draft.as_mut() else {
             ui.colored_label(theme::danger(ui), Message::OriginOutOfRange.text(crate::language(ui.ctx())));
             return;
         };
 
-        let can_zero = draft.base.translation_lengths().is_some_and(|translation| translation != [Length::ZERO; 3]);
-        let mut zero = false;
         let mut edits: Vec<(Axis, f64, EditScope)> = Vec::new();
         let mut cancelled: Vec<EditScope> = Vec::new();
         let mut refused: Option<Message> = None;
@@ -188,7 +176,7 @@ impl PlacementCard {
         // headers (U136).
         // The rows sit one step in, where every section body puts its own rows, so the whole card
         // shares one number column (U136).
-        ui.label(RichText::new(origin_title).strong());
+        ui.label(RichText::new(Message::Location.text(lang)).strong());
         ui.indent(("placement.origin", node.get()), |ui| {
             for axis in Axis::TRANSLATION {
                 labeled(ui, axis.label(), |ui| {
@@ -202,15 +190,9 @@ impl PlacementCard {
                     cancelled.extend(outcome.cancelled);
                 });
             }
-            ui.add_space(theme::STEP);
-            ui.add_enabled_ui(can_zero, |ui| {
-                if ui.button(Message::CmdPlaceAtWorldZero.text(lang)).clicked() {
-                    zero = true;
-                }
-            });
         });
         ui.add_space(theme::STEP);
-        ui.label(RichText::new(Message::RotationWithOrder.with(lang, [EulerAngles::ORDER_LABEL])).strong());
+        ui.label(RichText::new(Message::Rotation.text(lang)).strong());
         ui.indent(("placement.rotation", node.get()), |ui| {
             for axis in Axis::ROTATION {
                 labeled(ui, axis.label(), |ui| {
@@ -233,18 +215,6 @@ impl PlacementCard {
             session.cancel_edit(scope);
         }
 
-        if zero {
-            match apply_world_zero(session, node, lang) {
-                Ok(()) => {
-                    self.error = None;
-                    self.draft = None;
-                }
-                Err(error) => self.error = Some(error),
-            }
-            ui.ctx().request_repaint();
-            return;
-        }
-
         if let Some(error) = &self.error {
             ui.colored_label(theme::danger(ui), error);
         }
@@ -264,10 +234,12 @@ impl PlacementCard {
 
 /// Draws one axis field and hands back what it reported.
 fn draw_axis(ui: &mut Ui, axis: Axis, value: &mut f64, fresh: EditScope) -> crate::scrub::FieldOutcome {
+    let width = (ui.available_width() - 28.0).max(76.0);
     Scrub::new(value)
         .speed(0.5)
         .range(axis.range())
         .decimals(3)
+        .width(width)
         .unit(axis.unit())
         .parse(axis.parse())
         .policy(CommitPolicy::Live)
@@ -326,21 +298,14 @@ fn apply_axis(
     session.dispatch_in(scope, NODE_PLACEMENT_SET_ID, &params).map(|_| ()).map_err(|error| error.to_string())
 }
 
-/// Clears the parent-frame translation through `node.placement.world_zero`, keeping the rotation.
-fn apply_world_zero(session: &mut Session, node: Id, lang: Lang) -> Result<(), String> {
-    if session.project().node(node).is_none() {
-        return Err(Message::NodeNotInScene.with(lang, [node]));
-    }
-    let params = json(&NodePlacementWorldZero { node })?;
-    dispatch(session, NODE_PLACEMENT_WORLD_ZERO_ID, &params).map(|_| ())
-}
-
 #[cfg(test)]
 mod tests {
     #![allow(clippy::expect_used)]
 
     use testkit::{sample_catalog, sample_project};
-    use units::Degrees;
+    use units::{Degrees, Length};
+
+    use crate::command::dispatch;
 
     use super::*;
 
@@ -483,33 +448,6 @@ mod tests {
         let after = session.project().panel(panel).expect("panel").placement();
         assert_eq!(after.rotation(), placement.rotation());
         assert_eq!(after.translation_lengths(), Some([Length::from_micrometres(10_000), Length::ZERO, Length::ZERO]));
-    }
-
-    #[test]
-    fn zeroing_clears_the_translation_and_keeps_the_rotation_as_one_undo_step() {
-        let mut project = sample_project();
-        let panel = Id::new(2).expect("panel id");
-        let half = std::f64::consts::FRAC_PI_4;
-        let start: Placement = serde_json::from_value(serde_json::json!({
-            "translation": [10.0, -2.5, 3.0],
-            "rotation": [0.0, 0.0, half.sin(), half.cos()]
-        }))
-        .expect("turned placement");
-        project.set_node_placement(panel, start).expect("place the panel");
-        let mut session = Session::with_directory(project, sample_catalog());
-
-        apply_world_zero(&mut session, panel, Lang::En).expect("zero the translation");
-
-        let after = session.project().panel(panel).expect("panel").placement();
-        assert_eq!(after.translation_lengths(), Some([Length::ZERO; 3]));
-        assert_eq!(after.rotation(), start.rotation());
-
-        session.undo().expect("undo world zero");
-        assert_eq!(session.project().panel(panel).expect("panel").placement(), start);
-        assert!(!session.can_undo(), "world zero must be exactly one undo entry");
-
-        let error = apply_world_zero(&mut session, Id::new(999).expect("id"), Lang::En).expect_err("missing node");
-        assert!(error.contains("not in the scene"), "error was {error}");
     }
 
     #[test]

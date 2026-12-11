@@ -28,14 +28,14 @@
 use core::ops::RangeInclusive;
 
 use egui::{RichText, TextEdit, Ui};
-use engine::node_cmds::{NODE_MATERIAL_SET_ID, NODE_RENAME_ID};
+use engine::node_cmds::NODE_MATERIAL_SET_ID;
 use engine::object_cmds::{
     OBJECT_BOOLEAN_REMOVE_ID, OBJECT_COLLAPSE_ID, OBJECT_CONTOUR_REPLACE_ID, OBJECT_EXTRUDE_HEIGHT_SET_ID,
     OBJECT_PATH_REPLACE_ID, OBJECT_PRIMITIVE_REPLACE_ID, OBJECT_TOOL_SET_ID,
 };
 use engine::{
-    EditScope, NodeMaterialSet, NodeRename, ObjectBooleanRemove, ObjectCollapse, ObjectContourReplace,
-    ObjectExtrudeHeightSet, ObjectPathReplace, ObjectPrimitiveReplace, ObjectToolSet, Session,
+    EditScope, NodeMaterialSet, ObjectBooleanRemove, ObjectCollapse, ObjectContourReplace, ObjectExtrudeHeightSet,
+    ObjectPathReplace, ObjectPrimitiveReplace, ObjectToolSet, Session,
 };
 use model::{
     Contour, ContourEditError, ContourSegment, ContourSegmentId, Geometry, Id, MAX_BANDS, MAX_POLYGON_SIDES,
@@ -70,19 +70,14 @@ const MAX_LISTED_VERTICES: usize = 12;
 /// Persistent state of the object card.
 #[derive(Debug, Default)]
 pub(crate) struct ObjectCard {
-    draft: Option<Draft>,
     contour_draft: Option<ContourDraft>,
     primitive_draft: Option<PrimitiveDraft>,
     figure_draft: Option<FigureDraft>,
     height_draft: Option<HeightDraft>,
     confirm_collapse: bool,
     error: Option<String>,
-}
-
-#[derive(Clone, Debug)]
-struct Draft {
-    object: Id,
-    name: String,
+    /// The object whose per-selection resets last ran, so a new selection starts clean.
+    draft_object: Option<Id>,
 }
 
 /// Text being edited and the contour it was read from.
@@ -355,7 +350,6 @@ fn figure_error(error: ContourEditError, lang: Lang) -> String {
 /// What the card reports about one object, owned so no document borrow outlives the frame.
 #[derive(Clone, Debug, PartialEq)]
 struct ObjectSummary {
-    name: String,
     kind: Message,
     is_mesh: bool,
     vertices: usize,
@@ -371,7 +365,6 @@ fn object_summary(project: &Project, id: Id) -> Option<ObjectSummary> {
     let object = project.object(id)?;
     match object.geometry() {
         Geometry::Mesh(mesh) => Some(ObjectSummary {
-            name: object.name().to_owned(),
             kind: Message::PrimitiveBadgeMesh,
             is_mesh: true,
             vertices: mesh.as_mesh().positions().len(),
@@ -382,7 +375,6 @@ fn object_summary(project: &Project, id: Id) -> Option<ObjectSummary> {
             primitive: None,
         }),
         Geometry::Primitive(primitive) => Some(ObjectSummary {
-            name: object.name().to_owned(),
             kind: Message::PrimitiveBadgePrimitive,
             is_mesh: false,
             vertices: primitive.vertex_count(),
@@ -393,7 +385,6 @@ fn object_summary(project: &Project, id: Id) -> Option<ObjectSummary> {
             primitive: Some(primitive.base()),
         }),
         Geometry::Constructive(constructive) => Some(ObjectSummary {
-            name: object.name().to_owned(),
             kind: Message::PrimitiveBadgeConstructive,
             is_mesh: false,
             vertices: 0,
@@ -404,7 +395,6 @@ fn object_summary(project: &Project, id: Id) -> Option<ObjectSummary> {
             primitive: None,
         }),
         Geometry::Path(path) => Some(ObjectSummary {
-            name: object.name().to_owned(),
             kind: Message::PrimitiveBadgePath,
             is_mesh: false,
             vertices: 0,
@@ -417,7 +407,6 @@ fn object_summary(project: &Project, id: Id) -> Option<ObjectSummary> {
         // A set has no single ring to reshape and no solid to measure: it is the drawing a contour
         // boolean left, and the card names it rather than inventing a shape (G3).
         Geometry::Contours(_) => Some(ObjectSummary {
-            name: object.name().to_owned(),
             kind: Message::PrimitiveBadgeContours,
             is_mesh: false,
             vertices: 0,
@@ -513,7 +502,6 @@ impl ObjectCard {
     ) -> ObjectAction {
         let lang = crate::language(ui.ctx());
         let Some(summary) = object_summary(session.project(), object_id) else {
-            self.draft = None;
             self.contour_draft = None;
             self.confirm_collapse = false;
             self.error = None;
@@ -522,13 +510,13 @@ impl ObjectCard {
         };
         // One token per frame for the number fields: the edit that takes it is one undo entry.
         let fresh = session.edit_scope();
-        if self.draft.as_ref().is_none_or(|draft| draft.object != object_id) {
+        if self.draft_object != Some(object_id) {
             self.error = None;
             self.confirm_collapse = false;
             self.contour_draft = None;
             self.primitive_draft = None;
             self.figure_draft = None;
-            self.draft = Some(Draft { object: object_id, name: summary.name.clone() });
+            self.draft_object = Some(object_id);
         }
         // A question about one object is void as soon as the selection is no longer that one.
         if !single_selection {
@@ -558,7 +546,7 @@ impl ObjectCard {
         // this kind of geometry can be edited by, one row of actions, and the detail of a mode that
         // runs (ADR 0116). No block carries a header: the card is short enough that a fold only
         // hides the fields a person came for.
-        let (rename, name_error) = self.head(ui, &summary, single_selection);
+        Self::head(ui, &summary, single_selection);
         // The record every surface of the body wears stands between the head and the numbers: the
         // catalogue material is the panel card's row, this one is the render's, and assigning it is
         // one command and one undo entry (ADR 0245, U129).
@@ -597,20 +585,6 @@ impl ObjectCard {
             .chain(height_report.cancelled.iter())
         {
             session.cancel_edit(*scope);
-        }
-        if let Some(error) = name_error {
-            self.error = Some(error);
-        }
-        if let Some(new_name) = rename {
-            match rename_object(session, object_id, new_name) {
-                Ok(()) => {
-                    self.error = None;
-                    self.draft = None;
-                }
-                Err(error) => self.error = Some(error),
-            }
-            ui.ctx().request_repaint();
-            return action;
         }
         if let Some(result) = figure_result {
             match result.and_then(|path| replace_path(session, object_id, path, figure_report.scope)) {
@@ -713,47 +687,14 @@ impl ObjectCard {
     ///
     /// The badge, one measure line and one sentence say what the node is in three rows, which is
     /// what a header over the same facts cost on its own (ADR 0116).
-    fn head(
-        &mut self,
-        ui: &mut Ui,
-        summary: &ObjectSummary,
-        single_selection: bool,
-    ) -> (Option<String>, Option<String>) {
+    fn head(ui: &mut Ui, summary: &ObjectSummary, single_selection: bool) {
         let lang = crate::language(ui.ctx());
-        let (rename, name_error) = self.name_row(ui, summary);
+        ui.label(RichText::new(summary.kind.text(lang)).strong());
         ui.label(RichText::new(measure_line(summary, lang)).color(theme::text_dim(ui)));
         ui.label(RichText::new(source_truth(summary).text(lang)).color(theme::text_dim(ui)));
         if !single_selection {
             ui.label(Message::ObjectSelectSingle.text(lang));
         }
-        (rename, name_error)
-    }
-
-    /// Draws the kind badge and the name field; returns the name to commit and why one was refused.
-    ///
-    /// The box commits on leaving it, which is the policy every number in the card already has: one
-    /// value, one commit, and no second button to press for the same edit (ADR 0092).
-    fn name_row(&mut self, ui: &mut Ui, summary: &ObjectSummary) -> (Option<String>, Option<String>) {
-        let lang = crate::language(ui.ctx());
-        let Some(draft) = self.draft.as_mut() else {
-            return (None, None);
-        };
-        let mut rename = None;
-        let mut name_error = None;
-        ui.horizontal(|ui| {
-            ui.label(RichText::new(summary.kind.text(lang)).strong());
-            let width = (ui.available_width() - theme::STEP).max(64.0);
-            let response = ui.add(TextEdit::singleline(&mut draft.name).desired_width(width));
-            if response.lost_focus() {
-                let trimmed = draft.name.trim();
-                if trimmed.is_empty() {
-                    name_error = Some(Message::ObjectNameEmpty.text(lang).to_owned());
-                } else if trimmed != summary.name {
-                    rename = Some(trimmed.to_owned());
-                }
-            }
-        });
-        (rename, name_error)
     }
 
     /// Keeps the figure draft in step with the path the document holds.
@@ -1331,11 +1272,6 @@ fn contour_from_text(text: &str, lang: Lang) -> Result<Contour, String> {
     Contour::from_polygon(points).map_err(|error| Message::FigureRefused.with(lang, [error.to_string()]))
 }
 
-fn rename_object(session: &mut Session, node: Id, name: String) -> Result<(), String> {
-    let params = json(&NodeRename { node, name })?;
-    dispatch(session, NODE_RENAME_ID, &params).map(|_| ())
-}
-
 fn replace_contour(session: &mut Session, object: Id, contour: Contour) -> Result<(), String> {
     let params = json(&ObjectContourReplace { object, path: contour.into() })?;
     dispatch(session, OBJECT_CONTOUR_REPLACE_ID, &params).map(|_| ())
@@ -1452,7 +1388,6 @@ mod tests {
         assert_eq!(summary.kind, Message::PrimitiveBadgeMesh);
         assert_eq!(summary.vertices, 8);
         assert_eq!(summary.faces, 6);
-        assert_eq!(summary.name, "Cube");
         assert_eq!(summary.contour, None);
         assert!(!offers_contour_edit(&summary), "a baked mesh has no contour or chain to reshape");
     }
@@ -1690,16 +1625,6 @@ mod tests {
         assert!(!contour.is_line_only());
         assert_eq!(contour_corners(&contour), None, "corners cannot describe the arc");
         assert_eq!(format_contour(&contour), "", "the text editor has nothing to show");
-    }
-
-    #[test]
-    fn renaming_an_object_dispatches_through_the_engine() {
-        let (project, id) = object_project();
-        let mut session = Session::with_directory(project, sample_catalog());
-        rename_object(&mut session, id, "Bracket".to_owned()).expect("rename");
-        assert_eq!(session.project().object(id).expect("object").name(), "Bracket");
-        session.undo().expect("undo");
-        assert_eq!(session.project().object(id).expect("object").name(), "Cube");
     }
 
     #[test]

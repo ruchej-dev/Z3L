@@ -9,31 +9,18 @@
 //! here and disarmed from here, so the chip that named it in the status bar is gone and the state
 //! belongs to the card of the node it acts on (U115, ADR 0056).
 
-use egui::{RichText, TextEdit, Ui};
-use engine::node_cmds::NODE_RENAME_ID;
-use engine::{EditScope, NodeRename, Session};
+use egui::{RichText, Ui};
+use engine::Session;
 use model::{Id, Project};
 use text::Message;
 
-use crate::command::{dispatch_in, json};
-use crate::form::labeled;
 use crate::section::section;
 use crate::theme;
 
 /// Persistent state of the container card.
 #[derive(Debug, Default)]
 pub(crate) struct ContainerCard {
-    draft: Option<Draft>,
     error: Option<String>,
-}
-
-#[derive(Clone, Debug)]
-struct Draft {
-    container: Id,
-    /// The name the document held when the draft last agreed with it, so a change made elsewhere
-    /// re-reads the field and a trailing space does not (U136).
-    base: String,
-    name: String,
 }
 
 /// What the container card asks the editor to do beyond the edits it dispatches itself.
@@ -93,61 +80,13 @@ impl ContainerCard {
         armed: bool,
     ) -> ContainerAction {
         let Some((kind, name, children)) = container_summary(session.project(), container_id) else {
-            self.draft = None;
             self.error = None;
             ui.label(Message::SelectNodeInTree.text(crate::language(ui.ctx())));
             return ContainerAction::None;
         };
         let name = name.to_owned();
-        if self.draft.as_ref().is_none_or(|draft| draft.container != container_id || draft.base != name) {
-            self.error = None;
-            self.draft = Some(Draft { container: container_id, base: name.clone(), name: name.clone() });
-        }
         let is_root = container_id == session.project().root().id();
-        let Some(draft) = self.draft.as_mut() else {
-            return ContainerAction::None;
-        };
-
-        let fresh = session.edit_scope();
-        let name_id = ui.make_persistent_id(("container_name", container_id.get()));
-        let mut name_scope = ui.data(|data| data.get_temp::<EditScope>(name_id));
         let mut action = ContainerAction::None;
-        let mut rename = None;
-        let mut name_error = None;
-        ui.separator();
-        // The name is written as it is typed, one undo entry per typing run: no second button for
-        // an edit the field already owns (U136).
-        labeled(ui, Message::SectionName.text(crate::language(ui.ctx())), |ui| {
-            let width = ui.available_width().max(64.0);
-            let response = ui.add(TextEdit::singleline(&mut draft.name).desired_width(width));
-            if response.gained_focus() {
-                if name_scope.is_none() {
-                    name_scope = Some(fresh);
-                    ui.data_mut(|data| data.insert_temp(name_id, fresh));
-                }
-                crate::scrub::select_all(ui, response.id, &draft.name);
-            }
-            if response.changed()
-                && let Some(scope) = name_scope
-            {
-                let trimmed = draft.name.trim();
-                if !trimmed.is_empty() && trimmed != name {
-                    draft.base = trimmed.to_owned();
-                    rename = Some((trimmed.to_owned(), scope));
-                }
-            }
-            if response.lost_focus() {
-                ui.data_mut(|data| data.remove::<EditScope>(name_id));
-                if draft.name.trim().is_empty() {
-                    name_error = Some(
-                        Message::NameMustNotBeEmpty
-                            .with(crate::language(ui.ctx()), [kind.label().text(crate::language(ui.ctx()))]),
-                    );
-                }
-            }
-        });
-
-        ui.separator();
         let lang = crate::language(ui.ctx());
         section(ui, "container.summary", Message::SectionContainer.text(lang), true, |ui| {
             ui.label(RichText::new(kind.label().text(lang)).strong());
@@ -185,28 +124,12 @@ impl ContainerCard {
             });
         }
 
-        if let Some(error) = name_error {
-            self.error = Some(error);
-        }
-        if let Some((new_name, scope)) = rename {
-            match rename_container(session, container_id, new_name, scope) {
-                Ok(()) => self.error = None,
-                Err(error) => self.error = Some(error),
-            }
-            ui.ctx().request_repaint();
-        }
-
         if let Some(error) = &self.error {
             ui.separator();
             ui.colored_label(theme::danger(ui), error);
         }
         action
     }
-}
-
-fn rename_container(session: &mut Session, node: Id, name: String, scope: EditScope) -> Result<(), String> {
-    let params = json(&NodeRename { node, name })?;
-    dispatch_in(Some(scope), session, NODE_RENAME_ID, &params).map(|_| ())
 }
 
 #[cfg(test)]
@@ -309,31 +232,9 @@ mod tests {
     }
 
     #[test]
-    fn renaming_a_component_dispatches_through_the_engine() {
-        let mut session = Session::with_directory(sample_project(), sample_catalog());
-        let container = Id::new(3).expect("container id");
-        let scope = session.edit_scope();
-        rename_container(&mut session, container, "Drawer box".to_owned(), scope).expect("rename");
-        assert_eq!(session.project().container(container).expect("container").name(), "Drawer box");
-        assert_eq!(container_summary(session.project(), container).expect("summary").0, ContainerKind::Component);
-        session.undo().expect("undo");
-        assert_eq!(session.project().container(container).expect("container").name(), "Drawer");
-    }
-
-    #[test]
     fn an_unmarked_container_shows_as_a_group() {
         let session = Session::with_directory(sample_project(), sample_catalog());
         let root = session.project().root().id();
         assert_eq!(container_summary(session.project(), root).expect("summary").0, ContainerKind::Group);
-    }
-
-    #[test]
-    fn renaming_the_root_container_dispatches_through_the_engine() {
-        let mut session = Session::with_directory(sample_project(), sample_catalog());
-        let root = session.project().root().id();
-        let scope = session.edit_scope();
-        rename_container(&mut session, root, "Workshop".to_owned(), scope).expect("rename root");
-        assert_eq!(session.project().root().name(), "Workshop");
-        assert_eq!(session.project().container(root).expect("container").name(), "Workshop");
     }
 }

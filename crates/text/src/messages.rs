@@ -416,7 +416,6 @@ messages! {
     NotAnAngle = ["Not an angle: {}", "Не угол: {}"],
 
     // ── Object card ─────────────────────────────────────────────────────────
-    ObjectNameEmpty = ["Object name must not be empty.", "Имя объекта не должно быть пустым."],
     ObjectSelectSingle = [
         "Select only this object to edit it or to collapse it.",
         "Выберите только этот объект, чтобы его редактировать или свернуть."
@@ -504,7 +503,6 @@ messages! {
     CornerNone = ["None", "Нет"],
     CornerRadius = ["Radius", "Радиус"],
     CornerChamfer = ["Chamfer", "Фаска"],
-    PanelNameEmpty = ["Panel name must not be empty.", "Имя панели не должно быть пустым."],
     SectionDimensions = ["Dimensions", "Размеры"],
     SectionNominalSize = ["Nominal size", "Номинальный размер"],
     PanelContourSetsSize = [
@@ -716,7 +714,6 @@ messages! {
     PositiveAtMost = ["Positive and at most {}.", "Положительное и не больше {}."],
     SectionRenderView = ["Render view", "Вид рендера"],
     RenderFromCamera = ["Render the scene from this camera", "Рендерить сцену с этой камеры"],
-    CameraNameEmpty = ["Camera name must not be empty.", "Имя камеры не должно быть пустым."],
     FieldOfViewError = ["Field of view: {}.", "Поле зрения: {}."],
     FovMustBeBetween = ["Field of view must be between {} and {}.", "Поле зрения должно быть от {} до {}."],
     OrthoHeightError = ["Orthographic height: {}.", "Ортогональная высота: {}."],
@@ -724,7 +721,6 @@ messages! {
         "Orthographic height must be positive and at most {}.",
         "Ортогональная высота должна быть положительной и не больше {}."
     ],
-    LightNameEmpty = ["Light name must not be empty.", "Имя источника света не должно быть пустым."],
     SectionLight = ["Light", "Свет"],
     Sun = ["Sun", "Солнце"],
     Point = ["Point", "Точечный"],
@@ -903,7 +899,7 @@ messages! {
     ],
     SelectNodeInTree = ["Select a node in the scene tree.", "Выберите узел в дереве сцены."],
     SectionName = ["Name", "Имя"],
-    NameMustNotBeEmpty = ["{} name must not be empty.", "Имя «{}» не должно быть пустым."],
+    NodeNameEmpty = ["A node needs a name.", "У узла должно быть имя."],
     SectionContainer = ["Container", "Контейнер"],
     RootDescription = [
         "Root; it defines the world frame and is never a furniture component.",
@@ -915,13 +911,12 @@ messages! {
 
     // ── Placement and pivot cards ───────────────────────────────────────────
     Origin = ["Origin", "Начало координат"],
-    OriginLocalTo = ["Origin (local to {})", "Начало (относительно {})"],
-    OriginLocalToParent = ["Origin (local to the parent)", "Начало (относительно родителя)"],
+    Location = ["Location", "Положение"],
     OriginOutOfRange = [
         "The stored origin is outside the editable millimetre range.",
         "Сохранённое начало выходит за редактируемый диапазон миллиметров."
     ],
-    RotationWithOrder = ["Rotation ({})", "Поворот ({})"],
+    Rotation = ["Rotation", "Поворот"],
     Apply = ["Apply", "Применить"],
     NodeNotInScene = ["node {} is not in the scene", "узел {} отсутствует в сцене"],
     FieldWithError = ["{}: {}", "{}: {}"],

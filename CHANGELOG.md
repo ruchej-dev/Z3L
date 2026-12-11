@@ -191,6 +191,10 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Changed
 
+- The inspector begins with the node's name, then **Location** and **Rotation** the way Blender's
+  object tab does: the sentence naming the parent frame and the *Place at world zero* button are gone,
+  and the coordinates fill the card's width (U144).
+
 - The inspector fits a furniture panel: the right panel is 300 points wide, every number in a card
   starts on one label column instead of stepping with the width of its word, and the panel card has
   no read-only world-origin row, no derived-pivot card, no end-trim hint and no *Rename* button — a
