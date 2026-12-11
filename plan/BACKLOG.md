@@ -83,19 +83,22 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    to slide it along its own face has no handle for that direction and no way to say which
    frame they mean. ADR 0027 fixed the turn's rings to the world on purpose, and
    model::MoveAxis is a world axis, so this is a decision to make rather than a bug.
-  Shape: One orientation value with two states, global and local, beside the five transform
-   modes the window already holds, and the gizmo draws and reads its three axes through it:
-   local is the world rotation of the selection's anchor — the node the gizmo stands on, which
-   is the primary of a multi-selection — so a turned body's handles lean with it, and the
-   turn's rings become its own axes (amending ADR 0027). The travel, the preview and the one
-   release read the same frame: a drag along a local axis proposes a world delta along that
-   axis, which commit_translation already converts per target. What has to be decided before
-   the first edit is how far the frame reaches into the document's rules: the move rule answers
-   a world MoveAxis (planes, faces, the floor, the 1 mm grid), so either it learns to resolve
-   along a rotated direction or the object move keeps its world axes while the local frame
-   governs only the free tools, and the owner's call picks which (plan/questions.md). The
-   exact-distance fields and the coordinate readout follow the same frame, so a gap is measured
-   along the axis the hand travels.
+  Shape: The document already stores each node's own frame: a `Placement` is a translation and
+   a unit quaternion relative to the parent, and `Project::world_placement` composes the chain,
+   so the body's axes are derived and nothing new is written to the document (Blender's *Local*
+   orientation is the same object space, and its «reset / move the local axis» delta transforms
+   are the part we do not need). Local means the world rotation of the selection's anchor — the
+   node the gizmo stands on, the primary of a multi-selection — so a turned body's handles lean
+   with it and the turn's rings become its own axes (amending ADR 0027). The travel, the
+   preview, the exact-distance fields and the one release read the same frame: a drag along a
+   local axis proposes a world delta along that axis, which commit_translation already converts
+   per target. The switch is one value of the window beside the five transform modes, and it is
+   drawn by the first task that moves those modes into the bottom toolbar (U153): the picker
+   stands to the left of that bar, and it is offered for the free move and the free turn only —
+   the object move's axes are the document's rule's. What has to be decided before the first
+   edit is how far the frame reaches into those rules: the move rule answers a world MoveAxis
+   (planes, faces, the floor), so either it learns to resolve along a rotated direction or the
+   object move keeps its world axes; plan/questions.md holds the case.
   Done: With the switch on local, a cube turned 30° about Z draws its handles on its own axes
    and a drag along one moves it along that axis while the document stays rigid; the rings turn
    about the body's own axes; the switch is one value the window holds, drawn beside the mode
@@ -104,6 +107,117 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    and the same with the global frame; the ADR records what the object move's rule does in the
    local frame and ADR 0027 is amended; cargo xtask ci is green.
   `files: app/src/gizmo_math.rs,app/src/translate_gizmo.rs,app/src/rotate_gizmo.rs,app/src/document.rs,app/src/header.rs,crates/model/src/project/move_query.rs,crates/ui/src/inventory.rs,crates/ui/src/transform.rs,app/src/frame_tests.rs,docs/decisions`
+- `[ ]` **U153** the five transform modes move into the bottom toolbar, and the axis picker stands beside them
+  Why: The owner, 2026-12-11: the five transform modes are words in the header's right cluster,
+   where the band already fills the narrowest window, and the tools a maker reaches for with
+   the hand are at the top of the screen while the scene and the view controls are at the
+   bottom. The bottom toolbar is where a 3D editor keeps its transform tools, and the axis
+   picker belongs beside them rather than in a corner of its own.
+  Shape: The five mode cells — Select, Move, Object move, Rotate, Object turn — leave the
+   header and become cells of the floating view cluster at the bottom: one icon each, the word
+   in the hover and the key on the cell, the armed one lit as the navigation buttons already
+   are (the icons are the second task, this one only moves the band and gives each cell a
+   face). The header keeps its tabs and its right-hand actions. The orientation picker of U152
+   stands to the left of the cluster, one small floating surface in the same row, and it exists
+   only while the free move or the free turn is armed: the object move's axes are the document
+   rule's and it draws no picker. The cluster's own buttons and popovers keep their places, and
+   the switch that hides the parked tools is the existing one.
+  Done: The header draws no mode cells; the bottom cluster draws the five with an icon, a hover
+   word and its key, and pressing one arms that mode; the picker stands to the left of the
+   cluster and appears only for the free move and the free turn, in one band with them at every
+   window width; a frame test presses each cell in the new place and reads the shell's mode,
+   and the narrowest window still fits the cluster and the picker without clipping; cargo xtask
+   ci is green.
+  `files: app/src/header.rs,app/src/view_cluster.rs,crates/ui/src/transform.rs,crates/ui/src/inventory.rs,crates/ui/src/icons.rs,crates/text/src/messages.rs,app/src/frame_tests.rs`
+- `[ ]` **U154** the pan takes a hand, and the crosshair becomes the move tool's icon
+  Why: The owner, 2026-12-11: the pan gesture wears a four-way crosshair, which every editor
+   uses for move, while a hand is what a maker knows as *pan*; and the transform tools that
+   arrive in the bottom bar (U153) have no faces of their own — the object move is the only one
+   with artwork. One icon means one thing, so the crosshair goes to the tool it names.
+  Shape: The pan gesture takes a hand: a new `assets/icons/view/hand.svg` drawn on the 24 grid
+   in the one-ink rule (ADR 0047, 0090), and `view/pan` keeps its crosshair for the move tool —
+   moved to `assets/icons/transform/move.svg` so the theme table says which family it belongs
+   to, since a renamed or moved icon is an API change and is updated in `crates/ui` in the same
+   commit. `transform/select` (an arrow), `transform/rotate` (a ring with an arrow head) and
+   `transform/object-rotate` are drawn beside the existing `transform/object`; each is one ink,
+   symmetric on the grid and readable at the point size the bar draws. The README theme table
+   and the audit's measured set move with them.
+  Done: The pan button draws a hand and the move cell draws the crosshair that pan used to
+   wear; select, rotate and the object turn draw their own icons in the transform family; every
+   new or moved file has its README row, the audit's coverage numbers are re-measured, and the
+   empty-file fallback test still holds for each; a frame test presses the move cell by its
+   icon's published label and reads the mode; cargo xtask ci is green.
+  `files: assets/icons/view/pan.svg,assets/icons/transform/object.svg,assets/README.md,crates/ui/src/icons.rs,app/src/view_cluster.rs,crates/ui/src/inventory.rs`
+- `[ ]` **U155** the scene's shading is one cell with a menu instead of five cells
+  Why: The owner, 2026-12-11: the scene's shading is five touching cells in the bottom bar —
+   Shaded, Shaded with edges, Wireframe, Hidden edges, and the rest of the set — and that band
+   is the widest thing in a toolbar which now has to hold the transform tools and the axis
+   picker too (U153). A fill is one setting with a chosen value, not five tools standing beside
+   each other.
+  Shape: The five cells become one cell: the style in force drawn as its own icon and caption,
+   and a chevron that opens the list of every `ShadingStyle` as a menu of rows with a tick on
+   the one in force, in the same grammar the method lists and the node menus already use. The
+   band is no longer a state band, so pressing the cell never changes the style by accident;
+   the menu closes on a choice, on Escape and on a press outside, and the cluster keeps its own
+   width.
+  Done: The bottom bar draws one shading cell whose face is the style in force; its chevron
+   opens a menu with every style, the current one ticked; choosing a row changes the active
+   leaf's style and closes the menu, Escape closes it and changes nothing; a frame test opens
+   the menu, reads the rows, chooses one and asserts the leaf's style, and asserts the cluster
+   is narrower than before at the same window width; cargo xtask ci is green.
+  `files: app/src/view_cluster.rs,crates/ui/src/display.rs,crates/text/src/messages.rs,app/src/frame_tests.rs,crates/ui/src/icons.rs`
+- `[ ]` **U156** the step fields are in the bottom bar's settings menu too
+  Why: The owner, 2026-12-11: the two steps that decide what a hand lands on (U151) are three
+   pages deep in the workspace settings, while the hand that needs them is at the model. The
+   bottom bar's settings menu is the surface a maker already opens next to the scene.
+  Shape: The bottom cluster's settings popover gains the two rows — «Шаг смещения» in
+   millimetres and «Шаг угла поворота» in degrees, the same scrubbing field, the same ranges,
+   the same hint — writing the same `Settings.snaps` values the Settings page does, so the two
+   surfaces cannot disagree and neither is a copy. The rows stand at the top of the popover,
+   before the display strengths, because they change what a drag lands on rather than how the
+   picture is painted.
+  Done: The cluster's popover draws both step rows; editing one writes the workspace value the
+   Settings page shows and the gesture reads, and the change reaches the next drag without a
+   restart; a zero still means no step; a frame test opens the popover, types a step into each
+   row and reads the value the settings hold, and the same value is what a frame's `Target`
+   carries; cargo xtask ci is green.
+  `files: app/src/view_cluster.rs,crates/ui/src/settings.rs,crates/ui/src/scrub.rs,crates/text/src/messages.rs,app/src/frame_tests.rs`
+- `[ ]` **U157** the scene tree's panel is as wide as the inspector's, and it scrolls sideways
+  Why: The owner, 2026-12-11: the scene tree's panel is wider than the inspector, so the model
+   starts off-centre and the tree still cuts long names. Two panels of one window should be one
+   width, and a name that does not fit is read by scrolling sideways rather than by widening
+   the card.
+  Shape: The left panel takes the right panel's width: one width value in the workspace
+   settings, the fold and the animation unchanged, and the two panels named by it so neither
+   can drift. A row wider than the panel scrolls horizontally in its own area — the tree keeps
+   one horizontal offset for the whole list, so the levels stay in the column a maker reads,
+   and the offset returns to zero when the tree is re-rooted or reopened.
+  Done: Both panels draw at one width, the tree's rows scroll sideways inside it, and no card
+   widens the panel; the narrowest window still fits the pair and the scene rectangle between
+   them; a frame test measures the two panel rectangles equal and scrolls the tree by a drag,
+   asserting the offset moved and that no row grew the panel; cargo xtask ci is green.
+  `files: app/src/side_panels.rs,crates/ui/src/scene_tree.rs,crates/ui/src/settings.rs,app/src/frame_tests.rs`
+- `[ ]` **U158** the tree drops the Scene row and gathers a product's parts by role
+  Why: The owner, 2026-12-11: the tree's top row says *Scene* and holds everything, which tells
+   a maker nothing while there is only one root; what a maker looks for is the meaning of a
+   part — the top elements, the bottom ones, the long parts, the room, the rest — so the tree
+   should read by role and not by container. Which roles exist, and whether the grouping is a
+   view or a document structure, is the decision this task starts with (plan/questions.md).
+  Shape: The root row goes and the product is the tree's first level: inside it, the panels are
+   gathered into one row per role, in the order the class registry names them (a top element, a
+   bottom element, a long part, the room's objects, everything else), each row a folder with a
+   count that opens and closes as the existing containers do. The role is read from the node's
+   class and its place in the product — the registry's own trait, never a name match — so a
+   part whose class this build does not carry falls to *Other* instead of being guessed. Groups
+   and containers that are the maker's own keep their own rows inside the group they belong to.
+   The grouping is view state: no document field, no command, no undo entry, and the document
+   lookup stays the same flat tree.
+  Done: The tree draws no Scene row; a product's parts are grouped by role with a count per
+   row, the rows open and close, and a part whose class is unknown lands in *Other*; grouping
+   writes no revision and survives only as view state; a frame test builds a product with a
+   top, a bottom and a long part and asserts the three rows and their counts, and that pressing
+   a part still selects it; the decision is recorded and cargo xtask ci is green.
+  `files: crates/ui/src/scene_tree.rs,crates/model/src/class.rs,app/src/frame_tests.rs,docs/decisions,crates/text/src/messages.rs`
 
 ## Bugs
 - `[ ]` **X153** a long record name widens the panel card, and the section's height moves when the side flips
