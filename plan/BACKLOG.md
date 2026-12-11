@@ -46,19 +46,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
 
-- `[~]` **H2** the Basis-Mebelshchik furniture file is measured and documented, so a workshop's own hardware can be read
-  Why: A workshop that built its furniture in Basis-Mebelshchik owns .fr3d files, and neither
-   the program nor its library is available to re-export one; the grammar was measured from one
-   file and would be lost in a scratch folder.
-  Shape: A Russian research document under docs/research/fr3d with the container, field tree,
-   TriData, Contour and the sample's tree; the Python reader/exporter beside it; and
-   docs/domain/fr3d-file.md in English as the source of truth. No code in crates/import and no
-   .fr3d fixture in the tree: the source is a commercial library item, not ours to check in.
-  Done: The measured grammar, the decoded sample and the open questions are written down; the
-   reader reproduces the four meshes, two rail profiles, two cutouts and four drills; cargo
-   xtask plan is green.
-  `files: docs/research,docs/domain`
-
 - `[ ]` **U152** the gizmo answers in the object's own axes, and one switch chooses global or local
   Why: The owner, 2026-12-11: as in Blender, the transform gizmo must answer in the object's
    own axes. A cube turned by N degrees keeps world-aligned handles today, so a maker who wants
@@ -978,6 +965,19 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/ui/src/panel_card.rs,crates/text/src/messages.rs`
 
 ## Done
+
+- `[x]` **H2** the Basis-Mebelshchik furniture file is measured and documented, so a workshop's own hardware can be read
+  Why: A workshop that built its furniture in Basis-Mebelshchik owns .fr3d files, and neither
+   the program nor its library is available to re-export one; the grammar was measured from one
+   file and would be lost in a scratch folder.
+  Shape: A Russian research document under docs/research/fr3d with the container, field tree,
+   TriData, Contour and the sample's tree; the Python reader/exporter beside it; and
+   docs/domain/fr3d-file.md in English as the source of truth. No code in crates/import and no
+   .fr3d fixture in the tree: the source is a commercial library item, not ours to check in.
+  Done: The measured grammar, the decoded sample and the open questions are written down; the
+   reader reproduces the four meshes, two rail profiles, two cutouts and four drills; cargo
+   xtask plan is green.
+  `files: docs/research,docs/domain` — `e2b26db`
 
 - `[x]` **K26** a K3 8.0 project reads, and no rule is keyed to a version
   Why: The owner, 2026-12-11: 81_1.k3 (8.0.1093.25324, 28 395 796 B, a kitchen) and 80_7.k3
