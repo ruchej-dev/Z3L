@@ -615,6 +615,33 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Done
 
+- `[x]` **K25** a catalogue part is drawn at the size its matrix states
+  Why: The owner's report, 2026-12-11: in 110.k3 the screws are gigantic. Measured: a K3 leaf's
+   matrix is not always rigid — its columns carry the factor that fits a catalogue model into
+   the shop's world. 110.k3 states 0.08201 on eight screws and 2.13828 on sixteen catalogue
+   parts; 72.k3 and 3.k3 state 1000 on thirty-two fittings and 2.13828 on thirty-eight. The
+   reader built its turn from the columns and normalized it, dropping the factor: a screw whose
+   model is 90.31 x 90.31 x 387.96 mm was drawn at that size instead of 7.41 x 7.41 x 31.82 mm,
+   and the 1000-scaled fittings were drawn 1000 times too small. The scaled group above a screw
+   also exposed a second error: placement_of used the parent's scaled matrix transposed as its
+   inverse, so the screw's world offset was multiplied by 0.082 squared.
+  Shape: Split a leaf matrix into translation, proper turn and the length of each column in
+   world_of; keep the scale out of the placement and bake it into the instance's vertices
+   beside the mirror, in one pass (placed_mesh) for both a block and a parameter solid; make
+   placement_of use the parent's unit turn, because every matrix is world and a child's offset
+   is the rotation of the two world points' difference; refuse a matrix with no length on an
+   axis. Unit tests: the scale and turn of a scaled matrix, a child under a scaled parent
+   keeping its world distance, a triangle scaled per axis and mirrored with its winding.
+   docs/domain/k3-file.md §From a matrix to a placement states the rule and the measured
+   factors.
+  Done: 110.k3's screws draw at 7.41 x 7.41 x 31.82 mm and 2.69 x 2.69 x 25.81 mm at their four
+   corners instead of 90.31 x 387.96 and 32.74 x 314.66 mm, the 16 catalogue hinges at 16.98 x
+   6.52 x 1.77 mm; 72.k3's and 3.k3's 1000-scaled fittings draw at 15 mm and 52 mm instead of
+   0.015 and 0.052 mm; a scaled parent moves its children by their true world offset, not by
+   the square of its scale; the three new tests fail without the change; the fixtures' plans do
+   not move; cargo xtask ci is green.
+  `files: crates/import/src/k3/plan.rs,docs/domain/k3-file.md,plan/notes` — `8c0d868`
+
 - `[x]` **K24** a K3 7.4 project reads the tree its shop saved, and 110.k3 opens
   Why: The owner's report, 2026-12-11: 72.k3 (7.4.2295) imports with errors and not every part
    is in place, while 3.k3 (7.6.1289) — the same shop's re-save — imports; 110.k3 (7.4.2295) is
