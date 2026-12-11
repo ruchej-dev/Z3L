@@ -1014,6 +1014,11 @@ fn bind_root(nodes: &mut [Planned], boards: &[&Board], block: &[Record]) {
     for board in boards {
         let Some((_, queue)) = queues.iter_mut().find(|(bands, _)| *bands == board.band_parts) else { continue };
         let Some(name) = queue.pop_front() else { continue };
+        // The list may state an empty name for a part the shop never named; that is no name at all,
+        // and the panel keeps `None` so the shell does not label it with an empty string.
+        if name.is_empty() {
+            continue;
+        }
         let panel =
             nodes.iter_mut().find(|node| node.offset == board.offset && matches!(node.kind, PlannedKind::Panel { .. }));
         if let Some(node) = panel {
@@ -1133,7 +1138,7 @@ mod tests {
                 _ => None,
             })
             .sum();
-        assert_eq!(bands, 116, "the strips of the room's eighty-six boards");
+        assert_eq!(bands, 120, "the strips of the room's eighty-six boards");
         assert_eq!(count(&|node| matches!(node.kind, PlannedKind::Product { .. })), 7, "seven carcasses");
         // A product is named by the element the list states for it at its own size, and never after a
         // board: a blank, a band and a part are records of the list and not candidates (K20).

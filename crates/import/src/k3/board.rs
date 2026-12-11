@@ -30,7 +30,9 @@ use crate::k3::{self, Block, body, malformed, topology};
 /// A part whose smallest side is under this is a band rather than a board, in millimetres.
 ///
 /// The file draws a banded edge as a part of its own: it is a veneer strip a few tenths of a
-/// millimetre thick, and it belongs to the board it is glued to, not beside it.
+/// millimetre thick, and it belongs to the board it is glued to, not beside it. An 8.x build states
+/// a one-millimetre band, and the strip's own box is a rounded `f64`, so the bound carries the
+/// cap's tolerance: a strip at 1.0000000000000004 mm is a one-millimetre band.
 pub(crate) const BAND_MM: f64 = 1.0;
 
 /// How far a vertex may stand off a cap's plane and still be on it, in millimetres.
@@ -100,7 +102,7 @@ pub(crate) fn banded(board: &Board, strip: [f64; 6]) -> Option<Band> {
         }
     }
     let thickness = extent.get(thin).copied().unwrap_or_default();
-    if !(thickness > 0.0 && thickness <= BAND_MM) {
+    if !(thickness > 0.0 && thickness <= BAND_MM + CAP_TOLERANCE) {
         return None;
     }
     let low = board.blank.get(thin).copied()?;

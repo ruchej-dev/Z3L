@@ -22,6 +22,12 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Added
 
+- A K3-Mebel 8.0 project now imports: its two-byte strings read as text, its geometry frames from the
+  arrays each record states, and a wardrobe arrives as its product, its 35 boards with the element
+  list's names, and the parts the file draws from parameters. The same reader takes a 7.4, a 7.6 and
+  an 8.0 file with no rule keyed to a version; the 8.0 kitchen sample still refuses at its scene tree
+  (K26).
+
 - A panel's thickness is authored directly as well as through a material: the card carries a
   «Материал | Толщина» switch, the thickness side has its own name and number fields and draws no
   record row, and choosing a catalogue record again returns the panel to that record's thickness.

@@ -62,6 +62,13 @@ const SOLID_TOLERANCE: f64 = 0.5;
 const GROUP_CHILDREN: usize = 176;
 const GROUP_CHILDREN_START: usize = 180;
 
+/// The bytes a panel container's payload ends with after its children, which this build does not read.
+///
+/// A 7.x panel container's children end exactly on its node; an 8.x one writes eight more bytes after
+/// them, zero in every measured sample. The children are framed by their own lengths, so the end is
+/// found either way, and the file's own bytes are the proof of which one this node wrote.
+const PANEL_TRAILER: usize = 8;
+
 /// One node of the tree.
 #[derive(Clone, Debug)]
 pub struct Node {
@@ -650,7 +657,7 @@ fn group_with(
         children.push(child);
         cursor = next;
     }
-    if cursor != end {
+    if cursor != end && !(panel && cursor.saturating_add(PANEL_TRAILER) == end) {
         return Err(malformed(cursor, format!("a group's children end at {cursor} and its node at {end}")));
     }
     Ok(Kind::Group { panel, unit: unit_of(section, start, matrix_at), matrix, raw_box, children })

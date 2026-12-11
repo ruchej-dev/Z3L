@@ -216,6 +216,7 @@ mod tests {
     const CABINET: &[u8] = include_bytes!("../../tests/fixtures/k3/214.k3");
     const ROOM: &[u8] = include_bytes!("../../tests/fixtures/k3/1.k3");
     const SMALL_74: &[u8] = include_bytes!("../../tests/fixtures/k3/1-74.k3");
+    const WARDROBE: &[u8] = include_bytes!("../../tests/fixtures/k3/80_7.k3");
 
     #[test]
     fn a_project_of_another_layout_is_refused_by_the_title_it_carries() {
@@ -529,7 +530,6 @@ mod tests {
     fn an_8_0_project_names_its_chunks_and_its_elements_in_two_byte_text() {
         // K26: the wardrobe is written by K3 8.0, which spells every string in UTF-16LE; the chunk
         // layer reads it through the same scan as the 7.x files.
-        const WARDROBE: &[u8] = include_bytes!("../../tests/fixtures/k3/80_7.k3");
         let container = container::Container::read(WARDROBE).expect("a container");
         let scene = container.scene().expect("section six");
         let chunks = container::chunks(scene);
@@ -549,6 +549,82 @@ mod tests {
         assert_eq!(chunks.len(), 70, "the wardrobe's named chunks");
         assert_eq!(names.len(), 661, "the wardrobe's elements");
         assert!(names.iter().any(|name| name == "Полотно панели"), "the list names a blank");
+    }
+
+    #[test]
+    fn an_8_0_project_reads_as_its_tree_and_its_panels() {
+        // K26: the wardrobe's pool, its tree and its conversion, through the same reader as the 7.x
+        // samples. Every number here is measured on the file; the two 8.0 files are the only ones
+        // whose strings are two bytes and whose tails state their own arrays.
+        let project = read(WARDROBE).expect("the wardrobe is a K3 project");
+        assert!(project.title().contains("8.0.1093"), "the title is {}", project.title());
+        assert_eq!(project.blocks().len(), 90, "the wardrobe's prototype blocks");
+        assert_eq!(project.meshes(), 451, "its mesh records");
+        assert_eq!(project.elements().len(), 662, "its element list");
+        assert_eq!(project.scene().roots.len(), 1, "one product and no room");
+        assert_eq!(
+            project.scene().counts(),
+            Counts { instances: 487, solids: 252, lines: 760, groups: 731, panels: 35, opaque: 25 }
+        );
+        let box_ = project.world_box();
+        for (measured, expected) in box_.iter().zip([-2.0, -3.0, 0.0, 1902.0, 606.0, 2202.0]) {
+            assert!((measured - expected).abs() < 0.01, "the file's own box is {box_:?}");
+        }
+        let plan = project.plan().expect("the wardrobe plans");
+        let panels: Vec<&Planned> =
+            plan.nodes().iter().filter(|node| matches!(node.kind, PlannedKind::Panel { .. })).collect();
+        assert_eq!(panels.len(), 35, "the wardrobe's boards");
+        assert_eq!(plan.skipped().solids, 252, "the parts drawn from a prototype's parameters");
+        assert_eq!(plan.skipped().unnamed, 1, "the one board the list states no name for");
+        assert_eq!(plan.skipped().bands, 0, "every strip names the edge it covers");
+        // A board keeps the name the element list states beside its blank, and the class the board's
+        // own position code gives it. The list is in the shop's stored order rather than the scene's,
+        // so a name is proved here and a size is proved from the board's own blank.
+        let mut names: Vec<&str> = panels.iter().filter_map(|node| node.name.as_deref()).collect();
+        names.sort_unstable();
+        assert_eq!(names.len(), 34, "every board but the one the list leaves unnamed");
+        for wanted in ["Цоколь", "Стенка накладная", "Полка жесткая", "Стойка правая", "Стойка левая", "Крышка"]
+        {
+            assert!(names.contains(&wanted), "the list names a {wanted}");
+        }
+        let overlay = panels
+            .iter()
+            .find(|node| {
+                matches!(&node.kind, PlannedKind::Panel { size, thickness, .. }
+                    if size.length().micrometres() == 2_116_000
+                        && size.width().micrometres() == 1_896_000
+                        && thickness.micrometres() == 4_000)
+            })
+            .expect("the 2116 by 1896 by 4 board");
+        assert_eq!(
+            overlay.class,
+            model::ClassCode::from_code(101_200),
+            "the board whose position code is 13 is a face-mounted wall"
+        );
+        let shelf = panels
+            .iter()
+            .find(|node| {
+                matches!(&node.kind, PlannedKind::Panel { size, .. }
+                    if size.length().micrometres() == 611_000 && size.width().micrometres() == 498_500)
+            })
+            .expect("a 611 by 498.5 shelf");
+        assert_eq!(shelf.class, model::ClassCode::from_code(101_100), "a shelf spans between uprights");
+    }
+
+    #[test]
+    fn one_path_reads_a_7_4_a_7_6_and_an_8_0_project() {
+        // The rule the whole file stands on: no reading is chosen by the version in the title. The
+        // pool, the records, the tree and the conversion are one path over three builds.
+        for (name, bytes, title) in
+            [("7.4", SMALL_74, "7.4.1659"), ("7.6", CABINET, "7.6.1289"), ("8.0", WARDROBE, "8.0.1093")]
+        {
+            let project = read(bytes).unwrap_or_else(|error| panic!("{name} reads: {error}"));
+            assert!(project.title().contains(title), "{name}: the title is {}", project.title());
+            assert!(!project.blocks().is_empty(), "{name}: a pool");
+            assert!(!project.scene().roots.is_empty(), "{name}: a tree");
+            let plan = project.plan().unwrap_or_else(|error| panic!("{name} plans: {error}"));
+            assert!(!plan.nodes().is_empty(), "{name}: something to create");
+        }
     }
 
     #[test]

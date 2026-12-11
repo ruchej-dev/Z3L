@@ -1,8 +1,8 @@
 # The K3 project file
 
 What a `.k3` file holds, as this build reads it — and what it does not hold yet. The grammar below
-was measured on three projects made by K3-Mebel PKM 7.6.1289 (1 June 2021) and checked against one
-small scene of the 7.4 build (§Versions), and every number in it is checked by the reader's own tests
+was measured on the 7.6.1289 (1 June 2021) projects, one small scene of the 7.4 build and a wardrobe
+of 8.0.1093.25324 (§Versions), and every number in it is checked by the reader's own tests
 (`crates/import/src/k3/`) against the fixtures in `crates/import/tests/fixtures/k3/`. The original
 research is kept in `docs/research/k3/`; this file is the source of truth, that folder is the
 evidence.
@@ -24,7 +24,8 @@ map. Those are counted and refused rather than guessed.
 A K3 file states its version in exactly one place: the title sentence in the header, in CP1251, as
 `sentence … Версия 7.6.1289 1 июня 2021г.`. The header's version byte is not it — every sample
 carries `01`. The numbers in this document, and every test behind them, were measured on
-**7.6.1289 (1 June 2021)** and against one small scene of **7.4.1659 (1 November 2018)**.
+**7.6.1289 (1 June 2021)**, against one small scene of **7.4.1659 (1 November 2018)** and against a
+wardrobe of **8.0.1093.25324 (23 October 2020)**.
 
 **A build is not a dialect.** Measured on that 7.4 scene (`1-74.k3`, 230 674 B): the container, the
 eight sections, the pool (6 blocks, 79 records), the element list and the scene tree all read by the
@@ -69,10 +70,30 @@ colour family (`$Material`, `$TSmooth`, `$TMix`, `$LookNum`, `$Color`, `$Specula
 `$TScale`) and the shop's own columns (`AngleType`, `Article`, `FurnKind`, `PrimM`, `HoleType`,
 `EuroCut`, `FixHzs`, `SumCost`, `AccPlace`, `NSysDoor`, `MoveDoor`, `VirtID`, `VirtClass`). Its
 element list reads 661 names, the first of them `Полотно панели`, `Цоколь`, `Стенка накладная`.
-The **geometry pool does not read yet**: a record still opens with the same 14 bytes, still stores
-`f64` vertices, `u16` edges, `i16` sides and `f32` angles, but its tail states its own arrays at
-lengths the 7.4/7.6 table does not cover, so no block frames and the file is refused with its title.
-`docs/domain/k3-file.md` is the promise and this paragraph is what the promise does not yet cover.
+**An 8.x record states its own tail.** Measured on the wardrobe and on the kitchen (both
+8.0.1093.25324): a record opens with the same 14 bytes and stores the same vertices, edges, sides,
+faces and contours, but two things differ, and neither of them is selected by a version number. A
+`u16` lead stands between the edges and the side array (zero in every record of both files), and the
+tail is not typed: it is `u16 corners, u16 normals`, then `corners` twelve-byte entries and `normals`
+sixteen-byte entries and a zero `u16`, so its length is `4 + 12·corners + 16·normals + 2`. A corner
+entry is a vertex, the face it belongs to (or `0xffff`), and its texture coordinate; a normal entry is
+a vertex, the face it is flat on (or `0xffff` for a smooth normal) and its direction. The reader
+frames a block under each spelling this build knows and keeps the one that consumes the whole run —
+every count spent, every id unique, every contour closing, every tail ending in zero, every corner
+and normal naming a vertex and a face the record holds — and a tail neither spelling frames is a
+sentence naming the byte (K26).
+
+The wardrobe reads as one: **90 blocks, 451 mesh records, 99 prototypes, one root, 662 elements and
+35 boards**, its box `1902 × 606 × 2202 mm`, and its conversion creates 2 106 nodes — the 35 boards
+as panels (34 of them named by the element list, one the list leaves unnamed), the parts it draws
+from a prototype's parameters as solids, and its guides. Measured on 2026-12-11.
+
+**The kitchen's tree is open.** `81_1.k3` (28 395 796 B, in `local/k3/`) frames its pool the same way
+— **743 blocks, 774 prototypes**, exactly the page count it declares — but its scene tree does not
+read: a type-14 panel's children end before its node does (389 bytes on the first such panel), so the
+8-byte trailing field the wardrobe's panels write is not the whole of that field, and accepting any
+trailer frames false root streams inside the parameter area. Its tail and its records are the same
+grammar as the wardrobe's; only the panel container's framing is unproved.
 
 `110.k3` (1 436 886 B) is a 7.4.2295 cabinet and reads as one too: its pool begins with a page
 header at 41 436, before three blocks and three parameter records, and holds 34 blocks, 41
@@ -285,17 +306,27 @@ A mesh record:
 | reserved (0) | `u32` | 4 |
 | vertices | `f64[3]` | 24 each |
 | edges | `u16 v0, v1, flag` | 6 each |
+| lead (8.x only, 0) | `u16` | 2 |
 | edge topology | `i16` × 4 | 8 each |
 | faces | `i16 first_contour, flags` | 4 each |
 | contours | `i16 first_signed_edge, next_contour` | 4 each |
 | edge angles | `f32` | 4 each |
-| tail | see below | 4, or 12 + 20·nv |
+| tail | see below | typed, or counted |
 
 The code's high bit is set and its low fifteen bits are the mesh's **block-local id**, which is
-unique inside its block and repeats freely across blocks. Indices on disk are 1-based. The tail's
-`u16` type decides the record's length — 4 bytes for type 0, `12 + 20·nv` for types 1 and 2 — and
-nothing else does: a wrong length shifts every following record. An unknown tail type is a refusal.
-What types 1 and 2 hold (a UV-like and a vector-like array) is not proven and is kept as bytes.
+unique inside its block and repeats freely across blocks. Indices on disk are 1-based. Two tails are
+measured and the block's own framing chooses between them:
+
+```text
+typed   = u16 type, then 4 bytes (type 0) or 12 + 20·nv (types 1, 2), ending in two zero bytes
+counted = u16 corners, u16 normals, corners × 12, normals × 16, u16 0
+```
+
+The typed tail is the 7.x one: its `u16` type decides its length and nothing else does. The counted
+tail is the 8.x one and states its own two arrays, so a length follows from its own counts. A tail
+neither spelling frames is a refusal naming the byte. What either spelling's arrays hold is kept as
+bytes: the typed arrays are a UV-like and a vector-like table, and the counted ones a per-corner
+texture coordinate and a per-corner normal (K26).
 
 ## Local topology
 
