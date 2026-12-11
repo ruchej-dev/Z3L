@@ -20,7 +20,7 @@
 use eframe::egui;
 use egui::{Align2, Color32, FontId, Pos2, Response, Stroke, Ui};
 use geom::{DQuat, DVec3};
-use model::Id;
+use model::{Id, Placement};
 use scene::Camera;
 
 use crate::gizmo_math::{
@@ -121,6 +121,21 @@ impl RotateGizmo {
             return None;
         }
         Some(PreviewKey::Rotation { node: drag.node, angle: drag.granted.to_bits() })
+    }
+
+    /// The placement this frame's turn would write for `node`, so the inspector shows live angles.
+    ///
+    /// The turn follows the same rule the translate drag does: nothing is written until the release,
+    /// so the placement card would otherwise print the angles the turn started from while the ring is
+    /// under the hand (U137, ADR 0278).
+    pub(crate) fn live_placement(&self, node: Id) -> Option<Placement> {
+        let drag = self.drag.as_ref()?;
+        if drag.granted == 0.0 || !drag.granted.is_finite() {
+            return None;
+        }
+        let turn = DQuat::from_axis_angle(drag.axis.direction(), drag.granted);
+        let commit = commit_rotation(&drag.targets, drag.pivot, turn, drag.measured).ok()??;
+        commit.changes.iter().find(|change| change.node == node).map(|change| change.placement)
     }
 
     /// Starts, continues or finishes a drag and returns a placement to dispatch on release.

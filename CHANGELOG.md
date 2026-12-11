@@ -198,6 +198,11 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Changed
 
+- Carrying a piece no longer puts two gap fields into the inspector: the gaps are read on the arrows
+  that measure them, and the panel shows the piece's own X, Y, Z and angles instead — live, so the
+  numbers follow the hand while the piece is carried or turned. A coordinate's scrub now moves whole
+  millimetres, one per point of the drag, and prints them whole (U137, ADR 0278).
+
 - A panel without a catalogue material is no longer a warning: it is a board authored by its
   thickness, the inspector opens on that side, and the order package reports such a part as
   **unpriced** — its row names the board and no sheet or material row claims a zero price (D8,

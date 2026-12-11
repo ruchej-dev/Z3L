@@ -364,6 +364,36 @@ impl Harness {
         self.app.tabs.active().session.panel_geometry(panel).expect("a panel resolves").thickness()
     }
 
+    /// Whether the last frame painted `value` as a whole number inside `panel`.
+    ///
+    /// An inspector field paints its number as text at the field's own decimals, so a test reads what
+    /// the person sees instead of asking the card what it holds (U137).
+    fn prints_whole(&self, panel: egui::Rect, value: f64) -> bool {
+        let text = format!("{}", value.round() as i64);
+        self.drawn_rects.iter().any(|(at, painted)| panel.contains_rect(*at) && *painted == text)
+    }
+
+    /// The number the last frame painted inside `panel` that falls in `range`, read back from its text.
+    ///
+    /// A field paints its number at its own decimals, so reading the text says what the person sees
+    /// and not what the card holds (U137).
+    fn shown_in(&self, panel: egui::Rect, range: std::ops::RangeInclusive<f64>) -> Option<f64> {
+        self.drawn_rects.iter().filter(|(at, _)| panel.contains_rect(*at)).find_map(|(_, text)| {
+            text.trim().replace(',', ".").parse::<f64>().ok().filter(|value| range.contains(value))
+        })
+    }
+
+    /// The middle of the field inside `panel` that the last frame painted as `text`.
+    ///
+    /// A field is a box with its number painted right-aligned inside it, so the number's own
+    /// rectangle is a place the press lands on the field (U137).
+    fn field_at(&self, panel: egui::Rect, text: &str) -> Option<egui::Pos2> {
+        self.drawn_rects
+            .iter()
+            .find(|(at, painted)| panel.contains_rect(*at) && painted == text)
+            .map(|(at, _)| at.center())
+    }
+
     /// The middle of the control the last frame published as `label`.
     ///
     /// A test presses the middle of a face, so the point is what it asks for and the rectangle stays
@@ -1256,6 +1286,53 @@ fn the_object_turn_stops_on_the_face_where_the_free_turn_passes_through() {
 }
 
 #[test]
+fn a_turn_under_the_hand_prints_the_angle_the_release_writes() {
+    // U137, ADR 0278: the card shows the placement a drag would write, and the turn is the second
+    // gizmo that previews one. The angle a maker reads mid-turn is the angle the release stores, and
+    // the document has not moved while the ring is under the hand.
+    let (project, board) = board_beside_a_wall();
+    let session = engine::Session::with_directory(project, testkit::sample_catalog());
+    let mut harness = Harness::with_session("frame-turn-live", session);
+    harness.settle();
+    harness.app.tabs.active_mut().frame_all();
+    harness.settle();
+    harness.app.tabs.active_mut().editor.select_node(Some(board));
+    harness.settle();
+    harness.press(egui::Key::E, egui::Modifiers::NONE);
+    assert_eq!(harness.app.shell.mode, TransformMode::Rotate, "`E` arms the free turn");
+
+    let turn = std::f64::consts::FRAC_PI_3;
+    let (from, delta) = ring_drag(&harness, board, turn);
+    harness.press_at(from, egui::PointerButton::Primary);
+    harness.run(vec![egui::Event::PointerMoved(from + delta)]);
+    let chrome = harness.settle();
+    let inspector = chrome.panels.right.expect("the inspector is up");
+    // The ring turns the board about world Z, and this board starts square, so the Z field is the one
+    // number of the card inside the hand's turn.
+    let printed = harness.shown_in(inspector, 40.0..=75.0).expect("the card prints the turn it shows");
+    assert_eq!(turned_by(&harness, board), 0.0, "the document has not moved while the hand turns");
+
+    harness.release_at(from + delta, egui::PointerButton::Primary);
+    harness.settle();
+    let landed = harness
+        .app
+        .tabs
+        .active()
+        .session
+        .project()
+        .object(board)
+        .expect("the board")
+        .placement()
+        .rotation_euler()
+        .z
+        .degrees_f64();
+    assert!(
+        (landed - printed).abs() < 0.002,
+        "the release writes the angle the card showed: {printed} against {landed}"
+    );
+}
+
+#[test]
 fn each_of_the_five_gestures_answers_its_key_and_the_bar_prints_the_pair() {
     // U113: the mode is the window's view state, so a key arms it for the whole window and writes no
     // document; the band then prints the key beside the gesture it arms, which is what makes the
@@ -1767,8 +1844,11 @@ fn a_carried_piece_measures_its_gaps_in_the_scene_and_a_press_over_one_puts_it_d
     let _chrome = harness.settle();
     let fields: Vec<egui::Rect> = harness.app.tabs.active().distance_plate_rects().into_iter().flatten().collect();
     assert_eq!(fields.len(), 2, "one field per gap, drawn in the scene: {fields:?}");
-    assert!(harness.drew(Message::ToolGapLow.text(Lang::En)), "the inspector names the low gap");
-    assert!(harness.drew(Message::ToolGapHigh.text(Lang::En)), "and the high one");
+    // The two rows the inspector used to mirror are gone with the card they belonged to (ADR 0278):
+    // the words stayed on the plates that measure the gaps, and the inspector now shows the piece's
+    // own live placement instead (U137).
+    assert!(!harness.drew(Message::ToolGapLow.text(Lang::En)), "the inspector draws no low-gap row");
+    assert!(!harness.drew(Message::ToolGapHigh.text(Lang::En)), "and no high-gap row");
 
     // The press over a field is the scene's, not the plate's: the piece is put down where the hand
     // holds it, as one undo entry, rather than the number under it being scrubbed.
@@ -1848,6 +1928,138 @@ fn a_raised_shelf() -> (engine::Session, Id) {
     let mut session = engine::Session::with_directory(project, testkit::sample_catalog());
     assert!(session.open_product(frame), "the fixture product opens");
     (session, shelf)
+}
+
+/// The same cabinet, with the shelf at a placement nothing else on the card prints.
+///
+/// A test reads a field by the number it paints, so the coordinates are the one thing on the panel
+/// that says them (U137).
+fn a_shelf_at(x: i64, y: i64, z: i64) -> (engine::Session, Id) {
+    let mm = testkit::millimetres;
+    let root = model::Container::new(Id::new(1).expect("an id"), "Root", model::Placement::IDENTITY, Vec::new());
+    let mut project = model::Project::new(root).expect("an empty project");
+    let envelope = Envelope::new(mm(3000), mm(2000), mm(1500)).expect("a frame");
+    let frame = project
+        .add_product(project.root().id(), "Cabinet", ClassCode::GENERAL_PRODUCT, envelope, model::Placement::IDENTITY)
+        .expect("a product");
+    let size = model::PanelNominalSize::new(mm(500), mm(400)).expect("a panel size");
+    let placed = model::Placement::IDENTITY.with_translation(mm(x), mm(y), mm(z)).expect("a placement");
+    let shelf = project.add_panel(frame, "Shelf", size, None, mm(18), placed).expect("a shelf");
+    let mut session = engine::Session::with_directory(project, testkit::sample_catalog());
+    assert!(session.open_product(frame), "the fixture product opens");
+    (session, shelf)
+}
+
+#[test]
+fn a_carried_piece_shows_its_live_placement_and_the_inspector_keeps_no_gaps() {
+    // U137, after the owner's report: moving a board put two gap fields into the inspector, which is
+    // useless while the same two numbers are drawn on their own arrows in the scene (ADR 0161), and
+    // the coordinates and the angles are what a maker wants to read there. What replaces them is the
+    // piece's own placement — and it follows the hand, although the document does not move until the
+    // drop, which is why the shell hands the card the placement the drag would write (ADR 0278).
+    let (session, shelf) = a_shelf_at(1234, 456, 789);
+    let mut harness = Harness::with_session("frame-carry-live", session);
+    harness.settle();
+    harness.app.tabs.active_mut().frame_all();
+    harness.settle();
+    harness.app.shell.mode = TransformMode::Object;
+    harness.settle();
+    let axes = harness.app.tabs.active().session.project().move_axes(&[shelf]);
+    assert_eq!(axes, [false, false, true], "a board moves in its own thickness direction");
+    let (_, up) = handle_point_on(&harness, shelf, axes, Some(gizmo_math::Axis::Z))
+        .expect("the direction Z runs in is on screen");
+    let body = harness.node_point(shelf);
+    // The card draws the placement local to the parent, and this fixture's parents are the identity,
+    // so the numbers it prints are the stored translation plus the distance the hand has carried.
+    let stored = harness.app.tabs.active().session.project().panel(shelf).expect("the shelf").placement().translation();
+
+    harness.click(body, egui::PointerButton::Primary);
+    assert!(harness.app.tabs.active().holding_piece(), "the shelf is in hand");
+    let chrome = harness.settle();
+    let inspector = chrome.panels.right.expect("the inspector is up");
+    assert!(harness.prints_whole(inspector, stored.x), "the X field holds the piece's own coordinate");
+    assert!(harness.prints_whole(inspector, stored.y), "and so does Y");
+    assert!(harness.prints_whole(inspector, stored.z), "and Z");
+    assert!(!harness.drew(Message::ToolGapLow.text(Lang::En)), "no low-gap row is mirrored");
+    assert!(!harness.drew(Message::ToolGapHigh.text(Lang::En)), "and no high-gap row");
+
+    // Four frames of the carry: the three numbers are the ones the release will write, every frame.
+    // The object move lands on the millimetre grid, so the fraction the field rounds away is shown by
+    // the last assertion of this test instead of here.
+    let mut zs = Vec::new();
+    for step in 1..=4 {
+        harness.run(vec![egui::Event::PointerMoved(body - up * (10.0 * step as f32))]);
+        let live = stored + harness.app.tabs.active().carried_delta();
+        assert!(
+            harness.prints_whole(inspector, live.z),
+            "frame {step}: the Z field says {} while the piece is at {:.3}",
+            live.z.round(),
+            live.z
+        );
+        assert!(harness.prints_whole(inspector, stored.x), "frame {step}: X did not move, and the field says so");
+        assert!(harness.prints_whole(inspector, stored.y), "frame {step}: nor did Y");
+        zs.push(live.z.round());
+    }
+    assert!(zs.windows(2).any(|pair| pair[0] != pair[1]), "the numbers follow the hand: {zs:?}");
+
+    // The drop writes what the card showed, and the card then reads the document again.
+    harness.click(body - up * 40.0, egui::PointerButton::Primary);
+    assert!(!harness.app.tabs.active().holding_piece(), "the press puts the piece down");
+    let chrome = harness.settle();
+    let inspector = chrome.panels.right.expect("the inspector is up");
+    let landed = harness.app.tabs.active().session.project().panel(shelf).expect("the shelf").placement().translation();
+    assert!(
+        (landed.z - *zs.last().expect("four frames")).abs() < 1.0,
+        "the document holds the number the card showed: {landed:?} after {zs:?}"
+    );
+
+    // One point of a scrub is one millimetre, and the field prints whole millimetres (U137): the
+    // shortest drag a window registers is seven points, and the point after it adds exactly one.
+    let x_text = format!("{}", landed.x.round() as i64);
+    let field = harness.field_at(inspector, &x_text).expect("the X field prints the piece's X");
+    harness.press_at(field, egui::PointerButton::Primary);
+    harness.run(vec![egui::Event::PointerMoved(field + egui::vec2(7.0, 0.0))]);
+    harness.run(vec![egui::Event::PointerMoved(field + egui::vec2(8.0, 0.0))]);
+    harness.release_at(field + egui::vec2(8.0, 0.0), egui::PointerButton::Primary);
+    let chrome = harness.settle();
+    let inspector = chrome.panels.right.expect("the inspector is up");
+    let scrubbed =
+        harness.app.tabs.active().session.project().panel(shelf).expect("the shelf").placement().translation();
+    assert!(
+        (scrubbed.x - (landed.x + 8.0)).abs() < 0.001,
+        "eight points of the drag are eight millimetres: {:.3} from {:.3}",
+        scrubbed.x,
+        landed.x
+    );
+    assert_eq!(scrubbed.y, landed.y, "and the other fields are untouched");
+    assert!(harness.prints_whole(inspector, scrubbed.x), "the field prints whole millimetres: {scrubbed:?}");
+
+    // Whole millimetres is what the field reads, and the document keeps what it measured: a place the
+    // document holds as a fraction — a typed 12.5, an imported board — prints as the millimetre it
+    // rounds to, and no field shows a thousandth (U137, ADR 0278).
+    let fraction = model::Placement::new(
+        geom::DVec3::new(scrubbed.x + 0.4, scrubbed.y, scrubbed.z),
+        model::Placement::IDENTITY.rotation(),
+    )
+    .expect("a placement");
+    harness
+        .app
+        .tabs
+        .active_mut()
+        .session
+        .dispatch(
+            engine::node_cmds::NODE_PLACEMENT_SET_ID,
+            &serde_json::json!({ "node": shelf, "placement": fraction, "unmeasured": false }),
+        )
+        .expect("the placement writes");
+    let chrome = harness.settle();
+    let inspector = chrome.panels.right.expect("the inspector is up");
+    assert!(
+        harness.prints_whole(inspector, fraction.translation().x),
+        "the field prints the millimetre a fractional place rounds to: {}",
+        fraction.translation().x
+    );
+    assert!(!harness.drew(&format!("{:.1}", fraction.translation().x)), "and never the fraction beside it");
 }
 
 #[test]

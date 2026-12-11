@@ -42,7 +42,7 @@
 use eframe::egui;
 use egui::{Response, Ui};
 use geom::DVec3;
-use model::{Capture, Id, MoveRule};
+use model::{Capture, Id, MoveRule, Placement};
 use scene::{Camera, MAX_DISTANCE_MM};
 
 use crate::gizmo_math::{
@@ -307,6 +307,21 @@ impl TranslateGizmo {
     /// The node whose pivot anchors the drag.
     pub(crate) fn anchor(&self) -> Option<Id> {
         self.drag.as_ref().map(|drag| drag.node)
+    }
+
+    /// The placement this frame's drag would write for `node`, so the inspector shows live numbers.
+    ///
+    /// A drag never mutates the document: the piece moves as a preview and the release dispatches
+    /// one command. The placement card reads the document, so without this answer it would print
+    /// the coordinates the piece was taken at while the hand carries it somewhere else. The number
+    /// the card shows is exactly the one `commit_translation` would dispatch this frame (U137).
+    pub(crate) fn live_placement(&self, node: Id) -> Option<Placement> {
+        let drag = self.drag.as_ref()?;
+        if drag.delta == DVec3::ZERO {
+            return None;
+        }
+        let commit = commit_translation(&drag.targets, drag.delta, drag.measured).ok()??;
+        commit.changes.iter().find(|change| change.node == node).map(|change| change.placement)
     }
 
     /// The world distance the drag has travelled so far.

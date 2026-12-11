@@ -1919,7 +1919,7 @@ fn draw_card_column(ui: &mut egui::Ui, canvas: egui::Rect, editor: &mut ui::Edit
     );
     ui.painter().rect_filled(column, corner, ui::theme::panel(ui));
     ui.scope_builder(egui::UiBuilder::new().max_rect(column.shrink(CARD_MARGIN)), |ui| {
-        let _ = editor.show_card(ui, session, None);
+        let _ = editor.show_card(ui, session, None, None);
     });
 }
 

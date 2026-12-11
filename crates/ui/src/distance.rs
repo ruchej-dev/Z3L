@@ -489,10 +489,13 @@ impl Distances {
         self.active.is_some()
     }
 
-    /// The two rows the card and the inspector draw, in the order the voids are read: low, then high.
+    /// The two rows a niche's card and its inspector section draw, in the order the voids are read:
+    /// low, then high.
     ///
     /// This is the one place a distance becomes a row, so the card at the pointer and the inspector's
-    /// section cannot show two different numbers for one face (ADR 0119).
+    /// section cannot show two different numbers for one face (ADR 0119). A move's rows are the same
+    /// two numbers read from the same measurement, but only the scene draws them (ADR 0278): the
+    /// plate in the middle of each arrow reads `unit` away, since the arrow already says the unit.
     pub fn rows(&self) -> Vec<ToolRow> {
         Side::ALL
             .into_iter()
@@ -651,8 +654,9 @@ impl DistanceFields {
     /// chrome rectangle; its fields take the keyboard exactly as the card's rows do.
     ///
     /// A plate carries the number alone: no label word, because the arrow says what is measured, and
-    /// no unit, because a dimension is read in the program's own units and the inspector is where the
-    /// unit is written (the owner, 2026-11-24).
+    /// no unit, because a dimension is read in the program's own units (the owner, 2026-11-24). The
+    /// unit and the word are the niche's, in the inspector's section; a carried piece writes neither
+    /// anywhere, and the inspector shows its placement instead (ADR 0278).
     pub fn show_in_scene(
         &mut self,
         ui: &mut Ui,
@@ -663,8 +667,8 @@ impl DistanceFields {
     ) -> DistanceOutcome {
         let (request, escape, enter) = self.begin(ui, state, placements);
         let mut rows = state.rows();
-        // A dimension in the scene is a number and nothing else (U128): the unit stays in the
-        // inspector, where the same value is written out beside its word.
+        // A dimension in the scene is a number and nothing else (U128): the unit never repeats what
+        // the arrow already says, and the niche's own rows in the inspector spell it out (ADR 0278).
         for row in &mut rows {
             row.unit = "";
         }

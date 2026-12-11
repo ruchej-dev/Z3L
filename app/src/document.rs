@@ -1548,10 +1548,19 @@ impl Document {
     /// Draws the inspector's body: the armed tool's parameters first, then the selection's card.
     ///
     /// The tool section draws the same rows the card at the pointer draws, from the same draft, and
-    /// the numbers it commits take the same path as the card's (ADR 0119).
+    /// the numbers it commits take the same path as the card's (ADR 0119). A carried piece has no
+    /// rows there (ADR 0278), so the card under them is read with the placement the drag would write:
+    /// the piece's coordinates and angles follow the hand, not the document the carry leaves alone
+    /// (U137).
     pub(crate) fn show_card(&mut self, ui: &mut egui::Ui) {
         let mut tool = self.tool_view(ui::language(ui.ctx()));
-        let reported = self.editor.show_card(ui, &mut self.session, tool.as_mut());
+        // A drag previews and writes nothing, so the card is handed the placement the release would
+        // dispatch — from whichever gizmo is in flight (U137, ADR 0278).
+        let live = self.editor.selected_node().and_then(|node| {
+            let at = self.translate_gizmo.live_placement(node).or_else(|| self.rotate_gizmo.live_placement(node))?;
+            Some((node, at))
+        });
+        let reported = self.editor.show_card(ui, &mut self.session, tool.as_mut(), live);
         self.apply_tool_outcome(ui.ctx(), reported);
     }
 
@@ -3629,10 +3638,10 @@ impl Document {
 
     /// Draws the exact-distance fields of the translate drag and reads their numbers.
     ///
-    /// One measurement, two layouts: a held handle keeps the card beside the pointer (ADR 0119) and a
-    /// carried piece dimensions its gaps in the scene, one field in the middle of each arrow
-    /// (N26, ADR 0161). Both read the same [`Distances`], so the inspector and the scene cannot show
-    /// two numbers for one face.
+    /// One measurement, one layout: the field sits in the middle of the arrow that measures its gap,
+    /// carried or held (ADR 0161, ADR 0242). The inspector draws no second copy of these two numbers
+    /// (ADR 0278): while a drag runs, the placement card shows the piece's live coordinates, which
+    /// is what a hand moving a piece wants to read, and the gaps stay where they are measured (U137).
     fn show_move_distances(&mut self, ui: &mut egui::Ui, rect: egui::Rect, opacity: u32) {
         let (Some(axis), Some(node)) = (self.translate_gizmo.axis(), self.translate_gizmo.anchor()) else {
             self.clear_move_distances(ui.ctx());
@@ -3692,8 +3701,9 @@ impl Document {
                 continue;
             };
             // An axis that points at the eye has no run on screen: the arrow would be a dot, so the
-            // scene draws neither the gap nor its field and the inspector keeps the two numbers
-            // (N26). The probe answered both faces of one box, so both sides take this answer.
+            // scene draws neither the gap nor its field (N26) and the piece's own placement is the
+            // number left — the card in the inspector follows the hand (U137). The probe answered
+            // both faces of one box, so both sides take this answer.
             if gizmo_math::travel_frame(self.scene.camera, rect, face, axis).is_none() {
                 continue;
             }
@@ -3979,9 +3989,10 @@ impl Document {
     ///
     /// The same rows the card draws, built from the same draft: a box's height, a pull's height, or
     /// the two gaps of a niche. Two surfaces read one draft, so they cannot show two numbers for one
-    /// face. A move's two gaps are the third instance: a carried piece draws its fields in the scene
-    /// (N26) and the inspector is where the same rows keep the words and the refusal, because the
-    /// plates there are one number in the middle of an arrow and cannot say which gap they measure.
+    /// face. A move's two gaps are deliberately absent: its numbers stand on the arrows that measure
+    /// them, one field in the middle of each run (ADR 0161, ADR 0278), so the inspector mirrors a
+    /// tool that types a number and not a hand carrying a piece — while a piece is in hand the
+    /// inspector shows the piece's own placement, live (U137).
     pub(crate) fn tool_view(&self, lang: ui::Lang) -> Option<ToolView> {
         if let Some(height) = self.height_view() {
             return Some(height);
@@ -4032,16 +4043,7 @@ impl Document {
                 note: None,
             });
         }
-        let measured = self.move_distances.as_ref()?;
-        Some(ToolView {
-            title: None,
-            choices: Vec::new(),
-            records: None,
-            rows: measured.distances.rows(),
-            toggle: None,
-            commit: ui::ToolCommit::Gesture,
-            note: None,
-        })
+        None
     }
 
     /// The phantom's own keys: `R` turns the line round and the arrows step its mouth along the
@@ -4220,24 +4222,18 @@ impl Document {
         {
             self.last_error = Some(error);
         }
-        // A gap belongs to whichever gesture measured it: the niche's void, or the move's own drag,
-        // whose rows the inspector draws while a piece is in hand or on a handle (N26). The two
-        // fields are told apart at the borrow, so one number still has one refusal and one pin.
+        // A gap belongs to whichever gesture measured it: the niche's void. The move's own gaps are
+        // dimensioned in the scene and never mirrored, so the two fields here are the fill's, and
+        // one number still has one refusal and one pin (ADR 0278).
         let gaps = reported.edits.iter().any(|edit| matches!(edit.param, ToolParam::LowGap | ToolParam::HighGap))
             || reported.lock.is_some()
             || reported.centre.is_some();
-        if gaps {
-            let measured = match self.distances.as_mut() {
-                Some(distances) => Some(distances),
-                None => self.move_distances.as_mut().map(|measure| &mut measure.distances),
-            };
-            if let Some(distances) = measured {
-                if self.distance_fields.apply(distances, &reported) {
-                    ctx.request_repaint();
-                }
-                if let Some(message) = self.distance_fields.error() {
-                    self.last_error = Some(message.text(ui::language(ctx)).to_owned());
-                }
+        if gaps && let Some(distances) = self.distances.as_mut() {
+            if self.distance_fields.apply(distances, &reported) {
+                ctx.request_repaint();
+            }
+            if let Some(message) = self.distance_fields.error() {
+                self.last_error = Some(message.text(ui::language(ctx)).to_owned());
             }
         }
         match reported.action {

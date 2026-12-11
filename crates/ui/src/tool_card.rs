@@ -7,14 +7,16 @@
 //!
 //! A carried piece has no card at all (N26, ADR 0161): its two gaps are dimensioned in the scene, and
 //! each field is a [plate](plate) of its own sitting in the middle of the arrow that measures it. The
-//! plate is the one row that takes the keyboard and never the pointer.
+//! plate is the one row that takes the keyboard and never the pointer, and no surface mirrors those
+//! two numbers: the inspector shows the piece's placement, which follows the hand (ADR 0278).
 //!
-//! The inspector draws the same rows from the same draft: the shell builds one [`ToolView`] and both
-//! surfaces read it, so the number at the hand and the number in the panel cannot drift apart. How
-//! the operation's one commit is offered is the tool's choice ([`ToolCommit`]): the ✓ and ✕ pair, the
-//! gesture's own Enter and Escape with a lettered plate that draws no button, or neither, for a tool
-//! that commits on its own click. A fresh card's field takes the keyboard so its number can be typed
-//! without a click; the shell owns the count of frames it asks for it.
+//! Every other armed tool draws the same rows in the inspector from the same draft: the shell builds
+//! one [`ToolView`] and both surfaces read it, so the number at the hand and the number in the panel
+//! cannot drift apart. How the operation's one commit is offered is the tool's choice
+//! ([`ToolCommit`]): the ✓ and ✕ pair, the gesture's own Enter and Escape with a lettered plate that
+//! draws no button, or neither, for a tool that commits on its own click. A fresh card's field takes
+//! the keyboard so its number can be typed without a click; the shell owns the count of frames it
+//! asks for it.
 //!
 //! A tool that asks for no number draws one row — its name, its one switch and its pair — so a
 //! running draft or contour edit keeps its accept and its drop at the hand and the row that names

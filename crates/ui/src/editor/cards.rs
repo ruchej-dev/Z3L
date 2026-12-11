@@ -16,7 +16,7 @@ use engine::node_cmds::{
     NODE_COMPONENT_CONVERT_TO_GROUP_ID, NODE_DELETE_ID, NODE_DUPLICATE_ID, NODE_GROUP_ID, NODE_UNGROUP_ID,
 };
 use engine::{NodeComponentConvertToGroup, NodeDelete, NodeDuplicate, NodeGroup, NodeUngroup, Session};
-use model::Id;
+use model::{Id, Placement};
 use text::Message;
 
 use super::Editor;
@@ -67,7 +67,17 @@ impl Editor {
     /// A running tool that asks for a number draws the same rows as its card at the pointer (ADR
     /// 0119), from the draft the shell built; the outcome goes back to the shell, which takes the
     /// numbers through the tool's own path. Nothing here writes a document.
-    pub fn show_card(&mut self, ui: &mut Ui, session: &mut Session, tool: Option<&mut ToolView>) -> ToolOutcome {
+    ///
+    /// `live` is the placement a drag in flight would write for its node, which the shell reads from
+    /// its own gizmo: a drag previews and never writes, so without it the card would print the
+    /// coordinates the piece was taken at (U137, ADR 0278).
+    pub fn show_card(
+        &mut self,
+        ui: &mut Ui,
+        session: &mut Session,
+        tool: Option<&mut ToolView>,
+        live: Option<(Id, Placement)>,
+    ) -> ToolOutcome {
         let mut outcome = ToolOutcome::default();
         if let Some(view) = tool
             && !view.rows.is_empty()
@@ -84,7 +94,8 @@ impl Editor {
         self.name_field.show(ui, session, primary);
         ui.separator();
         if session.project().parent_of(primary).is_some() {
-            self.placement_card.show(ui, session, primary);
+            let carried = live.filter(|(node, _)| *node == primary).map(|(_, at)| at);
+            self.placement_card.show(ui, session, primary, carried);
             self.pivot_card.show(ui, session, primary);
         }
         if session.project().panel(primary).is_some() {
@@ -337,7 +348,7 @@ mod tests {
         theme::install(&ctx);
         crate::set_language(&ctx, crate::Lang::En);
         let output = ctx.run_ui(Default::default(), |ui| {
-            let _ = editor.show_card(ui, session, None);
+            let _ = editor.show_card(ui, session, None, None);
         });
         let texts = drawn_text(&output.shapes);
         output.drop_without_applying_deltas();
@@ -388,7 +399,7 @@ mod tests {
                 },
                 |ui| {
                     ui.set_width(300.0);
-                    let _ = editor.show_card(ui, &mut session, None);
+                    let _ = editor.show_card(ui, &mut session, None, None);
                 },
             );
             use egui::epaint::Shape;
@@ -438,7 +449,7 @@ mod tests {
                     },
                     |ui| {
                         ui.set_width(300.0);
-                        let _ = editor.show_card(ui, &mut session, None);
+                        let _ = editor.show_card(ui, &mut session, None, None);
                         width = ui.min_rect().width();
                     },
                 );
