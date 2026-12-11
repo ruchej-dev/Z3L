@@ -1,6 +1,6 @@
 # Status
 
-STATE: milestone=M7 phase=T task=K26 state=idle base=4456341 updated=2026-12-11
+STATE: milestone=M7 phase=T task=U152 state=idle base=813fbcf updated=2026-12-12
 STREAMS: agent=J catalog=O prototypes=Q render=Y,L
 
 Read this file first; the two commands print the state and one task, `AGENTS.md` §1.1 orders a broken plan.
@@ -50,7 +50,7 @@ nodes cost 10 ms where they cost 745 (K19, `docs/performance.md` §1.2).
 
 ## Next
 
-K26 is next: a K3 8.0 project reads, and no rule is keyed to a version
+U152 is next: the gizmo answers in the object's own axes, and one switch chooses global or local
 
 ## Index
 
