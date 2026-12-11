@@ -174,7 +174,7 @@ pub enum PlannedKind {
         bands: Vec<Band>,
         /// The outline's length and width.
         size: PanelNominalSize,
-        /// The board's thickness, which picks the material the panel is created with.
+        /// The board's thickness: the panel is authored by this number and names no catalogue record.
         thickness: Length,
         /// The through holes, each a closed ring in the panel's own frame.
         holes: Vec<Contour>,

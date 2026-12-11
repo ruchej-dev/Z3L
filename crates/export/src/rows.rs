@@ -16,7 +16,7 @@ use model::{
     SYSTEM_PROTOTYPE_ID, SYSTEM_PROTOTYPE_PARAMETERS, SYSTEM_PROTOTYPE_VERSION, Supply,
 };
 use serde_json::{Value, json};
-use text::Lang;
+use text::{Lang, Message};
 
 use crate::write::PriceAging;
 use units::Length;
@@ -215,6 +215,7 @@ fn panel_rows(project: &Project, catalog: &Catalogue, context: &mut Context, pan
             Cell::Text(nesting_text(class).to_owned()),
             Cell::Integer(facts.banding_total_um),
             Cell::Integer(price_minor),
+            Cell::Text(panel_material_label(panel, catalog)),
         ],
     );
     note_stock(context, panel.material(), stock, area_mm2);
@@ -280,6 +281,22 @@ fn panel_rows(project: &Project, catalog: &Catalogue, context: &mut Context, pan
     }
 
     add_to_product(project, context, panel, facts.thickness, facts.banding_total_um, &facts.geometry, price_minor)
+}
+
+/// The name a part's row prints for the board it is cut from.
+///
+/// A panel names a catalogue record, a name the maker typed when it was authored by thickness, or
+/// neither — and then it is the plain board of its own thickness, the sentence the panel card draws
+/// too (D8). The package's words are English: a `name` column is meant for people, and the report a
+/// Russian shop reads is drawn by the program, not by this file.
+fn panel_material_label(panel: &Panel, catalog: &Catalogue) -> String {
+    if let Some(name) = panel.material_name() {
+        return name.to_owned();
+    }
+    if let Some(name) = panel.material().and_then(|material| catalog.board(material)).map(|board| board.name.clone()) {
+        return name;
+    }
+    Message::PanelBoardByThickness.with(Lang::En, [panel.last_known_thickness().millimetres_text()])
 }
 
 /// Resolves a panel once: thickness, geometry, nominal segments and every banding strip.
@@ -599,6 +616,7 @@ fn linear_row(project: &Project, catalog: &Catalogue, context: &mut Context, id:
     let chargeable = chargeable_length(length, multiple);
     let price = linear_price(catalog, record, chargeable);
     let material_id = record.map_or(String::new(), |_| instance.item().to_string());
+    let material = record.map_or_else(String::new, |record| record.name().to_owned());
     context.parts.insert(
         id.get(),
         vec![
@@ -616,6 +634,7 @@ fn linear_row(project: &Project, catalog: &Catalogue, context: &mut Context, id:
             Cell::Text(nesting_text(class).to_owned()),
             Cell::Integer(0),
             Cell::Integer(price),
+            Cell::Text(material),
         ],
     );
     if let Some(aggregate) = context.products.get_mut(&product_id) {

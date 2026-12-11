@@ -247,6 +247,10 @@
         {
           "name": "price_minor",
           "type": "integer"
+        },
+        {
+          "name": "material",
+          "type": "string"
         }
       ]
     },

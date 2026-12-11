@@ -584,6 +584,7 @@ fn a_plain_board_cuts_a_panel_at_its_thickness_and_never_enters_a_price_or_a_she
     assert_eq!(row.get(3), Some(&Cell::Text(board.id.to_string())), "the part names the record it is cut from");
     assert_eq!(row.get(4), Some(&Cell::Integer(16_000)), "and is as thick as that record says");
     assert_eq!(row.get(13), Some(&Cell::Integer(0)), "a plain board is never priced");
+    assert_eq!(row.get(14), Some(&Cell::Text("Chipboard 16 mm".to_owned())), "and prints the record's name");
 
     let materials = package.table("materials").expect("the materials table");
     let material = materials
@@ -604,6 +605,66 @@ fn a_plain_board_cuts_a_panel_at_its_thickness_and_never_enters_a_price_or_a_she
             .all(|sheet| sheet.first() != Some(&Cell::Text(board.id.to_string()))),
         "nothing nests a part into a sheet of a board nobody stocks"
     );
+}
+
+#[test]
+fn a_board_authored_by_thickness_is_unpriced_and_prints_its_own_name() {
+    // D8: a panel with no catalogue record is a board by its own thickness. The package never
+    // invents a zero-priced material or sheet for it — nothing in the file claims a price, which is
+    // what "unpriced" means — and the parts row prints the name the maker typed, or the plain board
+    // sentence when there is none.
+    let (mut project, product) = testkit::sample_product_project();
+    let catalog = catalog::default_catalogue().expect("the starter package");
+    let shelf = project
+        .add_panel(
+            product,
+            "Shelf",
+            PanelNominalSize::new(millimetres(700), millimetres(500)).expect("a valid size"),
+            None,
+            millimetres(15),
+            Placement::IDENTITY,
+        )
+        .expect("a shelf is added");
+    project.set_panel_thickness(shelf, millimetres(15), Some("Birch")).expect("the board is authored");
+    assert_eq!(project.panel(shelf).expect("the shelf").material(), None);
+
+    let package = OrderPackage::build(&project, &catalog, golden_options(&project)).expect("the package");
+    let parts = package.table("parts").expect("the parts table");
+    let row = parts
+        .rows()
+        .iter()
+        .find(|row| matches!(row.first(), Some(Cell::Integer(id)) if *id == shelf.get() as i64))
+        .expect("the shelf is a part");
+    assert_eq!(row.get(3), Some(&Cell::Text(String::new())), "there is no record to name");
+    assert_eq!(row.get(4), Some(&Cell::Integer(15_000)), "the thickness is the maker's number");
+    assert_eq!(row.get(13), Some(&Cell::Integer(0)), "the price is zero");
+    assert_eq!(row.get(14), Some(&Cell::Text("Birch".to_owned())), "and the row prints the name a person knows");
+
+    let materials = package.table("materials").expect("the materials table");
+    assert!(
+        materials.rows().iter().all(|row| row.get(1) != Some(&Cell::Text("Birch".to_owned()))),
+        "no zero-priced material row is invented for a board nobody stocks"
+    );
+    assert!(
+        package
+            .table("sheets")
+            .expect("the sheets table")
+            .rows()
+            .iter()
+            .all(|sheet| sheet.first() != Some(&Cell::Text(String::new()))),
+        "and no sheet claims it"
+    );
+
+    // An empty name falls back to the plain board of its own thickness.
+    project.set_panel_thickness(shelf, millimetres(15), None).expect("the name is cleared");
+    let package = OrderPackage::build(&project, &catalog, golden_options(&project)).expect("the package");
+    let parts = package.table("parts").expect("the parts table");
+    let row = parts
+        .rows()
+        .iter()
+        .find(|row| matches!(row.first(), Some(Cell::Integer(id)) if *id == shelf.get() as i64))
+        .expect("the shelf is a part");
+    assert_eq!(row.get(14), Some(&Cell::Text("Plain 15 mm board".to_owned())), "the fallback sentence");
 }
 
 #[test]

@@ -141,6 +141,7 @@ pub const PART_COLUMNS: &[Column] = &[
     Column::text("nesting"),
     Column::integer("banding_total_um").in_unit("um"),
     Column::integer("price_minor"),
+    Column::text("material"),
 ];
 
 /// The columns of `banding`.

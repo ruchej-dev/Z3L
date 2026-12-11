@@ -1811,37 +1811,91 @@ fn the_three_cards_are_painted_offscreen_in_both_themes() {
             let ctx = egui::Context::default();
             ui::theme::install_with(&ctx, preference, ThemePreset::GraphiteCopper, None);
             ui::set_language(&ctx, ui::Lang::En);
-            let mut jobs = Vec::new();
-            for _ in 0..SETTLE_FRAMES {
-                let mut output = ctx.run_ui(egui::RawInput { screen_rect: Some(canvas), ..Default::default() }, |ui| {
-                    draw_card_column(ui, canvas, &mut editor, &mut session);
-                });
-                let mut delta = std::mem::take(&mut output.textures_delta);
-                {
-                    let mut renderer = render_state.renderer.write();
-                    for (id, images) in &delta.set {
-                        for image in images {
-                            renderer.update_texture(&render_state.device, &render_state.queue, *id, image);
-                        }
-                    }
-                    for id in &delta.free {
-                        renderer.free_texture(id);
-                    }
-                }
-                delta.clear();
-                jobs = ctx.tessellate(output.shapes, output.pixels_per_point);
-            }
-            let pixels_per_point = ctx.pixels_per_point();
-            let size = [
-                (canvas.width() * pixels_per_point).round().max(1.0) as u32,
-                (canvas.height() * pixels_per_point).round().max(1.0) as u32,
-            ];
-            let rgba = paint(&render_state, &jobs, size, pixels_per_point).expect("the card paints");
             let path = directory.join(format!("card-{card}-{name}.png"));
-            testkit::write_png(&path, size[0], size[1], &rgba).expect("the picture is written");
-            let picture = Picture { width: size[0], height: size[1], rgba };
+            let picture = paint_card(&render_state, &ctx, canvas, &mut editor, &mut session, &path);
             assert!(!picture.is_flat(), "{} draws less than one colour", path.display());
             println!("the {card} card is in {}", path.display());
+        }
+    }
+}
+
+/// Draws the card column the context's editor holds for `SETTLE_FRAMES`, writes it to `path` and
+/// answers the pixels.
+fn paint_card(
+    render_state: &egui_wgpu::RenderState,
+    ctx: &egui::Context,
+    canvas: egui::Rect,
+    editor: &mut ui::Editor,
+    session: &mut engine::Session,
+    path: &Path,
+) -> Picture {
+    let mut jobs = Vec::new();
+    for _ in 0..SETTLE_FRAMES {
+        let mut output = ctx.run_ui(egui::RawInput { screen_rect: Some(canvas), ..Default::default() }, |ui| {
+            draw_card_column(ui, canvas, editor, session);
+        });
+        let mut delta = std::mem::take(&mut output.textures_delta);
+        {
+            let mut renderer = render_state.renderer.write();
+            for (id, images) in &delta.set {
+                for image in images {
+                    renderer.update_texture(&render_state.device, &render_state.queue, *id, image);
+                }
+            }
+            for id in &delta.free {
+                renderer.free_texture(id);
+            }
+        }
+        delta.clear();
+        jobs = ctx.tessellate(output.shapes, output.pixels_per_point);
+    }
+    let pixels_per_point = ctx.pixels_per_point();
+    let size = [
+        (canvas.width() * pixels_per_point).round().max(1.0) as u32,
+        (canvas.height() * pixels_per_point).round().max(1.0) as u32,
+    ];
+    let rgba = paint(render_state, &jobs, size, pixels_per_point).expect("the card paints");
+    testkit::write_png(path, size[0], size[1], &rgba).expect("the picture is written");
+    Picture { width: size[0], height: size[1], rgba }
+}
+
+/// Draws the panel card on both sides of the material section, in both themes.
+///
+/// D8's switch must be told apart in one look: the «Материал» side reads a catalogue record, the
+/// «Толщина» side edits the board's own name and number and leaves the record row empty. That is a
+/// question about ink and layout, not about rectangles, so the four pictures are
+/// `card-panel-material-<variant>.png` and `card-panel-thickness-<variant>.png`.
+#[test]
+#[ignore = "needs a GPU adapter; writes target/ui-shots/card-panel-{material,thickness}-*.png"]
+fn the_panel_cards_two_material_positions_are_painted_offscreen() {
+    let render_state = match render_state() {
+        Ok(render_state) => render_state,
+        Err(reason) => {
+            println!("{reason}");
+            return;
+        }
+    };
+    let directory = testkit::ui_shots_dir().expect("the shots directory is created");
+    let canvas = egui::Rect::from_min_size(egui::Pos2::ZERO, CARD_CANVAS);
+    for (preference, variant) in [(egui::ThemePreference::Dark, "dark"), (egui::ThemePreference::Light, "light")] {
+        for side in ["thickness", "material"] {
+            let (mut session, selections) = card_session().expect("the card document builds");
+            let panel = selections[0];
+            if side == "material" {
+                let request = engine::PanelMaterialSet { panel, material: testkit::sample_material_id() };
+                session
+                    .dispatch("panel.material.set", &serde_json::to_value(request).expect("parameters"))
+                    .expect("the record lands");
+            }
+            let mut editor = ui::Editor::new();
+            editor.select_node(Some(panel));
+            let ctx = egui::Context::default();
+            ui::theme::install_with(&ctx, preference, ThemePreset::GraphiteCopper, None);
+            ui::set_language(&ctx, ui::Lang::En);
+            let path = directory.join(format!("card-panel-{side}-{variant}.png"));
+            let picture = paint_card(&render_state, &ctx, canvas, &mut editor, &mut session, &path);
+            assert!(!picture.is_flat(), "{} draws less than one colour", path.display());
+            println!("the panel card on «{side}» is in {}", path.display());
         }
     }
 }

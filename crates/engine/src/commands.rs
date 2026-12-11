@@ -312,6 +312,7 @@ static COMMANDS: &[CommandSpec] = &[
     panel_cmds::RESIZE,
     panel_cmds::TRIM_SET,
     panel_cmds::MATERIAL_SET,
+    panel_cmds::THICKNESS_SET,
     panel_cmds::EDGE_BANDING_SET,
     panel_cmds::EDGE_BANDING_CLEAR,
     panel_cmds::CORNER_BANDING_SET,
@@ -846,7 +847,7 @@ mod tests {
         // node stores the reference rather than a copy (O14, ADR 0149).
         let insert = registry.get("catalogue.insert").expect("catalogue.insert is registered");
         assert_eq!(insert.label().text(Lang::En), "Insert from the catalogue");
-        assert_eq!(registry.specs().len(), 81);
+        assert_eq!(registry.specs().len(), 82);
     }
 
     #[test]

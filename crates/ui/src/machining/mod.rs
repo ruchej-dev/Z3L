@@ -1310,7 +1310,10 @@ mod tests {
             Some(id)
         );
         assert_eq!(diagnostic_machining(&PanelDiagnostic::CoreDisconnected), None);
-        assert_eq!(diagnostic_machining(&PanelDiagnostic::NoMaterial), None);
+        assert_eq!(
+            diagnostic_machining(&PanelDiagnostic::MissingMaterial { material: model::ItemId::new(1, 1).expect("id") }),
+            None
+        );
     }
 
     #[test]

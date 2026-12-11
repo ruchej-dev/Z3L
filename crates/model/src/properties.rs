@@ -24,6 +24,14 @@ pub const SYSTEM_COMPONENT: &str = "component";
 /// The semantic class of a node; a non-zero value marks a container as a component (ADR 0035,
 /// renamed by 0094).
 pub const SYSTEM_CLASS: &str = "class";
+/// The board's own name, when the maker authored a panel by thickness instead of by a catalogue
+/// record (D8).
+///
+/// A panel either names a material — and its thickness is that record's — or names none and carries
+/// the number the maker typed; in that second case this text property is the name a card, a parts
+/// table and a status bar print where a record's name would stand. It is a property, not a field, so
+/// the file layout does not move (ADR 0096).
+pub const SYSTEM_MATERIAL_NAME: &str = "material.name";
 /// The prototype a component was created from, when a user script exists.
 pub const SYSTEM_PROTOTYPE_ID: &str = "prototype.id";
 /// The version of the prototype parameters.
@@ -291,6 +299,13 @@ pub(crate) fn validate_property_value(key: &str, value: &PropertyValue) -> Resul
         SYSTEM_CLASS => match value {
             PropertyValue::Class { .. } => Ok(()),
             _ => Err(PropertyError::Invalid { key: key.to_owned(), message: "must be a class code".to_owned() }),
+        },
+        SYSTEM_MATERIAL_NAME => match value {
+            PropertyValue::Text { .. } => Ok(()),
+            _ => Err(PropertyError::Invalid {
+                key: key.to_owned(),
+                message: "must be the board's name as text".to_owned(),
+            }),
         },
         SYSTEM_PROTOTYPE_ID => match value {
             PropertyValue::Reference { .. } => Ok(()),

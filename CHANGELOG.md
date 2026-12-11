@@ -22,6 +22,12 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Added
 
+- A panel's thickness is authored directly as well as through a material: the card carries a
+  «Материал | Толщина» switch, a board written by thickness keeps its own name beside the number
+  («Плита 16 мм» until the maker names it), and choosing a catalogue record again returns the panel
+  to that record's thickness. One command writes the number and the name, so one undo takes the whole
+  change back, and the parts table prints the board's name where it printed a record (D8, ADR 0277).
+
 - A K3 project's boards now arrive with the edge banding the file glued to them: each band lands on
   the end its own strip covers (a shelf all four, an upright three, a door none), and each end wears
   the narrowest catalogue band wide enough for the board until the workshop writes its K3-to-catalogue
@@ -190,6 +196,11 @@ already says what happened; history before this file is `git log --oneline`.
   keeps no history (W2, ADR 0266).
 
 ### Changed
+
+- A panel without a catalogue material is no longer a warning: it is a board authored by its
+  thickness, the inspector opens on that side, and the order package reports such a part as
+  **unpriced** — its row names the board and no sheet or material row claims a zero price (D8,
+  ADR 0277).
 
 - The inspector's card folds its **Transform** block, starts every field label on the column's left
   edge, clips a row that does not fit instead of scrolling the card sideways, and drops the *Made* and

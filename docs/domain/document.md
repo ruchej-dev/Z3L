@@ -180,13 +180,15 @@ its guards are in [Nomenclature catalogue](nomenclature.md) §9.2.
 - the undo and redo history;
 - anything about an order: number, customer, version or status; the order program owns them
   ([Scene file](scene-file.md) §4);
-- panel thickness as a user-editable parameter; it comes from the material, and the file stores only a fallback.
+- panel thickness as a derived value while the panel names a material: where it names none, its own number is
+the board (D8), and the file stores that number either way.
 
 ## 4. Scene loading
 
 1. Read the scene file.
 2. Read the catalogue snapshot (see [Nomenclature catalogue](nomenclature.md) §13).
-3. For each panel, read `material_id`. If it is `None`, use the fallback and mark `NoMaterial`; otherwise look it up in the catalogue.
+3. For each panel, read `material_id`. If it is `None`, the stored thickness is the board — the panel
+   was authored by thickness and is not a problem; otherwise look the id up in the catalogue.
 4. If the material is found: panel thickness = the material's nominal thickness; refresh `last_known_thickness`.
 5. If a present id is not found: thickness = `last_known_thickness`; mark `MissingMaterial` and the panel as a problem panel.
 6. For each banding, look up its edge-banding material.
@@ -207,12 +209,15 @@ Loading must not fail because a material is missing. A whole-file load error is 
 
 ### 5.1. Panel material
 
-If the panel material is missing:
+A panel with no material id is **not** missing anything: it is a board the maker authored by its
+thickness, and its card opens on the «Толщина» side where its name and number are edited (D8).
+
+If a panel names a material id the catalogue does not hold:
 
 - the panel is not deleted or reset;
 - `last_known_thickness` is used;
 - the panel is drawn in a neutral colour;
-- `NoMaterial` (no id assigned) is reported separately from `MissingMaterial(id)` (an id absent from the catalogue);
+- `MissingMaterial(id)` is reported;
 - the card shows `<no material id %d>` or a similar marker instead of the material;
 - the panel status shows a warning;
 - on the next load, if the material is present again, the panel recovers and the warning disappears.
@@ -261,7 +266,6 @@ no longer matches the recorded one:
 
 Diagnostics are computed during loading/rebuild and are not stored as data:
 
-- `NoMaterial`: no material id is assigned;
 - `MissingMaterial(id)`: the assigned id is absent from the catalogue;
 - `MissingBandingMaterial { edge, material }`;
 - `MissingBandingProfile { edge }`: legacy data has no usable fallback;
@@ -312,9 +316,9 @@ recorded decision restores compatibility for released users only.
 At minimum:
 
 - the catalogue never appears in a serialised scene;
-- a legacy file without a material loads with a warning instead of failing;
+- a legacy file without a material loads as a board authored by its thickness, without a warning;
 - missing panel material: old thickness, neutral colour, `<no material id %d>`, panel not lost;
-- `NoMaterial` and `MissingMaterial(id)` are reported separately;
+- `MissingMaterial(id)` is reported and a panel with no id is not;
 - restoring the material clears the problem;
 - missing edge-banding material: fallback profile or no banding, panel remains a problem panel;
 - changing material thickness on load changes panel thickness;

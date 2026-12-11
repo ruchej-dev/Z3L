@@ -226,7 +226,8 @@ fn warning_of(directory: &Catalogue, node: &Node, locked: Option<Id>, lang: Lang
         return None;
     };
     match panel.material() {
-        None => Some(StatusWarning { text: Message::DiagNoMaterial.text(lang).to_owned(), hint: None }),
+        // A panel with no material is a board authored by its thickness, which is a legal panel (D8).
+        None => None,
         Some(material) if directory.board(material).is_none() => {
             Some(StatusWarning { text: Message::DiagPanelMaterialMissing.with(lang, [material]), hint: None })
         }
@@ -991,7 +992,7 @@ mod tests {
     }
 
     #[test]
-    fn the_summary_warns_about_a_lock_before_a_missing_material() {
+    fn the_summary_warns_about_a_lock_before_a_missing_record() {
         let session = banded_session();
         let front = Id::new(2).expect("id");
         let locked = StatusSummary::of(session.project(), session.catalogue(), &[front], Some(front), Lang::En);
@@ -999,15 +1000,20 @@ mod tests {
         assert_eq!(warning.text, "Locked · Front");
         assert!(warning.hint.is_some(), "the chip says what unlocks it");
 
+        // D8: a panel with no material is a board authored by its thickness, and it is no warning.
         let shelf = Id::new(4).expect("id");
         let plain = StatusSummary::of(session.project(), session.catalogue(), &[shelf], None, Lang::En);
-        assert_eq!(plain.warning.expect("a panel without a material warns").text, "No panel material is assigned.");
+        assert!(plain.warning.is_none(), "a board by thickness warns about nothing: {:?}", plain.warning);
 
-        // The sample project's panels carry no catalogue material either, and an unlocked node with
-        // no material is still only one warning, never a list.
-        let project = sample_project();
+        // A record the catalogue lost is still the warning, and the lock still comes first.
+        let mut project = sample_project();
+        let missing = model::ItemId::new(9, 9).expect("a record");
+        project
+            .set_panel_material(Id::new(2).expect("id"), missing, Length::from_millimetres(18).expect("a thickness"))
+            .expect("a missing record is still stored");
         let summary = StatusSummary::of(&project, &sample_catalog(), &[Id::new(2).expect("id")], None, Lang::En);
-        assert!(summary.warning.is_some());
+        let warning = summary.warning.expect("a lost record warns");
+        assert!(warning.text.contains("9-9"), "and names the record: {}", warning.text);
     }
 
     /// The text, elision flag and width of every drawn galley, for the elision test.

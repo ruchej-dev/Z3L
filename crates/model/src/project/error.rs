@@ -76,6 +76,21 @@ pub enum ProjectError {
         /// The missing panel id.
         id: Id,
     },
+    /// A thickness a maker typed is outside the two ends a board can have.
+    ///
+    /// The sentence names both ends, because a number the person cannot use is a boundary they have
+    /// to be told, not a rule they have to guess.
+    #[error("panel {panel} thickness {thickness} is outside the board's {min}..={max}")]
+    PanelThicknessOutOfRange {
+        /// The panel whose thickness was refused.
+        panel: Id,
+        /// The number the caller asked for.
+        thickness: Length,
+        /// The smallest thickness a board may have.
+        min: Length,
+        /// The largest thickness a board may have.
+        max: Length,
+    },
     /// Detaching was asked of a node that is not an instance of a catalogue item.
     #[error("node {id} is not an instance of a catalogue item, so it has no record to detach")]
     NotAnInstance {

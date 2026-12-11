@@ -258,7 +258,8 @@ impl Project {
     /// Sets the panel material and refreshes its fallback thickness.
     ///
     /// A material or catalogue change may invalidate machining; that is a diagnostic, not a
-    /// command error. Only a non-positive resulting core rejects the change.
+    /// command error. Only a non-positive resulting core rejects the change. A board's own typed
+    /// name belongs to the thickness it was authored with, so naming a record clears it (D8).
     pub fn set_panel_material(
         &mut self,
         id: Id,
@@ -273,6 +274,54 @@ impl Project {
         };
         panel.set_material(Some(material));
         panel.set_thickness(thickness);
+        panel.clear_property(crate::SYSTEM_MATERIAL_NAME);
+        self.revision = next_revision;
+        Ok(next_revision)
+    }
+
+    /// Checks whether a panel can take a thickness the maker typed.
+    ///
+    /// The number has two ends — the smallest positive length and the panel's ceiling — and the
+    /// refusal names both. The machining is not re-validated here: a thinner board may hide a blind
+    /// cutout, which is the diagnostics' finding, the same rule a material change follows.
+    pub fn validate_panel_thickness(&self, id: Id, thickness: Length) -> Result<(), ProjectError> {
+        let panel = self.panel(id).ok_or(ProjectError::PanelNotFound { id })?;
+        if thickness < Panel::MIN_THICKNESS || thickness > Panel::MAX_THICKNESS {
+            return Err(ProjectError::PanelThicknessOutOfRange {
+                panel: id,
+                thickness,
+                min: Panel::MIN_THICKNESS,
+                max: Panel::MAX_THICKNESS,
+            });
+        }
+        panel.geometry_for(panel.nominal_size(), thickness)?;
+        Ok(())
+    }
+
+    /// Writes a thickness the maker typed and clears the catalogue material in the same revision.
+    ///
+    /// A panel carries one truth about its third side: either a record's thickness or its own. The
+    /// name is stored as the `material.name` text property — trimmed, an empty one removing it — so
+    /// the board's name travels with the document and no schema field moves (D8, ADR 0096).
+    pub fn set_panel_thickness(
+        &mut self,
+        id: Id,
+        thickness: Length,
+        name: Option<&str>,
+    ) -> Result<Revision, ProjectError> {
+        self.validate_panel_thickness(id, thickness)?;
+        let next_revision = self.revision.checked_next().ok_or(ProjectError::RevisionExhausted)?;
+        let Some((_depth, panel)) = self.panel_mut(id) else {
+            return Err(ProjectError::PanelNotFound { id });
+        };
+        panel.set_material(None);
+        panel.set_thickness(thickness);
+        match name.map(str::trim).filter(|name| !name.is_empty()) {
+            Some(name) => panel.set_property(crate::SYSTEM_MATERIAL_NAME, PropertyValue::text(name))?,
+            None => {
+                panel.clear_property(crate::SYSTEM_MATERIAL_NAME);
+            }
+        }
         self.revision = next_revision;
         Ok(next_revision)
     }
@@ -2228,6 +2277,72 @@ mod tests {
         let root = project.root().id();
         let nominal = PanelNominalSize::new(millimetres(100), millimetres(50)).expect("size");
         project.add_panel(root, "End", nominal, None, sample_thickness(), Placement::IDENTITY).expect("panel")
+    }
+
+    /// A panel cut from a catalogue record, so a thickness has something to displace.
+    fn panelled_by_material(project: &mut Project) -> Id {
+        let root = project.root().id();
+        project
+            .add_panel(root, "Side", sample_nominal(), Some(sample_material()), sample_thickness(), Placement::IDENTITY)
+            .expect("a panel")
+    }
+
+    #[test]
+    fn a_typed_thickness_replaces_the_record_and_keeps_the_name() {
+        // D8: the material is never kept beside a thickness the maker typed, the number is the
+        // board's, and its name is the `material.name` property, so no schema field moves.
+        let mut project = sample_project();
+        let id = panelled_by_material(&mut project);
+        let revision = project.revision();
+
+        let next = project.set_panel_thickness(id, millimetres(15), Some("  Birch  ")).expect("the thickness lands");
+        assert_eq!(next.get(), revision.get() + 1, "one revision for the whole change");
+        let panel = project.panel(id).expect("the panel");
+        assert_eq!(panel.material(), None, "the record is not kept beside the typed number");
+        assert_eq!(panel.last_known_thickness(), millimetres(15));
+        assert_eq!(panel.material_name(), Some("Birch"), "the name is stored trimmed");
+        assert_eq!(
+            panel.geometry_with_fallbacks().expect("geometry").thickness(),
+            millimetres(15),
+            "the resolved board is the number the maker typed"
+        );
+
+        project.set_panel_thickness(id, millimetres(15), Some("   ")).expect("an empty name is allowed");
+        assert_eq!(project.panel(id).expect("the panel").material_name(), None, "nothing is stored for blank text");
+    }
+
+    #[test]
+    fn a_thickness_outside_the_boards_two_ends_is_refused_with_both() {
+        let mut project = sample_project();
+        let id = panelled_by_material(&mut project);
+        let revision = project.revision();
+        for thickness in [Length::ZERO, millimetres(2_000)] {
+            let error = project.set_panel_thickness(id, thickness, None).expect_err("not a board");
+            assert!(
+                matches!(error, ProjectError::PanelThicknessOutOfRange { thickness: asked, min, max, .. }
+                    if asked == thickness && min == Panel::MIN_THICKNESS && max == Panel::MAX_THICKNESS),
+                "{error:?}"
+            );
+            let sentence = error.to_string();
+            assert!(sentence.contains(&Panel::MIN_THICKNESS.to_string()), "{sentence}");
+            assert!(sentence.contains(&Panel::MAX_THICKNESS.to_string()), "{sentence}");
+        }
+        assert_eq!(project.revision(), revision, "a refusal writes nothing");
+        let panel = project.panel(id).expect("the panel");
+        assert_eq!(panel.material(), Some(sample_material()), "and the record stays");
+        assert_eq!(panel.last_known_thickness(), sample_thickness());
+    }
+
+    #[test]
+    fn naming_a_record_again_clears_the_typed_name() {
+        let mut project = sample_project();
+        let id = panelled_by_material(&mut project);
+        project.set_panel_thickness(id, millimetres(15), Some("Birch")).expect("the thickness lands");
+        project.set_panel_material(id, sample_material(), sample_thickness()).expect("the record lands");
+        let panel = project.panel(id).expect("the panel");
+        assert_eq!(panel.material(), Some(sample_material()));
+        assert_eq!(panel.last_known_thickness(), sample_thickness(), "the record's own thickness returns");
+        assert_eq!(panel.material_name(), None, "the typed name belongs to the thickness it was typed for");
     }
 
     /// A ring whose second segment is a quarter arc at the bottom-right corner.

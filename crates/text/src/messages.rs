@@ -520,6 +520,8 @@ messages! {
     LengthField = ["Length: {}", "Длина: {}"],
     WidthField = ["Width: {}", "Ширина: {}"],
     SectionMaterial = ["Material", "Материал"],
+    PanelBoardByThickness = ["Plain {} mm board", "Плита {} мм"],
+    PanelBoardNameHint = ["board name", "название плиты"],
     SectionSurface = ["Surface", "Поверхность"],
     SectionShape = ["Shape", "Форма"],
     SectionBanding = ["Banding", "Кромка"],
@@ -575,7 +577,6 @@ messages! {
     EdgeTop = ["Top", "Верхняя"],
     EdgeLeft = ["Left", "Левая"],
     EdgeGeneric = ["Edge", "Кромка"],
-    DiagNoMaterial = ["No panel material is assigned.", "Материал панели не назначен."],
     DiagPanelMaterialMissing = [
         "Panel material {} is missing from the catalogue.",
         "Материал панели {} отсутствует в каталоге."
@@ -1908,6 +1909,7 @@ messages! {
     CmdRenamePanel = ["Rename panel", "Переименовать панель"],
     CmdResizePanel = ["Resize panel", "Изменить размер панели"],
     CmdSetPanelMaterial = ["Set panel material", "Задать материал панели"],
+    CmdSetPanelThickness = ["Set panel thickness", "Задать толщину панели"],
     CmdSetPanelTrim = ["Set an end trim", "Задать подрезку торца"],
     SectionEndTrims = ["End trims", "Подрезка торцов"],
     FillMountInset = ["Inset", "Вкладная"],

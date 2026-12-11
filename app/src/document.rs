@@ -1300,13 +1300,14 @@ impl Document {
         Ok(outcome.created_id())
     }
 
-    /// Creates one board as a panel, cut from the plain board of its own thickness, and drills the
-    /// holes that go through it.
+    /// Creates one board as a panel authored by the file's own thickness, and drills the holes that
+    /// go through it.
     ///
-    /// The material is the program's own plain board of that thickness (O36), because a panel's
-    /// thickness is its material's and no command can set it otherwise. A thickness the set does not
-    /// carry takes the nearest row and says so in the log, naming the number the file asked for: a
-    /// board is never assumed thicker than the file measured.
+    /// The panel is created through the program's own plain board of that thickness (O36), because
+    /// `panel.create` names a record, and then `panel.thickness.set` writes the file's exact number
+    /// and clears that record in the same edit scope: a board imported from a shop's file is authored
+    /// by its thickness and names no catalogue material (D8). A thickness the set does not carry
+    /// still lands as the panel's own number, which is what the two commands are for.
     fn create_panel(
         &mut self,
         scope: engine::EditScope,
@@ -1316,7 +1317,7 @@ impl Document {
         plan: PanelPlan<'_>,
     ) -> Result<Option<model::Id>, String> {
         let PanelPlan { size, thickness, outline, holes, bands, banding } = plan;
-        let Some(board) = self.board_for(thickness, &name) else {
+        let Some(board) = self.board_for(thickness) else {
             return Err(format!("{name}: the program carries no plain board to cut it from"));
         };
         let params = engine::PanelCreate {
@@ -1336,6 +1337,24 @@ impl Document {
             .dispatch_in(scope, engine::panel_cmds::CREATE_ID, &params)
             .map_err(|error| error.to_string())?;
         let Some(panel) = outcome.created_id() else { return Ok(None) };
+        // The file states the board's thickness, not a catalogue record: the panel is authored by
+        // that number and names no material (D8). One command writes it and drops the record the
+        // create had to name, still inside the import's one edit scope.
+        let request = engine::PanelThicknessSet { panel, thickness, name: String::new() };
+        let request = serde_json::to_value(request).map_err(|error| error.to_string())?;
+        let takes = engine::CommandRegistry::new()
+            .get(engine::panel_cmds::THICKNESS_SET_ID)
+            .is_some_and(|spec| spec.enabled(&self.session, &request));
+        if takes {
+            self.session
+                .dispatch_in(scope, engine::panel_cmds::THICKNESS_SET_ID, &request)
+                .map_err(|error| error.to_string())?;
+        } else {
+            log::warn!(
+                "{name}: the file states a {} mm board that no panel may have, so the panel keeps the catalogue board's number",
+                thickness.millimetres_f64()
+            );
+        }
         for hole in holes {
             let params = engine::PanelMachiningAdd {
                 panel,
@@ -1410,20 +1429,14 @@ impl Document {
         }
     }
 
-    /// The plain board a panel of `thickness` is cut from: the exact row, or the nearest one with a
-    /// sentence in the log naming the number the file asked for.
-    fn board_for(&self, thickness: Length, name: &str) -> Option<catalog::BoardView> {
+    /// The plain board a panel of `thickness` is created through: the exact row, or the nearest one.
+    ///
+    /// The record is only the door `panel.create` needs; the board the import lands names no
+    /// material and carries the file's own number (D8), so a thickness no row carries is a starting
+    /// point and not a substitution, and nothing is lost to report.
+    fn board_for(&self, thickness: Length) -> Option<catalog::BoardView> {
         let catalogue = self.session.catalogue();
-        if let Some(board) = catalogue.plain_board(thickness) {
-            return Some(board);
-        }
-        let nearest = catalogue.nearest_plain_board(thickness)?;
-        log::warn!(
-            "{name}: the file states a {} mm board, the program carries no row of that thickness, and the panel takes {} mm",
-            thickness.millimetres_f64(),
-            nearest.thickness.millimetres_f64()
-        );
-        Some(nearest)
+        catalogue.plain_board(thickness).or_else(|| catalogue.nearest_plain_board(thickness))
     }
 
     /// Stores the class the file states about a node it just created.
@@ -7851,13 +7864,14 @@ mod import_tests {
             vec!["Дно", "Задняя стенка", "Крышка", "Полка", "Стойка", "Стойка", "фсГл"],
             "the element list names every part, the door by its own short word"
         );
-        let catalogue = document.session.catalogue();
-        let sixteen = catalogue.plain_board(length(16_000)).expect("the program carries a 16 mm board");
-        let three = catalogue.plain_board(length(3_000)).expect("and a 3 mm back");
         for panel in boards {
             let thickness = panel.last_known_thickness().micrometres();
-            let want = if thickness == 3_000 { three.id } else { sixteen.id };
-            assert_eq!(panel.material(), Some(want), "{} is a plain board of its own thickness", panel.name());
+            assert!(
+                thickness == 3_000 || thickness == 16_000,
+                "{} is a board of the thickness its blank states: {thickness}",
+                panel.name()
+            );
+            assert_eq!(panel.material(), None, "{} is authored by its thickness, not by a record", panel.name());
             let size = panel.nominal_size();
             let (low, high) = project.bounds_local(panel.id()).expect("a panel has a box");
             assert_eq!((low.x, low.y, low.z), (0.0, 0.0, 0.0), "a panel's own zero is its base corner");
@@ -7896,13 +7910,9 @@ mod import_tests {
         for name in &names {
             assert!(reopened_names.contains(name), "{name} reads back as a panel");
         }
-        for panel in &again {
-            let Some(material) = panel.material() else { panic!("{} names a board", panel.name()) };
-            assert!(
-                document.session.catalogue().item(material).is_some(),
-                "{} resolves its plain board without the directory",
-                panel.name()
-            );
+        for panel in &again[before_panels..] {
+            assert_eq!(panel.material(), None, "{} stays authored by its thickness", panel.name());
+            assert!(panel.last_known_thickness().is_positive(), "{} keeps its own number", panel.name());
         }
 
         // One undo entry takes the whole cabinet back out.
@@ -8103,17 +8113,17 @@ mod import_tests {
     }
 
     #[test]
-    fn a_board_the_set_does_not_carry_takes_the_nearest_plain_board() {
-        // O36's other half: a file that states 15.5 mm is a board nobody sells at that thickness, and
-        // the panel takes the nearest row the program carries rather than losing its board.
+    fn a_board_the_set_does_not_carry_still_lands_at_the_files_thickness() {
+        // D8: a file that states 15.5 mm is a board no record carries, and the panel is authored by
+        // that number rather than taking the nearest row's (O36's fallback existed because no command
+        // could set a thickness; there is one now).
         let mut document = document();
         let id = create(&mut document, &board((300_000, 200_000), 15_500, Vec::new()));
         let project = document.session.project();
         let panel = project.panel(id).expect("the board is a panel");
-        let sixteen =
-            document.session.catalogue().plain_board(length(16_000)).expect("the program carries a 16 mm board");
-        assert_eq!(panel.material(), Some(sixteen.id), "the nearest plain board, and not the file's number");
-        assert_eq!(panel.last_known_thickness(), length(16_000), "the panel is the board it was cut from");
+        assert_eq!(panel.material(), None, "the board names no catalogue record");
+        assert_eq!(panel.last_known_thickness(), length(15_500), "and is the number the file states");
+        assert_eq!(panel.material_name(), None, "an imported board has no name of its own yet");
     }
 
     #[test]

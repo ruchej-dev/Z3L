@@ -975,6 +975,59 @@ fn material_set_run(project: &mut Project, deps: &Deps<'_>, params: &Value) -> R
     Ok(CommandOutcome::changed())
 }
 
+/// Stable id of the panel thickness command.
+pub const THICKNESS_SET_ID: &str = "panel.thickness.set";
+
+/// User-facing label of the panel thickness command.
+pub const THICKNESS_SET_LABEL: Message = Message::CmdSetPanelThickness;
+
+/// Parameters for `panel.thickness.set`.
+///
+/// The number is the board's third side and the name is what the maker calls the board; both are
+/// written in one revision, and the catalogue material is cleared in the same write, because a panel
+/// carries either a record's thickness or its own and never both (D8).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PanelThicknessSet {
+    /// Id of the panel whose thickness changes.
+    pub panel: Id,
+    /// The board's thickness; it must be inside the panel's two ends.
+    pub thickness: Length,
+    /// The name the maker gives the board, or empty to leave it unnamed.
+    ///
+    /// It is stored trimmed as the `material.name` property; empty (or blank) stores none.
+    #[serde(default)]
+    pub name: String,
+}
+
+impl PanelThicknessSet {
+    fn parse(params: &Value) -> Result<Self, CommandError> {
+        serde_json::from_value(params.clone())
+            .map_err(|error| CommandError::InvalidParams { command: THICKNESS_SET_ID, message: error.to_string() })
+    }
+}
+
+/// The `panel.thickness.set` command.
+pub(crate) const THICKNESS_SET: CommandSpec = CommandSpec::new::<PanelThicknessSet>(
+    THICKNESS_SET_ID,
+    THICKNESS_SET_LABEL,
+    thickness_set_enabled,
+    thickness_set_run,
+);
+
+fn thickness_set_enabled(session: &Session, params: &Value) -> bool {
+    let Ok(params) = PanelThicknessSet::parse(params) else {
+        return false;
+    };
+    session.project().validate_panel_thickness(params.panel, params.thickness).is_ok()
+}
+
+fn thickness_set_run(project: &mut Project, _deps: &Deps<'_>, params: &Value) -> Result<CommandOutcome, CommandError> {
+    let params = PanelThicknessSet::parse(params)?;
+    project.set_panel_thickness(params.panel, params.thickness, Some(&params.name))?;
+    Ok(CommandOutcome::changed())
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::expect_used)]
@@ -1208,5 +1261,61 @@ mod tests {
             session.dispatch(BEVEL_SET_ID, &params(&missing)),
             Err(CommandError::Model(ProjectError::PanelNotFound { id: missing.panel }))
         );
+    }
+
+    #[test]
+    fn a_typed_thickness_is_one_undo_entry_and_displaces_the_record() {
+        // D8: a board is either the record's thickness or the number the maker typed, never both,
+        // and one undo returns the record with its own number.
+        let mut session = session();
+        let panel = panel_id();
+        let record = testkit::sample_material_id();
+        session
+            .dispatch(MATERIAL_SET_ID, &params(&PanelMaterialSet { panel, material: record }))
+            .expect("the record lands");
+        let record_thickness = session.catalogue().board(record).expect("the record").thickness;
+
+        let request =
+            PanelThicknessSet { panel, thickness: Length::from_micrometres(15_800), name: "  Birch ".to_owned() };
+        let asked = params(&request);
+        let spec = CommandRegistry::new().get(THICKNESS_SET_ID).expect("registered");
+        assert!(spec.enabled(&session, &asked), "15.8 mm is inside the board's two ends");
+        session.dispatch(THICKNESS_SET_ID, &asked).expect("the thickness lands");
+
+        let after = session.project().panel(panel).expect("the panel");
+        assert_eq!(after.material(), None, "the record is not kept beside the typed number");
+        assert_eq!(after.last_known_thickness(), Length::from_micrometres(15_800));
+        assert_eq!(after.material_name(), Some("Birch"), "the name is stored trimmed");
+        assert_eq!(
+            session.panel_geometry(panel).expect("geometry").thickness(),
+            Length::from_micrometres(15_800),
+            "the resolved board and every hole clipped against it follow the new side"
+        );
+        assert!(session.panel_holes(panel).is_ok());
+        session.undo().expect("the change is one entry");
+        let back = session.project().panel(panel).expect("the panel");
+        assert_eq!(back.material(), Some(record), "undo returns the material");
+        assert_eq!(back.last_known_thickness(), record_thickness, "and the record's own thickness");
+        assert_eq!(back.material_name(), None, "and no typed name");
+        assert_eq!(
+            session.panel_geometry(panel).expect("geometry").thickness(),
+            record_thickness,
+            "the board is the record's thickness again"
+        );
+
+        // A number outside the two ends is refused with both of them, and nothing is written.
+        let revision = session.project().revision();
+        let error = session
+            .dispatch(
+                THICKNESS_SET_ID,
+                &params(&PanelThicknessSet { panel, thickness: Length::ZERO, name: String::new() }),
+            )
+            .expect_err("zero is not a board");
+        let CommandError::Model(ProjectError::PanelThicknessOutOfRange { min, max, .. }) = error else {
+            panic!("a thickness refusal: {error:?}");
+        };
+        assert_eq!((min, max), (Panel::MIN_THICKNESS, Panel::MAX_THICKNESS));
+        assert_eq!(session.project().revision(), revision, "a refused write is no change");
+        assert_eq!(session.project().panel(panel).expect("the panel").material(), Some(record));
     }
 }

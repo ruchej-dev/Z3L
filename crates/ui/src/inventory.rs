@@ -511,6 +511,13 @@ pub const ROWS: &[Row] = &[
         icon: None,
     },
     Row {
+        id: "panel.thickness.set",
+        label: Message::CmdSetPanelThickness,
+        places: &[Place::Card],
+        applies: Applies::Context(ActsOn::Panel),
+        icon: None,
+    },
+    Row {
         id: "panel.edge_banding.set",
         label: Message::CmdSetEdgeBanding,
         places: &[Place::Card],

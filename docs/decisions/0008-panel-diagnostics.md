@@ -1,6 +1,7 @@
 # 0008. Panel diagnostics and command invalidation
 
-- Status: Accepted
+- Status: Accepted; `NoMaterial` retired by 0277 — a panel with no material is a board authored by
+  its thickness
 - Date: 2026-10-23
 
 ## Context
