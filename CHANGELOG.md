@@ -236,6 +236,11 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Changed
 
+- The first family of the class picker is called «Корпус» / Case instead of «Хранение» / Storage,
+  because that is what it holds: the cabinet, its panels, its fronts and its drawers. No class
+  code changed, the digits did not move, and typing either old word still finds the tree; the order
+  package's `classes` table names the family `case` (T20, ADR 0294).
+
 - A corner treatment is one button on the panel card: it names what is set — None, Radius or
   Chamfer — its hover lists the numbers the treatment holds, and pressing it opens a parameter
   card over the scene where the treatment and its radius or two chamfer lengths are edited.

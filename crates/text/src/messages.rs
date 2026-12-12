@@ -738,7 +738,7 @@ messages! {
     // ── Semantic classes (ADR 0094) ──────────────────────────────────────────
     ClassFamilySeating = ["Seating", "Места для сидения"],
     ClassFamilyLying = ["Lying", "Места для лежания"],
-    ClassFamilyStorage = ["Storage", "Хранение"],
+    ClassFamilyCase = ["Case", "Корпус"],
     ClassFamilySurfaces = ["Surfaces", "Поверхности"],
     ClassFamilyFittings = ["Fittings", "Фурнитура"],
     ClassFamilyAppliances = ["Appliances", "Бытовая техника"],

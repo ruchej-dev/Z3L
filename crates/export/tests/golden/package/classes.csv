@@ -1,5 +1,5 @@
 code,parent,slug,label,supply,measure,nesting,extent,level,opening,mount,fill,operations,retired
-10,,storage,Storage,,,,,,,,,[],false
+10,,case,Case,,,,,,,,,[],false
 10.10,10,vertical-panel,Upright,sheet,area,member,free,Part,,,height-and-depth,"[""contour"",""edge-band""]",false
 10.11,10,horizontal-panel,Horizontal,sheet,area,member,free,Part,,,width-and-depth,"[""contour"",""edge-band""]",false
 10.12,10,back-panel,Back,sheet,area,member,free,Part,,,width-and-height,"[""contour""]",false

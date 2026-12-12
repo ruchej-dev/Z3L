@@ -621,7 +621,7 @@ impl OperationSet {
 
 /// The leading digits of a code, the way `host` names the classes an object may sit in.
 ///
-/// `10` covers every storage class, `10.2` every facade and `10.20` exactly one class, so the rule
+/// `10` covers every class of the case, `10.2` every facade and `10.20` exactly one class, so the rule
 /// keeps its prefix shape instead of listing every member (ADR 0094). A prefix never names a
 /// document value; it is the registry's way of writing a set.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -925,8 +925,8 @@ const fn traits(
 /// behaviour change and needs its own record (ADR 0094). The group digits carry the order of the
 /// work — the case is `10` and the seat is `80` (ADR 0145) — so the table reads as the work order.
 const REGISTRY: &[ClassRow] = &[
-    // 10 — storage
-    ClassRow::family(100_000, "storage", Message::ClassFamilyStorage),
+    // 10 — the case
+    ClassRow::family(100_000, "case", Message::ClassFamilyCase).with_aliases(&["storage", "хранение"]),
     ClassRow::class(
         100_100,
         "cabinet",
@@ -1874,7 +1874,7 @@ mod tests {
         assert_eq!(
             families,
             vec![
-                (10, "storage"),
+                (10, "case"),
                 (20, "boards-trim"),
                 (30, "surfaces"),
                 (40, "lying"),
@@ -2125,7 +2125,7 @@ mod tests {
 
     #[test]
     fn a_contradictory_override_is_rejected() {
-        let family = ClassRow::family(100_000, "storage", Message::ClassFamilyStorage);
+        let family = ClassRow::family(100_000, "case", Message::ClassFamilyCase);
         let door = ClassRow::class(
             100_200,
             "hinged-door-made",
