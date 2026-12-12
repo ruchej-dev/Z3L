@@ -5,10 +5,10 @@ task: I2
 goal: a Basis document is framed: container, dictionary, typed tree, header and document
 
 steps:
-  [ ] the reader, its tests and the domain corrections are committed; the whole gate is next
+  [x] the reader, its tests and the domain corrections are committed; the whole gate is next
 
-now: the gate is green and the owner's ruling is in the note; the stream waits for the merge
+now: I3 landed in this branch: a Basis scene plans into panels, holes, bands, bodies and containers, and the shell applies it in one undo entry; I4 is next
 blocked: nothing
 run: nothing: the primary merges stream/import and closes I2
-resume: close I2 with the merged hash and add the basis row to plan/map.md
+resume: the primary merges stream/import and closes I2 and I3 with the merged hash, then I4
 ```
