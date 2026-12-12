@@ -122,3 +122,85 @@ pub(crate) fn file(blocks: &[Vec<u8>]) -> Vec<u8> {
     }
     out
 }
+
+/// One record of a contour blob, for a test that writes a panel's ring by hand.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum ContourRecord {
+    /// A line: its start and its end.
+    Line([f64; 2], [f64; 2]),
+    /// An arc: its centre, its start, its end and whether it turns counter-clockwise.
+    Arc([f64; 2], [f64; 2], [f64; 2], bool),
+    /// A circle: its centre and its radius.
+    Circle([f64; 2], f64),
+}
+
+/// A contour blob of `records`, with an optional per-segment tail.
+pub(crate) fn contour(records: &[ContourRecord], tail: bool) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend_from_slice(&u32::try_from(records.len()).expect("few records").to_le_bytes());
+    for record in records {
+        match record {
+            ContourRecord::Line(start, end) => {
+                out.push(0x10);
+                for value in [start[0], start[1], end[0], end[1]] {
+                    out.extend_from_slice(&value.to_le_bytes());
+                }
+            }
+            ContourRecord::Arc(center, start, end, counter_clockwise) => {
+                out.push(0x12);
+                for value in [center[0], center[1], start[0], start[1], end[0], end[1]] {
+                    out.extend_from_slice(&value.to_le_bytes());
+                }
+                out.push(u8::from(*counter_clockwise));
+            }
+            ContourRecord::Circle(center, radius) => {
+                out.push(0x11);
+                for value in [center[0], center[1], *radius] {
+                    out.extend_from_slice(&value.to_le_bytes());
+                }
+            }
+        }
+    }
+    if tail {
+        for _ in records {
+            out.extend_from_slice(&u32::MAX.to_le_bytes());
+        }
+    }
+    out
+}
+
+/// One part of a `TriData` blob: its material and the corners of one triangle.
+pub(crate) struct MeshPart(pub(crate) &'static str, pub(crate) [[f64; 3]; 3]);
+
+/// A `TriData` blob of `parts`, each part one triangle, its matrix the identity.
+pub(crate) fn tridata(parts: &[MeshPart]) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend_from_slice(&u32::try_from(parts.len()).expect("few parts").to_le_bytes());
+    for MeshPart(material, corners) in parts {
+        let units: Vec<u16> = material.encode_utf16().collect();
+        out.extend_from_slice(&u32::try_from(units.len()).expect("a short material").to_le_bytes());
+        for unit in units {
+            out.extend_from_slice(&unit.to_le_bytes());
+        }
+        for row in 0..4 {
+            for column in 0..4 {
+                let value = if row == column { 1.0f64 } else { 0.0 };
+                out.extend_from_slice(&value.to_le_bytes());
+            }
+        }
+        out.push(0);
+        out.extend_from_slice(&1u32.to_le_bytes());
+        let mut triangle = [0.0f32; 28];
+        for (corner, point) in corners.iter().enumerate() {
+            for (axis, value) in point.iter().enumerate() {
+                if let Some(slot) = triangle.get_mut(corner.saturating_mul(3).saturating_add(axis)) {
+                    *slot = *value as f32;
+                }
+            }
+        }
+        for value in triangle {
+            out.extend_from_slice(&value.to_le_bytes());
+        }
+    }
+    out
+}

@@ -26,10 +26,13 @@
 //! going (§4.4, §4.5).
 
 mod container;
+mod contour;
 mod document;
 mod header;
+mod mesh;
 mod node;
 mod reader;
+mod scene;
 
 #[cfg(test)]
 mod fixtures;

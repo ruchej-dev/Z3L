@@ -122,6 +122,56 @@ impl Skipped {
     }
 }
 
+/// A material as a file names it: the words a person reads and the code the base sells it by.
+///
+/// The two are one field in every document this crate reads — `name\rcode`, as a panel's `Mat` or a
+/// component's `Name` writes it — and resolving either to a record is the shell's job, because only
+/// the shell holds the catalogue and the render library (§4.6: a file names, a workshop decides).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Material {
+    name: String,
+    code: Option<String>,
+}
+
+impl Material {
+    /// The material a file's field states, split at the `\r` between its words and its code.
+    ///
+    /// A field that states one part states words alone, which is 3 509 of the 3 644 measured parts.
+    pub fn of(stated: &str) -> Self {
+        match stated.split_once('\r') {
+            Some((name, code)) => Self { name: name.trim().to_owned(), code: Some(code.trim().to_owned()) },
+            None => Self { name: stated.trim().to_owned(), code: None },
+        }
+    }
+
+    /// The words a person reads.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// The code the base sells it by, when the file states one.
+    pub fn code(&self) -> Option<&str> {
+        self.code.as_deref()
+    }
+}
+
+/// A band on one segment of a contour panel's ring, as the file states it.
+///
+/// `segment` is the position in the ring the outline was built from, in travel order, which is what
+/// the shell turns into the segment id the document hands out. The numbers are the file's own: a
+/// width of zero is a file that leaves it out, and the panel's thickness is what it means (K11).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RingBand {
+    /// The position of the segment in the ring, from the outline's first segment.
+    pub segment: usize,
+    /// The band's own thickness.
+    pub thickness: Length,
+    /// The width the band is cut from, `0` when the file states none.
+    pub width: Length,
+    /// The band's material as the file names it.
+    pub material: Material,
+}
+
 /// One node the document should hold.
 #[derive(Clone, Debug)]
 pub struct Planned {
@@ -157,6 +207,8 @@ pub enum PlannedKind {
         mesh: Mesh,
         /// Whether the file mirrors this instance, so its vertices were reflected to keep the world.
         mirrored: bool,
+        /// The material the file states for this part, when it states one.
+        material: Option<Material>,
     },
     /// A board: the panel its blank draws, with the holes that go through it and the edges it bands.
     Panel {
@@ -164,12 +216,16 @@ pub enum PlannedKind {
         outline: PanelOutline,
         /// The edge bands the file glued to it, each on the end its own strip lies against.
         bands: Vec<Band>,
+        /// The bands a file glues to a ring's own segments, each on the segment it names.
+        ring_bands: Vec<RingBand>,
         /// The outline's length and width.
         size: PanelNominalSize,
         /// The board's thickness: the panel is authored by this number and names no catalogue record.
         thickness: Length,
         /// The through holes, each a closed ring in the panel's own frame.
         holes: Vec<Contour>,
+        /// The board's material as the file names it, when it names one.
+        material: Option<Material>,
     },
     /// A guide line, in the frame of the container it is created in.
     Guide {

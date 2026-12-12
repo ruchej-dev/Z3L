@@ -224,7 +224,7 @@ impl Builder<'_> {
                     name,
                     class: None,
                     placement,
-                    kind: PlannedKind::Body { mesh, mirrored: reflected },
+                    kind: PlannedKind::Body { mesh, mirrored: reflected, material: None },
                 });
                 Ok(())
             }
@@ -242,7 +242,7 @@ impl Builder<'_> {
                     name,
                     class: None,
                     placement,
-                    kind: PlannedKind::Body { mesh, mirrored: reflected },
+                    kind: PlannedKind::Body { mesh, mirrored: reflected, material: None },
                 });
                 Ok(())
             }
@@ -453,9 +453,11 @@ impl Builder<'_> {
             kind: PlannedKind::Panel {
                 outline: found.outline,
                 bands,
+                ring_bands: Vec::new(),
                 size: found.size,
                 thickness: found.thickness,
                 holes: found.holes,
+                material: None,
             },
         });
         for (at, child) in children.iter().enumerate() {

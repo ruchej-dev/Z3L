@@ -1292,7 +1292,7 @@ impl Document {
             }
             // A panel is one command and the holes it carries are its own machining, in the same
             // scope: a click on a file is still one undo entry.
-            PlannedKind::Panel { outline, size, thickness, holes, bands } => {
+            PlannedKind::Panel { outline, size, thickness, holes, bands, .. } => {
                 let plan = PanelPlan { size: *size, thickness: *thickness, outline, holes, bands, banding };
                 return self.create_panel(scope, parent, name, node, plan);
             }
@@ -8138,6 +8138,8 @@ mod import_tests {
                 thickness: length(thickness),
                 holes,
                 bands: Vec::new(),
+                ring_bands: Vec::new(),
+                material: None,
             },
         }
     }
