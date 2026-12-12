@@ -965,7 +965,123 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    the English the matching word); the fasteners list still draws and its actions still
    dispatch; the offscreen shot is looked at in both themes; cargo xtask ci is green.
   `files: crates/ui/src/panel_card.rs,crates/text/src/messages.rs`
-- `[ ]` **I1** the Basis-Mebelshchik formats are measured to the end, the mounting information inside a hardware fragment included
+- `[ ]` **I2** a Basis document is framed: container, dictionary, typed tree, header and document
+  Why: The owner, 2026-12-12: the Basis import starts with the file itself. All 57 samples
+   frame with one container — BZ85, a block marker, a name dictionary and a typed field tree —
+   and no crate reads it today: `crates/import` knows STL, glTF and the `.k3` project. Task I1
+   wrote the grammar in `docs/domain/basis-file.md`; this is the reader everything else
+   composes, and it must refuse an unframed type instead of guessing, the way K26 forced for
+   `.k3`.
+  Shape: A `crates/import/src/basis` module with the container (magic, raw and zlib blocks, the
+   trailing-byte note), the dictionary, the nine field types with a bound on every count and
+   length, the header (Version, Thumbnail, Article Name/Code/FurnType/FileType) and the
+   document skeleton (VersionMajor/Minor, FurnList, Model, ModelParams, Camera, with Undo
+   skipped). The file type is read from `FileType`, never the extension: one `Format::Basis`
+   carrying the kind, or three formats — decided in the first commit. Tests build their own
+   small blocks in memory, because a paid sample is not checked in, and a corrupt block, an
+   unknown field type, a bad zlib stream and a trailing tail each get a test.
+  Done: A synthetic model, hardware and fragment each frame to a typed tree with their header
+   and document names; a truncated block, an unknown field type, a bad zlib stream and a file
+   with no BZ85 are readable errors naming the offset; a FileType of 3 in a file named `.b3d`
+   is read as a fragment; the tail after a zlib stream is reported and kept; `cargo test -p
+   import` and clippy are green.
+  `files: crates/import/src/lib.rs,crates/import/src,crates/import/src/k3/mod.rs,docs/research/fr3d`
+- `[ ]` **I3** a Basis scene becomes our document: panels, meshes and placements
+  Why: A `.b3d` is the closest thing to our document: a tree of blocks, 4002 panels with a
+   contour, a thickness, a material and edge banding, and 3001 instances of components whose
+   multi-material meshes sit in `TriData`. The owner's first stage is exactly this conversion —
+   3D bodies and parametric data into our own panels and primitives — and none of it is built.
+  Shape: The tree (Obj/Objs, Trans composed parent ∘ local); a 4002 into `model::Panel` (the
+   rings of lines, arcs and circles into the outline with its holes, the solid 0..Thick, the
+   origin moved to the outline's minimum corner with the translation compensated, Mat as
+   name\rcode); a 3001 into one mesh object per `TriData` part, each part's material carried; a
+   1005 into a container; 1001, 9000, 8001, 8002 and 8100 skipped and counted; the whole scene
+   one undo entry, the way import_project does it for `.k3`. A `Bent` panel is refused with a
+   sentence, never flattened. Materials are matched by name, the record's thickness coming from
+   the panel.
+  Done: A synthetic scene with a block, a panel with a round hole and a banded edge, and an
+   instance of a two-material mesh lands as one container with the panel, the hole ring, the
+   band and both mesh parts, in one undo entry; a bent panel is refused naming its object; the
+   skipped kinds are counted and reported; `cargo xtask ci` is green. (The owner's `шкаф.b3d` —
+   11 panels, 32 instances — is measured by the research script and checked by hand.)
+  `files: crates/import/src/lib.rs,app/src/document.rs,crates/model/src/panel/mod.rs,docs/research/fr3d`
+- `[ ]` **I4** a Basis drilling is imported as a line, and a drill cylinder never becomes a body
+  Why: The owner's ruling of 2026-12-12: a drilling is imported as a drilling line, and a
+   cylinder that denotes a drilling is never imported as a body. Measured in I1: a component's
+   `Hole` is a point, an axis, a radius and a depth, with `DrillMode` 1 or 2; eight holes also
+   carry a `Contour` of circles (drill points) and closed chains (slots); and a `3000` object
+   is a cylinder repeating the same numbers, subtracted from the body by a `1004` step. Our
+   document has `DrillingSegment` with a main and a response bore (ADR 0272), so the file's
+   numbers map onto it directly.
+  Shape: Compose the instance's placement with each `Hole`'s frame (origin the point, local +Z
+   the axis) into a `DrillingSegment`; a `3000` object contributes the same line through its
+   `Trans` and local direction and no geometry; a `1004` difference whose tool is a drill
+   cylinder keeps its other operand and drops the step. `Depth` becomes a blind bore;
+   `DrillMode` is kept as a property and not interpreted, because I1 could not prove it. Two
+   records are one when point, axis, radius and depth are equal. For a `Hole` pattern each
+   circle becomes a segment on the same axis and depth, and a closed chain is left to the
+   panel-machining task and reported.
+  Done: A synthetic document with one instance and two component holes lands two
+   `DrillingSegment`s with the right world point and axis; a `3000` body produces the same line
+   and no mesh object; a difference whose tool is a drill cylinder keeps its operand and no
+   boolean step; two identical records dedupe to one; the import is one undo entry; `cargo
+   xtask ci` is green.
+  `files: crates/model/src/drilling.rs,crates/import/src/lib.rs,app/src/document.rs,docs/research/fr3d`
+- `[ ]` **I5** a hardware document's constructive bodies become our objects: extrusion, revolution, sweep and boolean
+  Why: A `.f3d` model is a constructive tree, not a mesh: 2004 extrusions of a contour (a
+   negative thickness is the other side of the plane), 2002 revolutions, 2001 sweeps and 1004
+   union or difference, with the drill cylinders of I4. Our `model::Object` carries
+   `Feature::Extrude` and boolean steps but no revolve or sweep, so this task starts with one
+   decision: add the missing features to `model`, or bake those leaves to meshes.
+  Shape: Walk the CSG tree into one object per root — a `Path` plus `Extrude` for a 2004, a
+   boolean step per 1004 with its operand as a `ToolBody`, the leaf's material on the object,
+   the sign of the thickness, the placements. A 2002 or 2001 leaf becomes a mesh (or a new
+   feature, per the owner's answer filed in plan/questions.md) and says so in the report; an
+   unknown `CSGType` and an operand count other than two are refusals.
+  Done: A synthetic `.f3d` with a profile and a difference lands as one object with the
+   expected features, material and placement; a negative thickness extrudes the other side; a
+   2002 leaf is imported as a mesh and reported as baked; an unknown `CSGType` is a readable
+   error; `cargo xtask ci` is green.
+  `files: crates/model/src/object.rs,crates/import/src/lib.rs,docs/research/fr3d`
+- `[ ]` **I6** banding and machining become panel operations
+  Why: The parametric layer of a panel is why a Basis scene is worth importing: `Butts` give
+   one band per contour segment (material, thickness, width, allowance, overhang), `Cuts` give
+   the machining with the program's own numbers (`typ` 2 is a groove: width 17.9, depth 8,
+   offset 90), and a `4006` gives a cutout with its contour and tool trajectory. Our `Panel`
+   has edge banding per segment and `Machining` with cutout, groove, milling and fastener kinds
+   (ADR 0150).
+  Shape: `Butts` to `EdgeBanding` on the `Elem` segment, the material by its code, width,
+   thickness, allowance and overhang, and a band whose width reads 0 takes the panel's
+   thickness (the measured files leave it out, as the K11 debt states); `Cuts` to `Machining`
+   (a groove with width, depth and offset; a cutout from the contour) anchored by `Elem` or the
+   face; a `4006` to a cutout from its contour; an unproven `typ` is counted and reported,
+   never guessed.
+  Done: A synthetic panel with four bands and a groove imports with the band widths,
+   thicknesses and the groove's numbers; a band with width 0 becomes the panel's thickness; a
+   cut with an unproven `typ` is counted and named in the report; the import is one undo entry;
+   `cargo xtask ci` is green.
+  `files: crates/model/src/panel/machining.rs,crates/import/src/lib.rs,docs/research/fr3d`
+- `[ ]` **I7** a downloaded hardware set becomes catalogue records joined by article
+  Why: A shop brings its own library: a folder tree of models, an XML nomenclature base and
+   sometimes a `.config` descriptor, measured in I1. The join between a record and a model is
+   the article inside the document (`Header.Article.Code`, a `Name` or `Mat` after `\r`), never
+   the file name, which carries the article in 98 of 6 811 files. `crates/catalog` already has
+   records, overlays and the package envelope; this is the import a workshop actually brings.
+  Shape: Read a folder and its XML base into records (article, name, `Group_Name` as the
+   catalogue path, unit, price, thickness, colour, `NoAvailable`), each `.fr3d` or `.f3d` as
+   the record's part document and its thumbnail as the picture, joined by the article; one
+   overlay per batch, one undo entry; a record without an article is reported; a `.config`
+   descriptor's numbers stay in the file's table until the hinge rule (O32) decides where they
+   live. No paid sample enters the tree: the test builds a small XML base and a small document
+   in memory.
+  Done: A synthetic set of two records and one document joins by article into one overlay; a
+   record with no article and a document with no matching record are each reported by name; the
+   import is one undo entry; `cargo xtask ci` is green.
+  `files: crates/catalog/src/import.rs,crates/catalog/src/catalogue.rs,crates/catalog/src/overlay.rs,docs/research/fr3d`
+
+## Done
+
+- `[x]` **I1** the Basis-Mebelshchik formats are measured to the end, the mounting information inside a hardware fragment included
   Why: The owner, 2026-12-12: the Basis-Mebelshchik import must be a full one, like the K3
    import, over every format the program writes. A downloaded hardware set is a fragment — a
    mesh that carries the meta-information saying how the fitting is mounted (the planes it is
@@ -995,9 +1111,7 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    with each unproven field refused rather than guessed; every open question has an owner
    answer in the note or in plan/questions.md, and the importer's tasks with their files: hints
    are filed; cargo xtask ci is green.
-  `files: docs/research/fr3d,docs/domain/fr3d-file.md,crates/import,plan/notes`
-
-## Done
+  `files: docs/research/basis,docs/domain/basis-file.md,docs/research/fr3d,plan/notes` — `bcba199`
 
 - `[x]` **H2** the Basis-Mebelshchik furniture file is measured and documented, so a workshop's own hardware can be read
   Why: A workshop that built its furniture in Basis-Mebelshchik owns .fr3d files, and neither
