@@ -48,28 +48,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
 
-- `[ ]` **U153** the five transform modes move into the bottom toolbar, and the axis picker stands beside them
-  Why: The owner, 2026-12-11: the five transform modes are words in the header's right cluster,
-   where the band already fills the narrowest window, and the tools a maker reaches for with
-   the hand are at the top of the screen while the scene and the view controls are at the
-   bottom. The bottom toolbar is where a 3D editor keeps its transform tools, and the axis
-   picker belongs beside them rather than in a corner of its own.
-  Shape: The five mode cells — Select, Move, Object move, Rotate, Object turn — leave the
-   header and become cells of the floating view cluster at the bottom: one icon each, the word
-   in the hover and the key on the cell, the armed one lit as the navigation buttons already
-   are (the icons are the second task, this one only moves the band and gives each cell a
-   face). The header keeps its tabs and its right-hand actions. The orientation picker of U152
-   stands to the left of the cluster, one small floating surface in the same row, and it exists
-   only while the free move or the free turn is armed: the object move's axes are the document
-   rule's and it draws no picker. The cluster's own buttons and popovers keep their places, and
-   the switch that hides the parked tools is the existing one.
-  Done: The header draws no mode cells; the bottom cluster draws the five with an icon, a hover
-   word and its key, and pressing one arms that mode; the picker stands to the left of the
-   cluster and appears only for the free move and the free turn, in one band with them at every
-   window width; a frame test presses each cell in the new place and reads the shell's mode,
-   and the narrowest window still fits the cluster and the picker without clipping; cargo xtask
-   ci is green.
-  `files: app/src/header.rs,app/src/view_cluster.rs,crates/ui/src/transform.rs,crates/ui/src/inventory.rs,crates/ui/src/icons.rs,crates/text/src/messages.rs,app/src/frame_tests.rs`
 - `[ ]` **U154** the pan takes a hand, and the crosshair becomes the move tool's icon
   Why: The owner, 2026-12-11: the pan gesture wears a four-way crosshair, which every editor
    uses for move, while a hand is what a maker knows as *pan*; and the transform tools that
@@ -1050,6 +1028,29 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/catalog/src/import.rs,crates/catalog/src/catalogue.rs,crates/catalog/src/overlay.rs,docs/research/fr3d`
 
 ## Done
+
+- `[x]` **U153** the five transform modes move into the bottom toolbar, and the axis picker stands beside them
+  Why: The owner, 2026-12-11: the five transform modes are words in the header's right cluster,
+   where the band already fills the narrowest window, and the tools a maker reaches for with
+   the hand are at the top of the screen while the scene and the view controls are at the
+   bottom. The bottom toolbar is where a 3D editor keeps its transform tools, and the axis
+   picker belongs beside them rather than in a corner of its own.
+  Shape: The five mode cells — Select, Move, Object move, Rotate, Object turn — leave the
+   header and become cells of the floating view cluster at the bottom: one icon each, the word
+   in the hover and the key on the cell, the armed one lit as the navigation buttons already
+   are (the icons are the second task, this one only moves the band and gives each cell a
+   face). The header keeps its tabs and its right-hand actions. The orientation picker of U152
+   stands to the left of the cluster, one small floating surface in the same row, and it exists
+   only while the free move or the free turn is armed: the object move's axes are the document
+   rule's and it draws no picker. The cluster's own buttons and popovers keep their places, and
+   the switch that hides the parked tools is the existing one.
+  Done: The header draws no mode cells; the bottom cluster draws the five with an icon, a hover
+   word and its key, and pressing one arms that mode; the picker stands to the left of the
+   cluster and appears only for the free move and the free turn, in one band with them at every
+   window width; a frame test presses each cell in the new place and reads the shell's mode,
+   and the narrowest window still fits the cluster and the picker without clipping; cargo xtask
+   ci is green.
+  `files: app/src/header.rs,app/src/view_cluster.rs,crates/ui/src/transform.rs,crates/ui/src/inventory.rs,crates/ui/src/icons.rs,crates/text/src/messages.rs,app/src/frame_tests.rs` — `f06a006`
 
 - `[x]` **U152** the gizmo answers in the object's own axes, and one switch chooses global or local
   Why: The owner, 2026-12-11: as in Blender, the transform gizmo must answer in the object's
