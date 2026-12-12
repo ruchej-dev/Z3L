@@ -462,7 +462,12 @@ struct PanelPlan<'a> {
     thickness: Length,
     outline: &'a model::PanelOutline,
     holes: &'a [model::Contour],
+    /// The bands K3 glues to a rectangular board's ends by its own geometry.
     bands: &'a [import::k3::Band],
+    /// The bands a file glues to a contour panel's own segments, each by the segment it names.
+    ring_bands: &'a [import::plan::RingBand],
+    /// The board's material as the file names it, which only a Basis document states.
+    material: Option<&'a import::plan::Material>,
     banding: Option<u32>,
 }
 
@@ -966,6 +971,26 @@ impl Document {
         Ok(created.len())
     }
 
+    /// What a Basis reader kept out of the tree, so a shop is told what the file carried and the
+    /// document did not take: the program's undo history and the bytes after the last stream.
+    fn log_basis(document: &import::basis::Document, path: &Path) {
+        if let Some(kind) = document.kind() {
+            log::info!("{}: a Basis {} document, version {}", path.display(), kind.extension(), document.version());
+        } else {
+            log::info!(
+                "{}: a Basis document of type {:?}, which this build imports by its content alone",
+                path.display(),
+                document.file_type()
+            );
+        }
+        for part in document.stripped() {
+            log::info!("{}: the file's {part} history is not document data and was left out", path.display());
+        }
+        if !document.tail().is_empty() {
+            log::info!("{}: {} bytes follow the last stream and are not framed", path.display(), document.tail().len());
+        }
+    }
+
     /// The file's element list as one line per element: `name;length;width;thickness` in millimetres.
     ///
     /// The order is the file's own, a size the file does not state is an empty field, and the name is
@@ -1025,16 +1050,31 @@ impl Document {
     /// frame, so the shell can count them and the window keeps drawing. A file the reader refuses
     /// leaves the scene and the undo history exactly as they were.
     pub(crate) fn start_import(&mut self, path: &Path) -> Result<(), String> {
+        let bytes = std::fs::read(path).map_err(|error| format!("{}: {error}", path.display()))?;
+        self.start_import_bytes(path, bytes)
+    }
+
+    /// Starts an import from bytes the caller already has, which is what a test hands over.
+    ///
+    /// The path is only a name here: it is what the bar and the log say the objects came from, and
+    /// nothing is read from it.
+    pub(crate) fn start_import_bytes(&mut self, path: &Path, bytes: Vec<u8>) -> Result<(), String> {
         if self.import_run.is_some() {
             return Err("an import is already running".to_owned());
         }
-        let bytes = std::fs::read(path).map_err(|error| format!("{}: {error}", path.display()))?;
-        if !import::k3::starts(&bytes) {
-            return Err(format!("{}: the file is not a K3 project", path.display()));
-        }
-        let project = import::k3::read(&bytes).map_err(|error| error.to_string())?;
-        let plan = project.plan().map_err(|error| error.to_string())?;
-        let elements = Self::element_list(project.elements());
+        // Two containers a workshop's other programs write, read by two readers that answer the same
+        // plan: which container it is comes from its own magic, never from the name on disk.
+        let (plan, elements) = if import::k3::starts(&bytes) {
+            let project = import::k3::read(&bytes).map_err(|error| error.to_string())?;
+            let plan = project.plan().map_err(|error| error.to_string())?;
+            (plan, Self::element_list(project.elements()))
+        } else if import::basis::starts(&bytes) {
+            let document = import::basis::read(&bytes).map_err(|error| error.to_string())?;
+            Self::log_basis(&document, path);
+            (document.plan().map_err(|error| error.to_string())?, String::new())
+        } else {
+            return Err(format!("{}: the file is neither a K3 project nor a Basis document", path.display()));
+        };
         let fallback = path
             .file_stem()
             .map(|stem| stem.to_string_lossy().into_owned())
@@ -1158,10 +1198,9 @@ impl Document {
             .collect();
         self.editor.select_nodes(top);
         self.refresh()?;
-        let skipped = plan.skipped();
-        let not_carried = (skipped.total() > 0).then(|| {
+        let not_carried = (plan.not_carried() > 0).then(|| {
             Message::counted(
-                skipped.total(),
+                plan.not_carried(),
                 Message::StatusImportNotCarriedOne,
                 Message::StatusImportNotCarriedFew,
                 Message::StatusImportNotCarriedMany,
@@ -1242,6 +1281,11 @@ impl Document {
                 skipped.solids
             );
         }
+        // What a reader could not make an object of, named kind by kind: a scene states a dozen
+        // kinds this build frames and a dozen it does not, and one number would not say which (I3).
+        for (kind, count) in plan.kinds() {
+            log::info!("{}: {count} × {kind} are not made into objects yet", path.display());
+        }
     }
 
     /// Creates one planned node with the command its kind calls for.
@@ -1271,7 +1315,7 @@ impl Document {
                 let params = serde_json::to_value(params).map_err(|error| error.to_string())?;
                 self.session.dispatch_in(scope, engine::node_cmds::ASSEMBLY_CREATE_ID, &params)
             }
-            PlannedKind::Body { mesh, .. } => {
+            PlannedKind::Body { mesh, material, .. } => {
                 let params = engine::ObjectMeshCreate {
                     parent,
                     name,
@@ -1280,7 +1324,18 @@ impl Document {
                     placement: node.placement,
                 };
                 let params = serde_json::to_value(params).map_err(|error| error.to_string())?;
-                self.session.dispatch_in(scope, engine::OBJECT_MESH_CREATE_ID, &params)
+                let outcome = self
+                    .session
+                    .dispatch_in(scope, engine::OBJECT_MESH_CREATE_ID, &params)
+                    .map_err(|error| error.to_string())?;
+                // A part of a fitting wears the material the file states for it, matched by name:
+                // the reader hands over the file's own words and never a record (I3).
+                if let Some(id) = outcome.created_id()
+                    && let Some(material) = material.as_ref()
+                {
+                    self.import_material(scope, id, material)?;
+                }
+                Ok(outcome)
             }
             PlannedKind::Guide { from, to } => {
                 let Some((path_of_guide, placement)) = guide_path(*from, *to) else {
@@ -1292,8 +1347,17 @@ impl Document {
             }
             // A panel is one command and the holes it carries are its own machining, in the same
             // scope: a click on a file is still one undo entry.
-            PlannedKind::Panel { outline, size, thickness, holes, bands, .. } => {
-                let plan = PanelPlan { size: *size, thickness: *thickness, outline, holes, bands, banding };
+            PlannedKind::Panel { outline, size, thickness, holes, bands, ring_bands, material } => {
+                let plan = PanelPlan {
+                    size: *size,
+                    thickness: *thickness,
+                    outline,
+                    holes,
+                    bands,
+                    ring_bands,
+                    material: material.as_ref(),
+                    banding,
+                };
                 return self.create_panel(scope, parent, name, node, plan);
             }
         };
@@ -1317,10 +1381,21 @@ impl Document {
         node: &import::plan::Planned,
         plan: PanelPlan<'_>,
     ) -> Result<Option<model::Id>, String> {
-        let PanelPlan { size, thickness, outline, holes, bands, banding } = plan;
-        let Some(board) = self.board_for(thickness) else {
+        let PanelPlan { size, thickness, outline, holes, bands, ring_bands, material, banding } = plan;
+        // A Basis document names its board, so a catalogue row of that name is the record the panel
+        // is built from when it states the same thickness; K3 states none, and there the door is the
+        // plain board of the file's thickness (O36, D8).
+        let named = material.and_then(|material| self.board_by_name(material));
+        let mut board = named.clone();
+        if named.as_ref().is_none_or(|board| board.thickness != thickness) {
+            board = board.or_else(|| self.board_for(thickness));
+        }
+        let Some(board) = board else {
             return Err(format!("{name}: the program carries no plain board to cut it from"));
         };
+        // The file's own thickness wins over the record's: a board is cut to the number the shop's
+        // file measured, and the record names the material rather than the number.
+        let written = board.thickness != thickness;
         let params = engine::PanelCreate {
             parent,
             name: name.clone(),
@@ -1341,7 +1416,8 @@ impl Document {
         // The file states the board's thickness, not a catalogue record: the panel is authored by
         // that number and names no material (D8). One command writes it and drops the record the
         // create had to name, still inside the import's one edit scope.
-        let request = engine::PanelThicknessSet { panel, thickness, name: String::new() };
+        let words = material.map(|material| material.name().to_owned()).unwrap_or_default();
+        let request = engine::PanelThicknessSet { panel, thickness, name: if written { words } else { String::new() } };
         let request = serde_json::to_value(request).map_err(|error| error.to_string())?;
         let takes = engine::CommandRegistry::new()
             .get(engine::panel_cmds::THICKNESS_SET_ID)
@@ -1350,7 +1426,7 @@ impl Document {
             self.session
                 .dispatch_in(scope, engine::panel_cmds::THICKNESS_SET_ID, &request)
                 .map_err(|error| error.to_string())?;
-        } else {
+        } else if written {
             log::warn!(
                 "{name}: the file states a {} mm board that no panel may have, so the panel keeps the catalogue board's number",
                 thickness.millimetres_f64()
@@ -1393,7 +1469,127 @@ impl Document {
                 .dispatch_in(scope, engine::panel_cmds::EDGE_BANDING_SET_ID, &params)
                 .map_err(|error| error.to_string())?;
         }
+        // A contour panel's bands sit on the ring's own segments, each on the one the file's `Elem`
+        // named, and the reader mapped that index through the ring for them (I3).
+        for band in ring_bands {
+            let Some(seat) = u32::try_from(band.segment).ok().and_then(|index| index.checked_add(1)) else {
+                continue;
+            };
+            let Some(segment) = model::ContourSegmentId::new(seat) else {
+                log::warn!("{name}: a band names contour segment {}", band.segment);
+                continue;
+            };
+            let Some(material) = self.band_named(band, thickness, &name) else { continue };
+            let params = engine::PanelRingBandingSet { panel, segment, material, included_in_size: false };
+            let params = serde_json::to_value(params).map_err(|error| error.to_string())?;
+            let takes = engine::CommandRegistry::new()
+                .get(engine::panel_cmds::RING_BANDING_SET_ID)
+                .is_some_and(|spec| spec.enabled(&self.session, &params));
+            if !takes {
+                log::warn!("{name}: the board takes no band on that segment, so its edge stays bare");
+                continue;
+            }
+            self.session
+                .dispatch_in(scope, engine::panel_cmds::RING_BANDING_SET_ID, &params)
+                .map_err(|error| error.to_string())?;
+        }
+        // The panel wears the file's material on its surfaces as well as in its words, so a scene
+        // imported from Basis draws the board it was built from.
+        if let Some(material) = material
+            && let Some(found) = self.material_ref(material)
+        {
+            self.set_node_material(scope, panel, found)?;
+        }
         Ok(Some(panel))
+    }
+
+    /// The catalogue band a Basis band wears: the record of its own name, or the narrowest one wide
+    /// enough for the board it covers (the same rule K3's own bands fall back to, K11).
+    fn band_named(&self, band: &import::plan::RingBand, thickness: Length, name: &str) -> Option<model::ItemId> {
+        let records: Vec<catalog::BandingView> = self.session.catalogue().bandings().collect();
+        if let Some(found) = records.iter().find(|record| record.name.trim() == band.material.name()) {
+            return Some(found.id);
+        }
+        let width = if band.width > Length::ZERO { band.width } else { thickness };
+        let fallback = records.iter().filter(|record| record.width >= width).min_by_key(|record| record.width);
+        match fallback {
+            Some(found) => {
+                log::info!(
+                    "{name}: the catalogue carries no band named {}, so the {} mm band {} covers its edge",
+                    band.material.name(),
+                    found.width.millimetres_f64(),
+                    found.name
+                );
+                Some(found.id)
+            }
+            None => {
+                log::warn!(
+                    "{name}: the catalogue carries no band wide enough for a {} mm board, so its edge stays bare",
+                    thickness.millimetres_f64()
+                );
+                None
+            }
+        }
+    }
+
+    /// The catalogue board a file's material names, when the directory carries one of that name.
+    fn board_by_name(&self, material: &import::plan::Material) -> Option<catalog::BoardView> {
+        let wanted = material.name();
+        self.session.catalogue().boards().find(|board| board.name.trim() == wanted)
+    }
+
+    /// The render material a file's own words name, if the workshop's library carries one.
+    ///
+    /// The record of the directory answers first — a board states the material it is made of — and
+    /// the library's own names answer after it, because a part of a fitting names a finish and not a
+    /// catalogue row. A name neither holds is a part drawn in the placeholder tone, and the import
+    /// says how many did so rather than inventing a colour (§4.9).
+    fn material_ref(&self, material: &import::plan::Material) -> Option<model::MaterialRef> {
+        let wanted = material.name();
+        if let Some(board) = self.board_by_name(material)
+            && let Some(found) = self.session.catalogue().material(board.id)
+        {
+            return Some(found);
+        }
+        let library = self.session.materials();
+        library
+            .records()
+            .find(|record| record.name().trim() == wanted)
+            .and_then(|record| model::MaterialRef::new(record.id().get()))
+    }
+
+    /// Gives one imported node the render material the file's words name.
+    fn import_material(
+        &mut self,
+        scope: engine::EditScope,
+        node: model::Id,
+        material: &import::plan::Material,
+    ) -> Result<(), String> {
+        match self.material_ref(material) {
+            Some(found) => self.set_node_material(scope, node, found),
+            None => {
+                log::info!(
+                    "the file names the material {} and neither the directory nor the library carries it, so the part keeps the placeholder tone",
+                    material.name()
+                );
+                Ok(())
+            }
+        }
+    }
+
+    /// Writes one node's render material inside an open edit scope.
+    fn set_node_material(
+        &mut self,
+        scope: engine::EditScope,
+        node: model::Id,
+        material: model::MaterialRef,
+    ) -> Result<(), String> {
+        let params = engine::NodeMaterialSet { node, material: Some(material) };
+        let params = serde_json::to_value(params).map_err(|error| error.to_string())?;
+        self.session
+            .dispatch_in(scope, engine::node_cmds::NODE_MATERIAL_SET_ID, &params)
+            .map(|_| ())
+            .map_err(|error| error.to_string())
     }
 
     /// The catalogue band an imported edge wears, or a sentence why it wears none.
@@ -7968,6 +8164,89 @@ mod import_tests {
         assert!(
             !document.session.project().root().children().iter().any(|node| node.name().ends_with("214")),
             "nothing of the cabinet is left"
+        );
+    }
+
+    #[test]
+    fn a_basis_scene_lands_as_a_block_of_a_board_and_a_fitting_in_one_undo_entry() {
+        // A Basis document is the closest thing to this scene: a tree of blocks, a board whose outline
+        // is a ring with a hole, and an instance of a two-material fitting (I3). The fixture is the
+        // synthetic scene `testkit::basis` writes, because a paid library sample is not checked in.
+        let mut document = document();
+        let before = document.session.project().root().children().len();
+        document
+            .start_import_bytes(std::path::Path::new("Шкаф.b3d"), testkit::basis::scene())
+            .expect("the scene starts");
+        while document.import_running() {
+            document.import_step().expect("a batch of the scene");
+        }
+        let project = document.session.project();
+
+        let blocks: Vec<&model::Container> = project
+            .root()
+            .children()
+            .iter()
+            .filter_map(|node| match node {
+                model::Node::Container(container) => Some(container),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(blocks.len(), before + 1, "the block of the scene is one container");
+        let block = blocks.last().expect("the block the import made");
+        assert_eq!(block.name(), testkit::basis::BLOCK_NAME);
+
+        let boards: Vec<&model::Panel> = panels(project);
+        let board =
+            boards.iter().find(|panel| panel.name() == testkit::basis::BOARD_NAME).expect("the board lands as a panel");
+        assert_eq!(
+            board.last_known_thickness(),
+            Length::from_millimetres_f64(testkit::basis::BOARD_THICKNESS).expect("18 mm"),
+            "the file's own thickness wins over the record's"
+        );
+        let size = board.nominal_size();
+        assert_eq!(size.length(), Length::from_millimetres_f64(testkit::basis::BOARD_SIZE[0]).expect("528 mm"));
+        assert_eq!(size.width(), Length::from_millimetres_f64(testkit::basis::BOARD_SIZE[1]).expect("546 mm"));
+        assert_eq!(
+            board
+                .machining()
+                .iter()
+                .filter(|entry| matches!(entry.params(), model::MachiningParams::Cutout(_)))
+                .count(),
+            1,
+            "the ring the file drew inside the outline is a hole through the board"
+        );
+        assert_eq!(board.ring_banding().len(), 1, "the band lands on the segment its `Elem` names");
+        // The outline owns the panel's zero corner and the placement moved onto it, so the board's
+        // own corner is where the file drew it: the block's place plus the corner of the ring.
+        let placed = project.world_placement(board.id()).expect("the board is placed");
+        let corner = testkit::basis::BOARD_CORNER;
+        assert_eq!(placed.translation().x, testkit::basis::BLOCK_AT[0] + corner[0]);
+        assert_eq!(placed.translation().y, testkit::basis::BLOCK_AT[1] + corner[1]);
+        assert_eq!(placed.translation().z, testkit::basis::BLOCK_AT[2]);
+
+        let objects: Vec<&model::Object> = project
+            .container(block.id())
+            .into_iter()
+            .flat_map(|container| container.children().iter())
+            .filter_map(|node| match node {
+                model::Node::Object(object) => Some(object),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(objects.len(), 2, "the fitting's two materials are two bodies");
+        for (object, material) in objects.iter().zip(testkit::basis::PART_MATERIALS) {
+            assert!(object.name().starts_with(testkit::basis::FITTING_NAME), "{}", object.name());
+            assert!(object.name().contains(material.split('\r').next().unwrap_or_default()));
+            assert_eq!(object.geometry().as_mesh().map(|mesh| mesh.faces().len()), Some(1), "one triangle per part");
+        }
+
+        // One undo entry takes the whole scene back out, and the document it landed in stays.
+        assert!(document.session.can_undo(), "the import is one step");
+        document.session.undo().expect("undo the import");
+        assert_eq!(
+            document.session.project().root().children().len(),
+            before,
+            "one undo takes the block, its board and its fitting back out"
         );
     }
 
