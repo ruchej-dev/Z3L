@@ -201,6 +201,12 @@ already says what happened; history before this file is `git log --oneline`.
   instead of by a cell that appears to work. The cut is stored as the body, so a saved scene reopens
   with it and one undo entry takes it back; what cut it is not listed on the card, because a mesh
   keeps no history (W2, ADR 0266).
+- The transform handles can follow the piece instead of the world: the viewport's new **Оси** picker
+  (and **Shift+Q**, and the node menu's two rows) switches the free move and the free turn between
+  the world's axes and the selected piece's own, so a cube turned by 30° is slid along its own face
+  and turned about its own axes. The workspace remembers the choice, the object move and the object
+  turn keep the world's axes their rule answers in, and the distance fields measure along the frame
+  the handles draw in (U152, ADR 0280).
 
 ### Changed
 

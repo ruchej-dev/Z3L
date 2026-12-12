@@ -31,10 +31,11 @@ use crate::panel_card::PanelAction;
 use crate::scene_tree;
 use crate::theme;
 use crate::tool_card::{ToolOutcome, ToolView};
+use crate::transform::Orientation;
 
 impl Editor {
     /// Draws the scene tree and dispatches the tree actions.
-    pub fn show_scene_tree(&mut self, ui: &mut Ui, session: &mut Session) {
+    pub fn show_scene_tree(&mut self, ui: &mut Ui, session: &mut Session, orientation: Orientation) {
         self.selection.retain_existing(session.project());
         self.retain_open(session.project());
         self.retain_flags(session.project());
@@ -48,7 +49,7 @@ impl Editor {
             ui.separator();
         }
         let base = self.boolean.as_ref().map(BooleanArm::base);
-        let actions = scene_tree::show(ui, session, &mut self.selection, &mut self.flags, base);
+        let actions = scene_tree::show(ui, session, &mut self.selection, &mut self.flags, base, orientation);
         if actions.is_empty() {
             return;
         }
@@ -272,6 +273,8 @@ impl Editor {
             // View state with no document behind it, so it leaves no revision and no undo entry:
             // the shell writes the mode after the menus have drawn.
             NodeAction::Mode(mode) => self.mode_request = Some(mode),
+            // The frame is the window's for the same reason, and the shell writes it next frame (U152).
+            NodeAction::Orientation(orientation) => self.orientation_request = Some(orientation),
         }
         Ok(())
     }

@@ -1,6 +1,7 @@
 # 0027. The rotate gizmo uses world-aligned rings
 
-- Status: Accepted
+- Status: Accepted; amended by [0280](0280-the-free-gizmos-answer-in-the-pieces-own-axes.md), which
+  makes the world's rings one of the two frames the free turn can draw
 - Date: 2026-10-27
 
 ## Context
@@ -44,7 +45,8 @@ A local-axis mode is a useful future tool, but it should be a mode, not the only
 - A ring whose plane is nearly edge-on to the view is not drawn or grabbed: the pointer cannot define
   a stable angle on it. The root defines the world frame and gets no rings.
 - Local-axis rings and snapping are deferred. If local rings arrive, they are an explicit mode that
-  reuses the same commit with a different `Δ_world`.
+  reuses the same commit with a different `Δ_world` — they did: `Orientation::Local` on the free
+  turn, with the world's rings kept on `Global` and for the object turn (0280).
 
 ## Consequences
 

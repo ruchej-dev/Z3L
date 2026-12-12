@@ -21,7 +21,7 @@ use model::{ClassCode, ContourSegment, Envelope, Id};
 use scene::Camera;
 use text::{Lang, Message};
 use ui::settings::{MAX_HANDLE_POINTS, MAX_RING_PERCENT, MIN_HANDLE_POINTS, MIN_RING_PERCENT};
-use ui::{DrawIntent, DrawTool, FieldParam, MeasureStage, TransformMode};
+use ui::{DrawIntent, DrawTool, FieldParam, MeasureStage, Orientation, TransformMode};
 use units::Length;
 
 use super::*;
@@ -1139,17 +1139,118 @@ fn handle_point_on(
     axes: [bool; 3],
     only: Option<gizmo_math::Axis>,
 ) -> Option<(egui::Pos2, egui::Vec2)> {
+    handle_point_in(harness, node, axes, only, gizmo_math::AxisFrame::WORLD)
+}
+
+/// The same point in the frame a drag would draw its handles in (U152).
+fn handle_point_in(
+    harness: &Harness,
+    node: Id,
+    axes: [bool; 3],
+    only: Option<gizmo_math::Axis>,
+    frame: gizmo_math::AxisFrame,
+) -> Option<(egui::Pos2, egui::Vec2)> {
     let pivot = harness.app.tabs.active().session.project().pivot_world(node)?;
     let rect = harness.scene();
     let camera = harness.camera();
     let length = harness.app.settings.gizmo.handle_length();
     let origin = gizmo_math::screen_point(camera, rect, pivot)?;
-    let spec = gizmo_math::HandleSpec { axes, length };
+    let spec = gizmo_math::HandleSpec { axes, length, frame };
     gizmo_math::axis_handles(camera, rect, pivot, origin, spec)
         .into_iter()
         .filter(|handle| only.is_none_or(|axis| handle.axis == axis))
         .map(|handle| (origin + handle.direction * (length * 0.6), handle.direction))
         .find(|(at, _)| rect.contains(*at))
+}
+
+/// A cube 300 mm on a side at the origin, turned about Z and X, in an empty scene.
+///
+/// The turn is what makes the piece's axes differ from the world's: none of its three coincides
+/// with a world axis, so a handle or a ring that leans with the piece cannot be mistaken for a world
+/// one (U152).
+fn a_turned_cube(turn: f64) -> (engine::Session, Id) {
+    let mm = testkit::millimetres;
+    let root = model::Container::new(Id::new(1).expect("an id"), "Root", model::Placement::IDENTITY, Vec::new());
+    let mut project = model::Project::new(root).expect("an empty project");
+    let half = [150_i64, 150, 150];
+    let block = model::Mesh::cuboid(half.map(|value| mm(-value)), half.map(mm)).expect("a box");
+    let rotation = geom::DQuat::from_rotation_z(turn) * geom::DQuat::from_rotation_x(turn * 0.6);
+    let place = model::Placement::new(geom::DVec3::ZERO, rotation).expect("a placement");
+    let cube = project.add_object(project.root().id(), "Cube", place, model::Geometry::mesh(block)).expect("a cube");
+    (engine::Session::with_directory(project, testkit::sample_catalog()), cube)
+}
+
+/// The frame a piece's own axes are, for a test that has to draw them (U152).
+fn piece_frame(harness: &Harness, node: Id) -> gizmo_math::AxisFrame {
+    let world = harness.app.tabs.active().session.project().world_placement(node).expect("a frame");
+    gizmo_math::AxisFrame::from_rotation(world.rotation())
+}
+
+#[test]
+fn a_turned_cube_drags_along_its_own_axes_and_shift_q_gives_the_world_back() {
+    // U152: with the switch on `Local`, a cube turned 30° about Z draws its handles along its own
+    // faces, a drag along one travels along that face, and the rings turn about the piece's own
+    // axes; `Shift+Q` hands the world's axes back and the same handle drags along world X. The
+    // object tools never follow the switch, because their rule answers world slots (ADR 0280).
+    let turn = 30.0_f64.to_radians();
+    let (session, cube) = a_turned_cube(turn);
+    let mut harness = Harness::with_session("frame-local-axes", session);
+    harness.settle();
+    harness.app.tabs.active_mut().frame_all();
+    harness.settle();
+    harness.app.tabs.active_mut().editor.select_node(Some(cube));
+    harness.settle();
+    harness.press(egui::Key::W, egui::Modifiers::NONE);
+    assert_eq!(harness.app.shell.mode, TransformMode::Move, "`W` arms the free move");
+    assert_eq!(harness.app.shell.orientation, Orientation::Global, "a fresh window keeps the world's axes");
+    assert!(harness.drew(Message::Axes.text(Lang::En)), "the picker names the axes it switches");
+    assert!(harness.drew(Message::AxesGlobal.text(Lang::En)), "and prints the frame in force");
+
+    harness.press(egui::Key::Q, egui::Modifiers::SHIFT);
+    assert_eq!(harness.app.shell.orientation, Orientation::Local, "`Shift+Q` leans the handles with the piece");
+    assert_eq!(harness.app.settings.gizmo.orientation, Orientation::Local, "and the workspace remembers it");
+    assert!(harness.drew(Message::AxesLocal.text(Lang::En)), "the cell prints the frame it follows");
+
+    let frame = piece_frame(&harness, cube);
+    let project =
+        |harness: &Harness| harness.app.tabs.active().session.project().object(cube).expect("the cube").placement();
+    let before = project(&harness);
+    let (at, direction) = handle_point_in(&harness, cube, gizmo_math::ALL_AXES, Some(gizmo_math::Axis::X), frame)
+        .expect("the piece's X draws a handle");
+    let revision = harness.revision();
+    harness.drag(at, direction * 40.0, egui::PointerButton::Primary);
+    assert_eq!(harness.revision().get(), revision.get() + 1, "the release is one placement");
+    let landed = project(&harness);
+    let delta = landed.translation() - before.translation();
+    assert!(delta.length() > 10.0, "the drag moved the piece: {delta:?}");
+    assert!(frame.component(gizmo_math::Axis::Y, delta).abs() < 0.5, "along the piece's X only: {delta:?}");
+    assert!(frame.component(gizmo_math::Axis::Z, delta).abs() < 0.5, "and never off its face: {delta:?}");
+    assert_eq!(landed.rotation(), before.rotation(), "a move keeps the turn");
+
+    // The ring's own frame is the same value, and it is the free turn's: the picker stays while the
+    // turn is armed, and it is gone for the two tools the document measures.
+    harness.app.tabs.active_mut().session.undo().expect("one undo step");
+    harness.press(egui::Key::E, egui::Modifiers::NONE);
+    assert_eq!(harness.app.shell.mode, TransformMode::Rotate, "`E` arms the free turn");
+    assert!(harness.drew(Message::Axes.text(Lang::En)), "the free turn draws the picker too");
+
+    // The world's frame is one key away and the same handle then travels along world X.
+    harness.press(egui::Key::Q, egui::Modifiers::SHIFT);
+    assert_eq!(harness.app.shell.orientation, Orientation::Global, "the key toggles back");
+    assert_eq!(harness.app.settings.gizmo.orientation, Orientation::Global, "and the workspace follows");
+    harness.press(egui::Key::W, egui::Modifiers::NONE);
+    let (at, direction) = handle_point_on(&harness, cube, gizmo_math::ALL_AXES, Some(gizmo_math::Axis::X))
+        .expect("world X draws a handle");
+    harness.drag(at, direction * 40.0, egui::PointerButton::Primary);
+    let delta = project(&harness).translation() - before.translation();
+    assert!(delta.length() > 10.0, "the world drag moved the piece: {delta:?}");
+    assert!(delta.y.abs() < 0.5 && delta.z.abs() < 0.5, "along world X alone: {delta:?}");
+
+    // The object move keeps the world's axes, so its cell draws no picker: a switch that changed
+    // nothing would be a switch that lies.
+    harness.press(egui::Key::W, egui::Modifiers::SHIFT);
+    assert_eq!(harness.app.shell.mode, TransformMode::Object, "`Shift+W` arms the object move");
+    assert!(!harness.drew(Message::Axes.text(Lang::En)), "the object move draws no axes picker");
 }
 
 #[test]

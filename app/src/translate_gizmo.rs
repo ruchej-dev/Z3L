@@ -47,7 +47,7 @@ use scene::{Camera, MAX_DISTANCE_MM};
 use units::Length;
 
 use crate::gizmo_math::{
-    Axis, CarryPlane, HandleSpec, MoveKind, MoveTarget, PlacementCommit, Preview, PreviewKey, Target,
+    Axis, AxisFrame, CarryPlane, HandleSpec, MoveKind, MoveTarget, PlacementCommit, Preview, PreviewKey, Target,
     commit_translation, dominant_axis, hit_axis, named_axis, on_step, paint_axis_handles, planar, ray_to, screen_point,
     stop_text, travel_frame,
 };
@@ -159,6 +159,11 @@ impl Hold {
 struct Drag {
     node: Id,
     hold: Hold,
+    /// The frame the drag was taken in: a local frame is the anchor's rotation at the press.
+    ///
+    /// It is captured rather than read every frame, so pressing the axes switch under a hand that is
+    /// carrying a piece cannot bend the drag it is already in (U152).
+    frame: AxisFrame,
     /// The furniture rule this drag was measured against when it started, if any.
     rule: Option<MoveRule>,
     /// Whether the document's bodies measured this drag.
@@ -305,6 +310,16 @@ impl TranslateGizmo {
         self.drag.as_ref().and_then(|drag| drag.hold.axis())
     }
 
+    /// The frame the drag in progress travels in, when it has an axis at all.
+    ///
+    /// It is the frame the drag was taken in, which is what the exact-distance fields measure and
+    /// where a captured surface's line is drawn (U152): a turned piece's gap is measured along its
+    /// own face and not along the world axis of the same name.
+    pub(crate) fn axis_frame(&self) -> Option<AxisFrame> {
+        let drag = self.drag.as_ref()?;
+        drag.hold.axis().map(|_| drag.frame)
+    }
+
     /// The node whose pivot anchors the drag.
     pub(crate) fn anchor(&self) -> Option<Id> {
         self.drag.as_ref().map(|drag| drag.node)
@@ -413,7 +428,7 @@ impl TranslateGizmo {
             None => pointer
                 .and_then(|pointer| {
                     ray_to(pointer, viewport, target.camera)
-                        .closest_parameter_on_line(drag.start_origin, axis.direction())
+                        .closest_parameter_on_line(drag.start_origin, drag.frame.axis(axis))
                 })
                 .map(|parameter| {
                     let scalar = (parameter - drag.start_parameter).clamp(-MAX_DISTANCE_MM, MAX_DISTANCE_MM);
@@ -422,7 +437,7 @@ impl TranslateGizmo {
                 .map_or((None, None), |(distance, capture)| (Some(distance), capture)),
         };
         if let Some(distance) = distance.filter(|distance| distance.is_finite()) {
-            drag.delta = axis.direction() * distance;
+            drag.delta = drag.frame.axis(axis) * distance;
             drag.capture = capture;
             // The held drag's one-axis line: the piece, the cursor, the distance the rule allowed
             // and the surface a snap landed it on (ADR 0168).
@@ -722,9 +737,10 @@ impl TranslateGizmo {
                 viewport,
                 target.camera,
                 drag.start_origin,
+                drag.frame,
                 axis,
                 hand.at + offset,
-                drag.delta.dot(axis.direction()),
+                drag.frame.component(axis, drag.delta),
             ),
             _ => None,
         };
@@ -739,7 +755,7 @@ impl TranslateGizmo {
                 .map_or((None, None), |(distance, capture)| (Some(distance), capture)),
         };
         if let Some(distance) = distance.filter(|distance| distance.is_finite()) {
-            drag.delta = axis.direction() * distance;
+            drag.delta = drag.frame.axis(axis) * distance;
             drag.capture = capture;
         }
         // The gesture is over and the camera moved under the piece: put the *hand* back on the middle
@@ -777,23 +793,25 @@ impl TranslateGizmo {
     ///
     /// `guess` is where the piece stands, which the first step corrects: a frame that only moved the
     /// hand is a step of a few points, and a frame that moved the camera may be a step of hundreds.
+    #[allow(clippy::too_many_arguments)]
     fn hangs_from(
         &self,
         viewport: egui::Rect,
         camera: Camera,
         origin: DVec3,
+        frame: AxisFrame,
         axis: Axis,
         want: egui::Pos2,
         guess: f64,
     ) -> Option<f64> {
         let mut distance = guess;
         for _ in 0..8 {
-            let at = screen_point(camera, viewport, origin + axis.direction() * distance)?;
+            let at = screen_point(camera, viewport, origin + frame.axis(axis) * distance)?;
             let error = want - at;
             if error.length() < 0.25 {
                 break;
             }
-            let (direction, per_point) = travel_frame(camera, viewport, origin + axis.direction() * distance, axis)?;
+            let (direction, per_point) = travel_frame(camera, viewport, origin + frame.axis(axis) * distance, axis)?;
             let step = f64::from(error.dot(direction)) * per_point;
             if !step.is_finite() {
                 return None;
@@ -884,6 +902,8 @@ impl TranslateGizmo {
             self.drag = Some(Drag {
                 node: anchor.node,
                 hold: Hold::Following { axis: None, follow, hand },
+                // The object move keeps the world's axes: its rule answers world slots (U152, ADR 0280).
+                frame: AxisFrame::WORLD,
                 rule,
                 measured: true,
                 capture: None,
@@ -902,7 +922,9 @@ impl TranslateGizmo {
         let Some(pointer) = response.hover_pos() else {
             return Ok(None);
         };
-        let spec = HandleSpec { axes: target.move_kind.axes(target.project, target.selection), length: handle_length };
+        let frame = target.move_frame();
+        let spec =
+            HandleSpec { axes: target.move_kind.axes(target.project, target.selection), length: handle_length, frame };
         let Some(axis) = hit_axis(target.camera, viewport, origin_world, pointer, spec) else {
             return Ok(None);
         };
@@ -912,7 +934,7 @@ impl TranslateGizmo {
         }
 
         let Some(parameter) =
-            ray_to(pointer, viewport, target.camera).closest_parameter_on_line(origin_world, axis.direction())
+            ray_to(pointer, viewport, target.camera).closest_parameter_on_line(origin_world, frame.axis(axis))
         else {
             return Ok(None);
         };
@@ -929,6 +951,7 @@ impl TranslateGizmo {
         self.drag = Some(Drag {
             node: anchor.node,
             hold: Hold::Handle(axis),
+            frame,
             rule,
             measured,
             capture: None,
@@ -964,6 +987,9 @@ impl TranslateGizmo {
             };
             origin
         };
+        // A drag keeps the frame it was taken in, so the arrow under the hand does not jump when the
+        // window's switch is pressed mid-gesture.
+        let frame = self.drag.as_ref().map_or_else(|| target.move_frame(), |drag| drag.frame);
         paint_axis_handles(
             ui,
             viewport,
@@ -971,7 +997,7 @@ impl TranslateGizmo {
             origin_world,
             self.hover,
             self.drag.as_ref().and_then(|drag| drag.hold.axis()),
-            HandleSpec { axes: target.move_kind.axes(target.project, target.selection), length: handle_length },
+            HandleSpec { axes: target.move_kind.axes(target.project, target.selection), length: handle_length, frame },
         );
     }
 }

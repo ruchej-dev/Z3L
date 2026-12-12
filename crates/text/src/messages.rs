@@ -243,6 +243,20 @@ messages! {
         "Turn a body about its pivot: the ring stops where another body stops it",
         "Поворачивать тело вокруг пивота: кольцо останавливается там, где его останавливает другое тело"
     ],
+    // The axes the free handles and rings follow (U152). The words say «axes» and not
+    // «orientation», which the corner cube already owns (`ShowOrientationWidget`).
+    Axes = ["Axes", "Оси"],
+    AxesGlobal = ["Global", "Глобальные"],
+    AxesLocal = ["Local", "Локальные"],
+    AxesHint = [
+        "The axes the transform handles follow; Shift+Q switches them",
+        "Оси, по которым идут ручки преобразования; Shift+Q переключает их"
+    ],
+    AxesGlobalHint = ["The handles follow the world's axes", "Ручки идут по мировым осям"],
+    AxesLocalHint = [
+        "The handles follow the selected piece's own axes",
+        "Ручки идут по осям выбранного предмета"
+    ],
     MeshEditStatusOne = ["Mesh edit · {} vertex selected", "Редактирование сетки · выбрана {} вершина"],
     MeshEditStatusFew = ["Mesh edit · {} vertices selected", "Редактирование сетки · выбрано {} вершины"],
     MeshEditStatusMany = ["Mesh edit · {} vertices selected", "Редактирование сетки · выбрано {} вершин"],

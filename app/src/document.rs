@@ -42,7 +42,8 @@ use text::Lang;
 use ui::settings::{Settings, ViewportSettings};
 use ui::{
     ContourGrip, DistanceFields, Distances, DrawDraft, Editor, FieldPlacement, GripValue, MeshElement, Message,
-    PaletteContext, Pick, Side, ToolAction, ToolOutcome, ToolParam, ToolView, TransformMode, ViewFlags, tool_card,
+    Orientation, PaletteContext, Pick, Side, ToolAction, ToolOutcome, ToolParam, ToolView, TransformMode, ViewFlags,
+    tool_card,
 };
 use units::Length;
 
@@ -1538,8 +1539,8 @@ impl Document {
     /// The tree writes the session's hidden and locked flags directly, so the frame it just changed
     /// is rebuilt here instead of waiting a frame: `refresh` returns at once when neither the
     /// document nor the visible set moved.
-    pub(crate) fn show_scene_tree(&mut self, ui: &mut egui::Ui) {
-        self.editor.show_scene_tree(ui, &mut self.session);
+    pub(crate) fn show_scene_tree(&mut self, ui: &mut egui::Ui, orientation: Orientation) {
+        self.editor.show_scene_tree(ui, &mut self.session, orientation);
         if let Err(error) = self.refresh() {
             self.last_error = Some(error);
         }
@@ -1576,6 +1577,11 @@ impl Document {
     /// once per frame after the tree and the viewport have drawn (U113).
     pub(crate) fn take_mode_request(&mut self) -> Option<TransformMode> {
         self.editor.take_mode_request()
+    }
+
+    /// Takes the axes frame a node menu asked for, for the shell to write (U152).
+    pub(crate) fn take_orientation_request(&mut self) -> Option<Orientation> {
+        self.editor.take_orientation_request()
     }
 
     /// The rectangle of the armed tool's card, which the shell hands to `Chrome`.
@@ -3632,8 +3638,8 @@ impl Document {
     }
 
     /// Measures the moving box and the two surfaces along the drag axis, once per drag.
-    fn measure_move(&self, node: Id, axis: gizmo_math::Axis) -> Option<MoveDistances> {
-        measure_move(self.session.project(), node, axis, Some(self.session.contact()))
+    fn measure_move(&self, node: Id, axis: gizmo_math::Axis, frame: gizmo_math::AxisFrame) -> Option<MoveDistances> {
+        measure_move(self.session.project(), node, axis, frame, Some(self.session.contact()))
     }
 
     /// Draws the exact-distance fields of the translate drag and reads their numbers.
@@ -3651,17 +3657,27 @@ impl Document {
             self.clear_move_distances(ui.ctx());
             return;
         }
+        // The drag's own frame, which is the piece's when the window asks for its axes (U152): the
+        // fields measure the gap the hand travels and the capture's line lies in that frame's plane.
+        let Some(frame) = self.translate_gizmo.axis_frame() else {
+            self.clear_move_distances(ui.ctx());
+            return;
+        };
         // The carry's own hand is read before the measurement is borrowed: the card hangs from it.
         let hand = self.carry_hand();
-        if self.move_distances.as_ref().is_none_or(|measured| measured.node != node || measured.axis != axis) {
+        if self
+            .move_distances
+            .as_ref()
+            .is_none_or(|measured| measured.node != node || measured.axis != axis || measured.frame != frame)
+        {
             self.distance_fields.dismiss(ui.ctx());
-            self.move_distances = self.measure_move(node, axis);
+            self.move_distances = self.measure_move(node, axis, frame);
         }
         let Some(measure) = self.move_distances.as_mut() else {
             self.tool_card_rect = None;
             return;
         };
-        let direction = axis.direction();
+        let direction = frame.axis(axis);
         let delta = self.translate_gizmo.drag_delta().dot(direction);
         let low = measure.start_low + delta;
         let high = low + measure.extent;
@@ -5004,6 +5020,7 @@ impl Document {
             rotate_kind: RotateKind::of(shell.mode),
             step,
             turn,
+            orientation: shell.orientation,
         };
         // A locked node keeps its transform: the guard is checked before the gizmo is updated, so a
         // drag never starts and no command is ever dispatched (ADR 0065). The status bar names the
@@ -5545,6 +5562,8 @@ impl Document {
             // belongs to the hand that drags them (U151).
             step: units::Length::ZERO,
             turn: None,
+            // The handles lean with the frame the window chose, which is what the drawing shows (U152).
+            orientation: shell.orientation,
         };
         // The object gizmo is hidden in mesh mode: it acts on the whole selection, not on vertices.
         if let Some(edit) = self.editor.contour_edit() {
@@ -5683,6 +5702,9 @@ impl Document {
             maximized: self.layout.maximized(),
             preset: self.layout.preset(target_leaf),
             style: self.layout.active_style(),
+            // The picker reaches the two free gestures only: the object tools keep the world's axes
+            // their rule answers in (U152, ADR 0280).
+            orientation: view_cluster::picker_offered(shell.mode).then_some(shell.orientation),
         };
         match view_cluster::show(ui, content, &mut shell.cluster, view, opacity, 0.0) {
             Some(ClusterAction::FrameAll) => self.frame_all(),
@@ -5696,13 +5718,14 @@ impl Document {
                 // The style is frame data the renderer reads per view at draw time, so no upload.
                 self.layout.apply_frame_display(&mut self.scene);
             }
+            Some(ClusterAction::SetOrientation(orientation)) => shell.orientation = orientation,
             Some(ClusterAction::OpenSettings) => shell.open_settings = true,
             None => {}
         }
         self.show_tool_card(ui, content, pointer, opacity);
         self.show_draft_menu(ui, content, opacity);
         self.paint_view_frames(ui, content, &regions);
-        self.show_context_menu(ui, content, opacity);
+        self.show_context_menu(ui, content, opacity, shell.orientation);
     }
 
     /// Draws the right-click menu of a running polyline and runs the kind it chose.
@@ -5748,7 +5771,7 @@ impl Document {
     /// cannot reach one surface and miss the other (U92). The chosen entry goes to the editor: a
     /// document edit is dispatched as its command and is one undo entry, while a view entry writes
     /// session state and leaves no revision behind.
-    fn show_context_menu(&mut self, ui: &mut egui::Ui, viewport: egui::Rect, opacity: u32) {
+    fn show_context_menu(&mut self, ui: &mut egui::Ui, viewport: egui::Rect, opacity: u32, orientation: Orientation) {
         let source = ui::MenuSource {
             project: self.session.project(),
             flags: self.editor.flags(),
@@ -5757,6 +5780,8 @@ impl Document {
             // A tool in hand is what the next click is about, so its popup is the operation's menu
             // and not the node's (U128).
             fill: self.editor.fill_arm().map(|_| self.editor.panel_build()),
+            // The two axes rows are window view state, and they tick the frame the window holds.
+            orientation,
         };
         let Some(action) = self.context_menu.show(ui, viewport, &source, opacity) else {
             return;
@@ -6537,8 +6562,10 @@ fn widget_placement(cluster: &ViewCluster, view: egui::Rect, chrome: &Chrome) ->
 struct MoveDistances {
     /// The anchor node the measurement was taken on.
     node: Id,
-    /// The world axis the drag runs along.
+    /// The axis the drag runs along, as its handle names it.
     axis: gizmo_math::Axis,
+    /// The frame that axis is measured in: the piece's own, or the world's (U152).
+    frame: gizmo_math::AxisFrame,
     /// The low face's world coordinate along the axis at the drag start.
     start_low: f64,
     /// The moved box's extent along the axis.
@@ -6563,10 +6590,11 @@ fn measure_move(
     project: &Project,
     node: Id,
     axis: gizmo_math::Axis,
+    frame: gizmo_math::AxisFrame,
     contact: Option<&dyn geom::Contact>,
 ) -> Option<MoveDistances> {
     let (min, max) = project.world_box(node)?;
-    let direction = axis.direction();
+    let direction = frame.axis(axis);
     let (low, high) = (min.dot(direction), max.dot(direction));
     if !(low.is_finite() && high.is_finite()) || high <= low {
         return None;
@@ -6590,6 +6618,7 @@ fn measure_move(
     Some(MoveDistances {
         node,
         axis,
+        frame,
         start_low: low,
         extent: high - low,
         low_face,
@@ -6630,11 +6659,9 @@ fn paint_capture(
     axis: gizmo_math::Axis,
     ink: egui::Color32,
 ) {
-    let (first, second) = match axis {
-        gizmo_math::Axis::X => (geom::DVec3::Y, geom::DVec3::Z),
-        gizmo_math::Axis::Y => (geom::DVec3::X, geom::DVec3::Z),
-        gizmo_math::Axis::Z => (geom::DVec3::X, geom::DVec3::Y),
-    };
+    // The line lies across the moved body in the frame the drag runs in, so a turned piece's
+    // captured surface is drawn along its own face and not along a world axis (U152).
+    let (first, second) = measure.frame.beside(axis);
     let half = measure.size * 0.5;
     let stroke = egui::Stroke::new(1.0, ink);
     for (unit, reach) in [(first, half.dot(first)), (second, half.dot(second))] {
@@ -6953,7 +6980,8 @@ mod tests {
         project
             .add_product(root_id, "Beside", ClassCode::GENERAL_PRODUCT, envelope(), beside)
             .expect("a second product");
-        let measure = measure_move(&project, moved, gizmo_math::Axis::X, None).expect("two faces");
+        let measure =
+            measure_move(&project, moved, gizmo_math::Axis::X, gizmo_math::AxisFrame::WORLD, None).expect("two faces");
         assert_eq!(measure.start_low, 0.0);
         assert_eq!(measure.extent, 600.0);
         assert_eq!(measure.wall_low, None, "nothing stands to the left");
@@ -6978,7 +7006,8 @@ mod tests {
         let envelope = Envelope::new(millimetres(600), millimetres(560), millimetres(720)).expect("a box");
         let at = Placement::new(DVec3::new(0.0, 1500.0, 0.0), DQuat::IDENTITY).expect("a placement");
         let piece = project.add_product(root_id, "Piece", ClassCode::GENERAL_PRODUCT, envelope, at).expect("a product");
-        let measure = measure_move(&project, piece, gizmo_math::Axis::Y, None).expect("two faces");
+        let measure =
+            measure_move(&project, piece, gizmo_math::Axis::Y, gizmo_math::AxisFrame::WORLD, None).expect("two faces");
         assert_eq!(measure.wall_low, None, "nothing stands below the piece");
 
         let rule = project.move_rule(&[piece], model::MoveSettings::default(), None).expect("an object drag");

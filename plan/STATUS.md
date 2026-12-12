@@ -1,6 +1,6 @@
 # Status
 
-STATE: milestone=M7 phase=T task=U152 state=idle base=bcba199 updated=2026-12-12
+STATE: milestone=M7 phase=T task=U153 state=idle base=6c66a30 updated=2026-12-12
 STREAMS: agent=J catalog=O prototypes=Q render=Y,L import=I
 
 Read this file first; the two commands print the state and one task, `AGENTS.md` §1.1 orders a broken plan.
@@ -47,10 +47,15 @@ way (O39, ADR 0272).
 A document lookup is a hash and a short walk down the branch instead of a scan of the tree, so a
 selection of thousands costs the frame its own size and not the document's: 7 868 selected
 nodes cost 10 ms where they cost 745 (K19, `docs/performance.md` §1.2).
+A turned body now transforms in its own frame: the viewport's axes picker, `Shift+Q` and the
+node menu's two rows switch the free move and the free turn between the world's axes and the
+selected piece's own, the workspace remembers the choice, and the object move and the object
+turn keep the world's axes their rule answers in (U152, ADR 0280).
 
 ## Next
 
-U152 is next: the gizmo answers in the object's own axes, and one switch chooses global or local
+U153 is next: the five transform modes move into the bottom toolbar, and the axis picker stands
+beside them
 
 ## Index
 

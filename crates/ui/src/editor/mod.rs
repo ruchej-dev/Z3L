@@ -118,6 +118,11 @@ pub struct Editor {
     /// The mode is the window's view state and this editor belongs to one tab, so a menu entry
     /// records the wish here and the shell writes it once per frame (U113).
     mode_request: Option<crate::transform::TransformMode>,
+    /// The axes frame a menu entry asked for, until the window takes it (U152).
+    ///
+    /// The same reasoning as the mode beside it: the frame is the window's, and the menu that names
+    /// it belongs to a tab.
+    orientation_request: Option<crate::transform::Orientation>,
     toolbars: toolbars::Toolbars,
     name_field: NameField,
     card: PanelCard,
@@ -153,5 +158,13 @@ impl Editor {
     /// counts.
     pub fn take_mode_request(&mut self) -> Option<crate::transform::TransformMode> {
         self.mode_request.take()
+    }
+
+    /// Takes the axes frame a menu entry asked for, leaving none behind.
+    ///
+    /// The window owns the frame for the same reason it owns the mode, so it drains this once per
+    /// frame after the menus have drawn (U152).
+    pub fn take_orientation_request(&mut self) -> Option<crate::transform::Orientation> {
+        self.orientation_request.take()
     }
 }

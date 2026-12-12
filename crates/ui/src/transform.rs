@@ -1,4 +1,4 @@
-//! The viewport's five gestures, and the key each one answers.
+//! The viewport's five gestures, the axes their handles follow, and the key each one answers.
 //!
 //! The transform mode is view state: it belongs to the window rather than to a document, it is never
 //! serialized and a change of mode writes no undo entry (ADR 0113). It is named here rather than in
@@ -11,11 +11,92 @@
 //! the pair the table holds. Each free gesture has its measured pair on the shifted letter, because
 //! the difference is the rule and not the tool (ADR 0147, X88).
 //!
+//! [`Orientation`] is the second value a hand chooses while transforming, and it is the same kind of
+//! fact: view state, remembered by the workspace, drawn by the viewport's own row and reachable by a
+//! key and by the node menu (U152, ADR 0280).
+//!
 //! Changes when: a gesture is added to or removed from the viewport, or a mode's words move.
 
 use text::{Lang, Message};
 
 use crate::inventory::{self, Binding};
+
+/// Which frame the free handles and rings answer in.
+///
+/// The world's axes are the document's own frame: a turn is «90° about world Z» and a move lands on
+/// the workspace's planes (ADR 0027). The piece's own axes are the frame its placement already
+/// stores, so a cube turned 30° about Z draws its handles along its own faces and a drag along one
+/// slides it along that face (U152, ADR 0280).
+///
+/// It governs the two free gestures. The object move and the object turn keep the document's world
+/// axes, because `model::MoveRule` answers one distance per world axis slot; the picker is not drawn
+/// for them, and ADR 0280 says why.
+///
+/// The value is window view state (ADR 0113) and the workspace remembers it between runs, so it is
+/// serialized here rather than in the document.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Orientation {
+    /// The world's axes, which is what every gizmo drew before the switch existed.
+    #[default]
+    Global,
+    /// The anchor node's own axes: the world rotation its placement composes to.
+    Local,
+}
+
+impl Orientation {
+    /// Both values, in the order the picker and the node menu list them.
+    pub const ALL: [Self; 2] = [Self::Global, Self::Local];
+
+    /// The words the picker's list and the menu entry print.
+    pub const fn words(self) -> Message {
+        match self {
+            Self::Global => Message::AxesGlobal,
+            Self::Local => Message::AxesLocal,
+        }
+    }
+
+    /// The value's name in `lang`.
+    pub const fn label(self, lang: Lang) -> &'static str {
+        self.words().text(lang)
+    }
+
+    /// The sentence that says which axes the value draws the handles along.
+    pub const fn hint_words(self) -> Message {
+        match self {
+            Self::Global => Message::AxesGlobalHint,
+            Self::Local => Message::AxesLocalHint,
+        }
+    }
+
+    /// That sentence in `lang`, which is what a hover shows.
+    pub const fn hint(self, lang: Lang) -> &'static str {
+        self.hint_words().text(lang)
+    }
+
+    /// The other value, which is what the key and a toggle switch to.
+    pub const fn toggled(self) -> Self {
+        match self {
+            Self::Global => Self::Local,
+            Self::Local => Self::Global,
+        }
+    }
+
+    /// The inventory id the switch is filed under, and the id its key runs.
+    pub const fn id(self) -> &'static str {
+        inventory::ORIENTATION
+    }
+
+    /// The binding the key table files under the switch's id, if it is bound at all.
+    pub fn binding(self) -> Option<&'static Binding> {
+        inventory::binding(self.id())
+    }
+
+    /// The printed spelling of the key that switches it.
+    pub fn key(self) -> Option<&'static str> {
+        inventory::key_label(self.id())
+    }
+}
 
 /// Which transform gesture the viewport offers, if any.
 ///
@@ -148,7 +229,6 @@ impl TransformMode {
 pub fn from_id(id: &str) -> Option<TransformMode> {
     TransformMode::ALL.into_iter().find(|mode| mode.id() == id)
 }
-
 #[cfg(test)]
 mod tests {
     #![allow(clippy::expect_used)]
@@ -169,6 +249,26 @@ mod tests {
                 assert!(!mode.hint(lang).trim().is_empty(), "`{}` has no hover sentence", mode.id());
             }
         }
+    }
+
+    #[test]
+    fn the_axes_switch_carries_words_a_key_and_two_values() {
+        // U152: the picker, the node menu and the Settings row print one spelling of one value, and
+        // the key toggles it; a value with no words would be a cell nobody can read.
+        for value in Orientation::ALL {
+            assert_eq!(value.id(), inventory::ORIENTATION, "one id for the one switch");
+            let binding = value.binding().expect("the switch is bound to a key");
+            assert_eq!(binding.id, inventory::ORIENTATION, "the key runs the switch");
+            assert_eq!(value.key(), Some(binding.label), "the hint prints the table's spelling");
+            for lang in [Lang::En, Lang::Ru] {
+                assert!(!value.label(lang).trim().is_empty(), "a value has a name");
+                assert!(!value.hint(lang).trim().is_empty(), "and a hover sentence");
+            }
+        }
+        assert_eq!(Orientation::default(), Orientation::Global, "a fresh workspace keeps the world's axes");
+        assert_eq!(Orientation::Global.toggled(), Orientation::Local, "the toggle switches once");
+        assert_eq!(Orientation::Local.toggled(), Orientation::Global, "and back");
+        assert_ne!(Orientation::Global.label(Lang::En), Orientation::Local.label(Lang::En), "two names");
     }
 
     #[test]
