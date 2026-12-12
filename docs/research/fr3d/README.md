@@ -5,9 +5,10 @@ supplied: `(K016.001_.101) Навесы + рейка (612-05 2M).fr3d` (51 728 b
 imported or shipped by Z3L**: it is the record of how the file was read, for the session that has to
 implement an importer or re-derive a number.
 
-The source of truth for what a future reader may rely on is `docs/domain/fr3d-file.md`. The
-Russian account, with the measurements, the export instructions and the open questions, is
-`IMPORT_FROM_BASIS.ru.md`. Where they disagree, `docs/domain/fr3d-file.md` wins.
+The source of truth for what a future reader may rely on is `docs/domain/basis-file.md`, where the
+`.fr3d` grammar measured here is folded. The Russian account, with the measurements, the export
+instructions and the open questions, is `IMPORT_FROM_BASIS.ru.md`. Where they disagree, the domain
+file wins.
 
 The `.fr3d` itself is **not** checked in. It is a commercial library item from the owner's
 collection, not a project fixture; the reader takes the owner's file as an argument. The evidence
@@ -24,6 +25,6 @@ kept here is the script, the sample's field tree and the generated summary.
 Two warnings for whoever reads them:
 
 - The offsets and object layouts in `sample-tree.txt` are expectations for **this one file**, never
-  a reader's map. The grammar is in `docs/domain/fr3d-file.md`; the sample is evidence.
+  a reader's map. The grammar is in `docs/domain/basis-file.md`; the sample is evidence.
 - The 54-record contour of the «просечки» object and the `Edges` blob are **not** decoded. The
   research says so in the places where they appear, and the exporter skips them rather than guessing.
