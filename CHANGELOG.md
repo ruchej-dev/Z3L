@@ -236,6 +236,12 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Changed
 
+- A corner treatment is one button on the panel card: it names what is set — None, Radius or
+  Chamfer — its hover lists the numbers the treatment holds, and pressing it opens a parameter
+  card over the scene where the treatment and its radius or two chamfer lengths are edited.
+  *Apply* writes the treatment as one undo entry; Escape, the close and *Cancel* write nothing
+  (U146, ADR 0292).
+
 - Every inspector section starts folded, so the right panel opens on the name and the
   transform instead of a wall of headers and fields; the transform stays open because it is the
   live readout of a carried piece, a section a person opens stays open for the session, and a

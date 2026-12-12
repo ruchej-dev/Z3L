@@ -55,12 +55,14 @@ struct Harness {
     drawn_rects: Vec<(egui::Rect, String)>,
     /// The cursor the last frame asked the window for: the one place a cursor is decided (X37).
     cursor: egui::CursorIcon,
-    /// The named controls of the last frame with the rectangle each one took.
+    /// The named controls of the last frame with the rectangle each one took and the role it says it
+    /// is.
     ///
     /// The ribbon's faces are not on a pitch a test can count — a split cell adds its caret column
     /// and a group its divider — so a test is told where the frame put a control instead of
-    /// recomputing the strip's metrics.
-    faces: Vec<(String, egui::Rect)>,
+    /// recomputing the strip's metrics. The role tells a row's caption from the button beside it
+    /// when both say the same words (U146).
+    faces: Vec<(egui::accesskit::Role, String, egui::Rect)>,
     /// The scene rectangle the frame before the last one gave the split views, so [`Harness::settle`]
     /// can tell a settled frame from one whose layout is still moving.
     last_scene: Option<egui::Rect>,
@@ -424,7 +426,12 @@ impl Harness {
     /// A test presses the middle of a face, so the point is what it asks for and the rectangle stays
     /// the frame's own business.
     fn face(&self, label: &str) -> Option<egui::Pos2> {
-        self.faces.iter().find_map(|(name, rect)| (name == label).then_some(rect.center()))
+        self.faces.iter().find_map(|(_, name, rect)| (name == label).then_some(rect.center()))
+    }
+
+    /// The middle of the control the last frame published with `role` and `label`.
+    fn control(&self, role: egui::accesskit::Role, label: &str) -> Option<egui::Pos2> {
+        self.faces.iter().find_map(|(drawn, name, rect)| (*drawn == role && name == label).then_some(rect.center()))
     }
 }
 
@@ -432,7 +439,7 @@ impl Harness {
 ///
 /// A control's name is its accessible label, which is the hint a ribbon face is drawn with, so the
 /// frame itself says where it put the control a test wants to press.
-fn accessible_faces(output: &egui::FullOutput) -> Vec<(String, egui::Rect)> {
+fn accessible_faces(output: &egui::FullOutput) -> Vec<(egui::accesskit::Role, String, egui::Rect)> {
     let Some(update) = output.platform_output.accesskit_update.as_ref() else { return Vec::new() };
     update
         .nodes
@@ -444,7 +451,7 @@ fn accessible_faces(output: &egui::FullOutput) -> Vec<(String, egui::Rect)> {
                 egui::pos2(bounds.x0 as f32, bounds.y0 as f32),
                 egui::pos2(bounds.x1 as f32, bounds.y1 as f32),
             );
-            Some((label.to_owned(), rect))
+            Some((node.role(), label.to_owned(), rect))
         })
         .collect()
 }
@@ -1802,8 +1809,8 @@ fn each_of_the_five_gestures_answers_its_key_and_the_bar_shows_only_the_gesture(
         let cell = harness
             .faces
             .iter()
-            .find(|(name, _)| *name == hint)
-            .map(|(_, rect)| *rect)
+            .find(|(_, name, _)| *name == hint)
+            .map(|(_, _, rect)| *rect)
             .unwrap_or_else(|| panic!("the bar draws no cell for {mode:?}"));
         let key = mode.key().expect("every mode is bound to a key");
         assert!(
@@ -5390,8 +5397,12 @@ fn the_extrusion_card_is_one_lettered_field_with_no_tick_or_cross() {
     let mut texts = texts_over(&harness, card);
     texts.sort();
     assert_eq!(texts, ["40", "H"], "one field, lettered and without a unit or a title");
-    let buttons: Vec<&str> =
-        harness.faces.iter().filter(|(_, rect)| card.contains_rect(*rect)).map(|(name, _)| name.as_str()).collect();
+    let buttons: Vec<&str> = harness
+        .faces
+        .iter()
+        .filter(|(_, _, rect)| card.contains_rect(*rect))
+        .map(|(_, name, _)| name.as_str())
+        .collect();
     assert!(buttons.is_empty(), "the card offers no tick and no cross: {buttons:?}");
 }
 
@@ -9444,7 +9455,7 @@ fn the_header_cell_opens_the_assistant_and_the_panel_draws_its_two_modes() {
     let at = harness.face(&assistant_cell_hint()).unwrap_or_else(|| {
         panic!(
             "the header draws the assistant's cell: {:?}",
-            harness.faces.iter().map(|(name, _)| name).collect::<Vec<_>>()
+            harness.faces.iter().map(|(_, name, _)| name).collect::<Vec<_>>()
         )
     });
     harness.click(at, egui::PointerButton::Primary);
@@ -9792,8 +9803,8 @@ fn cluster_frame_all(harness: &Harness) -> egui::Pos2 {
     harness
         .faces
         .iter()
-        .filter(|(name, _)| name.starts_with(Message::ToolFrameAll.text(Lang::En)))
-        .map(|(_, rect)| rect.center())
+        .filter(|(_, name, _)| name.starts_with(Message::ToolFrameAll.text(Lang::En)))
+        .map(|(_, _, rect)| rect.center())
         .find(|at| scene.contains(*at))
         .unwrap_or_else(|| panic!("the view cluster offers Frame all: {:?}", harness.faces))
 }
@@ -11029,4 +11040,37 @@ fn a_frame_of_a_selected_kitchen_costs_the_selection_and_not_the_document() {
             );
         }
     }
+}
+
+#[test]
+fn the_corner_parameter_card_floats_over_the_scene_as_chrome() {
+    // U146: the corner's treatment list and its numbers live in a card over the scene. The card is
+    // chrome, so a press on it is never a pick, and Escape closes it without a write.
+    let mut harness = Harness::new("frame-corner-card");
+    harness.settle();
+    // The Shape section starts folded (U143), so its header is the first press.
+    let shape = harness.face(Message::SectionShape.text(Lang::En)).expect("the inspector draws the Shape header");
+    harness.click(shape, egui::PointerButton::Primary);
+    harness.settle();
+    let corner =
+        harness.control(egui::accesskit::Role::Button, "Corner 1").expect("the outline row draws its corner button");
+    harness.click(corner, egui::PointerButton::Primary);
+    let chrome = harness.settle();
+    assert!(harness.app.tabs.active().operation_card_is_open(), "the press opens the parameter card");
+    let card = chrome.operation.expect("the frame hands the card to the chrome");
+    assert!(chrome.covers(card.center()), "the card is chrome, not scene: {card:?}");
+
+    // A press on the card's own padding selects nothing and starts no camera gesture.
+    let revision = harness.revision();
+    let selected = harness.selected();
+    let padding = card.left_top() + egui::vec2(4.0, 4.0);
+    harness.click(padding, egui::PointerButton::Primary);
+    harness.settle();
+    assert_eq!(harness.selected(), selected, "a press on the card picks nothing");
+    assert_eq!(harness.revision(), revision, "and writes nothing");
+
+    // Escape closes the card and leaves the document alone.
+    harness.press(egui::Key::Escape, egui::Modifiers::NONE);
+    assert!(!harness.app.tabs.active().operation_card_is_open(), "Escape takes the card down");
+    assert_eq!(harness.revision(), revision, "without an edit");
 }

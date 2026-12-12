@@ -73,6 +73,7 @@ const HOST_OWNERS: &[Owner] = &[
     Owner { path: "crates/ui/src/home.rs", owns: "the Home start view" },
     Owner { path: "crates/ui/src/material_window.rs", owns: "the material window" },
     Owner { path: "crates/ui/src/node_actions.rs", owns: "the node context menu over the scene" },
+    Owner { path: "crates/ui/src/operation_card.rs", owns: "the parameter card an inspector button opens" },
     Owner { path: "crates/ui/src/palette.rs", owns: "the command palette" },
     Owner { path: "crates/ui/src/point_fields.rs", owns: "the number of the point being placed" },
     Owner { path: "crates/ui/src/product_card.rs", owns: "the product-frame card" },

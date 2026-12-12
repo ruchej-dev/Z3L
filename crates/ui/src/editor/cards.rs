@@ -34,6 +34,25 @@ use crate::tool_card::{ToolOutcome, ToolView};
 use crate::transform::Orientation;
 
 impl Editor {
+    /// Draws the parameter card an inspector button opened, over the scene.
+    ///
+    /// The shell calls this after the workspace, so the card floats over the scene the person is
+    /// comparing the number against, and its rectangle reaches `Chrome::covers` next frame (ADR
+    /// 0080, 0292).
+    pub fn show_operation_card(&mut self, ctx: &egui::Context, session: &mut Session, scene: egui::Rect) {
+        self.card.show_corner_card(ctx, session, scene);
+    }
+
+    /// The rectangle the operation card covered last frame, which the shell hands to `Chrome`.
+    pub fn operation_card_rect(&self) -> Option<egui::Rect> {
+        self.card.operation_rect()
+    }
+
+    /// Whether an operation card is up, so the window keeps Escape and Enter for it.
+    pub fn operation_card_is_open(&self) -> bool {
+        self.card.operation_is_open()
+    }
+
     /// Draws the scene tree and dispatches the tree actions.
     pub fn show_scene_tree(&mut self, ui: &mut Ui, session: &mut Session, orientation: Orientation) {
         self.selection.retain_existing(session.project());
@@ -78,6 +97,7 @@ impl Editor {
         session: &mut Session,
         tool: Option<&mut ToolView>,
         live: Option<(Id, Placement)>,
+        panel: egui::Rect,
     ) -> ToolOutcome {
         let mut outcome = ToolOutcome::default();
         if let Some(view) = tool
@@ -102,7 +122,7 @@ impl Editor {
         if session.project().panel(primary).is_some() {
             let contour_target = self.contour_edit.as_ref().map(ContourEdit::target);
             let single_selection = self.selection.ids().len() == 1;
-            let action = self.card.show(ui, session, Some(primary), contour_target, single_selection);
+            let action = self.card.show(ui, session, Some(primary), contour_target, single_selection, panel);
             match action {
                 PanelAction::None => {}
                 PanelAction::StartContour => {
@@ -360,7 +380,7 @@ mod tests {
         theme::install(&ctx);
         crate::set_language(&ctx, crate::Lang::En);
         let output = crate::section::opening::card(&ctx, card_screen(), |ui| {
-            let _ = editor.show_card(ui, session, None, None);
+            let _ = editor.show_card(ui, session, None, None, card_screen());
         });
         let texts = drawn_text(&output.shapes);
         output.drop_without_applying_deltas();
@@ -406,7 +426,7 @@ mod tests {
         // The sections start folded (U143), so every body is opened before its fields are measured.
         let output = crate::section::opening::card(&ctx, card_screen(), |ui| {
             ui.set_width(300.0);
-            let _ = editor.show_card(ui, &mut session, None, None);
+            let _ = editor.show_card(ui, &mut session, None, None, card_screen());
         });
         use egui::epaint::Shape;
         fn walk(shape: &Shape, out: &mut Vec<(f32, f32, f32)>) {
@@ -447,7 +467,7 @@ mod tests {
             let mut width = 0.0;
             let output = crate::section::opening::card(&ctx, card_screen(), |ui| {
                 ui.set_width(300.0);
-                let _ = editor.show_card(ui, &mut session, None, None);
+                let _ = editor.show_card(ui, &mut session, None, None, card_screen());
                 width = ui.min_rect().width();
             });
             output.drop_without_applying_deltas();
@@ -611,7 +631,7 @@ mod tests {
         theme::install(&ctx);
         crate::set_language(&ctx, crate::Lang::En);
         let output = ctx.run_ui(egui::RawInput { screen_rect: Some(card_screen()), ..Default::default() }, |ui| {
-            let _ = editor.show_card(ui, session, None, None);
+            let _ = editor.show_card(ui, session, None, None, card_screen());
         });
         let texts = drawn_text(&output.shapes);
         output.drop_without_applying_deltas();

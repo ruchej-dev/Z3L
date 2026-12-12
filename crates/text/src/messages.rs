@@ -513,6 +513,9 @@ messages! {
     CornerNone = ["None", "Нет"],
     CornerRadius = ["Radius", "Радиус"],
     CornerChamfer = ["Chamfer", "Фаска"],
+    CornerNoneHint = ["The corner stays square.", "Угол остаётся прямым."],
+    CornerHoverRadius = ["Radius {}", "Радиус {}"],
+    CornerHoverChamfer = ["in {}, out {}", "внутрь {}, наружу {}"],
     SectionDimensions = ["Dimensions", "Размеры"],
     SectionNominalSize = ["Nominal size", "Номинальный размер"],
     PanelContourSetsSize = [

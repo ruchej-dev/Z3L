@@ -1644,7 +1644,7 @@ impl App {
         // The inspector's rows (the name field and its button, the property rows) are wider than a
         // panel, so the body scrolls sideways instead of widening the panel (U73).
         match show_panel(ctx, slot, settings.appearance.panel_opacity, |ui| {
-            scroll_body(ui, |ui| tabs.active_mut().show_card(ui));
+            scroll_body(ui, |ui| tabs.active_mut().show_card(ui, rect));
         }) {
             PanelEvent::Fold => shell.panels.inspector.expanded = false,
             PanelEvent::Restore => shell.panels.inspector.expanded = true,
@@ -1970,6 +1970,7 @@ impl App {
             list: self.shell.list_rect,
             menu: self.tabs.active().menu_rect(),
             tool: self.tabs.active().tool_card_rect(),
+            operation: self.tabs.active().operation_card_rect(),
         };
         self.workspace(ui, &chrome);
         if let Some(rect) = rects.left {
@@ -2067,7 +2068,10 @@ impl App {
             || self.pending_question.is_some()
             // The material window is a floating editor with a field in it: while it is up, a key is
             // the editor's and never the scene's (Y14).
-            || self.material_window.is_open();
+            || self.material_window.is_open()
+            // The inspector's parameter card is the same kind of window: a treatment list and a
+            // number field that must not also save, undo or leave a tool (U146).
+            || self.tabs.active().operation_card_is_open();
         let chat_open = self.assistant_open;
         {
             let Self { tabs, shell, .. } = self;
@@ -2176,6 +2180,12 @@ impl App {
         self.answer_question(ui.ctx());
 
         let chrome = self.design_area(ui);
+        // The parameter card an inspector button opened floats over the scene, so it is drawn once
+        // the workspace has taken this frame's pointer, like the tool card. The render place
+        // replaces the workspace, so the card and its inspector are not on screen there.
+        if !self.render_open {
+            self.tabs.active_mut().show_operation_card(ui.ctx());
+        }
         self.command_palette(ui);
         // The cluster's *Configure…* link is drawn inside the viewport, which only has the shell;
         // the window owns the Settings modal, so it opens it here on the same frame (U64).
