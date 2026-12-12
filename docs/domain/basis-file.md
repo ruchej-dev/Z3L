@@ -1,0 +1,361 @@
+# The Basis-Mebelshchik files: container, documents and the objects they carry
+
+What the program's own documents hold, measured on the owner's collection, and what a reader may
+rely on. This file is the source of truth for the importer tasks; the Russian account with the
+evidence, the scripts and the open questions is in `docs/research/basis/`, and the grammar of the
+first fragment measured under task H2 — the field tree, the triangle blobs — is folded in here. The
+samples are not checked in: they are paid library items of the owner's collection and sit in the
+gitignored `local/basis/` (`fr3d/`, `f3d/`, `b3d/`, `sets/`, with `INDEX.txt` and `SETS.txt` naming
+each file's bytes and digest).
+
+The program is not a dependency, not a format we write, and nothing here is copied from its sources
+or its documentation: the numbers are observations of its output, in our words, and a value whose
+meaning is not proven is marked as unknown rather than guessed. The one statement that is not a
+measurement is the list of document types in the table below, which the owner relayed from the
+program's own reference on 2026-12-12.
+
+## Why it matters
+
+A workshop that builds in Basis-Mebelshchik owns three kinds of file an import has to read — a
+product model, a hardware document and a hardware fragment — and every one of them is richer than a
+triangle soup: a scene holds panels with their outlines, thicknesses, materials and edge banding; a
+hardware document is a constructive tree of profiles, revolutions and boolean steps; and a fitting
+carries the mounting information — where it is screwed, which holes it drills, which contour it is
+cut by. That mounting information is what turns a mesh into a fitting a shop can place, bore and
+price (`docs/decisions/0149-a-catalogue-part-is-a-document.md`), and it is the layer the importer
+must keep.
+
+## The document types
+
+| Document | What it holds | Extension |
+|---|---|---|
+| Model | the three-dimensional image of a product | `.b3d` |
+| Hardware | three-dimensional images of face fittings and fasteners; a model usually carries the holes that allow the fitting to be installed automatically | `.f3d` |
+| Drawing | the flat image of a product with its title block, frame and decoration; a sheet may keep tables of operations and bills of materials | `.ldw` |
+| Fragment | three-dimensional objects with a base point on the object or the group | `.fr3d` |
+| Fragment 2D | flat graphical objects with a base point | `.frw` |
+| Document library | a structured group of one module's documents | `.bln` |
+| Project | the composition of the set of products an order holds, and the paths to the files that carry those products' documents | the list gives none |
+
+The owner's decision of 2026-12-12 settles the scope: the import reads the **model**, the
+**hardware** and the **fragment**. A drawing and a 2D fragment are not part of an import — a
+workshop's drawings are ours to produce, and a `.frw` is a drawing object — and a document library
+is not needed: a set arrives as the documents themselves, and the grouping a workshop wants is our
+catalogue package (`docs/decisions/0148`). Whether a **project** file is imported at all is still
+open: it carries no geometry, only the composition of an order and the paths to its products.
+
+## One container, four kinds of payload
+
+Every one of the 6 813 models the owner's four library sets hold — 4 037 `.fr3d`, 2 774 `.f3d` and
+2 `.b3d` — begins with the same eight bytes: `BZ85` followed by the block marker `01 00 00 ff`.
+
+```
+"BZ85"                        4 bytes
+repeat:
+  u32 0x0100_00FF             block marker (little-endian bytes 01 00 00 ff)
+  u8                          compression: 0 = raw, 1 = zlib
+  body                        raw body, or a zlib stream to the end of the file
+```
+
+A block body:
+
+```
+u32 name_count
+name_count × (u32 byte_len + UTF-8 bytes)
+fields until the end of the body
+```
+
+Names are sorted by length and then alphabetically; the first entry is usually the empty string.
+The index of a name in the dictionary is the `field id` the tree uses, so a reader walks the names
+and never the field numbers: the header dictionary holds 14 to 39 names across the samples and the
+document dictionary 46 to 291, and the same field has a different index in every file.
+
+Every field:
+
+```
+u32 field_id
+u32 count          // child count for type 0; 0 for every other type
+u8  type
+payload            // by type
+```
+
+| type | payload | meaning |
+|---|---|---|
+| `0x00` | `count` child fields | nested object/array; `count = 0` is empty |
+| `0x01` | — | `false` |
+| `0x02` | — | `true` |
+| `0x03` | 1 byte | unsigned 8-bit integer |
+| `0x04` | 4 bytes | signed 32-bit integer |
+| `0x05` | 8 bytes | f64 |
+| `0x06` | `u32 chars` + UTF-16LE | string |
+| `0x07` | `u32 bytes` + data | blob |
+| `0x08` | — | empty string / null |
+| `0x09` | 8 bytes | signed 64-bit integer (looks like .NET DateTime ticks) |
+
+Measured across all 57 samples the tree ends exactly where the block ends, and a raw block ends at
+the next marker. One file (`шкаф.b3d`) leaves 64 unframed bytes after the zlib stream; a reader must
+report such a tail and keep it as bytes rather than drop it silently. The parametric descriptor
+`.config` is the same block without the `BZ85` magic: it starts at the block marker, uncompressed.
+
+## The header and what it names
+
+`Header` holds `Version`, `Thumbnail` (a PNG blob) and `Article`:
+
+- `Name` — the document's own name, sometimes with a `\r`-separated second part (a shop's label);
+- `ID`, `Code` — the article code when the document was sold as a catalogue item (274 of the 274
+  sampled hardware documents that state a `Code` matched a record of the XML base);
+- `FurnType` — the fitting's kind in the shop's words (not proven beyond "a label");
+- `Furniture` — a boolean (unproven);
+- `FileType` — **the document type**: `1` model, `2` hardware, `3` fragment, measured across all
+  three families. The extension is a file manager's hint; a reader takes this field;
+- `DatumMode` (`1`, `2` or `6` in the samples), `LDistance` (`0` or `90`) with `.Min`/`.Max` — a
+  datum and a distance, which is what a base point would be called, but no value proves what they
+  measure; the field is kept, never interpreted;
+- `ExtraInfo.Drawings.Materials` — the scene's material table: one `Name` per record, nothing else;
+- `RotationList` — a list (empty in every sample);
+- `Animation` — a `Shift` number in a few fragments (unproven).
+
+Two version families appear in the header: `Version` 8 to 15 in the libraries and 11 to 14 in the
+scenes, with no rule keyed to them: the reader frames what it is handed, the way task K26 forced for
+`.k3` files.
+
+## The document and the component list
+
+`Document` carries `VersionMajor`/`VersionMinor` (10.12 for nearly all fragments and hardware
+documents, 23.15 for the newest ones, 25.11 and 10.13 for scenes), `Estimate`, `FurnList`, `Model`,
+`ModelParams`, `Camera`, and optionally `HardwareKey`, `AppVersion`, `DateTimeLastSaved` and `Undo`.
+
+`Undo` is the program's whole undo history, ops and their data included, and it is **not** part of
+the document an import reads: it repeats old versions of objects and carries blobs under the same
+names (`TriData`, `Contour`) that do not follow the live grammar. A reader skips it and says so.
+
+`FurnList` is the component library. Each child is named after its `FastID` and carries:
+
+- `Name` as the fitting's display name, `\r`, its article — the same pair the catalogue record wants;
+- `FastID` (the id an instance names), `DatumMode`, `ParamType`, `ParamOffset`, `Color`,
+  `Symmetrize`/`Symmetrized`;
+- `MinX…MaxZ` — the component's declared bounds in millimetres, which the mesh must reproduce;
+- `Holes` — the mounting information (below);
+- `TriData` — the triangle meshes (below), and `Edges` — an edge table whose grammar is not proven;
+- `RotTriIndex`, `RotHoleIndex`, `RotEdgeIndex` — counts that match the blob contents (a cross-check
+  a reader can use).
+
+A component is not placed by itself: an instance object (`Type` 3001) names it by `FastID` and
+carries the placement, so the world geometry of a component is the composition of the document
+tree's placements with the instance's.
+
+## The triangle blob
+
+`TriData` is a **multi-material mesh**, not one triangle list:
+
+```
+u32 part_count
+part × {
+  u32 name_chars + UTF-16LE   // the part's material, 'name\rcode' or a name alone
+  16 × f64                    // a 4×4 matrix
+  u8  flag                    // 0 or 1 in the samples
+  u32 triangle_count
+  triangle_count × 112 bytes
+}
+```
+
+One triangle is 28 × f32: three vertex positions, three vertex normals, the face normal, three UV
+pairs and one float whose meaning is unproven. H2 measured one part and read the leading `u32` as a
+version; on the whole corpus it is the part count (1 to 99), and every blob frames exactly. The
+same blob name inside `Undo` does not follow this grammar.
+
+The parts carry their own material, which is what lets a hinge be steel and plastic in one asset.
+The 4×4 matrix is **not** to be baked into the positions without a rule: in 705 of 933 parts it is
+not the identity, and in one sample (`S-6012-A Пантограф`, part `Антрацит`, 1 668 triangles) the
+matrix is a 0.001 scale while the raw positions already read as millimetres and match the assembly.
+The role of the matrix is unproven; a reader keeps it and refuses to reinterpret it.
+
+A component's declared `MinX…MaxZ` is the check the blobs are held to: H2 verified the four meshes
+of one fragment against it, and the corpus holds 280 593 triangles in 52 distinct material names.
+
+## The document tree
+
+`Model` is a tree of `Obj` nodes. An object carries:
+
+- `Type` — what it is (the table below); `ID` — a document-wide integer; `Name`, `Color`, `Vis`,
+  `BazisFlags` — presentation flags whose meaning is unproven;
+- `Trans` — the local placement: `X`, `Y`, `Z` in millimetres and a unit quaternion
+  `(Rx, Ry, Rz, Rw)`. The world placement is `parent ∘ local`, the root is the identity;
+- `Params` — notes and, for some kinds, `Elastic.Planes.Plane { Pos, Weight }` and `CutSections`;
+- `Objs` — children of a container, a block or a boolean step.
+
+An object is a container when it carries `Objs` and no geometry of its own; a panel, a profile, a
+mesh or an instance is a leaf. A container's children compose with its own `Trans`.
+
+## The object kinds
+
+Measured by which fields each kind carries, across the 57 samples. The kind's meaning is proven when
+its geometry and its name agree; an entry that says "unproven" is a kind a reader may count and keep
+but must not interpret.
+
+| `Type` | What the samples prove it is | Count |
+|---|---|---:|
+| `1001` | a dimension/bounding frame: `Width`, `Height`, `Depth`, `GridSize`, `LDistance`, no geometry | 191 |
+| `1004` | a boolean: `Objs` with two operands, `CSGType` absent = difference, `1` = union; intersection unmeasured | 28 |
+| `1005` | a block: a placed group with `Objs` and `JointLength`; this is how a parametric fitting stands in a product | 411 |
+| `2001` | a sweep: a `Contour` section carried along a `Trajectory` | 8 |
+| `2002` | a revolution: a `Contour` profile spun about a local axis (the profile lies on one side of the local Y axis in the sample; the axis is not stored) | 5 |
+| `2004` | an extrusion: a `Contour` swept along local Z by `Thickness`; the thickness is negative on some profiles, which the samples read as the other side of the plane | 134 |
+| `3000` | a drill body: a cylinder with `X`/`Y`/`Z`, `DirX/Y/Z`, `Radius`, `Depth`, `DrillMode`, `Mat` — the marker of a drilling, **never imported as a body** | 16 |
+| `3001` | an instance of a `FurnList` component, placed by `Trans` and naming it by `FastID` | 1 407 |
+| `4001`, `4004`, `10001` | containers: `Objs`, no geometry of their own | 80 |
+| `4002` | a panel: `Contour`, `Thick`, `Mat`, `TexDir`, `TexAngle`, `Butts`, `Cuts` | 252 |
+| `4006` | a cutout: `GrooveParams` with a `Contour` and a `Trajectory`, `Mat` | 0 in the library samples; seen in H2's fragment |
+| `6000` | a marker with a placement and nothing else; unproven | 13 |
+| `8001` | a line: `Pos1`, `Pos2` | 18 |
+| `8002` | a circle: `Radius` | 2 |
+| `8100` | a contour set: `Contour` (an assembly mark, not a solid) | 26 |
+| `9000` | an annotation: `Length`, `Value`, `Size`, `TextOffset` | 43 |
+| `10000` | a mesh body: `TriData`, `Edges`, `Mat` | 42 |
+
+A container's `Objs` is an array field whose name is `Obj`; that is why the array itself has no
+`Type` and a census of `Obj` nodes must look at the children, not the array.
+
+## Contours and trajectories
+
+`Contour` and `Trajectory` are 2-D records in the object's local XY plane:
+
+```
+u32 count
+count × (u8 type + payload)
+[count × u32]        // optional tail, 0 or 0xFFFFFFFF in the samples
+```
+
+| type | payload | meaning |
+|---|---|---|
+| `0x10` | 4 × f64 | a line: start x, y, end x, y |
+| `0x11` | 3 × f64 | a circle: centre x, y, radius |
+| `0x12` | 6 × f64 + u8 | an arc: centre x, y, start x, y, end x, y, a direction flag (0 or 1) |
+| `0x14` | 3 × f64 | a circle, as `0x11`; nothing in the samples proves how the two differ |
+
+All 785 blobs of the corpus frame exactly with this table (3 973 lines, 382 arcs, 212 circles) and
+the optional tail is always `count × 4` bytes (0 or `0xFFFFFFFF` in every sample), so it is a
+per-segment table and not geometry. The records are **not** stored in walk order: a chain may begin
+in the middle, and a circle stands alone, so a reader groups records into rings by matching an end
+to a start. A chain that closes is a ring (a panel's outline, a hole in it, a cutout); one that does
+not is an open profile, which is legal for a lathe or a sweep section.
+
+The program's own precision is four decimal places of a millimetre; a file in practice carries
+values far finer than that because bounds and mesh vertices are derived. Our `units::Length` is a
+whole micrometre, so a length the reader turns into a document value is rounded to the nearest
+micrometre (half away from zero), and the rounding is the reader's stated rule rather than a silent
+truncation. Mesh vertices stay floats in a mesh payload and are not rounded.
+
+## Panels, banding and machining
+
+A `4002` panel is the kind our own panel maps onto. Its `Contour` lies in the panel's local XY plane
+and the solid occupies `0 ≤ z ≤ Thick`: measured on four scenes, that reading makes 803, 90, 79 and
+67 panel faces coincide exactly where the halves or the negative reading makes fewer (717, 76, 63,
+53 and so on), and on `шкаф.b3d` it puts the side panels' outer faces at x = 0 and x = 564.
+
+- `Mat` is `'name\rcode'`, the pair the catalogue record wants; the scene's header materials table
+  names the records but carries no thickness, colour or article of its own.
+- `Thick` is the board's thickness in millimetres; `TexDir` (1 or 2) and `TexAngle` (radians —
+  `1.570796` is π/2 in the samples) orient the decor.
+- `Bent`/`BentContour`/`BentDirection`/`InterlayerThickness` mark a bent board (18 in one hardware
+  document). Our panel is flat; a bent one needs a decision, not a silent flattening.
+- `FrontFace` and `Kind` appear on a few panels; their meaning is unproven.
+
+`Butts > Butt*` is the edge banding, one record per banded **segment** of the outline:
+
+```
+Mat          'name\rcode'
+Thick         0.4 or 0.8 in the samples
+Width         the band's width; 19 in the samples that state it, 0 in the ones that do not
+Elem          the segment's index in the contour, 0 … count−1
+Sign          the shop's label ('Белый 0,4/19')
+Overhung, Allowance, Clip   the band's overhang, allowance and a boolean
+```
+
+Measured on all 713 bands: `Elem` is unique within one panel and always inside the contour's
+segment count, which is what makes it a topology reference rather than a coordinate. A panel with no
+`Butts` is unbanded.
+
+`Cuts > Cut*` is the panel's machining list (62 records in the samples):
+
+```
+Name, Sign, Elem (−1 in the face-anchored samples), Thickness
+Contour, Trajectory          the cut's shape and path
+Front                        a boolean (unproven)
+Params { typ, name, sign, depth, width, offset, offset2, angle, radius }   optional
+```
+
+`typ` is `2` (a groove: `width 17.9`, `depth 8`, `offset 90`) or `7` in the 17 records that carry the
+parameter bag. The lowercase names are the program's own parameter keys, and they are the closest
+thing the file has to a typed machining: a groove's width, depth and offset from an edge.
+
+A `4006` cutout carries `GrooveParams { Contour, Trajectory }` in H2's fragment: the contour is the
+opening's ring and the trajectory is the tool's path. Its `Mat` names the cut's material.
+
+## The mounting information
+
+Three things state how a fitting is fixed, and the owner's decision of 2026-12-12 settles what an
+import does with each:
+
+1. **`Holes > Hole*` on a component** — a drilling line:
+   `X`, `Y`, `Z` (the point), `DirX/Y/Z` (the axis, a unit vector), `Radius`, `Depth`, and
+   `DrillMode` (`1` or `2`). The values are in the component's frame; the instance's placement puts
+   them in the world. `DrillMode` is not proven: mode 1 includes 16 and 18 mm depths (board
+   thicknesses) and mode 2 includes 1 mm, so it is neither "through" nor "blind" as a reader would
+   guess.
+2. **A `Hole` may also carry a `Contour`** — a pattern on the plane through the hole's point, normal
+   to its axis: each circle is a drilled point, and a closed chain of lines and arcs is a slot. Eight
+   holes in the samples carry one (the biggest: 24 circles and 4 slots in 40 records, all with the
+   hole's own `Radius 3.25` and `Depth 2.5`).
+3. **A `3000` object** — a drill cylinder in the model. It repeats the same numbers (`X`/`Y`/`Z`,
+   `DirX/Y/Z`, `Radius`, `Depth`, `DrillMode`) through its `Trans`, and the boolean tree subtracts
+   it from the body (`1004` with the cylinder as the tool).
+
+**The owner's ruling, 2026-12-12: a drilling is imported as a drilling line; a cylinder that denotes
+a drilling is never imported as a body.** So a `Hole` becomes one drilling segment (a point, an
+axis, a diameter and a depth), a `3000` object contributes the same line and no geometry, and a
+boolean step whose tool is such a cylinder contributes nothing but its operands. The mounting
+pattern's circles become drilling lines at the same depth; its closed chains are contours on the
+part, and whether they are cut is a panel-machining decision, not a drilling one.
+
+The two records can state the same hole (a `.f3d` fitting carries both), and they can state
+different ones: in `Полкодержатель, арт 141.f3d` the component's holes run along −Y while the model's
+drill bodies run along −Z. A reader dedupes only on equal point, axis, radius and depth, and
+otherwise keeps both.
+
+## Materials, the catalogue and the library set
+
+A material is a string in the object (`'ДСП 18\rДСП 18'`, `'Кромка ПВХ, 19/0,4 мм…\r1745'`), and
+the `\r` separates what a person reads from the code the base sells. The scene's header lists the
+material names, and the XML nomenclature base (`Database > Materials > Material*` with `Article`,
+`Name`, `Group_Name` as a slash-separated catalogue path, `Unit_Measure`, `Price`, `Thickness`,
+`Color`, `Texture`, `NoAvailable` and more) is the record behind the code. The article inside the
+document — `Header.Article.Code`, a component's `Name` after `\r`, a `Mat` after `\r` — is the only
+join: the file name carries `(article) name` in 98 of 6 811 files.
+
+A downloaded set is a folder tree of models under the program's `Фрагменты` section, the XML base,
+and — in one of the owner's four sets — a `.config` descriptor of parametric fittings:
+`Fasteners > Group* > {Class, Name, Fastener*}`, one `Fastener` naming `D H Y A1 A2 D1 D2 D3 H1 H2
+H3 X1 X2 X3 Y1`, its `Name`, its `Elements` (the parts, `name\rcode`, separated by `0x0b`), its
+`Path` and `Class`. The numbers are mounting spacings — a hinge cup's 35 mm diameter, its 13.5 mm
+depth, the 48 mm hole spacing, the 32 mm system — not geometry.
+
+## What a reader may rely on, and what is not known
+
+Proven on the owner's 57 samples: the container, the name dictionary and the typed tree; the header,
+the document skeleton, the component list and the triangle blob; the object kinds and their fields;
+the contour algebra and its rings; the panel, its thickness, its banding and its machining; the
+mounting as drilling lines and patterns; the boolean tree; the material strings and their article;
+the library set and the XML base.
+
+Not known: the meaning of `Type` 6000, `FrontFace`, `Kind`, `BazisFlags`, `DrillMode`, `DatumMode`,
+`LDistance`, `ParamType`/`ParamOffset`, `HardwareKey`, `BuildAccuracy`, `ArtPos`, `Des`,
+`Estimate`, `RotationList`, and the last float of a triangle; where a fragment's base point is
+stored (no field proves one); whether `LDistance` is that point; the role of the `TriData` matrix;
+the grammar of `Edges`; the extension of a project file; whether a bent panel can be a flat panel;
+and whether `.f3d` bodies are the CSG tree or the `FurnList` meshes when both are present (in
+`Полкодержатель` they are the same shape stated twice, and the models' CSG leaves are profiles while
+the component carries a baked mesh).
+
+A reader refuses a type it does not frame, keeps a value it cannot interpret as bytes, and never
+fills a gap with a guess.
