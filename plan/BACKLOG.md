@@ -723,6 +723,22 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Done
 
+- `[x]` **T20** group 10 is named after the case, not a function, and no digit moves
+  Why: The heading of group `10` said «Хранение» / Storage while the group holds the case's
+   panels, facades, drawers, tamburat and bent parts; a maker reads a shelf as a kind of
+   storage and the tree then lies about what a part is. The owner chose the rename over a
+   renumbering on 2026-12-13.
+  Shape: The family row keeps its digits and takes the slug `case` and the labels `Case` /
+   «Корпус», with `storage` and «Хранение» kept as search aliases so the old word still finds
+   the tree. The document's family paragraph, its §2 family row, §3, §5 and §7.1 wording
+   follow. ADR 0294 records that the group names the section of the work, and 0145's status
+   points at it. No code, type or variant digit moves and no schema version is bumped; the
+   order package's `classes` row changes with the registry.
+  Done: The registry, the document and the picker name group `10` the case; `Хранение` still
+   lists the case's classes; the exported family row reads `case,Case`; `cargo xtask ci` is
+   green.
+  `files: crates/model/src/class.rs, crates/text/src/messages.rs, docs/domain/classes.md, docs/decisions` — `cab452c`
+
 - `[x]` **P35** the developer wiki is a checked, ordered book built into HTML
   Why: the owner reads the program's internals as a book, a newcomer needs it in Russian, and
    the tree has only domain prose and ADRs
