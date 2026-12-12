@@ -38,7 +38,10 @@ must keep.
 | Project | the composition of the set of products an order holds, and the paths to the files that carry those products' documents | the list gives none |
 
 The owner's decision of 2026-12-12 settles the scope: the import reads the **model**, the
-**hardware** and the **fragment**. A drawing and a 2D fragment are not part of an import — a
+**hardware** and the **fragment**, and the decision of 2026-12-13 makes the content the rule rather
+than the stated type: every element a document holds that this build can reproduce is imported, and
+a document whose `FileType` is missing or unnamed is imported like the rest — the field is what the
+file claims, never a gate. A drawing and a 2D fragment are not part of an import — a
 workshop's drawings are ours to produce, and a `.frw` is a drawing object — and a document library
 is not needed: a set arrives as the documents themselves, and the grouping a workshop wants is our
 catalogue package (`docs/decisions/0148`). Whether a **project** file is imported at all is still
