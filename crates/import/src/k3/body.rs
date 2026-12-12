@@ -7,8 +7,10 @@
 //! close a shell the shop meant to keep open.
 //!
 //! The seams are references, so they are proved before they are used: a side that names a record the
-//! block does not hold, a side whose partner is missing, and a side with two partners are refusals.
-//! An open shell keeps its open boundary — nothing here caps a hole the source left open.
+//! block does not hold, and a side whose partner is missing, are refusals. A reference says *which
+//! record* answers, and the corners say which of its sides: the nearest one wins, because two
+//! contacts between the same pair of records can stand a micrometre apart in the file's own rounding
+//! (ADR 0288). An open shell keeps its open boundary — nothing here caps a hole the source left open.
 
 use std::collections::HashMap;
 
@@ -18,8 +20,17 @@ use units::Length;
 use crate::error::ImportError;
 use crate::k3::{Block, MeshRecord, face, malformed, topology};
 
-/// Two seam ends closer than this are the same corner, in millimetres.
+/// Two seam ends closer than this are the same corner, in millimetres, before the coordinates' own
+/// size is taken into account.
 const SEAM_TOLERANCE: f64 = 1.0e-6;
+
+/// The share of a corner's own coordinates a seam's rounding may move it by.
+///
+/// The file computes a seam through a chain of transforms and rounds the result, so the same corner
+/// of two records is not bit-equal: the 8.0 kitchen's worst pair stands 5.0e-4 mm apart on a corner
+/// 119 mm out, while every other measured file is exact to 1e-13 (K27). Five parts in a million of
+/// the coordinate is twenty times that error and well under the gap between two real contacts.
+const SEAM_ROUNDING: f64 = 5.0e-6;
 
 /// The highest bit of a seam reference: the rest of the word is the neighbour's block-local id.
 const SEAM_BIT: u16 = 0x7fff;
@@ -117,6 +128,9 @@ fn externals(block: &Block) -> Vec<External> {
 }
 
 /// Welds every pair of external sides that name each other, and answers how many pairs it joined.
+///
+/// The nearest partner wins: a record may answer the same neighbour on two sides a micrometre apart,
+/// and refusing that as ambiguous would refuse a real drawing (ADR 0288).
 fn join(block: &Block, starts: &[usize], weld: &mut Weld) -> Result<usize, ImportError> {
     let records = block.records();
     let sides = externals(block);
@@ -129,21 +143,16 @@ fn join(block: &Block, starts: &[usize], weld: &mut Weld) -> Result<usize, Impor
         let other = &records[target];
         let from = source.vertices[side.from as usize];
         let to = source.vertices[side.to as usize];
-        let mut partner: Option<&External> = None;
+        let within = seam_tolerance(from, to);
+        let mut partner: Option<(&External, f64)> = None;
         for candidate in sides.iter().filter(|candidate| candidate.mesh == target && candidate.neighbour == source.id) {
-            if agrees(from, other.vertices[candidate.to as usize])
-                && agrees(to, other.vertices[candidate.from as usize])
-            {
-                if partner.is_some() {
-                    return Err(malformed(
-                        source.start,
-                        format!("a seam of mesh {} has two partners in mesh {}", source.id, other.id),
-                    ));
-                }
-                partner = Some(candidate);
+            let delta =
+                corner_delta(from, to, other.vertices[candidate.to as usize], other.vertices[candidate.from as usize]);
+            if delta <= within && partner.is_none_or(|(_, best)| delta < best) {
+                partner = Some((candidate, delta));
             }
         }
-        let Some(partner) = partner else {
+        let Some((partner, _)) = partner else {
             return Err(malformed(
                 source.start,
                 format!("a seam of mesh {} names mesh {} and no side answers it", source.id, side.neighbour),
@@ -158,11 +167,18 @@ fn join(block: &Block, starts: &[usize], weld: &mut Weld) -> Result<usize, Impor
     Ok(pairs / 2)
 }
 
-/// Whether two corners are the same place within the seam tolerance.
-fn agrees(a: [f64; 3], b: [f64; 3]) -> bool {
-    (a[0] - b[0]).abs() <= SEAM_TOLERANCE
-        && (a[1] - b[1]).abs() <= SEAM_TOLERANCE
-        && (a[2] - b[2]).abs() <= SEAM_TOLERANCE
+/// How far two faces of one corner are apart, as the widest of their three axes, in millimetres.
+///
+/// Both ends of the side must agree, so this is the larger of the two ends' deltas.
+fn corner_delta(from: [f64; 3], to: [f64; 3], a: [f64; 3], b: [f64; 3]) -> f64 {
+    let end = |p: [f64; 3], q: [f64; 3]| (p[0] - q[0]).abs().max((p[1] - q[1]).abs()).max((p[2] - q[2]).abs());
+    end(from, a).max(end(to, b))
+}
+
+/// How far a seam may stand from the corner it names: the floor, and a share of the coordinates.
+fn seam_tolerance(from: [f64; 3], to: [f64; 3]) -> f64 {
+    let scale = from.into_iter().chain(to).map(f64::abs).fold(0.0f64, f64::max);
+    SEAM_TOLERANCE + SEAM_ROUNDING * scale
 }
 
 impl Block {

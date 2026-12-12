@@ -44,8 +44,8 @@ already says what happened; history before this file is `git log --oneline`.
 - A K3-Mebel 8.0 project now imports: its two-byte strings read as text, its geometry frames from the
   arrays each record states, and a wardrobe arrives as its product, its 35 boards with the element
   list's names, and the parts the file draws from parameters. The same reader takes a 7.4, a 7.6 and
-  an 8.0 file with no rule keyed to a version; the 8.0 kitchen sample still refuses at its scene tree
-  (K26).
+  an 8.0 file with no rule keyed to a version; the 8.0 kitchen sample now reads its tree, and what
+  still refuses it is a face with a grid of holes (K26, K27).
 
 - A panel's thickness is authored directly as well as through a material: the card carries a
   «Материал | Толщина» switch, the thickness side has its own name and number fields and draws no
@@ -376,6 +376,18 @@ already says what happened; history before this file is `git log --oneline`.
   record's numbers stay (O2, ADR 0259).
 
 ### Fixed
+
+- A K3-Mebel 8.0 kitchen's scene tree now reads. A panel container writes a trailing block that
+  states its own length — kind `2` and a length with a presence bit, where the 8.0 wardrobe writes
+  the empty statement — and the reader frames it by that length instead of refusing the file, so the
+  kitchen's products, panels, names and sizes arrive with 47 roots and 127 boards. Accepting a
+  trailer of any length stays a refusal, because it framed six false trees (K27).
+
+- The two halves of a K3 part's seam are found by the nearest partner, within a micrometre plus five
+  parts in a million of the corner's own size, instead of a fixed micrometre. The file rounds a
+  seam corner through its transforms — the 8.0 kitchen's worst pair is 0.0005 mm apart on a corner
+  119 mm out — and a record may answer the same neighbour on two sides a micrometre apart, which is
+  a drawing and not a fault (K27, ADR 0288).
 
 - A catalogue part of an imported K3 scene is drawn at the size the file gives it: a screw, a hinge
   and a fitting carry the factor that fits their model into the shop's world in the part's own

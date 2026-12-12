@@ -48,7 +48,7 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
 
-- `[ ]` **K27** an 8.0 kitchen's scene tree reads, and a panel's trailing block is decoded
+- `[~]` **K27** an 8.0 kitchen's scene tree reads, and a panel's trailing block is decoded
   Why: The owner's 81_1.k3 (8.0.1093.25324, 28 395 796 B, a kitchen; in local/k3) still refuses
    at its scene tree after K26: its pool frames exactly as the wardrobe's does — 743 blocks,
    774 prototypes, the page count it declares — and its records are the same grammar, but a
@@ -89,6 +89,23 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    column and the section's height is the same on both; the offscreen shot is re-taken with
    that name and looked at; flipping the switch moves neither an edge nor a row.
   `files: crates/ui/src/panel_card.rs`
+- `[ ]` **K28** a face with a grid of holes refuses the K3 kitchen, and the clipper stalls on the rings a bridge leaves
+  Why: The 8.0 kitchen's conversion stops on a face whose outer ring is 880 × 2090 mm with
+   eight holes in a 2 × 4 grid 30 mm apart: the bridge's one-mouth search finds no clear
+   channel and refuses the file at 25 520 820 («a hole has no visible vertex on its face's
+   outer contour», measured 2026-12-12, K27). A mouth search over every hole vertex splices
+   that face, but the ear clipper then stalls on the ring it leaves, and a face with two 12 mm
+   circular holes at 25 511 534 stalls too — the bridge, not the holes, is what refuses.
+  Shape: Decide how a face's holes reach its ring and how the clipper copes with the zero-width
+   cuts: the standard hole elimination (a hole sorted by its leftmost point, linked into the
+   ring or the hole before it by a ray in −x, never checking the other holes) replaces the
+   visibility search, and the clip is proved on the kitchen's grid face and its two-hole face.
+   plan/notes/K27.md holds the four variants already tried and the fixtures' numbers that must
+   not move.
+  Done: 81_1.k3 converts its boards — 127 panels with names and sizes — and the wardrobe, room,
+   cabinet and 7.4 fixtures reproduce their recorded counts; a face the bridge still cannot cut
+   is a sentence naming the byte, never an empty body.
+  `files: crates/import/src/k3/face.rs`
 
 ## Next
 - `[ ]` **J12** the profile becomes skill cards, and a card becomes a recorded prototype

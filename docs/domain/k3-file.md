@@ -88,12 +88,14 @@ The wardrobe reads as one: **90 blocks, 451 mesh records, 99 prototypes, one roo
 as panels (34 of them named by the element list, one the list leaves unnamed), the parts it draws
 from a prototype's parameters as solids, and its guides. Measured on 2026-12-11.
 
-**The kitchen's tree is open.** `81_1.k3` (28 395 796 B, in `local/k3/`) frames its pool the same way
-— **743 blocks, 774 prototypes**, exactly the page count it declares — but its scene tree does not
-read: a type-14 panel's children end before its node does (389 bytes on the first such panel), so the
-8-byte trailing field the wardrobe's panels write is not the whole of that field, and accepting any
-trailer frames false root streams inside the parameter area. Its tail and its records are the same
-grammar as the wardrobe's; only the panel container's framing is unproved.
+**The kitchen's tree reads (K27).** `81_1.k3` (28 395 796 B, in `local/k3/`) holds **743 blocks, 4 042
+mesh records and 774 prototypes** — exactly the page count it declares — and a scene of **47 roots**
+with 1 788 instances, 946 solids, 3 107 lines, 2 442 groups, **127 panel containers** and 51 nodes of
+a type this build leaves opaque, its box `3135 × 3100 × 2590 mm` and 2 230 element names. Its panels
+write a trailer that states its own length rather than the wardrobe's eight zero bytes, which is what
+had kept the tree unproved (below). What still refuses the file is neither the tree nor the trailer:
+the conversion stops on a face with a grid of holes, which the bridge-and-clip triangulation cannot
+cut yet (`plan/notes/K27.md`).
 
 `110.k3` (1 436 886 B) is a 7.4.2295 cabinet and reads as one too: its pool begins with a page
 header at 41 436, before three blocks and three parameter records, and holds 34 blocks, 41
@@ -347,8 +349,12 @@ reached is a refusal. The first contour of a face is the outer one and the rest 
 Sides whose owner is 0 are open boundaries — an open shell is a legitimate object, and nothing closes
 it. A side whose owner is `-i` is external: its `next` field read as `u16` is `0x8000 | neighbour`,
 where the neighbour is a mesh id **inside the same block**. Two external sides that name each other
-and whose endpoints meet in reverse order at a tolerance of a micrometre are welded, and only those:
-a shared position without a mutual reference is two different points.
+and whose endpoints meet in reverse order are welded, and only those: a shared position without a
+mutual reference is two different points. The ends are compared at a micrometre plus five parts in a
+million of the corner's own coordinates, because the file computes a seam through transforms and
+rounds it — the kitchen's worst pair stands 0.0005 mm apart on a corner 119 mm out, while every other
+measured file is exact to 1e-13 — and the **nearest** partner wins, because one record may answer the
+same neighbour on two sides a micrometre apart (ADR 0288).
 
 ## The scene tree
 
@@ -367,7 +373,7 @@ A node's end is `start + 6 + payload_size`. The types this build knows:
 | 2 | a line | 25 unknown bytes, then two world points as `f64[3]` |
 | 6 | one instance of a prototype | a fixed 184-byte suffix |
 | 7 | a group | a matrix, a raw box, a child count, then its children |
-| 14 | a panel container | the same as type 7, with a longer unknown prefix |
+| 14 | a panel container | the same as type 7, with a longer unknown prefix, then its trailer |
 
 A type-6 suffix, counted from `node_end - 184`: the `f64[16]` world matrix (row-major), two unknown
 bytes, a `u16` block code, six `f64` of the block's local box, and a `u32` prototype id. The prefix in
@@ -384,6 +390,21 @@ a 7.4 group's can be 31. The reader therefore tries every offset of the payload 
 start and keeps the candidate whose last row is `[0, 0, 0, 1]` within `1e-9` (a 7.4 file writes
 `0.9999999999999998`) and whose exactly `child_count` length-delimited children fill the rest of the
 node, preferring the earliest candidate whose later ones are its own descendants.
+
+**A type-14 panel's trailer.** A 7.x panel's children end exactly on its node. An 8.x panel writes a
+block after them that states its own length:
+
+```text
+u32 kind, u32 length_with_presence_bit, bytes[length & 0x7fff_ffff]
+```
+
+The 8.0 wardrobe writes the empty statement — kind `0`, length `0` — and the 8.0 kitchen kind `2` and
+a block of 326 to 612 bytes that opens with `u32 1` and an identity `f64[16]` and continues into a run
+of records this build does not decode. Only the two words are checked, against the bytes that remain:
+a trailer that does not land exactly on the node's end is a refusal naming the offset where the
+children end. Accepting "whatever is left" instead framed six false root streams inside the kitchen's
+parameter area and made the wardrobe's own tree read a wrong root, which is why the block is framed
+and not skipped (K27).
 
 Every matrix in the tree is **world**, leaves included: a leaf's matrix alone reproduces section 2's
 box, and multiplying a parent's matrix into a leaf breaks it. A group's child is therefore

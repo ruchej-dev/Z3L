@@ -62,12 +62,19 @@ const SOLID_TOLERANCE: f64 = 0.5;
 const GROUP_CHILDREN: usize = 176;
 const GROUP_CHILDREN_START: usize = 180;
 
-/// The bytes a panel container's payload ends with after its children, which this build does not read.
+/// The word a panel container's stated trailer opens with, and the length word beside it.
 ///
-/// A 7.x panel container's children end exactly on its node; an 8.x one writes eight more bytes after
-/// them, zero in every measured sample. The children are framed by their own lengths, so the end is
-/// found either way, and the file's own bytes are the proof of which one this node wrote.
-const PANEL_TRAILER: usize = 8;
+/// A 7.x panel container's children end exactly on its node; an 8.x one writes a block after them
+/// that states its own length: a kind word, then a length word whose high bit says a block is
+/// present, then that many bytes. The 8.0 wardrobe writes the empty statement — kind `0`, length
+/// `0` — and the 8.0 kitchen writes kind `2` and a block of 326 to 612 bytes (K27).
+const PANEL_TRAILER_KIND: u32 = 2;
+
+/// The bit of a trailer's length word that says a block follows it.
+const PANEL_TRAILER_PRESENT: u32 = 0x8000_0000;
+
+/// The bytes a trailer states itself with, kind word and length word together.
+const PANEL_TRAILER_HEAD: usize = 8;
 
 /// One node of the tree.
 #[derive(Clone, Debug)]
@@ -577,6 +584,30 @@ fn matrix_at_offset(section: &[u8], at: usize) -> Result<[f64; 16], ImportError>
     Ok(matrix)
 }
 
+/// Whether the bytes after a panel container's children are a trailer the file frames itself.
+///
+/// The trailer is the panel's own block of attributes, and this build does not read a byte of it: it
+/// is framed, not decoded, the way a chunk is. What it must prove is its own end, because accepting
+/// "whatever is left" instead framed six false root streams inside the kitchen's parameter area and
+/// made the wardrobe's own tree read a wrong root (K27). So the two words it opens with are checked
+/// against the bytes that remain: kind `0` with no length is the empty statement an unwritten block
+/// leaves, and kind `2` with the present bit and a length that lands exactly on the node's end is
+/// the block itself. Anything else is refused with the offset that disagrees.
+fn trailer_frames(section: &[u8], at: usize, end: usize) -> bool {
+    let (Some(kind), Some(tagged)) = (bytes::u32_at(section, at), bytes::u32_at(section, at.saturating_add(4))) else {
+        return false;
+    };
+    let Ok(stated) = usize::try_from(tagged & !PANEL_TRAILER_PRESENT) else { return false };
+    let fits = at.saturating_add(PANEL_TRAILER_HEAD).saturating_add(stated) == end;
+    if !fits {
+        return false;
+    }
+    match tagged & PANEL_TRAILER_PRESENT {
+        0 => kind == 0 && stated == 0,
+        _ => kind == PANEL_TRAILER_KIND,
+    }
+}
+
 /// A type-7 or type-14 node: its matrix sits after a prefix, so the prefix is searched.
 fn group(
     section: &[u8],
@@ -657,8 +688,13 @@ fn group_with(
         children.push(child);
         cursor = next;
     }
-    if cursor != end && !(panel && cursor.saturating_add(PANEL_TRAILER) == end) {
-        return Err(malformed(cursor, format!("a group's children end at {cursor} and its node at {end}")));
+    if cursor != end && !(panel && trailer_frames(section, cursor, end)) {
+        return Err(malformed(
+            cursor,
+            format!(
+                "a group's children end at {cursor} and its node at {end}, and the bytes between are no trailer this build frames"
+            ),
+        ));
     }
     Ok(Kind::Group { panel, unit: unit_of(section, start, matrix_at), matrix, raw_box, children })
 }
@@ -944,6 +980,58 @@ mod tests {
             Some("hinge"),
             "the kind the header states is named"
         );
+    }
+
+    #[test]
+    fn a_panel_container_frames_the_trailer_its_export_writes() {
+        // K27: an 8.x panel writes a block after its children that states its own length — the 8.0
+        // wardrobe's is the empty statement, kind 0 and no bytes. The block is framed and not read,
+        // and the node's end is proved by it: a trailer that does not land on the node is refused
+        // with the offset where the children end, because accepting whatever is left framed six
+        // false root streams inside the kitchen's parameter area.
+        let node = |trailer: &[u8]| {
+            let mut node = Vec::new();
+            node.extend_from_slice(&14u16.to_le_bytes());
+            node.extend_from_slice(&0u32.to_le_bytes());
+            node.resize(6 + 120, 0); // the header and the prefix its matrix follows
+            for value in [1.0f64, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0] {
+                node.extend_from_slice(&value.to_le_bytes());
+            }
+            node.resize(node.len() + 48, 0); // the panel's own box
+            node.extend_from_slice(&0u32.to_le_bytes()); // no children
+            node.extend_from_slice(trailer);
+            let size = u32::try_from(node.len() - 6).expect("a short node");
+            node[2..6].copy_from_slice(&size.to_le_bytes());
+            node
+        };
+        let reads = |trailer: &[u8]| read_node(&node(trailer), 0, 0, &empty_pool());
+        for (name, trailer) in [
+            ("a 7.x panel writes no trailer", Vec::new()),
+            ("the wardrobe's empty statement", vec![0u8; 8]),
+            ("a stated block", {
+                let mut trailer = Vec::new();
+                trailer.extend_from_slice(&2u32.to_le_bytes());
+                trailer.extend_from_slice(&(0x8000_0000u32 | 4).to_le_bytes());
+                trailer.extend_from_slice(&1u32.to_le_bytes());
+                trailer
+            }),
+        ] {
+            let (read, end) = reads(&trailer).unwrap_or_else(|error| panic!("{name}: {error}"));
+            assert_eq!(end, node(&trailer).len(), "{name} ends on its node");
+            assert!(matches!(read.kind, Kind::Group { panel: true, .. }), "{name} is a panel");
+        }
+        // A kind the grammar does not name, and a block whose length misses the node's end.
+        let mut wrong_kind = Vec::new();
+        wrong_kind.extend_from_slice(&3u32.to_le_bytes());
+        wrong_kind.extend_from_slice(&0u32.to_le_bytes());
+        let refused = reads(&wrong_kind).expect_err("a kind the grammar does not name");
+        assert!(refused.to_string().contains("no trailer this build frames"), "{refused}");
+        let mut short = Vec::new();
+        short.extend_from_slice(&2u32.to_le_bytes());
+        short.extend_from_slice(&(0x8000_0000u32 | 8).to_le_bytes());
+        short.extend_from_slice(&1u32.to_le_bytes());
+        let refused = reads(&short).expect_err("the block does not land on the node");
+        assert!(refused.to_string().contains("no trailer this build frames"), "{refused}");
     }
 
     #[test]

@@ -631,6 +631,32 @@ mod tests {
     }
 
     #[test]
+    fn the_8_0_kitchen_reads_its_tree_when_the_file_is_beside_the_checkout() {
+        // K27: the owner's kitchen is 28 MB and gitignored, so this test reads it where it lies —
+        // `local/k3/81_1.k3` — and says nothing on a machine without it. The numbers are the
+        // measurement a session made on that file: 743 blocks and 4 042 records, the wardrobe's
+        // grammar with a panel trailer this build frames by the length it states.
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../local/k3/81_1.k3");
+        let Ok(bytes) = std::fs::read(&path) else {
+            return;
+        };
+        let project = read(&bytes).expect("the kitchen's tree runs past the panel trailer");
+        assert!(project.title().contains("8.0.1093"), "the title is {}", project.title());
+        assert_eq!(project.blocks().len(), 743, "the kitchen's prototype blocks");
+        assert_eq!(project.meshes(), 4042, "its mesh records");
+        assert_eq!(project.elements().len(), 2_230, "its element list");
+        assert_eq!(project.scene().roots.len(), 47, "forty-seven roots, where the relaxed rule read false ones");
+        assert_eq!(
+            project.scene().counts(),
+            Counts { instances: 1_788, solids: 946, lines: 3_107, groups: 2_442, panels: 127, opaque: 51 }
+        );
+        let box_ = project.world_box();
+        for (measured, expected) in box_.iter().zip([-85.0, -50.0, -60.0, 3_050.0, 3_050.0, 2_530.0]) {
+            assert!((measured - expected).abs() < 0.01, "the file's own box is {box_:?}");
+        }
+    }
+
+    #[test]
     fn the_chunks_of_a_cabinet_are_named_and_hold_its_elements() {
         let container = container::Container::read(CABINET).expect("a container");
         let chunks = container::chunks(container.scene().expect("section 6"));
