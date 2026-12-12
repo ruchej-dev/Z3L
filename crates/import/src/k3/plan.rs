@@ -451,12 +451,13 @@ impl Builder<'_> {
             class,
             placement,
             kind: PlannedKind::Panel {
-                outline: found.outline,
+                outline: Some(found.outline),
                 bands,
-                ring_bands: Vec::new(),
+                outline_bands: Vec::new(),
                 size: found.size,
                 thickness: found.thickness,
                 holes: found.holes,
+                machining: Vec::new(),
                 material: None,
             },
         });

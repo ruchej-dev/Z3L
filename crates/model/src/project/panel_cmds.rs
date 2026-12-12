@@ -913,7 +913,7 @@ fn validate_panel_machining(panel: &Panel, geometry: &PanelGeometry) -> Result<(
                 let anchor = machining.anchor();
                 let edge =
                     anchor.as_edge().ok_or(ProjectError::MachiningAnchorUnsupported { panel: panel.id(), anchor })?;
-                validate_groove_geometry(panel.id(), geometry, edge, groove)?;
+                validate_groove_geometry(panel, geometry, edge, groove)?;
             }
             MachiningParams::Milling(milling) => validate_milling_geometry(panel.id(), geometry, milling)?,
             MachiningParams::Fasten(fastening) => {
@@ -963,7 +963,7 @@ fn validate_machining_entry(
         MachiningParams::Groove(groove) => {
             let edge =
                 anchor.as_edge().ok_or(ProjectError::MachiningAnchorUnsupported { panel: panel.id(), anchor })?;
-            validate_groove_geometry(panel.id(), &geometry, edge, groove)
+            validate_groove_geometry(panel, &geometry, edge, groove)
         }
         MachiningParams::Milling(milling) => validate_milling_geometry(panel.id(), &geometry, milling),
         MachiningParams::Fasten(fastening) => {
@@ -978,47 +978,96 @@ fn validate_machining_entry(
 ///
 /// A slot opens at the end face, so its depth is measured across the panel and must stop short of
 /// the opposite side, its width plus its offset has to fit the thickness, and a bounded run has to
-/// end inside its edge. A ring segment is refused for now — the cutter would have to follow an arc —
-/// with a sentence rather than a quietly straight slot.
+/// end inside its edge. The end is a straight stretch of the outline: one of a rectangle's four
+/// edges, or a straight segment of a contour ring — which is what an imported board has, so a panel
+/// that is a ring can carry a groove on any of its straight segments. An arc segment is refused with
+/// a sentence rather than a quietly straight slot, because the cutter would have to follow the arc.
 fn validate_groove_geometry(
-    panel: Id,
+    panel: &Panel,
     geometry: &PanelGeometry,
     edge: EdgeRef,
     groove: &Groove,
 ) -> Result<(), ProjectError> {
-    let EdgeRef::Rect { edge: id } = edge else {
-        return Err(ProjectError::GrooveEdgeUnsupported { panel, edge });
-    };
+    let id = panel.id();
     if !groove.width().is_positive() {
-        return Err(ProjectError::GrooveInvalid { panel, field: "width" });
+        return Err(ProjectError::GrooveInvalid { panel: id, field: "width" });
     }
     if !groove.depth().is_positive() {
-        return Err(ProjectError::GrooveInvalid { panel, field: "depth" });
+        return Err(ProjectError::GrooveInvalid { panel: id, field: "depth" });
     }
     if groove.offset().is_negative() {
-        return Err(ProjectError::GrooveInvalid { panel, field: "offset" });
+        return Err(ProjectError::GrooveInvalid { panel: id, field: "offset" });
     }
     let thickness = geometry.thickness();
     let fits = groove.offset().checked_add(groove.width()).is_some_and(|near| near <= thickness);
     if !fits {
-        return Err(ProjectError::GrooveTooWide { panel, width: groove.width(), offset: groove.offset(), thickness });
+        return Err(ProjectError::GrooveTooWide {
+            panel: id,
+            width: groove.width(),
+            offset: groove.offset(),
+            thickness,
+        });
     }
     // The depth is measured across the panel and the span along the edge, so which of the two sizes
-    // is which follows from the edge: the bottom and top edges run along X.
-    let (across, along) = match id.get() {
-        1 | 3 => (geometry.core_width(), geometry.core_length()),
-        2 | 4 => (geometry.core_length(), geometry.core_width()),
-        _ => return Err(ProjectError::GrooveEdgeUnsupported { panel, edge }),
+    // is which follows from the edge: the bottom and top edges run along X, a ring segment carries
+    // its own length and its own inward side.
+    let (across, along) = match edge {
+        EdgeRef::Rect { edge: end } => match end.get() {
+            1 | 3 => (geometry.core_width(), geometry.core_length()),
+            2 | 4 => (geometry.core_length(), geometry.core_width()),
+            _ => return Err(ProjectError::GrooveEdgeUnsupported { panel: id, edge }),
+        },
+        EdgeRef::Ring { segment } => ring_end_extent(panel, segment)?,
     };
     if groove.depth() >= across {
-        return Err(ProjectError::GrooveTooDeep { panel, depth: groove.depth(), available: across });
+        return Err(ProjectError::GrooveTooDeep { panel: id, depth: groove.depth(), available: across });
     }
     if let GrooveSpan::Bounded { length } = groove.span()
         && (!length.is_positive() || length > along)
     {
-        return Err(ProjectError::GrooveSpanInvalid { panel, length, available: along });
+        return Err(ProjectError::GrooveSpanInvalid { panel: id, length, available: along });
     }
     Ok(())
+}
+
+/// How far a groove may reach in from one segment of a contour ring, and how long that segment is.
+///
+/// The extent is measured from the segment's own line towards the middle of the panel: the stored
+/// ring travels counter-clockwise, so its left normal points inwards (ADR 0072), and the widest
+/// distance any nominal segment's end stands on that side is the material the slot has to stop
+/// short of. A segment that is an arc answers nothing, because its line is not a line.
+fn ring_end_extent(panel: &Panel, segment: ContourSegmentId) -> Result<(Length, Length), ProjectError> {
+    let id = panel.id();
+    let edge = EdgeRef::Ring { segment };
+    let segments = panel.nominal_segments().map_err(|_| ProjectError::GrooveEdgeUnsupported { panel: id, edge })?;
+    let Some((geom::Segment::Line(line), _)) =
+        segments.iter().find(|(_, source)| *source == SegmentSource::Ring(segment))
+    else {
+        return Err(ProjectError::GrooveEdgeUnsupported { panel: id, edge });
+    };
+    let start = line.start();
+    let direction = line.end() - start;
+    let along = direction.length();
+    if !along.is_finite() || along <= 0.0 {
+        return Err(ProjectError::GrooveEdgeUnsupported { panel: id, edge });
+    }
+    let inward = line.left_normal();
+    let mut across = 0.0_f64;
+    for (segment, _) in &segments {
+        for point in [segment.start(), segment.end()] {
+            let offset = (point - start).dot(inward);
+            if offset.is_finite() {
+                across = across.max(offset);
+            }
+        }
+    }
+    let Some(across) = Length::from_millimetres_f64(across) else {
+        return Err(ProjectError::GrooveEdgeUnsupported { panel: id, edge });
+    };
+    let Some(along) = Length::from_millimetres_f64(along) else {
+        return Err(ProjectError::GrooveEdgeUnsupported { panel: id, edge });
+    };
+    Ok((across, along))
 }
 
 /// Checks a milling's offset against the panel it follows.
@@ -1276,15 +1325,62 @@ mod tests {
     }
 
     #[test]
-    fn a_groove_on_a_face_or_on_a_ring_segment_is_refused() {
+    fn a_groove_lands_on_a_face_or_on_an_arc_and_is_refused_there() {
         let (mut project, panel) = panel_to_machine();
         let on_a_face = project
             .add_machining(panel, MachiningAnchor::face(FaceSide::A), a_groove(4, 8, 7))
             .expect_err("a groove opens at an end");
         assert!(matches!(on_a_face, ProjectError::MachiningAnchorUnsupported { .. }), "{on_a_face:?}");
-        let on_a_ring = MachiningAnchor::edge(EdgeRef::Ring { segment: ContourSegmentId::new(1).expect("segment") });
-        let error = project.add_machining(panel, on_a_ring, a_groove(4, 8, 7)).expect_err("an arc has no straight end");
+        // A ring panel's straight segments take a groove (I6); an arc has no line to cut along.
+        let size = PanelNominalSize::new(millimetres(100), millimetres(50)).expect("a size");
+        project
+            .set_panel_shape(panel, size, PanelOutline::Contour { contour: rounded_ring() }, &[], PanelTrims::ZERO)
+            .expect("a rounded ring");
+        let arc = project
+            .panel(panel)
+            .expect("the panel")
+            .outline_contour()
+            .expect("a ring")
+            .entries()
+            .get(1)
+            .map(|entry| entry.id())
+            .expect("the arc is the second segment");
+        let error = project
+            .add_machining(panel, MachiningAnchor::edge(EdgeRef::Ring { segment: arc }), a_groove(4, 8, 7))
+            .expect_err("an arc has no straight end");
         assert!(matches!(error, ProjectError::GrooveEdgeUnsupported { .. }), "{error:?}");
+    }
+
+    #[test]
+    fn a_groove_follows_a_straight_segment_of_a_contour_panel() {
+        // A board imported from another program is a ring, so the ends a slot opens at are ring
+        // segments: a straight one is measured inwards from its own line, exactly as a rectangle's
+        // edge is, and the depth has to stop short of the material on that side (I6).
+        let (mut project, panel) = panel_to_machine();
+        project.convert_panel_to_contour(panel).expect("a ring");
+        let bottom = project
+            .panel(panel)
+            .expect("the panel")
+            .outline_contour()
+            .expect("a ring")
+            .entries()
+            .first()
+            .map(|entry| entry.id())
+            .expect("the first segment");
+        let groove = project
+            .add_machining(panel, MachiningAnchor::edge(EdgeRef::Ring { segment: bottom }), a_groove(4, 8, 7))
+            .expect("a groove on a straight ring segment");
+        let (_, record) = project.panel(panel).expect("the panel").machining_at(groove).expect("the record");
+        assert_eq!(record.groove().expect("a groove").width(), millimetres(4));
+
+        // The 500 mm side is the material behind that end, so a slot 500 deep reaches the far side.
+        let error = project
+            .add_machining(panel, MachiningAnchor::edge(EdgeRef::Ring { segment: bottom }), a_groove(4, 500, 7))
+            .expect_err("the slot reaches the far side");
+        assert!(
+            matches!(error, ProjectError::GrooveTooDeep { available, .. } if available == millimetres(500)),
+            "{error:?}"
+        );
     }
 
     #[test]
