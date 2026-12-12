@@ -1048,6 +1048,15 @@ fn render(source: &str) -> String {
     let mut open: Option<(HeadingLevel, Vec<Event>)> = None;
     let mut events: Vec<Event> = Vec::new();
     for event in Parser::new_ext(source, options()) {
+        // A chapter links to another chapter by its id — `niche-fill.md` — because that is what the
+        // repository and the gate read; the page it becomes is `niche-fill.html`, so the link is
+        // rewritten here and nowhere else.
+        let event = match event {
+            Event::Start(Tag::Link { link_type, dest_url, title, id }) => {
+                Event::Start(Tag::Link { link_type, dest_url: CowStr::from(page_link(&dest_url)), title, id })
+            }
+            other => other,
+        };
         match event {
             Event::Start(Tag::Heading { level, .. }) => open = Some((level, Vec::new())),
             Event::End(TagEnd::Heading(_)) => {
@@ -1076,6 +1085,28 @@ fn render(source: &str) -> String {
     let mut html = String::new();
     html::push_html(&mut html, events.into_iter());
     html
+}
+
+/// The address a link takes in the book: another chapter is a page, and everything else stands.
+fn page_link(destination: &str) -> String {
+    if destination.starts_with("http://")
+        || destination.starts_with("https://")
+        || destination.starts_with("mailto:")
+        || destination.starts_with('#')
+    {
+        return destination.to_owned();
+    }
+    let (path, anchor) = match destination.split_once('#') {
+        Some((path, anchor)) => (path, Some(anchor)),
+        None => (destination, None),
+    };
+    let Some(page) = path.strip_suffix(".md") else {
+        return destination.to_owned();
+    };
+    match anchor {
+        Some(anchor) => format!("{page}.html#{anchor}"),
+        None => format!("{page}.html"),
+    }
 }
 
 /// A unique anchor for a heading: lower-case, Latin, dashes.
@@ -1343,6 +1374,16 @@ mod tests {
         let nav = nav_markdown(&book(vec![second, first]));
         assert!(nav.contains("1.1 [Обзор](intro.md) — готова"), "{nav}");
         assert!(nav.contains("2.1 [Ниша](niche.md) — черновик"), "{nav}");
+    }
+
+    #[test]
+    fn a_link_to_a_chapter_becomes_a_link_to_its_page() {
+        let html = render("see [the niche](niche-fill.md#nisha) and ![the scheme](img/flow.svg)\n");
+        assert!(html.contains("href=\"niche-fill.html#nisha\""), "{html}");
+        assert!(!html.contains("niche-fill.md"), "the page links to a page: {html}");
+        assert!(html.contains("src=\"img/flow.svg\""), "a picture is not a chapter: {html}");
+        assert_eq!(page_link("https://example.org/a.md"), "https://example.org/a.md", "an outside address stands");
+        assert_eq!(page_link("#local"), "#local", "an anchor into this page stands");
     }
 
     #[test]
