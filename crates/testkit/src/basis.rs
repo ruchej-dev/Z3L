@@ -124,7 +124,30 @@ const NAMES: &[&str] = &[
     "Depth",
     "Thickness",
     "CSGType",
+    "Cuts",
+    "Cut",
+    "Trajectory",
 ];
+
+/// The four bands the board is edged with, as the file states them: the segment each one sits on,
+/// its material with the code the base sells it by, its thickness and its width.
+///
+/// A width of `0` is a file that leaves the number out — 1 335 of the 713 measured bands do — and
+/// the board's own thickness is what it means (K11).
+pub const BOARD_BANDS: [(i32, &str, f64, f64); 4] = [
+    (0, "ПВХ 08/23\r1", 0.8, 0.0),
+    (1, "ПВХ 08/23\r1", 0.8, 22.0),
+    (2, "ПВХ 2/19\r2", 2.0, 19.0),
+    (3, "ПВХ 08/23\r1", 0.8, 22.0),
+];
+
+/// The slot the file cuts into the board's first end: its width across the thickness, how far it
+/// reaches in from the end face, and its offset from face B.
+pub const BOARD_GROOVE: (f64, f64, f64) = (4.0, 8.0, 7.0);
+
+/// The channel the file cuts into the board's first face beside its left end: how far from that end
+/// it stands, how wide it is, and how deep it goes from the face it opens at.
+pub const BOARD_CHANNEL: (f64, f64, f64) = (75.0, 4.0, 7.0);
 
 /// The field names of the header block.
 const HEADER_NAMES: &[&str] = &["", "Header", "Version", "Thumbnail", "Article", "Name", "FileType"];
@@ -301,10 +324,20 @@ fn panel() -> Vec<u8> {
     for value in [x0 + 100.0, y0 + 100.0, 20.0] {
         with_hole.extend_from_slice(&value.to_le_bytes());
     }
-    let butt = object(
-        at("Butt"),
-        &[int(at("Elem"), 0), text(at("Mat"), "ПВХ 08/23\r1"), real(at("Thick"), 0.8), real(at("Width"), 0.0)],
-    );
+    let butts: Vec<Vec<u8>> = BOARD_BANDS
+        .iter()
+        .map(|(elem, material, thickness, width)| {
+            object(
+                at("Butt"),
+                &[
+                    int(at("Elem"), *elem),
+                    text(at("Mat"), material),
+                    real(at("Thick"), *thickness),
+                    real(at("Width"), *width),
+                ],
+            )
+        })
+        .collect();
     node(
         4002,
         BOARD_NAME,
@@ -313,9 +346,41 @@ fn panel() -> Vec<u8> {
             blob(at("Contour"), &with_hole),
             real(at("Thick"), BOARD_THICKNESS),
             text(at("Mat"), BOARD_MATERIAL),
-            object(at("Butts"), &[butt]),
+            object(at("Butts"), &butts),
+            object(at("Cuts"), &cuts()),
         ],
     )
+}
+
+/// The board's `Cuts`: a slot in its first end and a channel in its first face.
+///
+/// Both are stated in the section's own frame — `x` across the run, positive to its left, and `y`
+/// across the board's thickness from face B — which is what makes one of them a slot cut into an
+/// end and the other a channel under a face (I6, `plan/notes/I6.md`).
+fn cuts() -> Vec<Vec<u8>> {
+    let [x0, y0] = BOARD_CORNER;
+    let (x1, y1) = (x0 + BOARD_SIZE[0], y0 + BOARD_SIZE[1]);
+    let (width, depth, offset) = BOARD_GROOVE;
+    let slot = cut("Паз в торце", rectangle([0.0, offset], [depth, width]), run([x0, y0], [x1, y0]));
+    let (from, width, depth) = BOARD_CHANNEL;
+    let channel = cut("Паз в пласти", rectangle([from, 0.0], [width, depth]), run([x0, y1], [x0, y0]));
+    vec![slot, channel]
+}
+
+/// One `Cut`: its name, its profile and the run it is carried along.
+fn cut(name: &str, section: Vec<u8>, path: Vec<u8>) -> Vec<u8> {
+    object(at("Cut"), &[text(at("Name"), name), blob(at("Contour"), &section), blob(at("Trajectory"), &path)])
+}
+
+/// One straight run, as a cut's `Trajectory` states it.
+fn run(from: [f64; 2], to: [f64; 2]) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend_from_slice(&1u32.to_le_bytes());
+    out.push(0x10);
+    for value in [from[0], from[1], to[0], to[1]] {
+        out.extend_from_slice(&value.to_le_bytes());
+    }
+    out
 }
 
 /// One `Hole` of a component: its point, its axis, its tool radius and its depth.

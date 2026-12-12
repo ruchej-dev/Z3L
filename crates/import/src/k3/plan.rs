@@ -457,6 +457,7 @@ impl Builder<'_> {
                 size: found.size,
                 thickness: found.thickness,
                 holes: found.holes,
+                machining: Vec::new(),
                 material: None,
             },
         });

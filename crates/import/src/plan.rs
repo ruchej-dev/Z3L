@@ -12,8 +12,11 @@
 //! file names — and it counts what this build does not create, under the words the report prints. The
 //! shell is what turns a name into a catalogue record, because the catalogue is the shell's.
 
-use model::{BooleanOp, ClassCode, Contour, DrillingSpec, Envelope, Mesh, PanelNominalSize, PanelOutline, Placement};
-use units::Length;
+use model::{
+    BooleanOp, ClassCode, Contour, DrillingSpec, Envelope, FaceSide, GrooveSpan, Mesh, PanelNominalSize, PanelOutline,
+    Placement,
+};
+use units::{Degrees, Length};
 
 use crate::k3::Band;
 
@@ -234,6 +237,8 @@ pub enum PlannedKind {
         thickness: Length,
         /// The through holes, each a closed ring in the panel's own frame.
         holes: Vec<Contour>,
+        /// The machining the file states, in the order it states it.
+        machining: Vec<PlannedMachining>,
         /// The board's material as the file names it, when it names one.
         material: Option<Material>,
     },
@@ -274,6 +279,50 @@ pub enum PlannedKind {
         material: Option<Material>,
         /// Whether the file mirrors this body, so its vertices were reflected to keep the world.
         mirrored: bool,
+    },
+}
+
+/// One panel operation a file states, recognised from its geometry and named as our own record.
+///
+/// A Basis `Cut` is a section carried along a run, and the program calls every one of them «паз».
+/// Our model keeps the operations apart, so the reader decides which one the geometry is (I6): a
+/// section that opens at the run line is a slot cut into an end, one that is closed to it and opens
+/// at a face is a channel cut into that face, and a full-thickness wedge standing on the line is an
+/// end mitre. A shape that is none of them is counted and named, never guessed.
+#[derive(Clone, Debug, PartialEq)]
+pub enum PlannedMachining {
+    /// A slot cut into one end of the board: a `Groove` along the outline segment at `segment`.
+    ///
+    /// `segment` is the position in the ring the outline was built from, in travel order, which is
+    /// what the shell turns into the segment id the document hands out; `span` is how much of that
+    /// end the slot runs along.
+    EndGroove {
+        /// The position of the end in the ring, from the outline's first segment.
+        segment: usize,
+        /// How wide the slot is across the board's thickness.
+        width: Length,
+        /// How far the slot reaches in from the end face.
+        depth: Length,
+        /// How far the slot's near side sits from face B.
+        offset: Length,
+        /// How much of the end the slot runs along.
+        span: GrooveSpan,
+    },
+    /// A channel cut into one face, away from the line it runs along: a blind cutout of the band.
+    FaceChannel {
+        /// The band the section sweeps, in the panel's own frame.
+        ring: Contour,
+        /// How deep the channel reaches into the board from the face it opens at.
+        depth: Length,
+        /// The face it opens at.
+        side: FaceSide,
+    },
+    /// An end mitre whose face A is set back: an end bevel of `angle` about the segment at `segment`.
+    EndBevel {
+        /// The position of the end in the ring, from the outline's first segment.
+        segment: usize,
+        /// The tilt across the thickness.
+        angle: Degrees,
     },
 }
 

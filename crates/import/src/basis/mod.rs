@@ -27,6 +27,7 @@
 
 mod container;
 mod contour;
+mod cut;
 mod document;
 mod header;
 mod mesh;
