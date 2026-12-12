@@ -121,7 +121,10 @@ pub fn run_with(root: &Path, args: &[String], git: &dyn Git) -> Result<(), Strin
     // Before any plan file is read, because the read is half of the cycle the lock guards: a verb
     // that waits reads the backlog the writer in front of it left. Every refusal below releases it.
     let lock = Lock::acquire(root)?;
-    if matches!(verb, "step" | "note") {
+    // A stream's own checkout writes the files it owns: its session note, its task's note, and —
+    // since ADR 0285 — the close a note records. The shared backlog stays the primary's, so every
+    // other verb is refused here and every one of these five is refused for another stream's task.
+    if matches!(verb, "step" | "note" | "start" | "close" | "unstart") {
         if let Some(id) = args.get(1) {
             own_task_refusal(root, git, &format!("task {verb}"), id)?;
         }
@@ -299,6 +302,29 @@ fn start(root: &Path, args: &[String], git: &dyn Git, lock: &Lock) -> Result<(),
     let streams = crate::Streams::parse(&status).map_err(|sentences| sentences.join("; "))?;
     let stream = streams.owner(&id).clone();
     let note_path = stream.note_path();
+    // A declared stream's own checkout keeps its state in its note and writes nothing of the shared
+    // plan (ADR 0285): the entry keeps its place in `## Next`, the marker is the primary's to write,
+    // and the note is what this tree reads as `[~]`.
+    if let Some(key) = crate::stream_checkout(root, git).filter(|key| key.as_str() != crate::PRIMARY) {
+        let live = summary.streams.iter().find(|stream| stream.key == key).and_then(|stream| stream.live.clone());
+        if let Some(other) = live.as_ref().filter(|other| *other != &id) {
+            return Err(format!(
+                "task {other} still works the `{key}` stream; close it before starting {id} \
+                 (`cargo xtask task close {other}`)"
+            ));
+        }
+        if live.is_some() && !options.flag("force") {
+            return Err(format!(
+                "task {id} is already in progress; `--force` rewrites `{note_path}`, `task step` adds to it"
+            ));
+        }
+        let session = session_note(&id, task, &options);
+        apply(root, Changes::new(root).with(&note_path, session), &options, git, lock)?;
+        if !options.dry_run {
+            println!("task {id} started in the `{key}` stream; `{note_path}` holds the note");
+        }
+        return Ok(());
+    }
     // The head of `## Next` and the occupation of `## Now` are read inside the task's own stream: a
     // checklist that works one entry at a time does not hold another checkout's order hostage.
     let same_stream = |task: &crate::Task| streams.owner(&task.id).key == stream.key;
@@ -509,7 +535,36 @@ fn close(root: &Path, args: &[String], git: &dyn Git, lock: &Lock) -> Result<(),
     if task.status == TaskStatus::Done {
         return Err(format!("task {id} is already done"));
     }
-    let commit = options.value("commit").unwrap_or("HEAD");
+    // The note is where a stream records its close (ADR 0285), and where the primary reads one to
+    // fold: the marker names the commit that delivered the task, and the backlog is written here.
+    let note_file = format!("plan/notes/{id}.md");
+    let note_text = std::fs::read_to_string(root.join(&note_file)).unwrap_or_default();
+    let marker = crate::closed_at(&note_text);
+    if let Some(key) = crate::stream_checkout(root, git).filter(|key| key.as_str() != crate::PRIMARY) {
+        let commit = options.value("commit").unwrap_or("HEAD");
+        let hash = git.short(commit).ok_or_else(|| format!("`{commit}` is not a commit in this repository"))?;
+        let date = git.commit_date("HEAD").unwrap_or_default();
+        let line = crate::closed_line(&hash, &date);
+        let text = if note_text.trim().is_empty() {
+            format!("# {id} — closed in the `{key}` stream\n\n{line}\n")
+        } else {
+            format!("{}\n{line}\n", note_text.trim_end())
+        };
+        let note_path = stream_of(root, &id)?.note_path();
+        let mut changes = Changes::new(root).with(&note_file, text);
+        if root.join(&note_path).exists() {
+            changes = changes.removed(&note_path);
+        }
+        apply(root, changes, &options, git, lock)?;
+        if !options.dry_run {
+            println!(
+                "task {id} closed in the `{key}` stream at `{hash}`; the primary folds it into `## Done` \
+                 with `cargo xtask task close {id}` after the merge"
+            );
+        }
+        return Ok(());
+    }
+    let commit = options.value("commit").or(marker).unwrap_or("HEAD");
     let hash = git.short(commit).ok_or_else(|| format!("`{commit}` is not a commit in this repository"))?;
     let suffix = if task.text.lines().count() > 1 { format!(" `[x]` `{hash}`") } else { format!(" — `{hash}`") };
     let backlog = read(root, "plan/BACKLOG.md")?;
@@ -554,6 +609,10 @@ fn close(root: &Path, args: &[String], git: &dyn Git, lock: &Lock) -> Result<(),
         _ => status,
     };
     let mut changes = Changes::new(root).with("plan/BACKLOG.md", backlog).with("plan/STATUS.md", status);
+    if marker.is_some() {
+        // The fold takes its own line out of the note, so the backlog is the one home of the state.
+        changes = changes.with(&note_file, crate::without_closed(&note_text));
+    }
     if root.join(&note_path).exists() {
         changes = changes.removed(&note_path);
     }
@@ -706,6 +765,19 @@ fn defer(root: &Path, args: &[String], git: &dyn Git, lock: &Lock) -> Result<(),
 fn unstart(root: &Path, args: &[String], git: &dyn Git, lock: &Lock) -> Result<(), String> {
     let options = Options::parse(args, &["next"])?;
     let id = options.words.first().ok_or("task unstart needs a task id")?.clone();
+    // A declared stream's session is its note and nothing else (ADR 0285), so ending it there is the
+    // whole of the write: the entry keeps its place in the backlog, which this checkout cannot touch.
+    if let Some(key) = crate::stream_checkout(root, git).filter(|key| key.as_str() != crate::PRIMARY) {
+        let note_path = stream_of(root, &id)?.note_path();
+        if !root.join(&note_path).exists() {
+            return Err(format!("the `{key}` stream keeps no `{note_path}`; task {id} is not in progress here"));
+        }
+        apply(root, Changes::new(root).removed(&note_path), &options, git, lock)?;
+        if !options.dry_run {
+            println!("task {id} unstarted in the `{key}` stream; it keeps its place in the backlog");
+        }
+        return Ok(());
+    }
     let backlog_text = read(root, "plan/BACKLOG.md")?;
     let tasks = crate::parse_backlog(&backlog_text);
     let task = find(&tasks, &id)?;
@@ -833,27 +905,29 @@ fn drop(root: &Path, args: &[String], git: &dyn Git, lock: &Lock) -> Result<(), 
     Ok(())
 }
 
-/// Refuses a write to a shared plan file from a stream's checkout, naming the two files it does own.
+/// Refuses a write to a shared plan file from a stream's checkout, naming what it does own.
 ///
-/// `plan/` has one writer, the primary checkout (AGENTS.md §6.2): `plan/BACKLOG.md` carries every
-/// stream's entries, and `plan/map.md`, `plan/debt.md` and the state line carry every stream's prose,
-/// so a second writer turns every merge into the same files on both sides (P26). The stream's own two
-/// files are `plan/SESSION.<key>.md` and `plan/notes/<ID>.md`, which no other checkout writes.
+/// `plan/` has one writer for its shared files, the primary checkout (AGENTS.md §6.2): `plan/BACKLOG.md`
+/// carries every stream's entries, and `plan/map.md`, `plan/debt.md` and the state line carry every
+/// stream's prose, so a second writer turns every merge into the same files on both sides (P26). The
+/// stream's own files are `plan/SESSION.<key>.md` and `plan/notes/<ID>.md`, which no other checkout
+/// writes, and its own task's `start`, `close` and `unstart` keep that task's state in them (ADR 0285).
 fn shared_plan_refusal(root: &Path, git: &dyn Git, verb: &str) -> Result<(), String> {
     let Some(key) = crate::stream_checkout(root, git) else { return Ok(()) };
     Err(format!(
         "`{verb}` writes the shared plan files, and `plan/` has one writer: the primary checkout, not a \
-         `stream/` worktree. This one is `stream/{key}`, whose own files are `plan/SESSION.{key}.md` \
-         (`task step`) and `plan/notes/<ID>.md` (`task note`); run `{verb}` from the primary checkout, \
-         and the code here travels with the merge (AGENTS.md §6.2)"
+         `stream/` worktree. This one is `stream/{key}`, whose own files are `plan/SESSION.{key}.md` and \
+         `plan/notes/<ID>.md` — its own task's `start`, `close`, `unstart`, `step` and `note` write those \
+         and nothing else; run `{verb}` from the primary checkout, and the code here travels with the \
+         merge (AGENTS.md §6.2, ADR 0285)"
     ))
 }
 
-/// Refuses a note for a task of another stream: each stream's note is written by its own checkout.
+/// Refuses a verb on a task of another stream: each stream's files are written by its own checkout.
 ///
-/// `task step` and `task note` stay open in a stream checkout because they write one task's own file;
-/// the same verb for a task another stream owns would write that stream's file from here, which is the
-/// second writer the rule above refuses.
+/// `start`, `close`, `unstart`, `step` and `note` stay open in a stream checkout because they write the
+/// stream's own files; the same verb for a task another stream owns would write that stream's files
+/// from here, which is the second writer the rule above refuses.
 fn own_task_refusal(root: &Path, git: &dyn Git, verb: &str, id: &str) -> Result<(), String> {
     let Some(key) = crate::stream_checkout(root, git) else { return Ok(()) };
     let owner = stream_of(root, id)?;
@@ -1895,12 +1969,14 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:\n
     fn a_stream_checkout_writes_no_shared_plan_file() {
         let root = project("stream-shared", STREAM_STATUS, STREAM_BACKLOG, None);
         let before = snapshot(&root);
+        // `start`, `close` and `unstart` are the stream's own since ADR 0285: they write its note and
+        // its task's note, which the next test covers. Everything that writes the shared plan stays
+        // the primary's, filing included, because one order is what keeps five checkouts apart.
         let cases: &[(&str, &[&str])] = &[
-            ("task start", &["start", "J2"]),
-            ("task close", &["close", "J2", "--commit", "abc1234"]),
             ("task add", &["add", "--phase", "J", "--files", "src/a.rs", "a thing"]),
             ("task set", &["set", "J2", "--field", "Why", "--body", "because"]),
             ("task take", &["take", "J2"]),
+            ("task defer", &["defer", "J2"]),
             ("state set", &["state", "set", "updated=2026-11-10"]),
             ("file", &["file", "plan/map.md", "--body", "| a | b |"]),
         ];
@@ -1911,6 +1987,48 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:\n
             assert!(error.contains("plan/SESSION.agent.md"), "{verb} names the stream's own file: {error}");
         }
         assert_eq!(snapshot(&root), before, "not one byte of the plan is written");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_stream_starts_and_closes_its_own_task_in_its_own_two_files() {
+        // A worktree does not wait for the primary to start or close its task (ADR 0285): the note it
+        // keeps is the state, and the close it records is a line in the note it owns. The shared plan
+        // is written by the primary alone, so not one byte of it moves here.
+        let root = project("stream-own-close", STREAM_STATUS, STREAM_BACKLOG, None);
+        let shared = (text(&root, "plan/STATUS.md"), text(&root, "plan/BACKLOG.md"), text(&root, "plan/SESSION.md"));
+        run_on(&root, "stream/agent", &["start", "J2"]).expect("its own start lands");
+        assert!(text(&root, "plan/SESSION.agent.md").contains("task: J2"), "the note names the task");
+        assert_eq!(
+            (text(&root, "plan/STATUS.md"), text(&root, "plan/BACKLOG.md")),
+            (shared.0.clone(), shared.1.clone()),
+            "the shared plan is untouched by a stream's start"
+        );
+        crate::check_with(&root, &BranchGit { facts: &FakeGit, branch: "stream/agent" })
+            .expect("the stream's tree is consistent without the marker");
+
+        run_on(&root, "stream/agent", &["step", "J2", "--now", "the table"]).expect("the step lands");
+        run_on(&root, "stream/agent", &["note", "J2", "--body", "what the reader measured"]).expect("the note lands");
+        let order = text(&root, "plan/BACKLOG.md");
+        run_on(&root, "stream/agent", &["close", "J2", "--commit", "abc1234"]).expect("its own close lands");
+        let note = text(&root, "plan/notes/J2.md");
+        assert!(note.contains("z3l-closed abc1234"), "the close is recorded in the note it owns: {note}");
+        assert!(note.contains("what the reader measured"), "the research stays: {note}");
+        assert!(!root.join("plan/SESSION.agent.md").exists(), "the session ends with the close");
+        assert_eq!(text(&root, "plan/BACKLOG.md"), order, "the shared order is not written");
+        let summary = crate::check_with(&root, &BranchGit { facts: &FakeGit, branch: "stream/agent" })
+            .expect("the stream's tree is consistent after the close");
+        assert_eq!(summary.closed.get("J2").map(String::as_str), Some("abc1234"), "the gate reads the close");
+
+        // The primary folds it: the marker names the commit, the entry lands in `## Done`, and the
+        // line comes out of the note so the backlog is the one home of the state.
+        run(&root, &["close", "J2"]).expect("the primary folds the close in");
+        assert!(text(&root, "plan/BACKLOG.md").contains("- `[x]` **J2**"), "the entry is done");
+        assert!(text(&root, "plan/BACKLOG.md").contains("`abc1234`"), "the hash the stream recorded");
+        let note = text(&root, "plan/notes/J2.md");
+        assert!(!note.contains("z3l-closed"), "the fold takes its own line out: {note}");
+        assert!(note.contains("what the reader measured"), "and leaves the research: {note}");
+        crate::check_with(&root, &FakeGit).expect("the plan is valid after the fold");
         let _ = std::fs::remove_dir_all(&root);
     }
 

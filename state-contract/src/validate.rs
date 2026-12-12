@@ -2,11 +2,13 @@
 //!
 //! Everything here is pure: text in, violations out. The filesystem and git live in [`crate::check`].
 
+use std::collections::BTreeMap;
+
 use crate::parse::{
     STATE_PREFIX, backlog_entries, parse_backlog, parse_map, parse_session, parse_state, parse_task_line, session_field,
 };
 use crate::streams::Streams;
-use crate::{NO_TASK, NOTHING_SCHEDULED, StreamState, Summary, Task, TaskStatus};
+use crate::{NO_TASK, NOTHING_SCHEDULED, Session, StreamState, Summary, Task, TaskStatus};
 
 /// Longest accepted `plan/STATUS.md`, in lines.
 pub const MAX_STATUS_LINES: usize = 70;
@@ -25,6 +27,20 @@ pub const README_RULE: &str = "README must not carry development status; it live
 /// the path is what tells a note from the stream it belongs to. A plan that declares no stream has
 /// one, `plan/SESSION.md`, and the rules are the ones it always had.
 pub fn analyze(status: &str, backlog: &str, sessions: &[(String, String)]) -> Result<Summary, Vec<String>> {
+    analyze_with(status, backlog, sessions, &BTreeMap::new())
+}
+
+/// The same rules, with the tasks a stream closed in its own checkout and the primary has not folded
+/// into the backlog yet (ADR 0285).
+///
+/// A stream closes its task in the note it owns, because `plan/BACKLOG.md` has one writer (§6.2); the
+/// gate reads that line as the close it is, so the stream's own tree is consistent before the merge.
+pub fn analyze_with(
+    status: &str,
+    backlog: &str,
+    sessions: &[(String, String)],
+    closed: &BTreeMap<String, String>,
+) -> Result<Summary, Vec<String>> {
     let state = parse_state(status)?;
     let streams = match Streams::parse(status) {
         Ok(streams) => streams,
@@ -54,39 +70,67 @@ pub fn analyze(status: &str, backlog: &str, sessions: &[(String, String)]) -> Re
         violations.push(violation);
     }
 
-    violations.extend(note_violations(&streams, sessions, &tasks));
-    violations.extend(primary_violations(&streams, &tasks, &state));
+    violations.extend(note_violations(&streams, sessions, &tasks, closed));
+    violations.extend(primary_violations(&streams, sessions, &tasks, &state, closed));
 
     if violations.is_empty() {
-        let streams = stream_states(&streams, sessions, &tasks);
-        Ok(Summary { state, tasks, streams, head: None, branch: None, interrupted: false })
+        let streams = stream_states(&streams, sessions, &tasks, closed);
+        Ok(Summary { state, tasks, streams, closed: closed.clone(), head: None, branch: None, interrupted: false })
     } else {
         Err(violations)
     }
 }
 
 /// The streams as the plan holds them: which task each one works, and the note it keeps.
-pub(crate) fn stream_states(streams: &Streams, sessions: &[(String, String)], tasks: &[Task]) -> Vec<StreamState> {
+pub(crate) fn stream_states(
+    streams: &Streams,
+    sessions: &[(String, String)],
+    tasks: &[Task],
+    closed: &BTreeMap<String, String>,
+) -> Vec<StreamState> {
     streams
         .iter()
         .map(|stream| {
             let note_path = stream.note_path();
+            let session = sessions.iter().find(|(path, _)| *path == note_path).map(|(_, text)| parse_session(text));
             StreamState {
                 key: stream.key.clone(),
                 primary: stream.is_primary(),
-                live: live_task(streams, tasks, stream),
-                session: sessions.iter().find(|(path, _)| *path == note_path).map(|(_, text)| parse_session(text)),
+                live: live_task(streams, tasks, stream, &session, closed),
+                session,
                 note_path,
             }
         })
         .collect()
 }
 
-/// The task a stream has marked in progress, in file order.
-fn live_task(streams: &Streams, tasks: &[Task], stream: &crate::Stream) -> Option<String> {
+/// The task a stream is working.
+///
+/// For the prime stream it is the `[~]` marker, which `STATE: task=` names. A declared stream may
+/// start its task from its own checkout (ADR 0285), and it writes no marker of its own into the shared
+/// backlog: the note it keeps is the state, and a `[~]` marker made by the primary still counts when
+/// the note says nothing. A task a stream closed is nobody's live task any more.
+fn live_task(
+    streams: &Streams,
+    tasks: &[Task],
+    stream: &crate::Stream,
+    session: &Option<Session>,
+    closed: &BTreeMap<String, String>,
+) -> Option<String> {
+    if !stream.is_primary()
+        && let Some(named) = session.as_ref().and_then(|session| session.task.clone())
+        && !closed.contains_key(&named)
+        && streams.owner(&named).key == stream.key
+    {
+        return Some(named);
+    }
     tasks
         .iter()
-        .find(|task| task.status == TaskStatus::Doing && streams.owner(&task.id).key == stream.key)
+        .find(|task| {
+            task.status == TaskStatus::Doing
+                && streams.owner(&task.id).key == stream.key
+                && !closed.contains_key(&task.id)
+        })
         .map(|task| task.id.clone())
 }
 
@@ -97,12 +141,23 @@ fn live_task(streams: &Streams, tasks: &[Task], stream: &crate::Stream) -> Optio
 /// keeps its note and no stream keeps a note it is not working under. A note whose path names no
 /// stream is the fifth: a renamed stream leaves its note behind, and the file then says what nothing
 /// else does.
-fn note_violations(streams: &Streams, sessions: &[(String, String)], tasks: &[Task]) -> Vec<String> {
+fn note_violations(
+    streams: &Streams,
+    sessions: &[(String, String)],
+    tasks: &[Task],
+    closed: &BTreeMap<String, String>,
+) -> Vec<String> {
     let mut violations = Vec::new();
     for task in tasks.iter().filter(|task| task.status == TaskStatus::Doing) {
         if task.section != NOW_SECTION {
             violations
                 .push(format!("`[~]` task {} must sit in `## {NOW_SECTION}`, not `## {}`", task.id, task.section));
+        }
+        if let Some(hash) = closed.get(&task.id) {
+            violations.push(format!(
+                "`plan/notes/{}.md` closes task {} at `{hash}`, but the backlog still marks it in progress",
+                task.id, task.id
+            ));
         }
     }
     for stream in streams.iter() {
@@ -120,15 +175,36 @@ fn note_violations(streams: &Streams, sessions: &[(String, String)], tasks: &[Ta
         }
         let path = stream.note_path();
         let note = sessions.iter().find(|(note, _)| *note == path).map(|(_, text)| text.as_str());
-        match (doing.first(), note) {
-            (Some(task), Some(note)) => {
-                match session_field(note, "task") {
-                    Some(found) if found == task.id => {}
-                    Some(found) => violations.push(format!(
-                        "`{path}` is about task {found}, but `{}` works the `{}` stream",
-                        task.id, stream.key
-                    )),
-                    None => violations.push(format!("`{path}` needs a `task: <id>` line")),
+        let note_task = note.and_then(|note| session_field(note, "task"));
+        let marker = doing.first().map(|task| task.id.clone());
+        // A note that works a task its own note closes is a fold that has not happened yet.
+        if let Some(named) = &note_task
+            && let Some(hash) = closed.get(named)
+        {
+            violations.push(format!(
+                "`{path}` works task {named}, but `plan/notes/{named}.md` closes it at `{hash}`; the stream \
+                 closed the task and the primary has not folded it in yet"
+            ));
+        }
+        if let (Some(marker), Some(named)) = (&marker, &note_task)
+            && marker != named
+        {
+            violations.push(format!(
+                "`{path}` is about task {named}, but `{marker}` is the `{}` stream's `[~]` task",
+                stream.key
+            ));
+        }
+        // The primary's live task is the `[~]` marker `STATE: task=` names; a declared stream's may be
+        // its note alone, because its own start writes nothing of the shared backlog (ADR 0285).
+        let works = if stream.is_primary() {
+            marker
+        } else {
+            marker.or_else(|| note_task.clone().filter(|id| !closed.contains_key(id)))
+        };
+        match (works, note) {
+            (Some(_), Some(note)) => {
+                if session_field(note, "task").is_none() {
+                    violations.push(format!("`{path}` needs a `task: <id>` line"));
                 }
                 for key in ["goal", "now", "run"] {
                     if session_field(note, key).is_none() {
@@ -137,23 +213,24 @@ fn note_violations(streams: &Streams, sessions: &[(String, String)], tasks: &[Ta
                 }
             }
             (Some(task), None) => violations.push(if stream.is_primary() {
-                format!(
-                    "`STATE: state=doing` needs a `{path}`; copy `plan/SESSION.template.md` and start {} there",
-                    task.id
-                )
+                format!("`STATE: state=doing` needs a `{path}`; copy `plan/SESSION.template.md` and start {task} there")
             } else {
                 format!(
-                    "the `{}` stream works {} and needs its `{path}`; `cargo xtask task start {}` writes it",
-                    stream.key, task.id, task.id
+                    "the `{}` stream works {task} and needs its `{path}`; `cargo xtask task start {task}` writes it",
+                    stream.key
                 )
             }),
             (None, Some(_)) if stream.is_primary() => {
                 violations.push(format!("`STATE: state=idle` must not leave a `{path}` behind"))
             }
-            (None, Some(_)) => violations.push(format!(
-                "`{path}` is a session note no stream is working under; `{}` has no `[~]` task",
-                stream.key
-            )),
+            (None, Some(_)) => {
+                if !note_task.as_ref().is_some_and(|id| closed.contains_key(id)) {
+                    violations.push(format!(
+                        "`{path}` is a session note no stream is working under; `{}` has no `[~]` task",
+                        stream.key
+                    ));
+                }
+            }
             (None, None) => {}
         }
     }
@@ -172,11 +249,19 @@ fn note_violations(streams: &Streams, sessions: &[(String, String)], tasks: &[Ta
 /// `state=` and `task=` are the primary stream's: its task in progress, or the head of its work
 /// order. A stream beside it keeps its `[~]` and its note, and neither moves the state line — which
 /// is what lets several checkouts work one backlog without several writers of one line.
-fn primary_violations(streams: &Streams, tasks: &[Task], state: &crate::State) -> Vec<String> {
+fn primary_violations(
+    streams: &Streams,
+    sessions: &[(String, String)],
+    tasks: &[Task],
+    state: &crate::State,
+    closed: &BTreeMap<String, String>,
+) -> Vec<String> {
     let mut violations = Vec::new();
     let primary = streams.primary();
-    let live = live_task(streams, tasks, primary);
-    let head = first_unfinished(streams, tasks);
+    let note_path = primary.note_path();
+    let session = sessions.iter().find(|(path, _)| *path == note_path).map(|(_, text)| parse_session(text));
+    let live = live_task(streams, tasks, primary, &session, closed);
+    let head = first_unfinished(streams, tasks, closed);
 
     // An empty work order is a legal state of the plan: `task=-` says so, and it is allowed only
     // while `## Now` holds nothing unfinished of the plan's own stream. The moment one is in the
@@ -431,11 +516,12 @@ pub(crate) fn reference_violations(name: &str, text: &str) -> Vec<String> {
 /// it, not any later one. `## Bugs`, `## Next` and `## Done` are outside the work order.
 /// The first unfinished task of the plan's own stream in `## Now`, which is the task `STATE:` must
 /// name: another stream's entry sits in the same order and is not this checkout's head.
-fn first_unfinished<'a>(streams: &Streams, tasks: &'a [Task]) -> Option<&'a Task> {
+fn first_unfinished<'a>(streams: &Streams, tasks: &'a [Task], closed: &BTreeMap<String, String>) -> Option<&'a Task> {
     tasks.iter().find(|task| {
         task.section == NOW_SECTION
             && task.status != TaskStatus::Done
             && streams.owner(&task.id).key == streams.primary().key
+            && !closed.contains_key(&task.id)
     })
 }
 
@@ -783,13 +869,19 @@ mod tests {
             "{error:?}"
         );
 
-        // The other direction: a note that names no declared stream is a file nothing explains.
+        // A declared stream that started its task in its own checkout writes no marker into the shared
+        // backlog (ADR 0285), so its note alone is the state, and the gate reads the task from it.
         let idle = two_streams().replace("- `[~]` **J1**", "- `[ ]` **J1**");
-        let error = declared_plan(&idle, &[("plan/SESSION.md", NOTE), ("plan/SESSION.agent.md", AGENT_NOTE)])
-            .expect_err("a note without a `[~]` task");
+        let summary = declared_plan(&idle, &[("plan/SESSION.md", NOTE), ("plan/SESSION.agent.md", AGENT_NOTE)])
+            .expect("a stream's note is its own state");
+        let agent = summary.streams.iter().find(|stream| stream.key == "agent").expect("the agent stream");
+        assert_eq!(agent.live.as_deref(), Some("J1"), "the note names the task the stream works");
+
+        // A note and a marker that disagree are still a violation: one stream works one task.
+        let error = declared_plan(two_streams(), &[("plan/SESSION.md", NOTE), ("plan/SESSION.agent.md", NOTE)])
+            .expect_err("a note about the plan's own task beside the agent's marker");
         assert!(
-            error.iter().any(|violation| violation.contains("works the `agent` stream")
-                || violation.contains("no stream is working under")),
+            error.iter().any(|violation| violation.contains("is about task A3") && violation.contains("`[~]` task")),
             "{error:?}"
         );
 

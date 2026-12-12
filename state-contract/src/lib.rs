@@ -54,7 +54,9 @@ use std::path::Path;
 pub use cli::{Command, Config, Global};
 pub use dashboard::{DashboardOptions, dashboard, dashboard_with};
 pub use git::{Git, ProcessGit};
-pub use notes::{MAX_NOTE_LINES, note, note_path};
+pub use notes::{
+    CLOSED_TAG, MAX_NOTE_LINES, closed, closed_at, closed_in, closed_line, note, note_path, without_closed,
+};
 pub use parse::parse_backlog;
 pub use section::{Section, Style, sections, wrap};
 pub use status::{render, render_with_detail};
@@ -62,7 +64,7 @@ pub use streams::{NOTE, PRIMARY, STREAMS_PREFIX, Stream, Streams};
 pub use task::{
     Closed, RelatedNote, TaskOptions, TaskView, task, task_sections, task_view, task_view_with, task_with, touches,
 };
-pub use validate::{MAX_SESSION_LINES, MAX_STATUS_LINES, README_RULE, analyze};
+pub use validate::{MAX_SESSION_LINES, MAX_STATUS_LINES, README_RULE, analyze, analyze_with};
 
 /// What the plan files say right now.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -73,6 +75,9 @@ pub struct Summary {
     pub tasks: Vec<Task>,
     /// Every declared stream, the primary first: one row per checkout the plan knows about.
     pub streams: Vec<StreamState>,
+    /// The tasks a stream closed in its own checkout, `id` → the commit, which the primary's
+    /// `task close` folds into the backlog (ADR 0285).
+    pub closed: std::collections::BTreeMap<String, String>,
     /// The `HEAD` commit, filled in by whichever caller resolved it; `None` outside a checkout.
     pub head: Option<String>,
     /// The branch that commit is on, filled in like [`Summary::head`]; `None` when `HEAD` is detached.
@@ -251,8 +256,8 @@ pub fn check(root: &Path) -> Result<Summary, Vec<String>> {
 /// `plan/STATUS.md` names the key. A branch that neither starts with `stream/` nor is declared — the
 /// primary on `dev`, a detached `HEAD`, a plan read outside a repository — answers `None`, which
 /// leaves every rule that asks about a stream exactly as it was. The tool's version of the rule is
-/// AGENTS.md §6.2: `plan/` has one writer, and a stream checkout owns only its own session note and
-/// its research notes (P26).
+/// AGENTS.md §6.2: `plan/`'s shared files have one writer, and a stream checkout owns its own session
+/// note and research notes, and keeps its own task's state in them (P26, ADR 0285).
 pub fn stream_checkout(root: &Path, git: &dyn Git) -> Option<String> {
     let branch = git.branch()?;
     let key = branch.trim().strip_prefix("stream/")?;
@@ -306,7 +311,14 @@ pub struct PlanText<'a> {
 /// applies, with the plan files supplied instead of read.
 pub fn check_text(root: &Path, plan: &PlanText<'_>, git: &dyn Git) -> Result<Summary, Vec<String>> {
     let mut violations = Vec::new();
-    let mut summary = match analyze(plan.status, plan.backlog, plan.sessions) {
+    // A stream closes its task in the note it owns, because the backlog has one writer; the gate
+    // reads those lines as the closes they are, so the stream's own tree is consistent before the
+    // merge and the primary's `task close` is the only thing that touches the shared files.
+    let closed = match plan.notes {
+        Some(notes) => notes::closed_in(notes),
+        None => notes::closed(root),
+    };
+    let mut summary = match analyze_with(plan.status, plan.backlog, plan.sessions, &closed) {
         Ok(summary) => Some(summary),
         Err(errors) => {
             violations.extend(errors);
@@ -464,6 +476,18 @@ fn workspace_violations(
         for path in parse::missing_paths(hint, |path| root.join(path).exists()) {
             violations
                 .push(format!("backlog task {} hints at `{path}` in `files:`, but that path does not exist", task.id));
+        }
+    }
+
+    // A close a stream recorded in its note names the commit it landed at: a line whose hash is not
+    // in the repository is a note about a tree this checkout does not have.
+    for (id, hash) in &summary.closed {
+        if !hash.chars().all(|c| c.is_ascii_hexdigit()) {
+            violations.push(format!("`plan/notes/{id}.md` closes task {id} at `{hash}`, which is not a hash"));
+        } else if !git.commit_exists(hash) {
+            violations.push(format!(
+                "`plan/notes/{id}.md` closes task {id} at `{hash}`, which is not a commit in this repository"
+            ));
         }
     }
 
