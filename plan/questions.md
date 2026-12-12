@@ -192,3 +192,12 @@ this file only when a task touches the question.
   step's other operand and drops the step, because a drill cylinder is a line and never a body.
   Confirm that reading, or say what a difference over a cylinder should leave behind when a sample
   finally arrives. Default: the rule stands as it is (I4).
+
+- A Basis `2001` sweep states a section and a trajectory and no station frame: is the section swept
+  along the trajectory in its own plane, or in the plane perpendicular to the trajectory's tangent?
+  The door fragments' frames read one way and the corpus proves neither, so the 8 sweeps awaited a
+  decision before being baked (I5).
+
+- A fitting whose body is a revolution needs `Feature::Revolve` in `model` (phase F) rather than a
+  bake, because a maker has to edit that profile; the filed default baked it for a step's cutter and
+  refused it as a body's first shape. Say which lands first (I5).

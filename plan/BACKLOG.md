@@ -724,22 +724,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    the card is chrome; the section no longer draws an add menu with one item; the shot is
    looked at in both themes; cargo xtask ci is green.
   `files: crates/ui/src,crates/ui/src/machining/fasten.rs,crates/ui/src/machining/mod.rs,crates/ui/src/panel_card.rs,app/src/main.rs,xtask/src/ui_rules.rs,crates/text/src/messages.rs`
-- `[ ]` **I5** a hardware document's constructive bodies become our objects: extrusion, revolution, sweep and boolean
-  Why: A `.f3d` model is a constructive tree, not a mesh: 2004 extrusions of a contour (a
-   negative thickness is the other side of the plane), 2002 revolutions, 2001 sweeps and 1004
-   union or difference, with the drill cylinders of I4. Our `model::Object` carries
-   `Feature::Extrude` and boolean steps but no revolve or sweep, so this task starts with one
-   decision: add the missing features to `model`, or bake those leaves to meshes.
-  Shape: Walk the CSG tree into one object per root — a `Path` plus `Extrude` for a 2004, a
-   boolean step per 1004 with its operand as a `ToolBody`, the leaf's material on the object,
-   the sign of the thickness, the placements. A 2002 or 2001 leaf becomes a mesh (or a new
-   feature, per the owner's answer filed in plan/questions.md) and says so in the report; an
-   unknown `CSGType` and an operand count other than two are refusals.
-  Done: A synthetic `.f3d` with a profile and a difference lands as one object with the
-   expected features, material and placement; a negative thickness extrudes the other side; a
-   2002 leaf is imported as a mesh and reported as baked; an unknown `CSGType` is a readable
-   error; `cargo xtask ci` is green.
-  `files: crates/model/src/object.rs,crates/import/src/lib.rs,docs/research/fr3d`
 - `[ ]` **I6** banding and machining become panel operations
   Why: The parametric layer of a panel is why a Basis scene is worth importing: `Butts` give
    one band per contour segment (material, thickness, width, allowance, overhang), `Cuts` give
@@ -777,6 +761,23 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/catalog/src/import.rs,crates/catalog/src/catalogue.rs,crates/catalog/src/overlay.rs,docs/research/fr3d`
 
 ## Done
+
+- `[x]` **I5** a hardware document's constructive bodies become our objects: extrusion, revolution, sweep and boolean
+  Why: A `.f3d` model is a constructive tree, not a mesh: 2004 extrusions of a contour (a
+   negative thickness is the other side of the plane), 2002 revolutions, 2001 sweeps and 1004
+   union or difference, with the drill cylinders of I4. Our `model::Object` carries
+   `Feature::Extrude` and boolean steps but no revolve or sweep, so this task starts with one
+   decision: add the missing features to `model`, or bake those leaves to meshes.
+  Shape: Walk the CSG tree into one object per root — a `Path` plus `Extrude` for a 2004, a
+   boolean step per 1004 with its operand as a `ToolBody`, the leaf's material on the object,
+   the sign of the thickness, the placements. A 2002 or 2001 leaf becomes a mesh (or a new
+   feature, per the owner's answer filed in plan/questions.md) and says so in the report; an
+   unknown `CSGType` and an operand count other than two are refusals.
+  Done: A synthetic `.f3d` with a profile and a difference lands as one object with the
+   expected features, material and placement; a negative thickness extrudes the other side; a
+   2002 leaf is imported as a mesh and reported as baked; an unknown `CSGType` is a readable
+   error; `cargo xtask ci` is green.
+  `files: crates/model/src/object.rs,crates/import/src/lib.rs,docs/research/fr3d` — `65b898c`
 
 - `[x]` **U150** the panel card puts banding and fasteners above the shape, and the end trims inside it
   Why: The owner, 2026-12-11: the panel card's sections are in the wrong order. Edge banding

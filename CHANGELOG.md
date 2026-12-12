@@ -41,6 +41,13 @@ already says what happened; history before this file is `git log --oneline`.
   instead of refusing the file. A hole's own pattern of drill points is counted, never drilled,
   because the file states no basis for the plane it lies in (I4).
 
+- A Basis hardware document now brings its solid bodies in: a fitting arrives as the profile the
+  file sweeps by its own thickness — on the side the file's signed number names — with the boolean
+  steps it already froze, each cutter the shape the file wrote and no second object beside it. A
+  revolution arrives as the surface its profile turns, a profile that is several pieces apart and a
+  body that begins with a revolution are named in the log instead of being guessed at, and a
+  difference that subtracts a drill cylinder keeps its other operand (I5, ADR 0291).
+
 - A K3-Mebel 8.0 project now imports: its two-byte strings read as text, its geometry frames from the
   arrays each record states, and a wardrobe arrives as its product, its 35 boards with the element
   list's names, and the parts the file draws from parameters. The same reader takes a 7.4, a 7.6 and

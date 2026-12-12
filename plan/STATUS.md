@@ -1,6 +1,6 @@
 # Status
 
-STATE: milestone=M7 phase=T task=- state=idle base=2b3cd92 updated=2026-12-12
+STATE: milestone=M7 phase=T task=- state=idle base=e68cc25 updated=2026-12-12
 STREAMS: agent=J catalog=O prototypes=Q render=Y,L import=I
 
 Read this file first; the two commands print the state and one task, `AGENTS.md` §1.1 orders a broken plan.
@@ -35,23 +35,22 @@ thickness outside every package (O36). A frame is one part (G5). A milling cuts 
 the cutter a record names, leaving that radius at every corner, and a record whose tool left the
 park says so on the panel (O12). A panel's card reads what is cut out apart from what is screwed in:
 a line of fasteners names the end it runs on, and a catalogue record is inserted by pointing at the
-face it hangs on (O14). The tools have a section of their own and a drill answers its diameter, its
-cutting length and its point angle (O37); a hole is drilled by two clicks and the segment's card
-names both bores and the panels the axis crosses (K10, ADR 0272). A fastener drills through the line
-in its own model: the placed instance composes the part document's segment into the scene, and the
-placement's switch turns the drilling off without deleting the line, which the instance card lists
-either way (O39, ADR 0272). A selection of thousands costs the frame its own size and not the
-document's: 7 868 selected nodes cost 10 ms where they cost 745 (K19, `docs/performance.md` §1.2). A
-turned body transforms in its own frame: the axes picker, `Shift+Q` and the node menu's two rows
-switch the free move and the free turn between the world's axes and the piece's own, the workspace
-remembers the choice, and the object move and turn keep the world's axes their rule answers in
-(U152, ADR 0280). The Basis-Mebelshchik import's first reader frames all 6 883 of the owner's
-models, and a document is imported by the content it holds rather than the type it states (I2). A
-Basis drilling arrives as a line, never a body: a fitting's hole lands in the frame of the instance
-that places it, a difference over a drill cylinder keeps its other operand, a pattern's circles are
-counted, and a file's line is not measured against a board (I4). A stream's checkout starts and
-closes its own task in the two files it owns, and the primary folds its marker into the backlog
-after the merge (P34, ADR 0285).
+face it hangs on (O14). The tools have a section of their own and a drill answers its diameter,
+cutting length and point angle (O37); a hole is drilled by two clicks and the segment's card names
+both bores and the panels the axis crosses (K10, ADR 0272). A fastener drills through the line in
+its own model: the placed instance composes the part document's segment into the scene, and the
+placement's switch turns the drilling off without deleting the line (O39, ADR 0272). A selection of
+thousands costs the frame its own size and not the document's: 7 868 selected nodes cost 10 ms where
+they cost 745 (K19, `docs/performance.md` §1.2). A turned body transforms in its own frame: the axes
+picker, `Shift+Q` and the node menu's two rows switch the free move and the free turn between the
+world's axes and the piece's own, the workspace remembers the choice, and the object move and turn
+keep the world's axes their rule answers in (U152, ADR 0280). The Basis-Mebelshchik import frames
+all 6 883 of the owner's models and imports a document by its content rather than the type it states
+(I2); a drilling arrives as a line, never a body (I4), and a hardware document's constructive bodies
+arrive as objects — an extrusion on the side its sign names, each step with its cutter frozen, a
+revolution as the surface its profile turns (I5, ADR 0291). A stream's checkout starts and closes
+its own task in the two files it owns, and the primary folds its marker into the backlog after the
+merge (P34, ADR 0285).
 
 ## Next
 

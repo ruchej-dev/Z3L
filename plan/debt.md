@@ -766,12 +766,30 @@ module size, layer arrows and duplicated knowledge, `[plan]` the plan tool and i
   24 holes in the wrong place, so a pattern is counted and named and only the hole's own line lands;
   a maker who wants the 24 points of a slide imported has to name the basis (I4).
 
-- `[import]` The 472 holes of a `.f3d` document's components wait for I5: a hardware document's body
-  is its CSG tree, so a component's holes come with the component that owns them, and the import
-  counts them and names the file until that body exists (I4).
+- `[import]` The 472 holes of a `.f3d` document's components wait for a task that ties a component's
+  holes to its body: the body of a `.f3d` already imports, but the document holds no instance that
+  would set the component's frame in the world, so the import counts them and names the file (I4).
 
 - `[plan]` The primary's `task close` for a task of a declared stream says "the work order is
   empty" when it folds it: the message prints `next`, and `next` is `None` by design for a task
   that is not the plan's own (the close leaves `STATE:` and `## Next` alone). Observed closing I4
   at `a57555b` with U158 still the head of `## Now`. Wants the sentence to say which order it left
   alone, and a test that a stream's fold prints it (I4).
+
+- `[import]` A Basis `2001` sweep is counted, not baked: the file states no station frame for its
+  section — on `Дверь R-1` the section's own box (x −19…0, y 557…577.5) and the trajectory's corner
+  (282.06, 555.56) agree in neither of the two candidate readings, 20 mm apart — so the 8 sweeps of
+  the corpus stay in the report and the door frames' members are missing (I5).
+
+- `[import]` A `.f3d` body whose profile is several disjoint pieces is not imported: one extrusion in
+  the corpus states three rings that share no area (`Двойной_держатель_для_навески_SCARPI_4.f3d`,
+  `#131`), and this document's body is one ring with holes, so the fitting is named rather than
+  stored without two of its solids (I5).
+
+- `[import]` A constructive body that would begin with a revolution is not imported: `Constrictive`
+  begins with an extrusion, and no command evaluates boolean steps onto a baked base, so the trees of
+  `Конфирмат` and `Полкодержатель_П_образный` are named. `Feature::Revolve` or a second command is a
+  task of its own (I5).
+
+- `[import]` `object.constructive.create` has no surface of its own: a file operation is the shell's,
+  so the command is reachable through the API alone, as `object.mesh.create` is (I5, ADR 0291).
