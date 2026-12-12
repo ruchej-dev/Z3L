@@ -952,6 +952,19 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Done
 
+- `[x]` **T19** the pan, the turn and the band are drawings and no letters
+  Why: The owner, 2026-12-12: our hand is an ugly drawing and he wants the sample's; the free
+   turn's ring with a head reads as nothing in particular and he wants the two-arc arrow of
+   every 3D editor; and the band's cells must not print letters beside their glyphs.
+  Shape: hand.svg takes the sample's open hand, solid in the view ink at 38 % coverage;
+   rotate.svg becomes two arcs with a head at each end and a pivoted diamond at the centre, and
+   object-rotate.svg the same ring around the body; TransformMode::cell draws the glyph alone,
+   the key moving into the hover and the accessible name.
+  Done: The three files pass the icon tests on footprint, coverage and ink; the band draws five
+   glyphs and no letter, and a cell still answers to the name that carries its key; the
+   interface shots are looked at; cargo xtask ci is green.
+  `files: assets/icons/view/hand.svg,assets/icons/transform/rotate.svg,assets/icons/transform/object-rotate.svg,crates/ui/src/transform.rs,app/src/frame_tests.rs,docs/decisions` — `2b4b168`
+
 - `[x]` **T18** the two measured object tools wear the sample's marks
   Why: The owner, 2026-12-12: two icon samples to follow. The band's measured pair drew the
    body beside a single arrow and a small ring; the sample draws the body with the four-way
