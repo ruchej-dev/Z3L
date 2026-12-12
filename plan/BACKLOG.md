@@ -876,25 +876,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    the English the matching word); the fasteners list still draws and its actions still
    dispatch; the offscreen shot is looked at in both themes; cargo xtask ci is green.
   `files: crates/ui/src/panel_card.rs,crates/text/src/messages.rs`
-- `[ ]` **I3** a Basis scene becomes our document: panels, meshes and placements
-  Why: A `.b3d` is the closest thing to our document: a tree of blocks, 4002 panels with a
-   contour, a thickness, a material and edge banding, and 3001 instances of components whose
-   multi-material meshes sit in `TriData`. The owner's first stage is exactly this conversion —
-   3D bodies and parametric data into our own panels and primitives — and none of it is built.
-  Shape: The tree (Obj/Objs, Trans composed parent ∘ local); a 4002 into `model::Panel` (the
-   rings of lines, arcs and circles into the outline with its holes, the solid 0..Thick, the
-   origin moved to the outline's minimum corner with the translation compensated, Mat as
-   name\rcode); a 3001 into one mesh object per `TriData` part, each part's material carried; a
-   1005 into a container; 1001, 9000, 8001, 8002 and 8100 skipped and counted; the whole scene
-   one undo entry, the way import_project does it for `.k3`. A `Bent` panel is refused with a
-   sentence, never flattened. Materials are matched by name, the record's thickness coming from
-   the panel.
-  Done: A synthetic scene with a block, a panel with a round hole and a banded edge, and an
-   instance of a two-material mesh lands as one container with the panel, the hole ring, the
-   band and both mesh parts, in one undo entry; a bent panel is refused naming its object; the
-   skipped kinds are counted and reported; `cargo xtask ci` is green. (The owner's `шкаф.b3d` —
-   11 panels, 32 instances — is measured by the research script and checked by hand.)
-  `files: crates/import/src/lib.rs,app/src/document.rs,crates/model/src/panel/mod.rs,docs/research/fr3d`
 - `[ ]` **I4** a Basis drilling is imported as a line, and a drill cylinder never becomes a body
   Why: The owner's ruling of 2026-12-12: a drilling is imported as a drilling line, and a
    cylinder that denotes a drilling is never imported as a body. Measured in I1: a component's
@@ -970,6 +951,26 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/catalog/src/import.rs,crates/catalog/src/catalogue.rs,crates/catalog/src/overlay.rs,docs/research/fr3d`
 
 ## Done
+
+- `[x]` **I3** a Basis scene becomes our document: panels, meshes and placements
+  Why: A `.b3d` is the closest thing to our document: a tree of blocks, 4002 panels with a
+   contour, a thickness, a material and edge banding, and 3001 instances of components whose
+   multi-material meshes sit in `TriData`. The owner's first stage is exactly this conversion —
+   3D bodies and parametric data into our own panels and primitives — and none of it is built.
+  Shape: The tree (Obj/Objs, Trans composed parent ∘ local); a 4002 into `model::Panel` (the
+   rings of lines, arcs and circles into the outline with its holes, the solid 0..Thick, the
+   origin moved to the outline's minimum corner with the translation compensated, Mat as
+   name\rcode); a 3001 into one mesh object per `TriData` part, each part's material carried; a
+   1005 into a container; 1001, 9000, 8001, 8002 and 8100 skipped and counted; the whole scene
+   one undo entry, the way import_project does it for `.k3`. A `Bent` panel is refused with a
+   sentence, never flattened. Materials are matched by name, the record's thickness coming from
+   the panel.
+  Done: A synthetic scene with a block, a panel with a round hole and a banded edge, and an
+   instance of a two-material mesh lands as one container with the panel, the hole ring, the
+   band and both mesh parts, in one undo entry; a bent panel is refused naming its object; the
+   skipped kinds are counted and reported; `cargo xtask ci` is green. (The owner's `шкаф.b3d` —
+   11 panels, 32 instances — is measured by the research script and checked by hand.)
+  `files: crates/import/src/lib.rs,app/src/document.rs,crates/model/src/panel/mod.rs,docs/research/fr3d` — `5d8127f`
 
 - `[x]` **U155** the scene's shading is one cell with a menu instead of five cells
   Why: The owner, 2026-12-11: the scene's shading is five touching cells in the bottom bar —
