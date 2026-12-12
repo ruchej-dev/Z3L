@@ -1089,6 +1089,12 @@ mod tests {
             world.z
         );
 
+        // The fixture's triangle ends in a `u32` of edge flags and not in a float, so a reader that
+        // took the last four bytes for a number would move the next part's corners by one word.
+        let PlannedKind::Body { mesh, .. } = &nodes[2].kind else { panic!("a part is a body") };
+        assert_eq!(mesh.positions().len(), 3, "one triangle");
+        assert_eq!(mesh.positions()[1], [mm(10), mm(0), mm(0)], "the corners are where the part wrote them");
+
         for (index, part) in [("сталь", "S-6012"), ("пластик", "")].iter().enumerate() {
             let node = nodes.get(2 + index).expect("a part of the fitting");
             let PlannedKind::Body { material, .. } = &node.kind else { panic!("a part is a body") };

@@ -6,7 +6,8 @@
 //! marker stands, so the tree is framed as it is read and the marker is only a boundary at the start
 //! of a field, never inside a payload. A compressed body is a zlib stream that runs to the end of the
 //! file, and some documents leave a fixed tail after it, which this reader keeps and reports rather
-//! than drops (measured: 64 bytes, in fourteen of the 57 samples).
+//! than drops (measured: 64 bytes, in fourteen of the 57 samples; a third-party reader of the same
+//! files trims exactly 64 bytes from every compressed block, which is what the tail is).
 
 use flate2::{Decompress, FlushDecompress, Status};
 

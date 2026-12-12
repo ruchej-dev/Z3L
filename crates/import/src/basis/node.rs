@@ -234,10 +234,12 @@ fn field(reader: &mut Reader<'_>, names: &[String], depth: usize, budget: &mut u
     let id = reader.u32("a field's name id")?;
     let count = reader.u32("a field's child count")?;
     let kind = reader.u8("a field's type")?;
-    // A field names itself by its id; one whose id is outside the dictionary keeps the number, which
-    // is what the program does under `Undo`, where it stores old objects under names the live
-    // dictionary has dropped (measured: 421 such fields in one scene, every one of them inside the
-    // undo history). The name is not guessed: it says which entry the file pointed at.
+    // A field names itself by its id, and two kinds of id are not names. `−1` (`0xFFFFFFFF`) marks an
+    // array element — measured 3 003 of them, under `Elements`, `Objects`, `Materials`, `Operations`,
+    // `Opers`, `ClipPlanes` and `IgnoredErrors` — and an id outside the dictionary is what the
+    // program writes under `Undo`, where old objects stand under names the live dictionary has
+    // dropped (measured: 421 such fields in one scene, every one of them inside the undo history).
+    // Neither is guessed: the name says which entry the file pointed at.
     let name = names.get(usize::try_from(id).unwrap_or(usize::MAX)).cloned().unwrap_or_else(|| format!("#{id}"));
     let block = reader.block();
 

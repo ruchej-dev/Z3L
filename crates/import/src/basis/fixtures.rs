@@ -190,7 +190,10 @@ pub(crate) fn tridata(parts: &[MeshPart]) -> Vec<u8> {
         }
         out.push(0);
         out.extend_from_slice(&1u32.to_le_bytes());
-        let mut triangle = [0.0f32; 28];
+        // Twenty-seven floats — positions, vertex normals, a face normal and three UV pairs — and the
+        // `u32` of edge flags that follows them. The flags are a mask and not a number, so the fixture
+        // writes a mask: a reader that took them for a float would read a subnormal.
+        let mut triangle = [0.0f32; 27];
         for (corner, point) in corners.iter().enumerate() {
             for (axis, value) in point.iter().enumerate() {
                 if let Some(slot) = triangle.get_mut(corner.saturating_mul(3).saturating_add(axis)) {
@@ -201,6 +204,7 @@ pub(crate) fn tridata(parts: &[MeshPart]) -> Vec<u8> {
         for value in triangle {
             out.extend_from_slice(&value.to_le_bytes());
         }
+        out.extend_from_slice(&3u32.to_le_bytes());
     }
     out
 }

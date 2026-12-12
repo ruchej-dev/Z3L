@@ -7,11 +7,13 @@
 //! Two things are deliberately not interpreted. The **matrix** is kept as the fact that the part
 //! stated one: measured on 1 545 documents, every part in the live tree states the identity, and I1
 //! ruled out baking one (a 0.001 scale over vertices that already read as millimetres), so a part that
-//! states another is drawn at its own coordinates and reported. The **flag** and the last float of a
-//! triangle are unproven and are not read at all.
+//! states another is drawn at its own coordinates and reported. The **triangle's edge flags** are read
+//! and dropped: a mesh in this document has no marks on its edges, and the `Edges` blob states them in
+//! a fuller form that this reader does not read either.
 //!
-//! A triangle is 112 bytes: three positions, three vertex normals, a face normal, three UV pairs and
-//! one float whose meaning is unknown. Only the nine position floats become geometry.
+//! A triangle is 112 bytes: nine floats of positions, nine of vertex normals, three of the face normal,
+//! six of UV pairs, and a `u32` whose value is the flags of its three edges. Only the nine position
+//! floats become geometry.
 
 use model::Mesh;
 use units::Length;
@@ -26,11 +28,15 @@ use crate::error::ImportError;
 /// a fitting and not a document.
 pub(crate) const MAX_PARTS: usize = 4_096;
 
-/// The bytes one triangle takes: twenty-eight thirty-two-bit floats.
-const TRIANGLE: usize = 112;
+/// The floats one triangle states: three positions, three vertex normals, a face normal and three UV
+/// pairs.
+const TRIANGLE_FLOATS: usize = 27;
 
-/// The floats a triangle states in all.
-const TRIANGLE_FLOATS: usize = 28;
+/// The bytes one triangle's edge flags take, after its floats.
+const TRIANGLE_FLAGS: usize = 4;
+
+/// The bytes one triangle takes.
+const TRIANGLE: usize = TRIANGLE_FLOATS * 4 + TRIANGLE_FLAGS;
 
 /// One part of a mesh: its material, whether it stated a matrix, and its triangles.
 #[derive(Clone, Debug)]
@@ -117,13 +123,20 @@ pub(crate) fn parts(bytes: &[u8], block: usize) -> Result<Vec<Part>, ImportError
     Ok(out)
 }
 
-/// The twenty-eight floats of one triangle.
+/// The twenty-seven floats of one triangle, and the flag word that follows it.
+///
+/// The flags mark a triangle's edges for the program's own display and are no number: measured on
+/// 231 087 triangles of 87 blobs, the word is 0 … 7 and never a plausible float, which is what a
+/// third-party reader of the same files calls it too. This reader consumes the four bytes so the next
+/// triangle starts where it should, and keeps nothing from them.
 fn read_floats(reader: &mut Reader<'_>) -> Result<[f32; TRIANGLE_FLOATS], ImportError> {
     let bytes = reader.take(TRIANGLE, "a mesh triangle")?;
+    let (floats, flags) = bytes.split_at(TRIANGLE_FLOATS * 4);
     let mut out = [0.0f32; TRIANGLE_FLOATS];
-    for (slot, chunk) in out.iter_mut().zip(bytes.as_chunks::<4>().0) {
+    for (slot, chunk) in out.iter_mut().zip(floats.as_chunks::<4>().0) {
         *slot = f32::from_le_bytes(*chunk);
     }
+    let _edge_flags = flags.as_chunks::<4>().0.first().copied().map(u32::from_le_bytes).unwrap_or_default();
     Ok(out)
 }
 
