@@ -7,12 +7,16 @@
 //! document data. The shell owns the cameras, the gizmos and the drawing tools, so the cluster only
 //! reports the actions it cannot perform itself — the window's transform mode, framing, the
 //! projection toggle, the layout choice, the display style, which belongs to the active leaf, and
-//! the axes the free handles follow (U152, U153). Its own settings and the armed navigation mode are
-//! view state on [`ViewCluster`].
+//! the axes the free handles follow (U152, U153). The style is one cell that names the value it holds
+//! and opens the list of the others, because a fill is one setting and not five tools standing side
+//! by side (U155, ADR 0282). Its own settings, its open lists and the armed navigation mode are view
+//! state on [`ViewCluster`].
 
 use eframe::egui;
+use egui::{Popup, PopupCloseBehavior, RectAlign};
 use scene::Projection;
-use ui::display::{OpeningView, ShadingStyle, shading_caption, shading_icon, shading_label};
+use ui::display::{OpeningView, ShadingStyle, shading_caption, shading_icon, shading_label, shading_message};
+use ui::menu::{self, Mark};
 use ui::{Orientation, TransformMode, icons, theme};
 
 use crate::view_layout::{LayoutKind, MAX_LEAVES};
@@ -87,16 +91,40 @@ pub(crate) struct ViewCluster {
     pub(crate) settings_open: bool,
     /// Whether the split-view choices are open.
     pub(crate) layout_open: bool,
+    /// Whether the list of display styles is open (U155).
+    pub(crate) style_open: bool,
     /// Whether the corner draws the on-screen display: the angles, the projection, the frame rate
     /// and the scene's cost (U42, U106).
     pub(crate) show_osd: bool,
     /// Whether the corner orientation widget draws at all (U73).
     pub(crate) show_widget: bool,
+    /// The rectangle the open popover covered on the frame it last drew, or an empty rect.
+    ///
+    /// The shell dismisses a popover a press lands outside of, and keeps that press from picking, so
+    /// a person who clicks away from the five styles does not also select the cabinet behind them
+    /// (U155). A frame that draws no popover leaves an empty rect, so a stale one is never trusted:
+    /// an empty rectangle contains no point.
+    popup_rect: egui::Rect,
+    /// The rectangle the cluster's own frame covered on the frame it last drew.
+    ///
+    /// A press on the cluster is the cluster's own cell and not the dismissal the shell reads from
+    /// [`Self::popup_rect`]: pressing the style's cell closes its list, and the release that follows
+    /// must not open it again.
+    pub(crate) rect: egui::Rect,
 }
 
 impl Default for ViewCluster {
     fn default() -> Self {
-        Self { navigation: None, settings_open: false, layout_open: false, show_osd: false, show_widget: true }
+        Self {
+            navigation: None,
+            settings_open: false,
+            layout_open: false,
+            style_open: false,
+            show_osd: false,
+            show_widget: true,
+            popup_rect: egui::Rect::NOTHING,
+            rect: egui::Rect::NOTHING,
+        }
     }
 }
 
@@ -109,6 +137,18 @@ impl ViewCluster {
     /// Whether the corner orientation widget draws at all.
     pub(crate) fn widget_visible(&self) -> bool {
         self.show_widget
+    }
+
+    /// The rectangle of the open popover, when one is drawn; `None` while the cluster draws none.
+    pub(crate) fn popup_rect(&self) -> Option<egui::Rect> {
+        (self.popup_rect != egui::Rect::NOTHING).then_some(self.popup_rect)
+    }
+
+    /// Closes whichever popover the cluster has open; a press outside it is what calls this.
+    pub(crate) fn close_popup(&mut self) {
+        self.style_open = false;
+        self.layout_open = false;
+        self.settings_open = false;
     }
 }
 
@@ -129,7 +169,7 @@ pub(crate) struct ClusterView {
     pub(crate) maximized: bool,
     /// The preset the target view is in, if it has not been orbited since.
     pub(crate) preset: Option<OpeningView>,
-    /// The display style of the target view; the style buttons draw it pressed.
+    /// The display style of the target view; the cell shows it and its list ticks it.
     pub(crate) style: ShadingStyle,
     /// The axes the free handles follow, when the picker reaches the armed gesture (U152).
     ///
@@ -261,8 +301,15 @@ pub(crate) fn show(
                             action = Some(ClusterAction::Home);
                         }
                         theme::divider(ui);
-                        if let Some(style) = style_buttons(ui, view.style, ui::language(ui.ctx())) {
-                            action = Some(ClusterAction::SetStyle(style));
+                        // The style is one value, so it is one cell that says which one is in force
+                        // and opens the list of the others: a press never changes the shading by
+                        // accident the way a press on the neighbour of a filled cell did (U155).
+                        let open = state.style_open;
+                        let cell = style_cell(ui, view.style, open, ui::language(ui.ctx()));
+                        if cell.clicked() {
+                            state.style_open = !open;
+                            state.layout_open = false;
+                            state.settings_open = false;
                         }
                         theme::divider(ui);
                         let open = state.layout_open;
@@ -278,6 +325,7 @@ pub(crate) fn show(
                         {
                             state.layout_open = !state.layout_open;
                             state.settings_open = false;
+                            state.style_open = false;
                         }
                         // A single view already fills the workspace, so there is nothing to expand: the
                         // button is drawn disabled instead of entering a mode it cannot leave.
@@ -311,26 +359,46 @@ pub(crate) fn show(
                         {
                             state.settings_open = !state.settings_open;
                             state.layout_open = false;
+                            state.style_open = false;
                         }
                     });
                 });
             });
         });
     let rect = response.response.rect;
+    state.rect = rect;
 
+    state.popup_rect = egui::Rect::NOTHING;
+    if state.style_open {
+        if ui.ctx().input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+            state.style_open = false;
+        } else {
+            let (asked, drawn) = style_popover(ui, &response.response, view.style, &mut state.style_open, opacity);
+            state.popup_rect = drawn;
+            if let Some(style) = asked {
+                action = Some(ClusterAction::SetStyle(style));
+            }
+        }
+    }
     if state.layout_open {
         if ui.ctx().input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
             state.layout_open = false;
-        } else if let Some(asked) = layout_popover(ui, viewport, rect, view, opacity) {
-            state.layout_open = false;
-            action = Some(asked);
+        } else {
+            let (asked, drawn) = layout_popover(ui, viewport, rect, view, opacity);
+            state.popup_rect = drawn;
+            if let Some(asked) = asked {
+                state.layout_open = false;
+                action = Some(asked);
+            }
         }
     }
     if state.settings_open {
         if ui.ctx().input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
             state.settings_open = false;
-        } else if let Some(asked) = settings_popover(ui, viewport, rect, state, view, opacity) {
-            action = Some(asked);
+        } else {
+            let (asked, drawn) = settings_popover(ui, viewport, rect, state, view, opacity);
+            state.popup_rect = drawn;
+            action = action.or(asked);
         }
     }
     action
@@ -426,41 +494,72 @@ const fn navigation_caption(mode: NavigationMode) -> text::Message {
     }
 }
 
-/// The five display styles as one band: states of one value are one control, not five switches.
+/// The view's display style as one cell: the style in force, its glyph, its short word and a caret.
 ///
-/// The cells touch with no gap inside one tinted frame, and the view's own style draws pressed,
-/// exactly as the transform band draws the window's mode (ADR 0113). The band names itself once,
-/// because five glyphs alone read as five unrelated switches: the group's accessible name and its
-/// hover line say it is this view's shading (U118).
-fn style_buttons(ui: &mut egui::Ui, current: ShadingStyle, lang: text::Lang) -> Option<ShadingStyle> {
-    let band = egui::Frame::new()
-        .fill(theme::control(ui))
+/// A fill is one setting with a chosen value, not five tools standing beside each other, so the cell
+/// says which one is in force and a press opens the list rather than changing the shading the way the
+/// neighbour of a filled cell did (U155, ADR 0282). The tooltip and the accessible name are the
+/// style's full name, so a screen reader reads the value and not a glyph.
+fn style_cell(ui: &mut egui::Ui, current: ShadingStyle, open: bool, lang: text::Lang) -> egui::Response {
+    icons::menu_cell(
+        ui,
+        shading_icon(current),
+        shading_caption(current, lang),
+        shading_label(current, lang),
+        true,
+        open,
+    )
+}
+
+/// The five styles in a list above the cluster, the one in force ticked.
+///
+/// The list is drawn by [`menu::show`], the same rows the node menus use, so a tick in the margin and
+/// the row's whole width as the press target read the same here as everywhere else; each row pairs
+/// the style's own glyph with its full name, because the cell's face is the short one and the glyph is
+/// how a maker learns what each style looks like. The popup owns Escape and the press outside it, and
+/// `open` is written back so the cluster never claims a list it is not drawing.
+fn style_popover(
+    ui: &mut egui::Ui,
+    anchor: &egui::Response,
+    current: ShadingStyle,
+    open: &mut bool,
+    opacity: u32,
+) -> (Option<ShadingStyle>, egui::Rect) {
+    let rows: Vec<menu::Row> = ShadingStyle::ALL
+        .iter()
+        .map(|style| {
+            menu::Row::new(shading_message(*style))
+                .with_icon(shading_icon(*style))
+                .marked(Mark::Chosen(*style == current))
+        })
+        .collect();
+    let width = menu::natural_width(ui, &rows);
+    let mut chosen = None;
+    let display = Popup::from_response(anchor)
+        .id(egui::Id::unique("view_cluster_style"))
+        .open_bool(open)
+        .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
+        .align(RectAlign::TOP)
+        .gap(theme::STEP)
+        .width(width)
+        .frame(popover_frame(ui, opacity))
+        .show(|ui| {
+            chosen = menu::show(ui, width, &rows).and_then(|index| ShadingStyle::ALL.get(index).copied());
+        });
+    if chosen.is_some() {
+        *open = false;
+    }
+    let drawn = display.map_or(egui::Rect::NOTHING, |drawn| drawn.response.rect);
+    (chosen, drawn)
+}
+
+/// The frame every popover of the cluster draws: the cluster's own fill, a hairline and its corner.
+fn popover_frame(ui: &egui::Ui, opacity: u32) -> egui::Frame {
+    egui::Frame::new()
+        .fill(cluster_fill(ui, opacity))
+        .stroke(egui::Stroke::new(1.0, theme::line(ui)))
         .corner_radius(egui::CornerRadius::same(theme::RADIUS))
-        .inner_margin(egui::Margin::symmetric(1, 0));
-    let mut asked = None;
-    let response = band.show(ui, |ui| {
-        // Touching cells are what makes one band out of five states; the row's own gap stays.
-        ui.spacing_mut().item_spacing.x = 0.0;
-        for style in ShadingStyle::ALL {
-            let on = current == style;
-            if icons::tool_button_labelled(
-                ui,
-                shading_icon(style),
-                shading_caption(style, lang),
-                shading_label(style, lang),
-                true,
-                on,
-            )
-            .clicked()
-            {
-                asked = Some(style);
-            }
-        }
-    });
-    let name = text::Message::ShadingGroup.text(lang);
-    response.response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Group, ui.is_enabled(), name));
-    response.response.on_hover_text(text::Message::ShadingGroupHint.text(lang));
-    asked
+        .inner_margin(egui::Margin::symmetric(6, 6))
 }
 
 /// The split-view choices above the cluster: one view, two vertical, two horizontal and four.
@@ -474,21 +573,16 @@ fn layout_popover(
     cluster: egui::Rect,
     view: ClusterView,
     opacity: u32,
-) -> Option<ClusterAction> {
+) -> (Option<ClusterAction>, egui::Rect) {
     let mut action = None;
     let anchor = egui::pos2(cluster.center().x, cluster.top() - theme::STEP);
-    egui::Area::new(egui::Id::unique("view_cluster_layout"))
+    let drawn = egui::Area::new(egui::Id::unique("view_cluster_layout"))
         .order(egui::Order::Middle)
         .pivot(egui::Align2::CENTER_BOTTOM)
         .fixed_pos(anchor)
         .constrain_to(viewport)
         .show(ui.ctx(), |ui| {
-            let frame = egui::Frame::new()
-                .fill(cluster_fill(ui, opacity))
-                .stroke(egui::Stroke::new(1.0, theme::line(ui)))
-                .corner_radius(egui::CornerRadius::same(theme::RADIUS))
-                .inner_margin(egui::Margin::same(10));
-            frame.show(ui, |ui| {
+            popover_frame(ui, opacity).inner_margin(egui::Margin::same(10)).show(ui, |ui| {
                 ui.set_width(220.0);
                 ui.label(egui::RichText::new(text::Message::Layout.text(ui::language(ui.ctx()))).strong());
                 for kind in LayoutKind::ALL {
@@ -514,8 +608,10 @@ fn layout_popover(
                     .color(theme::text_dim(ui)),
                 );
             });
-        });
-    action
+        })
+        .response
+        .rect;
+    (action, drawn)
 }
 
 /// The icon of a standard view: a screen plane with the direction the eye looks from.
@@ -574,21 +670,16 @@ fn settings_popover(
     state: &mut ViewCluster,
     view: ClusterView,
     opacity: u32,
-) -> Option<ClusterAction> {
+) -> (Option<ClusterAction>, egui::Rect) {
     let mut action = None;
     let anchor = egui::pos2(cluster.center().x, cluster.top() - theme::STEP);
-    egui::Area::new(egui::Id::unique("view_cluster_settings"))
+    let drawn = egui::Area::new(egui::Id::unique("view_cluster_settings"))
         .order(egui::Order::Middle)
         .pivot(egui::Align2::CENTER_BOTTOM)
         .fixed_pos(anchor)
         .constrain_to(viewport)
         .show(ui.ctx(), |ui| {
-            let frame = egui::Frame::new()
-                .fill(cluster_fill(ui, opacity))
-                .stroke(egui::Stroke::new(1.0, theme::line(ui)))
-                .corner_radius(egui::CornerRadius::same(theme::RADIUS))
-                .inner_margin(egui::Margin::same(10));
-            frame.show(ui, |ui| {
+            popover_frame(ui, opacity).inner_margin(egui::Margin::same(10)).show(ui, |ui| {
                 ui.set_width(230.0);
                 ui.label(egui::RichText::new(text::Message::DisplayHeading.text(ui::language(ui.ctx()))).strong());
                 let osd =
@@ -644,8 +735,10 @@ fn settings_popover(
                         .color(theme::text_dim(ui)),
                 );
             });
-        });
-    action
+        })
+        .response
+        .rect;
+    (action, drawn)
 }
 
 /// The icon and the hint of the projection toggle.
@@ -738,17 +831,6 @@ mod tests {
             .collect()
     }
 
-    /// The labels of the groups the frame reported to the accessibility stack.
-    fn groups(output: &egui::FullOutput) -> Vec<String> {
-        let update = output.platform_output.accesskit_update.as_ref().expect("the frame reported its tree");
-        update
-            .nodes
-            .iter()
-            .filter(|(_, node)| node.role() == egui::Role::Group)
-            .filter_map(|(_, node)| node.label().map(str::to_owned))
-            .collect()
-    }
-
     /// The rectangles a frame painted with `fill`.
     fn filled(output: &egui::FullOutput, fill: egui::Color32) -> Vec<egui::Rect> {
         fn walk(shape: &egui::Shape, fill: egui::Color32, out: &mut Vec<egui::Rect>) {
@@ -798,11 +880,35 @@ mod tests {
         out
     }
 
+    /// The rectangle the cluster's own frame filled this frame.
+    ///
+    /// The three popovers share the cluster's fill and hang above it, so the lowest filled surface is
+    /// the cluster itself.
+    fn cluster_rect(ctx: &egui::Context, output: &egui::FullOutput) -> egui::Rect {
+        let fill = theme::at_opacity(ctx.global_style().visuals.faint_bg_color, 92);
+        filled(output, fill)
+            .into_iter()
+            .max_by(|left, right| left.bottom().total_cmp(&right.bottom()))
+            .expect("the cluster draws its own frame")
+    }
+
+    /// The key event a press of `key` reports.
+    fn key(key: egui::Key) -> Vec<egui::Event> {
+        let event = |pressed: bool| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        vec![event(true), event(false)]
+    }
+
     #[test]
-    fn the_five_styles_are_one_named_band_and_the_view_draws_pressed() {
-        // U118: five glyphs in a run between two dividers read as five switches. One tinted frame,
-        // touching cells and one accessible name make them one value, answered in the style table's
-        // order with the view's own style filled (ADR 0113).
+    fn the_style_is_one_cell_that_names_the_value_in_force() {
+        // U155: five touching cells became one cell. The cell says which style the view draws with —
+        // the same glyph, the short word and the full name a person reads in the hover — and the
+        // other four styles are nowhere in the row, so the band is no longer a state band.
         let ctx = egui::Context::default();
         ui::theme::install(&ctx);
         // A test has no clock: the floating area fades in over a fraction of a second, so the fade
@@ -816,65 +922,182 @@ mod tests {
 
         let (action, output) = frame(&ctx, &mut state, view, Vec::new());
         assert!(action.is_none(), "a frame with no pointer asks for nothing");
-        let named = groups(&output);
-        assert!(
-            named.contains(&text::Message::ShadingGroup.text(text::Lang::En).to_owned()),
-            "the band carries one name, and it says what it is: {named:?}"
-        );
-
         let names: Vec<String> =
-            ShadingStyle::ALL.iter().map(|style| shading_label(*style, text::Lang::En).to_owned()).collect();
-        let reported = buttons(&output);
-        let mut cells: Vec<(&str, egui::Rect)> = reported
-            .iter()
-            .filter(|(label, _)| names.contains(label))
-            .map(|(label, rect)| (label.as_str(), *rect))
-            .collect();
-        assert_eq!(cells.len(), ShadingStyle::ALL.len(), "the band draws five cells");
-        cells.sort_by(|left, right| left.1.left().total_cmp(&right.1.left()));
-        let order: Vec<&str> = cells.iter().map(|(label, _)| *label).collect();
-        assert_eq!(
-            order,
-            names.iter().map(String::as_str).collect::<Vec<_>>(),
-            "the band runs in the style table's order"
-        );
-        for pair in cells.windows(2) {
-            assert!((pair[1].1.left() - pair[0].1.right()).abs() < 0.01, "the cells touch with no gap between them");
-        }
-        let control = ctx.global_style().visuals.widgets.inactive.bg_fill;
-        let frames: Vec<egui::Rect> = filled(&output, control)
-            .into_iter()
-            .filter(|rect| cells.iter().all(|(_, cell)| rect.contains(cell.center())))
-            .collect();
-        assert_eq!(frames.len(), 1, "the five cells sit inside one tinted frame");
-
-        // The row also draws the window's armed transform mode pressed, so the assertion counts the
-        // fills that fall on a style cell: one value, one pressed cell (U153).
-        let pressed: Vec<egui::Rect> = filled(&output, ctx.global_style().visuals.selection.bg_fill)
-            .into_iter()
-            .filter(|rect| cells.iter().any(|(_, cell)| cell.contains(rect.center())))
-            .collect();
-        assert_eq!(pressed.len(), 1, "one cell of the band draws pressed");
-        let current = ShadingStyle::ALL.iter().position(|entry| *entry == style).expect("the view's style is a style");
+            ShadingStyle::ALL.iter().map(|entry| shading_label(*entry, text::Lang::En).to_owned()).collect();
+        let cells: Vec<(String, egui::Rect)> =
+            buttons(&output).into_iter().filter(|(label, _)| names.contains(label)).collect();
+        assert_eq!(cells.len(), 1, "the row draws one style cell and not five: {cells:?}");
+        assert_eq!(cells[0].0, names[ShadingStyle::ALL.iter().position(|entry| *entry == style).expect("a style")]);
+        assert_eq!(images_in(&output, cells[0].1).len(), 1, "the cell wears the style's own glyph");
+        let texts = drawn_text(&output.shapes);
         assert!(
-            (pressed[0].center() - cells[current].1.center()).length() < 1.0,
-            "the pressed cell is the style the view draws with"
+            texts.iter().any(|text| text == shading_caption(style, text::Lang::En)),
+            "the cell prints the style's short word: {texts:?}"
         );
+        let cluster = cluster_rect(&ctx, &output);
+        assert!(cluster.contains_rect(cells[0].1), "the cell stands in the cluster, not in a list: {cluster:?}");
+        assert!(!state.style_open, "a frame with no pointer opens nothing");
+        output.drop_without_applying_deltas();
+    }
 
-        // The band answers with its own style, and only when a cell is clicked: the cells are one
-        // value, so the action carries the choice the cell names and never an index.
-        let target = cells[ShadingStyle::ALL.len() - 1].1.center();
-        let (_, moved) = frame(&ctx, &mut state, view, vec![egui::Event::PointerMoved(target)]);
-        moved.drop_without_applying_deltas();
-        let (_, down) = frame(&ctx, &mut state, view, vec![pointer(target, true)]);
-        down.drop_without_applying_deltas();
-        let (action, up) = frame(&ctx, &mut state, view, vec![pointer(target, false)]);
-        up.drop_without_applying_deltas();
+    #[test]
+    fn the_style_cell_opens_the_list_and_a_row_asks_for_that_style() {
+        // U155: the list is the shared one the node menus draw — one row per style, in the table's
+        // order, the style in force ticked — and a press on a row is the choice.
+        let ctx = egui::Context::default();
+        ui::theme::install(&ctx);
+        ui::set_language(&ctx, text::Lang::En);
+        ctx.global_style_mut(|style| style.animation_time = 0.0);
+        ctx.enable_accesskit();
+        let style = ShadingStyle::Shaded;
+        let view = ClusterView { style, ..cluster_view(LayoutKind::Single) };
+        let mut state = ViewCluster::default();
+        settle(&ctx, &mut state, view);
+        let (_, output) = frame(&ctx, &mut state, view, Vec::new());
+        let cell = buttons(&output)
+            .into_iter()
+            .find(|(label, _)| *label == shading_label(style, text::Lang::En))
+            .map(|(_, rect)| rect)
+            .expect("the cluster draws the style's cell")
+            .center();
+        output.drop_without_applying_deltas();
+
+        let mut asked = None;
+        for events in [vec![egui::Event::PointerMoved(cell)], vec![pointer(cell, true)], vec![pointer(cell, false)]] {
+            let (action, output) = frame(&ctx, &mut state, view, events);
+            asked = action.or(asked);
+            output.drop_without_applying_deltas();
+        }
+        assert!(asked.is_none(), "a press on the cell opens the list and changes no style");
+        assert!(state.style_open, "the press opened the list");
+        settle(&ctx, &mut state, view);
+
+        let (_, output) = frame(&ctx, &mut state, view, Vec::new());
+        let cluster = cluster_rect(&ctx, &output);
+        let names: Vec<String> =
+            ShadingStyle::ALL.iter().map(|entry| shading_label(*entry, text::Lang::En).to_owned()).collect();
+        let mut rows: Vec<(String, egui::Rect)> = buttons(&output)
+            .into_iter()
+            .filter(|(label, rect)| names.contains(label) && !cluster.contains_rect(*rect))
+            .collect();
+        assert_eq!(rows.len(), ShadingStyle::ALL.len(), "the list draws one row per style: {rows:?}");
+        rows.sort_by(|left, right| left.1.top().total_cmp(&right.1.top()));
         assert_eq!(
-            action,
-            Some(ClusterAction::SetStyle(ShadingStyle::Translucent)),
-            "a cell asks for the style it names"
+            rows.iter().map(|(label, _)| label.clone()).collect::<Vec<_>>(),
+            names,
+            "the list runs in the style table's order"
         );
+        // The row's mark is a tick in the column left of its words: the style in force carries one
+        // glyph beside it more than the four that are not in force.
+        for (label, rect) in &rows {
+            let marked = label == &names[ShadingStyle::ALL.iter().position(|entry| *entry == style).expect("a style")];
+            assert_eq!(
+                images_in(&output, *rect).len(),
+                if marked { 2 } else { 1 },
+                "`{label}` carries its own glyph and {} tick",
+                if marked { "the" } else { "no" }
+            );
+        }
+        let target = rows[ShadingStyle::ALL.len() - 1].1.center();
+        output.drop_without_applying_deltas();
+
+        let mut asked = None;
+        for events in [
+            vec![egui::Event::PointerMoved(target)],
+            vec![pointer(target, true)],
+            vec![pointer(target, false)],
+            Vec::new(),
+        ] {
+            let (action, output) = frame(&ctx, &mut state, view, events);
+            output.drop_without_applying_deltas();
+            asked = action.or(asked);
+            if asked.is_some() {
+                break;
+            }
+        }
+        assert_eq!(
+            asked,
+            Some(ClusterAction::SetStyle(ShadingStyle::Translucent)),
+            "a row asks for the style it names"
+        );
+        assert!(!state.style_open, "and the choice closes the list");
+    }
+
+    #[test]
+    fn escape_and_a_press_outside_close_the_style_list_and_ask_for_nothing() {
+        // U155: pressing the cell never changes the shading by accident, so every way out of the
+        // list — a choice, Escape, a press anywhere else — leaves the view drawing what it drew.
+        let ctx = egui::Context::default();
+        ui::theme::install(&ctx);
+        ui::set_language(&ctx, text::Lang::En);
+        ctx.global_style_mut(|style| style.animation_time = 0.0);
+        ctx.enable_accesskit();
+        let view = ClusterView { style: ShadingStyle::Wireframe, ..cluster_view(LayoutKind::Single) };
+        for (name, events) in [
+            ("Escape", key(egui::Key::Escape)),
+            ("a press on the scene", {
+                let away = egui::pos2(24.0, 24.0);
+                vec![egui::Event::PointerMoved(away), pointer(away, true), pointer(away, false)]
+            }),
+        ] {
+            let mut state = ViewCluster { style_open: true, ..ViewCluster::default() };
+            settle(&ctx, &mut state, view);
+            assert!(state.style_open, "{name}: the list is up before the press");
+            let mut asked = None;
+            for event in events {
+                let (action, output) = frame(&ctx, &mut state, view, vec![event]);
+                output.drop_without_applying_deltas();
+                asked = action.or(asked);
+            }
+            assert!(asked.is_none(), "{name} asks for no style: {asked:?}");
+            assert!(!state.style_open, "{name} closes the list");
+        }
+    }
+
+    #[test]
+    fn the_style_cell_narrows_the_cluster_at_the_narrowest_window() {
+        // U155: the five cells took 150 pt of the 485 the cluster's lower row measured, and the whole
+        // cluster measured 499 pt at the narrowest window the shell opens (640 x 480) on 2026-12-12,
+        // in English and in Russian (`plan/notes/U155.md`). One cell has to give that room back, or
+        // U153's second line and the transform tools bought nothing.
+        const BEFORE: f32 = 499.0;
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, 480.0));
+        for lang in [text::Lang::En, text::Lang::Ru] {
+            let ctx = egui::Context::default();
+            ui::theme::install(&ctx);
+            ui::set_language(&ctx, lang);
+            ctx.global_style_mut(|style| style.animation_time = 0.0);
+            ctx.enable_accesskit();
+            let view = ClusterView { style: ShadingStyle::ShadedWithHiddenEdges, ..cluster_view(LayoutKind::Single) };
+            let mut state = ViewCluster::default();
+            let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+            // The floating area is drawn invisibly on its sizing pass, so the last frame is the one
+            // that has its place; every frame's texture deltas are dropped, since a test has no
+            // renderer to apply them.
+            for _ in 0..8 {
+                ctx.run_ui(input.clone(), |ui| {
+                    show(ui, screen, &mut state, view, 92, 0.0);
+                })
+                .drop_without_applying_deltas();
+            }
+            let output = ctx.run_ui(input.clone(), |ui| {
+                show(ui, screen, &mut state, view, 92, 0.0);
+            });
+            let cluster = cluster_rect(&ctx, &output);
+            output.drop_without_applying_deltas();
+            assert!(
+                screen.contains_rect(cluster),
+                "the cluster stays inside the narrowest window in {lang:?}: {cluster:?}"
+            );
+            // Measured after the change: 442.5 pt in English and 453.8 in Russian, against the 499
+            // the five-cell band measured, so the cell gives back 45 to 56 pt of the 150 the band
+            // took — the rest of the difference is the word the cell prints beside its glyph.
+            assert!(
+                cluster.width() < BEFORE - 40.0,
+                "the cell gives the row back more than a pushing aside in {lang:?}: {} against {BEFORE}",
+                cluster.width()
+            );
+        }
     }
 
     #[test]

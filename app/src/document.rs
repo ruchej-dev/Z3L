@@ -4514,10 +4514,20 @@ impl Document {
         let dismiss_press = [self.context_menu.rect(), self.draft_menu.rect()].into_iter().flatten().any(|menu| {
             ui.input(|input| input.pointer.primary_pressed()) && pointer.is_some_and(|pointer| !menu.contains(pointer))
         });
-        if dismiss_press {
+        // A list the cluster opened answers the same way: a press outside it dismisses it and picks
+        // nothing, so a person who clicks away from the five shading styles does not also select the
+        // cabinet behind them. A press on the cluster itself is the cluster's own cell — it is what
+        // closes the list it opened — so it is no dismissal (U155).
+        let cluster_popup = shell.cluster.popup_rect().is_some_and(|popup| {
+            ui.input(|input| input.pointer.primary_pressed())
+                && pointer.is_some_and(|pointer| !popup.contains(pointer) && !shell.cluster.rect.contains(pointer))
+        });
+        if dismiss_press || cluster_popup {
             self.context_menu.close();
             self.draft_menu.close();
+            shell.cluster.close_popup();
         }
+        let dismiss_press = dismiss_press || cluster_popup;
         // A press on the tool card is chrome too: the card floats over the scene, so a click on its
         // field or its buttons is never a pick. The rectangle is the one the card drew last frame,
         // which is the one on screen while the card stays open. The plates of the point being placed

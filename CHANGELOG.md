@@ -210,6 +210,11 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Changed
 
+- The scene's shading is one cell in the bottom bar instead of five: the cell prints the style in
+  force with its own glyph and word, a press opens the list of the five with the one in use ticked,
+  and **Escape**, a choice or a press anywhere else closes it. The bottom bar is 45 to 56 points
+  narrower for it, and no stray press can change the shading any more (U155, ADR 0282).
+
 - Pan wears a hand and the crosshair is the move tool's: the navigation cells draw the gesture a
   maker knows them by, and the five transform cells draw their own tools — an arrow for select, the
   crosshair for the free move, a ring with its head for the turn, and the body beside the same mark

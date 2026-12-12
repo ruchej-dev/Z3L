@@ -1594,6 +1594,105 @@ fn each_cell_of_the_bottom_bar_arms_its_gesture() {
 }
 
 #[test]
+fn the_shading_cell_opens_the_list_and_a_row_changes_the_views_style() {
+    // U155: a fill is one setting with a chosen value, so the bottom bar draws one cell that names
+    // the style in force and the five styles wait behind it. A press on the cell opens the list and
+    // changes nothing; a press on a row changes the active leaf's style, closes the list and is no
+    // pick — a style is frame data, so the document's revision never moves.
+    let mut harness = Harness::new("frame-shading-cell");
+    harness.settle();
+    let lang = Lang::En;
+    let revision = harness.revision();
+    let selected = harness.selected();
+    let style = harness.app.tabs.active().layout().active_style();
+    let cell = harness
+        .face(ui::display::shading_label(style, lang))
+        .unwrap_or_else(|| panic!("the cluster draws no cell for {style:?}: {:?}", harness.faces));
+    assert!(harness.scene().contains(cell), "the shading cell stands in the cluster over the scene: {cell:?}");
+    assert!(
+        !harness.drew(ui::display::shading_label(ui::display::ShadingStyle::Shaded, lang)),
+        "the styles that are not in force are nowhere in the row before the list opens: {:?}",
+        harness.drawn
+    );
+
+    harness.click(cell, egui::PointerButton::Primary);
+    assert_eq!(
+        harness.app.tabs.active().layout().active_style(),
+        style,
+        "the press opens the list and changes nothing"
+    );
+    assert_eq!(harness.revision(), revision, "opening a list is view state");
+    // The rows are read the way a person reads them: top to bottom, in the table's order.
+    let mut rows: Vec<(egui::Pos2, &str)> = Vec::new();
+    for entry in ui::display::ShadingStyle::ALL {
+        let label = ui::display::shading_label(entry, lang);
+        let at = harness
+            .drawn_rects
+            .iter()
+            .filter(|(_, text)| text == label)
+            .min_by(|left, right| left.0.top().total_cmp(&right.0.top()))
+            .map(|(rect, _)| rect.center())
+            .unwrap_or_else(|| panic!("the list draws no row for {entry:?}: {:?}", harness.drawn));
+        rows.push((at, label));
+    }
+    let mut top_down = rows.clone();
+    top_down.sort_by(|left, right| left.0.y.total_cmp(&right.0.y));
+    assert_eq!(
+        top_down.iter().map(|(_, label)| *label).collect::<Vec<_>>(),
+        ui::display::ShadingStyle::ALL.iter().map(|entry| ui::display::shading_label(*entry, lang)).collect::<Vec<_>>(),
+        "the list runs in the style table's order"
+    );
+
+    let chosen = ui::display::ShadingStyle::ALL
+        .iter()
+        .copied()
+        .find(|entry| *entry != style)
+        .expect("the table holds more than one style");
+    let row = rows
+        .iter()
+        .find(|(_, label)| *label == ui::display::shading_label(chosen, lang))
+        .map(|(at, _)| *at)
+        .expect("the row of the style the test chooses");
+    harness.click(row, egui::PointerButton::Primary);
+    assert_eq!(harness.app.tabs.active().layout().active_style(), chosen, "the row changes the active leaf's style");
+    assert_eq!(harness.revision(), revision, "and writes no document: the style is frame data");
+    assert_eq!(
+        harness.selected(),
+        selected,
+        "a press on a row is the list's, never a pick through it: {:?}",
+        harness.selected()
+    );
+    assert!(
+        !harness.drew(ui::display::shading_label(
+            ui::display::ShadingStyle::ALL[ui::display::ShadingStyle::ALL.len() - 1],
+            lang
+        )) || chosen == ui::display::ShadingStyle::ALL[ui::display::ShadingStyle::ALL.len() - 1],
+        "the choice closes the list: {:?}",
+        harness.drawn
+    );
+    let cell = harness
+        .face(ui::display::shading_label(chosen, lang))
+        .unwrap_or_else(|| panic!("the cell names the style in force after the choice: {:?}", harness.faces));
+    assert!(harness.scene().contains(cell), "and it is still the cluster's own cell: {cell:?}");
+    assert!(
+        harness.drew(ui::display::shading_caption(chosen, lang)),
+        "the cell prints the chosen style's short word: {:?}",
+        harness.drawn
+    );
+
+    // Clicking away dismisses the list and picks nothing: the press that closes a list is the
+    // list's, exactly as the node menu answers one (U92, U155).
+    let selected = harness.selected();
+    harness.click(cell, egui::PointerButton::Primary);
+    assert!(harness.app.shell.cluster.style_open, "the cell opens the list again");
+    let away = harness.scene().right_top() + egui::vec2(-40.0, 120.0);
+    harness.click(away, egui::PointerButton::Primary);
+    assert!(!harness.app.shell.cluster.style_open, "a press on the model closes the list");
+    assert_eq!(harness.selected(), selected, "and picks nothing: the dismissal owns the press");
+    assert_eq!(harness.app.tabs.active().layout().active_style(), chosen, "no style changed on the way out");
+}
+
+#[test]
 fn the_tool_card_stays_where_it_opened_so_the_hand_reaches_it() {
     // U115: the card is the only surface that finishes a draft and applies a contour edit, so it has
     // to be reachable. A card anchored to the pointer every frame could never be reached, because the

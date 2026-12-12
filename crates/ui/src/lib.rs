@@ -43,6 +43,7 @@ mod machining;
 mod material_slot;
 pub mod material_window;
 mod measure;
+pub mod menu;
 mod mesh_edit;
 mod name_field;
 mod node_actions;

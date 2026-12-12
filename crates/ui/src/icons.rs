@@ -17,8 +17,8 @@
 //! tests below read both off the raster (`assets/icons/STYLE_GUIDE.md` §7.4).
 
 use egui::{
-    Button, Color32, CornerRadius, FontId, Response, Role, Sense, Stroke, StrokeKind, TextureHandle, TextureOptions,
-    Ui, Vec2, WidgetInfo, pos2,
+    Align2, Button, Color32, CornerRadius, FontId, Rect, Response, Role, Sense, Stroke, StrokeKind, TextureHandle,
+    TextureOptions, Ui, Vec2, WidgetInfo, pos2,
 };
 
 /// Point size of an inline or menu icon, before the UI scale turns it into pixels.
@@ -35,6 +35,11 @@ pub const RIBBON_ICON_POINT_SIZE: f32 = 26.0;
 
 /// Point size of a ribbon group's caption, before the UI scale turns it into pixels.
 pub const RIBBON_CAPTION_POINT_SIZE: f32 = 9.5;
+
+/// Half the width of the caret a cell draws when it opens a list, in points.
+///
+/// The wedge is drawn, not loaded: it is the cell's anatomy (see [`paint_caret`]).
+const CARET_HALF_WIDTH: f32 = 2.5;
 
 /// The width of the caret face of a split ribbon cell, in points.
 ///
@@ -669,6 +674,62 @@ pub fn tool_button_labelled(ui: &mut Ui, icon: Icon, caption: &str, hint: &str, 
     hinted(icon_widget(ui, icon, TOOL_ICON_POINT_SIZE, hint, enabled, on), hint, enabled)
 }
 
+/// The point size of the word a menu cell prints beside its glyph, in points.
+const MENU_CAPTION_POINT_SIZE: f32 = 12.0;
+
+/// The air between a menu cell's glyph, its word and its caret, in points.
+const MENU_GAP: f32 = 5.0;
+
+/// The width the caret of a menu cell takes at its right edge, in points.
+const MENU_CARET_WIDTH: f32 = 9.0;
+
+/// A cell that names one value and opens the list of the others: its glyph, the value's word and a
+/// caret at its right edge (U155, U156).
+///
+/// One value with a chosen state is one control, and the value in force is what the control says: the
+/// glyph and the short word a maker reads at a glance, and a caret that says the other values are a
+/// press away. The whole cell is the press target and a press only ever opens the list, so a value
+/// cannot change by accident the way it could in a band of states, where the neighbour of the value
+/// in force is one cell away (ADR 0282).
+///
+/// `caption` is the short face and `hint` the tooltip and the accessible name, exactly as a
+/// [`tool_button_labelled`] splits them. A placeholder asset leaves the word alone in the cell, so a
+/// half-drawn icon set never leaves a blank click target.
+pub fn menu_cell(ui: &mut Ui, icon: Icon, caption: &str, hint: &str, enabled: bool, selected: bool) -> Response {
+    let padding = ui.spacing().button_padding;
+    let glyph = TOOL_ICON_POINT_SIZE;
+    let font = FontId::proportional(MENU_CAPTION_POINT_SIZE);
+    let width = ui.fonts_mut(|fonts| {
+        let word = fonts.layout_no_wrap(caption.to_owned(), font.clone(), Color32::PLACEHOLDER).size().x;
+        let glyph = if icon.is_drawn() { glyph + MENU_GAP } else { 0.0 };
+        2.0 * padding.x + glyph + word + MENU_GAP + MENU_CARET_WIDTH
+    });
+    let size = Vec2::new(width, glyph + 2.0 * padding.y);
+    let response = ui
+        .add_enabled_ui(enabled, |ui| {
+            let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+            if ui.is_rect_visible(rect) {
+                let visuals = ui.style().interact_selectable(&response, selected);
+                paint_cell(ui, rect, &visuals);
+                let color = visuals.fg_stroke.color;
+                let tone = widget_tone(ui, &response, enabled, selected);
+                let mut left = rect.left() + padding.x;
+                if icon.is_drawn() {
+                    let icon_rect =
+                        Rect::from_center_size(pos2(left + glyph * 0.5, rect.center().y), Vec2::splat(glyph));
+                    paint_icon_toned(ui, icon, icon_rect, glyph, color, tone);
+                    left = icon_rect.right() + MENU_GAP;
+                }
+                ui.painter().text(pos2(left, rect.center().y), Align2::LEFT_CENTER, caption, font, color);
+                paint_caret(ui, pos2(rect.right() - padding.x - MENU_CARET_WIDTH * 0.5, rect.center().y), color);
+            }
+            response.widget_info(|| WidgetInfo::selected(Role::Button, ui.is_enabled(), selected, hint));
+            response
+        })
+        .inner;
+    hinted(response, hint, enabled)
+}
+
 /// A frameless icon button: the glyph alone at rest, a faint wash under the pointer or while pressed.
 ///
 /// The corner widget keeps a quiet face, so it cannot use [`icon_button`], whose cell is a plinth.
@@ -903,14 +964,21 @@ fn paint_split_cell(
             color,
         );
     }
-    // The caret is the cell's own anatomy, like the accent underline of an open tab, not one of the
-    // icon assets: it marks the corner of a control rather than naming an action of its own.
     let ink = if on || caret_hot { crate::theme::text(ui) } else { crate::theme::text_dim(ui) };
-    let center = pos2(caret_rect.center().x, caret_rect.bottom() - 5.0);
+    paint_caret(ui, pos2(caret_rect.center().x, caret_rect.bottom() - 5.0), ink);
+}
+
+/// Paints the caret of a cell that opens a list, centred on `center`.
+///
+/// The caret is a cell's own anatomy, like the accent underline of an open tab, not one of the icon
+/// assets: it marks the corner of a control rather than naming an action of its own. The split cell
+/// of a ribbon tool and the cluster's value cell wear the same wedge, so "there is a list here" reads
+/// the same wherever it stands.
+pub(crate) fn paint_caret(ui: &Ui, center: egui::Pos2, ink: Color32) {
     let points = vec![
-        pos2(center.x - 2.5, center.y - 1.25),
-        pos2(center.x + 2.5, center.y - 1.25),
-        pos2(center.x, center.y + 1.25),
+        pos2(center.x - CARET_HALF_WIDTH, center.y - CARET_HALF_WIDTH * 0.5),
+        pos2(center.x + CARET_HALF_WIDTH, center.y - CARET_HALF_WIDTH * 0.5),
+        pos2(center.x, center.y + CARET_HALF_WIDTH * 0.5),
     ];
     ui.painter().add(egui::Shape::convex_polygon(points, ink, Stroke::NONE));
 }
@@ -1587,6 +1655,32 @@ mod tests {
         for size in sizes {
             assert_eq!(size, expected, "a ribbon cell is {size:?}, not the shared {expected:?}");
         }
+    }
+
+    #[test]
+    fn a_menu_cell_wears_its_glyph_its_word_and_a_caret() {
+        // U155: one value with a chosen state is one control. The cell says the value in force with
+        // the same glyph the list rows carry, its short word and a caret, and a placeholder asset
+        // leaves the word alone in the cell instead of a blank square.
+        let ctx = egui::Context::default();
+        crate::theme::install(&ctx);
+        let mut rects = Vec::new();
+        let output = ctx.run_ui(Default::default(), |ui| {
+            rects.push(menu_cell(ui, drawn(), "Edges", "Shaded with edges", true, false).rect);
+            rects.push(menu_cell(ui, placeholder(), "Shaded", "Shaded", true, false).rect);
+        });
+        let texts = drawn_text(&output.shapes);
+        output.drop_without_applying_deltas();
+        assert!(texts.iter().any(|text| text == "Edges"), "the cell prints the value's word: {texts:?}");
+        assert!(texts.iter().any(|text| text == "Shaded"), "a placeholder still names its value: {texts:?}");
+        let padding = ctx.global_style().spacing.button_padding.y;
+        let height = TOOL_ICON_POINT_SIZE + 2.0 * padding;
+        assert!(
+            rects.iter().all(|rect| (rect.height() - height).abs() < 0.01),
+            "the cell is as tall as the tool cells beside it: {rects:?}"
+        );
+        assert!(rects[0].width() > rects[1].width(), "a drawn glyph takes the room its column asks for");
+        assert!(rects[0].width() > TOOL_ICON_POINT_SIZE, "a cell that carries a word is wider than a glyph");
     }
 
     #[test]

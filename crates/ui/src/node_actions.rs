@@ -15,50 +15,24 @@
 //! Changes when: a node kind gains an action, a command moves in or out of the context menu, or the
 //! popup's anchors and dismissal change.
 
-use egui::{Align2, CornerRadius, FontId, Margin, Order, Rect, Sense, Stroke, StrokeKind, Vec2};
+use egui::{CornerRadius, Margin, Order, Rect, Stroke};
 
 use model::{ClassCode, Container, FillMode, Id, Project};
-use text::{Lang, Message};
+use text::Message;
 
 use crate::editor::{FILL_CLASSES, FillSpread, PanelBuild};
 use crate::inventory::{self, NodeKind, Place};
+use crate::menu::{self, Mark};
+use crate::theme;
 use crate::transform::{Orientation, TransformMode};
 use crate::view_flags::ViewFlags;
-use crate::{icons, language, theme};
 
 /// The width of the popup, in points: the tick column, the longest command label and a gutter on
 /// the right, so a long word never reads as cropped by the frame.
-const MENU_WIDTH: f32 = 178.0;
-
-/// The height of one row, in points: a control the pointer finds without aiming.
-const ROW_HEIGHT: f32 = 24.0;
-
-/// The air between the popup's edge and the first column of its rows, in points.
-const ROW_INSET: f32 = 10.0;
-
-/// The width of the tick column, in points.
 ///
-/// The column is reserved on every row, marked or not, so the labels of a section share one left
-/// edge whether their row carries a tick, a box or nothing (U128).
-const TICK_COLUMN: f32 = 18.0;
-
-/// The air between the tick column and the label, in points.
-const LABEL_GAP: f32 = 4.0;
-
-/// The air kept on the right of every label, in points.
-const LABEL_GUTTER: f32 = 14.0;
-
-/// The side of the box a switch row draws, in points.
-const SWITCH_BOX: f32 = 12.0;
-
-/// The point size of a row's label, in points.
-const LABEL_POINT_SIZE: f32 = 13.0;
-
-/// The point size of a row's tick, in points.
-const TICK_POINT_SIZE: f32 = 14.0;
-
-/// The height of the hairline between two sections, in points.
-const SEPARATOR_HEIGHT: f32 = 9.0;
+/// A command menu keeps one width whatever it holds, because the node it is about changes between
+/// right clicks and a menu that resizes under the hand would move the row the person aimed at.
+const MENU_WIDTH: f32 = 178.0;
 
 /// What a context menu is about.
 ///
@@ -174,33 +148,6 @@ impl NodeAction {
     /// already on, so it is never the row that deletes.
     pub fn is_destructive(&self) -> bool {
         matches!(self, NodeAction::Delete { .. })
-    }
-}
-
-/// The mark a row carries in the tick column, left of its label.
-///
-/// A mark is what the row's state looks like, never a second control: the whole row is the press
-/// target, so a tick in the margin is a reading and not a checkbox to aim at.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Mark {
-    /// An ordinary entry: the column stays empty.
-    #[default]
-    None,
-    /// One of a set of alternatives: a tick when this one is chosen, nothing when it is not.
-    Chosen(bool),
-    /// A switch: a box, ticked while it is on.
-    Switch(bool),
-}
-
-impl Mark {
-    /// The tick a switch carries when it is on, or the alternative that is currently chosen.
-    pub const fn is_on(self) -> bool {
-        matches!(self, Self::Chosen(true) | Self::Switch(true))
-    }
-
-    /// Whether the row draws a box in its tick column: a switch does, an alternative does not.
-    pub const fn is_switch(self) -> bool {
-        matches!(self, Self::Switch(_))
     }
 }
 
@@ -594,75 +541,23 @@ fn kind_of(project: &Project, subject: Subject) -> NodeKind {
 /// Draws `entries` into the current `Ui`, returning the action the person chose this frame.
 ///
 /// The drawing is shared by the tree row's menu and the viewport popup, so the two cannot drift in
-/// wording, order or enablement. Every row is drawn here rather than handed to a button: the tick
-/// column has to stand to the left of the label, on one left edge for the whole section, and a
-/// button centres its text (U128). A refused entry keeps its place, drawn in the dim ink with its
-/// reason as the hover text; the caller closes its own surface.
+/// wording, order or enablement, and it is [`menu::show`]'s rather than this module's, so a menu of
+/// commands and a menu of one value's states are drawn by one list. A refused entry keeps its place,
+/// drawn in the dim ink with its reason as the hover text; the caller closes its own surface.
 pub fn show(ui: &mut egui::Ui, entries: &[Entry]) -> Option<NodeAction> {
-    let lang = language(ui.ctx());
-    let mut chosen = None;
-    for (index, entry) in entries.iter().enumerate() {
-        if entry.section && index > 0 {
-            separator(ui);
-        }
-        // A refused row takes no press: the pointer finds it, reads its reason and runs nothing.
-        let sense = if entry.enabled { Sense::click() } else { Sense::hover() };
-        let (rect, response) = ui.allocate_exact_size(Vec2::new(MENU_WIDTH, ROW_HEIGHT), sense);
-        if ui.is_rect_visible(rect) {
-            if entry.enabled && ui.rect_contains_pointer(rect) {
-                ui.painter().rect_filled(rect, CornerRadius::same(3), theme::control_hover(ui));
-            }
-            row(ui, rect, entry, lang);
-        }
-        let response = match entry.reason {
-            Some(reason) => response.on_hover_text(reason.text(lang)),
-            None => response,
-        };
-        if response.clicked() {
-            chosen = Some(entry.action.clone());
-        }
-    }
-    chosen
-}
-
-/// Draws the hairline that opens a section, inset from the popup's edge so it reads as a rule and
-/// not as a second frame.
-fn separator(ui: &mut egui::Ui) {
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(MENU_WIDTH, SEPARATOR_HEIGHT), Sense::hover());
-    if !ui.is_rect_visible(rect) {
-        return;
-    }
-    let run = egui::Rangef::new(rect.left() + ROW_INSET, rect.right() - LABEL_GUTTER);
-    ui.painter().hline(run, rect.center().y, Stroke::new(1.0, theme::line(ui)));
-}
-
-/// Draws one row: its mark in the tick column and its label, left-aligned on the shared edge.
-fn row(ui: &egui::Ui, rect: Rect, entry: &Entry, lang: Lang) {
-    let painter = ui.painter();
-    let ink = if entry.enabled { theme::text(ui) } else { theme::text_dim(ui) };
-    let column = Rect::from_min_size(
-        egui::pos2(rect.left() + ROW_INSET, rect.center().y - TICK_COLUMN * 0.5),
-        Vec2::new(TICK_COLUMN, TICK_COLUMN),
-    );
-    // A switch draws its box on every row of the set, so the column says what pressing does: one of
-    // these becomes true, or this one flips. An alternative leaves the column empty until chosen.
-    if entry.mark.is_switch() {
-        let box_rect = Rect::from_center_size(column.center(), Vec2::splat(SWITCH_BOX));
-        let stroke = Stroke::new(1.2, if entry.mark.is_on() { theme::accent(ui) } else { theme::line(ui) });
-        painter.rect_stroke(box_rect, CornerRadius::same(2), stroke, StrokeKind::Inside);
-    }
-    if entry.mark.is_on() {
-        let tick_rect = Rect::from_center_size(column.center(), Vec2::splat(TICK_POINT_SIZE));
-        icons::draw_icon(ui, icons::actions::CONFIRM, tick_rect, TICK_POINT_SIZE, theme::accent(ui));
-    }
-    let text_x = column.right() + LABEL_GAP;
-    painter.text(
-        egui::pos2(text_x, rect.center().y),
-        Align2::LEFT_CENTER,
-        entry.label.text(lang),
-        FontId::proportional(LABEL_POINT_SIZE),
-        ink,
-    );
+    let rows: Vec<menu::Row> = entries
+        .iter()
+        .map(|entry| menu::Row {
+            label: entry.label,
+            icon: None,
+            enabled: entry.enabled,
+            reason: entry.reason,
+            section: entry.section,
+            mark: entry.mark,
+        })
+        .collect();
+    let chosen = menu::show(ui, MENU_WIDTH, &rows)?;
+    entries.get(chosen).map(|entry| entry.action.clone())
 }
 
 /// The context menu the viewport draws at the pointer.
@@ -941,7 +836,7 @@ mod tests {
             unmarked.left()
         );
         assert!(
-            (unmarked.left() - (ROW_INSET + TICK_COLUMN + LABEL_GAP)).abs() < 1.0,
+            (unmarked.left() - (menu::ROW_INSET + menu::TICK_COLUMN + menu::LABEL_GAP)).abs() < 1.0,
             "the label stands after the tick column: {}",
             unmarked.left()
         );
