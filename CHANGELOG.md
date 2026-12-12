@@ -229,6 +229,10 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Changed
 
+- The transform reads as one column of numbers: X, Y and Z stand one row's spacing from the box they
+  name instead of at the far side of the inspector's label column, and the coordinate and rotation
+  fields are the panel size fields' width, so the card no longer draws two field widths (U149).
+
 - The material section reads as one grid: the row under the switch carries no label of its own, so
   the record — or the board's name — fills the column, and a board left unnamed shows the board's
   own sentence («Плита 18 мм» in Russian), the words the order package already printed for it (U148).

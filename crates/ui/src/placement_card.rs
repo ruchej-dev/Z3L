@@ -26,7 +26,7 @@ use model::{Id, Placement};
 use text::{Lang, Message};
 
 use crate::command::json;
-use crate::form::labeled;
+use crate::form::labeled_against;
 use crate::scrub::{self, CommitPolicy, Parse, Scrub};
 use crate::section::section;
 use crate::theme;
@@ -203,7 +203,7 @@ impl PlacementCard {
         section(ui, "placement.transform", Message::Transform.text(lang), true, |ui| {
             ui.label(RichText::new(Message::Location.text(lang)).strong());
             for axis in Axis::TRANSLATION {
-                labeled(ui, axis.label(), |ui| {
+                labeled_against(ui, axis.label(), |ui| {
                     let outcome = draw_axis(ui, axis, draft.axis(axis), fresh);
                     if outcome.commit
                         && let Some(scope) = outcome.scope
@@ -217,7 +217,7 @@ impl PlacementCard {
             ui.add_space(theme::STEP);
             ui.label(RichText::new(Message::Rotation.text(lang)).strong());
             for axis in Axis::ROTATION {
-                labeled(ui, axis.label(), |ui| {
+                labeled_against(ui, axis.label(), |ui| {
                     let outcome = draw_axis(ui, axis, draft.axis(axis), fresh);
                     if outcome.commit
                         && let Some(scope) = outcome.scope
@@ -256,13 +256,14 @@ impl PlacementCard {
 
 /// Draws one axis field and hands back what it reported.
 fn draw_axis(ui: &mut Ui, axis: Axis, value: &mut f64, fresh: EditScope) -> crate::scrub::FieldOutcome {
-    let width = (ui.available_width() - 28.0).max(76.0);
     let (speed, decimals) = axis.step();
     Scrub::new(value)
         .speed(speed)
         .range(axis.range())
         .decimals(decimals)
-        .width(width)
+        // The one box width every number in the inspector draws at: the transform's fields are the
+        // panel's size fields, not a second column of their own (U149).
+        .width(crate::scrub::FIELD_WIDTH)
         .unit(axis.unit())
         .parse(axis.parse())
         .policy(CommitPolicy::Live)
@@ -331,6 +332,82 @@ mod tests {
     fn set_placement(session: &mut Session, node: Id, placement: Placement) {
         let params = json(&NodePlacementSet { node, placement, unmeasured: false }).expect("command parameters");
         dispatch(session, NODE_PLACEMENT_SET_ID, &params).expect("set placement");
+    }
+
+    /// Every text and every painted box one draw writes, in draw order.
+    fn drawn(context: &egui::Context, mut draw: impl FnMut(&mut Ui)) -> (Vec<(String, egui::Rect)>, Vec<egui::Rect>) {
+        let mut output = context.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(300.0, 800.0))),
+                ..Default::default()
+            },
+            |ui| {
+                ui.set_max_width(300.0);
+                draw(ui);
+            },
+        );
+        output.textures_delta.clear();
+        use egui::epaint::Shape;
+        fn walk(shape: &Shape, texts: &mut Vec<(String, egui::Rect)>, boxes: &mut Vec<egui::Rect>) {
+            match shape {
+                Shape::Text(text) => {
+                    texts
+                        .push((text.galley.text().to_owned(), egui::Rect::from_min_size(text.pos, text.galley.size())));
+                }
+                Shape::Rect(rect) => boxes.push(rect.rect),
+                Shape::Vec(shapes) => {
+                    for shape in shapes {
+                        walk(shape, texts, boxes);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let (mut texts, mut boxes) = (Vec::new(), Vec::new());
+        for clipped in &output.shapes {
+            walk(&clipped.shape, &mut texts, &mut boxes);
+        }
+        (texts, boxes)
+    }
+
+    #[test]
+    fn every_axis_letter_stands_against_its_box_and_the_boxes_share_one_width() {
+        // U149, the owner's report: X, Y and Z stood at the far side of the label column, and the
+        // transform's boxes were wider than the panel size fields'.
+        let context = egui::Context::default();
+        crate::theme::install(&context);
+        crate::set_language(&context, crate::Lang::En);
+        let mut spacing = 0.0;
+        let mut session = Session::with_directory(sample_project(), sample_catalog());
+        let panel = Id::new(2).expect("panel id");
+        let (texts, boxes) = drawn(&context, |ui| {
+            spacing = ui.spacing().item_spacing.x;
+            PlacementCard::default().show(ui, &mut session, panel, None);
+        });
+        // A field paints its fill and its outline, so the same box arrives twice; one box is one row.
+        let mut fields: Vec<egui::Rect> = Vec::new();
+        for rect in boxes.into_iter().filter(|rect| (rect.height() - crate::scrub::FIELD_HEIGHT).abs() < 0.5) {
+            let seen =
+                fields.iter().any(|kept| (kept.min - rect.min).length() < 0.5 && (kept.max - rect.max).length() < 0.5);
+            if !seen {
+                fields.push(rect);
+            }
+        }
+        assert_eq!(fields.len(), 6, "one box per axis, translation and rotation: {fields:?}");
+        for field in &fields {
+            assert!((field.width() - crate::scrub::FIELD_WIDTH).abs() < 0.5, "the box is the shared width: {field:?}");
+        }
+        let letters: Vec<&(String, egui::Rect)> =
+            texts.iter().filter(|(text, _)| matches!(text.as_str(), "X" | "Y" | "Z")).collect();
+        assert_eq!(letters.len(), 6, "three letters, drawn twice: {texts:?}");
+        for (letter, field) in letters.iter().zip(fields.iter()) {
+            let gap = field.left() - letter.1.right();
+            assert!(
+                (gap - spacing).abs() < 0.5,
+                "{} ends one row's spacing before its box: {gap} against {spacing}",
+                letter.0
+            );
+        }
     }
 
     /// Places `node` one axis at a time inside one edit, as a drag does.
