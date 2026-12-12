@@ -1,7 +1,9 @@
 # 0281. The transform modes are the bottom bar's, and a cell wears the key that arms it
 
 - Status: Accepted; moves the band ADR 0113 and U115 put in the header, and gives the picker of
-  ADR 0280 its place beside it
+  ADR 0280 its place beside it. The keyed cell face is superseded by
+  [0284](0284-the-transform-band-is-drawings.md): the cell is its glyph alone and the key is the
+  first thing the hover says
 - Date: 2026-12-12
 - Governs `crates/ui/src/transform.rs`, `crates/ui/src/inventory.rs`, `app/src/header.rs`,
   `app/src/view_cluster.rs`, `app/src/document.rs`, `app/src/frame_tests.rs`

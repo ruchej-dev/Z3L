@@ -4,6 +4,7 @@
   <polygon points="12,12 8.02,9.7 8.02,14.3 12,16.6" fill="#6E9EF7" fill-opacity="0.12"/>
   <polygon points="12,7.4 15.98,9.7 15.98,14.3 12,16.6 8.02,14.3 8.02,9.7" fill="none" stroke="#6E9EF7" stroke-width="1.5"/>
   <path d="M12 12 L8.02 9.7 M12 12 L15.98 9.7 M12 12 L12 16.6" fill="none" stroke="#6E9EF7" stroke-width="1.2"/>
-  <path d="M19.88 10.61 A8 8 0 1 1 6.86 5.88" fill="none" stroke="#A98BF0" stroke-width="1.5"/>
-  <path d="M8.78 4.26 L7.3 7.95 L4.9 5.08 Z" fill="#A98BF0"/>
+  <path d="M4.12 10.61 A8.00 8.00 0 0 1 19.92 10.89" fill="none" stroke="#A98BF0" stroke-width="1.5"/>
+  <path d="M19.88 13.39 A8.00 8.00 0 0 1 4.08 13.11" fill="none" stroke="#A98BF0" stroke-width="1.5"/>
+  <path d="M19.92 13.11 L18.54 11.08 L21.31 10.69 Z M4.08 10.89 L5.46 12.92 L2.69 13.31 Z" fill="#A98BF0"/>
 </svg>

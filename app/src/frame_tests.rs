@@ -1529,10 +1529,11 @@ fn a_turn_under_the_hand_prints_the_angle_the_release_writes() {
 }
 
 #[test]
-fn each_of_the_five_gestures_answers_its_key_and_the_bar_prints_the_pair() {
+fn each_of_the_five_gestures_answers_its_key_and_the_bar_shows_only_the_gesture() {
     // U113: the mode is the window's view state, so a key arms it for the whole window and writes no
-    // document; the band then prints the key beside the gesture it arms, which is what makes the
-    // five discoverable without the manual (X88 adds the shifted pair of the turn).
+    // document (X88 adds the shifted pair of the turn). U157: the cell is the gesture's drawing and
+    // nothing else — the key is what the hover and the accessible name carry, because a letter in the
+    // cell competes with the glyph beside it (ADR 0284).
     let mut harness = Harness::new("frame-mode-keys");
     harness.settle();
     assert_eq!(harness.app.shell.mode, TransformMode::Select, "a window opens in Select");
@@ -1548,8 +1549,8 @@ fn each_of_the_five_gestures_answers_its_key_and_the_bar_prints_the_pair() {
         assert_eq!(harness.app.shell.mode, mode, "`{key:?}` with {modifiers:?} arms {mode:?}");
         assert_eq!(harness.revision(), revision, "a mode key writes no document");
     }
-    // The band's cell wears the key that arms it, beside the gesture's glyph once the artwork
-    // exists: the bar teaches the pair a person needs instead of hiding the key in a tooltip (U153).
+    // The band's cell is the gesture's own drawing: no key is printed in it, and the cell still
+    // answers to the name that carries the key, so a screen reader keeps the keymap (U157).
     for mode in TransformMode::ALL {
         let hint = mode_hint(mode, Lang::En);
         let cell = harness
@@ -1560,8 +1561,8 @@ fn each_of_the_five_gestures_answers_its_key_and_the_bar_prints_the_pair() {
             .unwrap_or_else(|| panic!("the bar draws no cell for {mode:?}"));
         let key = mode.key().expect("every mode is bound to a key");
         assert!(
-            harness.drawn_rects.iter().any(|(at, text)| text == key && cell.contains_rect(*at)),
-            "the cell of {mode:?} wears `{key}`: {:?}",
+            !harness.drawn_rects.iter().any(|(at, text)| text == key && cell.contains_rect(*at)),
+            "the cell of {mode:?} prints no `{key}`: {:?}",
             harness.drawn
         );
     }

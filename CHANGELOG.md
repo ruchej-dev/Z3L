@@ -220,6 +220,11 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Changed
 
+- The bottom bar's transform cells are five drawings and no letters: the keys **Q**, **W**, **E** and
+  their shifted pair moved into the hover, so a glyph never shares its cell with a letter. The pan is
+  an open hand, the free turn is the two-arc arrow with a pivot at its centre, and the object turn is
+  that arrow around the body (T19, ADR 0284).
+
 - The two measured transform tools wear their own marks: the object move draws the body inside a
   four-way arrow and the object turn draws the same body inside a ring with a head, so a cell says
   which gesture it arms rather than pointing one arrow sideways (T18).

@@ -211,29 +211,20 @@ impl TransformMode {
         inventory::key_label(self.id())
     }
 
-    /// One cell of the bottom cluster's band: the mode's glyph, its key beside it.
+    /// One cell of the bottom cluster's band: the mode's own glyph and nothing else.
     ///
-    /// The key is the face and the words are in the hover, which is the opposite of the header band's
-    /// rule (U115) and the reason the band could leave the header at all: a key reads at any width
-    /// and in either language, while five words needed 290.5 points of the 300 the narrowest window
-    /// allowed. The glyph stands beside the key rather than replacing it, because the key is what the
-    /// cell teaches and the drawing is what makes the band readable before a hand has learned the
-    /// five — the hover still keeps the sentence that tells the free gesture from its measured twin,
-    /// because `Move` and `Object` are the same word for two different rules (ADR 0147, U153, U154).
+    /// The band is five drawings and no letters (U157, ADR 0284): the owner's rule is that a gesture
+    /// is read from its glyph, and a key printed inside a cell is a letter that competes with it. The
+    /// key is still taught — it is the first thing the hover says, and a screen reader hears it too —
+    /// and the hint keeps the sentence that tells the free gesture from its measured twin, because
+    /// `Move` and `Object` are the same word for two different rules (ADR 0147, U153, U154).
     ///
-    /// The accessible name is that same hint, because a screen reader reading `Shift+W` names a
-    /// keymap and not a gesture.
+    /// A cell whose artwork is still a placeholder draws the mode's name instead, so a half-drawn set
+    /// never leaves a blank click target; the face is drawn by [`icons::tool_button_labelled`], the
+    /// control the navigation cells beside it already are.
     pub fn cell(self, ui: &mut egui::Ui, on: bool, lang: Lang) -> egui::Response {
         let hint = icons::tool_hint(self.hint(lang), self.key());
-        let key = self.key().unwrap_or_default();
-        let image = icons::icon_image(ui, self.icon(), icons::TOOL_ICON_POINT_SIZE);
-        let button = match image {
-            Some(image) => egui::Button::image_and_text(image, key),
-            None => egui::Button::new(key),
-        };
-        let response = ui.add(button.selected(on));
-        response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), on, hint.clone()));
-        response.on_hover_text(hint)
+        icons::tool_button_labelled(ui, self.icon(), self.label(lang), &hint, true, on)
     }
 }
 
@@ -299,11 +290,11 @@ mod tests {
     }
 
     #[test]
-    fn a_cell_wears_its_key_and_names_its_gesture() {
-        // U153: the bottom bar's cell shows the mode's key, because a key is the one face that reads
-        // at any width and in both languages, and the hover carries the sentence that tells the free
-        // gesture from its measured twin. A cell whose face and hint disagreed would teach a person
-        // a key that runs something else.
+    fn a_cell_wears_its_glyph_and_no_letter_and_names_its_gesture() {
+        // U157: the band is drawings, not letters. A cell prints nothing but its glyph, so a key
+        // never competes with the gesture it arms; the key and the sentence that tells the free
+        // gesture from its measured twin live in the hover and in the accessible name, which is
+        // what a person reads once the drawing has named the tool (ADR 0284).
         for mode in TransformMode::ALL {
             for lang in [Lang::En, Lang::Ru] {
                 let ctx = egui::Context::default();
@@ -316,16 +307,12 @@ mod tests {
                 let texts = painted_text(&output.shapes);
                 let labels = named_controls(&output);
                 output.drop_without_applying_deltas();
+                assert!(texts.is_empty(), "`{}` prints no letter in {lang:?}: {texts:?}", mode.id());
                 let key = mode.key().expect("every mode is bound to a key");
-                assert!(
-                    texts.iter().any(|text| text == key),
-                    "`{}` wears its key {key} in {lang:?}: {texts:?}",
-                    mode.id()
-                );
                 let hint = icons::tool_hint(mode.hint(lang), mode.key());
                 assert!(
                     labels.contains(&hint),
-                    "`{}` is named by its gesture and its key in {lang:?}: {labels:?}",
+                    "`{}` is named by its gesture and its key `{key}` in {lang:?}: {labels:?}",
                     mode.id()
                 );
             }
@@ -333,7 +320,7 @@ mod tests {
     }
 
     #[test]
-    fn every_mode_draws_its_own_glyph_beside_its_key() {
+    fn every_mode_draws_its_own_glyph() {
         // U154: the five cells are one band and one value, so every cell wears a drawing and the
         // five drawings say five different gestures. A mode that pointed at a placeholder would
         // fall back to its key alone and leave the band half drawn, and two modes sharing a file
@@ -346,7 +333,7 @@ mod tests {
             assert!(seen.insert(icon.uri()), "`{}` shares its glyph with another mode", mode.id());
         }
         assert_eq!(seen.len(), TransformMode::ALL.len(), "five gestures own five glyphs");
-        // The drawing reaches the cell: one raster per cell, drawn beside the key the cell prints.
+        // The drawing reaches the cell: one raster per cell, and the cell's face is that raster.
         for mode in TransformMode::ALL {
             let ctx = egui::Context::default();
             crate::theme::install(&ctx);
@@ -355,7 +342,7 @@ mod tests {
             });
             let drawn: usize = output.shapes.iter().map(|clipped| glyphs(&clipped.shape)).sum();
             output.drop_without_applying_deltas();
-            assert_eq!(drawn, 1, "`{}` draws one glyph beside its key", mode.id());
+            assert_eq!(drawn, 1, "`{}` draws one glyph and nothing else", mode.id());
         }
     }
 
