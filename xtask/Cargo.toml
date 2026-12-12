@@ -10,6 +10,7 @@ workspace = true
 
 [dependencies]
 proc-macro2 = { workspace = true }
+pulldown-cmark = { workspace = true }
 serde_json = { workspace = true }
 state-contract = { path = "../state-contract" }
 syn = { workspace = true }

@@ -484,6 +484,7 @@ mod tests {
             list: None,
             menu: None,
             tool: None,
+            operation: None,
         }
     }
 
@@ -503,6 +504,7 @@ mod tests {
             list: None,
             menu: None,
             tool: None,
+            operation: None,
         }
     }
 

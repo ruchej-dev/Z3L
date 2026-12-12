@@ -201,3 +201,15 @@ this file only when a task touches the question.
 - A fitting whose body is a revolution needs `Feature::Revolve` in `model` (phase F) rather than a
   bake, because a maker has to edit that profile; the filed default baked it for a step's cutter and
   refused it as a body's first shape. Say which lands first (I5).
+
+- A Basis mitre of the other chirality is imported as nothing: `EdgeBevel` keeps the outline on face B
+  and sets face A back, which is the reference face N12 chose, and the corpus's end mitres are its
+  mirror. A signed angle or a second reference face is a decision that carries an ADR and moves the
+  bevel's core, its mesh and the order package; until it lands a mirrored mitre is counted and named
+  in the log. Default: the count stands and the bevel keeps one face (I6).
+
+- Whether a cutout may leave the panel's outline: two panels of `НКЛ.b3d` carry a channel whose band
+  crosses a notch in the ring, and the cutout's core rule refuses a band that is not wholly inside
+  the material. Clipping the band to the core cuts the right material but stores a shape the file
+  never stated, while taking the ring as the outline loses the machining. Default: the cut is counted
+  and the panel keeps its ring (I6).

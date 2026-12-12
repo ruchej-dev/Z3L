@@ -12,8 +12,11 @@
 //! file names — and it counts what this build does not create, under the words the report prints. The
 //! shell is what turns a name into a catalogue record, because the catalogue is the shell's.
 
-use model::{BooleanOp, ClassCode, Contour, DrillingSpec, Envelope, Mesh, PanelNominalSize, PanelOutline, Placement};
-use units::Length;
+use model::{
+    BooleanOp, ClassCode, Contour, DrillingSpec, EdgeId, Envelope, FaceSide, GrooveSpan, Mesh, PanelNominalSize,
+    PanelOutline, Placement,
+};
+use units::{Degrees, Length};
 
 use crate::k3::Band;
 
@@ -165,15 +168,28 @@ impl Material {
     }
 }
 
-/// A band on one segment of a contour panel's ring, as the file states it.
+/// The end of a board an operation is anchored to.
 ///
-/// `segment` is the position in the ring the outline was built from, in travel order, which is what
-/// the shell turns into the segment id the document hands out. The numbers are the file's own: a
-/// width of zero is a file that leaves it out, and the panel's thickness is what it means (K11).
+/// A board born as the nominal rectangle names one of its four ends, in the document's own order; a
+/// board whose outline is a stored ring names the position of the segment in the ring the outline
+/// was built from, in travel order, which is what the shell turns into the segment id the document
+/// hands out. Which of the two a file's panel is belongs to the reader, not to the shell.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlannedEdge {
+    /// One of the nominal rectangle's four ends, by its stable id.
+    End(EdgeId),
+    /// The position of a segment in the ring the outline was built from.
+    Segment(usize),
+}
+
+/// A band on one end of a board, as the file states it.
+///
+/// The numbers are the file's own: a width of zero is a file that leaves it out, and the panel's
+/// thickness is what it means (K11).
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct RingBand {
-    /// The position of the segment in the ring, from the outline's first segment.
-    pub segment: usize,
+pub struct PlannedBand {
+    /// The end the band covers.
+    pub edge: PlannedEdge,
     /// The band's own thickness.
     pub thickness: Length,
     /// The width the band is cut from, `0` when the file states none.
@@ -222,18 +238,22 @@ pub enum PlannedKind {
     },
     /// A board: the panel its blank draws, with the holes that go through it and the edges it bands.
     Panel {
-        /// The outline, anchored at the panel's own zero corner.
-        outline: PanelOutline,
+        /// The outline the panel is born with: `None` for the nominal rectangle — which is what a
+        /// file's plain board is, and how it gets the four ends, the corner treatments and the
+        /// trims a rectangle has — or the ring the file drew, anchored at the panel's zero corner.
+        outline: Option<PanelOutline>,
         /// The edge bands the file glued to it, each on the end its own strip lies against.
         bands: Vec<Band>,
-        /// The bands a file glues to a ring's own segments, each on the segment it names.
-        ring_bands: Vec<RingBand>,
+        /// The bands a file glues to the ends of the board's own outline, each by the end it names.
+        outline_bands: Vec<PlannedBand>,
         /// The outline's length and width.
         size: PanelNominalSize,
         /// The board's thickness: the panel is authored by this number and names no catalogue record.
         thickness: Length,
         /// The through holes, each a closed ring in the panel's own frame.
         holes: Vec<Contour>,
+        /// The machining the file states, in the order it states it.
+        machining: Vec<PlannedMachining>,
         /// The board's material as the file names it, when it names one.
         material: Option<Material>,
     },
@@ -274,6 +294,46 @@ pub enum PlannedKind {
         material: Option<Material>,
         /// Whether the file mirrors this body, so its vertices were reflected to keep the world.
         mirrored: bool,
+    },
+}
+
+/// One panel operation a file states, recognised from its geometry and named as our own record.
+///
+/// A Basis `Cut` is a section carried along a run, and the program calls every one of them «паз».
+/// Our model keeps the operations apart, so the reader decides which one the geometry is (I6): a
+/// section that opens at the run line is a slot cut into an end, one that is closed to it and opens
+/// at a face is a channel cut into that face, and a full-thickness wedge standing on the line is an
+/// end mitre. A shape that is none of them is counted and named, never guessed.
+#[derive(Clone, Debug, PartialEq)]
+pub enum PlannedMachining {
+    /// A slot cut into one end of the board: a `Groove` on that end.
+    EndGroove {
+        /// The end it opens at.
+        edge: PlannedEdge,
+        /// How wide the slot is across the board's thickness.
+        width: Length,
+        /// How far the slot reaches in from the end face.
+        depth: Length,
+        /// How far the slot's near side sits from face B.
+        offset: Length,
+        /// How much of the end the slot runs along.
+        span: GrooveSpan,
+    },
+    /// A channel cut into one face, away from the line it runs along: a blind cutout of the band.
+    FaceChannel {
+        /// The band the section sweeps, in the panel's own frame.
+        ring: Contour,
+        /// How deep the channel reaches into the board from the face it opens at.
+        depth: Length,
+        /// The face it opens at.
+        side: FaceSide,
+    },
+    /// An end mitre whose face A is set back: an end bevel of `angle` on that end.
+    EndBevel {
+        /// The end face that tilts.
+        edge: PlannedEdge,
+        /// The tilt across the thickness.
+        angle: Degrees,
     },
 }
 

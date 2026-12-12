@@ -467,12 +467,14 @@ impl Target {
 struct PanelPlan<'a> {
     size: model::PanelNominalSize,
     thickness: Length,
-    outline: &'a model::PanelOutline,
+    outline: Option<&'a model::PanelOutline>,
     holes: &'a [model::Contour],
     /// The bands K3 glues to a rectangular board's ends by its own geometry.
     bands: &'a [import::k3::Band],
-    /// The bands a file glues to a contour panel's own segments, each by the segment it names.
-    ring_bands: &'a [import::plan::RingBand],
+    /// The bands a file glues to the ends of the board's own outline, each by the end it names.
+    outline_bands: &'a [import::plan::PlannedBand],
+    /// The machining the file states, recognised by its geometry: slots, channels and end mitres.
+    machining: &'a [import::plan::PlannedMachining],
     /// The board's material as the file names it, which only a Basis document states.
     material: Option<&'a import::plan::Material>,
     banding: Option<u32>,
@@ -1448,14 +1450,15 @@ impl Document {
             }
             // A panel is one command and the holes it carries are its own machining, in the same
             // scope: a click on a file is still one undo entry.
-            PlannedKind::Panel { outline, size, thickness, holes, bands, ring_bands, material } => {
+            PlannedKind::Panel { outline, size, thickness, holes, bands, outline_bands, machining, material } => {
                 let plan = PanelPlan {
                     size: *size,
                     thickness: *thickness,
-                    outline,
+                    outline: outline.as_ref(),
                     holes,
                     bands,
-                    ring_bands,
+                    outline_bands,
+                    machining,
                     material: material.as_ref(),
                     banding,
                 };
@@ -1482,7 +1485,7 @@ impl Document {
         node: &import::plan::Planned,
         plan: PanelPlan<'_>,
     ) -> Result<Option<model::Id>, String> {
-        let PanelPlan { size, thickness, outline, holes, bands, ring_bands, material, banding } = plan;
+        let PanelPlan { size, thickness, outline, holes, bands, outline_bands, machining, material, banding } = plan;
         // A Basis document names its board, so a catalogue row of that name is the record the panel
         // is built from when it states the same thickness; K3 states none, and there the door is the
         // plain board of the file's thickness (O36, D8).
@@ -1504,7 +1507,7 @@ impl Document {
             material: board.id,
             placement: node.placement,
             class: node.class,
-            outline: Some(outline.clone()),
+            outline: outline.cloned(),
             bevels: Vec::new(),
             trims: model::PanelTrims::ZERO,
         };
@@ -1570,29 +1573,34 @@ impl Document {
                 .dispatch_in(scope, engine::panel_cmds::EDGE_BANDING_SET_ID, &params)
                 .map_err(|error| error.to_string())?;
         }
-        // A contour panel's bands sit on the ring's own segments, each on the one the file's `Elem`
-        // named, and the reader mapped that index through the ring for them (I3).
-        for band in ring_bands {
-            let Some(seat) = u32::try_from(band.segment).ok().and_then(|index| index.checked_add(1)) else {
-                continue;
-            };
-            let Some(segment) = model::ContourSegmentId::new(seat) else {
-                log::warn!("{name}: a band names contour segment {}", band.segment);
-                continue;
-            };
+        // The bands of a board whose own outline the file stated sit on the ends its `Elem`s name:
+        // one of the rectangle's four ends when the board is a plain one, or the segment of the ring
+        // a shaped board was built from (I3, I6).
+        for band in outline_bands {
             let Some(material) = self.band_named(band, thickness, &name) else { continue };
-            let params = engine::PanelRingBandingSet { panel, segment, material, included_in_size: false };
-            let params = serde_json::to_value(params).map_err(|error| error.to_string())?;
-            let takes = engine::CommandRegistry::new()
-                .get(engine::panel_cmds::RING_BANDING_SET_ID)
-                .is_some_and(|spec| spec.enabled(&self.session, &params));
-            if !takes {
-                log::warn!("{name}: the board takes no band on that segment, so its edge stays bare");
-                continue;
-            }
-            self.session
-                .dispatch_in(scope, engine::panel_cmds::RING_BANDING_SET_ID, &params)
-                .map_err(|error| error.to_string())?;
+            let value = match band.edge {
+                import::plan::PlannedEdge::End(end) => {
+                    let params = engine::PanelEdgeBandingSet { panel, edge: end, material, included_in_size: false };
+                    (engine::panel_cmds::EDGE_BANDING_SET_ID, serde_json::to_value(params))
+                }
+                import::plan::PlannedEdge::Segment(position) => {
+                    let Some(segment) = ring_segment_id(position) else {
+                        log::warn!("{name}: a band names ring segment {position}");
+                        continue;
+                    };
+                    let params = engine::PanelRingBandingSet { panel, segment, material, included_in_size: false };
+                    (engine::panel_cmds::RING_BANDING_SET_ID, serde_json::to_value(params))
+                }
+            };
+            self.dispatch_imported(scope, value.0, value.1.map_err(|error| error.to_string())?, &name)?;
+        }
+        // The machining the file puts on the board, in the order it states it. Each record was
+        // recognised from the file's own geometry (a slot in an end, a channel in a face, a mitre of
+        // an end) and each is written only where the program's own command takes it: a class that
+        // admits no such operation keeps the board whole with a sentence, and no other operation of
+        // the same board is lost for it (I6).
+        for machining in machining {
+            self.import_machining(scope, panel, machining, &name)?;
         }
         // The panel wears the file's material on its surfaces as well as in its words, so a scene
         // imported from Basis draws the board it was built from.
@@ -1604,9 +1612,71 @@ impl Document {
         Ok(Some(panel))
     }
 
+    /// Writes one recognised machining record of an imported board, when its command takes it.
+    ///
+    /// The end the reader planned becomes the document's own reference — a rectangle's edge, or the
+    /// ring's segment id the way a band's does — and the command is asked whether it will take the
+    /// record before it is written: the import is one planned edit (K18), so a refused step would
+    /// end the whole file, and a class that forbids the operation must leave the board standing
+    /// rather than the import dead.
+    fn import_machining(
+        &mut self,
+        scope: engine::EditScope,
+        panel: model::Id,
+        machining: &import::plan::PlannedMachining,
+        name: &str,
+    ) -> Result<(), String> {
+        use import::plan::PlannedMachining;
+        let value = match machining {
+            PlannedMachining::EndGroove { edge, width, depth, offset, span } => {
+                let Some(edge) = edge_ref(*edge, name) else { return Ok(()) };
+                let params = engine::PanelMachiningAdd {
+                    panel,
+                    anchor: model::MachiningAnchor::edge(edge),
+                    params: model::MachiningParams::Groove(model::Groove::new(*width, *depth, *offset, *span)),
+                };
+                (engine::panel_cmds::MACHINING_ADD_ID, serde_json::to_value(params))
+            }
+            PlannedMachining::FaceChannel { ring, depth, side } => {
+                let params = engine::PanelMachiningAdd {
+                    panel,
+                    anchor: model::MachiningAnchor::face(*side),
+                    params: model::MachiningParams::Cutout(model::Cutout::new(
+                        model::CutoutShape::Contour(ring.clone()),
+                        model::CutoutDepth::Blind { depth: *depth },
+                    )),
+                };
+                (engine::panel_cmds::MACHINING_ADD_ID, serde_json::to_value(params))
+            }
+            PlannedMachining::EndBevel { edge, angle } => {
+                let Some(source) = edge_ref(*edge, name) else { return Ok(()) };
+                let params = engine::PanelBevelSet { panel, source, angle: *angle };
+                (engine::panel_cmds::BEVEL_SET_ID, serde_json::to_value(params))
+            }
+        };
+        self.dispatch_imported(scope, value.0, value.1.map_err(|error| error.to_string())?, name)
+    }
+
+    /// Dispatches one operation of an imported board when its command takes it.
+    fn dispatch_imported(
+        &mut self,
+        scope: engine::EditScope,
+        id: &str,
+        params: serde_json::Value,
+        name: &str,
+    ) -> Result<(), String> {
+        let takes = engine::CommandRegistry::new().get(id).is_some_and(|spec| spec.enabled(&self.session, &params));
+        if !takes {
+            log::warn!("{name}: the board takes no {id} here, so that operation is not carried");
+            return Ok(());
+        }
+        self.session.dispatch_in(scope, id, &params).map_err(|error| error.to_string())?;
+        Ok(())
+    }
+
     /// The catalogue band a Basis band wears: the record of its own name, or the narrowest one wide
     /// enough for the board it covers (the same rule K3's own bands fall back to, K11).
-    fn band_named(&self, band: &import::plan::RingBand, thickness: Length, name: &str) -> Option<model::ItemId> {
+    fn band_named(&self, band: &import::plan::PlannedBand, thickness: Length, name: &str) -> Option<model::ItemId> {
         let records: Vec<catalog::BandingView> = self.session.catalogue().bandings().collect();
         if let Some(found) = records.iter().find(|record| record.name.trim() == band.material.name()) {
             return Some(found.id);
@@ -1850,7 +1920,7 @@ impl Document {
     /// rows there (ADR 0278), so the card under them is read with the placement the drag would write:
     /// the piece's coordinates and angles follow the hand, not the document the carry leaves alone
     /// (U137).
-    pub(crate) fn show_card(&mut self, ui: &mut egui::Ui) {
+    pub(crate) fn show_card(&mut self, ui: &mut egui::Ui, panel: egui::Rect) {
         let mut tool = self.tool_view(ui::language(ui.ctx()));
         // A drag previews and writes nothing, so the card is handed the placement the release would
         // dispatch — from whichever gizmo is in flight (U137, ADR 0278).
@@ -1858,8 +1928,26 @@ impl Document {
             let at = self.translate_gizmo.live_placement(node).or_else(|| self.rotate_gizmo.live_placement(node))?;
             Some((node, at))
         });
-        let reported = self.editor.show_card(ui, &mut self.session, tool.as_mut(), live);
+        let reported = self.editor.show_card(ui, &mut self.session, tool.as_mut(), live, panel);
         self.apply_tool_outcome(ui.ctx(), reported);
+    }
+
+    /// Draws the parameter card an inspector button opened, and writes its one command on confirm.
+    pub(crate) fn show_operation_card(&mut self, ctx: &egui::Context) {
+        // The card floats over the scene, so it is kept inside the scene's own rectangle: below the
+        // ribbon band and above the status bar, where a press is a pick and not a bar.
+        let scene = self.scene_rect.unwrap_or_else(|| ctx.content_rect());
+        self.editor.show_operation_card(ctx, &mut self.session, scene);
+    }
+
+    /// The rectangle of the open operation card, which the shell hands to `Chrome`.
+    pub(crate) fn operation_card_rect(&self) -> Option<egui::Rect> {
+        self.editor.operation_card_rect()
+    }
+
+    /// Whether an operation card is up, so the window keeps the keys for it.
+    pub(crate) fn operation_card_is_open(&self) -> bool {
+        self.editor.operation_card_is_open()
     }
 
     /// Whether the tool card drew last frame, for the shot that looks at it.
@@ -6571,8 +6659,11 @@ impl Document {
         // highlighted method when the ribbon draws later in this frame, and one key must not also
         // drop a draft or commit it (U67).
         let list = self.editor.variant_list_open();
-        let escape = !list && ui.input(|input| input.key_pressed(egui::Key::Escape));
-        let enter = !list && ui.input(|input| input.key_pressed(egui::Key::Enter));
+        // A parameter card is a window with a field in it: while it is up, Escape closes the card
+        // and Enter is the field's, so neither reaches the scene (U146).
+        let card = self.editor.operation_card_is_open();
+        let escape = !list && !card && ui.input(|input| input.key_pressed(egui::Key::Escape));
+        let enter = !list && !card && ui.input(|input| input.key_pressed(egui::Key::Enter));
         if self.editor.contour_edit().is_some() {
             // The working copy is dropped by Escape and applied by Enter; typing in a field keeps
             // both keys for the field, and a corner drag keeps them for the drag. A latched move is
@@ -7264,6 +7355,30 @@ fn guide_path(from: [f64; 3], to: [f64; 3]) -> Option<(model::Path, Placement)> 
             .ok()?;
     Some((path, placement))
 }
+
+/// The document's segment id for one position in a contour ring.
+///
+/// A ring hands its segment ids out from one, in travel order, so the position a reader planned is
+/// the id less one — the rule a band's own `Elem` follows too (I3, I6).
+fn ring_segment_id(position: usize) -> Option<model::ContourSegmentId> {
+    let id = u32::try_from(position).ok()?.checked_add(1)?;
+    model::ContourSegmentId::new(id)
+}
+
+/// The end an imported record is anchored to, as the document names it.
+fn edge_ref(edge: import::plan::PlannedEdge, name: &str) -> Option<model::EdgeRef> {
+    match edge {
+        import::plan::PlannedEdge::End(end) => Some(model::EdgeRef::Rect { edge: end }),
+        import::plan::PlannedEdge::Segment(position) => {
+            let Some(segment) = ring_segment_id(position) else {
+                log::warn!("{name}: an operation names ring segment {position}");
+                return None;
+            };
+            Some(model::EdgeRef::Ring { segment })
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::expect_used)]
@@ -7447,6 +7562,7 @@ mod tests {
             list: None,
             menu: None,
             tool: None,
+            operation: None,
         };
         let mut cluster = ViewCluster::default();
         assert!(cluster.widget_visible(), "the corner widget is on until the switch turns it off");
@@ -8319,16 +8435,86 @@ mod import_tests {
         let size = board.nominal_size();
         assert_eq!(size.length(), Length::from_millimetres_f64(testkit::basis::BOARD_SIZE[0]).expect("528 mm"));
         assert_eq!(size.width(), Length::from_millimetres_f64(testkit::basis::BOARD_SIZE[1]).expect("546 mm"));
+        // The ring the file drew inside the outline is a hole through the board, and the channel
+        // the file cut into its face is a blind cutout of the band it sweeps: two cutouts, each with
+        // its own depth, plus the slot in the board's first end (I6).
+        let cutouts: Vec<&model::Cutout> = board.machining().iter().filter_map(|entry| entry.cutout()).collect();
+        assert_eq!(cutouts.len(), 2, "the hole and the channel");
         assert_eq!(
-            board
-                .machining()
-                .iter()
-                .filter(|entry| matches!(entry.params(), model::MachiningParams::Cutout(_)))
-                .count(),
+            cutouts.iter().filter(|cutout| matches!(cutout.depth(), model::CutoutDepth::Through)).count(),
             1,
-            "the ring the file drew inside the outline is a hole through the board"
+            "the hole goes through"
         );
-        assert_eq!(board.ring_banding().len(), 1, "the band lands on the segment its `Elem` names");
+        let (channel_from, channel_width, channel_depth) = testkit::basis::BOARD_CHANNEL;
+        let (band, depth) = cutouts
+            .iter()
+            .find_map(|cutout| match (cutout.shape(), cutout.depth()) {
+                (model::CutoutShape::Contour(ring), model::CutoutDepth::Blind { depth }) => Some((ring, depth)),
+                _ => None,
+            })
+            .expect("the channel is a blind contour cutout");
+        assert_eq!(depth, Length::from_millimetres_f64(channel_depth).expect("7 mm"));
+        let (low, high) = band.bounds_micrometres();
+        assert_eq!(
+            (low, high),
+            (
+                [Length::from_millimetres_f64(channel_from).expect("75 mm").micrometres(), Length::ZERO.micrometres()],
+                [
+                    Length::from_millimetres_f64(channel_from + channel_width).expect("79 mm").micrometres(),
+                    Length::from_millimetres_f64(testkit::basis::BOARD_SIZE[1]).expect("546 mm").micrometres()
+                ]
+            ),
+            "the channel runs the board's height, 75 mm in from its left end"
+        );
+        // The slot the file cut into the board's first end is our `Groove`, on that end's segment,
+        // with the file's own width, depth and offset (I6).
+        let (groove_width, groove_depth, groove_offset) = testkit::basis::BOARD_GROOVE;
+        let [groove] = board.machining().iter().filter(|entry| entry.groove().is_some()).collect::<Vec<_>>()[..] else {
+            panic!("one slot");
+        };
+        let numbers = groove.groove().expect("a groove");
+        assert_eq!(numbers.width(), Length::from_millimetres_f64(groove_width).expect("4 mm"));
+        assert_eq!(numbers.depth(), Length::from_millimetres_f64(groove_depth).expect("8 mm"));
+        assert_eq!(numbers.offset(), Length::from_millimetres_f64(groove_offset).expect("7 mm"));
+        assert_eq!(
+            groove.anchor(),
+            model::MachiningAnchor::edge(model::EdgeRef::Rect { edge: model::RectEdge::Bottom.id() }),
+            "and it opens at the end the file ran it along"
+        );
+        // The board is a plain rectangle, so it is born as the nominal panel and its bands sit on its
+        // four ends — not on ring segments of a shape it does not have (the ruling of 2026-12-13).
+        assert!(!board.is_contour(), "a rectangle arrives as a standard panel");
+
+        // The scene's other board has one rounded corner, and a treatment of the nominal rectangle is
+        // what it is: the panel arrives with the radius as a number the card edits, and its four ends
+        // are the rectangle's (the ruling of 2026-12-13).
+        let rounded = boards
+            .iter()
+            .find(|panel| panel.name() == testkit::basis::BOARD_WITH_RADIUS_NAME)
+            .expect("the rounded board arrives");
+        match rounded.outline() {
+            model::PanelOutline::Rect { corner_features, edge_bows } => {
+                assert!(edge_bows.is_empty());
+                assert_eq!(
+                    corner_features.first().map(|feature| feature.feature()),
+                    Some(model::CornerFeatureKind::Radius {
+                        radius: Length::from_millimetres_f64(testkit::basis::BOARD_WITH_RADIUS).expect("40 mm")
+                    }),
+                    "the radius the file drew"
+                );
+            }
+            model::PanelOutline::Contour { .. } => panic!("a rounded corner is not a shape of its own"),
+        }
+        assert!(board.ring_banding().is_empty(), "and has no ring to band");
+        let ends: Vec<u32> = board.edge_banding().iter().map(|band| band.edge().get()).collect();
+        assert_eq!(ends, vec![1, 2, 3, 4], "one band per end of the board");
+        // The band whose `Width` the file leaves out — the first of the four — takes the board's
+        // thickness, which is a strip wide enough to cover it (K11).
+        let band = board.edge_banding().iter().find(|band| band.edge().get() == 1).expect("the first end is banded");
+        assert!(
+            band.last_known_width() >= Length::from_millimetres_f64(testkit::basis::BOARD_THICKNESS).expect("18 mm"),
+            "the width the file leaves out is the board's own"
+        );
         // The outline owns the panel's zero corner and the placement moved onto it, so the board's
         // own corner is where the file drew it: the block's place plus the corner of the ring, which
         // in the file's own Y-up frame is `(28, 14, 30)` and becomes `(-28, 30, 14)` here — the
@@ -8632,12 +8818,13 @@ mod import_tests {
             class: None,
             placement: Placement::IDENTITY,
             kind: import::plan::PlannedKind::Panel {
-                outline: model::PanelOutline::default(),
+                outline: None,
                 size: model::PanelNominalSize::new(length(size.0), length(size.1)).expect("a panel's size"),
                 thickness: length(thickness),
                 holes,
                 bands: Vec::new(),
-                ring_bands: Vec::new(),
+                outline_bands: Vec::new(),
+                machining: Vec::new(),
                 material: None,
             },
         }

@@ -37,7 +37,7 @@ Six decimal digits, written `GG.TT.VV` and stored as one integer from `0` to `99
 
 | Level | Code | Question it answers |
 |---|---|---|
-| group | `GG.00.00` | the function family: storage, board and trim, work surface, lying, fitting, appliance, seating |
+| group | `GG.00.00` | the section of the work: the case, the boards and trim around it, work surface, lying, fitting, appliance, the general placeholder, seating |
 | type | `GG.TT.00` | the thing inside the family: cabinet, shelf, worktop, hinge |
 | variant | `GG.TT.VV` | the variant, **only when a rule differs**: hinged versus sliding, overlay versus inset, roller versus ball-bearing runner |
 
@@ -74,8 +74,8 @@ program loads at run time.
 | `since` | the release that introduced the row, for the registry changelog |
 | `retired` | withdrawn: resolvable and translated, no longer assignable |
 
-**A family is a heading, not a class.** `GG.00.00` names the function family and carries a slug and a
-label, but no traits: its members disagree about `supply`, so a trait set for the family would be a
+**A family is a heading, not a class.** `GG.00.00` names the section of the work and carries a slug and
+a label, but no traits: its members disagree about `supply`, so a trait set for the family would be a
 lie and the inheritance rule would have nothing to narrow. A family is therefore never assigned to a
 node; a type or a variant is.
 
@@ -132,8 +132,8 @@ A class gets a code when **at least one rule differs** from its siblings, or whe
 drawing or a CNC program must name it separately**. When only the wording differs, it is one class
 with one label and an alias.
 
-- `10.11` horizontal panel and `10.01.01` base cabinet are both storage; the rules differ in `level`,
-  so both exist.
+- `10.11` horizontal panel and `10.01.01` base cabinet are both in group `10`, the case; the rules
+  differ in `level`, so both exist.
 - `10.11` horizontal panel and a hypothetical "shelf for a shoe cabinet" have identical rules and the
   same line in every report; that is one class and an alias, and the node's own name says “shelf”.
 - A shelf, a bottom and a top are that one class for the same reason: the rules are identical and the
@@ -323,7 +323,7 @@ this way.*
 | `nesting` | `member`, `never` |
 | `extent` | `free` (every size), `length` (length only), `none` |
 | `ops` | `C` contour, `E` edge band, `H` holes, `G` grooves, `U` cup bore, `M` mounting pattern, `X` cutout; `—` admits no machining |
-| `host` | code prefixes it may sit in or on: `10` is every storage class, `10.2` every facade, `10.01` every cabinet form, `10.20` exactly one class; `—` has no furniture host |
+| `host` | code prefixes it may sit in or on: `10` is the whole case family, `10.2` every facade, `10.01` every cabinet form, `10.20` exactly one class; `—` has no furniture host |
 | `opening` | `closes`, `—` |
 | `mount` | `floor`, `wall`, `—` |
 | `fill` | `w+d` width and depth, `h+d` height and depth, `w+h` width and height, `—` not a void filler |
@@ -337,12 +337,18 @@ row under it is an assignable class. The digits carry the order of the work (ADR
 starts at `10`, the trim that goes with it follows at `20`, then the surfaces and the lying, then what
 is bought, then the placeholder, and the seat ends at `80`, because a chair or a sofa belongs to a
 scene rather than to a project. The headings are listed here once so the tree is complete:
-`10` `storage` — Storage / «Хранение» · `20` `boards-trim` — Boards and trim / «Плиты и погонаж» ·
+`10` `case` — Case / «Корпус» · `20` `boards-trim` — Boards and trim / «Плиты и погонаж» ·
 `30` `surfaces` — Surfaces / «Поверхности» · `40` `lying` — Lying / «Места для лежания» ·
 `50` `fittings` — Fittings / «Фурнитура» · `60` `appliances` — Appliances / «Бытовая техника» ·
 `70` `general` — General / «Общее» · `80` `seating` — Seating / «Места для сидения».
 
-### 7.1 Storage — `10`
+### 7.1 Case — `10`
+
+The family of the case: the cabinet and its forms, the panels it is made of, the fronts that close it,
+the drawers inside it and the parts a workshop assembles for it. The heading is named after the case
+rather than after a function because a shelf, a front and a bent end panel have no function of their
+own — they exist inside a piece, which is what their `host` says (ADR 0294). `storage` and «Хранение»
+stay as aliases, so the word a maker thinks in still finds the tree.
 
 Products. The cabinet type is the parent of the three forms and the class for a cabinet whose form is
 not decided yet; the forms are variants because `mount` differs between a wall cabinet and a base one

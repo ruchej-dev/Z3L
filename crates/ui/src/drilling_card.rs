@@ -153,7 +153,7 @@ impl DrillingCard {
     /// The holes the segment produces, in the order its axis crosses the panels.
     fn show_holes(&self, ui: &mut Ui, session: &Session, segment: Id, lang: Lang) {
         let holes = engine::drilled_holes(session.project(), session.catalogue(), segment);
-        section(ui, "drilling.holes", Message::DrillingHoles.text(lang), true, |ui| {
+        section(ui, "drilling.holes", Message::DrillingHoles.text(lang), false, |ui| {
             if holes.is_empty() {
                 let missed = RichText::new(Message::DrillingHoleMissed.text(lang)).small().color(theme::text_dim(ui));
                 ui.label(missed);

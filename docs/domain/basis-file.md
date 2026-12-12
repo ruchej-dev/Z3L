@@ -315,6 +315,11 @@ and the solid occupies `0 ≤ z ≤ Thick`: measured on four scenes, that readin
 
 - `Mat` is `'name\rcode'`, the pair the catalogue record wants; the scene's header materials table
   names the records but carries no thickness, colour or article of its own.
+- the ring is the board's *shape*, and the shape of most boards in the corpus is the plain rectangle:
+  174 of the 210 panels of the owner's twelve scenes. A rectangle — with a corner radius or chamfer,
+  or a bowed end, which the same ring states — maps onto our own parametric panel, whose outline is
+  the nominal rectangle plus those numbers; a ring our features cannot draw (a notch, a lobe, a
+  stepped end, a board turned inside its own frame) stays a contour panel (`plan/notes/I6.md`).
 - `Thick` is the board's thickness in millimetres, 16 mm in 447 of 812 measured panels and **zero
   in 62** — a board the file states with no sheet; `TexDir` (1 or 2) and `TexAngle` (radians —
   `1.570796` is π/2 in the samples) orient the decor.
@@ -339,21 +344,37 @@ panel's **stored** records and not the ring's travel order: the two agree in 222
 panels and differ in 51, 30 of which carry bands, so a reader maps the index through the ring. A
 panel with no `Butts` is unbanded.
 
-`Cuts > Cut*` is the panel's machining list (62 records in the samples):
+`Cuts > Cut*` is the panel's machining list:
 
 ```
-Name, Sign, Elem (−1 in the face-anchored samples), Thickness
-Contour, Trajectory          the cut's shape and path
+Name, Sign, Elem (−1 in all 580 records of the corpus), Thickness (0 in 574)
+Contour, Trajectory          the cut's profile and the run it is carried along
 Front                        a boolean (unproven)
-Params { typ, name, sign, depth, width, offset, offset2, angle, radius }   optional
+Params { typ, name, sign, depth, width, offset, offset2, angle, radius }   optional, 182 records
 ```
 
-`typ` is `2` (a groove: `width 17.9`, `depth 8`, `offset 90`) or `7` in the 17 records that carry the
-parameter bag. The lowercase names are the program's own parameter keys, and they are the closest
-thing the file has to a typed machining: a groove's width, depth and offset from an edge.
+A cut is a **profile carried along a run**, and that is what its two blobs state. Measured over 580
+records (the owner's 57 samples and the downloaded sets alike, `plan/notes/I6.md`):
 
-A `4006` cutout carries `GrooveParams { Contour, Trajectory }` in H2's fragment: the contour is the
-opening's ring and the trajectory is the tool's path. Its `Mat` names the cut's material.
+- `Contour` is a closed profile in the plane perpendicular to the run, or an open one;
+- `Trajectory` is the run itself — a line, an arc or a whole circle — drawn in the panel's own frame;
+- the profile's two axes are `x`, the signed distance across the run **positive to the left of the
+  travel direction**, and `y`, the position across the board's thickness from face B (`0`) to face A
+  (`Thick`). The frame is right-handed, `(left normal, +Z, run)`, which is what fixes `y` to the
+  panel's own thickness axis and makes a run stored the other way round a profile mirrored in `x`.
+
+So one record can be any of the operations a workshop names separately, and only the geometry tells
+them apart: a profile that opens at the run line and spans part of the thickness is a slot cut into
+an end (the classic 4 × 8 back-sheet kerf reads 10 mm in from the edge, 4 wide, 8 deep from a
+face); one closed to the run line and open at one face is a channel cut into that face; a triangular
+profile whose full thickness stands on the run line is a mitre of the end. `Params.typ` names a
+few of them — `2` a groove, `5` a countersink (`Зенковка`, 165 records, a cone about a hole), `7` a
+rounding — and 398 records carry no bag at all, so the bag is a shop's label and not the operation.
+
+A `4006` is a **cutting tool object in the model tree**, not machining of a board: measured, its
+parent is a `1005` block whose material is «Вырез», its `GrooveParams { Contour, Trajectory }` is the
+tool's profile and path, and none of the 52 measured ones stands under a `4002` panel. Its `Mat`
+names the cut's material.
 
 `Plastics > Plastic*` is a panel's **surface layers**, each `Mat` with a `Thick`, a `Side` and its own
 texture direction and angle: a finish laid on the board rather than a board. Our 57 samples never
