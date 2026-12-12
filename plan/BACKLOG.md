@@ -724,21 +724,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    the card is chrome; the section no longer draws an add menu with one item; the shot is
    looked at in both themes; cargo xtask ci is green.
   `files: crates/ui/src,crates/ui/src/machining/fasten.rs,crates/ui/src/machining/mod.rs,crates/ui/src/panel_card.rs,app/src/main.rs,xtask/src/ui_rules.rs,crates/text/src/messages.rs`
-- `[ ]` **U150** the panel card puts banding and fasteners above the shape, and the end trims inside it
-  Why: The owner, 2026-12-11: the panel card's sections are in the wrong order. Edge banding
-   belongs under the material, fasteners under the banding, and the end trims belong in the
-   shape beside the outline. «Изогнутые торцы» is the wrong word: a bow is a «прогиб».
-  Shape: The card's sections read Material, Surface, Banding, Fasteners, Shape (Outline, end
-   trims, «Прогибы торцов», end bevels), Machining (cuts), Diagnostics. The four end-trim rows
-   move out of Dimensions into Shape; the SectionBowedEdges message becomes «Прогибы торцов»;
-   the fasteners section leaves the machining block for its own place above Shape, so the
-   machining block keeps the cuts only. Each section keeps the rows and the commands it has
-   today, so only their order moves.
-  Done: A headless test reads the section headers in draw order and asserts the sequence; the
-   end-trim rows draw inside Shape after Outline; the Russian table reads «Прогибы торцов» (and
-   the English the matching word); the fasteners list still draws and its actions still
-   dispatch; the offscreen shot is looked at in both themes; cargo xtask ci is green.
-  `files: crates/ui/src/panel_card.rs,crates/text/src/messages.rs`
 - `[ ]` **I5** a hardware document's constructive bodies become our objects: extrusion, revolution, sweep and boolean
   Why: A `.f3d` model is a constructive tree, not a mesh: 2004 extrusions of a contour (a
    negative thickness is the other side of the plane), 2002 revolutions, 2001 sweeps and 1004
@@ -792,6 +777,22 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/catalog/src/import.rs,crates/catalog/src/catalogue.rs,crates/catalog/src/overlay.rs,docs/research/fr3d`
 
 ## Done
+
+- `[x]` **U150** the panel card puts banding and fasteners above the shape, and the end trims inside it
+  Why: The owner, 2026-12-11: the panel card's sections are in the wrong order. Edge banding
+   belongs under the material, fasteners under the banding, and the end trims belong in the
+   shape beside the outline. «Изогнутые торцы» is the wrong word: a bow is a «прогиб».
+  Shape: The card's sections read Material, Surface, Banding, Fasteners, Shape (Outline, end
+   trims, «Прогибы торцов», end bevels), Machining (cuts), Diagnostics. The four end-trim rows
+   move out of Dimensions into Shape; the SectionBowedEdges message becomes «Прогибы торцов»;
+   the fasteners section leaves the machining block for its own place above Shape, so the
+   machining block keeps the cuts only. Each section keeps the rows and the commands it has
+   today, so only their order moves.
+  Done: A headless test reads the section headers in draw order and asserts the sequence; the
+   end-trim rows draw inside Shape after Outline; the Russian table reads «Прогибы торцов» (and
+   the English the matching word); the fasteners list still draws and its actions still
+   dispatch; the offscreen shot is looked at in both themes; cargo xtask ci is green.
+  `files: crates/ui/src/panel_card.rs,crates/text/src/messages.rs` — `2b3cd92`
 
 - `[x]` **U149** the X/Y/Z labels sit against their fields, and the coordinate fields are the size fields' width
   Why: The owner, 2026-12-11: in the transform the axis letters stand in the label column far
