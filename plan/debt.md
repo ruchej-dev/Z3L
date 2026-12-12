@@ -769,3 +769,9 @@ module size, layer arrows and duplicated knowledge, `[plan]` the plan tool and i
 - `[import]` The 472 holes of a `.f3d` document's components wait for I5: a hardware document's body
   is its CSG tree, so a component's holes come with the component that owns them, and the import
   counts them and names the file until that body exists (I4).
+
+- `[plan]` The primary's `task close` for a task of a declared stream says "the work order is
+  empty" when it folds it: the message prints `next`, and `next` is `None` by design for a task
+  that is not the plan's own (the close leaves `STATE:` and `## Next` alone). Observed closing I4
+  at `a57555b` with U158 still the head of `## Now`. Wants the sentence to say which order it left
+  alone, and a test that a stream's fold prints it (I4).
