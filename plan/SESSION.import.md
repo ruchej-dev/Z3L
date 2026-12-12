@@ -7,8 +7,8 @@ goal: banding and machining become panel operations
 steps:
   [x] starting the task
 
-now: a plain rectangle is born as the nominal panel; the gate is green again
+now: a board our features can draw is imported as the parametric panel; the gate is green
 blocked: nothing
 run: cargo xtask task I6
-resume: commit and hand the two landings to the primary
+resume: commit and hand the three landings to the primary
 ```

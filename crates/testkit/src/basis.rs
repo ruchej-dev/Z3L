@@ -149,6 +149,16 @@ pub const BOARD_GROOVE: (f64, f64, f64) = (4.0, 8.0, 7.0);
 /// it stands, how wide it is, and how deep it goes from the face it opens at.
 pub const BOARD_CHANNEL: (f64, f64, f64) = (75.0, 4.0, 7.0);
 
+/// The board with one rounded corner, and the radius the file states for it.
+///
+/// A rounded corner is a treatment of the nominal rectangle, so this board has to arrive as the
+/// parametric panel with that radius and not as a ring (the owner's ruling of 2026-12-13, I6).
+pub const BOARD_WITH_RADIUS_NAME: &str = "Скруглённая";
+/// The radius of that board's rounded corner, in millimetres.
+pub const BOARD_WITH_RADIUS: f64 = 40.0;
+/// The size of that board, in millimetres.
+pub const BOARD_WITH_RADIUS_SIZE: [f64; 2] = [200.0, 100.0];
+
 /// The field names of the header block.
 const HEADER_NAMES: &[&str] = &["", "Header", "Version", "Thumbnail", "Article", "Name", "FileType"];
 
@@ -285,7 +295,7 @@ fn document() -> Vec<u8> {
         1005,
         BLOCK_NAME,
         Some([BLOCK_AT[0], BLOCK_AT[1], BLOCK_AT[2], 0.0, 0.0, 0.0, 1.0]),
-        &[object(at("Objs"), &[board, instance, drill])],
+        &[object(at("Objs"), &[board, instance, drill, rounded()])],
     );
     body(
         NAMES,
@@ -365,6 +375,45 @@ fn cuts() -> Vec<Vec<u8>> {
     let (from, width, depth) = BOARD_CHANNEL;
     let channel = cut("Паз в пласти", rectangle([from, 0.0], [width, depth]), run([x0, y1], [x0, y0]));
     vec![slot, channel]
+}
+
+/// The board with one rounded corner: a `200 × 100` rectangle whose top-right corner is a radius.
+///
+/// The ring is written the way the program writes one — the two edges that meet at the corner are
+/// cut short by the radius and a quarter arc joins them — which is exactly the ring our parametric
+/// panel draws, so the reader has to recognise it from the geometry alone.
+fn rounded() -> Vec<u8> {
+    let [length, width] = BOARD_WITH_RADIUS_SIZE;
+    let radius = BOARD_WITH_RADIUS;
+    // The ring in its travel order: the two edges that meet the rounded corner run into it, and the
+    // quarter arc about the corner's own centre joins them.
+    let mut ring = Vec::new();
+    ring.extend_from_slice(&5u32.to_le_bytes());
+    for (start, end) in [([0.0, 0.0], [length, 0.0]), ([length, 0.0], [length, width - radius])] {
+        ring.push(0x10);
+        for value in [start[0], start[1], end[0], end[1]] {
+            ring.extend_from_slice(&value.to_le_bytes());
+        }
+    }
+    // The quarter arc at the top-right corner, a counter-clockwise turn about the corner's centre.
+    ring.push(0x12);
+    let center = [length - radius, width - radius];
+    for value in [center[0], center[1], length, width - radius, length - radius, width] {
+        ring.extend_from_slice(&value.to_le_bytes());
+    }
+    ring.push(1);
+    for (start, end) in [([length - radius, width], [0.0, width]), ([0.0, width], [0.0, 0.0])] {
+        ring.push(0x10);
+        for value in [start[0], start[1], end[0], end[1]] {
+            ring.extend_from_slice(&value.to_le_bytes());
+        }
+    }
+    node(
+        4002,
+        BOARD_WITH_RADIUS_NAME,
+        None,
+        &[blob(at("Contour"), &ring), real(at("Thick"), BOARD_THICKNESS), text(at("Mat"), BOARD_MATERIAL)],
+    )
 }
 
 /// One `Cut`: its name, its profile and the run it is carried along.

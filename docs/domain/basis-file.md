@@ -315,6 +315,11 @@ and the solid occupies `0 ≤ z ≤ Thick`: measured on four scenes, that readin
 
 - `Mat` is `'name\rcode'`, the pair the catalogue record wants; the scene's header materials table
   names the records but carries no thickness, colour or article of its own.
+- the ring is the board's *shape*, and the shape of most boards in the corpus is the plain rectangle:
+  174 of the 210 panels of the owner's twelve scenes. A rectangle — with a corner radius or chamfer,
+  or a bowed end, which the same ring states — maps onto our own parametric panel, whose outline is
+  the nominal rectangle plus those numbers; a ring our features cannot draw (a notch, a lobe, a
+  stepped end, a board turned inside its own frame) stays a contour panel (`plan/notes/I6.md`).
 - `Thick` is the board's thickness in millimetres, 16 mm in 447 of 812 measured panels and **zero
   in 62** — a board the file states with no sheet; `TexDir` (1 or 2) and `TexAngle` (radians —
   `1.570796` is π/2 in the samples) orient the decor.

@@ -38,6 +38,7 @@ use units::Length;
 
 use crate::basis::contour::{self, Record};
 use crate::basis::cut::{self, Reading};
+use crate::basis::outline;
 use crate::basis::{Document, Node, malformed, mesh, revolve};
 use crate::error::ImportError;
 use crate::plan::{
@@ -375,20 +376,37 @@ impl<'a> Builder<'a> {
                 Err(_) => self.count("hole this build cannot frame"),
             }
         }
-        // A board whose outline is the plain rectangle is born as the *nominal rectangle* — the four
-        // ends, corner treatments and trims a standard panel has, where a ring panel has segments —
-        // and only a shaped one carries the ring the file drew (the owner's ruling of 2026-12-13).
-        // The ends are decided here because every band and every slot is anchored to one of them.
-        let (outline, seats) =
-            match cut::seats_of(&ring, size.length().millimetres_f64(), size.width().millimetres_f64()) {
-                Some(seats) => (None, seats),
-                None => (Some(PanelOutline::Contour { contour: ring.clone() }), cut::ring_seats(&ring)),
-            };
+        // A board our own features can draw — the nominal rectangle, with corner radii and chamfers,
+        // bowed edges and nothing else — is born as the *parametric* panel, so its four ends, its
+        // treatments and its trims are editable numbers rather than a ring of segments. Only a shape
+        // our features cannot draw keeps the ring the file stated (the owner's ruling of 2026-12-13).
+        let (outline, size, shift, anchor) = match outline::parametric(&ring) {
+            Some(found) => {
+                // A bow may stand outside the nominal rectangle, so the panel's zero is the
+                // rectangle's corner and not the ring's bounds: the ring and the placement both move
+                // by that difference, and every world point stays where the file drew it.
+                let shift = [shift[0] - found.origin[0], shift[1] - found.origin[1]];
+                let anchor = [outline_shape.bounds[0] + found.origin[0], outline_shape.bounds[1] + found.origin[1]];
+                (Some(found.outline), found.size, shift, anchor)
+            }
+            None => (
+                Some(PanelOutline::Contour { contour: ring.clone() }),
+                size,
+                shift,
+                [outline_shape.bounds[0], outline_shape.bounds[1]],
+            ),
+        };
+        let ring = if outline_shape.shift == shift {
+            ring
+        } else {
+            contour::ring_contour(&records, &outline_shape.ring, shift, self.block)?
+        };
+        let seats = outline::seats(outline.as_ref().unwrap_or(&PanelOutline::default()), size);
         let bands = self.bands(node, &outline_shape.ring, &seats);
         let machining = self.cuts(node, &ring, &seats, shift, thickness)?;
         let material = node.text("Mat").map(Material::of).filter(|material| !material.name().is_empty());
         Ok(Some(PlannedPanel {
-            placement: anchored(placement, [outline_shape.bounds[0], outline_shape.bounds[1]]),
+            placement: anchored(placement, anchor),
             kind: PlannedKind::Panel {
                 outline,
                 bands: Vec::new(),
@@ -412,7 +430,7 @@ impl<'a> Builder<'a> {
         &mut self,
         node: &Node,
         ring: &Contour,
-        seats: &[cut::Seat],
+        seats: &[outline::Seat],
         shift: [f64; 2],
         thickness: Length,
     ) -> Result<Vec<PlannedMachining>, ImportError> {
@@ -477,7 +495,7 @@ impl<'a> Builder<'a> {
     /// so the index is mapped onto the ring instead of taken as a position in it. The seat that
     /// mapping lands on says which end of the board the band covers — a rectangle's end, or the
     /// segment of the ring a shaped board was built from.
-    fn bands(&mut self, node: &Node, ring: &[usize], seats: &[cut::Seat]) -> Vec<PlannedBand> {
+    fn bands(&mut self, node: &Node, ring: &[usize], seats: &[outline::Seat]) -> Vec<PlannedBand> {
         let Some(butts) = node.child("Butts") else { return Vec::new() };
         let mut out = Vec::new();
         for butt in butts.kids() {
@@ -1498,13 +1516,16 @@ mod tests {
         assert_eq!(material.as_ref().and_then(|m| m.code()), Some("ДСП 18"));
         assert_eq!(holes.len(), 1, "the circle is a hole through the board");
         assert_eq!(outline_bands.len(), 1, "the band is on the end its `Elem` names");
-        assert_eq!(outline_bands[0].edge, PlannedEdge::End(RectEdge::Bottom));
+        assert_eq!(outline_bands[0].edge, PlannedEdge::End(RectEdge::Bottom.id()));
         assert_eq!(outline_bands[0].material.name(), "ПВХ 08/23");
         assert_eq!(outline_bands[0].thickness, Length::from_millimetres_f64(0.8).expect("a band"));
         // A plain rectangle of a board is born as the nominal rectangle, not as a ring: it gets the
         // four ends, the corner treatments and the trims a standard panel has, and its size is the
         // box the file drew (the owner's ruling of 2026-12-13).
-        assert!(outline.is_none(), "a plain rectangle is the nominal rectangle, not a ring");
+        let Some(PanelOutline::Rect { corner_features, edge_bows }) = outline else {
+            panic!("a plain rectangle is the nominal rectangle, not a ring");
+        };
+        assert!(corner_features.is_empty() && edge_bows.is_empty(), "and it has no treatments");
         // The outline owns the panel's zero corner and the placement moved onto it, so the board's
         // world corner is where the file drew it: the block's `(10, 20, 30)` plus the panel's own
         // `(18, -6, 0)`, which is the corner the file drew its contour at.
@@ -1901,13 +1922,14 @@ mod tests {
         let PlannedKind::Panel { outline_bands, .. } = &plan.nodes().first().expect("a panel").kind else {
             panic!("the board is a panel");
         };
-        assert_eq!(outline_bands.first().map(|band| band.edge), Some(PlannedEdge::End(RectEdge::Top)));
+        assert_eq!(outline_bands.first().map(|band| band.edge), Some(PlannedEdge::End(RectEdge::Top.id())));
     }
 
     #[test]
-    fn an_arc_and_a_circle_keep_their_shape_in_the_ring() {
-        // A board with one rounded corner and a round hole: the ring is not a polygon, and a
-        // converter that flattened the arc would draw a shape the shop must cut again.
+    fn a_rounded_corner_becomes_a_radius_of_the_parametric_panel() {
+        // A board with one rounded corner is a nominal panel with a corner radius, not a shape whose
+        // every end is a segment: the parametric panel keeps the number the shop edits, and the round
+        // hole stays the one thing our features cannot state (the owner's ruling of 2026-12-13).
         let ring = vec![
             ContourRecord::Line([0.0, 0.0], [100.0, 0.0]),
             ContourRecord::Line([100.0, 0.0], [100.0, 40.0]),
@@ -1919,16 +1941,56 @@ mod tests {
         let board = panel("Диск", 16.0, "ЛДСП", &ring, &[]);
         let document = document(1, &[board], &[]);
         let plan = document.plan().expect("the document plans");
-        let PlannedKind::Panel { outline, holes, .. } = &plan.nodes().first().expect("a panel").kind else {
+        let PlannedKind::Panel { outline, holes, size, .. } = &plan.nodes().first().expect("a panel").kind else {
             panic!("the board is a panel");
         };
-        let Some(PanelOutline::Contour { contour }) = outline else {
-            panic!("a shaped board is the ring the file drew")
+        let Some(PanelOutline::Rect { corner_features, edge_bows }) = outline else {
+            panic!("a rounded corner is a treatment of the nominal rectangle");
         };
-        assert_eq!(contour.segments().count(), 5, "four sides and one rounded corner");
-        assert!(contour.segments().any(ContourSegment::is_arc), "the corner stays an arc");
+        assert!(edge_bows.is_empty());
+        assert_eq!(corner_features.len(), 1, "one rounded corner");
+        assert_eq!(
+            corner_features.first().map(|feature| feature.feature()),
+            Some(model::CornerFeatureKind::Radius { radius: mm(40) }),
+            "the radius the file drew, as the number the card edits"
+        );
+        assert_eq!(size.length(), mm(100));
+        assert_eq!(size.width(), mm(80));
         assert_eq!(holes.len(), 1, "the circle is a hole");
         assert!(holes[0].segments().all(ContourSegment::is_arc), "a circle is one arc");
+    }
+
+    #[test]
+    fn a_shape_our_features_cannot_draw_keeps_the_ring_the_file_states() {
+        // A notch is not a corner treatment: the board is born as the ring, its ends are its own
+        // segments, and the band on one of them is a ring band (I6).
+        let ring = vec![
+            ContourRecord::Line([0.0, 0.0], [40.0, 0.0]),
+            ContourRecord::Line([40.0, 0.0], [40.0, 8.0]),
+            ContourRecord::Line([40.0, 8.0], [60.0, 8.0]),
+            ContourRecord::Line([60.0, 8.0], [60.0, 0.0]),
+            ContourRecord::Line([60.0, 0.0], [100.0, 0.0]),
+            ContourRecord::Line([100.0, 0.0], [100.0, 20.0]),
+            ContourRecord::Line([100.0, 20.0], [0.0, 20.0]),
+            ContourRecord::Line([0.0, 20.0], [0.0, 0.0]),
+        ];
+        let butts = object(
+            at("Butts"),
+            &[object(at("Butt"), &[fixtures::int(at("Elem"), 5), text(at("Mat"), "ПВХ"), real(at("Thick"), 0.4)])],
+        );
+        let board = panel("С вырезом", 16.0, "ЛДСП", &ring, &[butts]);
+        let document = document(1, &[board], &[]);
+        let plan = document.plan().expect("the document plans");
+        let PlannedKind::Panel { outline, outline_bands, .. } = &plan.nodes().first().expect("a panel").kind else {
+            panic!("the board is a panel");
+        };
+        let Some(PanelOutline::Contour { contour }) = outline else { panic!("a notch keeps the ring") };
+        assert_eq!(contour.segments().count(), 8, "the ring the file drew, notch and all");
+        assert_eq!(outline_bands.len(), 1);
+        assert!(
+            matches!(outline_bands.first().map(|band| band.edge), Some(PlannedEdge::Segment(5))),
+            "a ring's end is the segment its `Elem` names"
+        );
     }
 
     #[test]
@@ -2028,7 +2090,10 @@ mod tests {
         let [PlannedMachining::EndGroove { edge, width, depth, offset, span }] = machining_of(&plan) else {
             panic!("one slot: {:?}", machining_of(&plan));
         };
-        assert_eq!((*edge, *width, *depth, *offset), (PlannedEdge::End(RectEdge::Left), mm(10), mm(2), Length::ZERO));
+        assert_eq!(
+            (*edge, *width, *depth, *offset),
+            (PlannedEdge::End(RectEdge::Left.id()), mm(10), mm(2), Length::ZERO)
+        );
         assert_eq!(*span, model::GrooveSpan::Through, "and it runs the whole end");
         assert!(plan.kinds().is_empty(), "nothing was left behind: {:?}", plan.kinds());
     }
@@ -2071,7 +2136,7 @@ mod tests {
         let [PlannedMachining::EndBevel { edge, angle }] = machining_of(&plan) else {
             panic!("one mitre: {:?}", machining_of(&plan));
         };
-        assert_eq!(*edge, PlannedEdge::End(RectEdge::Left));
+        assert_eq!(*edge, PlannedEdge::End(RectEdge::Left.id()));
         assert_eq!(*angle, units::Degrees::from_millidegrees(45_000), "a 16 mm setback on a 16 mm board");
     }
 
@@ -2107,7 +2172,11 @@ mod tests {
         let stated: Vec<(RectEdge, f64, f64)> = outline_bands
             .iter()
             .map(|band| match band.edge {
-                PlannedEdge::End(edge) => (edge, band.thickness.millimetres_f64(), band.width.millimetres_f64()),
+                PlannedEdge::End(edge) => (
+                    RectEdge::ALL.iter().copied().find(|side| side.id() == edge).expect("a rectangle's end"),
+                    band.thickness.millimetres_f64(),
+                    band.width.millimetres_f64(),
+                ),
                 PlannedEdge::Segment(position) => panic!("a rectangle names its ends, not segment {position}"),
             })
             .collect();
@@ -2116,7 +2185,7 @@ mod tests {
         let [PlannedMachining::EndGroove { edge, width, depth, offset, span }] = machining.as_slice() else {
             panic!("one slot: {machining:?}");
         };
-        assert_eq!((*edge, *width, *depth, *offset), (PlannedEdge::End(RectEdge::Left), mm(4), mm(8), mm(7)));
+        assert_eq!((*edge, *width, *depth, *offset), (PlannedEdge::End(RectEdge::Left.id()), mm(4), mm(8), mm(7)));
         assert_eq!(*span, model::GrooveSpan::Through);
     }
 

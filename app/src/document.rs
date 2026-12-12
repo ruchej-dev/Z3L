@@ -1580,8 +1580,7 @@ impl Document {
             let Some(material) = self.band_named(band, thickness, &name) else { continue };
             let value = match band.edge {
                 import::plan::PlannedEdge::End(end) => {
-                    let params =
-                        engine::PanelEdgeBandingSet { panel, edge: end.id(), material, included_in_size: false };
+                    let params = engine::PanelEdgeBandingSet { panel, edge: end, material, included_in_size: false };
                     (engine::panel_cmds::EDGE_BANDING_SET_ID, serde_json::to_value(params))
                 }
                 import::plan::PlannedEdge::Segment(position) => {
@@ -7348,7 +7347,7 @@ fn ring_segment_id(position: usize) -> Option<model::ContourSegmentId> {
 /// The end an imported record is anchored to, as the document names it.
 fn edge_ref(edge: import::plan::PlannedEdge, name: &str) -> Option<model::EdgeRef> {
     match edge {
-        import::plan::PlannedEdge::End(end) => Some(model::EdgeRef::Rect { edge: end.id() }),
+        import::plan::PlannedEdge::End(end) => Some(model::EdgeRef::Rect { edge: end }),
         import::plan::PlannedEdge::Segment(position) => {
             let Some(segment) = ring_segment_id(position) else {
                 log::warn!("{name}: an operation names ring segment {position}");
@@ -8463,6 +8462,27 @@ mod import_tests {
         // The board is a plain rectangle, so it is born as the nominal panel and its bands sit on its
         // four ends — not on ring segments of a shape it does not have (the ruling of 2026-12-13).
         assert!(!board.is_contour(), "a rectangle arrives as a standard panel");
+
+        // The scene's other board has one rounded corner, and a treatment of the nominal rectangle is
+        // what it is: the panel arrives with the radius as a number the card edits, and its four ends
+        // are the rectangle's (the ruling of 2026-12-13).
+        let rounded = boards
+            .iter()
+            .find(|panel| panel.name() == testkit::basis::BOARD_WITH_RADIUS_NAME)
+            .expect("the rounded board arrives");
+        match rounded.outline() {
+            model::PanelOutline::Rect { corner_features, edge_bows } => {
+                assert!(edge_bows.is_empty());
+                assert_eq!(
+                    corner_features.first().map(|feature| feature.feature()),
+                    Some(model::CornerFeatureKind::Radius {
+                        radius: Length::from_millimetres_f64(testkit::basis::BOARD_WITH_RADIUS).expect("40 mm")
+                    }),
+                    "the radius the file drew"
+                );
+            }
+            model::PanelOutline::Contour { .. } => panic!("a rounded corner is not a shape of its own"),
+        }
         assert!(board.ring_banding().is_empty(), "and has no ring to band");
         let ends: Vec<u32> = board.edge_banding().iter().map(|band| band.edge().get()).collect();
         assert_eq!(ends, vec![1, 2, 3, 4], "one band per end of the board");

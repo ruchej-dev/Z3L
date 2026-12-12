@@ -27,13 +27,14 @@
 //! guessed into a board the shop would cut wrong (§4.9).
 
 use geom::{DVec2, Region};
-use model::{Contour, ContourSegment, FaceSide, GrooveSpan, RectEdge};
+use model::{Contour, ContourSegment, FaceSide, GrooveSpan};
 use units::{Degrees, Length};
 
 use crate::basis::contour::{self, Record};
+use crate::basis::outline::Seat;
 use crate::basis::{Node, malformed};
 use crate::error::ImportError;
-use crate::plan::{PlannedEdge, PlannedMachining};
+use crate::plan::PlannedMachining;
 
 /// How far a number may stand from where a shape needs it and still be that shape, in millimetres.
 ///
@@ -266,84 +267,6 @@ impl Section {
         }
         Some(Self { min_x, max_x, min_y, max_y, rectangular })
     }
-}
-
-/// One end of the board an operation can be anchored to.
-///
-/// The line is the end as the document measures it — a rectangle's edge from its own start vertex
-/// round the board, or a ring segment in travel order — so a slot's span, which a `Groove` measures
-/// from the start of its end, means the same thing whichever of the two the board has.
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct Seat {
-    /// The end itself.
-    pub(crate) edge: PlannedEdge,
-    /// Where the end starts, in the panel's own frame, in millimetres.
-    start: Point,
-    /// Where it ends.
-    end: Point,
-}
-
-/// The ends a board has, in the order its outline visits them.
-///
-/// A board whose outline is the plain rectangle is born as the nominal rectangle, and its four ends
-/// are the document's own `Bottom`, `Right`, `Top` and `Left`, each measured from its own corner;
-/// any other board is born as the ring the file drew, and every segment is an end of its own. The
-/// answer is `None` when at least one ring segment is not one of the four sides of the panel's own
-/// rectangle, which is what a shaped board is.
-pub(crate) fn seats_of(ring: &Contour, length: f64, width: f64) -> Option<Vec<Seat>> {
-    let corners: [Point; 4] = [[0.0, 0.0], [length, 0.0], [length, width], [0.0, width]];
-    let sides = [RectEdge::Bottom, RectEdge::Right, RectEdge::Top, RectEdge::Left];
-    let corner =
-        |point: Point| corners.iter().position(|corner| near(corner[0], point[0]) && near(corner[1], point[1]));
-    let mut seats = Vec::with_capacity(4);
-    for segment in ring.segments() {
-        let ContourSegment::Line { start, end } = segment else { return None };
-        let (first, second) = (corner(start.map(Length::millimetres_f64))?, corner(end.map(Length::millimetres_f64))?);
-        // The segment has to be one side of the rectangle, stored either way round: its two ends are
-        // neighbouring corners, and the side is the one that runs from the lower of them.
-        let index = if second == (first + 1) % 4 {
-            first
-        } else if first == (second + 1) % 4 {
-            second
-        } else {
-            return None;
-        };
-        seats.push(Seat { edge: PlannedEdge::End(sides[index]), start: corners[index], end: corners[(index + 1) % 4] });
-    }
-    let mut seen = [false; 4];
-    for seat in &seats {
-        let PlannedEdge::End(edge) = seat.edge else { return None };
-        let index = sides.iter().position(|side| *side == edge)?;
-        if std::mem::replace(seen.get_mut(index)?, true) {
-            return None;
-        }
-    }
-    (seats.len() == 4).then_some(seats)
-}
-
-/// The ends of a board whose outline is the ring the file drew: one per segment, in travel order.
-pub(crate) fn ring_seats(ring: &Contour) -> Vec<Seat> {
-    ring.segments()
-        .enumerate()
-        .map(|(index, segment)| match segment {
-            ContourSegment::Line { start, end } => Seat {
-                edge: PlannedEdge::Segment(index),
-                start: start.map(Length::millimetres_f64),
-                end: end.map(Length::millimetres_f64),
-            },
-            ContourSegment::Arc { center, radius, start_angle, sweep } => {
-                // An arc is an end too — the card names it, and a slot refuses it further on — so
-                // its seat is its own chord, which is enough to say "not a line".
-                let to = |angle: f64| {
-                    let x = center[0].millimetres_f64() + radius.millimetres_f64() * angle.cos();
-                    let y = center[1].millimetres_f64() + radius.millimetres_f64() * angle.sin();
-                    [x, y]
-                };
-                let from = start_angle.radians_f64();
-                Seat { edge: PlannedEdge::Segment(index), start: to(from), end: to(from + sweep.radians_f64()) }
-            }
-        })
-        .collect()
 }
 
 /// The end the run lies on, when it lies on one.

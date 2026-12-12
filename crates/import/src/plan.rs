@@ -13,8 +13,8 @@
 //! shell is what turns a name into a catalogue record, because the catalogue is the shell's.
 
 use model::{
-    BooleanOp, ClassCode, Contour, DrillingSpec, Envelope, FaceSide, GrooveSpan, Mesh, PanelNominalSize, PanelOutline,
-    Placement, RectEdge,
+    BooleanOp, ClassCode, Contour, DrillingSpec, EdgeId, Envelope, FaceSide, GrooveSpan, Mesh, PanelNominalSize,
+    PanelOutline, Placement,
 };
 use units::{Degrees, Length};
 
@@ -176,8 +176,8 @@ impl Material {
 /// hands out. Which of the two a file's panel is belongs to the reader, not to the shell.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PlannedEdge {
-    /// One of the nominal rectangle's four ends.
-    End(RectEdge),
+    /// One of the nominal rectangle's four ends, by its stable id.
+    End(EdgeId),
     /// The position of a segment in the ring the outline was built from.
     Segment(usize),
 }

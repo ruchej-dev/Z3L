@@ -32,6 +32,7 @@ mod document;
 mod header;
 mod mesh;
 mod node;
+mod outline;
 mod reader;
 mod revolve;
 mod scene;
