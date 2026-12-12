@@ -724,27 +724,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    the card is chrome; the section no longer draws an add menu with one item; the shot is
    looked at in both themes; cargo xtask ci is green.
   `files: crates/ui/src,crates/ui/src/machining/fasten.rs,crates/ui/src/machining/mod.rs,crates/ui/src/panel_card.rs,app/src/main.rs,xtask/src/ui_rules.rs,crates/text/src/messages.rs`
-- `[ ]` **U148** the material section is three rows on both sides: a record and a number, or a name and a number
-  Why: The owner, 2026-12-11: the material section must read as one grid. «Материал» shows only
-   the material row and the thickness row; «Толщина» only the name row and the thickness row,
-   so the section's height does not jump. The material row and the name row drop their labels
-   (the switch above already names the side), and an unnamed board's name defaults to «Плита
-   <thickness>».
-  Shape: «Материал»: the switch, one full-width record control without a «Материал» label, and
-   the read-only thickness. «Толщина»: the switch, one full-width name field without a «Name»
-   label, and the thickness scrub. The name field's placeholder is the one message «Плита {}
-   мм» built from the board's number, so an empty name reads as the board; the property stays
-   empty until the maker types, and the package's own fallback stays. The record control keeps
-   its truncation. This drops the read-only name row that widens the card and equalises the two
-   sides' row count.
-  Done: A headless test with a record named «White melamine chipboard 18 mm» draws both sides
-   in the inspector's 300 pt column and asserts neither draws wider than 300.5 pt and that the
-   record-or-name row and the thickness row stand at the same y on both sides; the material
-   side draws no name row and no «Материал» label, the thickness side no record row and no
-   «Name» label; an unnamed board's field shows «Плита 18 мм» and its property is still empty;
-   one undo still takes a typed name and number back; the offscreen shot is re-taken with that
-   record name and looked at; cargo xtask ci is green.
-  `files: crates/ui/src/panel_card.rs,crates/text/src/messages.rs`
 - `[ ]` **U149** the X/Y/Z labels sit against their fields, and the coordinate fields are the size fields' width
   Why: The owner, 2026-12-11: in the transform the axis letters stand in the label column far
    from their boxes and should be right-aligned against the field, and the coordinate and
@@ -828,6 +807,28 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/catalog/src/import.rs,crates/catalog/src/catalogue.rs,crates/catalog/src/overlay.rs,docs/research/fr3d`
 
 ## Done
+
+- `[x]` **U148** the material section is three rows on both sides: a record and a number, or a name and a number
+  Why: The owner, 2026-12-11: the material section must read as one grid. «Материал» shows only
+   the material row and the thickness row; «Толщина» only the name row and the thickness row,
+   so the section's height does not jump. The material row and the name row drop their labels
+   (the switch above already names the side), and an unnamed board's name defaults to «Плита
+   <thickness>».
+  Shape: «Материал»: the switch, one full-width record control without a «Материал» label, and
+   the read-only thickness. «Толщина»: the switch, one full-width name field without a «Name»
+   label, and the thickness scrub. The name field's placeholder is the one message «Плита {}
+   мм» built from the board's number, so an empty name reads as the board; the property stays
+   empty until the maker types, and the package's own fallback stays. The record control keeps
+   its truncation. This drops the read-only name row that widens the card and equalises the two
+   sides' row count.
+  Done: A headless test with a record named «White melamine chipboard 18 mm» draws both sides
+   in the inspector's 300 pt column and asserts neither draws wider than 300.5 pt and that the
+   record-or-name row and the thickness row stand at the same y on both sides; the material
+   side draws no name row and no «Материал» label, the thickness side no record row and no
+   «Name» label; an unnamed board's field shows «Плита 18 мм» and its property is still empty;
+   one undo still takes a typed name and number back; the offscreen shot is re-taken with that
+   record name and looked at; cargo xtask ci is green.
+  `files: crates/ui/src/panel_card.rs,crates/text/src/messages.rs` — `327a8fb`
 
 - `[x]` **X153** a long record name widens the panel card, and the section's height moves when the side flips
   Why: The owner's report, 2026-12-11: the material section's width still jumps when switching

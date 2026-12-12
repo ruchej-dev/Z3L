@@ -1,6 +1,6 @@
 # Status
 
-STATE: milestone=M7 phase=T task=- state=idle base=9846cbe updated=2026-12-12
+STATE: milestone=M7 phase=T task=- state=idle base=327a8fb updated=2026-12-12
 STREAMS: agent=J catalog=O prototypes=Q render=Y,L import=I
 
 Read this file first; the two commands print the state and one task, `AGENTS.md` §1.1 orders a broken plan.
@@ -55,7 +55,7 @@ after the merge (P34, ADR 0285).
 
 ## Next
 
-Nothing is scheduled: U148 is next, the material section's two rows lose their labels
+Nothing is scheduled: K13 is the next app task, so a connection is the document's own record
 
 ## Index
 
