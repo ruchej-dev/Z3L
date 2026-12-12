@@ -86,7 +86,10 @@ impl Document {
             skipped: Skipped::default(),
         };
         if let Some(list) = self.furn_list() {
-            for component in objects(list) {
+            // A component is named after its own `FastID` in the dictionary, so the list's children
+            // are read by their fields and never by a name: the one they carry is the number an
+            // instance looks them up by (docs/domain/basis-file.md).
+            for component in list.kids() {
                 if let Some(id) = component.int("FastID") {
                     builder.components.insert(id, component);
                 }
@@ -794,5 +797,65 @@ mod tests {
             assert_eq!(plan.nodes().len(), 1, "type {file_type} imports like the rest");
         }
         assert_eq!(Kind::Model.extension(), "b3d", "the reader still names the kinds it knows");
+    }
+}
+
+#[cfg(test)]
+mod owner_tests {
+    #![allow(clippy::expect_used)]
+
+    use super::*;
+
+    /// The owner's own scene, when the session has it: `Z3L_B3D` or the gitignored copy.
+    fn owner_file() -> Option<Vec<u8>> {
+        const SHKAF: &str = "../../local/basis/b3d/шкаф.b3d";
+        let path = match std::env::var("Z3L_B3D") {
+            Ok(path) => path,
+            Err(_) if std::path::Path::new(SHKAF).is_file() => SHKAF.to_owned(),
+            Err(_) => return None,
+        };
+        std::fs::read(&path).ok()
+    }
+
+    #[test]
+    fn the_owner_s_scene_plans_and_says_what_it_holds() {
+        // The owner's own cabinet, checked by hand when a session has the collection: 19 model roots
+        // over 17 blocks, 11 panels and 32 instances of 17 components, measured by the research
+        // script (`basis_read.py --scene`) before this test existed.
+        let Some(bytes) = owner_file() else { return };
+        let document = crate::basis::read(&bytes).expect("the scene frames");
+        let plan = document.plan().expect("the scene plans");
+        let panels: Vec<&Planned> =
+            plan.nodes().iter().filter(|node| matches!(node.kind, PlannedKind::Panel { .. })).collect();
+        let bodies = plan.nodes().iter().filter(|node| matches!(node.kind, PlannedKind::Body { .. })).count();
+        let groups = plan.nodes().iter().filter(|node| matches!(node.kind, PlannedKind::Component)).count();
+        println!(
+            "the owner's scene: {} nodes, {} panels, {bodies} bodies, {groups} blocks",
+            plan.nodes().len(),
+            panels.len()
+        );
+        assert_eq!(panels.len(), 11, "the cabinet's boards");
+        assert_eq!(groups, 17, "the blocks the file draws its fittings in");
+        assert_eq!(bodies, 16, "the two-part Rastex, eight times over");
+        // Every board is thicker than nothing and named, which is what the import makes of 812 panels
+        // whose thickness the file states.
+        for panel in &panels {
+            let PlannedKind::Panel { size, thickness, .. } = &panel.kind else { continue };
+            assert!(*thickness > Length::ZERO, "{:?} states no board", panel.name);
+            assert!(size.length() > Length::ZERO && size.width() > Length::ZERO, "{:?} is a panel", panel.name);
+        }
+        // The back panel is the file's one 4 mm sheet, and it is 551 × 2 324 as the contour says.
+        let back =
+            panels.iter().find(|panel| panel.name.as_deref() == Some("Фронтальная1")).expect("the cabinet's back");
+        let PlannedKind::Panel { size, thickness, .. } = &back.kind else { panic!("a panel") };
+        assert_eq!(*thickness, Length::from_millimetres(4).expect("4 mm"));
+        assert_eq!(size.length(), Length::from_millimetres(551).expect("551 mm"));
+        assert_eq!(size.width(), Length::from_millimetres(2324).expect("2 324 mm"));
+        // A scene's component may state no mesh at all: the confirmat's 16 components carry their
+        // bounds and their holes and no triangles, because the program draws them from its library.
+        let kinds: Vec<(&str, usize)> = plan.kinds().iter().map(|(name, count)| (name.as_str(), *count)).collect();
+        assert!(kinds.contains(&("1001 dimension frame", 16)), "{kinds:?}");
+        assert!(kinds.contains(&("body with no mesh", 16)), "{kinds:?}");
+        assert!(plan.refused().is_empty(), "nothing in the cabinet is a shape this build refuses");
     }
 }
