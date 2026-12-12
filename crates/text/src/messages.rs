@@ -533,7 +533,6 @@ messages! {
     WidthField = ["Width: {}", "Ширина: {}"],
     SectionMaterial = ["Material", "Материал"],
     PanelBoardByThickness = ["Plain {} mm board", "Плита {} мм"],
-    PanelBoardNameHint = ["board name", "название плиты"],
     SectionSurface = ["Surface", "Поверхность"],
     SectionShape = ["Shape", "Форма"],
     SectionBanding = ["Banding", "Кромка"],

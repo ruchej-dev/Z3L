@@ -864,55 +864,54 @@ fn show_material(
     }
 
     // The board's own row: the record picker here on «Материал», the name field below on «Толщина».
-    // A board by thickness has no record to name, so this side draws the picker and not the field.
+    // The switch above already names the side, so the row carries no label and one control fills the
+    // column on both sides, one row for one fact (U148).
     if state.mode == BoardMode::Material {
         let selected_text = match material {
             Some(id) => record_name.clone().unwrap_or_else(|| Message::MissingMaterial.with(lang, [id])),
             None => Message::NoMaterial.text(lang).to_owned(),
         };
-        labeled(ui, Message::SectionMaterial.text(lang), |ui| {
-            // The row fills the column and truncates the selected text, so a record named as long as
-            // a workshop stocks one neither widens the card nor wraps onto a second line.
-            ComboBox::from_id_salt(("panel_material", panel.id().get()))
-                .width(ui.available_width())
-                .truncate()
-                .selected_text(selected_text)
-                .show_ui(ui, |ui| {
-                    for board in session.catalogue().boards().collect::<Vec<_>>() {
-                        let selected = material == Some(board.id);
-                        if ui.selectable_label(selected, board.name).clicked() && !selected {
-                            actions.push(Action::SetMaterial { panel: panel.id(), material: board.id });
-                        }
+        // The row fills the column and truncates the selected text, so a record named as long as a
+        // workshop stocks one neither widens the card nor wraps onto a second line.
+        ComboBox::from_id_salt(("panel_material", panel.id().get()))
+            .width(ui.available_width())
+            .truncate()
+            .selected_text(selected_text)
+            .show_ui(ui, |ui| {
+                for board in session.catalogue().boards().collect::<Vec<_>>() {
+                    let selected = material == Some(board.id);
+                    if ui.selectable_label(selected, board.name).clicked() && !selected {
+                        actions.push(Action::SetMaterial { panel: panel.id(), material: board.id });
                     }
-                });
-        });
+                }
+            });
     }
 
     // The record's name is the picker's own text, so the Material side draws no second copy of it:
-    // the section's name row is the board a person is naming, and only a board written by thickness
-    // carries one (D8). Both sides draw the same two rows in the same order, so flipping the switch
-    // moves neither an edge nor a row (X153).
+    // the other side's row is the board a person is naming, and only a board written by thickness
+    // carries one (D8). Its placeholder names the board an empty name builds — the same message the
+    // order package prints — so a maker who types nothing still gets a board that reads as one
+    // (U148).
     if state.mode == BoardMode::Thickness {
-        labeled(ui, Message::MaterialName.text(lang), |ui| {
-            let response = ui.add(
-                TextEdit::singleline(&mut state.name)
-                    .hint_text(Message::PanelBoardNameHint.text(lang))
-                    .desired_width(ui.available_width()),
-            );
-            // The field commits when it is left, the way a text property does: one write, one undo
-            // entry, and no revision for every keystroke.
-            if response.lost_focus() && state.name != state.base_name {
-                match scrub::millimetres(state.thickness) {
-                    Some(thickness) => actions.push(Action::SetThickness {
-                        panel: panel.id(),
-                        thickness,
-                        name: state.name.trim().to_owned(),
-                        scope: None,
-                    }),
-                    None => errors.push(Message::LengthErrorOutOfRange.text(lang).to_owned()),
-                }
+        let board = scrub::millimetres(state.thickness).unwrap_or(effective);
+        let response = ui.add(
+            TextEdit::singleline(&mut state.name)
+                .hint_text(Message::PanelBoardByThickness.with(lang, [board.millimetres_text()]))
+                .desired_width(ui.available_width()),
+        );
+        // The field commits when it is left, the way a text property does: one write, one undo
+        // entry, and no revision for every keystroke.
+        if response.lost_focus() && state.name != state.base_name {
+            match scrub::millimetres(state.thickness) {
+                Some(thickness) => actions.push(Action::SetThickness {
+                    panel: panel.id(),
+                    thickness,
+                    name: state.name.trim().to_owned(),
+                    scope: None,
+                }),
+                None => errors.push(Message::LengthErrorOutOfRange.text(lang).to_owned()),
             }
-        });
+        }
     }
 
     labeled(ui, Message::PropertyThickness.text(lang), |ui| {
@@ -2302,11 +2301,53 @@ mod tests {
     /// The record name the owner's report measured, and the longest a card must survive (X153).
     const LONG_MATERIAL_NAME: &str = "White melamine chipboard 18 mm";
 
+    /// Every text `run` draws, with the rect it occupies, and the rect the draw used.
+    ///
+    /// A section's rows are told apart by where they stand, so a test that asks whether one moved
+    /// needs the rects and not only the words.
+    fn drawn_rows(
+        context: &egui::Context,
+        mut run: impl FnMut(&mut egui::Ui),
+    ) -> (Vec<(String, egui::Rect)>, egui::Rect) {
+        let mut used = egui::Rect::NOTHING;
+        let mut output = context.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(340.0, 1600.0))),
+                ..Default::default()
+            },
+            |ui| {
+                ui.set_max_width(300.0);
+                run(ui);
+                used = ui.min_rect();
+            },
+        );
+        output.textures_delta.clear();
+        use egui::epaint::Shape;
+        fn walk(shape: &Shape, rows: &mut Vec<(String, egui::Rect)>) {
+            match shape {
+                Shape::Text(text) => {
+                    rows.push((text.galley.text().to_owned(), egui::Rect::from_min_size(text.pos, text.galley.size())));
+                }
+                Shape::Vec(shapes) => {
+                    for shape in shapes {
+                        walk(shape, rows);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut rows = Vec::new();
+        for clipped in &output.shapes {
+            walk(&clipped.shape, &mut rows);
+        }
+        (rows, used)
+    }
+
     #[test]
     fn the_material_section_does_not_widen_the_card_on_either_side() {
-        // D8, the owner's report (X153): switching «Материал» for «Толщина» must move neither an edge
-        // nor a row, and a record's own name must not widen the card. Both are measured with the
-        // long record name the fixture's «Chipboard» hid, and at the inspector's 300 pt column.
+        // D8, the owner's reports (X153, U148): switching «Материал» for «Толщина» must move neither
+        // an edge nor a row, and a record's own name must not widen the card. Both are measured with
+        // the long record name the fixture's «Chipboard» hid, at the inspector's 300 pt column.
         let context = egui::Context::default();
         crate::theme::install(&context);
         crate::set_language(&context, crate::Lang::En);
@@ -2315,7 +2356,7 @@ mod tests {
         let panel = Id::new(2).expect("panel id");
         let mut card_widths = Vec::new();
         let mut section_widths = Vec::new();
-        let mut section_heights = Vec::new();
+        let mut tops = Vec::new();
         for with_material in [false, true] {
             if with_material {
                 let request = PanelMaterialSet { panel, material: testkit::sample_material_id() };
@@ -2339,8 +2380,8 @@ mod tests {
             output.drop_without_applying_deltas();
             card_widths.push(width);
 
-            // The section's own body at the same column: its width and height are what a flip of
-            // the switch must leave where they were.
+            // The section's own body at the same column: its rows, the rect they use, and where each
+            // row stands are what a flip of the switch must leave where they were.
             let fresh = session.edit_scope();
             let current = session.project().panel(panel).expect("the panel is in the document");
             let effective = session
@@ -2349,23 +2390,36 @@ mod tests {
             let mut state = MaterialDraft::read(current);
             let mut errors = Vec::new();
             let mut actions = Vec::new();
-            let mut rect = egui::Rect::NOTHING;
-            let output = context.run_ui(
-                egui::RawInput {
-                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(340.0, 1600.0))),
-                    ..Default::default()
-                },
-                |ui| {
-                    ui.set_max_width(300.0);
-                    let board = MaterialView { session: &session, panel: current, effective };
-                    show_material(ui, board, &mut state, fresh, &mut errors, &mut actions);
-                    rect = ui.min_rect();
-                },
-            );
-            output.drop_without_applying_deltas();
+            let (rows, used) = drawn_rows(&context, |ui| {
+                let board = MaterialView { session: &session, panel: current, effective };
+                show_material(ui, board, &mut state, fresh, &mut errors, &mut actions);
+            });
             assert!(actions.is_empty(), "drawing the section dispatches nothing: {actions:?}");
-            section_widths.push(rect.width());
-            section_heights.push(rect.height());
+            let row = |text: &str| rows.iter().find(|(drawn, _)| drawn == text).map(|(_, rect)| *rect);
+            // The switch names the side, so each side's own row carries no label: the record's name,
+            // or the placeholder of the board an empty name builds, starts at the column's edge.
+            let board_row = if with_material { row(LONG_MATERIAL_NAME) } else { row("Plain 18 mm board") };
+            let board_row = board_row.unwrap_or_else(|| panic!("the board row is drawn: {rows:?}"));
+            assert!(
+                board_row.left() - used.left() < 20.0,
+                "the board row fills the column instead of starting after a label: {board_row:?} {rows:?}"
+            );
+            assert!(!rows.iter().any(|(drawn, _)| drawn == "Name"), "the name row has no label: {rows:?}");
+            if with_material {
+                let labels = rows.iter().filter(|(drawn, _)| drawn == "Material").count();
+                assert_eq!(labels, 1, "the material side names itself only in the switch: {rows:?}");
+            }
+            // The thickness row is the lowest row both sides name: the switch above it says the same
+            // word, so the row is the last one drawn with it, and it stands at one y on both sides.
+            let thickness = rows
+                .iter()
+                .rev()
+                .find(|(drawn, _)| drawn == "Thickness")
+                .map(|(_, rect)| *rect)
+                .unwrap_or_else(|| panic!("the thickness row is drawn: {rows:?}"));
+            assert!(thickness.top() > board_row.top(), "the thickness row follows the board row: {rows:?}");
+            tops.push(thickness.top());
+            section_widths.push(used.width());
         }
         assert!(
             card_widths.iter().all(|width| *width <= 300.5),
@@ -2377,12 +2431,9 @@ mod tests {
             "the section stays inside the column on both sides: {section_widths:?}"
         );
         assert_eq!(section_widths[0], section_widths[1], "the two sides draw the same width: {section_widths:?}");
-        // The record picker is a combo box, whose button is 0.4 pt taller than a text field at this
-        // style, so the two sides land inside a point of each other; a row lost or gained costs 22.
-        assert!(
-            (section_heights[0] - section_heights[1]).abs() < 1.0,
-            "flipping the switch moves no row: {section_heights:?}"
-        );
+        // The picker's button is 0.4 pt taller than a text field at this style, so the two sides land
+        // inside a point of each other; a row lost or gained costs 22.
+        assert!((tops[0] - tops[1]).abs() < 1.0, "the thickness row stands at one y: {tops:?}");
     }
 
     #[test]
@@ -2406,9 +2457,9 @@ mod tests {
 
     #[test]
     fn the_material_section_opens_on_the_side_the_document_states() {
-        // D8: the switch is not a stored mode — a panel with no record opens on «Толщина» with the
-        // board's sentence, a panel cut from a record opens on «Материал» with that record's name
-        // and thickness, and the two sides draw different rows.
+        // D8, U148: the switch is not a stored mode — a panel with no record opens on «Толщина» with
+        // the board's sentence as its placeholder, a panel cut from a record opens on «Материал» with
+        // that record's name and thickness, and the two sides draw different rows.
         let context = egui::Context::default();
         crate::theme::install(&context);
         crate::set_language(&context, crate::Lang::En);
@@ -2418,11 +2469,17 @@ mod tests {
         let typed = drawn_texts(&context, &mut session, panel);
         assert!(typed.iter().any(|text| text == "Material"), "the side that names a record is there");
         assert!(typed.iter().any(|text| text == "Thickness"), "and the side that types one");
-        assert!(typed.iter().any(|text| text == "board name"), "the name field is offered, not a record");
+        assert!(
+            typed.iter().any(|text| text == "Plain 18 mm board"),
+            "the name field offers the board an empty name builds: {typed:?}"
+        );
         assert!(
             !typed.iter().any(|text| text == "Chipboard"),
             "a board by thickness draws no record row at all: {typed:?}"
         );
+        // An unnamed board stays unnamed: the sentence is a placeholder, not the property.
+        let name = session.project().panel(panel).and_then(|panel| panel.material_name()).unwrap_or_default();
+        assert!(name.is_empty(), "the placeholder writes nothing: {name:?}");
 
         let request = PanelMaterialSet { panel, material: testkit::sample_material_id() };
         session
@@ -2432,9 +2489,39 @@ mod tests {
         assert!(recorded.iter().any(|text| text == "Chipboard"), "the record's name is the row: {recorded:?}");
         assert!(recorded.iter().any(|text| text == "18 mm"), "and its thickness is read out: {recorded:?}");
         assert!(
-            !recorded.iter().any(|text| text == "board name"),
+            !recorded.iter().any(|text| text == "Plain 18 mm board"),
             "the name is the record's, not a field: {recorded:?}"
         );
+    }
+
+    #[test]
+    fn a_typed_name_and_number_come_back_in_one_undo() {
+        // U148: the name row writes the board's name and number in one command, so one undo puts the
+        // board the card showed before it back.
+        let mut session = Session::with_directory(testkit::sample_project(), testkit::sample_catalog());
+        let panel = Id::new(2).expect("panel id");
+        let before = session
+            .project()
+            .panel(panel)
+            .map(|panel| (panel.material_name().map(str::to_owned), panel.last_known_thickness()))
+            .expect("the panel is in the document");
+        run_action(
+            &mut session,
+            &Action::SetThickness {
+                panel,
+                thickness: Length::from_micrometres(15_800),
+                name: "Birch".to_owned(),
+                scope: None,
+            },
+        )
+        .expect("the thickness and the name land as one write");
+        session.undo().expect("one undo takes the whole write back");
+        let after = session
+            .project()
+            .panel(panel)
+            .map(|panel| (panel.material_name().map(str::to_owned), panel.last_known_thickness()))
+            .expect("the panel is in the document");
+        assert_eq!(after, before, "the name and the number come back together");
     }
 
     #[test]

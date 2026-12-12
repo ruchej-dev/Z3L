@@ -229,6 +229,10 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Changed
 
+- The material section reads as one grid: the row under the switch carries no label of its own, so
+  the record — or the board's name — fills the column, and a board left unnamed shows the board's
+  own sentence («Плита 18 мм» in Russian), the words the order package already printed for it (U148).
+
 - The scene tree reads by what an object **means** instead of by the frame that holds it: the root
   row is gone and the top level is four groups — «Элементы верха» for the products that hang on a
   wall, «Элементы низа» for the ones that stand on the floor, «Длинномеры» for the parts cut to
