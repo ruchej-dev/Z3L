@@ -15,7 +15,7 @@ use engine::{Dimension, NodeRules};
 use geom::{Contact, DMat4, DQuat, DVec2, DVec3};
 use model::{Id, MoveAxis, MoveSettings, Placement, Project, Sight};
 use scene::{Camera, MAX_PITCH, MIN_PITCH, Projection, Ray};
-use ui::TransformMode;
+use ui::{Orientation, TransformMode};
 use units::{Degrees, Length};
 
 /// Radius inside which a pointer hits a handle, in points: the largest a handle may have.
@@ -137,6 +137,59 @@ impl Axis {
     }
 }
 
+/// The three axes a gizmo draws and drags in: the world's, or the piece's own.
+///
+/// The world's axes are the document's frame (ADR 0027); a piece's axes are the rotation its world
+/// placement composes to, so a turned body draws handles that lean with it and a drag along one
+/// travels along that face (U152, ADR 0280). The frame is a value rather than a flag so a drag holds
+/// the one it started in: a switch pressed under the hand cannot bend a gesture already running.
+///
+/// The directions are unit and orthogonal: the rotation they come from is a placement's unit
+/// quaternion, which the document checks when it is built.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct AxisFrame {
+    /// The world directions of X, Y and Z, in [`Axis::index`] order.
+    axes: [DVec3; 3],
+}
+
+impl AxisFrame {
+    /// The world's axes, which is the frame every gizmo drew in before the switch existed.
+    pub(crate) const WORLD: Self = Self { axes: [DVec3::X, DVec3::Y, DVec3::Z] };
+
+    /// The frame a world rotation turns the world's axes into.
+    ///
+    /// A rotation that is not finite is the world's frame, because a frame is a measurement and a
+    /// hostile number has no axes to measure along.
+    pub(crate) fn from_rotation(rotation: DQuat) -> Self {
+        if !rotation.is_finite() {
+            return Self::WORLD;
+        }
+        Self { axes: [rotation * DVec3::X, rotation * DVec3::Y, rotation * DVec3::Z] }
+    }
+
+    /// The world direction of `axis` in this frame.
+    pub(crate) fn axis(self, axis: Axis) -> DVec3 {
+        self.axes.get(axis.index()).copied().unwrap_or_else(|| axis.direction())
+    }
+
+    /// How far a world vector runs along `axis` of this frame.
+    pub(crate) fn component(self, axis: Axis, vector: DVec3) -> f64 {
+        vector.dot(self.axis(axis))
+    }
+
+    /// The world directions of the two axes that lie beside `axis`, in [`Axis::index`] order.
+    ///
+    /// It is what a guide drawn across an axis needs: a capture line on a turned body lies in that
+    /// body's own plane and not in a world one.
+    pub(crate) fn beside(self, axis: Axis) -> (DVec3, DVec3) {
+        match axis {
+            Axis::X => (self.axis(Axis::Y), self.axis(Axis::Z)),
+            Axis::Y => (self.axis(Axis::X), self.axis(Axis::Z)),
+            Axis::Z => (self.axis(Axis::X), self.axis(Axis::Y)),
+        }
+    }
+}
+
 /// What a gizmo points at in one frame.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Target<'a> {
@@ -175,6 +228,11 @@ pub(crate) struct Target<'a> {
     pub(crate) step: Length,
     /// The step a turn lands on, in degrees; `None` leaves the hand exact, and Alt lifts it (U151).
     pub(crate) turn: Option<Degrees>,
+    /// The window's axes switch: which frame the two free gestures draw their handles in (U152).
+    ///
+    /// It travels here rather than as another argument because the gizmo decides what the value
+    /// reaches: the free tools read it and the object tools keep the world's frame, whatever it says.
+    pub(crate) orientation: Orientation,
 }
 
 /// Which move a translate drag makes.
@@ -258,6 +316,36 @@ impl<'a> Target<'a> {
     /// change while the ring is held, so the preview and the release read one measurement (X88).
     pub(crate) fn rotate_rule(&self) -> Option<model::RotateRule> {
         self.rotate_kind.measured().then(|| self.project.rotate_rule(self.selection, Some(self.contact))).flatten()
+    }
+
+    /// The frame a move handle of this kind draws in, and drags along.
+    ///
+    /// The object move keeps the world's axes: its rule answers one distance per world axis slot, and
+    /// the picker is not drawn for it (U152, ADR 0280).
+    pub(crate) fn move_frame(&self) -> AxisFrame {
+        self.frame_of(self.move_kind == MoveKind::Free)
+    }
+
+    /// The frame a ring of this kind draws in, and turns about.
+    ///
+    /// The object turn keeps the world's axes for the same reason the object move does, though its
+    /// rule would take a turned direction: one switch that reaches one of two twins is a lie.
+    pub(crate) fn rotate_frame(&self) -> AxisFrame {
+        self.frame_of(self.rotate_kind == RotateKind::Free)
+    }
+
+    /// The window's frame for a free gesture, and the world's for a measured one.
+    fn frame_of(&self, free: bool) -> AxisFrame {
+        if !free {
+            return AxisFrame::WORLD;
+        }
+        match self.orientation {
+            Orientation::Global => AxisFrame::WORLD,
+            Orientation::Local => self
+                .anchor()
+                .and_then(|node| self.project.world_placement(node))
+                .map_or(AxisFrame::WORLD, |world| AxisFrame::from_rotation(world.rotation())),
+        }
     }
 
     /// The movable nodes the active gizmo acts on, in selection order.
@@ -1096,16 +1184,28 @@ pub(crate) fn screen_direction(delta: Vec2) -> Option<Vec2> {
     (delta.length() >= 0.5).then(|| delta.normalized())
 }
 
-/// The handles one gizmo offers in a frame: which axes its class allows and how long each draws.
+/// The handles one gizmo offers in a frame: which axes its class allows, how long each draws, and
+/// which frame they lean with.
 ///
 /// The length is screen points, resolved from the workspace settings once per frame; the drawing
 /// and the hit test read the same value, so the arrow a user sees is the arrow a drag grabs (U86).
+/// The frame is the gesture's: the free transform reads the window's switch and a tool that edits
+/// the document's own geometry keeps the world's ([`HandleSpec::world`]).
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct HandleSpec {
-    /// Which local axes are drawn and hit, in [`Axis::index`] order.
+    /// Which axes are drawn and hit, in [`Axis::index`] order.
     pub(crate) axes: [bool; 3],
     /// The screen length of one handle, in points.
     pub(crate) length: f32,
+    /// The frame the handles are drawn in.
+    pub(crate) frame: AxisFrame,
+}
+
+impl HandleSpec {
+    /// The world's handles, for a tool that edits the document's geometry in its own frame.
+    pub(crate) const fn world(axes: [bool; 3], length: f32) -> Self {
+        Self { axes, length, frame: AxisFrame::WORLD }
+    }
 }
 
 /// One projected axis handle: the axis, its screen-space tip and its unit screen direction.
@@ -1154,10 +1254,11 @@ pub(crate) fn axis_handles(
     let step = (camera.visible_height() * 0.01).max(1.0);
     let mut handles = Vec::with_capacity(Axis::ALL.len());
     for axis in Axis::ALL {
-        if !axis_allowed(spec.axes, axis) || axis.direction().dot(camera.forward()).abs() > VIEW_ALIGNMENT_LIMIT {
+        let direction = spec.frame.axis(axis);
+        if !axis_allowed(spec.axes, axis) || direction.dot(camera.forward()).abs() > VIEW_ALIGNMENT_LIMIT {
             continue;
         }
-        let Some(end) = screen_point(camera, viewport, origin_world + axis.direction() * step) else {
+        let Some(end) = screen_point(camera, viewport, origin_world + direction * step) else {
             continue;
         };
         let Some(direction) = screen_direction(end - origin) else {
@@ -1450,6 +1551,7 @@ mod tests {
             // The tests drive the hand itself; the step is a workspace value with its own tests.
             step: Length::ZERO,
             turn: None,
+            orientation: Orientation::Global,
         }
     }
 
@@ -1458,7 +1560,48 @@ mod tests {
 
     /// A handle spec with the test length and the given axes.
     fn spec(axes: [bool; 3]) -> HandleSpec {
-        HandleSpec { axes, length: TEST_HANDLE_LENGTH }
+        HandleSpec::world(axes, TEST_HANDLE_LENGTH)
+    }
+
+    #[test]
+    fn a_local_frame_is_the_anchor_rotation_and_the_object_tools_ignore_the_switch() {
+        // U152: the free move and the free turn follow the window's switch, and the two gestures the
+        // document measures keep the world's axes, because `MoveRule` answers one distance per world
+        // axis slot (ADR 0280). The fixture's cabinet is turned a quarter about Z, so its own X is
+        // the world's Y: a frame that did not lean would pass the first assertion and fail this one.
+        let project = nested_project();
+        let selection = [id(4)];
+        let groomed = move_targets(&project, &selection);
+        let mut target = target(&project, &selection, &groomed);
+        assert_eq!(target.move_frame(), AxisFrame::WORLD, "`Global` is the world's own frame");
+        target.orientation = Orientation::Local;
+        let local = target.move_frame();
+        let expected = AxisFrame::from_rotation(project.world_placement(id(4)).expect("a frame").rotation());
+        assert_eq!(local, expected, "the frame is the anchor's world rotation");
+        assert_ne!(local, AxisFrame::WORLD, "a turned piece's face is not a world plane");
+        assert_vector(local.axis(Axis::X), DVec3::Y, "a quarter about Z turns the piece's X into Y");
+        assert_vector(local.axis(Axis::Z), DVec3::Z, "and leaves its Z where the world's is");
+        assert!((local.component(Axis::X, DVec3::Y) - 1.0).abs() < 1.0e-9, "the vec along a local axis is its own");
+
+        target.rotate_kind = RotateKind::Free;
+        assert_eq!(target.rotate_frame(), local, "the free turn follows the switch as the free move does");
+        target.move_kind = MoveKind::Object;
+        target.rotate_kind = RotateKind::Object;
+        assert_eq!(target.move_frame(), AxisFrame::WORLD, "the object move keeps the world's axes");
+        assert_eq!(target.rotate_frame(), AxisFrame::WORLD, "and so does the object turn");
+    }
+
+    #[test]
+    fn a_frame_from_a_rotation_lies_on_the_piece_and_a_hostile_one_is_the_world() {
+        // The frame is a measurement, so a rotation that is not a number at all has no axes to
+        // measure along and falls back to the world's instead of drawing handles made of NaN.
+        let quarter = AxisFrame::from_rotation(DQuat::from_rotation_z(std::f64::consts::FRAC_PI_2));
+        assert_vector(quarter.axis(Axis::X), DVec3::Y, "a quarter about Z leans X onto Y");
+        assert_vector(quarter.axis(Axis::Y), -DVec3::X, "and Y onto -X");
+        let (first, second) = quarter.beside(Axis::Z);
+        assert_vector(first, DVec3::Y, "the axes beside Z are the piece's own");
+        assert_vector(second, -DVec3::X, "in frame order");
+        assert_eq!(AxisFrame::from_rotation(DQuat::from_xyzw(f64::NAN, 0.0, 0.0, 1.0)), AxisFrame::WORLD);
     }
 
     fn viewport() -> egui::Rect {
@@ -1592,23 +1735,23 @@ mod tests {
         let camera = Camera::default();
         let origin_world = camera.target();
         let origin = origin_screen(camera);
-        let short = axis_handles(camera, viewport(), origin_world, origin, HandleSpec { axes: ALL_AXES, length: 8.0 });
+        let short = axis_handles(camera, viewport(), origin_world, origin, HandleSpec::world(ALL_AXES, 8.0));
         let x = short.iter().find(|handle| handle.axis == Axis::X).expect("X handle");
         let near = origin + (x.tip - origin) * 0.6;
         assert_eq!(
-            hit_axis(camera, viewport(), origin_world, near, HandleSpec { axes: ALL_AXES, length: 8.0 }),
+            hit_axis(camera, viewport(), origin_world, near, HandleSpec::world(ALL_AXES, 8.0)),
             Some(Axis::X),
             "a pointer on the short handle still grabs it"
         );
 
         let beyond = origin + x.direction * 40.0;
         assert_eq!(
-            hit_axis(camera, viewport(), origin_world, beyond, HandleSpec { axes: ALL_AXES, length: 8.0 }),
+            hit_axis(camera, viewport(), origin_world, beyond, HandleSpec::world(ALL_AXES, 8.0)),
             None,
             "the short handle ends at its tip, and its hit radius is a share of it"
         );
         assert_eq!(
-            hit_axis(camera, viewport(), origin_world, beyond, HandleSpec { axes: ALL_AXES, length: 400.0 }),
+            hit_axis(camera, viewport(), origin_world, beyond, HandleSpec::world(ALL_AXES, 400.0)),
             Some(Axis::X),
             "the long handle reaches the same pointer, so drawing and picking share one length"
         );

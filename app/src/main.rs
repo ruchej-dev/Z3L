@@ -95,7 +95,7 @@ use scene::SceneColors;
 use ui::product_card::ProductCard;
 use ui::settings::{Settings, SettingsSection};
 use ui::ui_scale;
-use ui::{Palette, TransformMode, icons, theme};
+use ui::{Orientation, Palette, TransformMode, icons, theme};
 
 use crate::chat::ChatAction;
 use crate::document::{DeleteRequest, Document, SnapChoice, delete_request};
@@ -185,6 +185,13 @@ pub(crate) struct Shell {
     pub(crate) cluster: ViewCluster,
     /// Which transform gesture the viewport offers. Starts at [`TransformMode::Select`].
     pub(crate) mode: TransformMode,
+    /// Which axes the free handles and rings answer in (U152).
+    ///
+    /// The mode and this are the two decisions a hand makes while transforming, so they live beside
+    /// each other: the mode says what the gesture does and this says which frame it does it in. The
+    /// workspace remembers it between runs (`Settings::gizmo`), and the two object tools keep the
+    /// world's frame whatever it says (ADR 0280).
+    pub(crate) orientation: Orientation,
     /// The pointer in viewport points from the previous frame, so a border hover can show its resize
     /// cursor and the wheel can tell whether it is over the active view.
     pub(crate) pointer_position: Option<egui::Pos2>,
@@ -225,6 +232,7 @@ impl Default for Shell {
             panels: Panels::default(),
             cluster: ViewCluster::default(),
             mode: TransformMode::Select,
+            orientation: Orientation::Global,
             pointer_position: None,
             ribbon_rect: None,
             list_rect: None,
@@ -524,6 +532,9 @@ impl App {
         let shell = Shell {
             panels: Panels::from_settings(&settings.panels),
             colors: theme::scene_colors(ctx.theme()),
+            // The axes switch is the workspace's habit: a shop that works on turned bodies opens
+            // with the piece's own axes (U152).
+            orientation: settings.gizmo.orientation,
             ..Shell::default()
         };
         let document = Document::new(
@@ -1492,6 +1503,20 @@ impl App {
         }
     }
 
+    /// Remembers the frame the free handles answer in, when the frame changed this frame.
+    ///
+    /// The value is the window's view state (ADR 0113) and the memory is the workspace's: a shop that
+    /// works on turned bodies opens with the piece's own axes (U152). It is written here rather than
+    /// by the surface that changed it because three surfaces change it — the key, the cluster's
+    /// picker and the node menu — and one of them is a tab that cannot reach the settings file.
+    fn sync_orientation(&mut self) {
+        if self.settings.gizmo.orientation == self.shell.orientation {
+            return;
+        }
+        self.settings.gizmo.orientation = self.shell.orientation;
+        self.persist_settings();
+    }
+
     /// Writes the workspace settings and reports a failure in the status bar.
     ///
     /// The write is cheap and rare — a settings close, an opened or saved scene — so it happens at
@@ -1596,7 +1621,7 @@ impl App {
         let head = PanelHead { title: text::Message::PanelScene, icon: icons::scene::ASSEMBLY };
         let slot = PanelSlot { side: PanelSide::Left, id: "scene_tree", rect, state: shell.panels.scene, head };
         match show_panel(ctx, slot, settings.appearance.panel_opacity, |ui| {
-            scroll_body(ui, |ui| tabs.active_mut().show_scene_tree(ui));
+            scroll_body(ui, |ui| tabs.active_mut().show_scene_tree(ui, shell.orientation));
         }) {
             PanelEvent::Fold => shell.panels.scene.expanded = false,
             PanelEvent::Restore => shell.panels.scene.expanded = true,
@@ -1946,6 +1971,11 @@ impl App {
         if let Some(mode) = self.tabs.active_mut().take_mode_request() {
             self.shell.mode = mode;
         }
+        // The node menu's axes rows are window state too, for the same reason (U152).
+        if let Some(orientation) = self.tabs.active_mut().take_orientation_request() {
+            self.shell.orientation = orientation;
+        }
+        self.sync_orientation();
         chrome
     }
 
@@ -2083,6 +2113,11 @@ impl App {
             // for every tab, and no document is written (ADR 0113, U113).
             if let Some(mode) = shortcuts.mode {
                 self.shell.mode = mode;
+            }
+            // The axes switch is the same kind of value: one press toggles the frame the free
+            // handles follow, and `sync_orientation` writes it to the workspace (U152, ADR 0280).
+            if shortcuts.orientation {
+                self.shell.orientation = self.shell.orientation.toggled();
             }
         }
 

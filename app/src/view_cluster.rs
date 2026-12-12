@@ -4,14 +4,14 @@
 //! and not at a wall of labels (U40). It is anchored to the bottom centre of the viewport it belongs
 //! to and follows that view when a side panel folds or the workspace splits; nothing here is
 //! document data. The shell owns the cameras, the gizmos and the drawing tools, so the cluster only
-//! reports the actions it cannot perform itself — framing, the projection toggle, the layout choice
-//! and the display style, which belongs to the active leaf. Its own settings and the armed
-//! navigation mode are view state on [`ViewCluster`].
+//! reports the actions it cannot perform itself — framing, the projection toggle, the layout choice,
+//! the display style, which belongs to the active leaf, and the axes the free handles follow (U152).
+//! Its own settings and the armed navigation mode are view state on [`ViewCluster`].
 
 use eframe::egui;
 use scene::Projection;
 use ui::display::{OpeningView, ShadingStyle, shading_caption, shading_icon, shading_label};
-use ui::{icons, theme};
+use ui::{Orientation, TransformMode, icons, theme};
 
 use crate::view_layout::{LayoutKind, MAX_LEAVES};
 
@@ -124,6 +124,11 @@ pub(crate) struct ClusterView {
     pub(crate) preset: Option<OpeningView>,
     /// The display style of the target view; the style buttons draw it pressed.
     pub(crate) style: ShadingStyle,
+    /// The axes the free handles follow, when the picker reaches the armed gesture (U152).
+    ///
+    /// `None` for `Select` and for the two object tools, whose axes are the document's rule: a
+    /// picker that changed nothing would be a switch that lies.
+    pub(crate) orientation: Option<Orientation>,
 }
 
 /// What the cluster asks the shell to do; everything else it changes on its own state.
@@ -143,6 +148,8 @@ pub(crate) enum ClusterAction {
     SetPreset(OpeningView),
     /// Draw the target view with this display style.
     SetStyle(ShadingStyle),
+    /// Lean the free handles along this frame's axes.
+    SetOrientation(Orientation),
     /// Open Settings on the *View* page, where the display strengths live.
     OpenSettings,
 }
@@ -194,6 +201,12 @@ pub(crate) fn show(
                 // being clipped by the central panel.
                 ui.set_max_width((viewport.width() - 2.0 * theme::FLOATING_OFFSET).max(0.0));
                 ui.horizontal_wrapped(|ui| {
+                    if let Some(current) = view.orientation
+                        && let Some(asked) = orientation_picker(ui, current)
+                    {
+                        action = Some(ClusterAction::SetOrientation(asked));
+                    }
+                    theme::divider(ui);
                     navigation_buttons(ui, state);
                     theme::divider(ui);
                     if icons::tool_button(
@@ -293,6 +306,37 @@ pub(crate) fn show(
         }
     }
     action
+}
+
+/// Whether the axes picker reaches the gesture `mode` arms.
+///
+/// The two free gestures follow the switch; the two the document measures keep the world's axes,
+/// because `model::MoveRule` answers one distance per world axis slot (U152, ADR 0280).
+pub(crate) fn picker_offered(mode: TransformMode) -> bool {
+    matches!(mode, TransformMode::Move | TransformMode::Rotate)
+}
+
+/// The axes switch: a named list of the two frames, the current one in the cell (U152).
+///
+/// It is a dropdown and not a two-state cell because the value has a name a maker can read —
+/// «Глобальные», «Локальные» — and the list says what the alternative is before the press. The
+/// current value is drawn in the cell, so the frame a drag will follow is never a question.
+fn orientation_picker(ui: &mut egui::Ui, current: Orientation) -> Option<Orientation> {
+    let lang = ui::language(ui.ctx());
+    let mut chosen = current;
+    let mut picked = None;
+    ui.label(egui::RichText::new(text::Message::Axes.text(lang)).small().color(theme::text_dim(ui)))
+        .on_hover_text(text::Message::AxesHint.text(lang));
+    egui::ComboBox::from_id_salt("view_cluster_axes").selected_text(current.label(lang)).show_ui(ui, |ui| {
+        for value in Orientation::ALL {
+            let row = ui.selectable_value(&mut chosen, value, value.label(lang));
+            let row = row.on_hover_text(value.hint(lang));
+            if row.clicked() && value != current {
+                picked = Some(value);
+            }
+        }
+    });
+    picked
 }
 
 /// The orbit, pan and zoom buttons; the armed one draws pressed and a second click disarms it.
@@ -576,6 +620,8 @@ mod tests {
             maximized: false,
             preset: None,
             style: ShadingStyle::default(),
+            // The picker is the armed gesture's, so a test that does not ask for it draws none (U152).
+            orientation: None,
         }
     }
 
@@ -816,6 +862,88 @@ mod tests {
     }
 
     #[test]
+    fn the_axes_picker_names_the_frame_in_force_and_offers_the_other_one() {
+        // U152: the switch is one value, so the cell prints the frame a drag will follow and the list
+        // names the alternative before the press; the current one is the marked row.
+        let ctx = egui::Context::default();
+        ui::theme::install(&ctx);
+        ui::set_language(&ctx, text::Lang::En);
+        let mut state = ViewCluster::default();
+        let view = ClusterView { orientation: Some(Orientation::Local), ..cluster_view(LayoutKind::Single) };
+        let lang = text::Lang::En;
+        // An area is drawn invisibly on its sizing pass, so the second frame is the one that shows it.
+        for _ in 0..2 {
+            let (_, output) = frame(&ctx, &mut state, view, Vec::new());
+            output.drop_without_applying_deltas();
+        }
+        let (_, output) = frame(&ctx, &mut state, view, Vec::new());
+        let texts = drawn_text(&output.shapes);
+        let at = drawn_text_rects(&output.shapes)
+            .into_iter()
+            .find(|(_, text)| text == Orientation::Local.label(lang))
+            .map(|(rect, _)| rect.center());
+        output.drop_without_applying_deltas();
+        assert!(
+            texts.iter().any(|text| text == text::Message::Axes.text(lang)),
+            "the cell names the switch: {texts:?}"
+        );
+        let at = at.expect("the cell prints the frame in force");
+
+        // A press and a release on the cell, then the frame that draws the list it opened.
+        let press = |at: egui::Pos2, pressed: bool| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let mut opened = Vec::new();
+        let mut other = None;
+        for events in
+            [vec![egui::Event::PointerMoved(at)], vec![press(at, true)], vec![press(at, false)], Vec::new(), Vec::new()]
+        {
+            let (_, output) = frame(&ctx, &mut state, view, events);
+            opened = drawn_text(&output.shapes);
+            other = drawn_text_rects(&output.shapes)
+                .into_iter()
+                .find(|(_, text)| text == Orientation::Global.label(lang))
+                .map(|(rect, _)| rect.center());
+            output.drop_without_applying_deltas();
+        }
+        for value in Orientation::ALL {
+            assert!(opened.iter().any(|text| text == value.label(lang)), "the list names {value:?}: {opened:?}");
+        }
+
+        // Pressing the other value is the switch: the cluster asks the shell for it and changes
+        // nothing on its own.
+        let other = other.expect("the list offers the other frame");
+        let mut asked = None;
+        for events in
+            [vec![egui::Event::PointerMoved(other)], vec![press(other, true)], vec![press(other, false)], Vec::new()]
+        {
+            let (action, output) = frame(&ctx, &mut state, view, events);
+            output.drop_without_applying_deltas();
+            if let Some(action) = action {
+                asked = Some(action);
+            }
+        }
+        assert_eq!(
+            asked,
+            Some(ClusterAction::SetOrientation(Orientation::Global)),
+            "the row asks for the frame it names"
+        );
+
+        // The picker exists only where it reaches: the object tools keep the world's axes, so the
+        // cluster draws no cell for them.
+        let (_, output) = frame(&ctx, &mut state, ClusterView { orientation: None, ..view }, Vec::new());
+        let texts = drawn_text(&output.shapes);
+        output.drop_without_applying_deltas();
+        assert!(
+            !texts.iter().any(|text| text == text::Message::Axes.text(lang)),
+            "no picker for a gesture it would not change: {texts:?}"
+        );
+    }
+
+    #[test]
     fn the_display_popover_keeps_the_switches_and_links_to_the_settings_page() {
         // The strengths moved to Settings › View, so the popover keeps its switches and offers the
         // one link that reaches them; the triangle diagnostic left the cluster with the sliders (U64).
@@ -835,6 +963,7 @@ mod tests {
             maximized: false,
             preset: None,
             style: ShadingStyle::default(),
+            orientation: None,
         };
         // An area is drawn invisibly on its sizing pass, so the second frame is the one that shows it.
         for _ in 0..2 {

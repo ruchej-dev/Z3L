@@ -22,7 +22,7 @@ use text::{Lang, Message};
 
 use crate::editor::{FILL_CLASSES, FillSpread, PanelBuild};
 use crate::inventory::{self, NodeKind, Place};
-use crate::transform::TransformMode;
+use crate::transform::{Orientation, TransformMode};
 use crate::view_flags::ViewFlags;
 use crate::{icons, language, theme};
 
@@ -159,6 +159,12 @@ pub enum NodeAction {
     /// The mode is the window's view state and not the document's, so the entry names it and the
     /// shell writes it: no command, no revision and no undo entry (ADR 0113, U113).
     Mode(TransformMode),
+    /// Chooses the axes frame the two free gestures draw their handles in (U152).
+    ///
+    /// The second decision a hand makes while transforming, and the same kind of fact as the mode:
+    /// the window owns it, this tab only records the wish, and no revision and no undo entry follow
+    /// (ADR 0280).
+    Orientation(Orientation),
 }
 
 impl NodeAction {
@@ -248,6 +254,8 @@ pub struct MenuSource<'a> {
     /// would, and the node's rows stay in the tree (U128). The tree hands `None`, because its menu
     /// acts on a node whatever tool is armed.
     pub fill: Option<PanelBuild>,
+    /// The axes frame the window holds, which is what the two axes rows tick (U152).
+    pub orientation: Orientation,
 }
 
 /// The entries `subject` owns, in the order a menu draws them.
@@ -350,6 +358,20 @@ pub fn entries(subject: Subject, source: &MenuSource<'_>) -> Vec<Entry> {
                 reason: Some(mode.hint_words()),
                 section: index == 0,
                 mark: Mark::None,
+            });
+        }
+        // The axes the free handles follow: one fact with two values, the window's own, so the rows
+        // tick the frame it holds and never a node's (U152). They stand in a section of their own
+        // because they are a second decision and not a sixth gesture.
+        for (index, orientation) in Orientation::ALL.into_iter().enumerate() {
+            entries.push(Entry {
+                id: None,
+                label: orientation.words(),
+                action: NodeAction::Orientation(orientation),
+                enabled: true,
+                reason: Some(orientation.hint_words()),
+                section: index == 0,
+                mark: Mark::Chosen(source.orientation == orientation),
             });
         }
     }
@@ -760,7 +782,14 @@ mod tests {
 
     /// The menu of one subject in the sample project.
     fn menu(project: &Project, flags: &ViewFlags, selection: &[Id], subject: Subject) -> Vec<Entry> {
-        let source = MenuSource { project, flags, selection, active_product: None, fill: None };
+        let source = MenuSource {
+            project,
+            flags,
+            selection,
+            active_product: None,
+            fill: None,
+            orientation: Orientation::Global,
+        };
         entries(subject, &source)
     }
 
@@ -795,8 +824,14 @@ mod tests {
     fn fill_menu(build: PanelBuild) -> Vec<Entry> {
         let project = sample_project();
         let flags = ViewFlags::default();
-        let source =
-            MenuSource { project: &project, flags: &flags, selection: &[], active_product: None, fill: Some(build) };
+        let source = MenuSource {
+            project: &project,
+            flags: &flags,
+            selection: &[],
+            active_product: None,
+            fill: Some(build),
+            orientation: Orientation::Global,
+        };
         entries(Subject::Empty, &source)
     }
 
@@ -929,11 +964,44 @@ mod tests {
                 Message::Object,
                 Message::Rotate,
                 Message::ObjectRotate,
+                Message::AxesGlobal,
+                Message::AxesLocal,
                 Message::CmdDuplicate,
                 Message::CmdDelete,
             ],
             "a panel's menu: the eye, the padlock, the view entries and the five gestures, then its edits"
         );
+    }
+
+    #[test]
+    fn the_menu_offers_the_two_frames_and_ticks_the_one_the_window_holds() {
+        // U152: the frame is one fact with two values, so the menu is a radio pair and never a blind
+        // toggle — a person who opens it must see which axes the handles follow.
+        let project = sample_project();
+        let flags = ViewFlags::default();
+        for chosen in Orientation::ALL {
+            let source = MenuSource {
+                project: &project,
+                flags: &flags,
+                selection: &[id(2)],
+                active_product: None,
+                fill: None,
+                orientation: chosen,
+            };
+            let rows: Vec<Entry> = entries(Subject::Node(id(2)), &source)
+                .into_iter()
+                .filter(|entry| matches!(entry.action, NodeAction::Orientation(_)))
+                .collect();
+            assert_eq!(rows.len(), 2, "one row per value");
+            for row in &rows {
+                let NodeAction::Orientation(value) = row.action else { continue };
+                assert_eq!(row.label, value.words(), "the row prints the value it chooses");
+                assert_eq!(row.mark, Mark::Chosen(value == chosen), "the window's frame is ticked");
+                assert!(row.enabled, "a view switch is never refused");
+                assert!(row.id.is_none(), "and it names no command");
+            }
+            assert!(rows[0].section && !rows[1].section, "the pair opens one section");
+        }
     }
 
     #[test]
@@ -953,6 +1021,8 @@ mod tests {
                 Message::Object,
                 Message::Rotate,
                 Message::ObjectRotate,
+                Message::AxesGlobal,
+                Message::AxesLocal,
                 Message::TreeAddChild,
                 Message::CmdInsertRecord,
                 Message::CmdDuplicate,
@@ -987,6 +1057,8 @@ mod tests {
                 Message::Object,
                 Message::Rotate,
                 Message::ObjectRotate,
+                Message::AxesGlobal,
+                Message::AxesLocal,
                 Message::CmdDuplicate,
                 Message::CmdDelete,
             ],
@@ -1185,8 +1257,14 @@ mod tests {
         let project = sample_project();
         let flags = ViewFlags::default();
         let selection = [id(2)];
-        let source =
-            MenuSource { project: &project, flags: &flags, selection: &selection, active_product: None, fill: None };
+        let source = MenuSource {
+            project: &project,
+            flags: &flags,
+            selection: &selection,
+            active_product: None,
+            fill: None,
+            orientation: Orientation::Global,
+        };
         let viewport = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 320.0));
         let mut menu = ViewportMenu::default();
         // Twenty points stay below the pointer, and ten rows need far more than that.
@@ -1244,8 +1322,14 @@ mod tests {
         let project = sample_project();
         let flags = ViewFlags::default();
         let selection = [id(2)];
-        let source =
-            MenuSource { project: &project, flags: &flags, selection: &selection, active_product: None, fill: None };
+        let source = MenuSource {
+            project: &project,
+            flags: &flags,
+            selection: &selection,
+            active_product: None,
+            fill: None,
+            orientation: Orientation::Global,
+        };
         let viewport = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
         let mut menu = ViewportMenu::default();
         menu.open(Subject::Node(id(2)), egui::pos2(100.0, 100.0));

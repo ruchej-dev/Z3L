@@ -97,7 +97,7 @@ pub use tool_card::{
     ToolView,
 };
 pub use toolbars::{RibbonView, RibbonViewAction};
-pub use transform::TransformMode;
+pub use transform::{Orientation, TransformMode};
 pub use view_flags::ViewFlags;
 pub use void::{FreePlace, PointerPoint, Void, VoidRefusal, free_place, pointer_face, pointer_point};
 

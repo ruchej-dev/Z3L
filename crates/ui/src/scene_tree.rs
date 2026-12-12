@@ -19,6 +19,7 @@ use text::Message;
 use crate::icons;
 use crate::node_actions::{self, MenuSource, NodeAction, Subject};
 use crate::theme;
+use crate::transform::Orientation;
 use crate::view_flags::ViewFlags;
 
 /// The glyph size of a row's visibility and lock toggles, in points.
@@ -151,24 +152,27 @@ pub(crate) fn show(
     selection: &mut Selection,
     flags: &mut ViewFlags,
     base: Option<Id>,
+    orientation: Orientation,
 ) -> Vec<NodeAction> {
-    let rows = Rows { project: session.project(), active: session.active_product(), base };
+    let rows = Rows { project: session.project(), active: session.active_product(), base, orientation };
     let mut actions = Vec::new();
     show_container(ui, &rows, rows.project.root(), selection, flags, &mut actions, 0);
     actions
 }
 
-/// What every row of one tree frame reads: the document, the product it works in, and the base an
-/// armed boolean is born in.
+/// What every row of one tree frame reads: the document, the product it works in, the base an armed
+/// boolean is born in, and the axes frame the window holds.
 ///
-/// The three values are one argument because they change together and every level of the recursion
-/// passes them down unchanged, so the row functions stay inside `clippy::too_many_arguments` without
-/// an allow (AGENTS §1.5).
+/// The values are one argument because they change together and every level of the recursion passes
+/// them down unchanged, so the row functions stay inside `clippy::too_many_arguments` without an
+/// allow (AGENTS §1.5).
 struct Rows<'a> {
     project: &'a Project,
     active: Option<Id>,
     /// The base ring of an armed boolean, drawn in the base ink rather than the selection ink (X99).
     base: Option<Id>,
+    /// The axes frame the node menu's two rows tick, which is the window's own value (U152).
+    orientation: Orientation,
 }
 
 /// What one row is in the frame's selection, and whether it is a boolean's base.
@@ -350,6 +354,7 @@ fn node_menu(
         selection: selection.ids(),
         active_product: rows.active,
         fill: None,
+        orientation: rows.orientation,
     };
     if let Some(action) = node_actions::show(ui, &node_actions::entries(subject, &source)) {
         actions.push(action);
@@ -574,7 +579,7 @@ mod tests {
         let ctx = egui::Context::default();
         crate::theme::install(&ctx);
         let output = ctx.run_ui(Default::default(), |ui| {
-            show(ui, session, selection, flags, base);
+            show(ui, session, selection, flags, base, Orientation::Global);
         });
         let texts = drawn_text(&output.shapes);
         let images = drawn_images(&output.shapes);

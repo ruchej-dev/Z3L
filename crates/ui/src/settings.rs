@@ -21,6 +21,7 @@ use text::{Lang, Message};
 
 use crate::display::{OpeningView, ShadingStyle, shading_label};
 use crate::scrub::Scrub;
+use crate::transform::Orientation;
 use crate::{theme, ui_scale};
 
 /// The settings schema this build writes and reads.
@@ -379,12 +380,14 @@ impl Default for ViewportSettings {
     }
 }
 
-/// The *Gizmo* section: how large the transform gizmos draw under the pointer.
+/// The *Gizmo* section: how large the transform gizmos draw under the pointer, and which axes their
+/// free handles follow.
 ///
 /// The sizes are screen terms — points for the translate handles, a percentage of the camera
 /// distance for the rotate rings — so a hand that works at 4K and a hand that works at 1080p can
-/// pick the size that suits it. Nothing here reaches the document: changing a size moves no
-/// revision and leaves no undo entry (U86).
+/// pick the size that suits it. The axes are the workspace's habit rather than the document's: a
+/// shop that works on turned bodies keeps *Local* between runs. Nothing here reaches the document:
+/// changing any of it moves no revision and leaves no undo entry (U86, U152).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct GizmoSettings {
@@ -392,11 +395,17 @@ pub struct GizmoSettings {
     pub handle_points: u32,
     /// The radius of a rotate ring, in percent of the camera distance.
     pub ring_percent: u32,
+    /// Which frame the free handles and rings answer in (U152).
+    pub orientation: Orientation,
 }
 
 impl Default for GizmoSettings {
     fn default() -> Self {
-        Self { handle_points: DEFAULT_HANDLE_POINTS, ring_percent: DEFAULT_RING_PERCENT }
+        Self {
+            handle_points: DEFAULT_HANDLE_POINTS,
+            ring_percent: DEFAULT_RING_PERCENT,
+            orientation: Orientation::Global,
+        }
     }
 }
 
@@ -1940,7 +1949,7 @@ mod tests {
                 opening_view: OpeningView::Top,
                 roll_step_degrees: 5,
             },
-            gizmo: GizmoSettings { handle_points: 48, ring_percent: 7 },
+            gizmo: GizmoSettings { handle_points: 48, ring_percent: 7, orientation: Orientation::Local },
             snaps: SnapSettings {
                 planes: false,
                 frames: true,
@@ -1987,7 +1996,11 @@ mod tests {
         assert_eq!(restored.panels.scene, PanelState { visible: false, expanded: true });
         assert_eq!(restored.panels.inspector, PanelState { visible: true, expanded: false });
         assert_eq!(restored.appearance.icon_color, IconColor::Never);
-        assert_eq!(restored.gizmo, GizmoSettings { handle_points: 48, ring_percent: 7 });
+        assert_eq!(
+            restored.gizmo,
+            GizmoSettings { handle_points: 48, ring_percent: 7, orientation: Orientation::Local }
+        );
+        assert_eq!(restored.gizmo.orientation, Orientation::Local, "the axes frame survives the file");
         assert_eq!(
             restored.snaps,
             SnapSettings {

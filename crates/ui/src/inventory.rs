@@ -206,6 +206,11 @@ pub const TRANSFORM_OBJECT: &str = "view.transform.object";
 pub const TRANSFORM_ROTATE: &str = "view.transform.rotate";
 /// The id of the object turn, which stops where another body does.
 pub const TRANSFORM_OBJECT_ROTATE: &str = "view.transform.object-rotate";
+/// The id of the axes switch: which frame the free handles and rings answer in (U152).
+///
+/// One id for both values, because the key toggles one fact: the picker and the node menu list the
+/// values, and a value is not a capability of its own.
+pub const ORIENTATION: &str = "view.transform.orientation";
 
 /// Every interface action the shell runs from a key, with no command behind it.
 pub const ACTIONS: &[Action] = &[
@@ -226,6 +231,9 @@ pub const ACTIONS: &[Action] = &[
     Action { id: TRANSFORM_OBJECT, words: Message::Object },
     Action { id: TRANSFORM_ROTATE, words: Message::Rotate },
     Action { id: TRANSFORM_OBJECT_ROTATE, words: Message::ObjectRotate },
+    // The axes switch is the same kind of fact: view state with no command, no undo entry and no
+    // document (U152, ADR 0280).
+    Action { id: ORIENTATION, words: Message::Axes },
 ];
 
 /// Every key the interface binds, in the order the Settings page lists them.
@@ -255,6 +263,9 @@ pub const KEYS: &[Binding] = &[
     Binding { id: TRANSFORM_OBJECT, key: egui::Key::W, chord: Chord::Shift, label: "Shift+W" },
     Binding { id: TRANSFORM_ROTATE, key: egui::Key::E, chord: Chord::Plain, label: "E" },
     Binding { id: TRANSFORM_OBJECT_ROTATE, key: egui::Key::E, chord: Chord::Shift, label: "Shift+E" },
+    // The axes switch sits on the shifted letter of the band's leftmost key, so the two decisions a
+    // hand makes while transforming — which gesture, and in which frame — are one reach apart (U152).
+    Binding { id: ORIENTATION, key: egui::Key::Q, chord: Chord::Shift, label: "Shift+Q" },
     Binding { id: "node.delete", key: egui::Key::Delete, chord: Chord::Plain, label: "Delete" },
     Binding { id: "view.projection.toggle", key: egui::Key::O, chord: Chord::Plain, label: "O" },
     Binding { id: "view.projection.frame-all", key: egui::Key::F, chord: Chord::Plain, label: "F" },
