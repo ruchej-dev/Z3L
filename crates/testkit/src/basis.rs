@@ -53,10 +53,8 @@ pub const PART_MATERIALS: [&str; 2] = ["сталь\rS-6012", "пластик"];
 /// The two holes the placed component states, in its own frame: a point, an axis, a radius and a
 /// depth. The component carries no mesh transform, so the instance that names it is what puts them in
 /// the scene, which is how the owner's own cabinet states a confirmat's pair.
-pub const FITTING_HOLES: [([f64; 3], [f64; 3], f64, f64); 2] = [
-    ([0.0, 0.0, 0.0], [1.0, 0.0, 0.0], 3.5, 18.0),
-    ([18.0, 0.0, 0.0], [1.0, 0.0, 0.0], 2.5, 34.0),
-];
+pub const FITTING_HOLES: [([f64; 3], [f64; 3], f64, f64); 2] =
+    [([0.0, 0.0, 0.0], [1.0, 0.0, 0.0], 3.5, 18.0), ([18.0, 0.0, 0.0], [1.0, 0.0, 0.0], 2.5, 34.0)];
 
 /// The name the file gives the scene's drill body.
 pub const DRILL_BODY_NAME: &str = "Отверстие";

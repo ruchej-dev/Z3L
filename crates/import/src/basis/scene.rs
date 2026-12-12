@@ -197,7 +197,11 @@ impl<'a> Builder<'a> {
         // world, and everything under it is stated in its parent's axes already.
         let own = if at_root { turn(own) } else { own };
         let placement = Placement::compose(carried, own).map_err(|error| {
-            malformed(self.block, node.at(), format!("a placement cannot be composed with the one it stands in: {error}"))
+            malformed(
+                self.block,
+                node.at(),
+                format!("a placement cannot be composed with the one it stands in: {error}"),
+            )
         })?;
         let name = node.text("Name").map(|name| name.trim().to_owned()).filter(|name| !name.is_empty());
         if K_CONTAINERS.contains(&kind) {
@@ -475,12 +479,8 @@ impl<'a> Builder<'a> {
         name: Option<String>,
     ) -> Result<(), ImportError> {
         let Some(group) = component.child("Holes") else { return Ok(()) };
-        let component_name = component
-            .text("Name")
-            .map(str::trim)
-            .filter(|name| !name.is_empty())
-            .map(str::to_owned)
-            .or(name);
+        let component_name =
+            component.text("Name").map(str::trim).filter(|name| !name.is_empty()).map(str::to_owned).or(name);
         for hole in group.children("Hole") {
             let numbers = Drilling::of(hole);
             self.pattern(hole);
@@ -915,14 +915,7 @@ mod tests {
 
     /// A `FurnList` component of `fast_id` with `holes` and no mesh of its own.
     fn fitting(fast_id: i32, name: &str, holes: &[Vec<u8>]) -> Vec<u8> {
-        object(
-            at("Obj"),
-            &[
-                fixtures::int(at("FastID"), fast_id),
-                text(at("Name"), name),
-                object(at("Holes"), holes),
-            ],
-        )
+        object(at("Obj"), &[fixtures::int(at("FastID"), fast_id), text(at("Name"), name), object(at("Holes"), holes)])
     }
 
     /// A `3000` drill body at `placed`, its own point at zero and its axis `+Z`.
@@ -1212,12 +1205,8 @@ mod tests {
         let part = tridata(&[MeshPart("сталь", [[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [0.0, 10.0, 0.0]])]);
         let body = node(10000, "Тело", None, &[blob(at("TriData"), &part)]);
         let drill = drill_body("Отверстие", [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0], 4.0, 18.0);
-        let boolean = node(
-            1004,
-            "Вычитание",
-            Some([5.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0]),
-            &[object(at("Objs"), &[body, drill])],
-        );
+        let boolean =
+            node(1004, "Вычитание", Some([5.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0]), &[object(at("Objs"), &[body, drill])]);
         let plan = document(1, &[boolean], &[]).plan().expect("the document plans");
         assert_eq!(plan.nodes().len(), 2, "the body and the line, and no boolean node");
         assert!(matches!(plan.nodes()[0].kind, PlannedKind::Body { .. }));
@@ -1248,10 +1237,7 @@ mod tests {
         let block = container("Блок", None, &[instance("Направляющая", 7, [0.0; 7])]);
         let plan = document(1, &[block], &[fitting]).plan().expect("the document plans");
         assert_eq!(lines(&plan).len(), 1, "the hole's own line lands");
-        assert_eq!(
-            kinds(&plan),
-            [("body with no mesh", 1), ("drill point of a pattern", 2), ("slot of a pattern", 1)]
-        );
+        assert_eq!(kinds(&plan), [("body with no mesh", 1), ("drill point of a pattern", 2), ("slot of a pattern", 1)]);
     }
 
     #[test]
