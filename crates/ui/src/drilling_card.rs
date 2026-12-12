@@ -248,6 +248,7 @@ mod tests {
             far: Some(Bore::new(millimetres(5), BoreDepth::Blind(millimetres(10))).expect("a blind bore")),
             length: millimetres(30),
             drilled: true,
+            measure: true,
         })
         .expect("params");
         let id = dispatch(&mut session, DRILLING_CREATE_ID, &params)

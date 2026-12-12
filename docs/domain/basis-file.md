@@ -93,13 +93,21 @@ payload            // by type
 | `0x06` | `u32 chars` + UTF-16LE | string |
 | `0x07` | `u32 bytes` + data | blob |
 | `0x08` | — | empty string / null |
-| `0x09` | 8 bytes | signed 64-bit integer (looks like .NET DateTime ticks) |
+| `0x09` | 8 bytes | signed 64-bit integer: .NET `DateTime` ticks, measured |
+
+The two 64-bit types are only partly measured: type `0x09` holds 234 values across the samples and
+every one is a date in ticks (`DateTimeLastSaved` 467 658 576 934 261 1857, a 2017 date, and one
+field of the same width named `DateTime`), while type `0x0a` never appears. A third-party reader of
+the same files reads `9` as an f64 and `10` as an i64 instead; our corpus settles `9` and says
+nothing about `10`, so a file that states `0x0a` is refused with its type byte named.
 
 Measured across all 57 samples the tree ends exactly where the block ends, and a raw block ends at
 the next marker. Fourteen of the 57 — ten fragments and four scenes — leave exactly 64 unframed
 bytes after the zlib stream (one of the two scenes in the downloaded sets does the same); a reader
-must report such a tail and keep it as bytes rather than drop it silently. Because an uncompressed
-body states no length of its own, its tree can only end where the next block's marker stands, and
+must report such a tail and keep it as bytes rather than drop it silently. The bytes are opaque, and
+a third-party reader of the same files treats them as a fixed 64-byte trailer of every compressed
+block: it inflates the stream with the last 64 bytes trimmed and keeps the count. Because an
+uncompressed body states no length of its own, its tree can only end where the next block's marker stands, and
 the marker is a boundary at the start of a field and never inside a payload: a blob whose bytes are
 `01 00 00 ff` is payload. The parametric descriptor `.config` is the same block without the `BZ85`
 magic: it starts at the block marker, uncompressed.
@@ -107,8 +115,12 @@ magic: it starts at the block marker, uncompressed.
 A whole number is written in the narrowest of the two integer types that holds it, so the same field
 is `0x03` in one document and `0x04` in the next (`FileType` 2, `Version` 14, `ID` 5, but `Type`
 4002), and a reader that asks for a number takes either width. A field names itself by its
-dictionary entry; the undo history carries fields whose id is **outside** the dictionary (421 of
-them in one scene), which is a second reason a reader skips `Undo` rather than walking it.
+dictionary entry. A field whose id reads as **−1** (`0xFFFFFFFF`, the count as a signed number) is
+an **array element**, not a field whose name is missing: measured 3 003 of them, under `Operations`
+and `Opers` (the undo history) and under `Elements`, `Objects`, `Materials`, `ClipPlanes` and
+`IgnoredErrors`, which a reader of the document itself does meet. A field whose id points *outside*
+a dictionary that is present is a third case: the undo history carries 421 of those in one scene,
+which is a second reason a reader skips `Undo` rather than walking it.
 
 ## The header and what it names
 
@@ -176,10 +188,23 @@ part × {
 }
 ```
 
-One triangle is 28 × f32: three vertex positions, three vertex normals, the face normal, three UV
-pairs and one float whose meaning is unproven. H2 measured one part and read the leading `u32` as a
-version; on the whole corpus it is the part count (1 to 99), and every blob frames exactly. The
-same blob name inside `Undo` does not follow this grammar.
+One triangle is 112 bytes: 27 × f32 and one `u32`.
+
+| bytes | what |
+|---|---|
+| 9 × f32 | three vertex positions |
+| 9 × f32 | three vertex normals |
+| 3 × f32 | the face normal |
+| 6 × f32 | three UV pairs |
+| `u32` | the flags of the triangle's three edges |
+
+The last four bytes were read as a float until a third-party reader of the same files named them;
+measured here on 231 087 triangles of 87 blobs, the value is 0 … 7 and never a plausible float, which
+is what an edge mask looks like and not a number. Our reader consumes the four bytes and keeps no
+marks from them: the `Edges` blob states the same information in a fuller form that is still unread.
+H2 measured one part and read the leading `u32` as a version; on the whole corpus it is the part
+count (1 to 99), and every blob frames exactly. The same blob name inside `Undo` does not follow this
+grammar.
 
 The parts carry their own material, which is what lets a hinge be steel and plastic in one asset:
 3 509 of the 3 644 parts measured over 1 545 documents state a bare name and 135 the `name\rcode`
@@ -200,7 +225,8 @@ of one fragment against it, and the corpus holds 280 593 triangles in 52 distinc
 `Model` is a tree of `Obj` nodes. An object carries:
 
 - `Type` — what it is (the table below); `ID` — a document-wide integer; `Name`, `Color`, `Vis`,
-  `BazisFlags` — presentation flags whose meaning is unproven;
+  `BazisFlags` — presentation flags whose meaning is unproven, save that a third-party reader calls
+  `BazisFlags & 1` on a `1005`/`4003` an assembly unit;
 - `Trans` — the local placement: `X`, `Y`, `Z` in millimetres and a unit quaternion
   `(Rx, Ry, Rz, Rw)`. The world placement is `parent ∘ local`, the root is the identity;
 - **the frame is `+Y` up with `+Z` towards the program's viewer.** The reference names no axis, so
@@ -223,15 +249,19 @@ but must not interpret.
 | `Type` | What the samples prove it is | Count |
 |---|---|---:|
 | `1001` | a dimension/bounding frame: `Width`, `Height`, `Depth`, `GridSize`, `LDistance`, no geometry | 191 |
-| `1004` | a boolean: `Objs` with two operands, `CSGType` absent = difference, `1` = union; intersection unmeasured | 28 |
+| `1002` | a layer: named by a third-party reader of the same files, never met in the 57 samples | 0 |
+| `1003` | an object: named by the same reader, never met in the samples | 0 |
+| `1004` | a boolean: `Objs` with two operands, `CSGType` absent = difference, `1` = union, `2` = intersection (2 records) | 46 |
 | `1005` | a block: a placed group with `Objs` and `JointLength`; this is how a parametric fitting stands in a product | 411 |
 | `2001` | a sweep: a `Contour` section carried along a `Trajectory` | 8 |
 | `2002` | a revolution: a `Contour` profile spun about a local axis (the profile lies on one side of the local Y axis in the sample; the axis is not stored) | 5 |
 | `2004` | an extrusion: a `Contour` swept along local Z by `Thickness`; the thickness is negative on some profiles, which the samples read as the other side of the plane | 134 |
-| `3000` | a drill body: a cylinder with `X`/`Y`/`Z`, `DirX/Y/Z`, `Radius`, `Depth`, `DrillMode`, `Mat` — the marker of a drilling, **never imported as a body** | 16 |
+| `3000` | a drill body: a cylinder with `X`/`Y`/`Z`, `DirX/Y/Z`, `Radius`, `Depth`, `DrillMode`, `Mat` — the marker of a drilling, **never imported as a body**; measured 25, every one a root, its own point `(0, 0, 0)` and its axis `(0, 0, 1)`, with the placement in its `Trans` | 25 |
 | `3001` | an instance of a `FurnList` component, placed by `Trans` and naming it by `FastID` | 1 407 |
 | `4001`, `4004`, `10001` | containers: `Objs`, no geometry of their own | 80 |
 | `4002` | a panel: `Contour`, `Thick`, `Mat`, `TexDir`, `TexAngle`, `Butts`, `Cuts` | 252 |
+| `4003` | a block: named by a third-party reader (as `4005` is a semi-finished part), never met in the samples | 0 |
+| `4005` | a semi-finished part: named by the same reader, never met in the samples | 0 |
 | `4006` | a cutout: `GrooveParams` with a `Contour` and a `Trajectory`, `Mat` | 0 in the library samples; seen in H2's fragment |
 | `6000` | a marker with a placement and nothing else; unproven | 13 |
 | `8001` | a line: `Pos1`, `Pos2` | 18 |
@@ -268,8 +298,6 @@ to a start. A chain that closes is a ring (a panel's outline, a hole in it, a cu
 not is an open profile. Measured over 657 documents, a panel's ring holds 1, 4, 5, 6, 7, 8, 9 or 12
 records — a round hole is a one-record ring — and 51 of 252 panels store their records out of travel
 order, which is why the banding index below is read against the stored list.
-not is an open profile, which is legal for a lathe or a sweep section.
-
 The program's own precision is four decimal places of a millimetre; a file in practice carries
 values far finer than that because bounds and mesh vertices are derived. Our `units::Length` is a
 whole micrometre, so a length the reader turns into a document value is rounded to the nearest
@@ -325,6 +353,12 @@ thing the file has to a typed machining: a groove's width, depth and offset from
 A `4006` cutout carries `GrooveParams { Contour, Trajectory }` in H2's fragment: the contour is the
 opening's ring and the trajectory is the tool's path. Its `Mat` names the cut's material.
 
+`Plastics > Plastic*` is a panel's **surface layers**, each `Mat` with a `Thick`, a `Side` and its own
+texture direction and angle: a finish laid on the board rather than a board. Our 57 samples never
+state one, so the grammar is a third-party reader's reading and not a measurement, and the import
+ignores the table; a version that states it would need the panel's thickness to stop being the whole
+of its material.
+
 ## The mounting information
 
 Three things state how a fitting is fixed, and the owner's decision of 2026-12-12 settles what an
@@ -339,22 +373,34 @@ import does with each:
 2. **A `Hole` may also carry a `Contour`** — a pattern on the plane through the hole's point, normal
    to its axis: each circle is a drilled point, and a closed chain of lines and arcs is a slot. Eight
    holes in the samples carry one (the biggest: 24 circles and 4 slots in 40 records, all with the
-   hole's own `Radius 3.25` and `Depth 2.5`).
+   hole's own `Radius 3.25` and `Depth 2.5`). **The file names no basis for that plane.** Measured
+   on the two patterns that carry circles: the component is a 500 mm drawer slide whose box is
+   x −504…−4, y −37…9, the hole's point is (−10, −12, 0) along `+Z`, and the circles run x 0…−283,
+   y 12 or 0. Read in the component's own XY they stand 24 mm off the hole's line; read with `y`
+   flipped they land on it. The corpus neither contradicts the flip nor proves it, so the points are
+   not drilled.
 3. **A `3000` object** — a drill cylinder in the model. It repeats the same numbers (`X`/`Y`/`Z`,
-   `DirX/Y/Z`, `Radius`, `Depth`, `DrillMode`) through its `Trans`, and the boolean tree subtracts
-   it from the body (`1004` with the cylinder as the tool).
+   `DirX/Y/Z`, `Radius`, `Depth`, `DrillMode`) through its `Trans`, and a boolean tree may subtract
+   it from the body (`1004` with the cylinder as the tool — a shape the 57 samples do not hold: all
+   25 of their `3000` stand as roots, so the rule is written for a file we have not measured).
 
 **The owner's ruling, 2026-12-12: a drilling is imported as a drilling line; a cylinder that denotes
 a drilling is never imported as a body.** So a `Hole` becomes one drilling segment (a point, an
 axis, a diameter and a depth), a `3000` object contributes the same line and no geometry, and a
 boolean step whose tool is such a cylinder contributes nothing but its operands. The mounting
-pattern's circles become drilling lines at the same depth; its closed chains are contours on the
-part, and whether they are cut is a panel-machining decision, not a drilling one.
+pattern's circles are **not** drilled: the file states no basis for their plane, so they are counted
+and named and only the hole's own line lands (§4.9). Its closed chains are contours on the part, and
+whether they are cut is a panel-machining decision, not a drilling one.
 
 The two records can state the same hole (a `.f3d` fitting carries both), and they can state
 different ones: in `Полкодержатель, арт 141.f3d` the component's holes run along −Y while the model's
 drill bodies run along −Z. A reader dedupes only on equal point, axis, radius and depth, and
-otherwise keeps both.
+otherwise keeps both. Measured over the corpus: 1 832 holes in 32 files, of which 472 belong to a
+component no instance places and therefore have no frame in the world; radii 0.5 … 17.5 mm, depths
+1 … 80 mm, every axis a unit vector, no depth of zero. A third-party reader of the same files
+attaches a hole to every panel whose box its segment `point + axis × depth` crosses, with a 0.05 mm
+tolerance —the same derivation the document performs, over all panels rather than the first along
+the ray.
 
 ## Materials, the catalogue and the library set
 
@@ -384,13 +430,14 @@ the library set and the XML base.
 Not known: what `FileType` 4 is (22 `.fr3d` files state it) and why three hardware documents state
 none at all; the meaning of `Type` 6000, `FrontFace`, `Kind`, `BazisFlags`, `DrillMode`, `DatumMode`,
 `LDistance`, `ParamType`/`ParamOffset`, `HardwareKey`, `BuildAccuracy`, `ArtPos`, `Des`,
-`Estimate`, `RotationList`, and the last float of a triangle; where a fragment's base point is
-stored (no field proves one); whether `LDistance` is that point; what a `TriData` matrix that is not
-the identity means (none in the live tree measured);
-the grammar of `Edges`; the extension of a project file; whether a bent panel can be a flat panel;
-and whether `.f3d` bodies are the CSG tree or the `FurnList` meshes when both are present (in
-`Полкодержатель` they are the same shape stated twice, and the models' CSG leaves are profiles while
-the component carries a baked mesh).
+`Estimate`, `RotationList`; where a fragment's base point is stored (no field proves one); whether
+`LDistance` is that point; what a `TriData` matrix that is not the identity means (none in the live
+tree measured); the basis of a drilling pattern's plane; the extension of a project file; whether a
+bent panel can be a flat panel; and whether `.f3d` bodies are the CSG tree or the `FurnList` meshes
+when both are present (in `Полкодержатель` they are the same shape stated twice, and the models'
+CSG leaves are profiles while the component carries a baked mesh). The `Edges` blob is framed by a
+third-party reader as a `u32` record count followed by records of five kinds, which is a lead and not
+a measurement: nothing in our tree reads it, and its points are the snap targets that reader draws.
 
 A reader refuses a type it does not frame, keeps a value it cannot interpret as bytes, and never
 fills a gap with a guess.

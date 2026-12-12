@@ -349,6 +349,13 @@ struct ImportNotice {
 /// lands in a few dozen frames.
 const IMPORT_BATCH: usize = 128;
 
+/// The node property a blocked file's `DrillMode` is kept under.
+///
+/// The program states `1` or `2` on a drilling and I1 could not prove what either means (mode 1 holds
+/// 16 and 18 mm depths, mode 2 holds 1 mm), so the number is stored as the file's own fact and read by
+/// nobody: a guess here would change what a shop drills (I4).
+const DRILLING_MODE_KEY: &str = "basis.drill_mode";
+
 /// What the last rebuild cost, and whether the pending one has announced itself yet.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Rebuild {
@@ -1342,6 +1349,43 @@ impl Document {
                     && let Some(material) = material.as_ref()
                 {
                     self.import_material(scope, id, material)?;
+                }
+                Ok(outcome)
+            }
+            // A drilling line is the file's own statement: the frame it stands at, one bore and the
+            // line's length. It is not measured against the document being built — a hardware
+            // document holds no board at all and a board may land after the line — so the command is
+            // told that here, and the panels derive whatever the line crosses (I4).
+            PlannedKind::Drilling { spec, drill_mode } => {
+                let params = engine::DrillingCreate {
+                    parent,
+                    name,
+                    placement: node.placement,
+                    near: spec.near,
+                    far: spec.far,
+                    length: spec.length,
+                    drilled: spec.drilled,
+                    measure: false,
+                };
+                let params = serde_json::to_value(params).map_err(|error| error.to_string())?;
+                let outcome = self
+                    .session
+                    .dispatch_in(scope, engine::DRILLING_CREATE_ID, &params)
+                    .map_err(|error| error.to_string())?;
+                if let Some(id) = outcome.created_id()
+                    && let Some(mode) = drill_mode
+                {
+                    // The program's own `DrillMode` is kept as a typed property and never
+                    // interpreted: nothing in the corpus proves what 1 and 2 mean (I1).
+                    let request = engine::NodePropertySet {
+                        node: id,
+                        key: DRILLING_MODE_KEY.to_owned(),
+                        value: model::PropertyValue::Integer { value: *mode },
+                    };
+                    let request = serde_json::to_value(request).map_err(|error| error.to_string())?;
+                    self.session
+                        .dispatch_in(scope, engine::node_cmds::NODE_PROPERTY_SET_ID, &request)
+                        .map_err(|error| error.to_string())?;
                 }
                 Ok(outcome)
             }
@@ -8285,6 +8329,51 @@ mod import_tests {
             assert!(object.name().contains(material.split('\r').next().unwrap_or_default()));
             assert_eq!(object.geometry().as_mesh().map(|mesh| mesh.faces().len()), Some(1), "one triangle per part");
         }
+
+        // The fitting's two holes and the scene's drill body are three drilling lines and never a
+        // body: a hole is a ray, and the board it drills derives its own hole from it (I4).
+        let lines: Vec<&model::DrillingSegment> = project
+            .container(block.id())
+            .into_iter()
+            .flat_map(|container| container.children().iter())
+            .filter_map(|node| match node {
+                model::Node::Drilling(segment) => Some(segment),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(lines.len(), 3, "two component holes and one drill body");
+        assert!(lines.iter().all(|line| line.drilled()), "the file states a drilling, so the panels derive it");
+        let body = lines
+            .iter()
+            .find(|line| line.name() == testkit::basis::DRILL_BODY_NAME)
+            .expect("the drill body keeps its own name");
+        let far = body.far().expect("a drill body is the main bore");
+        assert_eq!(far.diameter(), Length::from_millimetres_f64(testkit::basis::DRILL_BODY.0 * 2.0).expect("15 mm"));
+        // The line's own frame is the body's `Trans` placed in the block, turned once with the scene's
+        // root: the file's `(40, 50, 60)` over the block's `(10, 20, 30)` becomes `(-50, 90, 70)` and
+        // the local `+Z` points up.
+        let placed = project.world_placement(body.id()).expect("the line is placed");
+        let at = placed.translation();
+        let axis = placed.transform_vector(geom::DVec3::Z);
+        let want = (
+            -(testkit::basis::BLOCK_AT[0] + testkit::basis::DRILL_BODY_AT[0]),
+            testkit::basis::BLOCK_AT[2] + testkit::basis::DRILL_BODY_AT[2],
+            testkit::basis::BLOCK_AT[1] + testkit::basis::DRILL_BODY_AT[1],
+        );
+        assert!(
+            (at.x - want.0).abs() < 1.0e-6 && (at.y - want.1).abs() < 1.0e-6 && (at.z - want.2).abs() < 1.0e-6,
+            "the drill body stands at ({}, {}, {}) and not at {want:?}",
+            at.x,
+            at.y,
+            at.z
+        );
+        assert!((axis.y - 1.0).abs() < 1.0e-9, "the file's `+Z` is the document's up: {axis:?}");
+        // A hole of the fitting carries the diameter the file states, halved into a radius there.
+        let hole = lines
+            .iter()
+            .find(|line| line.far().is_some_and(|bore| bore.diameter().micrometres() == 7_000))
+            .expect("the 3.5 mm hole is a 7 mm bore");
+        assert_eq!(hole.name(), testkit::basis::FITTING_NAME, "a hole keeps the component's name");
 
         // One undo entry takes the whole scene back out, and the document it landed in stays.
         assert!(document.session.can_undo(), "the import is one step");

@@ -20,6 +20,7 @@ they sit in the gitignored `local/basis/` (`fr3d/`, `f3d/`, `b3d/`, `sets/`, wit
 | `LIBRARY_SET.ru.md` | a downloaded set measured: its three parts, the XML nomenclature base, the `.config` numbering, the scene's panels and blocks, and the four document types in one container |
 | `DOCUMENT_TYPES.ru.md` | the document types and extensions the program lists, and which of them an import reads |
 | `UNITS.ru.md` | millimetres, four decimal places and the movable origin: the two numbers finer than our units, and why the frame is state |
+| `THIRD_PARTY_VIEWER.ru.md` | what a third-party browser viewer of the same files states about the grammar — the 64-byte trailer, the triangle's edge flags, the `−1` array fields, the hole-to-panel intersection — and which of it was re-measured here |
 | `../fr3d/` | the `.fr3d` research done under H2: the H2 reader/exporter, the sample's tree and summary |
 
 The sets themselves are in `local/basis/sets/` and their inventory with hashes is

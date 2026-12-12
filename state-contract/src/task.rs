@@ -476,6 +476,7 @@ mod tests {
     /// A summary holding `tasks` with the state line the tests need.
     fn summary(tasks: Vec<Task>) -> Summary {
         Summary {
+            closed: std::collections::BTreeMap::new(),
             state: State {
                 milestone: "M7".to_owned(),
                 phase: None,

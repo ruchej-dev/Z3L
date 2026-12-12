@@ -17,7 +17,7 @@
 )]
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use state_contract::{Command as PlanCommand, Config, Global};
@@ -143,18 +143,35 @@ const CRATES: &[CrateRule] = &[
     CrateRule { name: "state-contract", layer: 0, forbidden: UI_GPU_DEPS },
 ];
 
-/// The workspace root, one level above `xtask`.
-fn workspace_root() -> &'static Path {
-    Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/.."))
+/// The workspace root of the checkout the command runs in: the nearest directory above the working
+/// directory that holds both `plan/STATUS.md` and `Cargo.toml`.
+///
+/// It is resolved when the command runs, never baked in when the tool is built. Two checkouts often
+/// share one build directory, and a tool built in the primary checkout that then writes the primary's
+/// plan from a stream worktree is exactly the dependency a worktree must not have (`plan/`'s one
+/// writer is a rule about *who* writes, not about where the binary was compiled, AGENTS §6.2).
+fn workspace_root() -> PathBuf {
+    let start = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    root_of(&start).unwrap_or(start)
 }
 
-fn check_layers() -> Result<usize, Vec<String>> {
-    let metadata = cargo_metadata().map_err(|error| vec![error])?;
+/// The root a directory belongs to, or `None` when no directory above it is one.
+///
+/// The marker is a plan *and* a manifest: a `plan/` alone is some project's copy of the tool, and a
+/// `Cargo.toml` alone is a crate inside this one.
+fn root_of(from: &Path) -> Option<PathBuf> {
+    from.ancestors()
+        .find(|candidate| candidate.join("plan/STATUS.md").is_file() && candidate.join("Cargo.toml").is_file())
+        .map(Path::to_path_buf)
+}
+
+fn check_layers(root: &Path) -> Result<usize, Vec<String>> {
+    let metadata = cargo_metadata(root).map_err(|error| vec![error])?;
     let packages = array(&metadata, "packages").map_err(|error| vec![error])?;
     let (checked, mut violations) = collect_violations(CRATES, packages).map_err(|error| vec![error])?;
     // The two vendoring rules read the whole graph, dependencies included: a workspace member is
     // never one of those crates, so asking the members alone would be a check that cannot fail.
-    let graph = cargo_graph().map_err(|error| vec![error])?;
+    let graph = cargo_graph(root).map_err(|error| vec![error])?;
     let graph_packages = array(&graph, "packages").map_err(|error| vec![error])?;
     violations.extend(c_vendoring_violations(graph_packages));
     violations.extend(counted_exception_violations(&graph).map_err(|error| vec![error])?);
@@ -382,23 +399,24 @@ fn collect_violations(rules: &[CrateRule], packages: &[serde_json::Value]) -> Re
     Ok((checked, violations))
 }
 
-fn cargo_metadata() -> Result<serde_json::Value, String> {
-    metadata(&["--no-deps"])
+fn cargo_metadata(root: &Path) -> Result<serde_json::Value, String> {
+    metadata(root, &["--no-deps"])
 }
 
 /// The whole dependency graph, dependencies included, with the features cargo resolved for each.
 ///
 /// [`cargo_metadata`] answers about the workspace members alone, which is what the layer and module
 /// rules need; the C-vendoring rules read this one, because the crates they name are never members.
-fn cargo_graph() -> Result<serde_json::Value, String> {
-    metadata(&[])
+fn cargo_graph(root: &Path) -> Result<serde_json::Value, String> {
+    metadata(root, &[])
 }
 
 /// `cargo metadata` with `extra` arguments, as one parsed value.
-fn metadata(extra: &[&str]) -> Result<serde_json::Value, String> {
-    let manifest_path = concat!(env!("CARGO_MANIFEST_DIR"), "/../Cargo.toml");
+fn metadata(root: &Path, extra: &[&str]) -> Result<serde_json::Value, String> {
+    let manifest_path = root.join("Cargo.toml");
     let output = Command::new(env!("CARGO"))
-        .args(["metadata", "--format-version=1", "--manifest-path", manifest_path])
+        .args(["metadata", "--format-version=1", "--manifest-path"])
+        .arg(&manifest_path)
         .args(extra)
         .output()
         .map_err(|error| format!("cannot run `cargo metadata`: {error}"))?;
@@ -466,12 +484,12 @@ fn host_commands() -> Vec<&'static str> {
 
 fn main() {
     let config = Config { runner: "cargo xtask".to_owned(), name: "xtask".to_owned(), ..Config::default() };
-    std::process::exit(state_contract::cli::run_main(workspace_root(), HOST, config));
+    std::process::exit(state_contract::cli::run_main(&workspace_root(), HOST, config));
 }
 
 /// `layers`: the crate rules, printed the way the gate prints a plan failure.
-fn run_layers(_global: &Global) -> Result<(), String> {
-    match check_layers() {
+fn run_layers(global: &Global) -> Result<(), String> {
+    match check_layers(&global.root) {
         Ok(checked) => {
             println!("layers: {checked} crates checked");
             println!("layers: ok");
@@ -559,6 +577,29 @@ fn run_ci(global: &Global, config: &Config) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_root_is_the_checkout_the_command_runs_in_and_not_the_one_it_was_built_in() {
+        // A worktree that shares a build directory with the primary checkout must still write its own
+        // plan: the root is the nearest directory above the working one that holds a plan and a
+        // manifest, and never the path the binary was compiled at.
+        let base = std::env::temp_dir().join(format!("z3l-root-{}", std::process::id()));
+        let root = base.join("checkout");
+        let nested = root.join("crates").join("ui").join("src");
+        std::fs::create_dir_all(&nested).expect("a temporary checkout");
+        std::fs::create_dir_all(root.join("plan")).expect("its plan");
+        std::fs::write(root.join("plan").join("STATUS.md"), "STATE: idle\n").expect("its state");
+        std::fs::write(root.join("Cargo.toml"), "[workspace]\n").expect("its manifest");
+        assert_eq!(root_of(&nested).as_deref(), Some(root.as_path()), "a crate's directory belongs to its checkout");
+        assert_eq!(root_of(&root).as_deref(), Some(root.as_path()), "the root belongs to itself");
+        // A `plan/` without a manifest is some other project's copy, and a manifest without a plan is
+        // a crate inside this one: neither answers the question.
+        let half = base.join("half");
+        std::fs::create_dir_all(half.join("plan")).expect("a plan alone");
+        std::fs::write(half.join("plan").join("STATUS.md"), "STATE: idle\n").expect("a state");
+        assert_eq!(root_of(&half), None, "a plan without a manifest is not a root");
+        std::fs::remove_dir_all(&base).expect("the temporary checkout goes");
+    }
 
     #[test]
     fn a_module_that_shadows_a_dependency_is_a_violation() {

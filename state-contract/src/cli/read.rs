@@ -633,6 +633,7 @@ mod tests {
             session_path: None,
         };
         let summary = Summary {
+            closed: std::collections::BTreeMap::new(),
             state: crate::State {
                 milestone: "M7".to_owned(),
                 phase: None,

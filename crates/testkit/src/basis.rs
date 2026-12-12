@@ -50,6 +50,22 @@ pub const COMPONENT_ID: i32 = 42;
 /// The two materials of the placed component, in the order the file writes its parts.
 pub const PART_MATERIALS: [&str; 2] = ["сталь\rS-6012", "пластик"];
 
+/// The two holes the placed component states, in its own frame: a point, an axis, a radius and a
+/// depth. The component carries no mesh transform, so the instance that names it is what puts them in
+/// the scene, which is how the owner's own cabinet states a confirmat's pair.
+pub const FITTING_HOLES: [([f64; 3], [f64; 3], f64, f64); 2] =
+    [([0.0, 0.0, 0.0], [1.0, 0.0, 0.0], 3.5, 18.0), ([18.0, 0.0, 0.0], [1.0, 0.0, 0.0], 2.5, 34.0)];
+
+/// The name the file gives the scene's drill body.
+pub const DRILL_BODY_NAME: &str = "Отверстие";
+
+/// Where the drill body stands, in millimetres, relative to the block: its own point is the zero of
+/// its frame and its axis the frame's `+Z`, so the placement is the whole of the line.
+pub const DRILL_BODY_AT: [f64; 3] = [40.0, 50.0, 60.0];
+
+/// The drill body's tool radius and depth, in millimetres.
+pub const DRILL_BODY: (f64, f64) = (7.5, 13.5);
+
 /// The field names of the document block, in the order its dictionary writes them.
 const NAMES: &[&str] = &[
     "",
@@ -81,6 +97,13 @@ const NAMES: &[&str] = &[
     "Width",
     "FastID",
     "TriData",
+    "Holes",
+    "Hole",
+    "DirX",
+    "DirY",
+    "DirZ",
+    "Radius",
+    "Depth",
 ];
 
 /// The field names of the header block.
@@ -110,7 +133,12 @@ fn header() -> Vec<u8> {
 fn document() -> Vec<u8> {
     let component = object(
         at("Obj"),
-        &[int(at("FastID"), COMPONENT_ID), text(at("Name"), FITTING_NAME), blob(at("TriData"), &tridata())],
+        &[
+            int(at("FastID"), COMPONENT_ID),
+            text(at("Name"), FITTING_NAME),
+            blob(at("TriData"), &tridata()),
+            object(at("Holes"), &FITTING_HOLES.iter().map(|hole| self::hole(*hole)).collect::<Vec<_>>()),
+        ],
     );
     let board = panel();
     let instance = node(
@@ -119,11 +147,25 @@ fn document() -> Vec<u8> {
         Some([FITTING_AT[0], FITTING_AT[1], FITTING_AT[2], 0.0, 0.0, 0.0, 1.0]),
         &[int(at("FastID"), COMPONENT_ID)],
     );
+    // A drill body is a cylinder whose whole line is its own placement: its point is zero and its
+    // axis the frame's `+Z`. It is imported as a drilling and never as a mesh object (I4).
+    let drill = node(
+        3000,
+        DRILL_BODY_NAME,
+        Some([DRILL_BODY_AT[0], DRILL_BODY_AT[1], DRILL_BODY_AT[2], 0.0, 0.0, 0.0, 1.0]),
+        &[
+            real(at("DirX"), 0.0),
+            real(at("DirY"), 0.0),
+            real(at("DirZ"), 1.0),
+            real(at("Radius"), DRILL_BODY.0),
+            real(at("Depth"), DRILL_BODY.1),
+        ],
+    );
     let block = node(
         1005,
         BLOCK_NAME,
         Some([BLOCK_AT[0], BLOCK_AT[1], BLOCK_AT[2], 0.0, 0.0, 0.0, 1.0]),
-        &[object(at("Objs"), &[board, instance])],
+        &[object(at("Objs"), &[board, instance, drill])],
     );
     body(
         NAMES,
@@ -175,6 +217,23 @@ fn panel() -> Vec<u8> {
             real(at("Thick"), BOARD_THICKNESS),
             text(at("Mat"), BOARD_MATERIAL),
             object(at("Butts"), &[butt]),
+        ],
+    )
+}
+
+/// One `Hole` of a component: its point, its axis, its tool radius and its depth.
+fn hole((point, axis, radius, depth): ([f64; 3], [f64; 3], f64, f64)) -> Vec<u8> {
+    object(
+        at("Hole"),
+        &[
+            real(at("X"), point[0]),
+            real(at("Y"), point[1]),
+            real(at("Z"), point[2]),
+            real(at("DirX"), axis[0]),
+            real(at("DirY"), axis[1]),
+            real(at("DirZ"), axis[2]),
+            real(at("Radius"), radius),
+            real(at("Depth"), depth),
         ],
     )
 }

@@ -137,6 +137,7 @@ mod tests {
 
     fn summary(status: &str, head: Option<&str>, session: Option<Session>) -> Summary {
         Summary {
+            closed: std::collections::BTreeMap::new(),
             state: State {
                 milestone: "M7".to_owned(),
                 phase: None,
