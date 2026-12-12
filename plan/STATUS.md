@@ -1,6 +1,6 @@
 # Status
 
-STATE: milestone=M7 phase=T task=U154 state=idle base=f06a006 updated=2026-12-12
+STATE: milestone=M7 phase=T task=U154 state=idle base=5d9f90a updated=2026-12-12
 STREAMS: agent=J catalog=O prototypes=Q render=Y,L import=I
 
 Read this file first; the two commands print the state and one task, `AGENTS.md` §1.1 orders a broken plan.
@@ -54,9 +54,7 @@ turn keep the world's axes their rule answers in (U152, ADR 0280).
 
 ## Next
 
-U154 gives the four keyed cells their own icons, and the pan takes a hand. The bottom bar now has
-two lines: the tools above, the view below, so the shading band (U155) and the two step rows (U156)
-have room to land in it.
+U154 is next: the pan takes a hand, and the crosshair becomes the move tool's icon
 
 ## Index
 

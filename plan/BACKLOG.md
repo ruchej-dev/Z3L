@@ -1029,6 +1029,35 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Done
 
+- `[x]` **P32** a test run stops paying for two wall-clock probes and twenty-one empty doctest targets
+  Why: Measured on this 16-core machine, 2026-12-12: a warm `cargo test --workspace` is 33 s,
+   and the time is two probes and a build step rather than the thousand tests.
+   `a_click_costs_the_objects_and_not_their_triangles` and
+   `an_edit_costs_the_walk_of_the_tree_and_not_the_vertices` cost 13.6 s of CPU (7.3 s and 6.3
+   s of it), because each evaluates a field of 500 / 2 000 / 5 000 spheres through the real
+   kernel and then compares wall-clock thresholds; every other test of the app binary together
+   is under 1 s. Their neighbour `an_edit_uploads_one_drawable_and_not_the_scene` is already
+   `#[ignore]`d for exactly this reason. Separately the same command builds and links a doctest
+   binary for each of 22 crates, of which 21 run no test at all and `state-contract` runs the
+   one example in `lib.rs`: after a change that reaches the graph that linking is 98 s of gate
+   time, measured while filing this entry.
+  Shape: The two probes leave `cargo test` and keep their numbers: both take an `#[ignore]`
+   like their uploader sibling, so `cargo test -p z3l --bin z3l -- --ignored` runs them, and
+   `docs/performance.md` says so beside the table that cites them. The guard X56 actually needs
+   is machine-independent — the test-only `VERTICES_TRANSFORMED` counter — so a cheap test over
+   200 objects moves one ball and still asserts that the walk reads boxes and never vertices,
+   that every ball stays drawn and that the box followed; nothing else about the probes
+   changes. The gate test step takes `--lib --tests`, and a second step runs `cargo test -p
+   state-contract --doc` for the only Rust doctest in the workspace, with a comment above
+   `CI_STEPS` saying that a crate which gains one names itself there.
+  Done: `cargo test -p app --bin z3l` (the app binary) runs in 4.3 s instead of 8.4 s and the
+   gate test step in 15 s instead of 33 s on a warm tree; the two probes still run under
+   `--ignored` and print their numbers, and the app binary still fails when an edit transforms
+   a vertex; the gate links one doctest target instead of 22 and still runs the one real
+   example — 98 s of linking for a changed graph became 0.13 s; `docs/performance.md` and
+   `AGENTS.md` section 6 say how both run now; `cargo xtask ci` is green.
+  `files: app/src/scene_build.rs,xtask/src/main.rs,docs/performance.md,AGENTS.md` — `5d9f90a`
+
 - `[x]` **U153** the five transform modes move into the bottom toolbar, and the axis picker stands beside them
   Why: The owner, 2026-12-11: the five transform modes are words in the header's right cluster,
    where the band already fills the narrowest window, and the tools a maker reaches for with
