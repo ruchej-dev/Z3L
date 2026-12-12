@@ -793,3 +793,23 @@ module size, layer arrows and duplicated knowledge, `[plan]` the plan tool and i
 
 - `[import]` `object.constructive.create` has no surface of its own: a file operation is the shell's,
   so the command is reachable through the API alone, as `object.mesh.create` is (I5, ADR 0291).
+
+- `[import]` An end slot whose run follows a **shaped** end is counted, not made: a Basis cut whose
+  profile opens at its run line is a slot into one straight end of the board, and the corpus's
+  `Четв. 2х10` rebates sit on chamfered or rounded hardware plates whose run is drawn longer than
+  any straight segment — the `Четв.` stands on a 28.75 mm Grass plate. `MachiningParams::Groove`
+  holds one straight end, so the shape waits for a groove that may follow a ring segment (I6).
+
+- `[import]` A Basis `4006` stays counted (`4006 cutout`): it is a cutting tool object in the model
+  tree — its parent is a `1005` block whose material is «Вырез», and no board hangs under it — so
+  there is no board to cut and the downloaded sets' 52 objects land in the report alone (I6).
+
+- `[import]` 225 cuts of the downloaded sets state a profile outside the board's thickness and are
+  counted (`a cut profile that leaves the board's thickness`): they belong to the plates of
+  hardware documents whose profile is stated in that document's own frame, and nothing in the
+  corpus proves the frame, so the reading stays a count until a sample settles it (I6).
+
+- `[panel]` A notch is not a trim: the corpus's shaped boards are cut part-way along an end or on
+  one side only (`КР 17`, `ДНО 17`, `СТ ЛВ 6`), while a trim cuts a whole end in or lets it out.
+  Making such a board by hand is a contour edit or nothing, so the import keeps the ring as the
+  outline and the card's four trims stay what they are (I6).

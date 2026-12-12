@@ -685,24 +685,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    the card is chrome; the section no longer draws an add menu with one item; the shot is
    looked at in both themes; cargo xtask ci is green.
   `files: crates/ui/src,crates/ui/src/machining/fasten.rs,crates/ui/src/machining/mod.rs,crates/ui/src/panel_card.rs,app/src/main.rs,xtask/src/ui_rules.rs,crates/text/src/messages.rs`
-- `[ ]` **I6** banding and machining become panel operations
-  Why: The parametric layer of a panel is why a Basis scene is worth importing: `Butts` give
-   one band per contour segment (material, thickness, width, allowance, overhang), `Cuts` give
-   the machining with the program's own numbers (`typ` 2 is a groove: width 17.9, depth 8,
-   offset 90), and a `4006` gives a cutout with its contour and tool trajectory. Our `Panel`
-   has edge banding per segment and `Machining` with cutout, groove, milling and fastener kinds
-   (ADR 0150).
-  Shape: `Butts` to `EdgeBanding` on the `Elem` segment, the material by its code, width,
-   thickness, allowance and overhang, and a band whose width reads 0 takes the panel's
-   thickness (the measured files leave it out, as the K11 debt states); `Cuts` to `Machining`
-   (a groove with width, depth and offset; a cutout from the contour) anchored by `Elem` or the
-   face; a `4006` to a cutout from its contour; an unproven `typ` is counted and reported,
-   never guessed.
-  Done: A synthetic panel with four bands and a groove imports with the band widths,
-   thicknesses and the groove's numbers; a band with width 0 becomes the panel's thickness; a
-   cut with an unproven `typ` is counted and named in the report; the import is one undo entry;
-   `cargo xtask ci` is green.
-  `files: crates/model/src/panel/machining.rs,crates/import/src/lib.rs,docs/research/fr3d`
 - `[ ]` **I7** a downloaded hardware set becomes catalogue records joined by article
   Why: A shop brings its own library: a folder tree of models, an XML nomenclature base and
    sometimes a `.config` descriptor, measured in I1. The join between a record and a model is
@@ -722,6 +704,25 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/catalog/src/import.rs,crates/catalog/src/catalogue.rs,crates/catalog/src/overlay.rs,docs/research/fr3d`
 
 ## Done
+
+- `[x]` **I6** banding and machining become panel operations
+  Why: The parametric layer of a panel is why a Basis scene is worth importing: `Butts` give
+   one band per contour segment (material, thickness, width, allowance, overhang), `Cuts` give
+   the machining with the program's own numbers (`typ` 2 is a groove: width 17.9, depth 8,
+   offset 90), and a `4006` gives a cutout with its contour and tool trajectory. Our `Panel`
+   has edge banding per segment and `Machining` with cutout, groove, milling and fastener kinds
+   (ADR 0150).
+  Shape: `Butts` to `EdgeBanding` on the `Elem` segment, the material by its code, width,
+   thickness, allowance and overhang, and a band whose width reads 0 takes the panel's
+   thickness (the measured files leave it out, as the K11 debt states); `Cuts` to `Machining`
+   (a groove with width, depth and offset; a cutout from the contour) anchored by `Elem` or the
+   face; a `4006` to a cutout from its contour; an unproven `typ` is counted and reported,
+   never guessed.
+  Done: A synthetic panel with four bands and a groove imports with the band widths,
+   thicknesses and the groove's numbers; a band with width 0 becomes the panel's thickness; a
+   cut with an unproven `typ` is counted and named in the report; the import is one undo entry;
+   `cargo xtask ci` is green.
+  `files: crates/model/src/panel/machining.rs,crates/import/src/lib.rs,docs/research/fr3d` — `092a157`
 
 - `[x]` **T20** group 10 is named after the case, not a function, and no digit moves
   Why: The heading of group `10` said «Хранение» / Storage while the group holds the case's

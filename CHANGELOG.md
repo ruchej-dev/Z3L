@@ -48,6 +48,16 @@ already says what happened; history before this file is `git log --oneline`.
   body that begins with a revolution are named in the log instead of being guessed at, and a
   difference that subtracts a drill cylinder keeps its other operand (I5, ADR 0291).
 
+- A Basis board now arrives as the board a maker can edit, not as a frozen shape: its `Butts`
+  become edge bands on the ends the file names — with the band's material, thickness, width,
+  allowance and overhang — and its `Cuts` become the operation its geometry is, so a slot cut into
+  an end is a groove with the file's width, depth and offset, a channel under a face is a blind
+  cutout with its depth, and a mitre is an edge bevel with its angle. A board whose ring our own
+  features draw — the nominal rectangle, a corner radius, a chamfer, a bowed side — is imported as
+  the parametric panel, so its bands land on the four ends and its treatments are numbers on the
+  card; a cut this build cannot make is named under words that say what it is and counted, never
+  guessed (I6).
+
 - A K3-Mebel 8.0 project now imports: its two-byte strings read as text, its geometry frames from the
   arrays each record states, and a wardrobe arrives as its product, its 35 boards with the element
   list's names, and the parts the file draws from parameters. The same reader takes a 7.4, a 7.6 and

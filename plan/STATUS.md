@@ -1,6 +1,6 @@
 # Status
 
-STATE: milestone=M7 phase=T task=- state=idle base=cab452c updated=2026-12-13
+STATE: milestone=M7 phase=T task=- state=idle base=3e4ff01 updated=2026-12-13
 STREAMS: agent=J catalog=O prototypes=Q render=Y,L import=I
 
 Read this file first; the two commands print the state and one task, `AGENTS.md` §1.1 orders a broken plan.
@@ -48,7 +48,9 @@ keep the world's axes their rule answers in (U152, ADR 0280). The Basis-Mebelshc
 all 6 883 of the owner's models and imports a document by its content rather than the type it states
 (I2); a drilling arrives as a line, never a body (I4), and a hardware document's constructive bodies
 arrive as objects — an extrusion on the side its sign names, each step with its cutter frozen, a
-revolution as the surface its profile turns (I5, ADR 0291). A stream's checkout starts and closes
+revolution as the surface its profile turns (I5, ADR 0291). A board's bands and its cuts are the
+panel's own operations now — a slot into an end a groove, a channel under a face a cutout, a mitre
+an edge bevel (I6). A stream's checkout starts and closes
 its own task in the two files it owns, and the primary folds its marker into the backlog after the
 merge (P34, ADR 0285).
 
