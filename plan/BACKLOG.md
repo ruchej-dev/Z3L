@@ -48,36 +48,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
 
-- `[ ]` **U152** the gizmo answers in the object's own axes, and one switch chooses global or local
-  Why: The owner, 2026-12-11: as in Blender, the transform gizmo must answer in the object's
-   own axes. A cube turned by N degrees keeps world-aligned handles today, so a maker who wants
-   to slide it along its own face has no handle for that direction and no way to say which
-   frame they mean. ADR 0027 fixed the turn's rings to the world on purpose, and
-   model::MoveAxis is a world axis, so this is a decision to make rather than a bug.
-  Shape: The document already stores each node's own frame: a `Placement` is a translation and
-   a unit quaternion relative to the parent, and `Project::world_placement` composes the chain,
-   so the body's axes are derived and nothing new is written to the document (Blender's *Local*
-   orientation is the same object space, and its «reset / move the local axis» delta transforms
-   are the part we do not need). Local means the world rotation of the selection's anchor — the
-   node the gizmo stands on, the primary of a multi-selection — so a turned body's handles lean
-   with it and the turn's rings become its own axes (amending ADR 0027). The travel, the
-   preview, the exact-distance fields and the one release read the same frame: a drag along a
-   local axis proposes a world delta along that axis, which commit_translation already converts
-   per target. The switch is one value of the window beside the five transform modes, and it is
-   drawn by the first task that moves those modes into the bottom toolbar (U153): the picker
-   stands to the left of that bar, and it is offered for the free move and the free turn only —
-   the object move's axes are the document's rule's. What has to be decided before the first
-   edit is how far the frame reaches into those rules: the move rule answers a world MoveAxis
-   (planes, faces, the floor), so either it learns to resolve along a rotated direction or the
-   object move keeps its world axes; plan/questions.md holds the case.
-  Done: With the switch on local, a cube turned 30° about Z draws its handles on its own axes
-   and a drag along one moves it along that axis while the document stays rigid; the rings turn
-   about the body's own axes; the switch is one value the window holds, drawn beside the mode
-   cells, reachable by a key and by the node menu, and remembered per workspace; a frame test
-   turns a cube, switches the orientation, drags one handle and asserts the world placement,
-   and the same with the global frame; the ADR records what the object move's rule does in the
-   local frame and ADR 0027 is amended; cargo xtask ci is green.
-  `files: app/src/gizmo_math.rs,app/src/translate_gizmo.rs,app/src/rotate_gizmo.rs,app/src/document.rs,app/src/header.rs,crates/model/src/project/move_query.rs,crates/ui/src/inventory.rs,crates/ui/src/transform.rs,app/src/frame_tests.rs,docs/decisions`
 - `[ ]` **U153** the five transform modes move into the bottom toolbar, and the axis picker stands beside them
   Why: The owner, 2026-12-11: the five transform modes are words in the header's right cluster,
    where the band already fills the narrowest window, and the tools a maker reaches for with
@@ -221,6 +191,27 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    their recorded numbers unchanged, and one test reads a 7.4, a 7.6 and an 8.0 project through
    the same path.
   `files: crates/import/src/k3/scene.rs,crates/import/src/k3/pool.rs,docs/domain/k3-file.md,plan/notes`
+- `[~]` **I2** a Basis document is framed: container, dictionary, typed tree, header and document
+  Why: The owner, 2026-12-12: the Basis import starts with the file itself. All 57 samples
+   frame with one container — BZ85, a block marker, a name dictionary and a typed field tree —
+   and no crate reads it today: `crates/import` knows STL, glTF and the `.k3` project. Task I1
+   wrote the grammar in `docs/domain/basis-file.md`; this is the reader everything else
+   composes, and it must refuse an unframed type instead of guessing, the way K26 forced for
+   `.k3`.
+  Shape: A `crates/import/src/basis` module with the container (magic, raw and zlib blocks, the
+   trailing-byte note), the dictionary, the nine field types with a bound on every count and
+   length, the header (Version, Thumbnail, Article Name/Code/FurnType/FileType) and the
+   document skeleton (VersionMajor/Minor, FurnList, Model, ModelParams, Camera, with Undo
+   skipped). The file type is read from `FileType`, never the extension: one `Format::Basis`
+   carrying the kind, or three formats — decided in the first commit. Tests build their own
+   small blocks in memory, because a paid sample is not checked in, and a corrupt block, an
+   unknown field type, a bad zlib stream and a trailing tail each get a test.
+  Done: A synthetic model, hardware and fragment each frame to a typed tree with their header
+   and document names; a truncated block, an unknown field type, a bad zlib stream and a file
+   with no BZ85 are readable errors naming the offset; a FileType of 3 in a file named `.b3d`
+   is read as a fragment; the tail after a zlib stream is reported and kept; `cargo test -p
+   import` and clippy are green.
+  `files: crates/import/src/lib.rs,crates/import/src,crates/import/src/k3/mod.rs,docs/research/fr3d`
 
 ## Bugs
 - `[ ]` **X153** a long record name widens the panel card, and the section's height moves when the side flips
@@ -965,27 +956,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    the English the matching word); the fasteners list still draws and its actions still
    dispatch; the offscreen shot is looked at in both themes; cargo xtask ci is green.
   `files: crates/ui/src/panel_card.rs,crates/text/src/messages.rs`
-- `[ ]` **I2** a Basis document is framed: container, dictionary, typed tree, header and document
-  Why: The owner, 2026-12-12: the Basis import starts with the file itself. All 57 samples
-   frame with one container — BZ85, a block marker, a name dictionary and a typed field tree —
-   and no crate reads it today: `crates/import` knows STL, glTF and the `.k3` project. Task I1
-   wrote the grammar in `docs/domain/basis-file.md`; this is the reader everything else
-   composes, and it must refuse an unframed type instead of guessing, the way K26 forced for
-   `.k3`.
-  Shape: A `crates/import/src/basis` module with the container (magic, raw and zlib blocks, the
-   trailing-byte note), the dictionary, the nine field types with a bound on every count and
-   length, the header (Version, Thumbnail, Article Name/Code/FurnType/FileType) and the
-   document skeleton (VersionMajor/Minor, FurnList, Model, ModelParams, Camera, with Undo
-   skipped). The file type is read from `FileType`, never the extension: one `Format::Basis`
-   carrying the kind, or three formats — decided in the first commit. Tests build their own
-   small blocks in memory, because a paid sample is not checked in, and a corrupt block, an
-   unknown field type, a bad zlib stream and a trailing tail each get a test.
-  Done: A synthetic model, hardware and fragment each frame to a typed tree with their header
-   and document names; a truncated block, an unknown field type, a bad zlib stream and a file
-   with no BZ85 are readable errors naming the offset; a FileType of 3 in a file named `.b3d`
-   is read as a fragment; the tail after a zlib stream is reported and kept; `cargo test -p
-   import` and clippy are green.
-  `files: crates/import/src/lib.rs,crates/import/src,crates/import/src/k3/mod.rs,docs/research/fr3d`
 - `[ ]` **I3** a Basis scene becomes our document: panels, meshes and placements
   Why: A `.b3d` is the closest thing to our document: a tree of blocks, 4002 panels with a
    contour, a thickness, a material and edge banding, and 3001 instances of components whose
@@ -1080,6 +1050,37 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/catalog/src/import.rs,crates/catalog/src/catalogue.rs,crates/catalog/src/overlay.rs,docs/research/fr3d`
 
 ## Done
+
+- `[x]` **U152** the gizmo answers in the object's own axes, and one switch chooses global or local
+  Why: The owner, 2026-12-11: as in Blender, the transform gizmo must answer in the object's
+   own axes. A cube turned by N degrees keeps world-aligned handles today, so a maker who wants
+   to slide it along its own face has no handle for that direction and no way to say which
+   frame they mean. ADR 0027 fixed the turn's rings to the world on purpose, and
+   model::MoveAxis is a world axis, so this is a decision to make rather than a bug.
+  Shape: The document already stores each node's own frame: a `Placement` is a translation and
+   a unit quaternion relative to the parent, and `Project::world_placement` composes the chain,
+   so the body's axes are derived and nothing new is written to the document (Blender's *Local*
+   orientation is the same object space, and its «reset / move the local axis» delta transforms
+   are the part we do not need). Local means the world rotation of the selection's anchor — the
+   node the gizmo stands on, the primary of a multi-selection — so a turned body's handles lean
+   with it and the turn's rings become its own axes (amending ADR 0027). The travel, the
+   preview, the exact-distance fields and the one release read the same frame: a drag along a
+   local axis proposes a world delta along that axis, which commit_translation already converts
+   per target. The switch is one value of the window beside the five transform modes, and it is
+   drawn by the first task that moves those modes into the bottom toolbar (U153): the picker
+   stands to the left of that bar, and it is offered for the free move and the free turn only —
+   the object move's axes are the document's rule's. What has to be decided before the first
+   edit is how far the frame reaches into those rules: the move rule answers a world MoveAxis
+   (planes, faces, the floor), so either it learns to resolve along a rotated direction or the
+   object move keeps its world axes; plan/questions.md holds the case.
+  Done: With the switch on local, a cube turned 30° about Z draws its handles on its own axes
+   and a drag along one moves it along that axis while the document stays rigid; the rings turn
+   about the body's own axes; the switch is one value the window holds, drawn beside the mode
+   cells, reachable by a key and by the node menu, and remembered per workspace; a frame test
+   turns a cube, switches the orientation, drags one handle and asserts the world placement,
+   and the same with the global frame; the ADR records what the object move's rule does in the
+   local frame and ADR 0027 is amended; cargo xtask ci is green.
+  `files: app/src/gizmo_math.rs,app/src/translate_gizmo.rs,app/src/rotate_gizmo.rs,app/src/document.rs,app/src/header.rs,crates/model/src/project/move_query.rs,crates/ui/src/inventory.rs,crates/ui/src/transform.rs,app/src/frame_tests.rs,docs/decisions` — `6c66a30`
 
 - `[x]` **I1** the Basis-Mebelshchik formats are measured to the end, the mounting information inside a hardware fragment included
   Why: The owner, 2026-12-12: the Basis-Mebelshchik import must be a full one, like the K3
