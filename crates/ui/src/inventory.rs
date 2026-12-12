@@ -975,6 +975,15 @@ pub const ROWS: &[Row] = &[
         applies: Applies::Always,
         icon: None,
     },
+    // A constructive body read from a file's own history has the same one home as the mesh beside it:
+    // the import is the shell's, and no surface builds a step the file already froze.
+    Row {
+        id: "object.constructive.create",
+        label: Message::CmdCreateConstructive,
+        places: &[Place::Api],
+        applies: Applies::Always,
+        icon: None,
+    },
     Row {
         id: "mesh.vertices.move",
         label: Message::CmdMoveVertices,

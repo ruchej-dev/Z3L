@@ -66,6 +66,24 @@ pub const DRILL_BODY_AT: [f64; 3] = [40.0, 50.0, 60.0];
 /// The drill body's tool radius and depth, in millimetres.
 pub const DRILL_BODY: (f64, f64) = (7.5, 13.5);
 
+/// The profile of the hardware document's body: a rectangle at its own zero, and its thickness.
+pub const BODY_PROFILE: [f64; 2] = [40.0, 20.0];
+
+/// The board-like thickness the fixture's profile is swept by.
+pub const BODY_THICKNESS: f64 = 12.0;
+
+/// Where the cutter of the fixture's difference stands, in the body's own frame.
+pub const BODY_TOOL_AT: [f64; 3] = [10.0, 5.0, 0.0];
+
+/// The side of the square the fixture's cutter cuts.
+pub const BODY_TOOL_SIZE: f64 = 6.0;
+
+/// The material the fixture's body states.
+pub const BODY_MATERIAL: &str = "сталь\rS-5";
+
+/// Where the body stands, in millimetres.
+pub const BODY_AT: [f64; 3] = [5.0, 6.0, 7.0];
+
 /// The field names of the document block, in the order its dictionary writes them.
 const NAMES: &[&str] = &[
     "",
@@ -104,6 +122,8 @@ const NAMES: &[&str] = &[
     "DirZ",
     "Radius",
     "Depth",
+    "Thickness",
+    "CSGType",
 ];
 
 /// The field names of the header block.
@@ -121,6 +141,83 @@ pub fn scene() -> Vec<u8> {
     file.extend_from_slice(&raw(&header()));
     file.extend_from_slice(&raw(&document()));
     file
+}
+
+/// A whole hardware document: one solid body stated as a profile and a difference over it.
+///
+/// This is the shape every `.f3d` fitting in the owner's collection states — a tree whose left
+/// operand is an extrusion and whose step freezes the second extrusion as its cutter (I5) — so a
+/// shell test can import one without a paid library sample.
+pub fn hardware() -> Vec<u8> {
+    let mut file = MAGIC.to_vec();
+    file.extend_from_slice(&raw(&hardware_header()));
+    file.extend_from_slice(&raw(&hardware_document()));
+    file
+}
+
+/// The header block of a hardware document: its article and its own file type (`2`).
+fn hardware_header() -> Vec<u8> {
+    let article = object(4, &[text(5, "Держатель"), int(6, 2)]);
+    body(HEADER_NAMES, &[object(1, &[int(2, 11), article])])
+}
+
+/// The document block of a hardware document: one `1004` over two `2004`s.
+fn hardware_document() -> Vec<u8> {
+    let base = node(
+        2004,
+        "Профиль",
+        Some([0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0]),
+        &[
+            blob(at("Contour"), &rectangle([0.0, 0.0], BODY_PROFILE)),
+            real(at("Thickness"), BODY_THICKNESS),
+            text(at("Mat"), BODY_MATERIAL),
+        ],
+    );
+    let cutter = node(
+        2004,
+        "Профиль2",
+        Some([BODY_TOOL_AT[0], BODY_TOOL_AT[1], BODY_TOOL_AT[2], 0.0, 0.0, 0.0, 1.0]),
+        &[
+            blob(at("Contour"), &rectangle([0.0, 0.0], [BODY_TOOL_SIZE, BODY_TOOL_SIZE])),
+            real(at("Thickness"), BODY_THICKNESS),
+            text(at("Mat"), BODY_MATERIAL),
+        ],
+    );
+    let step = node(
+        1004,
+        "Вычитание тел1",
+        Some([BODY_AT[0], BODY_AT[1], BODY_AT[2], 0.0, 0.0, 0.0, 1.0]),
+        &[object(at("Objs"), &[base, cutter])],
+    );
+    body(
+        NAMES,
+        &[object(
+            at("Document"),
+            &[
+                int(at("VersionMajor"), 25),
+                int(at("VersionMinor"), 17),
+                object(at("FurnList"), &[]),
+                object(at("Model"), &[step]),
+                object(at("ModelParams"), &[]),
+                object(at("Camera"), &[]),
+            ],
+        )],
+    )
+}
+
+/// The contour of a rectangle from `min` to `max`, as four lines in the file's own grammar.
+fn rectangle(min: [f64; 2], extent: [f64; 2]) -> Vec<u8> {
+    let (x0, y0) = (min[0], min[1]);
+    let (x1, y1) = (x0 + extent[0], y0 + extent[1]);
+    let mut out = Vec::new();
+    out.extend_from_slice(&4u32.to_le_bytes());
+    for (start, end) in [([x0, y0], [x1, y0]), ([x1, y0], [x1, y1]), ([x1, y1], [x0, y1]), ([x0, y1], [x0, y0])] {
+        out.push(0x10);
+        for value in [start[0], start[1], end[0], end[1]] {
+            out.extend_from_slice(&value.to_le_bytes());
+        }
+    }
+    out
 }
 
 /// The header block's body: the article and the document type.

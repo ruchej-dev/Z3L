@@ -33,19 +33,24 @@ use std::collections::{HashMap, HashSet};
 use std::f64::consts::FRAC_1_SQRT_2;
 
 use geom::{DQuat, DVec3};
-use model::{Bore, BoreDepth, DrillingSpec, PanelNominalSize, PanelOutline, Placement};
+use model::{BooleanOp, Bore, BoreDepth, DrillingSpec, Mesh, PanelNominalSize, PanelOutline, Placement};
 use units::Length;
 
 use crate::basis::contour::{self, Record};
-use crate::basis::{Document, Node, malformed, mesh};
+use crate::basis::{Document, Node, malformed, mesh, revolve};
 use crate::error::ImportError;
-use crate::plan::{Material, Plan, Planned, PlannedKind, RingBand, Skipped};
+use crate::plan::{Material, Plan, Planned, PlannedKind, RingBand, Skipped, Step, StepShape, Swept};
 
 /// The object kinds this module reads, as the file numbers them.
 const K_CONTAINERS: &[i32] = &[1005, 4001, 4004, 10001];
 const K_PANEL: i32 = 4002;
 const K_INSTANCE: i32 = 3001;
 const K_MESH_BODY: i32 = 10000;
+/// An extrusion: a profile swept along the local `Z` by `Thickness`, which is negative on some
+/// profiles — the other side of the plane (I5).
+const K_EXTRUDE: i32 = 2004;
+/// A revolution: a profile turned about the local `Y`, stored with no axis and no turn (I5).
+const K_REVOLVE: i32 = 2002;
 /// A boolean step. It is read only where its operands make it a drilling: a `1004` that subtracts a
 /// drill cylinder keeps its other operand and drops the step (I4).
 const K_BOOLEAN: i32 = 1004;
@@ -65,8 +70,6 @@ const KINDS: &[(i32, &str)] = &[
     (1003, "object"),
     (1004, "boolean"),
     (2001, "sweep"),
-    (2002, "revolution"),
-    (2004, "extrusion"),
     (4003, "block"),
     (4005, "semi-finished part"),
     (4006, "cutout"),
@@ -79,6 +82,12 @@ const KINDS: &[(i32, &str)] = &[
 
 /// How deep the tree may nest before the walk refuses it, so a hostile file cannot exhaust the stack.
 const MAX_DEPTH: usize = 64;
+
+/// The most steps one body's history may hold.
+///
+/// The document stores a bounded feature list and a step is one feature, so a tree this build cannot
+/// hold is counted and named here rather than refused by the command that would end an import.
+const MAX_STEPS: usize = 30;
 
 /// The most nodes one document may turn into, so a scene stays a scene.
 const MAX_NODES: usize = 65_536;
@@ -242,6 +251,8 @@ impl<'a> Builder<'a> {
             }
             K_INSTANCE => self.instance(node, parent, placement, name),
             K_MESH_BODY => self.body(node, parent, placement, name, node.blob("TriData")),
+            K_EXTRUDE => self.extrusion(node, parent, placement, name),
+            K_REVOLVE => self.revolution(node, parent, placement, name),
             K_DRILL_BODY => {
                 let numbers = Drilling::of(node);
                 self.line(node, parent, placement, name, numbers)
@@ -592,12 +603,13 @@ impl<'a> Builder<'a> {
         Ok(())
     }
 
-    /// A `1004`: a boolean step, which this build reads only where it is a drilling.
+    /// A `1004`: a boolean step, which is a drilling in one shape and a solid body in every other.
     ///
     /// A difference whose operand is a drill cylinder keeps its other operands and drops the step —
     /// the cylinder is a line, not a body — and the operands are read in the step's own frame, which
-    /// carries its placement without becoming a node (I4). Any other boolean is I5's work and is
-    /// counted under its kind.
+    /// carries its placement without becoming a node (I4). Every other step is read as the history of
+    /// one body: the step's own placement is already composed by [`Builder::walk`], so the tree is
+    /// read from the identity and composes it once (I5).
     fn boolean(
         &mut self,
         node: &'a Node,
@@ -607,14 +619,292 @@ impl<'a> Builder<'a> {
     ) -> Result<(), ImportError> {
         let operands = objects(node);
         let drills = operands.iter().filter(|operand| operand.int("Type") == Some(K_DRILL_BODY)).count();
-        if drills == 0 {
-            self.count_kind(K_BOOLEAN);
+        if drills > 0 {
+            for operand in operands {
+                self.walk(operand, parent, placement, false, depth.saturating_add(1))?;
+            }
             return Ok(());
         }
-        for operand in operands {
-            self.walk(operand, parent, placement, false, depth.saturating_add(1))?;
-        }
+        self.constructive(node, parent, depth)
+    }
+
+    /// A `2004` that stands on its own: one profile swept by one height, which is one body.
+    fn extrusion(
+        &mut self,
+        node: &'a Node,
+        parent: Option<usize>,
+        placement: Placement,
+        name: Option<String>,
+    ) -> Result<(), ImportError> {
+        let Some((profile, negative)) = self.swept(node)? else { return Ok(()) };
+        let placement = if negative { other_side(placement, profile.height) } else { placement };
+        let material = material_of(node);
+        self.push(Planned {
+            offset: node.at(),
+            parent,
+            name,
+            class: None,
+            placement,
+            kind: PlannedKind::Constructive { profile, steps: Vec::new(), material, mirrored: false },
+        });
         Ok(())
+    }
+
+    /// A `2002` that stands on its own: the surface its profile turns, baked to a mesh.
+    fn revolution(
+        &mut self,
+        node: &'a Node,
+        parent: Option<usize>,
+        placement: Placement,
+        name: Option<String>,
+    ) -> Result<(), ImportError> {
+        let Some(mesh) = self.revolved(node)? else { return Ok(()) };
+        let material = material_of(node);
+        self.push(Planned {
+            offset: node.at(),
+            parent,
+            name,
+            class: None,
+            placement,
+            kind: PlannedKind::Body { mesh, mirrored: false, material },
+        });
+        Ok(())
+    }
+
+    /// The body a `1004` states: the profile its left spine starts from and one step per operation.
+    ///
+    /// The step's own placement is already in `node`'s frame, so the walk starts the tree at the
+    /// identity: composing it twice would turn a fitting's own parts against each other.
+    fn constructive(&mut self, node: &'a Node, parent: Option<usize>, depth: usize) -> Result<(), ImportError> {
+        // The file's up axis becomes the document's at a root and nowhere else, exactly as it does
+        // for every other node of the walk ([`turn`]): the tree is read from the identity, so the
+        // turn has to be said here instead.
+        let Some(tree) = self.tree(node, Placement::IDENTITY, depth, true)? else { return Ok(()) };
+        // A body the file calls «Вычитание тел1» is named after the operation that built it, which is
+        // a builder's step and not a part: the shell names a root after the file it came from, and
+        // keeps the file's own word only for a body that stands inside a container.
+        let name =
+            parent.and_then(|_| node.text("Name").map(|name| name.trim().to_owned()).filter(|name| !name.is_empty()));
+        self.push(Planned {
+            offset: node.at(),
+            parent,
+            name,
+            class: None,
+            placement: tree.placement,
+            kind: PlannedKind::Constructive {
+                profile: tree.profile,
+                steps: tree.steps,
+                material: tree.material,
+                mirrored: false,
+            },
+        });
+        Ok(())
+    }
+
+    /// One constructive tree: its left spine's extrusion, and a step for every operation above it.
+    ///
+    /// The tree is binary in every measured sample, and it is left-nested, so its left spine is the
+    /// body's first feature and every right operand is a step's frozen cutter. A tree that starts
+    /// from anything but an extrusion is refused by name: this document's body begins with a sweep of
+    /// its own path, and nothing creates one that begins with a surface (I5).
+    fn tree(
+        &mut self,
+        node: &'a Node,
+        carried: Placement,
+        depth: usize,
+        at_root: bool,
+    ) -> Result<Option<Tree>, ImportError> {
+        if depth >= MAX_DEPTH {
+            return Err(malformed(self.block, node.at(), format!("the model nests deeper than {MAX_DEPTH} levels")));
+        }
+        let own = self.placement(node)?;
+        let own = if at_root { turn(own) } else { own };
+        let world = Placement::compose(carried, own).map_err(|error| {
+            malformed(
+                self.block,
+                node.at(),
+                format!("a placement cannot be composed with the one it stands in: {error}"),
+            )
+        })?;
+        match node.int("Type").unwrap_or_default() {
+            K_EXTRUDE => {
+                let material = material_of(node);
+                let Some((profile, negative)) = self.swept(node)? else { return Ok(None) };
+                let placement = if negative { other_side(world, profile.height) } else { world };
+                Ok(Some(Tree { placement, profile, steps: Vec::new(), material }))
+            }
+            K_BOOLEAN => {
+                let operands = objects(node);
+                let [left, right] = operands.as_slice() else {
+                    self.count(&format!("boolean of {} bodies", operands.len()));
+                    self.refuse("a boolean that is not of two bodies", node);
+                    return Ok(None);
+                };
+                let Some(op) = operation(node) else {
+                    self.count("boolean of an operation this build does not know");
+                    self.refuse("a boolean of an unknown operation", node);
+                    return Ok(None);
+                };
+                let Some(mut tree) = self.tree(left, world, depth.saturating_add(1), false)? else { return Ok(None) };
+                let Some(step) = self.step(right, world, tree.placement, op, tree.material.as_ref())? else {
+                    return Ok(None);
+                };
+                tree.steps.push(step);
+                if tree.steps.len() > MAX_STEPS {
+                    self.count("boolean tree with more steps than one body holds");
+                    self.refuse("a boolean tree this build cannot hold", node);
+                    return Ok(None);
+                }
+                Ok(Some(tree))
+            }
+            kind => {
+                let words = match kind {
+                    K_REVOLVE => "revolution a body is cut from",
+                    2001 => "sweep a body is cut from",
+                    _ => "body a boolean starts from",
+                };
+                self.count(words);
+                self.refuse("a body this build cannot start from", node);
+                Ok(None)
+            }
+        }
+    }
+
+    /// One step's cutter: its shape, and where it stands in the frame of the body it cuts.
+    fn step(
+        &mut self,
+        node: &'a Node,
+        carried: Placement,
+        base: Placement,
+        op: BooleanOp,
+        body: Option<&Material>,
+    ) -> Result<Option<Step>, ImportError> {
+        let own = self.placement(node)?;
+        let world = Placement::compose(carried, own).map_err(|error| {
+            malformed(
+                self.block,
+                node.at(),
+                format!("a placement cannot be composed with the one it stands in: {error}"),
+            )
+        })?;
+        let kind = node.int("Type").unwrap_or_default();
+        let (shape, world) = match kind {
+            K_EXTRUDE => {
+                let Some((profile, negative)) = self.swept(node)? else { return Ok(None) };
+                let world = if negative { other_side(world, profile.height) } else { world };
+                (StepShape::Swept(profile), world)
+            }
+            K_REVOLVE => {
+                let Some(mesh) = self.revolved(node)? else { return Ok(None) };
+                (StepShape::Mesh(mesh), world)
+            }
+            other => {
+                self.count(&format!("{other} cutter this build cannot freeze"));
+                self.refuse("a boolean whose cutter this build cannot make", node);
+                return Ok(None);
+            }
+        };
+        if material_of(node).as_ref() != body {
+            // A fitting of two materials states one of them on a cutter: the step stores no material
+            // of its own, so the report says which body wears the one it does not keep (ADR 0197).
+            self.count("cutter of another material");
+        }
+        let placement = base
+            .inverse()
+            .and_then(|inverse| Placement::compose(inverse, world))
+            .map_err(|error| malformed(self.block, node.at(), format!("a cutter has no frame here: {error}")))?;
+        let name =
+            node.text("Name").map(str::trim).filter(|name| !name.is_empty()).map(str::to_owned).unwrap_or_default();
+        Ok(Some(Step { op, name, placement, shape }))
+    }
+
+    /// The profile a `2004` sweeps and the side of the plane its thickness names.
+    fn swept(&mut self, node: &'a Node) -> Result<Option<(Swept, bool)>, ImportError> {
+        let Some(blob) = node.blob("Contour") else {
+            self.count("extrusion with no profile");
+            self.refuse("an extrusion of no profile", node);
+            return Ok(None);
+        };
+        let thickness = node.number("Thickness").filter(|thickness| thickness.is_finite() && *thickness != 0.0);
+        let Some(height) = thickness.and_then(|thickness| length(thickness.abs())) else {
+            self.count("extrusion with no height");
+            self.refuse("an extrusion of no height", node);
+            return Ok(None);
+        };
+        let records = contour::records(blob, self.block)?;
+        let (rings, open) = contour::rings(&records);
+        if open > 0 {
+            self.count("profile that does not close");
+            self.refuse("a profile that does not close", node);
+            return Ok(None);
+        }
+        let Some((outline, holes)) = self.rings_of(&records, &rings) else {
+            self.count("extrusion with no outline");
+            self.refuse("an extrusion of no outline", node);
+            return Ok(None);
+        };
+        if rings.len() != holes.len().saturating_add(1) {
+            // A profile of several pieces is one body of several solids — a hanger's bracket states
+            // three rings that share no area — and this document's body is one ring with holes. Taking
+            // the largest ring would store a solid the file never stated, so the body is named (I5).
+            self.count("profile of several pieces");
+            self.refuse("an extrusion of several pieces", node);
+            return Ok(None);
+        }
+        let Ok(path) = contour::ring_contour(&records, &outline.ring, [0.0, 0.0], self.block) else {
+            self.count("profile this build cannot frame");
+            self.refuse("a profile this build cannot frame", node);
+            return Ok(None);
+        };
+        let mut carried = Vec::with_capacity(holes.len());
+        for hole in &holes {
+            match contour::ring_contour(&records, hole, [0.0, 0.0], self.block) {
+                Ok(ring) => carried.push(ring),
+                // A hole is missing material: a profile that loses one is a solid the shop does not
+                // get, so the whole body is named rather than stored with its hole filled in.
+                Err(_) => {
+                    self.count("profile hole this build cannot frame");
+                    self.refuse("a body whose hole this build cannot frame", node);
+                    return Ok(None);
+                }
+            }
+        }
+        Ok(Some((Swept { path, holes: carried, height }, thickness.is_some_and(|thickness| thickness < 0.0))))
+    }
+
+    /// The surface a `2002` turns, baked: the document has no revolution feature (I5).
+    fn revolved(&mut self, node: &'a Node) -> Result<Option<Mesh>, ImportError> {
+        let Some(blob) = node.blob("Contour") else {
+            self.count("revolution with no profile");
+            self.refuse("a revolution of no profile", node);
+            return Ok(None);
+        };
+        let records = contour::records(blob, self.block)?;
+        let (rings, open) = contour::rings(&records);
+        let Some(ring) = rings.first().filter(|_| open == 0 && rings.len() == 1) else {
+            self.count("revolution whose profile is not one ring");
+            self.refuse("a revolution this build cannot turn", node);
+            return Ok(None);
+        };
+        let Ok(profile) = contour::ring_contour(&records, ring, [0.0, 0.0], self.block) else {
+            self.count("profile this build cannot frame");
+            self.refuse("a revolution whose profile this build cannot frame", node);
+            return Ok(None);
+        };
+        match revolve::surface(&profile, self.block) {
+            Ok(mesh) => {
+                // The document has no revolution feature, so the leaf arrives as the surface the
+                // file's profile turns: the report says so, because a maker who wants to edit the
+                // profile is the one who asks for the feature (I5).
+                self.count("revolution baked to a mesh");
+                Ok(Some(mesh))
+            }
+            Err(_) => {
+                self.count("revolution this build cannot turn");
+                self.refuse("a revolution this build cannot turn", node);
+                Ok(None)
+            }
+        }
     }
 
     /// The holes of the components no instance places, counted rather than landed in the air.
@@ -760,6 +1050,44 @@ impl LineKey {
     }
 }
 
+/// The body's first feature and its steps, as the tree reader carries them up.
+struct Tree {
+    placement: Placement,
+    profile: Swept,
+    steps: Vec<Step>,
+    material: Option<Material>,
+}
+
+/// The material a node states, in the words and the code the file writes, when it states one.
+fn material_of(node: &Node) -> Option<Material> {
+    node.text("Mat").map(Material::of).filter(|material| !material.name().is_empty())
+}
+
+/// The operation a `1004` states: `CSGType` absent is a difference, `1` a union, `2` an intersection.
+///
+/// Measured on the corpus: 20 steps state no `CSGType` and 5 state `1`, and every name agrees with
+/// the reading («Вычитание телN», «Объединение телN»); `2` is named by the domain file and is in no
+/// file of the collection.
+fn operation(node: &Node) -> Option<BooleanOp> {
+    match node.int("CSGType") {
+        None => Some(BooleanOp::Difference),
+        Some(1) => Some(BooleanOp::Union),
+        Some(2) => Some(BooleanOp::Intersection),
+        Some(_) => None,
+    }
+}
+
+/// The placement a shape of negative thickness takes: the same profile on the other side of it.
+///
+/// The document sweeps a profile along `+Z` from its own plane, and the file states a solid between
+/// `Thickness` and `0`, so a negative thickness puts the two faces the other way round. Moving the
+/// shape by its own height along its own `-Z` puts every world point exactly where the file drew it
+/// without reflecting the profile, which a mirror would (I5).
+fn other_side(placement: Placement, height: Length) -> Placement {
+    let shift = placement.rotation() * DVec3::new(0.0, 0.0, -height.millimetres_f64());
+    Placement::new(placement.translation() + shift, placement.rotation()).unwrap_or(placement)
+}
+
 /// One placement carried from the file's frame into the document's.
 fn turn(placement: Placement) -> Placement {
     Placement::new(FRAME * placement.translation(), (FRAME * placement.rotation()).normalize()).unwrap_or(placement)
@@ -794,7 +1122,7 @@ mod tests {
     use crate::basis::Kind;
     use crate::basis::fixtures;
     use crate::basis::fixtures::{ContourRecord, MeshPart, blob, contour, object, raw, real, text, tridata, zlib};
-    use crate::plan::PlannedKind;
+    use crate::plan::{PlannedKind, StepShape};
     use model::ContourSegment;
 
     /// The names the fixtures write, and the id each one has in the document's dictionary.
@@ -843,6 +1171,7 @@ mod tests {
         "Depth",
         "DrillMode",
         "CSGType",
+        "Thickness",
     ];
 
     /// The id of a name in the fixtures' dictionary.
@@ -932,6 +1261,42 @@ mod tests {
                 real(at("Depth"), depth),
             ],
         )
+    }
+
+    /// A `2004` extrusion of `ring` by `thickness`, its material and whatever it states of its own.
+    fn extrusion(
+        name: &str,
+        thickness: f64,
+        material: &str,
+        ring: &[ContourRecord],
+        placed: Option<[f64; 7]>,
+    ) -> Vec<u8> {
+        node(
+            2004,
+            name,
+            placed,
+            &[blob(at("Contour"), &contour(ring, false)), real(at("Thickness"), thickness), text(at("Mat"), material)],
+        )
+    }
+
+    /// A `2002` revolution of `ring`, its material and its placement.
+    fn revolution(name: &str, material: &str, ring: &[ContourRecord], placed: Option<[f64; 7]>) -> Vec<u8> {
+        node(2002, name, placed, &[blob(at("Contour"), &contour(ring, false)), text(at("Mat"), material)])
+    }
+
+    /// A `1004` boolean of `csg` — `None` is the absent field, which is a difference — over `operands`.
+    fn boolean(name: &str, csg: Option<i32>, operands: &[Vec<u8>]) -> Vec<u8> {
+        let mut fields = Vec::new();
+        if let Some(csg) = csg {
+            fields.push(fixtures::int(at("CSGType"), csg));
+        }
+        fields.push(object(at("Objs"), operands));
+        node(1004, name, None, &fields)
+    }
+
+    /// The constructive bodies a plan holds.
+    fn bodies(plan: &Plan) -> Vec<&Planned> {
+        plan.nodes().iter().filter(|node| matches!(node.kind, PlannedKind::Constructive { .. })).collect()
     }
 
     /// The drilling lines a plan holds.
@@ -1131,6 +1496,174 @@ mod tests {
     }
 
     #[test]
+    fn a_difference_becomes_one_body_with_its_profile_and_its_frozen_cutter() {
+        // The shape of every `.f3d` fitting measured: a profile, and a difference whose tool is the
+        // second profile at its own placement.
+        let base = extrusion("Профиль", 18.0, "Хром матовый\r-16", &rectangle(0.0, 0.0, 100.0, 50.0), None);
+        let cutter = extrusion(
+            "Профиль2",
+            18.0,
+            "Хром матовый\r-16",
+            &rectangle(10.0, 10.0, 30.0, 30.0),
+            Some([5.0, 5.0, 0.0, 0.0, 0.0, 0.0, 1.0]),
+        );
+        let root = boolean("Вычитание тел1", None, &[base, cutter]);
+        let plan = document(2, &[root], &[]).plan().expect("the document plans");
+        let bodies = bodies(&plan);
+        assert_eq!(bodies.len(), 1, "one tree is one body");
+        let Some(PlannedKind::Constructive { profile, steps, material, .. }) = Some(&bodies[0].kind) else {
+            panic!("the tree is a constructive body: {:?}", bodies[0].kind);
+        };
+        assert_eq!(profile.height, mm(18), "the height is the file's own thickness");
+        assert_eq!(
+            material.as_ref().and_then(|material| material.code()),
+            Some("-16"),
+            "the code the base sells it by"
+        );
+        assert_eq!(steps.len(), 1);
+        assert_eq!(steps[0].op, BooleanOp::Difference);
+        let StepShape::Swept(swept) = &steps[0].shape else { panic!("the cutter is a profile the file sweeps") };
+        assert_eq!(swept.height, mm(18));
+        assert!(
+            near(steps[0].placement.translation(), (5.0, 5.0, 0.0)),
+            "the cutter stands where the file puts it: {:?}",
+            steps[0].placement.translation()
+        );
+        assert!(plan.skipped().total() == 0, "nothing was left behind: {:?}", kinds(&plan));
+    }
+
+    #[test]
+    fn a_negative_thickness_puts_the_body_on_the_other_side_of_its_own_plane() {
+        // A profile stating −18 mm occupies the eighteen millimetres below its plane; the document
+        // sweeps upward only, so the body's plane moves down by the same height and the solid stands
+        // exactly where the file drew it (I5).
+        let solid = extrusion(
+            "Профиль",
+            -18.0,
+            "Сталь",
+            &rectangle(0.0, 0.0, 100.0, 50.0),
+            Some([0.0, 0.0, 7.0, 0.0, 0.0, 0.0, 1.0]),
+        );
+        let plan = document(2, &[solid], &[]).plan().expect("the document plans");
+        let bodies = bodies(&plan);
+        assert_eq!(bodies.len(), 1);
+        let Some(PlannedKind::Constructive { profile, .. }) = Some(&bodies[0].kind) else { panic!("a body") };
+        assert_eq!(profile.height, mm(18), "the height is the magnitude the file states");
+        // The file's own `+Z` becomes the document's `+Y` at a root, so the plane that stood at
+        // z = 7 mm and swept down to 7 − 18 stands at the document's y = −11 mm.
+        let lifted = bodies[0].placement.translation();
+        assert!((lifted.y - (7.0 - 18.0)).abs() < 1.0e-6, "the plane moved down by its own height: {lifted:?}");
+        assert!(lifted.z.abs() < 1.0e-6, "and nothing moved across the front: {lifted:?}");
+    }
+
+    #[test]
+    fn a_revolution_leaf_is_baked_to_a_mesh_and_reported_as_baked() {
+        // All five revolutions in the corpus state a profile on one side of the local Y and no axis:
+        // the surface is baked, because the document has no revolution feature (the filed default).
+        let pin = revolution("Вращение", "Хром", &rectangle(-6.0, 0.0, -4.0, 20.0), None);
+        let plan = document(2, &[pin], &[]).plan().expect("the document plans");
+        assert_eq!(plan.nodes().len(), 1);
+        let Some(PlannedKind::Body { mesh, material, .. }) = Some(&plan.nodes()[0].kind) else {
+            panic!("a revolution is a baked body: {:?}", plan.nodes()[0].kind);
+        };
+        assert!(!mesh.faces().is_empty(), "the surface has triangles");
+        assert_eq!(material.as_ref().map(|material| material.name()), Some("Хром"));
+    }
+
+    #[test]
+    fn a_tree_that_starts_from_a_revolution_is_named_and_not_made() {
+        // A body's history begins with an extrusion and a revolution is a surface this document holds
+        // no feature for, so the tree is named instead of arriving as a solid nothing can rebuild.
+        let turned = revolution("Вращение", "Хром", &rectangle(-6.0, 0.0, -4.0, 20.0), None);
+        let cutter = extrusion("Профиль", 5.0, "Хром", &rectangle(0.0, 0.0, 10.0, 10.0), None);
+        let root = boolean("Вычитание тел1", None, &[turned, cutter]);
+        let plan = document(2, &[root], &[]).plan().expect("the document plans");
+        assert!(plan.nodes().is_empty(), "nothing the document cannot rebuild is created");
+        assert_eq!(kinds(&plan), [("revolution a body is cut from", 1)]);
+        // The sentence names the node that is the reason, so a shop can find it in the file.
+        assert_eq!(plan.refused(), ["a body this build cannot start from `Вращение`"]);
+    }
+
+    #[test]
+    fn an_unknown_csg_type_and_a_step_of_one_operand_are_readable_refusals() {
+        let left = extrusion("Профиль", 18.0, "Сталь", &rectangle(0.0, 0.0, 100.0, 50.0), None);
+        let right = extrusion("Профиль2", 5.0, "Сталь", &rectangle(0.0, 0.0, 10.0, 10.0), None);
+        let odd = boolean("Объединение тел1", Some(7), &[left.clone(), right.clone()]);
+        let single = boolean("Вычитание тел1", None, &[left]);
+        let plan = document(2, &[odd, single], &[]).plan().expect("the document plans");
+        assert!(plan.nodes().is_empty());
+        assert_eq!(kinds(&plan), [("boolean of an operation this build does not know", 1), ("boolean of 1 bodies", 1)]);
+        assert_eq!(
+            plan.refused(),
+            [
+                "a boolean of an unknown operation `Объединение тел1`",
+                "a boolean that is not of two bodies `Вычитание тел1`"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_union_names_its_operation_and_freezes_a_baked_cutter() {
+        // Measured: `CSGType` 1 is a union, and its right operand may be a revolution, which this
+        // build bakes and stores as the step's own shape.
+        let base = extrusion("Профиль", 11.0, "Хром", &rectangle(0.0, 0.0, 100.0, 50.0), None);
+        let turned = revolution("Вращение", "Хром", &rectangle(-6.0, 0.0, -4.0, 20.0), None);
+        let root = boolean("Объединение тел1", Some(1), &[base, turned]);
+        let plan = document(2, &[root], &[]).plan().expect("the document plans");
+        let bodies = bodies(&plan);
+        assert_eq!(bodies.len(), 1);
+        let Some(PlannedKind::Constructive { steps, .. }) = Some(&bodies[0].kind) else { panic!("a body") };
+        assert_eq!(steps.len(), 1);
+        assert_eq!(steps[0].op, BooleanOp::Union);
+        assert!(matches!(steps[0].shape, StepShape::Mesh(_)), "the revolution is baked into the step");
+    }
+
+    #[test]
+    fn the_owners_hardware_documents_are_read_where_they_lie() {
+        // I5's measurement, kept as a net: the owner's collection is gitignored under `local/basis/`,
+        // so this reads it where it lies and says nothing on a machine without it. The numbers are
+        // the ones the session measured on the 13 hardware documents and the 32 fragments.
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../local/basis");
+        let Ok(hardware) = std::fs::read_dir(root.join("f3d")) else { return };
+        let mut solid_bodies = 0usize;
+        let mut steps = 0usize;
+        for entry in hardware.flatten() {
+            let bytes = std::fs::read(entry.path()).expect("a hardware document");
+            let plan = crate::basis::read(&bytes).expect("the document frames").plan().expect("it plans");
+            for node in plan.nodes() {
+                if let PlannedKind::Constructive { steps: body, .. } = &node.kind {
+                    solid_bodies = solid_bodies.saturating_add(1);
+                    steps = steps.saturating_add(body.len());
+                }
+            }
+        }
+        assert_eq!(solid_bodies, 25, "the fit\'s solid bodies, each one object");
+        assert_eq!(steps, 10, "the boolean steps they carry");
+        if let Ok(fragments) = std::fs::read_dir(root.join("fr3d")) {
+            let mut bodies = 0usize;
+            let mut counted = 0usize;
+            for entry in fragments.flatten() {
+                let bytes = std::fs::read(entry.path()).expect("a fragment");
+                let plan = crate::basis::read(&bytes).expect("the fragment frames").plan().expect("it plans");
+                for node in plan.nodes() {
+                    if matches!(node.kind, PlannedKind::Constructive { .. }) {
+                        bodies = bodies.saturating_add(1);
+                    }
+                }
+                counted = counted.saturating_add(
+                    plan.kinds()
+                        .iter()
+                        .filter(|(name, _)| name == "2001 sweep")
+                        .map(|(_, count)| *count)
+                        .sum::<usize>(),
+                );
+            }
+            assert_eq!(bodies, 69, "the fragments\' bodies");
+            assert_eq!(counted, 8, "and the sweeps, which this build counts and does not bake");
+        }
+    }
+
+    #[test]
     fn a_bent_panel_and_a_panel_of_no_board_are_named_and_never_flattened() {
         let bent =
             panel("Гнутая", 16.0, "ДВП\r1", &rectangle(0.0, 0.0, 100.0, 50.0), &[fixtures::flag(at("Bent"), true)]);
@@ -1152,13 +1685,13 @@ mod tests {
     #[test]
     fn a_kind_this_build_does_not_make_an_object_of_is_counted_under_its_own_words() {
         let frame = node(1001, "Линия стыка", None, &[]);
-        let revolution = node(2002, "Вращение", None, &[]);
+        let line = node(8001, "Ось", None, &[]);
         let text = node(9000, "Размер", None, &[]);
-        let document = document(1, &[frame.clone(), revolution, text, frame], &[]);
+        let document = document(1, &[frame.clone(), line, text, frame], &[]);
         let plan = document.plan().expect("the document plans");
         assert!(plan.nodes().is_empty());
         let kinds: Vec<(&str, usize)> = plan.kinds().iter().map(|(name, count)| (name.as_str(), *count)).collect();
-        assert_eq!(kinds, [("1001 dimension frame", 2), ("2002 revolution", 1), ("9000 annotation", 1)]);
+        assert_eq!(kinds, [("1001 dimension frame", 2), ("8001 line", 1), ("9000 annotation", 1)]);
     }
 
     #[test]

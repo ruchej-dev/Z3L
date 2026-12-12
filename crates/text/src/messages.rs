@@ -1908,6 +1908,7 @@ messages! {
     CmdReplacePath = ["Replace path", "Заменить путь"],
     CmdCollapseToMesh = ["Collapse to mesh", "Свернуть в сетку"],
     CmdCreateMesh = ["Create mesh object", "Создать объект-сетку"],
+    CmdCreateConstructive = ["Create solid body", "Создать тело"],
     CmdSetBoolean = ["Set boolean", "Задать булеву операцию"],
     CmdSetToolMark = ["Set tool mark", "Пометить как инструмент"],
     FieldTool = ["Tool", "Инструмент"],

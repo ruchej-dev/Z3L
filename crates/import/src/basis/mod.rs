@@ -32,6 +32,7 @@ mod header;
 mod mesh;
 mod node;
 mod reader;
+mod revolve;
 mod scene;
 
 #[cfg(test)]
