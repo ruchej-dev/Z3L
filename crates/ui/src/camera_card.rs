@@ -100,7 +100,7 @@ impl CameraCard {
         let mut cancelled = Vec::new();
         let mut refused = None;
         ui.separator();
-        section(ui, "camera.projection", Message::SectionProjection.text(lang), true, |ui| {
+        section(ui, "camera.projection", Message::SectionProjection.text(lang), false, |ui| {
             ui.horizontal(|ui| {
                 switched |= ui.radio_value(&mut draft.perspective, true, Message::Perspective.text(lang)).changed();
                 switched |= ui.radio_value(&mut draft.perspective, false, Message::Orthographic.text(lang)).changed();
@@ -152,7 +152,7 @@ impl CameraCard {
         // The lens: an aperture radius and a focus distance, both in millimetres, both saved with the
         // camera (Y11, ADR 0249). A radius of zero is the pinhole the camera was born as.
         ui.separator();
-        section(ui, "camera.lens", Message::SectionLens.text(lang), true, |ui| {
+        section(ui, "camera.lens", Message::SectionLens.text(lang), false, |ui| {
             ui.horizontal(|ui| {
                 ui.label(Message::LensAperture.text(lang));
                 let outcome = Scrub::new(&mut draft.aperture_mm)
@@ -255,7 +255,7 @@ impl CameraCard {
 
         let mut active = session.project().active_camera() == Some(camera_id);
         ui.separator();
-        section(ui, "camera.active", Message::SectionRenderView.text(lang), true, |ui| {
+        section(ui, "camera.active", Message::SectionRenderView.text(lang), false, |ui| {
             if ui.checkbox(&mut active, Message::RenderFromCamera.text(lang)).changed() {
                 let request = SceneActiveCameraSet { camera: active.then_some(camera_id) };
                 if let Err(error) = set_active_camera(session, request) {

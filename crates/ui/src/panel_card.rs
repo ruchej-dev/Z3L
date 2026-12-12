@@ -359,7 +359,7 @@ impl PanelCard {
             single_selection,
             rules,
         };
-        section(ui, "panel.dimensions", Message::SectionDimensions.text(lang), true, |ui| {
+        section(ui, "panel.dimensions", Message::SectionDimensions.text(lang), false, |ui| {
             if panel.is_contour() {
                 ui.label(Message::PanelContourSetsSize.text(lang));
             } else {
@@ -420,7 +420,7 @@ impl PanelCard {
         });
 
         ui.separator();
-        section(ui, "panel.material", Message::SectionMaterial.text(lang), true, |ui| {
+        section(ui, "panel.material", Message::SectionMaterial.text(lang), false, |ui| {
             if let Some(state) = self.material.as_mut() {
                 let board = MaterialView { session, panel, effective: thickness };
                 show_material(ui, board, state, fresh, &mut errors, &mut actions);
@@ -430,33 +430,33 @@ impl PanelCard {
         // from: the first decides the size and the cut list, the second decides what the frame and
         // the tracer draw (ADR 0245, U129).
         ui.separator();
-        section(ui, "panel.surface", Message::SectionSurface.text(lang), true, |ui| {
+        section(ui, "panel.surface", Message::SectionSurface.text(lang), false, |ui| {
             if let Some(material) = crate::material_slot::field(ui, session, panel_id, panel.render_material()) {
                 actions.push(Action::SetSurface { panel: panel_id, material });
             }
         });
         ui.separator();
-        section(ui, "panel.banding", Message::SectionBanding.text(lang), true, |ui| {
+        section(ui, "panel.banding", Message::SectionBanding.text(lang), false, |ui| {
             self.show_bands(ui, session, panel_id, panel, rules, &mut actions);
         });
         // A fastener line drills through the board it names, so the lines a panel carries are read
         // beside its bands and above the shape they cross (U150); the cuts stay below the shape.
         ui.separator();
-        section(ui, "panel.fasteners", Message::SectionFasteners.text(lang), true, |ui| {
+        section(ui, "panel.fasteners", Message::SectionFasteners.text(lang), false, |ui| {
             self.machining.show(ui, &context, &mut machining_actions, Group::Fasteners);
         });
         ui.separator();
-        section(ui, "panel.shape", Message::SectionShape.text(lang), true, |ui| {
+        section(ui, "panel.shape", Message::SectionShape.text(lang), false, |ui| {
             contour_request = self.show_shape(ui, panel_id, panel, panel_entry, rules, &mut actions);
         });
         ui.separator();
-        section(ui, "panel.machining", Message::SectionMachining.text(lang), true, |ui| {
+        section(ui, "panel.machining", Message::SectionMachining.text(lang), false, |ui| {
             if let Some(machining) = self.machining.show(ui, &context, &mut machining_actions, Group::Cuts) {
                 contour_request = PanelAction::StartCutoutContour { panel: panel_id, machining };
             }
         });
         ui.separator();
-        section(ui, "panel.diagnostics", Message::SectionDiagnostics.text(lang), true, |ui| {
+        section(ui, "panel.diagnostics", Message::SectionDiagnostics.text(lang), false, |ui| {
             self.show_diagnostics(ui, &diagnostics);
         });
 
@@ -2221,20 +2221,18 @@ mod tests {
         assert_corner_feature(&actions, CornerFeatureKind::Chamfer { incoming: mm(10), outgoing: mm(14) });
     }
 
-    /// Every text the frame drew, in draw order.
+    /// Every text the card drew with its sections open, in draw order.
     fn drawn_texts(context: &egui::Context, session: &mut Session, panel: Id) -> Vec<String> {
         let mut texts = Vec::new();
-        let mut output = context.run_ui(
-            egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, 1200.0))),
-                ..Default::default()
-            },
+        // U143: the sections start folded, so a test that reads a row presses the headers first.
+        let output = crate::section::opening::card(
+            context,
+            egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, 2600.0)),
             |ui| {
                 let mut card = PanelCard::default();
                 let _ = card.show(ui, session, Some(panel), None, true);
             },
         );
-        output.textures_delta.clear();
         use egui::epaint::Shape;
         fn walk(shape: &Shape, texts: &mut Vec<String>) {
             match shape {
@@ -2316,20 +2314,17 @@ mod tests {
         mut run: impl FnMut(&mut egui::Ui),
     ) -> (Vec<(String, egui::Rect)>, egui::Rect) {
         let mut used = egui::Rect::NOTHING;
-        let mut output = context.run_ui(
-            egui::RawInput {
-                // Tall enough for the whole panel card with every section open, so a section at the
-                // bottom of the card is measured rather than clipped away.
-                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(340.0, 2600.0))),
-                ..Default::default()
-            },
+        // Tall enough for the whole panel card with every section open, so a section at the bottom
+        // of the card is measured rather than clipped away; the headers are pressed first (U143).
+        let output = crate::section::opening::card(
+            context,
+            egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(340.0, 2600.0)),
             |ui| {
                 ui.set_max_width(300.0);
                 run(ui);
                 used = ui.min_rect();
             },
         );
-        output.textures_delta.clear();
         use egui::epaint::Shape;
         fn walk(shape: &Shape, rows: &mut Vec<(String, egui::Rect)>) {
             match shape {
@@ -2417,11 +2412,9 @@ mod tests {
                     .expect("the record lands");
             }
             let mut width = 0.0;
-            let output = context.run_ui(
-                egui::RawInput {
-                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(340.0, 1600.0))),
-                    ..Default::default()
-                },
+            let output = crate::section::opening::card(
+                &context,
+                egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(340.0, 2600.0)),
                 |ui| {
                     ui.set_max_width(300.0);
                     let mut card = PanelCard::default();

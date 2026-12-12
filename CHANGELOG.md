@@ -236,6 +236,11 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Changed
 
+- Every inspector section starts folded, so the right panel opens on the name and the
+  transform instead of a wall of headers and fields; the transform stays open because it is the
+  live readout of a carried piece, a section a person opens stays open for the session, and a
+  folded section writes nothing (U143).
+
 - The panel card reads in the order a maker works: dimensions, material, surface, edge banding,
   fastener lines, then the shape — where the end trims now stand beside the outline — the cuts and
   the diagnostics. The bow's caption reads «Прогибы торцов» instead of «Изогнутые торцы» (U150).

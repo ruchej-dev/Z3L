@@ -46,7 +46,7 @@ impl InstanceCard {
         let lines = self.lines(session, node);
 
         ui.separator();
-        section(ui, "instance.lines", Message::SectionModelLines.text(lang), true, |ui| {
+        section(ui, "instance.lines", Message::SectionModelLines.text(lang), false, |ui| {
             if lines.is_empty() {
                 ui.label(RichText::new(Message::InstanceNoLine.text(lang)).small().color(theme::text_dim(ui)));
                 return;
@@ -189,18 +189,18 @@ mod tests {
         (session, instance)
     }
 
-    /// Every text one card frame painted.
+    /// Every text one card painted with its section open.
+    ///
+    /// The card's one section starts folded (U143), so the helper presses its disclosure header
+    /// before the lines inside it are read.
     fn painted(card: &mut InstanceCard, session: &mut Session, node: Id) -> Vec<String> {
         let context = egui::Context::default();
         crate::set_language(&context, Lang::En);
-        let mut output = context.run_ui(
-            egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, 480.0))),
-                ..Default::default()
-            },
+        let output = crate::section::opening::card(
+            &context,
+            egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, 1200.0)),
             |ui| card.show(ui, session, node),
         );
-        output.textures_delta.clear();
         let mut texts = Vec::new();
         fn walk(shape: &egui::Shape, texts: &mut Vec<String>) {
             match shape {
