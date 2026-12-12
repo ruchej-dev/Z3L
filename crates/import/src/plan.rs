@@ -14,7 +14,7 @@
 
 use model::{
     BooleanOp, ClassCode, Contour, DrillingSpec, Envelope, FaceSide, GrooveSpan, Mesh, PanelNominalSize, PanelOutline,
-    Placement,
+    Placement, RectEdge,
 };
 use units::{Degrees, Length};
 
@@ -168,15 +168,28 @@ impl Material {
     }
 }
 
-/// A band on one segment of a contour panel's ring, as the file states it.
+/// The end of a board an operation is anchored to.
 ///
-/// `segment` is the position in the ring the outline was built from, in travel order, which is what
-/// the shell turns into the segment id the document hands out. The numbers are the file's own: a
-/// width of zero is a file that leaves it out, and the panel's thickness is what it means (K11).
+/// A board born as the nominal rectangle names one of its four ends, in the document's own order; a
+/// board whose outline is a stored ring names the position of the segment in the ring the outline
+/// was built from, in travel order, which is what the shell turns into the segment id the document
+/// hands out. Which of the two a file's panel is belongs to the reader, not to the shell.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlannedEdge {
+    /// One of the nominal rectangle's four ends.
+    End(RectEdge),
+    /// The position of a segment in the ring the outline was built from.
+    Segment(usize),
+}
+
+/// A band on one end of a board, as the file states it.
+///
+/// The numbers are the file's own: a width of zero is a file that leaves it out, and the panel's
+/// thickness is what it means (K11).
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct RingBand {
-    /// The position of the segment in the ring, from the outline's first segment.
-    pub segment: usize,
+pub struct PlannedBand {
+    /// The end the band covers.
+    pub edge: PlannedEdge,
     /// The band's own thickness.
     pub thickness: Length,
     /// The width the band is cut from, `0` when the file states none.
@@ -225,12 +238,14 @@ pub enum PlannedKind {
     },
     /// A board: the panel its blank draws, with the holes that go through it and the edges it bands.
     Panel {
-        /// The outline, anchored at the panel's own zero corner.
-        outline: PanelOutline,
+        /// The outline the panel is born with: `None` for the nominal rectangle — which is what a
+        /// file's plain board is, and how it gets the four ends, the corner treatments and the
+        /// trims a rectangle has — or the ring the file drew, anchored at the panel's zero corner.
+        outline: Option<PanelOutline>,
         /// The edge bands the file glued to it, each on the end its own strip lies against.
         bands: Vec<Band>,
-        /// The bands a file glues to a ring's own segments, each on the segment it names.
-        ring_bands: Vec<RingBand>,
+        /// The bands a file glues to the ends of the board's own outline, each by the end it names.
+        outline_bands: Vec<PlannedBand>,
         /// The outline's length and width.
         size: PanelNominalSize,
         /// The board's thickness: the panel is authored by this number and names no catalogue record.
@@ -291,14 +306,10 @@ pub enum PlannedKind {
 /// end mitre. A shape that is none of them is counted and named, never guessed.
 #[derive(Clone, Debug, PartialEq)]
 pub enum PlannedMachining {
-    /// A slot cut into one end of the board: a `Groove` along the outline segment at `segment`.
-    ///
-    /// `segment` is the position in the ring the outline was built from, in travel order, which is
-    /// what the shell turns into the segment id the document hands out; `span` is how much of that
-    /// end the slot runs along.
+    /// A slot cut into one end of the board: a `Groove` on that end.
     EndGroove {
-        /// The position of the end in the ring, from the outline's first segment.
-        segment: usize,
+        /// The end it opens at.
+        edge: PlannedEdge,
         /// How wide the slot is across the board's thickness.
         width: Length,
         /// How far the slot reaches in from the end face.
@@ -317,10 +328,10 @@ pub enum PlannedMachining {
         /// The face it opens at.
         side: FaceSide,
     },
-    /// An end mitre whose face A is set back: an end bevel of `angle` about the segment at `segment`.
+    /// An end mitre whose face A is set back: an end bevel of `angle` on that end.
     EndBevel {
-        /// The position of the end in the ring, from the outline's first segment.
-        segment: usize,
+        /// The end face that tilts.
+        edge: PlannedEdge,
         /// The tilt across the thickness.
         angle: Degrees,
     },

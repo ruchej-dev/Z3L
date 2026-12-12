@@ -27,13 +27,13 @@
 //! guessed into a board the shop would cut wrong (§4.9).
 
 use geom::{DVec2, Region};
-use model::{Contour, ContourSegment, FaceSide, GrooveSpan};
+use model::{Contour, ContourSegment, FaceSide, GrooveSpan, RectEdge};
 use units::{Degrees, Length};
 
 use crate::basis::contour::{self, Record};
 use crate::basis::{Node, malformed};
 use crate::error::ImportError;
-use crate::plan::PlannedMachining;
+use crate::plan::{PlannedEdge, PlannedMachining};
 
 /// How far a number may stand from where a shape needs it and still be that shape, in millimetres.
 ///
@@ -61,7 +61,7 @@ pub(crate) enum Reading {
 /// because a cut this build cannot make is not a broken file.
 pub(crate) fn read(
     cut: &Node,
-    ring: &Contour,
+    seats: &[Seat],
     outline: Option<&Region>,
     shift: [f64; 2],
     thickness: Length,
@@ -114,7 +114,7 @@ pub(crate) fn read(
 
     // Where the run lies on the outline: an end of the board is an outline segment, and both an end
     // slot and an end mitre are anchored to one.
-    let seat = seat_of(ring, run);
+    let seat = seat_of(seats, run);
 
     // A section that crosses the line its run follows, on a run that lies along an end of the
     // board, is cut into that end face; every other section sweeps a band beside the run, wherever
@@ -181,7 +181,7 @@ pub(crate) fn read(
         let Some(offset) = Length::from_millimetres_f64(section.min_y.max(0.0)) else {
             return Ok(Reading::Uncarried("a groove this build cannot measure"));
         };
-        return Ok(Reading::Carried(PlannedMachining::EndGroove { segment: seat.index, width, depth, offset, span }));
+        return Ok(Reading::Carried(PlannedMachining::EndGroove { edge: seat.edge, width, depth, offset, span }));
     }
     if section.rectangular {
         // A rectangle spanning the whole thickness is a slot cut right through the end.
@@ -195,7 +195,7 @@ pub(crate) fn read(
             return Ok(Reading::Uncarried("a groove this build cannot measure"));
         };
         return Ok(Reading::Carried(PlannedMachining::EndGroove {
-            segment: seat.index,
+            edge: seat.edge,
             width,
             depth,
             offset: Length::ZERO,
@@ -216,7 +216,7 @@ pub(crate) fn read(
             return Ok(Reading::Uncarried("an end mitre this build cannot measure"));
         };
         if angle > Degrees::ZERO {
-            return Ok(Reading::Carried(PlannedMachining::EndBevel { segment: seat.index, angle }));
+            return Ok(Reading::Carried(PlannedMachining::EndBevel { edge: seat.edge, angle }));
         }
     }
     Ok(Reading::Uncarried("an end profile this build cannot cut"))
@@ -268,39 +268,102 @@ impl Section {
     }
 }
 
-/// One outline segment of the panel a cut's run follows.
+/// One end of the board an operation can be anchored to.
+///
+/// The line is the end as the document measures it — a rectangle's edge from its own start vertex
+/// round the board, or a ring segment in travel order — so a slot's span, which a `Groove` measures
+/// from the start of its end, means the same thing whichever of the two the board has.
 #[derive(Clone, Copy, Debug)]
-struct Seat {
-    /// The segment's position in the ring, which is the document's segment id less one.
-    index: usize,
-    /// Where the segment starts, in the panel's own frame.
+pub(crate) struct Seat {
+    /// The end itself.
+    pub(crate) edge: PlannedEdge,
+    /// Where the end starts, in the panel's own frame, in millimetres.
     start: Point,
     /// Where it ends.
     end: Point,
 }
 
-/// The outline segment the run lies on, when it lies on one.
+/// The ends a board has, in the order its outline visits them.
 ///
-/// A run that follows an end of the board is collinear with exactly one straight segment of the
-/// outline; a run along a line the board does not have — a groove across a face, the tool's own path
-/// — answers nothing, and the operations that need an end say so.
-fn seat_of(ring: &Contour, run: (Point, Point)) -> Option<Seat> {
-    let segments: Vec<ContourSegment> = ring.segments().collect();
-    for (index, segment) in segments.iter().enumerate() {
-        let ContourSegment::Line { start, end } = segment else { continue };
-        let start = start.map(Length::millimetres_f64);
-        let end = end.map(Length::millimetres_f64);
-        let Some(along) = unit(start, end) else { continue };
-        let Some(length) = distance(start, end) else { continue };
-        if !on_line(run.0, start, along) || !on_line(run.1, start, along) {
+/// A board whose outline is the plain rectangle is born as the nominal rectangle, and its four ends
+/// are the document's own `Bottom`, `Right`, `Top` and `Left`, each measured from its own corner;
+/// any other board is born as the ring the file drew, and every segment is an end of its own. The
+/// answer is `None` when at least one ring segment is not one of the four sides of the panel's own
+/// rectangle, which is what a shaped board is.
+pub(crate) fn seats_of(ring: &Contour, length: f64, width: f64) -> Option<Vec<Seat>> {
+    let corners: [Point; 4] = [[0.0, 0.0], [length, 0.0], [length, width], [0.0, width]];
+    let sides = [RectEdge::Bottom, RectEdge::Right, RectEdge::Top, RectEdge::Left];
+    let corner =
+        |point: Point| corners.iter().position(|corner| near(corner[0], point[0]) && near(corner[1], point[1]));
+    let mut seats = Vec::with_capacity(4);
+    for segment in ring.segments() {
+        let ContourSegment::Line { start, end } = segment else { return None };
+        let (first, second) = (corner(start.map(Length::millimetres_f64))?, corner(end.map(Length::millimetres_f64))?);
+        // The segment has to be one side of the rectangle, stored either way round: its two ends are
+        // neighbouring corners, and the side is the one that runs from the lower of them.
+        let index = if second == (first + 1) % 4 {
+            first
+        } else if first == (second + 1) % 4 {
+            second
+        } else {
+            return None;
+        };
+        seats.push(Seat { edge: PlannedEdge::End(sides[index]), start: corners[index], end: corners[(index + 1) % 4] });
+    }
+    let mut seen = [false; 4];
+    for seat in &seats {
+        let PlannedEdge::End(edge) = seat.edge else { return None };
+        let index = sides.iter().position(|side| *side == edge)?;
+        if std::mem::replace(seen.get_mut(index)?, true) {
+            return None;
+        }
+    }
+    (seats.len() == 4).then_some(seats)
+}
+
+/// The ends of a board whose outline is the ring the file drew: one per segment, in travel order.
+pub(crate) fn ring_seats(ring: &Contour) -> Vec<Seat> {
+    ring.segments()
+        .enumerate()
+        .map(|(index, segment)| match segment {
+            ContourSegment::Line { start, end } => Seat {
+                edge: PlannedEdge::Segment(index),
+                start: start.map(Length::millimetres_f64),
+                end: end.map(Length::millimetres_f64),
+            },
+            ContourSegment::Arc { center, radius, start_angle, sweep } => {
+                // An arc is an end too — the card names it, and a slot refuses it further on — so
+                // its seat is its own chord, which is enough to say "not a line".
+                let to = |angle: f64| {
+                    let x = center[0].millimetres_f64() + radius.millimetres_f64() * angle.cos();
+                    let y = center[1].millimetres_f64() + radius.millimetres_f64() * angle.sin();
+                    [x, y]
+                };
+                let from = start_angle.radians_f64();
+                Seat { edge: PlannedEdge::Segment(index), start: to(from), end: to(from + sweep.radians_f64()) }
+            }
+        })
+        .collect()
+}
+
+/// The end the run lies on, when it lies on one.
+///
+/// A run that follows an end of the board is collinear with exactly one straight end; a run along a
+/// line the board does not have — a groove across a face, the tool's own path — answers nothing, and
+/// the operations that need an end say so.
+fn seat_of(seats: &[Seat], run: (Point, Point)) -> Option<Seat> {
+    for seat in seats {
+        let Some(along) = unit(seat.start, seat.end) else { continue };
+        let Some(length) = distance(seat.start, seat.end) else { continue };
+        if !on_line(run.0, seat.start, along) || !on_line(run.1, seat.start, along) {
             continue;
         }
-        let near = |point: Point| along[0] * (point[0] - start[0]) + along[1] * (point[1] - start[1]);
+        let near = |point: Point| along[0] * (point[0] - seat.start[0]) + along[1] * (point[1] - seat.start[1]);
         let (low, high) = (near(run.0).min(near(run.1)), near(run.0).max(near(run.1)));
         if low < -TOLERANCE || high > length + TOLERANCE {
             continue;
         }
-        return Some(Seat { index, start, end });
+        return Some(*seat);
     }
     None
 }

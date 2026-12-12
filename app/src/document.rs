@@ -467,12 +467,12 @@ impl Target {
 struct PanelPlan<'a> {
     size: model::PanelNominalSize,
     thickness: Length,
-    outline: &'a model::PanelOutline,
+    outline: Option<&'a model::PanelOutline>,
     holes: &'a [model::Contour],
     /// The bands K3 glues to a rectangular board's ends by its own geometry.
     bands: &'a [import::k3::Band],
-    /// The bands a file glues to a contour panel's own segments, each by the segment it names.
-    ring_bands: &'a [import::plan::RingBand],
+    /// The bands a file glues to the ends of the board's own outline, each by the end it names.
+    outline_bands: &'a [import::plan::PlannedBand],
     /// The machining the file states, recognised by its geometry: slots, channels and end mitres.
     machining: &'a [import::plan::PlannedMachining],
     /// The board's material as the file names it, which only a Basis document states.
@@ -1450,14 +1450,14 @@ impl Document {
             }
             // A panel is one command and the holes it carries are its own machining, in the same
             // scope: a click on a file is still one undo entry.
-            PlannedKind::Panel { outline, size, thickness, holes, bands, ring_bands, machining, material } => {
+            PlannedKind::Panel { outline, size, thickness, holes, bands, outline_bands, machining, material } => {
                 let plan = PanelPlan {
                     size: *size,
                     thickness: *thickness,
-                    outline,
+                    outline: outline.as_ref(),
                     holes,
                     bands,
-                    ring_bands,
+                    outline_bands,
                     machining,
                     material: material.as_ref(),
                     banding,
@@ -1485,7 +1485,7 @@ impl Document {
         node: &import::plan::Planned,
         plan: PanelPlan<'_>,
     ) -> Result<Option<model::Id>, String> {
-        let PanelPlan { size, thickness, outline, holes, bands, ring_bands, machining, material, banding } = plan;
+        let PanelPlan { size, thickness, outline, holes, bands, outline_bands, machining, material, banding } = plan;
         // A Basis document names its board, so a catalogue row of that name is the record the panel
         // is built from when it states the same thickness; K3 states none, and there the door is the
         // plain board of the file's thickness (O36, D8).
@@ -1507,7 +1507,7 @@ impl Document {
             material: board.id,
             placement: node.placement,
             class: node.class,
-            outline: Some(outline.clone()),
+            outline: outline.cloned(),
             bevels: Vec::new(),
             trims: model::PanelTrims::ZERO,
         };
@@ -1573,29 +1573,27 @@ impl Document {
                 .dispatch_in(scope, engine::panel_cmds::EDGE_BANDING_SET_ID, &params)
                 .map_err(|error| error.to_string())?;
         }
-        // A contour panel's bands sit on the ring's own segments, each on the one the file's `Elem`
-        // named, and the reader mapped that index through the ring for them (I3).
-        for band in ring_bands {
-            let Some(seat) = u32::try_from(band.segment).ok().and_then(|index| index.checked_add(1)) else {
-                continue;
-            };
-            let Some(segment) = model::ContourSegmentId::new(seat) else {
-                log::warn!("{name}: a band names contour segment {}", band.segment);
-                continue;
-            };
+        // The bands of a board whose own outline the file stated sit on the ends its `Elem`s name:
+        // one of the rectangle's four ends when the board is a plain one, or the segment of the ring
+        // a shaped board was built from (I3, I6).
+        for band in outline_bands {
             let Some(material) = self.band_named(band, thickness, &name) else { continue };
-            let params = engine::PanelRingBandingSet { panel, segment, material, included_in_size: false };
-            let params = serde_json::to_value(params).map_err(|error| error.to_string())?;
-            let takes = engine::CommandRegistry::new()
-                .get(engine::panel_cmds::RING_BANDING_SET_ID)
-                .is_some_and(|spec| spec.enabled(&self.session, &params));
-            if !takes {
-                log::warn!("{name}: the board takes no band on that segment, so its edge stays bare");
-                continue;
-            }
-            self.session
-                .dispatch_in(scope, engine::panel_cmds::RING_BANDING_SET_ID, &params)
-                .map_err(|error| error.to_string())?;
+            let value = match band.edge {
+                import::plan::PlannedEdge::End(end) => {
+                    let params =
+                        engine::PanelEdgeBandingSet { panel, edge: end.id(), material, included_in_size: false };
+                    (engine::panel_cmds::EDGE_BANDING_SET_ID, serde_json::to_value(params))
+                }
+                import::plan::PlannedEdge::Segment(position) => {
+                    let Some(segment) = ring_segment_id(position) else {
+                        log::warn!("{name}: a band names ring segment {position}");
+                        continue;
+                    };
+                    let params = engine::PanelRingBandingSet { panel, segment, material, included_in_size: false };
+                    (engine::panel_cmds::RING_BANDING_SET_ID, serde_json::to_value(params))
+                }
+            };
+            self.dispatch_imported(scope, value.0, value.1.map_err(|error| error.to_string())?, &name)?;
         }
         // The machining the file puts on the board, in the order it states it. Each record was
         // recognised from the file's own geometry (a slot in an end, a channel in a face, a mitre of
@@ -1617,11 +1615,11 @@ impl Document {
 
     /// Writes one recognised machining record of an imported board, when its command takes it.
     ///
-    /// The ring position the reader planned becomes the document's own segment id the way a band's
-    /// does (position plus one), and the command is asked whether it will take the record before it
-    /// is written: the import is one planned edit (K18), so a refused step would end the whole file,
-    /// and a class that forbids the operation must leave the board standing rather than the import
-    /// dead.
+    /// The end the reader planned becomes the document's own reference — a rectangle's edge, or the
+    /// ring's segment id the way a band's does — and the command is asked whether it will take the
+    /// record before it is written: the import is one planned edit (K18), so a refused step would
+    /// end the whole file, and a class that forbids the operation must leave the board standing
+    /// rather than the import dead.
     fn import_machining(
         &mut self,
         scope: engine::EditScope,
@@ -1630,18 +1628,15 @@ impl Document {
         name: &str,
     ) -> Result<(), String> {
         use import::plan::PlannedMachining;
-        match machining {
-            PlannedMachining::EndGroove { segment, width, depth, offset, span } => {
-                let Some(edge) = ring_segment(*segment) else {
-                    log::warn!("{name}: a slot names ring segment {segment}");
-                    return Ok(());
-                };
+        let value = match machining {
+            PlannedMachining::EndGroove { edge, width, depth, offset, span } => {
+                let Some(edge) = edge_ref(*edge, name) else { return Ok(()) };
                 let params = engine::PanelMachiningAdd {
                     panel,
                     anchor: model::MachiningAnchor::edge(edge),
                     params: model::MachiningParams::Groove(model::Groove::new(*width, *depth, *offset, *span)),
                 };
-                self.dispatch_machining(scope, engine::panel_cmds::MACHINING_ADD_ID, params, name)
+                (engine::panel_cmds::MACHINING_ADD_ID, serde_json::to_value(params))
             }
             PlannedMachining::FaceChannel { ring, depth, side } => {
                 let params = engine::PanelMachiningAdd {
@@ -1652,54 +1647,37 @@ impl Document {
                         model::CutoutDepth::Blind { depth: *depth },
                     )),
                 };
-                self.dispatch_machining(scope, engine::panel_cmds::MACHINING_ADD_ID, params, name)
+                (engine::panel_cmds::MACHINING_ADD_ID, serde_json::to_value(params))
             }
-            PlannedMachining::EndBevel { segment, angle } => {
-                let Some(source) = ring_segment(*segment) else {
-                    log::warn!("{name}: an end mitre names ring segment {segment}");
-                    return Ok(());
-                };
+            PlannedMachining::EndBevel { edge, angle } => {
+                let Some(source) = edge_ref(*edge, name) else { return Ok(()) };
                 let params = engine::PanelBevelSet { panel, source, angle: *angle };
-                let Ok(value) = serde_json::to_value(params) else {
-                    log::warn!("{name}: an end mitre cannot be stated");
-                    return Ok(());
-                };
-                let takes = engine::CommandRegistry::new()
-                    .get(engine::panel_cmds::BEVEL_SET_ID)
-                    .is_some_and(|spec| spec.enabled(&self.session, &value));
-                if !takes {
-                    log::warn!("{name}: the board takes no end mitre here, so its end stays square");
-                    return Ok(());
-                }
-                self.session
-                    .dispatch_in(scope, engine::panel_cmds::BEVEL_SET_ID, &value)
-                    .map_err(|error| error.to_string())?;
-                Ok(())
+                (engine::panel_cmds::BEVEL_SET_ID, serde_json::to_value(params))
             }
-        }
+        };
+        self.dispatch_imported(scope, value.0, value.1.map_err(|error| error.to_string())?, name)
     }
 
-    /// Dispatches one machining record when its command takes it, and never ends the import for it.
-    fn dispatch_machining(
+    /// Dispatches one operation of an imported board when its command takes it.
+    fn dispatch_imported(
         &mut self,
         scope: engine::EditScope,
         id: &str,
-        params: engine::PanelMachiningAdd,
+        params: serde_json::Value,
         name: &str,
     ) -> Result<(), String> {
-        let value = serde_json::to_value(params).map_err(|error| error.to_string())?;
-        let takes = engine::CommandRegistry::new().get(id).is_some_and(|spec| spec.enabled(&self.session, &value));
+        let takes = engine::CommandRegistry::new().get(id).is_some_and(|spec| spec.enabled(&self.session, &params));
         if !takes {
             log::warn!("{name}: the board takes no {id} here, so that operation is not carried");
             return Ok(());
         }
-        self.session.dispatch_in(scope, id, &value).map_err(|error| error.to_string())?;
+        self.session.dispatch_in(scope, id, &params).map_err(|error| error.to_string())?;
         Ok(())
     }
 
     /// The catalogue band a Basis band wears: the record of its own name, or the narrowest one wide
     /// enough for the board it covers (the same rule K3's own bands fall back to, K11).
-    fn band_named(&self, band: &import::plan::RingBand, thickness: Length, name: &str) -> Option<model::ItemId> {
+    fn band_named(&self, band: &import::plan::PlannedBand, thickness: Length, name: &str) -> Option<model::ItemId> {
         let records: Vec<catalog::BandingView> = self.session.catalogue().bandings().collect();
         if let Some(found) = records.iter().find(|record| record.name.trim() == band.material.name()) {
             return Some(found.id);
@@ -7358,14 +7336,27 @@ fn guide_path(from: [f64; 3], to: [f64; 3]) -> Option<(model::Path, Placement)> 
     Some((path, placement))
 }
 
-/// The document's edge reference for one position in a contour ring.
+/// The document's segment id for one position in a contour ring.
 ///
 /// A ring hands its segment ids out from one, in travel order, so the position a reader planned is
 /// the id less one — the rule a band's own `Elem` follows too (I3, I6).
-fn ring_segment(position: usize) -> Option<model::EdgeRef> {
+fn ring_segment_id(position: usize) -> Option<model::ContourSegmentId> {
     let id = u32::try_from(position).ok()?.checked_add(1)?;
-    let segment = model::ContourSegmentId::new(id)?;
-    Some(model::EdgeRef::Ring { segment })
+    model::ContourSegmentId::new(id)
+}
+
+/// The end an imported record is anchored to, as the document names it.
+fn edge_ref(edge: import::plan::PlannedEdge, name: &str) -> Option<model::EdgeRef> {
+    match edge {
+        import::plan::PlannedEdge::End(end) => Some(model::EdgeRef::Rect { edge: end.id() }),
+        import::plan::PlannedEdge::Segment(position) => {
+            let Some(segment) = ring_segment_id(position) else {
+                log::warn!("{name}: an operation names ring segment {position}");
+                return None;
+            };
+            Some(model::EdgeRef::Ring { segment })
+        }
+    }
 }
 
 #[cfg(test)]
@@ -8466,18 +8457,18 @@ mod import_tests {
         assert_eq!(numbers.offset(), Length::from_millimetres_f64(groove_offset).expect("7 mm"));
         assert_eq!(
             groove.anchor(),
-            model::MachiningAnchor::edge(model::EdgeRef::Ring {
-                segment: model::ContourSegmentId::new(1).expect("the first segment")
-            }),
+            model::MachiningAnchor::edge(model::EdgeRef::Rect { edge: model::RectEdge::Bottom.id() }),
             "and it opens at the end the file ran it along"
         );
-        assert_eq!(board.ring_banding().len(), 4, "the four bands land on the segments their `Elem`s name");
-        let segments: Vec<u32> = board.ring_banding().iter().map(|band| band.segment().get()).collect();
-        assert_eq!(segments, vec![1, 2, 3, 4], "one band per end of the board");
+        // The board is a plain rectangle, so it is born as the nominal panel and its bands sit on its
+        // four ends — not on ring segments of a shape it does not have (the ruling of 2026-12-13).
+        assert!(!board.is_contour(), "a rectangle arrives as a standard panel");
+        assert!(board.ring_banding().is_empty(), "and has no ring to band");
+        let ends: Vec<u32> = board.edge_banding().iter().map(|band| band.edge().get()).collect();
+        assert_eq!(ends, vec![1, 2, 3, 4], "one band per end of the board");
         // The band whose `Width` the file leaves out — the first of the four — takes the board's
         // thickness, which is a strip wide enough to cover it (K11).
-        let left_out = model::ContourSegmentId::new(1).expect("the first segment");
-        let band = board.ring_banding_at(left_out).expect("the first end is banded");
+        let band = board.edge_banding().iter().find(|band| band.edge().get() == 1).expect("the first end is banded");
         assert!(
             band.last_known_width() >= Length::from_millimetres_f64(testkit::basis::BOARD_THICKNESS).expect("18 mm"),
             "the width the file leaves out is the board's own"
@@ -8785,12 +8776,12 @@ mod import_tests {
             class: None,
             placement: Placement::IDENTITY,
             kind: import::plan::PlannedKind::Panel {
-                outline: model::PanelOutline::default(),
+                outline: None,
                 size: model::PanelNominalSize::new(length(size.0), length(size.1)).expect("a panel's size"),
                 thickness: length(thickness),
                 holes,
                 bands: Vec::new(),
-                ring_bands: Vec::new(),
+                outline_bands: Vec::new(),
                 machining: Vec::new(),
                 material: None,
             },
