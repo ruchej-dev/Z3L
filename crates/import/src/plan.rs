@@ -23,6 +23,7 @@ pub struct Plan {
     nodes: Vec<Planned>,
     skipped: Skipped,
     kinds: Vec<(String, usize)>,
+    refused: Vec<String>,
     banding: Option<u32>,
 }
 
@@ -46,6 +47,14 @@ impl Plan {
         &self.kinds
     }
 
+    /// The objects the conversion named and did not create, one sentence each.
+    ///
+    /// A count says an import was partial; a sentence says which object the shop will not find, by
+    /// the name and the id the file itself gives it. A reader that refuses nothing leaves this empty.
+    pub fn refused(&self) -> &[String] {
+        &self.refused
+    }
+
     /// How many things the conversion left behind, its typed counts and its named kinds together.
     pub fn not_carried(&self) -> usize {
         self.kinds.iter().fold(self.skipped.total(), |sum, (_, count)| sum.saturating_add(*count))
@@ -63,9 +72,10 @@ impl Plan {
         nodes: Vec<Planned>,
         skipped: Skipped,
         kinds: Vec<(String, usize)>,
+        refused: Vec<String>,
         banding: Option<u32>,
     ) -> Self {
-        Self { nodes, skipped, kinds, banding }
+        Self { nodes, skipped, kinds, refused, banding }
     }
 }
 

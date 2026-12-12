@@ -1286,6 +1286,9 @@ impl Document {
         for (kind, count) in plan.kinds() {
             log::info!("{}: {count} × {kind} are not made into objects yet", path.display());
         }
+        for refused in plan.refused() {
+            log::warn!("{}: the import made no object of {refused}", path.display());
+        }
     }
 
     /// Creates one planned node with the command its kind calls for.

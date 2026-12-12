@@ -82,6 +82,7 @@ impl Document {
             components: HashMap::new(),
             nodes: Vec::new(),
             kinds: Vec::new(),
+            refused: Vec::new(),
             skipped: Skipped::default(),
         };
         if let Some(list) = self.furn_list() {
@@ -96,7 +97,7 @@ impl Document {
                 builder.walk(root, None, 0)?;
             }
         }
-        Ok(Plan::new(builder.nodes, builder.skipped, builder.kinds, None))
+        Ok(Plan::new(builder.nodes, builder.skipped, builder.kinds, builder.refused, None))
     }
 }
 
@@ -119,6 +120,7 @@ struct Builder<'a> {
     components: HashMap<i32, &'a Node>,
     nodes: Vec<Planned>,
     kinds: Vec<(String, usize)>,
+    refused: Vec<String>,
     skipped: Skipped,
 }
 
@@ -200,6 +202,17 @@ impl<'a> Builder<'a> {
         self.count(&format!("{kind} {words}"));
     }
 
+    /// Names one object the conversion did not make, by the name and the id the file gives it.
+    fn refuse(&mut self, what: &str, node: &Node) {
+        let name = node.text("Name").map(str::trim).filter(|name| !name.is_empty()).unwrap_or("unnamed");
+        let id = node.int("ID");
+        let sentence = match id {
+            Some(id) => format!("{what} `{name}` (#{id})"),
+            None => format!("{what} `{name}`"),
+        };
+        self.refused.push(sentence);
+    }
+
     /// Adds one to a named count, keeping the order the kinds were first met in.
     fn count(&mut self, key: &str) {
         if let Some(entry) = self.kinds.iter_mut().find(|(name, _)| name == key) {
@@ -240,6 +253,7 @@ impl<'a> Builder<'a> {
             // A bent board is a shape this document has no field for, and flattening it would be a
             // lie about what the shop must cut: the shape is named and not made (I1's question).
             self.count("bent panel");
+            self.refuse("a bent panel", node);
             return Ok(None);
         }
         let thickness = node.number("Thick").and_then(length);
@@ -247,6 +261,7 @@ impl<'a> Builder<'a> {
             // 62 of 812 measured panels state a thickness of zero: a panel of no board is not a
             // panel, and neither is one whose board no document length can hold.
             self.count("panel with no board");
+            self.refuse("a panel of no board", node);
             return Ok(None);
         };
         let records = contour::records(blob, self.block)?;
@@ -687,6 +702,12 @@ mod tests {
         let kinds: Vec<(&str, usize)> = plan.kinds().iter().map(|(name, count)| (name.as_str(), *count)).collect();
         assert_eq!(kinds, [("bent panel", 1), ("panel with no board", 1)]);
         assert_eq!(plan.not_carried(), 2);
+        // The count says an import was partial; the sentence says which board the shop will not find.
+        assert_eq!(
+            plan.refused(),
+            ["a bent panel `Гнутая`", "a panel of no board `Без доски`"],
+            "each board is named by its own name"
+        );
     }
 
     #[test]

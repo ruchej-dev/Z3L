@@ -87,7 +87,7 @@ pub(crate) fn plan(project: &Project) -> Result<Plan, ImportError> {
     let materials: std::collections::BTreeSet<u32> =
         project.scene().bandings.iter().map(|banding| banding.material).collect();
     let banding = (materials.len() == 1).then(|| materials.into_iter().next()).flatten();
-    Ok(Plan::new(nodes, skipped, Vec::new(), banding))
+    Ok(Plan::new(nodes, skipped, Vec::new(), Vec::new(), banding))
 }
 
 /// The state one walk of the tree keeps: the bodies, the element names not yet used, and the nodes

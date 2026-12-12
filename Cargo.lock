@@ -4492,6 +4492,7 @@ name = "testkit"
 version = "0.1.0"
 dependencies = [
  "catalog",
+ "import",
  "model",
  "png 0.18.1",
  "serde_json",

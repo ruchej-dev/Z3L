@@ -181,11 +181,16 @@ pairs and one float whose meaning is unproven. H2 measured one part and read the
 version; on the whole corpus it is the part count (1 to 99), and every blob frames exactly. The
 same blob name inside `Undo` does not follow this grammar.
 
-The parts carry their own material, which is what lets a hinge be steel and plastic in one asset.
-The 4×4 matrix is **not** to be baked into the positions without a rule: in 705 of 933 parts it is
-not the identity, and in one sample (`S-6012-A Пантограф`, part `Антрацит`, 1 668 triangles) the
-matrix is a 0.001 scale while the raw positions already read as millimetres and match the assembly.
-The role of the matrix is unproven; a reader keeps it and refuses to reinterpret it.
+The parts carry their own material, which is what lets a hinge be steel and plastic in one asset:
+3 509 of the 3 644 parts measured over 1 545 documents state a bare name and 135 the `name\rcode`
+pair.
+
+The 4×4 matrix is **not** to be baked into the positions without a rule. In the live tree every part
+measured — 5 260 parts over 1 545 documents — states the identity, so the matrix is not a placement
+a reader has to apply; I1 counted 705 of 933 parts with another matrix, which this measurement does
+not reproduce outside the `Undo` history the reader strips, and the one sample that made the
+question (`S-6012-A Пантограф`, part `Антрацит`, 1 668 triangles, a 0.001 scale over vertices that
+already read as millimetres) is a reason to keep the number as information and not to apply it.
 
 A component's declared `MinX…MaxZ` is the check the blobs are held to: H2 verified the four meshes
 of one fragment against it, and the corpus holds 280 593 triangles in 52 distinct material names.
@@ -247,7 +252,7 @@ count × (u8 type + payload)
 |---|---|---|
 | `0x10` | 4 × f64 | a line: start x, y, end x, y |
 | `0x11` | 3 × f64 | a circle: centre x, y, radius |
-| `0x12` | 6 × f64 + u8 | an arc: centre x, y, start x, y, end x, y, a direction flag (0 or 1) |
+| `0x12` | 6 × f64 + u8 | an arc: centre x, y, start x, y, end x, y, and the direction it travels — `1` counter-clockwise, `0` clockwise, measured on 306 arcs |
 | `0x14` | 3 × f64 | a circle, as `0x11`; nothing in the samples proves how the two differ |
 
 All 785 blobs of the corpus frame exactly with this table (3 973 lines, 382 arcs, 212 circles) and
@@ -255,6 +260,9 @@ the optional tail is always `count × 4` bytes (0 or `0xFFFFFFFF` in every sampl
 per-segment table and not geometry. The records are **not** stored in walk order: a chain may begin
 in the middle, and a circle stands alone, so a reader groups records into rings by matching an end
 to a start. A chain that closes is a ring (a panel's outline, a hole in it, a cutout); one that does
+not is an open profile. Measured over 657 documents, a panel's ring holds 1, 4, 5, 6, 7, 8, 9 or 12
+records — a round hole is a one-record ring — and 51 of 252 panels store their records out of travel
+order, which is why the banding index below is read against the stored list.
 not is an open profile, which is legal for a lathe or a sweep section.
 
 The program's own precision is four decimal places of a millimetre; a file in practice carries
@@ -272,7 +280,8 @@ and the solid occupies `0 ≤ z ≤ Thick`: measured on four scenes, that readin
 
 - `Mat` is `'name\rcode'`, the pair the catalogue record wants; the scene's header materials table
   names the records but carries no thickness, colour or article of its own.
-- `Thick` is the board's thickness in millimetres; `TexDir` (1 or 2) and `TexAngle` (radians —
+- `Thick` is the board's thickness in millimetres, 16 mm in 447 of 812 measured panels and **zero
+  in 62** — a board the file states with no sheet; `TexDir` (1 or 2) and `TexAngle` (radians —
   `1.570796` is π/2 in the samples) orient the decor.
 - `Bent`/`BentContour`/`BentDirection`/`InterlayerThickness` mark a bent board (18 in one hardware
   document). Our panel is flat; a bent one needs a decision, not a silent flattening.
@@ -290,8 +299,10 @@ Overhung, Allowance, Clip   the band's overhang, allowance and a boolean
 ```
 
 Measured on all 713 bands: `Elem` is unique within one panel and always inside the contour's
-segment count, which is what makes it a topology reference rather than a coordinate. A panel with no
-`Butts` is unbanded.
+segment count, which is what makes it a topology reference rather than a coordinate. It counts the
+panel's **stored** records and not the ring's travel order: the two agree in 222 of 252 measured
+panels and differ in 51, 30 of which carry bands, so a reader maps the index through the ring. A
+panel with no `Butts` is unbanded.
 
 `Cuts > Cut*` is the panel's machining list (62 records in the samples):
 
@@ -369,7 +380,8 @@ Not known: what `FileType` 4 is (22 `.fr3d` files state it) and why three hardwa
 none at all; the meaning of `Type` 6000, `FrontFace`, `Kind`, `BazisFlags`, `DrillMode`, `DatumMode`,
 `LDistance`, `ParamType`/`ParamOffset`, `HardwareKey`, `BuildAccuracy`, `ArtPos`, `Des`,
 `Estimate`, `RotationList`, and the last float of a triangle; where a fragment's base point is
-stored (no field proves one); whether `LDistance` is that point; the role of the `TriData` matrix;
+stored (no field proves one); whether `LDistance` is that point; what a `TriData` matrix that is not
+the identity means (none in the live tree measured);
 the grammar of `Edges`; the extension of a project file; whether a bent panel can be a flat panel;
 and whether `.f3d` bodies are the CSG tree or the `FurnList` meshes when both are present (in
 `Полкодержатель` they are the same shape stated twice, and the models' CSG leaves are profiles while
