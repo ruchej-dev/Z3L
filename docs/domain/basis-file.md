@@ -93,9 +93,19 @@ payload            // by type
 | `0x09` | 8 bytes | signed 64-bit integer (looks like .NET DateTime ticks) |
 
 Measured across all 57 samples the tree ends exactly where the block ends, and a raw block ends at
-the next marker. One file (`шкаф.b3d`) leaves 64 unframed bytes after the zlib stream; a reader must
-report such a tail and keep it as bytes rather than drop it silently. The parametric descriptor
-`.config` is the same block without the `BZ85` magic: it starts at the block marker, uncompressed.
+the next marker. Fourteen of the 57 — ten fragments and four scenes — leave exactly 64 unframed
+bytes after the zlib stream (one of the two scenes in the downloaded sets does the same); a reader
+must report such a tail and keep it as bytes rather than drop it silently. Because an uncompressed
+body states no length of its own, its tree can only end where the next block's marker stands, and
+the marker is a boundary at the start of a field and never inside a payload: a blob whose bytes are
+`01 00 00 ff` is payload. The parametric descriptor `.config` is the same block without the `BZ85`
+magic: it starts at the block marker, uncompressed.
+
+A whole number is written in the narrowest of the two integer types that holds it, so the same field
+is `0x03` in one document and `0x04` in the next (`FileType` 2, `Version` 14, `ID` 5, but `Type`
+4002), and a reader that asks for a number takes either width. A field names itself by its
+dictionary entry; the undo history carries fields whose id is **outside** the dictionary (421 of
+them in one scene), which is a second reason a reader skips `Undo` rather than walking it.
 
 ## The header and what it names
 
@@ -107,7 +117,10 @@ report such a tail and keep it as bytes rather than drop it silently. The parame
 - `FurnType` — the fitting's kind in the shop's words (not proven beyond "a label");
 - `Furniture` — a boolean (unproven);
 - `FileType` — **the document type**: `1` model, `2` hardware, `3` fragment, measured across all
-  three families. The extension is a file manager's hint; a reader takes this field;
+  three families. The extension is a file manager's hint; a reader takes this field. It is not the
+  whole story: across the 6 883 models of the owner's four sets, 22 state `4` — every one of them a
+  `.fr3d` — and three hardware documents of an older build (header `Version` 8) state no `FileType`
+  at all, so a reader keeps the number it is given and names only the kinds it knows;
 - `DatumMode` (`1`, `2` or `6` in the samples), `LDistance` (`0` or `90`) with `.Min`/`.Max` — a
   datum and a distance, which is what a base point would be called, but no value proves what they
   measure; the field is kept, never interpreted;
@@ -117,7 +130,8 @@ report such a tail and keep it as bytes rather than drop it silently. The parame
 
 Two version families appear in the header: `Version` 8 to 15 in the libraries and 11 to 14 in the
 scenes, with no rule keyed to them: the reader frames what it is handed, the way task K26 forced for
-`.k3` files.
+`.k3` files. Three hardware documents state `Version` twice, and some state an `Article` without a
+`Code` or a `FileType`; a reader that reads one value of a name takes the first.
 
 ## The document and the component list
 
@@ -348,7 +362,8 @@ the contour algebra and its rings; the panel, its thickness, its banding and its
 mounting as drilling lines and patterns; the boolean tree; the material strings and their article;
 the library set and the XML base.
 
-Not known: the meaning of `Type` 6000, `FrontFace`, `Kind`, `BazisFlags`, `DrillMode`, `DatumMode`,
+Not known: what `FileType` 4 is (22 `.fr3d` files state it) and why three hardware documents state
+none at all; the meaning of `Type` 6000, `FrontFace`, `Kind`, `BazisFlags`, `DrillMode`, `DatumMode`,
 `LDistance`, `ParamType`/`ParamOffset`, `HardwareKey`, `BuildAccuracy`, `ArtPos`, `Des`,
 `Estimate`, `RotationList`, and the last float of a triangle; where a fragment's base point is
 stored (no field proves one); whether `LDistance` is that point; the role of the `TriData` matrix;

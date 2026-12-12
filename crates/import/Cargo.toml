@@ -9,6 +9,7 @@ license.workspace = true
 workspace = true
 
 [dependencies]
+flate2 = { workspace = true }
 geom = { workspace = true }
 model = { workspace = true }
 units = { workspace = true }

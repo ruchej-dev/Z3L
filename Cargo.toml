@@ -35,6 +35,10 @@ ui = { path = "crates/ui" }
 testkit = { path = "crates/testkit" }
 
 # external
+# The zlib blocks a Basis-Mebelshchik document stores its tree in. MIT OR Apache-2.0, already in
+# this tree through `resvg` and `png`; `rust_backend` keeps the C `libz-sys` and the `zlib-rs`
+# feature out, so the decoder is `miniz_oxide` and nothing native is built (AGENTS.md §2).
+flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
 bytemuck = { version = "1.25", features = ["derive"] }
 eframe = "0.37"
 egui = "0.37"
