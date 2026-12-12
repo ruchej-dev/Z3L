@@ -845,28 +845,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    the English the matching word); the fasteners list still draws and its actions still
    dispatch; the offscreen shot is looked at in both themes; cargo xtask ci is green.
   `files: crates/ui/src/panel_card.rs,crates/text/src/messages.rs`
-- `[ ]` **I4** a Basis drilling is imported as a line, and a drill cylinder never becomes a body
-  Why: The owner's ruling of 2026-12-12: a drilling is imported as a drilling line, and a
-   cylinder that denotes a drilling is never imported as a body. Measured in I1: a component's
-   `Hole` is a point, an axis, a radius and a depth, with `DrillMode` 1 or 2; eight holes also
-   carry a `Contour` of circles (drill points) and closed chains (slots); and a `3000` object
-   is a cylinder repeating the same numbers, subtracted from the body by a `1004` step. Our
-   document has `DrillingSegment` with a main and a response bore (ADR 0272), so the file's
-   numbers map onto it directly.
-  Shape: Compose the instance's placement with each `Hole`'s frame (origin the point, local +Z
-   the axis) into a `DrillingSegment`; a `3000` object contributes the same line through its
-   `Trans` and local direction and no geometry; a `1004` difference whose tool is a drill
-   cylinder keeps its other operand and drops the step. `Depth` becomes a blind bore;
-   `DrillMode` is kept as a property and not interpreted, because I1 could not prove it. Two
-   records are one when point, axis, radius and depth are equal. For a `Hole` pattern each
-   circle becomes a segment on the same axis and depth, and a closed chain is left to the
-   panel-machining task and reported.
-  Done: A synthetic document with one instance and two component holes lands two
-   `DrillingSegment`s with the right world point and axis; a `3000` body produces the same line
-   and no mesh object; a difference whose tool is a drill cylinder keeps its operand and no
-   boolean step; two identical records dedupe to one; the import is one undo entry; `cargo
-   xtask ci` is green.
-  `files: crates/model/src/drilling.rs,crates/import/src/lib.rs,app/src/document.rs,docs/research/fr3d`
 - `[ ]` **I5** a hardware document's constructive bodies become our objects: extrusion, revolution, sweep and boolean
   Why: A `.f3d` model is a constructive tree, not a mesh: 2004 extrusions of a contour (a
    negative thickness is the other side of the plane), 2002 revolutions, 2001 sweeps and 1004
@@ -920,6 +898,53 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/catalog/src/import.rs,crates/catalog/src/catalogue.rs,crates/catalog/src/overlay.rs,docs/research/fr3d`
 
 ## Done
+
+- `[x]` **I4** a Basis drilling is imported as a line, and a drill cylinder never becomes a body
+  Why: The owner's ruling of 2026-12-12: a drilling is imported as a drilling line, and a
+   cylinder that denotes a drilling is never imported as a body. Measured in I1: a component's
+   `Hole` is a point, an axis, a radius and a depth, with `DrillMode` 1 or 2; eight holes also
+   carry a `Contour` of circles (drill points) and closed chains (slots); and a `3000` object
+   is a cylinder repeating the same numbers, subtracted from the body by a `1004` step. Our
+   document has `DrillingSegment` with a main and a response bore (ADR 0272), so the file's
+   numbers map onto it directly.
+  Shape: Compose the instance's placement with each `Hole`'s frame (origin the point, local +Z
+   the axis) into a `DrillingSegment`; a `3000` object contributes the same line through its
+   `Trans` and local direction and no geometry; a `1004` difference whose tool is a drill
+   cylinder keeps its other operand and drops the step. `Depth` becomes a blind bore;
+   `DrillMode` is kept as a property and not interpreted, because I1 could not prove it. Two
+   records are one when point, axis, radius and depth are equal. For a `Hole` pattern each
+   circle becomes a segment on the same axis and depth, and a closed chain is left to the
+   panel-machining task and reported.
+  Done: A synthetic document with one instance and two component holes lands two
+   `DrillingSegment`s with the right world point and axis; a `3000` body produces the same line
+   and no mesh object; a difference whose tool is a drill cylinder keeps its operand and no
+   boolean step; two identical records dedupe to one; the import is one undo entry; `cargo
+   xtask ci` is green.
+  `files: crates/model/src/drilling.rs,crates/import/src/lib.rs,app/src/document.rs,docs/research/fr3d` — `a57555b`
+
+- `[x]` **P34** a stream starts and closes its own task in the files it owns
+  Why: The owner, 2026-12-12: the I4 session kept its note true for a day and could do nothing
+   else — the tool refused `start`, `close` and `unstart` in a stream checkout, so the plan
+   read `idle` while a task was being built and the state of the work lived in the session's
+   memory until the primary closed the entry. `plan/` has one writer for its shared files, and
+   that is right; the two halves of the plan — the order and the session's own note — had one
+   writer but not one owner.
+  Shape: The stream's own checkout writes the two files it owns and nothing else: `task start`
+   writes `plan/SESSION.<key>.md`, `task close` appends `<!-- z3l-closed <hash> <date> -->` to
+   `plan/notes/<ID>.md` and deletes the session, `task unstart` deletes it. The gate reads both
+   — a stream's live task is its note's `task:` line, and a note's marker closes the task for
+   the tree that holds it. The primary folds: `task close <ID>` without `--commit` takes the
+   hash the marker names, marks the entry, moves it to `## Done` and takes the marker out, so
+   at rest the backlog is the one home of the state. The tool's root is the checkout the
+   command runs in, resolved at run time as the nearest directory above the working one holding
+   both `plan/STATUS.md` and `Cargo.toml`, so a worktree and the primary may share a build
+   directory.
+  Done: A stream checkout's `start`, `close` and `unstart` write only its own two files and
+   leave the shared plan byte-identical; the gate passes with a live note and no marker, and
+   again with a marker and no note; the primary's `task close` takes the marker's hash into the
+   backlog and leaves the note without it; a `[~]` marker beside a closed note is a violation
+   the gate names; `cargo xtask ci` is green.
+  `files: state-contract/src/cli/write.rs,state-contract/src/notes.rs,state-contract/src/validate.rs,state-contract/src/lib.rs,xtask/src/main.rs,AGENTS.md,docs/decisions` — `a57555b`
 
 - `[x]` **U157** the scene tree's panel is as wide as the inspector's, and it scrolls sideways
   Why: The owner, 2026-12-11: the scene tree's panel is wider than the inspector, so the model
