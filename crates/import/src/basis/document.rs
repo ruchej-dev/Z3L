@@ -49,6 +49,7 @@ pub struct Document {
     stripped: Vec<String>,
     tail: Vec<u8>,
     blocks: usize,
+    block: usize,
 }
 
 impl Document {
@@ -125,6 +126,11 @@ impl Document {
     pub const fn blocks(&self) -> usize {
         self.blocks
     }
+
+    /// The block this document was framed in, for a refusal that has to name it.
+    pub const fn block(&self) -> usize {
+        self.block
+    }
 }
 
 /// Reads a document block's `Document` root, with its header and what the container left over.
@@ -147,7 +153,7 @@ pub(crate) fn read(
             parts.push(kid);
         }
     }
-    Ok(Document { root: Node::object(name, at, parts), header, version, stripped, tail, blocks })
+    Ok(Document { root: Node::object(name, at, parts), header, version, stripped, tail, blocks, block })
 }
 
 /// The document's own version numbers, which every sample states.

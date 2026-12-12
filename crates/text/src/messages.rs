@@ -44,6 +44,7 @@ messages! {
     MenuImport = ["Import", "Импорт"],
     MenuImportModel = ["3D model…", "3D-модель…"],
     MenuImportProject = ["K3 project…", "Проект К3…"],
+    MenuImportBasis = ["Basis document…", "Документ Базис…"],
     MenuSave = ["Save", "Сохранить"],
     MenuSaveAs = ["Save As…", "Сохранить как…"],
     MenuCloseTab = ["Close tab", "Закрыть вкладку"],
@@ -77,6 +78,7 @@ messages! {
     ImportModelTitle = ["Import a 3D model", "Импорт 3D-модели"],
     ModelFiles = ["3D models (STL, glTF)", "3D-модели (STL, glTF)"],
     ImportProjectTitle = ["Import a K3 project", "Импорт проекта К3"],
+    ImportBasisTitle = ["Import a Basis-Mebelshchik document", "Импорт документа Базис-Мебельщик"],
 
     StatusImportedOne = ["Imported {} object", "Импортирован {} объект"],
     StatusImportedFew = ["Imported {} objects", "Импортировано {} объекта"],
@@ -86,6 +88,7 @@ messages! {
     StatusImportNotCarriedFew = ["{} parts were not carried", "{} элемента не перенесены"],
     StatusImportNotCarriedMany = ["{} parts were not carried", "{} элементов не перенесено"],
     ProjectFiles = ["K3 projects", "Проекты К3"],
+    BasisFiles = ["Basis documents (b3d, f3d, fr3d)", "Документы Базиса (b3d, f3d, fr3d)"],
     SaveSceneAsTitle = ["Save scene as", "Сохранить сцену как"],
     SceneFiles = ["Scene files", "Сцены"],
     PickFailed = [

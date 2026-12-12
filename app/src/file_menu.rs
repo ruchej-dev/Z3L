@@ -32,6 +32,8 @@ pub(crate) enum FileAction {
     Import(PathBuf),
     /// Read a K3-Mebel project into the active scene, as the project's own objects.
     ImportProject(PathBuf),
+    /// Read a Basis-Mebelshchik document — a product, a fitting or a fragment — the same way.
+    ImportBasis(PathBuf),
     /// Write the current scene to this path.
     Save(PathBuf),
     /// Ask the system file manager for a path (ADR 0182).
@@ -51,6 +53,8 @@ enum MenuCommand {
     ImportModel,
     /// Read a K3-Mebel project into the scene in front of the person.
     ImportProject,
+    /// Read a Basis-Mebelshchik document — a product, a fitting or a fragment — the same way.
+    ImportBasis,
     Save,
     SaveAs,
     Close,
@@ -188,9 +192,10 @@ impl FileMenu {
                 ui.close();
                 action = self.command(MenuCommand::Open, lang);
             }
-            // Import is split by what a file is: a 3D model is a supplier's part, a K3 project is a
-            // whole cabinet from the shop's other program, and the two readers answer different
-            // things. One row that guessed the kind from the bytes would hide which one happened.
+            // Import is split by what a file is: a 3D model is a supplier's part, a K3 project and a
+            // Basis document are a whole product from the shop's other programs, and the three
+            // readers answer different things. One row that guessed the kind from the bytes would
+            // hide which one happened.
             ui.menu_button(Message::MenuImport.text(lang), |ui| {
                 if ui.button(Message::MenuImportModel.text(lang)).clicked() {
                     ui.close();
@@ -199,6 +204,10 @@ impl FileMenu {
                 if ui.button(Message::MenuImportProject.text(lang)).clicked() {
                     ui.close();
                     action = self.command(MenuCommand::ImportProject, lang);
+                }
+                if ui.button(Message::MenuImportBasis.text(lang)).clicked() {
+                    ui.close();
+                    action = self.command(MenuCommand::ImportBasis, lang);
                 }
             });
             ui.separator();
@@ -260,6 +269,7 @@ impl FileMenu {
             MenuCommand::Open => Some(FileAction::Pick(self.order(PickMode::Open, lang))),
             MenuCommand::ImportModel => Some(FileAction::Pick(self.order(PickMode::Model, lang))),
             MenuCommand::ImportProject => Some(FileAction::Pick(self.order(PickMode::Project, lang))),
+            MenuCommand::ImportBasis => Some(FileAction::Pick(self.order(PickMode::Basis, lang))),
             // Saving over the file the scene came from is not a pick: the person already chose it.
             MenuCommand::Save => match &self.current {
                 Some(path) => Some(FileAction::Save(path.clone())),
@@ -284,7 +294,12 @@ impl FileMenu {
             mode,
             folder: folder_of(current),
             name: match mode {
-                PickMode::Open | PickMode::Prices | PickMode::Picture | PickMode::Model | PickMode::Project => None,
+                PickMode::Open
+                | PickMode::Prices
+                | PickMode::Picture
+                | PickMode::Model
+                | PickMode::Project
+                | PickMode::Basis => None,
                 // The render place builds its own order: the image's name comes from the scene's.
                 PickMode::Image => Some(format!("render.{}", crate::file_picker::IMAGE_EXTENSION)),
                 PickMode::Save => Some(name.unwrap_or_else(|| format!("scene.{EXTENSION}"))),
@@ -332,6 +347,24 @@ mod tests {
         assert_eq!(order.title(), Message::ImportProjectTitle.text(Lang::En));
         assert_eq!(order.filter(), Message::ProjectFiles.text(Lang::En));
         assert_eq!(order.name, None, "a project is picked, never named by the editor");
+    }
+
+    #[test]
+    fn the_basis_row_asks_for_a_basis_document_and_offers_its_three_kinds() {
+        // A Basis document is a product, a fitting or a fragment, and the program writes all three in
+        // one container: the row offers the three extensions together, because which one a file is
+        // comes from what it holds and never from the name on disk (I3).
+        let mut menu = FileMenu::new();
+        let asked = menu.command(MenuCommand::ImportBasis, Lang::En).expect("the row asks for a path");
+        let FileAction::Pick(order) = asked else {
+            panic!("the row is a pick");
+        };
+        assert_eq!(order.mode, PickMode::Basis);
+        assert_eq!(order.extensions(), import::basis::EXTENSIONS);
+        assert_eq!(order.extensions(), &["b3d", "f3d", "fr3d"]);
+        assert_eq!(order.title(), Message::ImportBasisTitle.text(Lang::En));
+        assert_eq!(order.filter(), Message::BasisFiles.text(Lang::En));
+        assert_eq!(order.name, None, "a document is picked, never named by the editor");
     }
 
     #[test]

@@ -1,0 +1,323 @@
+//! A synthetic Basis-Mebelshchik document, written by this build for a test that imports one.
+//!
+//! No sample of the program's own output is checked in — those are paid library items — so the shell's
+//! tests are handed a document this module writes in the same grammar `docs/domain/basis-file.md`
+//! states: the `BZ85` container, two uncompressed blocks with their own name dictionaries, a header
+//! that names the document type, and a document whose model holds a block, a panel and an instance.
+//!
+//! The scene is deliberately the smallest one that exercises the import end to end: a block at a
+//! known place holding a board with a round hole and one banded segment, and an instance of a
+//! two-material component, so a test can say where every object stands and which material it wears.
+
+#![allow(clippy::expect_used)]
+
+/// The four bytes every Basis document begins with.
+const MAGIC: &[u8] = b"BZ85";
+
+/// The block marker, little-endian bytes `01 00 00 ff`.
+const BLOCK: &[u8] = b"\x01\x00\x00\xff";
+
+/// Where the block of the synthetic scene stands, in millimetres.
+pub const BLOCK_AT: [f64; 3] = [10.0, 20.0, 30.0];
+
+/// Where the instance of the fitting stands, in millimetres, relative to the block.
+pub const FITTING_AT: [f64; 3] = [1.0, 2.0, 3.0];
+
+/// The board's outline before the import anchors it: `x` from 18 to 546, `y` from -6 to 540.
+pub const BOARD_CORNER: [f64; 2] = [18.0, -6.0];
+
+/// The board's length and width, in millimetres.
+pub const BOARD_SIZE: [f64; 2] = [528.0, 546.0];
+
+/// The board's thickness, in millimetres.
+pub const BOARD_THICKNESS: f64 = 18.0;
+
+/// The board's material, as the file states it: `name\rcode`.
+pub const BOARD_MATERIAL: &str = "ДСП 18\rДСП 18";
+
+/// The name of the block the scene's objects stand in.
+pub const BLOCK_NAME: &str = "Блок4";
+
+/// The name the file gives the board.
+pub const BOARD_NAME: &str = "Горизонтальная1";
+
+/// The name of the fitting the scene places.
+pub const FITTING_NAME: &str = "Hettich Rastex 15";
+
+/// The identifier the instance names its component by.
+pub const COMPONENT_ID: i32 = 42;
+
+/// The two materials of the placed component, in the order the file writes its parts.
+pub const PART_MATERIALS: [&str; 2] = ["сталь\rS-6012", "пластик"];
+
+/// The field names of the document block, in the order its dictionary writes them.
+const NAMES: &[&str] = &[
+    "",
+    "Document",
+    "VersionMajor",
+    "VersionMinor",
+    "FurnList",
+    "Model",
+    "ModelParams",
+    "Camera",
+    "Obj",
+    "Objs",
+    "Type",
+    "Name",
+    "Trans",
+    "X",
+    "Y",
+    "Z",
+    "Rx",
+    "Ry",
+    "Rz",
+    "Rw",
+    "Contour",
+    "Thick",
+    "Mat",
+    "Butts",
+    "Butt",
+    "Elem",
+    "Width",
+    "FastID",
+    "TriData",
+];
+
+/// The field names of the header block.
+const HEADER_NAMES: &[&str] = &["", "Header", "Version", "Thumbnail", "Article", "Name", "FileType"];
+
+/// The id of a name in the document's dictionary.
+fn at(name: &str) -> u32 {
+    let index = NAMES.iter().position(|candidate| *candidate == name).expect("a written name");
+    u32::try_from(index).expect("a short dictionary")
+}
+
+/// A whole file holding the synthetic scene.
+pub fn scene() -> Vec<u8> {
+    let mut file = MAGIC.to_vec();
+    file.extend_from_slice(&raw(&header()));
+    file.extend_from_slice(&raw(&document()));
+    file
+}
+
+/// The header block's body: the article and the document type.
+fn header() -> Vec<u8> {
+    let article = object(4, &[text(5, "Шкаф"), int(6, 1)]);
+    body(HEADER_NAMES, &[object(1, &[int(2, 11), article])])
+}
+
+/// The document block's body: its version, the component list, the model and the camera.
+fn document() -> Vec<u8> {
+    let component = object(
+        at("Obj"),
+        &[int(at("FastID"), COMPONENT_ID), text(at("Name"), FITTING_NAME), blob(at("TriData"), &tridata())],
+    );
+    let board = panel();
+    let instance = node(
+        3001,
+        FITTING_NAME,
+        Some([FITTING_AT[0], FITTING_AT[1], FITTING_AT[2], 0.0, 0.0, 0.0, 1.0]),
+        &[int(at("FastID"), COMPONENT_ID)],
+    );
+    let block = node(
+        1005,
+        BLOCK_NAME,
+        Some([BLOCK_AT[0], BLOCK_AT[1], BLOCK_AT[2], 0.0, 0.0, 0.0, 1.0]),
+        &[object(at("Objs"), &[board, instance])],
+    );
+    body(
+        NAMES,
+        &[object(
+            at("Document"),
+            &[
+                int(at("VersionMajor"), 25),
+                int(at("VersionMinor"), 11),
+                object(at("FurnList"), &[component]),
+                object(at("Model"), &[block]),
+                object(at("ModelParams"), &[]),
+                object(at("Camera"), &[]),
+            ],
+        )],
+    )
+}
+
+/// The board: a rectangle with one round hole, its thickness, its material and one band.
+fn panel() -> Vec<u8> {
+    let [x0, y0] = BOARD_CORNER;
+    let (x1, y1) = (x0 + BOARD_SIZE[0], y0 + BOARD_SIZE[1]);
+    let mut ring = Vec::new();
+    ring.extend_from_slice(&4u32.to_le_bytes());
+    for (start, end) in [([x0, y0], [x1, y0]), ([x1, y0], [x1, y1]), ([x1, y1], [x0, y1]), ([x0, y1], [x0, y0])] {
+        ring.push(0x10);
+        for value in [start[0], start[1], end[0], end[1]] {
+            ring.extend_from_slice(&value.to_le_bytes());
+        }
+    }
+    // A circle is a record of its own and a ring of its own: the import makes it a hole through the
+    // board, which is the one machining a Basis scene states directly.
+    let mut with_hole = Vec::new();
+    with_hole.extend_from_slice(&5u32.to_le_bytes());
+    with_hole.extend_from_slice(&ring[4..]);
+    with_hole.push(0x11);
+    for value in [x0 + 100.0, y0 + 100.0, 20.0] {
+        with_hole.extend_from_slice(&value.to_le_bytes());
+    }
+    let butt = object(
+        at("Butt"),
+        &[int(at("Elem"), 0), text(at("Mat"), "ПВХ 08/23\r1"), real(at("Thick"), 0.8), real(at("Width"), 0.0)],
+    );
+    node(
+        4002,
+        BOARD_NAME,
+        None,
+        &[
+            blob(at("Contour"), &with_hole),
+            real(at("Thick"), BOARD_THICKNESS),
+            text(at("Mat"), BOARD_MATERIAL),
+            object(at("Butts"), &[butt]),
+        ],
+    )
+}
+
+/// One `Obj` of `kind`, with its name, its placement and the fields `extra` adds.
+fn node(kind: i32, name: &str, placed: Option<[f64; 7]>, extra: &[Vec<u8>]) -> Vec<u8> {
+    let mut fields = vec![int(at("Type"), kind), text(at("Name"), name)];
+    if let Some([x, y, z, rx, ry, rz, rw]) = placed {
+        fields.push(object(
+            at("Trans"),
+            &[
+                real(at("X"), x),
+                real(at("Y"), y),
+                real(at("Z"), z),
+                real(at("Rx"), rx),
+                real(at("Ry"), ry),
+                real(at("Rz"), rz),
+                real(at("Rw"), rw),
+            ],
+        ));
+    }
+    fields.extend_from_slice(extra);
+    object(at("Obj"), &fields)
+}
+
+/// A `TriData` blob of two one-triangle parts, each with its own material and the identity matrix.
+fn tridata() -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend_from_slice(&2u32.to_le_bytes());
+    for (index, material) in PART_MATERIALS.iter().enumerate() {
+        let units: Vec<u16> = material.encode_utf16().collect();
+        out.extend_from_slice(&u32::try_from(units.len()).expect("a short material").to_le_bytes());
+        for unit in units {
+            out.extend_from_slice(&unit.to_le_bytes());
+        }
+        for row in 0..4 {
+            for column in 0..4 {
+                let value = if row == column { 1.0f64 } else { 0.0 };
+                out.extend_from_slice(&value.to_le_bytes());
+            }
+        }
+        out.push(0);
+        out.extend_from_slice(&1u32.to_le_bytes());
+        let offset = index as f32 * 10.0;
+        let mut triangle = [0.0f32; 28];
+        for (corner, point) in [[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [0.0, 10.0, 0.0]].iter().enumerate() {
+            for (axis, value) in point.iter().enumerate() {
+                if let Some(slot) = triangle.get_mut(corner.saturating_mul(3).saturating_add(axis)) {
+                    *slot = value + offset;
+                }
+            }
+        }
+        for value in triangle {
+            out.extend_from_slice(&value.to_le_bytes());
+        }
+    }
+    out
+}
+
+/// One field: a name id, a zero child count, a type and its payload.
+fn field(id: u32, kind: u8, payload: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend_from_slice(&id.to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes());
+    out.push(kind);
+    out.extend_from_slice(payload);
+    out
+}
+
+/// An object field holding `kids`.
+fn object(id: u32, kids: &[Vec<u8>]) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend_from_slice(&id.to_le_bytes());
+    out.extend_from_slice(&u32::try_from(kids.len()).expect("few children").to_le_bytes());
+    out.push(0x00);
+    for kid in kids {
+        out.extend_from_slice(kid);
+    }
+    out
+}
+
+/// A text field, which the file writes in little-endian UTF-16.
+fn text(id: u32, value: &str) -> Vec<u8> {
+    let units: Vec<u16> = value.encode_utf16().collect();
+    let mut payload = Vec::new();
+    payload.extend_from_slice(&u32::try_from(units.len()).expect("a short text").to_le_bytes());
+    for unit in units {
+        payload.extend_from_slice(&unit.to_le_bytes());
+    }
+    field(id, 0x06, &payload)
+}
+
+/// A blob field.
+fn blob(id: u32, bytes: &[u8]) -> Vec<u8> {
+    let mut payload = Vec::new();
+    payload.extend_from_slice(&u32::try_from(bytes.len()).expect("a short blob").to_le_bytes());
+    payload.extend_from_slice(bytes);
+    field(id, 0x07, &payload)
+}
+
+/// A signed thirty-two-bit integer field.
+fn int(id: u32, value: i32) -> Vec<u8> {
+    field(id, 0x04, &value.to_le_bytes())
+}
+
+/// A double field.
+fn real(id: u32, value: f64) -> Vec<u8> {
+    field(id, 0x05, &value.to_le_bytes())
+}
+
+/// A block body: the name dictionary followed by the root fields.
+fn body(names: &[&str], roots: &[Vec<u8>]) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend_from_slice(&u32::try_from(names.len()).expect("few names").to_le_bytes());
+    for name in names {
+        out.extend_from_slice(&u32::try_from(name.len()).expect("a short name").to_le_bytes());
+        out.extend_from_slice(name.as_bytes());
+    }
+    for root in roots {
+        out.extend_from_slice(root);
+    }
+    out
+}
+
+/// An uncompressed block around a body.
+fn raw(body: &[u8]) -> Vec<u8> {
+    let mut out = BLOCK.to_vec();
+    out.push(0);
+    out.extend_from_slice(body);
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_synthetic_scene_is_a_document_the_reader_frames() {
+        // The fixture is what a shell test imports, so its own gate is the import crate's reader: a
+        // container, a header that states a model and a document with a component and a model.
+        let document = import::basis::read(&scene()).expect("a frameable document");
+        assert_eq!(document.kind(), Some(import::basis::Kind::Model));
+        assert!(document.model().is_some(), "the document states a model");
+        assert!(document.furn_list().is_some(), "and the component its instance names");
+    }
+}

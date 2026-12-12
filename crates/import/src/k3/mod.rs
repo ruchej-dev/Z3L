@@ -36,12 +36,15 @@ mod text;
 pub(crate) mod topology;
 
 use crate::error::ImportError;
+use crate::plan::Plan;
+#[cfg(test)]
+use crate::plan::{Planned, PlannedKind};
 
 pub use board::Band;
 pub use body::Body;
 pub use class::{FurnType, PanelType, Recipe, class_of, unit_kind};
 pub use element::Element;
-pub use plan::{Plan, Planned, PlannedKind};
+
 pub use pool::Prototype;
 pub use pool::{Block, MeshRecord};
 pub use scene::{Banding, Counts, Kind, Node, Part, Scene};

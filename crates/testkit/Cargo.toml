@@ -9,6 +9,9 @@ license.workspace = true
 workspace = true
 
 [dependencies]
+# The shell's tests import a Basis document, and the fixture writes one in the program's own grammar
+# (I3): the crate is read for the container alone, and nothing in the product depends on this crate.
+import = { workspace = true }
 model = { workspace = true, features = ["testing"] }
 catalog = { workspace = true }
 units = { workspace = true }
