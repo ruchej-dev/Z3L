@@ -47,6 +47,15 @@ been reproduced. Taking it moves the line into `## Now` at its place in the work
 name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
+- `[~]` **P35** the developer wiki is a checked, ordered book built into HTML
+  Why: the owner reads the program's internals as a book, a newcomer needs it in Russian, and
+   the tree has only domain prose and ADRs
+  Shape: docs/wiki/<book>/ holds one Markdown file per chapter with frontmatter (order, part,
+   title, status, files, requires); cargo xtask wiki checks it and builds a static HTML book
+   into target/wiki, no JavaScript
+  Done: cargo xtask wiki check passes over both books and the developer book builds; the niche
+   chapters read end to end
+  `files: docs/wiki,xtask/src/wiki.rs`
 
 ## Bugs
 
@@ -720,15 +729,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    record with no article and a document with no matching record are each reported by name; the
    import is one undo entry; `cargo xtask ci` is green.
   `files: crates/catalog/src/import.rs,crates/catalog/src/catalogue.rs,crates/catalog/src/overlay.rs,docs/research/fr3d`
-- `[ ]` **P35** the developer wiki is a checked, ordered book built into HTML
-  Why: the owner reads the program's internals as a book, a newcomer needs it in Russian, and
-   the tree has only domain prose and ADRs
-  Shape: docs/wiki/<book>/ holds one Markdown file per chapter with frontmatter (order, part,
-   title, status, files, requires); cargo xtask wiki checks it and builds a static HTML book
-   into target/wiki, no JavaScript
-  Done: cargo xtask wiki check passes over both books and the developer book builds; the niche
-   chapters read end to end
-  `files: docs/wiki,xtask/src/wiki.rs`
 
 ## Done
 

@@ -1,6 +1,6 @@
 //! Z3L workspace tasks.
 //!
-//! Usage: `cargo xtask <layers|ui-rules|skills|plan|status|task|next|dashboard|ci|k3>`
+//! Usage: `cargo xtask <layers|ui-rules|wiki|skills|plan|status|task|next|dashboard|ci|k3>`
 //!
 //! The crate rules below are the source of truth for architectural layering.
 //! They mirror `PROJECT.md`; a new crate must be registered in both places in
@@ -26,6 +26,7 @@ mod inventory;
 mod k3;
 mod skills;
 mod ui_rules;
+mod wiki;
 
 /// Dependencies that the domain side of the workspace must never pull in.
 const UI_GPU_DEPS: &[&str] = &["egui", "eframe", "egui-wgpu", "wgpu", "winit"];
@@ -458,6 +459,12 @@ static HOST: &[PlanCommand] = &[
         run: |global, _, _| run_ui_rules(global),
     },
     PlanCommand {
+        name: "wiki",
+        usage: "wiki <check|build|index|new> …",
+        summary: "check the developer and user books, or build the developer book into target/wiki as HTML",
+        run: |global, _, args| wiki::run(global, args),
+    },
+    PlanCommand {
         name: "skills",
         usage: "skills",
         summary: "check that the skills and prompts name existing paths and commands and carry loadable frontmatter",
@@ -466,7 +473,7 @@ static HOST: &[PlanCommand] = &[
     PlanCommand {
         name: "ci",
         usage: "ci",
-        summary: "run the whole gate: fmt, clippy, tests, layers, ui-rules, plan, docs, skills",
+        summary: "run the whole gate: fmt, clippy, tests, layers, ui-rules, plan, docs, wiki, skills",
         run: |global, config, _| run_ci(global, config),
     },
     PlanCommand {
@@ -569,6 +576,7 @@ fn run_ci(global: &Global, config: &Config) -> Result<(), String> {
         }
     }
     state_contract::cli::run_docs(global, config).map_err(|message| format!("docs: FAILED: {message}"))?;
+    wiki::run(global, &["check".to_owned()])?;
     run_skills(global)?;
     println!("ci: ok");
     Ok(())

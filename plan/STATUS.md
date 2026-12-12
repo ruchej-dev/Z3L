@@ -1,6 +1,6 @@
 # Status
 
-STATE: milestone=M7 phase=T task=- state=idle base=d226d8d updated=2026-12-13
+STATE: milestone=M7 phase=T task=P35 state=doing base=d226d8d updated=2026-12-13
 STREAMS: agent=J catalog=O prototypes=Q render=Y,L import=I
 
 Read this file first; the two commands print the state and one task, `AGENTS.md` §1.1 orders a broken plan.
@@ -54,7 +54,7 @@ merge (P34, ADR 0285).
 
 ## Next
 
-Nothing is scheduled: 37 open tasks wait in `## Next`.
+P35 is next: the developer wiki is a checked, ordered book built into HTML
 
 ## Index
 
