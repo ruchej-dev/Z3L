@@ -36,7 +36,7 @@ Every icon belongs to exactly one family, and the family decides its grammar:
 | Family | Examples | Language | Weight |
 |---|---|---|---|
 | `geometry` | line, extrude, panel, hole, array | flat for 2D, volumetric for 3D (§8) | result 1.5, annotation 1.2–1.3 |
-| `view` | orbit, pan, frame all, ortho/perspective | flat, monochrome, navigation metaphor | heavy, 1.5 or solid |
+| `view` | orbit, hand, frame all, ortho/perspective | flat, monochrome, navigation metaphor | heavy, 1.5 or solid |
 | `service` | confirm, cancel, undo, save, warning | flat, monochrome chrome (§19) | heavy, 1.5–1.8 or solid |
 
 The weight column is the v2 language (§7.3): mass comes from tone and from the family ink, not from a

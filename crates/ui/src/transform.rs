@@ -185,14 +185,19 @@ impl TransformMode {
         self.hint_words().text(lang)
     }
 
-    /// The icon the mode draws on its cell, when its artwork exists.
+    /// The icon the mode draws on its cell.
     ///
-    /// The object move is the one mode with a drawing so far; the other four answer `None` and their
-    /// cell wears the key alone until U154 draws them (`assets/README.md`).
-    pub fn icon(self) -> Option<icons::Icon> {
+    /// The five are one band and one family, so every cell wears a glyph beside its key (U154): an
+    /// arrow selects and a crosshair moves, a ring with its own head turns, and the two tools the
+    /// document measures draw the body they act on beside a mark of their own — a straight arrow for
+    /// the move and a ring for the turn (`assets/README.md`).
+    pub const fn icon(self) -> icons::Icon {
         match self {
-            Self::Object => Some(icons::transform::OBJECT),
-            Self::Select | Self::Move | Self::Rotate | Self::ObjectRotate => None,
+            Self::Select => icons::transform::SELECT,
+            Self::Move => icons::transform::MOVE,
+            Self::Object => icons::transform::OBJECT,
+            Self::Rotate => icons::transform::ROTATE,
+            Self::ObjectRotate => icons::transform::OBJECT_ROTATE,
         }
     }
 
@@ -206,21 +211,22 @@ impl TransformMode {
         inventory::key_label(self.id())
     }
 
-    /// One cell of the bottom cluster's band: the mode's key, its glyph once the artwork exists.
+    /// One cell of the bottom cluster's band: the mode's glyph, its key beside it.
     ///
     /// The key is the face and the words are in the hover, which is the opposite of the header band's
     /// rule (U115) and the reason the band could leave the header at all: a key reads at any width
     /// and in either language, while five words needed 290.5 points of the 300 the narrowest window
-    /// allowed. The glyph takes the key's place when it is drawn (the object move today, all five
-    /// after U154), and the hover keeps the sentence that tells the free gesture from its measured
-    /// twin — `Move` and `Object` are the same word for two different rules (ADR 0147, U153).
+    /// allowed. The glyph stands beside the key rather than replacing it, because the key is what the
+    /// cell teaches and the drawing is what makes the band readable before a hand has learned the
+    /// five — the hover still keeps the sentence that tells the free gesture from its measured twin,
+    /// because `Move` and `Object` are the same word for two different rules (ADR 0147, U153, U154).
     ///
     /// The accessible name is that same hint, because a screen reader reading `Shift+W` names a
     /// keymap and not a gesture.
     pub fn cell(self, ui: &mut egui::Ui, on: bool, lang: Lang) -> egui::Response {
         let hint = icons::tool_hint(self.hint(lang), self.key());
         let key = self.key().unwrap_or_default();
-        let image = self.icon().and_then(|icon| icons::icon_image(ui, icon, icons::TOOL_ICON_POINT_SIZE));
+        let image = icons::icon_image(ui, self.icon(), icons::TOOL_ICON_POINT_SIZE);
         let button = match image {
             Some(image) => egui::Button::image_and_text(image, key),
             None => egui::Button::new(key),
@@ -323,6 +329,47 @@ mod tests {
                     mode.id()
                 );
             }
+        }
+    }
+
+    #[test]
+    fn every_mode_draws_its_own_glyph_beside_its_key() {
+        // U154: the five cells are one band and one value, so every cell wears a drawing and the
+        // five drawings say five different gestures. A mode that pointed at a placeholder would
+        // fall back to its key alone and leave the band half drawn, and two modes sharing a file
+        // would be two gestures wearing one meaning.
+        let mut seen = std::collections::HashSet::new();
+        for mode in TransformMode::ALL {
+            let icon = mode.icon();
+            assert!(icon.is_drawn(), "`{}` points at the placeholder `{}`", mode.id(), icon.uri());
+            assert_eq!(icon.theme(), icons::Theme::Transform, "the band draws one theme's artwork");
+            assert!(seen.insert(icon.uri()), "`{}` shares its glyph with another mode", mode.id());
+        }
+        assert_eq!(seen.len(), TransformMode::ALL.len(), "five gestures own five glyphs");
+        // The drawing reaches the cell: one raster per cell, drawn beside the key the cell prints.
+        for mode in TransformMode::ALL {
+            let ctx = egui::Context::default();
+            crate::theme::install(&ctx);
+            let output = ctx.run_ui(Default::default(), |ui| {
+                mode.cell(ui, false, Lang::En);
+            });
+            let drawn: usize = output.shapes.iter().map(|clipped| glyphs(&clipped.shape)).sum();
+            output.drop_without_applying_deltas();
+            assert_eq!(drawn, 1, "`{}` draws one glyph beside its key", mode.id());
+        }
+    }
+
+    /// The glyph rasters a frame stamped, wherever the painter nested them.
+    ///
+    /// An image reaches the painter two ways: `Painter::image` builds a mesh, and `egui`'s own
+    /// `Image` paints a rectangle whose fill is a texture, which is what `Button::image_and_text`
+    /// does. Both are one glyph, so a test counts both and reads no further.
+    fn glyphs(shape: &egui::Shape) -> usize {
+        match shape {
+            egui::Shape::Mesh(_) => 1,
+            egui::Shape::Rect(rect) if rect.brush.is_some() => 1,
+            egui::Shape::Vec(shapes) => shapes.iter().map(glyphs).sum(),
+            _ => 0,
         }
     }
 

@@ -198,7 +198,7 @@ pub enum Theme {
     Actions,
     /// The window row of the header: minimize, maximize, restore, close.
     Window,
-    /// The viewport's transform modes: the object move.
+    /// The viewport's transform modes: the five cells of the cluster's band.
     Transform,
 }
 
@@ -430,7 +430,7 @@ icons!(View, "view", View, view {
     SNAP_SPACE => "snap-space": Reference,
     SNAP_FOOT => "snap-foot": Reference,
     ORBIT => "orbit",
-    PAN => "pan",
+    HAND => "hand",
     ZOOM => "zoom",
     LAYOUT_SINGLE => "layout-single",
     LAYOUT_COLUMNS => "layout-columns",
@@ -498,10 +498,17 @@ icons!(Window, "window", View, window {
     CLOSE => "close",
 });
 
-// The viewport's transform modes. A solid and a hand's arrow: the tool takes a body and carries it
-// (`assets/icons/STYLE_GUIDE.md` §8, ADR 0167).
+// The viewport's transform modes (U154). The band is one family, so the five cells carry one ink, and
+// a cell's drawing says which gesture the key arms: an arrow selects and a crosshair moves, a ring
+// with its own head turns, and the two tools the document measures draw the body they act on beside a
+// mark of their own — a straight arrow for the move, a ring for the turn (`assets/icons/STYLE_GUIDE.md`
+// §8, ADR 0167).
 icons!(Transform, "transform", Modify, transform {
+    SELECT => "select": Modify,
+    MOVE => "move": Modify,
     OBJECT => "object": Modify,
+    ROTATE => "rotate": Modify,
+    OBJECT_ROTATE => "object-rotate": Modify,
 });
 
 /// The product wordmark, drawn by the header.
@@ -1277,7 +1284,7 @@ mod tests {
                 assert!(seen.insert(icon.uri()), "duplicate icon uri {}", icon.uri());
             }
         }
-        assert_eq!(seen.len(), 145);
+        assert_eq!(seen.len(), 149);
     }
 
     #[test]
@@ -1508,9 +1515,11 @@ mod tests {
     fn every_chrome_icon_is_drawn() {
         // U46: the header, the scene tree, the panel fold and the viewport cluster expect a glyph.
         // A zero-byte file there is a text fallback on a surface that should not have one, so the
-        // three chrome themes are complete. `primitives/cone` stays a placeholder until the cone
-        // primitive lands (`plan/debt.md`).
-        for theme in [Theme::View, Theme::Actions, Theme::Window] {
+        // four chrome themes are complete. `primitives/cone` stays a placeholder until the cone
+        // primitive lands (`plan/debt.md`). The transform band joined them with U154: its five
+        // cells are the window's mode, and a cell that fell back to its key would leave the band
+        // half drawn.
+        for theme in [Theme::View, Theme::Actions, Theme::Window, Theme::Transform] {
             for icon in theme.icons() {
                 assert!(
                     icon.is_drawn(),

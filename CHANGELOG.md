@@ -210,6 +210,11 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Changed
 
+- Pan wears a hand and the crosshair is the move tool's: the navigation cells draw the gesture a
+  maker knows them by, and the five transform cells draw their own tools — an arrow for select, the
+  crosshair for the free move, a ring with its head for the turn, and the body beside the same mark
+  for the two tools the document measures (U154).
+
 - The five transform tools — select, the free move, the object move, the free turn and the object
   turn — have moved from the header to the bottom bar over the scene, beside the axes switch that
   decides which frame the handles follow. Each cell now wears the key that arms it instead of its

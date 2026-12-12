@@ -82,6 +82,35 @@ The mass is what changed. Before U28 the same set was pure outline: 8.4–36.1 %
 modelled objects drawn as wireframe while the neighbour set drew them as filled volumes with a grey
 passive face. Detail did not make the difference at 16 px; tone did.
 
+### 2.1 Re-measured 2026-12-12 (U154)
+
+The set has no placeholder left: all 149 files carry a drawing, so the audit is taken over the whole
+set rather than over the 20 that had ink in November. Measured by the test itself — the same 64 px
+raster and the same alpha-weighted rule (`every_drawn_icon_holds_its_footprint_and_coverage`) — the
+bands are:
+
+- ink box: 2.25..21.75 at the widest (`contour/line`, `contour/polyline`, `contour/rectangle`,
+  `contour/measure`, `view/frame-all`), so the footprint is used to its edge and never past it;
+- coverage: 10.0 % (`view/snap-edge`, on the floor of the band) to 38.7 % (`view/hand`), with the
+  mass of the set between 20 and 35 %.
+
+The table in §2 is the U28 measurement and stays as the record of that change, not as the current
+state. The files U154 drew and moved, measured the same way:
+
+| icon | ink box (grid units) | coverage |
+|---|---|---|
+| `view/hand` | 3.00..21.38 × 2.62..21.38 | 38.7 % |
+| `transform/select` | 6.00..19.88 × 3.00..20.62 | 20.1 % |
+| `transform/move` | 3.38..20.62 × 3.38..20.62 | 14.7 % |
+| `transform/rotate` | 4.88..19.12 × 5.62..19.12 | 10.8 % |
+| `transform/object-rotate` | 2.62..21.75 × 4.88..19.12 | 24.5 % |
+
+`transform/move` is the crosshair `view/pan` used to wear, moved into the transform family and
+recoloured to that family's ink; `view/hand` is the pan's new drawing. The hand sits at the top of
+the coverage band because a hand is a silhouette with four fingers: the notches are 1.7 units wide,
+which is what still separates them from the palm at 22 pt, and a wider spread of fingers would need
+more than the 24-unit grid allows beside the thumb.
+
 ## 3. Three defects
 
 - **D1 — the theme never reaches the icon.** See §1. **Fixed by U27**: the UI rasterises the master,

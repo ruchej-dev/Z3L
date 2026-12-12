@@ -60,10 +60,13 @@ impl NavigationMode {
     }
 
     /// The icon asset that names the gesture once it is drawn.
+    ///
+    /// The pan wears the hand and the orbit the sphere, because a crosshair means *move* in every
+    /// editor and the move tool now wears it (U154).
     pub(crate) const fn icon(self) -> icons::Icon {
         match self {
             Self::Orbit => icons::view::ORBIT,
-            Self::Pan => icons::view::PAN,
+            Self::Pan => icons::view::HAND,
             Self::Zoom => icons::view::ZOOM,
         }
     }
@@ -773,6 +776,13 @@ mod tests {
                 egui::Shape::Mesh(mesh) if rect.contains(mesh.calc_bounds().center()) => {
                     out.push(mesh.texture_id);
                 }
+                // `egui`'s own `Image` paints a textured rectangle rather than a mesh, so a glyph a
+                // widget drew through `Button::image_and_text` is found here too.
+                egui::Shape::Rect(shape) if rect.contains(shape.rect.center()) => {
+                    if let Some(brush) = &shape.brush {
+                        out.push(brush.fill_texture_id);
+                    }
+                }
                 egui::Shape::Vec(shapes) => {
                     for shape in shapes {
                         walk(shape, rect, out);
@@ -983,6 +993,51 @@ mod tests {
             }
         }
         assert_eq!(asked, Some(ClusterAction::SetMode(last)), "a cell asks the shell for the mode it names");
+    }
+
+    #[test]
+    fn the_move_cell_wears_the_crosshair_and_a_press_asks_for_the_move() {
+        // U154: the crosshair the pan gesture wore is the move tool's now, and the cell publishes
+        // the same hint it did before the drawing changed. The press is read through the label,
+        // because that is what a person and a screen reader both find the cell by.
+        let ctx = egui::Context::default();
+        ui::theme::install(&ctx);
+        ui::set_language(&ctx, text::Lang::En);
+        ctx.global_style_mut(|style| style.animation_time = 0.0);
+        ctx.enable_accesskit();
+        let view = cluster_view(LayoutKind::Single);
+        let mut state = ViewCluster::default();
+        settle(&ctx, &mut state, view);
+
+        let (_, output) = frame(&ctx, &mut state, view, Vec::new());
+        let hint = mode_hint(TransformMode::Move, text::Lang::En);
+        let cell = buttons(&output)
+            .into_iter()
+            .find(|(label, _)| *label == hint)
+            .map(|(_, rect)| rect)
+            .expect("the band draws the move cell under its own hint");
+        assert_eq!(images_in(&output, cell).len(), 1, "the move cell draws its glyph beside the key");
+        output.drop_without_applying_deltas();
+
+        let target = cell.center();
+        let mut asked = None;
+        for events in [
+            vec![egui::Event::PointerMoved(target)],
+            vec![pointer(target, true)],
+            vec![pointer(target, false)],
+            Vec::new(),
+        ] {
+            let (action, output) = frame(&ctx, &mut state, view, events);
+            output.drop_without_applying_deltas();
+            if let Some(action) = action {
+                asked = Some(action);
+            }
+        }
+        assert_eq!(
+            asked,
+            Some(ClusterAction::SetMode(TransformMode::Move)),
+            "the cell wearing the crosshair asks the window for the move"
+        );
     }
 
     #[test]
