@@ -1,53 +1,38 @@
-//! What an authored drilling looks like: the axis it runs along and a cylinder for each bore.
+//! The two places a drilling's picture is answered: the frame draws it, and the shell picks it.
 //!
 //! A drilling draws no body of its own — the hole is derived and never stored (ADR 0150, ADR 0272) —
-//! so the viewport has to say where the bore is. It says it the way the prior art shows one: the
-//! segment's axis as a line from its position point, and each bore as a cylinder of its own diameter
-//! and its own length, so a through bore is as long as the board it crosses and a blind one as deep as
-//! the number on the card. The picture is drawn over the model and not inside it: a bore is inside the
-//! material by definition, so a picture the board could hide would show nothing.
+//! so the viewport says where the line is. The **frame** says it (`scene_build::collect_drilling`):
+//! the segment's axis and a wire cylinder per bore are chains of the frame's own depth-tested line
+//! pass, built once per rebuild and drawn in one call for the whole scene. That is what makes eight
+//! hundred imported lines cost a buffer and not forty thousand screen-space shapes, and what keeps a
+//! bore inside a board hidden by the board instead of painted over it (I4, measured 2026-12-12).
 //!
-//! A panel's **fastener row** is pictured the same way (U134): its record's rule places the fasteners
-//! along the end and its model's line is the bore, so a confirmat draws the same cylinders a line a
-//! person drilled does. The fastener's body is not drawn: a bought part is pictured where it stands
-//! by the scene, and the bore is what the shop machines.
+//! The shell is left with two jobs. **Picking**: a line lies inside the material, so a ray answers the
+//! board; the line's own projected segment is the target instead, and [`pick`] measures the hand
+//! against it (U131). **The armed drill's ghost**: while a maker places a line, [`ring`] and
+//! [`outline`] draw the cylinder the card is about to commit, which is a handful of strokes and not a
+//! scene of them.
 //!
-//! The shapes are the derivation's own answer — [`engine::drilled_holes`], the same walk the panels'
-//! holes and the inspector's list come from — and they are built when the frame is rebuilt, not on
-//! every frame: painting projects and strokes, and reads no document.
+//! A panel's **fastener row** is pictured the same way the frame pictures a line (U134): its record's
+//! rule places the fasteners along the end, its model's line is the bore, and the frame draws it.
 //!
-//! Changes when: how a drilling is drawn changes, or the frame stops carrying the shapes.
+//! Changes when: how a drilling is drawn, picked or ghosted changes.
 
-use eframe::egui::{Painter, Rect, Stroke, Ui};
-use engine::{DrilledHole, Session};
+use eframe::egui::{Painter, Rect, Stroke};
+use engine::Session;
 use geom::DVec3;
 use scene::Camera;
-use ui::{ViewFlags, theme};
+use ui::ViewFlags;
 
 use crate::gizmo_math::screen_point;
 
-/// How many points a bore's ring is drawn with.
+/// How many points a ring is drawn with while a drill is armed, or a bore's ghost is stroked.
 pub(crate) const RING_SEGMENTS: usize = 32;
 
-/// How many walls of the drawing cylinder carry a line, so the two rings read as one body.
-const WALLS: usize = 4;
-
-/// The length of the axis line of a segment that crosses no panel, in millimetres.
+/// One drilling line as the shell picks it, in world millimetres.
 ///
-/// A segment that drills nothing still says where it points: the line is a short stub whose length is
-/// a picture's business and never a number the document stores.
-const AXIS_STUB_MM: f64 = 40.0;
-
-/// Radius of the dot at the position point, in points.
-const MOUTH_RADIUS: f32 = 2.5;
-
-/// How much of the accent a bore's rings are filled with, so the two read as one body.
-///
-/// The bore is drawn over the model and not inside it — a hole is inside the material by definition —
-/// so the fill says "this is a bore" without hiding the board under it.
-const BORE_FILL_ALPHA: u8 = 96;
-
-/// One drilling of the document as the viewport draws it, in world millimetres.
+/// The frame carries the picture; this is the cheap list the pointer is measured against, built with
+/// the frame and holding no derivation.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct DrillingShape {
     /// The node the picture belongs to, which a click on the line selects.
@@ -56,10 +41,6 @@ pub(crate) struct DrillingShape {
     pub(crate) placement: model::Placement,
     /// How long the line is drawn: the segment's own length.
     pub(crate) length_mm: f64,
-    /// Whether the machining is applied: off draws the line and no cylinder.
-    pub(crate) drilled: bool,
-    /// The bores the axis really drills, in the order it crosses the panels.
-    pub(crate) bores: Vec<BoreShape>,
 }
 
 impl DrillingShape {
@@ -73,72 +54,20 @@ impl DrillingShape {
         self.placement.rotation() * DVec3::Z
     }
 
-    /// The same shape under a drag preview, so the cylinders follow the line while it moves.
-    ///
-    /// The picture is the document's own until the drop commits it; a preview is one rigid transform
-    /// applied to the line, so the cylinders move with it and the derivation settles on the next
-    /// rebuild (U131).
-    fn previewed(&self, preview: crate::gizmo_math::Preview<'_>) -> Option<Self> {
-        Some(Self { placement: preview.moved_world(self.placement)?, ..self.clone() })
-    }
-
-    /// The world point the axis line ends at: the farthest bore's end, or the line's own length.
+    /// The world point the axis line ends at: the segment's own length.
     fn axis_end(&self) -> DVec3 {
-        let reach = self
-            .bores
-            .iter()
-            .map(|bore| bore.start_mm + bore.length_mm)
-            .fold(self.length_mm, f64::max)
-            .max(AXIS_STUB_MM);
-        self.origin() + self.axis() * reach
+        self.origin() + self.axis() * self.length_mm
     }
 }
 
-/// One bore of a drilling, as the viewport draws it.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct BoreShape {
-    /// How far from the start the material begins, measured along the bore's own direction.
-    pub(crate) start_mm: f64,
-    /// Whether the bore runs forward along the line: the main one does, the response backwards.
-    pub(crate) forward: bool,
-    /// How far the bore travels in the material.
-    pub(crate) length_mm: f64,
-    /// The bore's diameter.
-    pub(crate) diameter_mm: f64,
-}
-
-impl BoreShape {
-    /// The cylinder of one derived hole, in the millimetres the frame works in.
-    fn of(hole: &DrilledHole) -> Self {
-        Self {
-            start_mm: hole.start_mm(),
-            forward: hole.is_forward(),
-            length_mm: hole.depth().millimetres_f64(),
-            diameter_mm: hole.diameter().millimetres_f64(),
-        }
-    }
-
-    /// The bore's radius.
-    fn radius(self) -> f64 {
-        self.diameter_mm / 2.0
-    }
-
-    /// Whether the bore is a body the viewport can draw at all.
-    fn is_drawable(self) -> bool {
-        self.radius().is_finite() && self.radius() > 0.0 && self.length_mm.is_finite() && self.length_mm > 0.0
-    }
-}
-
-/// Every authored drilling of the session's document, in the world, ready to paint.
+/// Every drilling of the session's document, in the world, ready to pick.
 ///
-/// Only the segments whose machining is applied are pictured: a line a maker removed exists as its
-/// own segment and draws no cylinder, which is the state K3's «Удалить сверловку» leaves. A segment
-/// whose axis crosses no panel keeps its line and draws no cylinder either — the document refused
-/// nothing there, the panels simply moved. A segment a person hid draws nothing at all: its picture is
-/// the segment's, and the frame hides what the tree hides.
+/// Only the frame's rule is applied: a segment a person hid is not picked, exactly as it is not
+/// drawn. Nothing is derived here — the list is one walk of the tree, so a kitchen of hundreds of
+/// lines costs a walk and not a per-line derivation (which was 4.4 s before I4's fix).
 pub(crate) fn shapes_of(session: &Session, flags: &ViewFlags) -> Vec<DrillingShape> {
     let project = session.project();
-    let shapes: Vec<DrillingShape> = project
+    project
         .drillings()
         .into_iter()
         .filter(|at| !flags.hides(project, at.id()))
@@ -150,20 +79,9 @@ pub(crate) fn shapes_of(session: &Session, flags: &ViewFlags) -> Vec<DrillingSha
                 // container, and a line below a moved product has to stand where the product puts it.
                 placement: project.world_placement(at.id())?,
                 length_mm: line.length().millimetres_f64(),
-                drilled: line.drilled(),
-                bores: if line.drilled() {
-                    engine::drilled_holes(project, session.catalogue(), at.id())
-                        .iter()
-                        .map(BoreShape::of)
-                        .filter(|bore| bore.is_drawable())
-                        .collect()
-                } else {
-                    Vec::new()
-                },
             })
         })
-        .collect();
-    shapes
+        .collect()
 }
 
 /// The node an overlay line under `pointer` names, when the hand is on one.
@@ -193,99 +111,6 @@ pub(crate) fn pick(
         }
     }
     best.map(|(_, id)| id)
-}
-
-/// The shapes under a live drag: the dragged lines' frames moved, every other picture unchanged.
-///
-/// A drag writes nothing, so the document's shapes are where the line was; the preview is one rigid
-/// transform applied to the moved nodes, and `moving` names the lines under them, so the cylinders of
-/// a dragged line follow it at once while a dragged board leaves every other line where it stands
-/// (U131).
-pub(crate) fn previewed(
-    shapes: &[DrillingShape],
-    preview: Option<crate::gizmo_math::Preview<'_>>,
-    moving: &[model::Id],
-) -> Vec<DrillingShape> {
-    let Some(preview) = preview else {
-        return shapes.to_vec();
-    };
-    shapes
-        .iter()
-        .map(|shape| {
-            if !moving.contains(&shape.id) {
-                return shape.clone();
-            }
-            shape.previewed(preview).unwrap_or_else(|| shape.clone())
-        })
-        .collect()
-}
-
-/// Paints every drilling of the frame: its line, its position point and, when the machining is
-/// applied, a cylinder per bore.
-pub(crate) fn paint(ui: &Ui, rect: Rect, camera: Camera, shapes: &[DrillingShape]) {
-    if shapes.is_empty() {
-        return;
-    }
-    let painter = ui.painter().with_clip_rect(rect);
-    let ink = theme::accent(ui);
-    let ghost = theme::text_dim(ui);
-    for shape in shapes {
-        if let (Some(from), Some(to)) =
-            (screen_point(camera, rect, shape.origin()), screen_point(camera, rect, shape.axis_end()))
-        {
-            painter.line_segment([from, to], Stroke::new(1.0, ghost));
-        }
-        if let Some(at) = screen_point(camera, rect, shape.origin()) {
-            painter.circle_filled(at, MOUTH_RADIUS, ink);
-        }
-        for bore in &shape.bores {
-            // The main bore runs forward along the line and the response backwards from the same
-            // start, so the direction is the bore's own (U131).
-            let direction = if bore.forward { shape.axis() } else { -shape.axis() };
-            let start = shape.origin() + direction * bore.start_mm;
-            let end = start + direction * bore.length_mm;
-            let (Some(entry), Some(exit)) =
-                (ring(start, direction, bore.radius()), ring(end, direction, bore.radius()))
-            else {
-                continue;
-            };
-            let stroke = Stroke::new(1.4, ink);
-            let fill = ink.gamma_multiply(f32::from(BORE_FILL_ALPHA) / 255.0);
-            // The body is the strip between the two rings and a disc at each end, so the bore reads as
-            // one cylinder and not as two hoops: the picture the prior art draws of a hole.
-            let screen: Vec<(Option<eframe::egui::Pos2>, Option<eframe::egui::Pos2>)> = entry
-                .iter()
-                .zip(&exit)
-                .map(|(near, far)| (screen_point(camera, rect, *near), screen_point(camera, rect, *far)))
-                .collect();
-            for index in 0..screen.len() {
-                let (Some(from), Some(to)) = screen.get(index).copied().unwrap_or_default() else {
-                    continue;
-                };
-                let (Some(next), Some(next_far)) = screen.get((index + 1) % screen.len()).copied().unwrap_or_default()
-                else {
-                    continue;
-                };
-                painter.add(eframe::egui::Shape::convex_polygon(vec![from, next, next_far, to], fill, Stroke::NONE));
-            }
-            for end_ring in [&entry, &exit] {
-                let points: Vec<eframe::egui::Pos2> =
-                    end_ring.iter().filter_map(|point| screen_point(camera, rect, *point)).collect();
-                if points.len() >= 3 {
-                    painter.add(eframe::egui::Shape::convex_polygon(points, fill, stroke));
-                }
-            }
-            for index in (0..entry.len()).step_by(entry.len() / WALLS) {
-                let (Some(from), Some(to)) = (
-                    entry.get(index).and_then(|point| screen_point(camera, rect, *point)),
-                    exit.get(index).and_then(|point| screen_point(camera, rect, *point)),
-                ) else {
-                    continue;
-                };
-                painter.line_segment([from, to], stroke);
-            }
-        }
-    }
 }
 
 /// A circle of `radius` around `centre`, set square on `axis`, in world millimetres.
@@ -355,44 +180,6 @@ mod tests {
     }
 
     #[test]
-    fn the_painter_strokes_the_axis_and_a_cylinder_of_rings_and_walls_for_each_bore() {
-        // The picture of a drilling is one axis line, the dot at the position point and, per bore, two
-        // rings and four walls — the shape a person reads as the cylinder the prior art draws.
-        let origin = DVec3::new(0.0, 0.0, 18.0);
-        let shapes = [DrillingShape {
-            id: model::Id::new(9).expect("id"),
-            placement: model::Placement::new(origin, geom::DQuat::from_rotation_x(std::f64::consts::PI))
-                .expect("a line"),
-            length_mm: 18.0,
-            drilled: true,
-            bores: vec![BoreShape { start_mm: 0.0, forward: true, length_mm: 18.0, diameter_mm: 5.0 }],
-        }];
-        let ctx = eframe::egui::Context::default();
-        let mut ink = eframe::egui::Color32::TRANSPARENT;
-        let output = ctx.run_ui(eframe::egui::RawInput { screen_rect: Some(viewport()), ..Default::default() }, |ui| {
-            ink = theme::accent(ui);
-            paint(ui, viewport(), camera(), &shapes);
-        });
-        let strokes: Vec<eframe::egui::Stroke> = output
-            .shapes
-            .iter()
-            .filter_map(|clipped| match &clipped.shape {
-                eframe::egui::Shape::LineSegment { stroke, .. } => Some(*stroke),
-                _ => None,
-            })
-            .collect();
-        let dots =
-            output.shapes.iter().filter(|clipped| matches!(clipped.shape, eframe::egui::Shape::Circle(_))).count();
-        let bodies =
-            output.shapes.iter().filter(|clipped| matches!(&clipped.shape, eframe::egui::Shape::Path(_))).count();
-        output.drop_without_applying_deltas();
-        assert_eq!(dots, 1, "one dot at the position point");
-        assert_eq!(strokes.len(), 1 + WALLS, "the axis and the four walls of one bore");
-        assert_eq!(bodies, 2 + RING_SEGMENTS, "a disc at each end and one quad per segment of the body");
-        assert!(strokes.iter().any(|stroke| stroke.color == ink), "the bore takes the accent ink");
-    }
-
-    #[test]
     fn a_click_on_the_line_picks_it_though_the_board_hides_it() {
         // A drilling's line lies inside the material, so a ray pick answers the board: the overlay's
         // own hit test is what lets a maker select the line and move it (U131).
@@ -404,8 +191,6 @@ mod tests {
             placement: model::Placement::new(origin, geom::DQuat::from_rotation_x(std::f64::consts::PI))
                 .expect("a line"),
             length_mm: 30.0,
-            drilled: true,
-            bores: Vec::new(),
         };
         let on_the_line = screen_point(camera, rect, origin + DVec3::NEG_Z * 12.0).expect("on screen");
         assert_eq!(
@@ -418,26 +203,13 @@ mod tests {
     }
 
     #[test]
-    fn the_axis_line_reaches_the_farthest_bore_and_stands_as_a_stub_without_one() {
+    fn the_axis_line_reaches_the_segment_the_document_stores() {
         let origin = DVec3::new(10.0, 20.0, 30.0);
-        let bare = DrillingShape {
-            id: model::Id::new(9).expect("id"),
-            placement: model::Placement::new(origin, geom::DQuat::IDENTITY).expect("a line"),
-            length_mm: 0.0,
-            drilled: true,
-            bores: Vec::new(),
-        };
-        assert!(bare.axis_end().abs_diff_eq(origin + DVec3::Z * AXIS_STUB_MM, 1.0e-9));
-        let drilled = DrillingShape {
+        let shape = DrillingShape {
             id: model::Id::new(9).expect("id"),
             placement: model::Placement::new(origin, geom::DQuat::IDENTITY).expect("a line"),
             length_mm: 52.0,
-            drilled: true,
-            bores: vec![
-                BoreShape { start_mm: 5.0, forward: true, length_mm: 10.0, diameter_mm: 7.0 },
-                BoreShape { start_mm: 22.0, forward: false, length_mm: 30.0, diameter_mm: 5.0 },
-            ],
         };
-        assert!(drilled.axis_end().abs_diff_eq(origin + DVec3::Z * 52.0, 1.0e-9), "the line covers both bores");
+        assert!(shape.axis_end().abs_diff_eq(origin + DVec3::Z * 52.0, 1.0e-9), "the line is the segment's own");
     }
 }

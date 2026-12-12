@@ -141,6 +141,31 @@ tree's retaining of the selection and its rows (2.9 ms), the ribbon's `line_sele
 the overlay's paint (1.3 ms). The index costs one `HashMap` entry per node — about 300 KB on this
 scene — and it travels with an undo snapshot.
 
+### 1.3 A drilling's picture
+
+Dev profile, headless, 2026-12-12, the owner's own Basis kitchen (788 imported drilling lines, 1 251
+nodes, 83 panels); the offscreen frame path of `app/src/ui_shots.rs` for the picture and
+`a_kitchens_drilling_picture_costs_the_lines_and_not_a_frame` (`app/src/document.rs`) for the picture's
+build. The file is the owner's, so the probe runs only when the gitignored
+`local/basis/b3d/Моя кухня v3.b3d` is checked out; without it the probe prints a sentence and returns.
+
+| | painted per frame | in the frame |
+|---|---|---|
+| a frame, no drilling picture | 1.4 ms | — |
+| a frame, 788 lines painted in `egui` | **43.9 ms** | — |
+| a frame now | **3.3 ms** | — |
+| the picture's own build, per rebuild | **4.4 s** | **0.5 ms** |
+| `egui` shapes of the picture, per frame | **31 444** | 0 |
+| chains the frame carries | — | 5 516 (26 792 points, one draw call) |
+| GPU, the whole window | 17.7 ms | 12.9 ms |
+
+The defect was that the picture was screen-space paint: an axis and, per bore, two 32-point rings, a
+translucent body and four walls, rebuilt on every rebuild by a per-line derivation that walked every
+line for every panel. The frame now carries the axis and a wire cylinder per bore as chains of the
+batched, depth-tested line pass (ADR 0290), so the cost of a picture follows the line count's
+coordinates and not the frame's, and a bore inside a board is hidden by the board instead of being
+painted over it.
+
 ## 2. Memory layout and alignment
 
 ### 2.1 The four mechanisms, and what each is good for

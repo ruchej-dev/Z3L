@@ -10348,26 +10348,38 @@ fn a_refused_drilling_commit_keeps_the_mouth_and_re_opens_the_axis() {
 }
 
 #[test]
-fn a_drilling_of_the_scene_draws_a_cylinder_for_each_bore_the_derivation_answers() {
-    // A drilling draws no body (ADR 0272), so the viewport paints it: the shell builds the shapes with
-    // the frame and the painter strokes an axis and one cylinder per bore. This is the frame's half of
-    // that promise — the shapes are the derivation's own, not the card's numbers.
+fn a_drilling_is_drawn_as_one_depth_tested_axis_and_a_wire_cylinder_per_bore() {
+    // A drilling draws no body (ADR 0272), so the frame draws its picture: the segment's axis and, per
+    // bore, a wire cylinder of two rings and four walls. They are chains of the frame's batched line
+    // pass, which the GPU depth-tests, so a bore inside a board is hidden by the board and a kitchen
+    // of hundreds of lines costs one draw call. Screen-space polygons built per frame were 31 444
+    // shapes and a scribble of half-transparent hoops over the boards (I4, measured 2026-12-12).
     let session = crate::scene_build::confirmat_session();
     let mut harness = Harness::with_session("drilled-scene", session);
     harness.settle();
-    let shapes = harness.app.tabs.active().drilling_shapes.clone();
-    assert_eq!(shapes.len(), 1, "one shape per segment of the scene");
+    let project = harness.app.tabs.active().session.project();
+    let line = project.drillings().first().map(|at| at.id()).expect("a segment");
+    let length = project.drilling(line).expect("the line").length().millimetres_f64();
+    let frame = harness.app.tabs.active().frame();
+    let chains: Vec<&scene::Polyline> = frame.polylines().iter().filter(|polyline| polyline.id == line).collect();
+    // The axis, then two bores of two rings and four walls each.
+    assert_eq!(chains.len(), 1 + 2 * 6, "the axis and one wire cylinder per bore");
+    let axis = chains.first().expect("the axis chain");
+    assert_eq!(axis.points.len(), 2, "the axis is the segment's own ends");
     let mm = testkit::millimetres;
-    let confirmat = shapes.first().expect("the segment");
-    assert_eq!(confirmat.bores.len(), 2, "a line through two boards draws two cylinders");
-    let main = confirmat.bores.first().copied().expect("the main bore");
-    assert_eq!(main.diameter_mm, mm(5).millimetres_f64(), "the main bore runs forward into the post's end");
-    assert!((main.start_mm).abs() < 1e-6, "from the start of the line: {}", main.start_mm);
-    assert_eq!(main.length_mm, mm(30).millimetres_f64(), "and is as deep as the card says");
-    let response = confirmat.bores.get(1).copied().expect("the response bore");
-    assert_eq!(response.diameter_mm, mm(7).millimetres_f64(), "the response bore runs backwards into the board");
-    assert!((response.start_mm).abs() < 1e-6, "from the same start, the other way: {}", response.start_mm);
-    assert_eq!(response.length_mm, mm(14).millimetres_f64(), "and is as deep as the card says");
+    let start = project.world_placement(line).expect("a world frame").translation();
+    let end = axis.world_transform.transform_point3(axis.points[1]);
+    let drawn = (end - start).length();
+    assert!(
+        (drawn - length).abs() < 1.0e-9,
+        "the axis is the line the document stores and not stretched to a board it reaches: {drawn}"
+    );
+    let ring = chains.get(1).expect("the main bore's mouth ring");
+    assert_eq!(ring.points.len(), crate::scene_build::BORE_RING_STEPS, "a bore ring is drawn as a circle");
+    for point in ring.points.iter() {
+        let radius = ring.world_transform.transform_point3(*point).distance(start);
+        assert!((radius - mm(5).millimetres_f64() / 2.0).abs() < 1.0e-6, "the ring is the bore's radius: {radius}");
+    }
 }
 
 #[test]
