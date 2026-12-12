@@ -14,9 +14,13 @@ file's bytes and sha256). A script here takes any sample as an argument.
 
 | File | What it is |
 |---|---|
+| `LIBRARY_SET.ru.md` | a downloaded set measured: its three parts, the XML nomenclature base, the `.config` numbering, the scene's panels and blocks, and the four document types in one container |
 | `DOCUMENT_TYPES.ru.md` | the document types and extensions the program lists, and which of them an import reads |
 | `UNITS.ru.md` | millimetres, four decimal places and the movable origin: the two numbers finer than our units, and why the frame is state |
 | `../fr3d/` | the `.fr3d` research done under H2: the reader script, the sample's tree and summary |
+
+The sets themselves are in `local/basis/sets/` and their inventory with hashes is
+`local/basis/SETS.txt`; the video tours and the H2 export artifacts are not copied.
 
 Two warnings for whoever reads them:
 

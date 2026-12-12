@@ -51,6 +51,88 @@ workshop wants is our catalogue package (ADR 0148), which already holds records,
 their files. Whether a **project** file is in scope is still open: it carries no geometry, only the
 composition of an order and the paths to its products.
 
+## One container, four document types
+
+Every hardware fragment, hardware document and product model the owner's libraries hold — 4 037
+`.fr3d`, 2 774 `.f3d` and 2 `.b3d` — begins with the same eight bytes: `BZ85` followed by the block
+marker `01 00 00 ff`. The type of document is stated **inside** it: `Header.Article.FileType` is
+`1` for a model, `2` for hardware and `3` for a fragment, measured across all three families. An
+extension is a file manager's hint, so a reader takes the field and never the name.
+
+The parametric descriptor `.config` is the same block without the `BZ85` magic: the file starts at
+the block marker, uncompressed, one block. The name dictionary of a header holds 15 to 25 names and
+the document block holds 83 to 107, so a reader walks the dictionary and never the field numbers.
+
+The libraries carry three version families — a header version 12 with a document 10.12 (nearly
+all fragments and hardware documents), a header 15 with a document 23.15, and a scene's header 11
+with a document 25.11 — and no rule may be keyed to any of them: the reader frames what it is
+handed, the way task K26 forced for the `.k3` files.
+
+## A downloaded library set
+
+A workshop installs hardware by downloading a set and copying it into the program, so a set is a
+thing with a shape. The owner supplied four of them (2026-12-12, 6 825 files, 149 MB, kept in the
+gitignored `local/basis/sets/`), and every one holds three parts:
+
+- **a folder tree of models** under the program's `Фрагменты` section, whose directories *are* the
+  catalogue a shop browses — `петли SALICE/ПЕТЛИ`, `[ уст. площадки ]/крестовая/SERIES 200`,
+  `[схемы наложения]/петля накладная`;
+- **a nomenclature base in XML**, imported through `Файл → Импорт номенклатуры из XML`;
+- **a parametric descriptor `.config`**, imported through `Выбор фурнитуры, фрагментов и схем →
+  Импорт` — only the SALICE hinge set carries one.
+
+The sets also ship a video tour and, once, an imported STEP geometry (`.C3D`); neither is part of
+the format a reader needs.
+
+## The nomenclature base in XML
+
+UTF-8 with a byte-order mark, one root `Database > Materials > Material*`. A record carries
+`Article`, `Name`, `Group_Name`, `Unit_Measure`, `Price`, `Coef`, `Length`, `Width`, `Thickness`,
+`Sign`, `Overhang`, `Color`, `Texture`, `Class` and a longer tail of optional fields (`IsTape`,
+`Weight`, `Comment`, `NoAvailable`, `Color_RGB`, `Color_HEX`, `Alt_Price`, `Type_Group_Material`
+and so on). The five sets' bases hold 3 095, 543, 71, 79, 28, 81 and 30 records.
+
+Two things matter. `Group_Name` is a **slash-separated catalogue path** (`МДМ/05
+Петли/SALICE/площадки/крестовые/стандарт под саморез`), which is the tree a shop buys from. And
+the base states no path to a model: a record and a model are joined by the article **inside** the
+document — `Header.Article.Code` and each `Document.FurnList` element's `Name` as `'name\rarticle'`
+— never by the file name, which carries `(article) name` in only 98 of 6 811 files. 274 of the 274
+sampled hardware documents with a `Code` matched a record in the Grass base.
+
+## The parametric descriptor
+
+`Fasteners > Group* > {Class, Name, Fastener*}`, and one `Fastener` is a named fitting with its
+numbers:
+
+```
+D H Y   A1 A2   D1 D2 D3   H1 H2 H3   X1 X2 X3   Y1
+Name      'SILENTIA+ петля с довод накл (90/110) +пл-ка H4 евровинт'
+Elements  'the hinge\rC7A6AE9\x0bthe mounting plate\rC…'
+Path      'Петли SALICE'    Class 4    Color 536870911
+```
+
+The numbers are mounting spacings, not geometry: `D 35` is a hinge cup's diameter, `H 13.5` its
+depth, `Y 21.5` its setback, `A1 48` the cup's hole spacing, `A2 32` the 32 mm system of the
+mounting plate. `Elements` names the parts the fitting is assembled from, each as its display name,
+`\r`, its article, the parts separated by `0x0b`. This is the meta-information that turns a mesh
+into a fitting a shop can place, bore and price.
+
+## What a product model states
+
+Measured on two scenes. `Model > Obj*`, and an object says what it is by `Type`:
+
+- **`4002` — a panel**: `Trans` in millimetres with a quaternion, `Mat` as `'name\rarticle'`,
+  `Thick`, `TexDir`/`TexAngle`, `Contour` — the outline in the panel's own plane — and
+  `Butts > Butt { Mat, Thick, Elem, Sign, Overhung, Allowance, Clip }`, one banding per edge,
+  `Elem` naming the edge by its number.
+- **`1001` — «Габаритная рамка»**, the bounding frame H2 could only see as a number.
+- **`1005` — a block**: a placed group with its own `Objs` and a `JointLength`, which is how a
+  parametric fitting sits in a product.
+
+The panel's `Contour` uses the same records H2 measured — `u32 count`, then `count × (u8 type +
+4 × f64)`, 33 bytes each — but **without** the trailing `count × u32` array the rail carried, so
+the blob has two forms and the tail is not to be assumed.
+
 ## Units, precision and the frame
 
 The program measures lengths in millimetres by default and angles in degrees with fractions, and it
@@ -72,10 +154,15 @@ Two consequences for a reader, both of which have to be decided once rather than
 
 ## What a reader may rely on today
 
-Only the container, the field tree, the triangle meshes, the contour and the placements of one
-`.fr3d` sample, as recorded in `../fr3d-file.md`. Everything above the table — the types, the units,
-the four decimal places and the movable origin — is the program's statement, not a measurement: no
-sample of `.b3d` or `.f3d` has been read yet, and neither has a project file.
+One container for four document types and the type stated inside it; the field tree, the triangle
+meshes, the placements and the contour of a fragment; the panel, its banding and the block of a
+product model; the nomenclature base's grammar and the article that joins it to a document; the
+parametric descriptor's tree and the meaning of its number set. Every one of those is measured on
+the owner's libraries, and the research that measured it is in `docs/research/basis/`.
+
+Everything above the table of types — the units, the four decimal places, the movable origin — is
+the program's statement rather than a measurement, and a `.ldw`, `.frw`, `.bln` or project file has
+never been opened.
 
 ## What is not known
 
@@ -87,8 +174,18 @@ sample of `.b3d` or `.f3d` has been read yet, and neither has a project file.
 - Which axis is up. The reference says a right-handed Cartesian frame and nothing about the axes;
   the one measured sample fits a Z-up reading, which is one file, not the program's statement.
 - Whether `f3d` states its holes in the container, the tree and the payload the `.fr3d` sample
-  showed, or in a structure of its own.
-- Where a fragment's base point is stored: no separate field was found in the measured sample, and
-  the root of its object tree is an object, not a point.
-- How a set of library documents is laid out on disk when a workshop downloads one, if a document
-  library is not read: which files a set holds and what orders them.
+  showed, or in a structure of its own. What a fragment and a scene are has been read; what a
+  hardware document carries beyond its thumbnail, its article and its model has not.
+- How the descriptor's numbers become bores and coordinates: the table of spacings is known, its
+  attachment to the geometry is not, and that attachment is the whole of a full import.
+- The meaning of `DatumMode`, `BuildAccuracy`, `LDistance`, `HardwareKey`, `ParamOffset`, `ArtPos`,
+  `Des`, `TexDir`, `TexAngle`, `Estimate` and `RotationList`, and the encoding of
+  `DateTimeLastSaved`.
+- Whether the `\r` and `0x0b` separators seen beside names and articles are grammar or convention.
+- What the `.C3D` container is, and whether a shop's `[схемы наложения]` documents are a placement
+  rule for a fitting or only pictures of one.
+- Whether the four-decimal precision appears in practice: a value finer than 0.1 µm has not been
+  seen yet, and the rounding rule is the reader's to state either way.
+- Where a fragment's base point is stored. A document's header carries `DatumMode` and
+  `LDistance.Min`/`LDistance.Max` — a "datum" and a distance is exactly what a base point would be
+  called — but the values were not proven, and `LDistance` reads `0` in the samples opened so far.
