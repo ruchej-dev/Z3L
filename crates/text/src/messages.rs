@@ -566,7 +566,7 @@ messages! {
         "Reshapes the ring in the viewport. Undo restores it.",
         "Изменяет кольцо в области просмотра. Отмена вернёт прежнее."
     ],
-    SectionBowedEdges = ["Bowed ends", "Изогнутые торцы"],
+    SectionBowedEdges = ["End bows", "Прогибы торцов"],
     SectionBevels = ["End bevels", "Скосы торцов"],
     CornerWith = ["Corner {}", "Угол {}"],
     Inward = ["in", "внутрь"],

@@ -346,6 +346,19 @@ impl PanelCard {
         let thickness = session
             .panel_geometry(panel_id)
             .map_or_else(|_| panel.last_known_thickness(), |geometry| geometry.thickness());
+        // One context for the two lists of records a panel carries: what is cut out of the board and
+        // what is screwed into it (O14). They are drawn in two places by the card's reading order
+        // (U150), so the context is built once before either of them.
+        let context = crate::machining::CardContext {
+            panel_id,
+            panel,
+            thickness,
+            diagnostics: &diagnostics,
+            catalogue: session.catalogue(),
+            contour_target,
+            single_selection,
+            rules,
+        };
         section(ui, "panel.dimensions", Message::SectionDimensions.text(lang), true, |ui| {
             if panel.is_contour() {
                 ui.label(Message::PanelContourSetsSize.text(lang));
@@ -404,31 +417,6 @@ impl PanelCard {
                     }
                 }
             }
-            // The workshop's «подрезка торца»: one signed number per nominal end, positive cutting
-            // the end in and negative letting the board out past its size (ADR 0240). It sits beside
-            // the size because it is one: the number moves the side it names.
-            ui.add_space(theme::STEP * 2.0);
-            ui.label(RichText::new(Message::SectionEndTrims.text(lang)).color(theme::text_dim(ui)));
-            {
-                if panel.is_contour() {
-                    ui.label(Message::PanelTrimNotARectangle.text(lang));
-                } else {
-                    for edge in RectEdge::ALL {
-                        let edge_id = edge.id();
-                        let current = panel.trims().get(edge_id);
-                        let mut trim = None;
-                        labeled(ui, edge_label(edge_id.get()).text(lang), |ui| {
-                            let (committed, _) = millimetre_field(ui, current, -MAX_TRIM_MM..=MAX_TRIM_MM);
-                            trim = committed.and_then(signed_length);
-                        });
-                        if let Some(trim) = trim
-                            && trim != current
-                        {
-                            actions.push(Action::SetTrim { panel: panel_id, edge: edge_id, trim });
-                        }
-                    }
-                }
-            }
         });
 
         ui.separator();
@@ -448,38 +436,25 @@ impl PanelCard {
             }
         });
         ui.separator();
+        section(ui, "panel.banding", Message::SectionBanding.text(lang), true, |ui| {
+            self.show_bands(ui, session, panel_id, panel, rules, &mut actions);
+        });
+        // A fastener line drills through the board it names, so the lines a panel carries are read
+        // beside its bands and above the shape they cross (U150); the cuts stay below the shape.
+        ui.separator();
+        section(ui, "panel.fasteners", Message::SectionFasteners.text(lang), true, |ui| {
+            self.machining.show(ui, &context, &mut machining_actions, Group::Fasteners);
+        });
+        ui.separator();
         section(ui, "panel.shape", Message::SectionShape.text(lang), true, |ui| {
             contour_request = self.show_shape(ui, panel_id, panel, panel_entry, rules, &mut actions);
         });
         ui.separator();
-        section(ui, "panel.banding", Message::SectionBanding.text(lang), true, |ui| {
-            self.show_bands(ui, session, panel_id, panel, rules, &mut actions);
+        section(ui, "panel.machining", Message::SectionMachining.text(lang), true, |ui| {
+            if let Some(machining) = self.machining.show(ui, &context, &mut machining_actions, Group::Cuts) {
+                contour_request = PanelAction::StartCutoutContour { panel: panel_id, machining };
+            }
         });
-        // Two lists of one panel's records, drawn from one context: what is cut out of the board,
-        // and what is screwed into it. A fastener line removes nothing (ADR 0150), and a workshop
-        // reads the bores of a part beside the hardware it carries, not inside it (O14).
-        ui.separator();
-        {
-            let context = crate::machining::CardContext {
-                panel_id,
-                panel,
-                thickness,
-                diagnostics: &diagnostics,
-                catalogue: session.catalogue(),
-                contour_target,
-                single_selection,
-                rules,
-            };
-            section(ui, "panel.machining", Message::SectionMachining.text(lang), true, |ui| {
-                if let Some(machining) = self.machining.show(ui, &context, &mut machining_actions, Group::Cuts) {
-                    contour_request = PanelAction::StartCutoutContour { panel: panel_id, machining };
-                }
-            });
-            ui.separator();
-            section(ui, "panel.fasteners", Message::SectionFasteners.text(lang), true, |ui| {
-                self.machining.show(ui, &context, &mut machining_actions, Group::Fasteners);
-            });
-        }
         ui.separator();
         section(ui, "panel.diagnostics", Message::SectionDiagnostics.text(lang), true, |ui| {
             self.show_diagnostics(ui, &diagnostics);
@@ -571,6 +546,10 @@ impl PanelCard {
                 }
             }
         }
+        // The workshop's «подрезка торца» is part of the outline: one signed number per end,
+        // positive cutting the end in and negative letting the board out past its size, and the
+        // number moves the side it names (ADR 0240, U150). A ring says where its ends live instead.
+        self.show_end_trims(ui, panel_id, panel, actions);
         if !panel.is_contour() {
             ui.add_space(theme::STEP * 2.0);
             ui.label(RichText::new(Message::SectionBowedEdges.text(lang)).color(theme::text_dim(ui)));
@@ -580,6 +559,33 @@ impl PanelCard {
         ui.label(RichText::new(Message::SectionBevels.text(lang)).color(theme::text_dim(ui)));
         self.show_bevels(ui, panel_id, panel, actions);
         request
+    }
+
+    /// Draws one signed number per nominal end: the saw's cut made after a board is sized (ADR 0240).
+    ///
+    /// A contour panel has no rectangle ends, so its card says where the numbers live instead.
+    fn show_end_trims(&self, ui: &mut Ui, panel_id: Id, panel: &Panel, actions: &mut Vec<Action>) {
+        let lang = crate::language(ui.ctx());
+        ui.add_space(theme::STEP * 2.0);
+        ui.label(RichText::new(Message::SectionEndTrims.text(lang)).color(theme::text_dim(ui)));
+        if panel.is_contour() {
+            ui.label(Message::PanelTrimNotARectangle.text(lang));
+            return;
+        }
+        for edge in RectEdge::ALL {
+            let edge_id = edge.id();
+            let current = panel.trims().get(edge_id);
+            let mut trim = None;
+            labeled(ui, edge_label(edge_id.get()).text(lang), |ui| {
+                let (committed, _) = millimetre_field(ui, current, -MAX_TRIM_MM..=MAX_TRIM_MM);
+                trim = committed.and_then(signed_length);
+            });
+            if let Some(trim) = trim
+                && trim != current
+            {
+                actions.push(Action::SetTrim { panel: panel_id, edge: edge_id, trim });
+            }
+        }
     }
 
     /// Draws one row per straight outline edge that can take an end bevel.
@@ -2312,7 +2318,9 @@ mod tests {
         let mut used = egui::Rect::NOTHING;
         let mut output = context.run_ui(
             egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(340.0, 1600.0))),
+                // Tall enough for the whole panel card with every section open, so a section at the
+                // bottom of the card is measured rather than clipped away.
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(340.0, 2600.0))),
                 ..Default::default()
             },
             |ui| {
@@ -2341,6 +2349,50 @@ mod tests {
             walk(&clipped.shape, &mut rows);
         }
         (rows, used)
+    }
+
+    #[test]
+    fn the_card_reads_the_sections_in_the_order_a_maker_reads_them() {
+        // U150, the owner's report: the sections held the order the code grew them in — banding
+        // under the shape, fasteners inside the machining block — and the end trims sat in
+        // Dimensions although they move an end.
+        let context = egui::Context::default();
+        crate::theme::install(&context);
+        crate::set_language(&context, crate::Lang::En);
+        let mut session = Session::with_directory(testkit::sample_project(), testkit::sample_catalog());
+        let panel = Id::new(2).expect("panel id");
+        let (rows, _) = drawn_rows(&context, |ui| {
+            let mut card = PanelCard::default();
+            let _ = card.show(ui, &mut session, Some(panel), None, true);
+        });
+        let headers =
+            ["Dimensions", "Material", "Surface", "Banding", "Fasteners", "Shape", "Machining", "Diagnostics"];
+        let mut drawn: Vec<&str> = Vec::new();
+        // The material switch names its side with the same word as the header above it, so a header
+        // is the first time its word is drawn.
+        for (text, _) in &rows {
+            if headers.contains(&text.as_str()) && !drawn.contains(&text.as_str()) {
+                drawn.push(text.as_str());
+            }
+        }
+        assert_eq!(drawn, headers.to_vec(), "the sections read in the maker's order: {rows:?}");
+
+        let top = |text: &str| rows.iter().find(|(drawn, _)| drawn == text).map(|(_, rect)| rect.top());
+        let shape = top("Shape").expect("the shape header");
+        let outline = top("Outline").expect("the outline caption");
+        let trims = top("End trims").expect("the trims caption");
+        let bows = top("End bows").expect("the bows caption");
+        assert!(shape < outline && outline < trims, "the trims follow the outline: {shape} {outline} {trims}");
+        assert!(trims < bows, "and stand before the bows: {trims} {bows}");
+        let ends = ["Bottom", "Right", "Top", "Left"];
+        let drawn_trims = rows
+            .iter()
+            .filter(|(text, rect)| ends.contains(&text.as_str()) && rect.top() > trims && rect.top() < bows)
+            .count();
+        assert_eq!(drawn_trims, 4, "one signed number per end, inside the shape: {rows:?}");
+
+        // The fasteners section moved out of the machining block and still offers its action.
+        assert!(top("Add a fastener line").is_some(), "the fasteners section draws its row: {rows:?}");
     }
 
     #[test]

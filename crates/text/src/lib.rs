@@ -242,4 +242,12 @@ mod tests {
         assert_eq!(Message::test_points(1).text(Lang::En), "1 point");
         assert_eq!(Message::test_points(2).text(Lang::En), "2 points");
     }
+
+    #[test]
+    fn a_bowed_end_is_a_bow_in_both_languages() {
+        // The owner's word for it: a bow is a «прогиб», not an «изгиб» (U150). The card's caption and
+        // the command that sets one read the same way.
+        assert_eq!(Message::SectionBowedEdges.text(Lang::Ru), "Прогибы торцов");
+        assert_eq!(Message::SectionBowedEdges.text(Lang::En), "End bows");
+    }
 }

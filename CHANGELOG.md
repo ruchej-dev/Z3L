@@ -229,6 +229,10 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Changed
 
+- The panel card reads in the order a maker works: dimensions, material, surface, edge banding,
+  fastener lines, then the shape — where the end trims now stand beside the outline — the cuts and
+  the diagnostics. The bow's caption reads «Прогибы торцов» instead of «Изогнутые торцы» (U150).
+
 - The transform reads as one column of numbers: X, Y and Z stand one row's spacing from the box they
   name instead of at the far side of the inspector's label column, and the coordinate and rotation
   fields are the panel size fields' width, so the card no longer draws two field widths (U149).
