@@ -1,6 +1,6 @@
 # Status
 
-STATE: milestone=M7 phase=T task=K28 state=doing base=72255f3 updated=2026-12-12
+STATE: milestone=M7 phase=T task=- state=idle base=a96b007 updated=2026-12-12
 STREAMS: agent=J catalog=O prototypes=Q render=Y,L import=I
 
 Read this file first; the two commands print the state and one task, `AGENTS.md` §1.1 orders a broken plan.
@@ -56,7 +56,7 @@ ADR 0285).
 
 ## Next
 
-K28 is next: the bridge that cuts a face's holes, proved on the kitchen's boards
+Nothing is scheduled: X153 is next, a long record name widens the panel card
 
 ## Index
 

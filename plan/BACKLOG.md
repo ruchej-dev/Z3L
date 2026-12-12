@@ -48,30 +48,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
 
-- `[~]` **K27** an 8.0 kitchen's scene tree reads, and a panel's trailing block is decoded
-  Why: The owner's 81_1.k3 (8.0.1093.25324, 28 395 796 B, a kitchen; in local/k3) still refuses
-   at its scene tree after K26: its pool frames exactly as the wardrobe's does — 743 blocks,
-   774 prototypes, the page count it declares — and its records are the same grammar, but a
-   type-14 panel container's children end 389 bytes before its node, where the 8.0 wardrobe
-   writes 8. Accepting any trailer after a panel's children frames six false root streams
-   inside the parameter area and makes the wardrobe's own tree read a wrong root, so the block
-   has to be understood rather than skipped. Measured 2026-12-11: the trailer's first four
-   bytes are u32 2, the panel is 720 × 554 × 16 mm, and the block carries the panel's own
-   dimensions and a run of records that look like (u8 17, u16, u16) keys — not proved.
-  Shape: One rule replaces the constant: a type-14 container's trailing block is decoded from
-   both 8.0 files — the wardrobe's 8 zero bytes and the kitchen's 389 — and the panel's end is
-   proved by it, the way a counted tail is proved by the corners it names. The 7.x samples keep
-   ending exactly on their node. 81_1.k3 is 28 MB and gitignored, so the gate's numbers need a
-   sample that can be carried or a measurement the docs state and a test re-reads from the
-   local copy when it is present. The pool scan costs 31 s on that file today; if it stays a
-   gate path, it is worth narrowing to the announced blocks.
-  Done: 81_1.k3 imports its products, panels, names and sizes, and the numbers are recorded in
-   docs/domain/k3-file.md and checked by the gate; a panel trailer this build does not know is
-   a sentence naming the byte, never an empty tree; the wardrobe and the 7.x fixtures reproduce
-   their recorded numbers unchanged, and one test reads a 7.4, a 7.6 and an 8.0 project through
-   the same path.
-  `files: crates/import/src/k3/scene.rs,crates/import/src/k3/pool.rs,docs/domain/k3-file.md,plan/notes`
-
 ## Bugs
 - `[ ]` **X153** a long record name widens the panel card, and the section's height moves when the side flips
   Why: The owner's report, 2026-12-11: the material section's width still jumps when switching
@@ -89,23 +65,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    column and the section's height is the same on both; the offscreen shot is re-taken with
    that name and looked at; flipping the switch moves neither an edge nor a row.
   `files: crates/ui/src/panel_card.rs`
-- `[ ]` **K28** a face with a grid of holes refuses the K3 kitchen, and the clipper stalls on the rings a bridge leaves
-  Why: The 8.0 kitchen's conversion stops on a face whose outer ring is 880 × 2090 mm with
-   eight holes in a 2 × 4 grid 30 mm apart: the bridge's one-mouth search finds no clear
-   channel and refuses the file at 25 520 820 («a hole has no visible vertex on its face's
-   outer contour», measured 2026-12-12, K27). A mouth search over every hole vertex splices
-   that face, but the ear clipper then stalls on the ring it leaves, and a face with two 12 mm
-   circular holes at 25 511 534 stalls too — the bridge, not the holes, is what refuses.
-  Shape: Decide how a face's holes reach its ring and how the clipper copes with the zero-width
-   cuts: the standard hole elimination (a hole sorted by its leftmost point, linked into the
-   ring or the hole before it by a ray in −x, never checking the other holes) replaces the
-   visibility search, and the clip is proved on the kitchen's grid face and its two-hole face.
-   plan/notes/K27.md holds the four variants already tried and the fixtures' numbers that must
-   not move.
-  Done: 81_1.k3 converts its boards — 127 panels with names and sizes — and the wardrobe, room,
-   cabinet and 7.4 fixtures reproduce their recorded counts; a face the bridge still cannot cut
-   is a sentence naming the byte, never an empty body.
-  `files: crates/import/src/k3/face.rs`
 
 ## Next
 - `[ ]` **J12** the profile becomes skill cards, and a card becomes a recorded prototype
@@ -885,6 +844,48 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/catalog/src/import.rs,crates/catalog/src/catalogue.rs,crates/catalog/src/overlay.rs,docs/research/fr3d`
 
 ## Done
+
+- `[x]` **K27** an 8.0 kitchen's scene tree reads, and a panel's trailing block is decoded
+  Why: The owner's 81_1.k3 (8.0.1093.25324, 28 395 796 B, a kitchen; in local/k3) still refuses
+   at its scene tree after K26: its pool frames exactly as the wardrobe's does — 743 blocks,
+   774 prototypes, the page count it declares — and its records are the same grammar, but a
+   type-14 panel container's children end 389 bytes before its node, where the 8.0 wardrobe
+   writes 8. Accepting any trailer after a panel's children frames six false root streams
+   inside the parameter area and makes the wardrobe's own tree read a wrong root, so the block
+   has to be understood rather than skipped. Measured 2026-12-11: the trailer's first four
+   bytes are u32 2, the panel is 720 × 554 × 16 mm, and the block carries the panel's own
+   dimensions and a run of records that look like (u8 17, u16, u16) keys — not proved.
+  Shape: One rule replaces the constant: a type-14 container's trailing block is decoded from
+   both 8.0 files — the wardrobe's 8 zero bytes and the kitchen's 389 — and the panel's end is
+   proved by it, the way a counted tail is proved by the corners it names. The 7.x samples keep
+   ending exactly on their node. 81_1.k3 is 28 MB and gitignored, so the gate's numbers need a
+   sample that can be carried or a measurement the docs state and a test re-reads from the
+   local copy when it is present. The pool scan costs 31 s on that file today; if it stays a
+   gate path, it is worth narrowing to the announced blocks.
+  Done: 81_1.k3 imports its products, panels, names and sizes, and the numbers are recorded in
+   docs/domain/k3-file.md and checked by the gate; a panel trailer this build does not know is
+   a sentence naming the byte, never an empty tree; the wardrobe and the 7.x fixtures reproduce
+   their recorded numbers unchanged, and one test reads a 7.4, a 7.6 and an 8.0 project through
+   the same path.
+  `files: crates/import/src/k3/scene.rs,crates/import/src/k3/pool.rs,docs/domain/k3-file.md,plan/notes` — `a96b007`
+
+- `[x]` **K28** a face with a grid of holes refuses the K3 kitchen, and the clipper stalls on the rings a bridge leaves
+  Why: The 8.0 kitchen's conversion stops on a face whose outer ring is 880 × 2090 mm with
+   eight holes in a 2 × 4 grid 30 mm apart: the bridge's one-mouth search finds no clear
+   channel and refuses the file at 25 520 820 («a hole has no visible vertex on its face's
+   outer contour», measured 2026-12-12, K27). A mouth search over every hole vertex splices
+   that face, but the ear clipper then stalls on the ring it leaves, and a face with two 12 mm
+   circular holes at 25 511 534 stalls too — the bridge, not the holes, is what refuses.
+  Shape: Decide how a face's holes reach its ring and how the clipper copes with the zero-width
+   cuts: the standard hole elimination (a hole sorted by its leftmost point, linked into the
+   ring or the hole before it by a ray in −x, never checking the other holes) replaces the
+   visibility search, and the clip is proved on the kitchen's grid face and its two-hole face.
+   plan/notes/K27.md holds the four variants already tried and the fixtures' numbers that must
+   not move.
+  Done: 81_1.k3 converts its boards — 127 panels with names and sizes — and the wardrobe, room,
+   cabinet and 7.4 fixtures reproduce their recorded counts; a face the bridge still cannot cut
+   is a sentence naming the byte, never an empty body.
+  `files: crates/import/src/k3/face.rs` — `a96b007`
 
 - `[x]` **U158** the tree drops the Scene row and gathers a product's parts by role
   Why: The owner, 2026-12-11: the tree's top row says *Scene* and holds everything, which tells
