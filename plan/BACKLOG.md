@@ -48,25 +48,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
 
-- `[ ]` **U154** the pan takes a hand, and the crosshair becomes the move tool's icon
-  Why: The owner, 2026-12-11: the pan gesture wears a four-way crosshair, which every editor
-   uses for move, while a hand is what a maker knows as *pan*; and the transform tools that
-   arrive in the bottom bar (U153) have no faces of their own — the object move is the only one
-   with artwork. One icon means one thing, so the crosshair goes to the tool it names.
-  Shape: The pan gesture takes a hand: a new `assets/icons/view/hand.svg` drawn on the 24 grid
-   in the one-ink rule (ADR 0047, 0090), and `view/pan` keeps its crosshair for the move tool —
-   moved to `assets/icons/transform/move.svg` so the theme table says which family it belongs
-   to, since a renamed or moved icon is an API change and is updated in `crates/ui` in the same
-   commit. `transform/select` (an arrow), `transform/rotate` (a ring with an arrow head) and
-   `transform/object-rotate` are drawn beside the existing `transform/object`; each is one ink,
-   symmetric on the grid and readable at the point size the bar draws. The README theme table
-   and the audit's measured set move with them.
-  Done: The pan button draws a hand and the move cell draws the crosshair that pan used to
-   wear; select, rotate and the object turn draw their own icons in the transform family; every
-   new or moved file has its README row, the audit's coverage numbers are re-measured, and the
-   empty-file fallback test still holds for each; a frame test presses the move cell by its
-   icon's published label and reads the mode; cargo xtask ci is green.
-  `files: assets/icons/view/pan.svg,assets/icons/transform/object.svg,assets/README.md,crates/ui/src/icons.rs,app/src/view_cluster.rs,crates/ui/src/inventory.rs`
 - `[ ]` **U155** the scene's shading is one cell with a menu instead of five cells
   Why: The owner, 2026-12-11: the scene's shading is five touching cells in the bottom bar —
    Shaded, Shaded with edges, Wireframe, Hidden edges, and the rest of the set — and that band
@@ -1007,6 +988,26 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/catalog/src/import.rs,crates/catalog/src/catalogue.rs,crates/catalog/src/overlay.rs,docs/research/fr3d`
 
 ## Done
+
+- `[x]` **U154** the pan takes a hand, and the crosshair becomes the move tool's icon
+  Why: The owner, 2026-12-11: the pan gesture wears a four-way crosshair, which every editor
+   uses for move, while a hand is what a maker knows as *pan*; and the transform tools that
+   arrive in the bottom bar (U153) have no faces of their own — the object move is the only one
+   with artwork. One icon means one thing, so the crosshair goes to the tool it names.
+  Shape: The pan gesture takes a hand: a new `assets/icons/view/hand.svg` drawn on the 24 grid
+   in the one-ink rule (ADR 0047, 0090), and `view/pan` keeps its crosshair for the move tool —
+   moved to `assets/icons/transform/move.svg` so the theme table says which family it belongs
+   to, since a renamed or moved icon is an API change and is updated in `crates/ui` in the same
+   commit. `transform/select` (an arrow), `transform/rotate` (a ring with an arrow head) and
+   `transform/object-rotate` are drawn beside the existing `transform/object`; each is one ink,
+   symmetric on the grid and readable at the point size the bar draws. The README theme table
+   and the audit's measured set move with them.
+  Done: The pan button draws a hand and the move cell draws the crosshair that pan used to
+   wear; select, rotate and the object turn draw their own icons in the transform family; every
+   new or moved file has its README row, the audit's coverage numbers are re-measured, and the
+   empty-file fallback test still holds for each; a frame test presses the move cell by its
+   icon's published label and reads the mode; cargo xtask ci is green.
+  `files: assets/icons/view/hand.svg,assets/icons/transform/object.svg,assets/icons/transform/move.svg,assets/icons/transform/select.svg,assets/icons/transform/rotate.svg,assets/icons/transform/object-rotate.svg,assets/README.md,assets/icons/AUDIT.md,crates/ui/src/icons.rs,crates/ui/src/transform.rs,app/src/view_cluster.rs` — `03ff653`
 
 - `[x]` **I2** a Basis document is framed: container, dictionary, typed tree, header and document
   Why: The owner, 2026-12-12: the Basis import starts with the file itself. All 57 samples

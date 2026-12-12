@@ -1,6 +1,6 @@
 # Status
 
-STATE: milestone=M7 phase=T task=U154 state=idle base=a6d4494 updated=2026-12-12
+STATE: milestone=M7 phase=T task=U155 state=idle base=03ff653 updated=2026-12-12
 STREAMS: agent=J catalog=O prototypes=Q render=Y,L import=I
 
 Read this file first; the two commands print the state and one task, `AGENTS.md` §1.1 orders a broken plan.
@@ -55,7 +55,7 @@ is imported by the content it holds rather than the type it states (I2).
 
 ## Next
 
-U154 is next: the pan takes a hand, and the crosshair becomes the move tool's icon
+U155 is next: the scene's shading is one cell with a menu instead of five cells
 
 ## Index
 
