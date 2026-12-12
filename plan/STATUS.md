@@ -1,6 +1,6 @@
 # Status
 
-STATE: milestone=M7 phase=T task=U153 state=idle base=6c66a30 updated=2026-12-12
+STATE: milestone=M7 phase=T task=U154 state=idle base=5d9f90a updated=2026-12-12
 STREAMS: agent=J catalog=O prototypes=Q render=Y,L import=I
 
 Read this file first; the two commands print the state and one task, `AGENTS.md` §1.1 orders a broken plan.
@@ -54,8 +54,7 @@ turn keep the world's axes their rule answers in (U152, ADR 0280).
 
 ## Next
 
-U153 is next: the five transform modes move into the bottom toolbar, and the axis picker stands
-beside them
+U154 is next: the pan takes a hand, and the crosshair becomes the move tool's icon
 
 ## Index
 

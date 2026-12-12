@@ -320,8 +320,11 @@ cargo xtask ci
 ```
 
 `cargo xtask ci` runs `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`,
-`cargo test --workspace`, `cargo xtask layers`, `cargo xtask ui-rules`, `cargo xtask plan`,
-`cargo xtask docs` and `cargo xtask skills`, in that order, stopping at the first failure. Run the steps individually while
+`cargo test --workspace --lib --tests`, `cargo test -p state-contract --doc`, `cargo xtask layers`,
+`cargo xtask ui-rules`, `cargo xtask plan`, `cargo xtask docs` and `cargo xtask skills`, in that order,
+stopping at the first failure. The test step builds no doctest target — a doctest target links a
+crate's dependency graph to run one example, and 21 crates have none — so a crate that gains a Rust
+doctest is added to the `doc` step in the same change. Run the steps individually while
 iterating (see below); run `cargo fmt --all` to fix formatting, the gate only checks it.
 
 `cargo xtask skills` reads `AGENTS.md`, `.pi/skills/**/*.md` and `.pi/prompts/*.md` and fails with a

@@ -71,10 +71,16 @@ const COUNTED_EXCEPTION_VENDORED: &str = "vendored";
 
 /// The gate, in order. Each step must pass before the next one starts.
 /// `layers` is not a cargo command and runs in-process after these.
+///
+/// `--lib --tests` leaves doctests out on purpose: a doctest target links a crate's whole
+/// dependency graph to run an example, and the workspace's doc comments are `text` blocks and
+/// numbers — 21 crates have no Rust example at all and one, `state-contract`, has the example in its
+/// `lib.rs`. That one has the `doc` step, so a crate that gains a Rust doctest names itself there.
 const CI_STEPS: &[(&str, &[&str])] = &[
     ("fmt", &["fmt", "--all", "--check"]),
     ("clippy", &["clippy", "--workspace", "--all-targets", "--", "-D", "warnings"]),
-    ("test", &["test", "--workspace"]),
+    ("test", &["test", "--workspace", "--lib", "--tests"]),
+    ("doc", &["test", "-p", "state-contract", "--doc"]),
 ];
 
 /// One workspace crate: its layer and the dependencies it must never have.
@@ -591,8 +597,14 @@ mod tests {
     #[test]
     fn the_gate_keeps_every_step() {
         let names: Vec<&str> = CI_STEPS.iter().map(|(name, _)| *name).collect();
-        assert_eq!(names, ["fmt", "clippy", "test"]);
+        assert_eq!(names, ["fmt", "clippy", "test", "doc"]);
         assert!(CI_STEPS[1].1.ends_with(&["-D", "warnings"]));
+        // The test step runs the libraries and the binaries and no doctest target, and the one crate
+        // with a Rust example is the next step, so no example goes unchecked and no empty target is
+        // linked.
+        assert!(CI_STEPS[2].1.contains(&"--tests"), "the gate runs every test target");
+        assert!(!CI_STEPS[2].1.contains(&"--doc"), "the gate does not link a doctest target per crate");
+        assert_eq!(CI_STEPS[3].1, ["test", "-p", "state-contract", "--doc"]);
     }
 
     #[test]

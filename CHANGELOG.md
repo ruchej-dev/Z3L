@@ -210,6 +210,12 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Changed
 
+- The five transform tools — select, the free move, the object move, the free turn and the object
+  turn — have moved from the header to the bottom bar over the scene, beside the axes switch that
+  decides which frame the handles follow. Each cell now wears the key that arms it instead of its
+  word, the word and what the gesture does are in the hover, and the axes switch appears beside them
+  only while the free move or the free turn is armed (U153, ADR 0281).
+
 - A move and a turn land on a step the workspace sets: **Settings › Snapping** has «Шаг смещения» in
   millimetres and «Шаг угла поворота» in degrees, 1 mm and 1° in a fresh workspace, and a zero leaves
   the hand exact in fractions. Both steps hold for the free and the measured move and for both

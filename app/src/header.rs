@@ -6,14 +6,13 @@
 //! document; the decision to keep the frame is the owner's), so the header carries no close,
 //! minimize or maximize button: its right edge closes with the settings gear.
 //!
-//! The right cluster is where the window's own modes live: the five transform gestures as one band
-//! (ADR 0113), the ribbon fold, the two panel switches, the assistant's panel and the settings gear.
-//! The band is always visible — a gesture is one press away in every state of every tool — and it
-//! left the status bar because a 28 point row of readouts cannot share its width with five cells
-//! (U115).
+//! The right cluster is where the window's own surfaces live: the ribbon fold, the two panel
+//! switches, the assistant's panel and the settings gear. Every one of them belongs to the window
+//! rather than to a document, so the header has no room for the tools a hand reaches for at the
+//! model: the five transform gestures left for the bottom bar of the viewport (U153, ADR 0281).
 //!
 //! Every divider on this row separates a meaning group — identity, file, history, tabs, the two
-//! windows the right edge opens, layout and gestures — and comes from
+//! windows the right edge opens and the two panel switches — and comes from
 //! [`theme::divider_of_height`], as tall as the controls it separates, so the header and the ribbon
 //! share one rhythm and no hairline stops halfway down a button.
 //!
@@ -25,7 +24,6 @@
 use eframe::egui;
 use eframe::egui::Ui;
 use text::Message;
-use ui::TransformMode;
 
 use crate::icons::{self, Icon};
 use crate::tabs::TabId;
@@ -73,9 +71,6 @@ pub enum HeaderAction {
     HidePanels,
     /// Fold or unfold the ribbon band.
     ToggleRibbon,
-    /// Arm one transform gesture for the whole window; the mode is view state, so no undo entry and
-    /// no revision are involved (ADR 0113).
-    SetMode(TransformMode),
     /// Show the document of this tab.
     ActivateTab(TabId),
     /// Show the render place, or go back to the document when it is already open.
@@ -112,8 +107,6 @@ pub struct HeaderState {
     pub panels_hidden: bool,
     /// Whether both side panels are folded, so the button offers to unfold them.
     pub panels_collapsed: bool,
-    /// The transform gesture the viewport offers, which the band beside the switches arms.
-    pub mode: TransformMode,
     /// Whether the render place is the surface the workspace shows.
     pub render_open: bool,
     /// Whether the assistant's panel is up, so the cell offers to close it.
@@ -210,12 +203,13 @@ pub fn show(ui: &mut Ui, state: &HeaderState, file_menu: impl FnOnce(&mut Ui)) -
     action
 }
 
-/// The right cluster: the settings gear, the assistant's cell, the ribbon fold, the two panel
-/// switches and the mode band.
+/// The right cluster: the settings gear, the assistant's cell, the ribbon fold and the two panel
+/// switches.
 ///
 /// The order is the one a right-to-left layout draws from the window's edge inwards, so the gear is
-/// the row's last control, the assistant's panel stands beside it and the band stands beside the tab
-/// row (U115, X106).
+/// the row's last control, the assistant's panel stands beside it and the panel switches stand beside
+/// the tab row (U115, X106). The transform gestures are not here: they are the viewport cluster's,
+/// where the hand that transforms already is (U153, ADR 0281).
 fn cluster(ui: &mut Ui, state: &HeaderState) -> Option<HeaderAction> {
     let lang = ui::language(ui.ctx());
     let mut action = None;
@@ -253,19 +247,15 @@ fn cluster(ui: &mut Ui, state: &HeaderState) -> Option<HeaderAction> {
     if icon_button(ui, icons::actions::PANEL_LEFT, &collapse_hint, true, collapse_selected).clicked() {
         action = Some(HeaderAction::CollapsePanels);
     }
-    theme::divider_of_height(ui, theme::HEADER_CONTROL_HEIGHT);
-    if let Some(mode) = mode_band(ui, state.mode) {
-        action = Some(HeaderAction::SetMode(mode));
-    }
     action
 }
 
 /// The width the right cluster wants, measured on a hidden pass of the same widgets.
 ///
 /// The probe is a hidden ui clipped to nothing: it paints nothing, takes no click and keeps its
-/// galleys out of the frame, so the cost is one more layout of the row's switches and five words
-/// (X94). Without it the tab row is laid out from the row's left edge and the band, which is pinned
-/// to the right, paints over the open file's name on the narrowest window.
+/// galleys out of the frame, so the cost is one more layout of the row's switches (X94). Without it
+/// the tab row is laid out from the row's left edge and the switches, which are pinned to the right,
+/// paint over the open file's name on the narrowest window.
 fn cluster_width(ui: &mut Ui, state: &HeaderState) -> f32 {
     let probe =
         egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(ui.available_width().max(0.0), theme::HEADER_HEIGHT));
@@ -281,70 +271,10 @@ fn cluster_width(ui: &mut Ui, state: &HeaderState) -> f32 {
     probe_ui.min_rect().width()
 }
 
-/// The size a mode's glyph takes in the band, in points.
-///
-/// It is the inline size: the band is window chrome, and a toolbar glyph would push the last cell
-/// past the switch that follows it on the narrowest window the shell opens (U113).
-const MODE_ICON_POINT_SIZE: f32 = 14.0;
-
-/// The window's transform gesture as one band: *Select*, *Move*, *Object*, *Rotate* and *Turn* side
-/// by side, the armed one filled.
-///
-/// States of one value are one control, not five switches: the band behind them says they belong
-/// together, and the words alone name each one because the header has no room for five cells that
-/// print their keys as well. The key is not lost — the hover names it, and so do the node menu and
-/// the Settings page — and the binding itself is unchanged (U115).
-///
-/// The mode is the window's view state, so the band reads it and returns the one pressed; the shell
-/// writes it, and no command and no undo entry is involved.
-fn mode_band(ui: &mut Ui, mode: TransformMode) -> Option<TransformMode> {
-    let lang = ui::language(ui.ctx());
-    let band = egui::Frame::new()
-        .fill(theme::control(ui))
-        .corner_radius(egui::CornerRadius::same(theme::RADIUS))
-        .inner_margin(egui::Margin::symmetric(1, 0));
-    let mut chosen = mode;
-    let mut inner = band.show(ui, |ui| {
-        // Touching cells are what makes one band out of five states; the row's own gap stays.
-        ui.spacing_mut().item_spacing.x = 0.0;
-        // One point a side is what five cells leave of a header that also carries the mark, the file
-        // actions, the tab row and four view switches.
-        ui.spacing_mut().button_padding.x = 1.0;
-        let mut clicked = false;
-        // The right cluster lays its children out right to left, and a band reads left to right: the
-        // cells are added from the last to the first, so *Select* is the leftmost of the five and the
-        // order a person reads is the order of [`TransformMode::ALL`].
-        for entry in TransformMode::ALL.into_iter().rev() {
-            let text = entry.cell(ui, lang);
-            let image = entry.icon().and_then(|icon| ui::icons::icon_image(ui, icon, MODE_ICON_POINT_SIZE));
-            let response = match image {
-                Some(image) => {
-                    let response = ui.add(egui::Button::image_and_text(image, text).selected(chosen == entry));
-                    if response.clicked() {
-                        chosen = entry;
-                    }
-                    response
-                }
-                None => ui.selectable_value(&mut chosen, entry, text),
-            };
-            clicked |= response.on_hover_text(icons::tool_hint(entry.hint(lang), entry.key())).clicked();
-        }
-        clicked
-    });
-    // The band names itself for a screen reader, and its own sentence answers the frame's hover: a
-    // cell keeps the hint that names its gesture (U118's rule for the shading band).
-    inner
-        .response
-        .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Group, ui.is_enabled(), Message::Gizmo.text(lang)));
-    inner.response = inner.response.on_hover_text(Message::Gizmo.text(lang));
-    inner.inner.then_some(chosen)
-}
-
 /// One row of tabs and the plus that opens a new scene, clipped to the `room` the switches leave.
 ///
 /// A row that outgrows its room is cut at that edge and its titles elide, because the row owns the
-/// space between the history buttons and the window's switches and nothing beyond it: the band on
-/// the right is always visible (U115).
+/// space between the history buttons and the window's switches and nothing beyond it (U115).
 fn tab_row(ui: &mut Ui, state: &HeaderState, room: f32) -> Option<HeaderAction> {
     let lang = ui::language(ui.ctx());
     let mut action = None;
@@ -530,7 +460,6 @@ mod tests {
             ribbon_open: true,
             panels_hidden: false,
             panels_collapsed: false,
-            mode: TransformMode::Select,
             render_open: false,
             assistant_open: false,
         }
@@ -641,29 +570,6 @@ mod tests {
         })
     }
 
-    /// The painted part of every drawn text, with its clip rect applied, and its words.
-    fn painted_text(output: &egui::FullOutput) -> Vec<(egui::Rect, String)> {
-        let mut out = Vec::new();
-        for clipped in &output.shapes {
-            let mut texts = Vec::new();
-            walk(&clipped.shape, &mut texts);
-            if let egui::Shape::Text(text) = &clipped.shape {
-                let painted = clipped.shape.visual_bounding_rect().intersect(clipped.clip_rect);
-                out.push((painted, text.galley.text().to_owned()));
-            }
-        }
-        out
-    }
-
-    /// The band's five cells, in the order the band draws them.
-    fn band_cells(state: &HeaderState, lang: text::Lang, screen: egui::Rect) -> Vec<(egui::Rect, String)> {
-        let output = header_frame(state, lang, screen);
-        let cells = crate::test_support::drawn_text_rects(&output.shapes);
-        output.drop_without_applying_deltas();
-        let words: Vec<String> = TransformMode::ALL.iter().map(|mode| mode.caption(lang)).collect();
-        cells.into_iter().filter(|(_, text)| words.contains(text)).collect()
-    }
-
     /// The centre of the render tab's word, measured from the frame the header actually drew.
     fn render_tab_centre(state: &HeaderState, screen: egui::Rect) -> egui::Pos2 {
         fn find(shape: &Shape, word: &str, out: &mut Option<egui::Rect>) {
@@ -724,153 +630,6 @@ mod tests {
             output.drop_without_applying_deltas();
         }
         assert_eq!(pressed, Some(HeaderAction::Render), "the render tab asks for the render place");
-    }
-
-    #[test]
-    fn the_header_bands_the_five_gestures_in_order() {
-        // U115: the five transform modes left the status bar for the header's right cluster, so the
-        // gesture is always one press away whatever tool is armed. The band prints the words, and
-        // the key is in the hover, in the node menu and on the Settings page.
-        let state = state(vec![tab(0, "cabinet.z3l", false, true)], false);
-        for lang in [text::Lang::En, text::Lang::Ru] {
-            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 400.0));
-            let mut cells = band_cells(&state, lang, screen);
-            assert_eq!(cells.len(), TransformMode::ALL.len(), "every mode draws one cell in {lang:?}: {cells:?}");
-            cells.sort_by(|left, right| left.0.left().total_cmp(&right.0.left()));
-            let words: Vec<&str> = cells.iter().map(|(_, text)| text.as_str()).collect();
-            let band: Vec<String> = TransformMode::ALL.iter().map(|mode| mode.caption(lang)).collect();
-            assert_eq!(
-                words,
-                band.iter().map(String::as_str).collect::<Vec<_>>(),
-                "the band reads in the declared order"
-            );
-        }
-    }
-
-    #[test]
-    fn a_click_on_a_mode_returns_that_mode() {
-        // The band reads the window's mode and returns the one pressed; the shell writes it and no
-        // command, revision or undo entry is involved (ADR 0113).
-        let ctx = egui::Context::default();
-        theme::install(&ctx);
-        let state = state(vec![tab(0, "cabinet.z3l", false, true)], false);
-        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 400.0));
-        let caption = TransformMode::Object.caption(text::Lang::En);
-        let mut at = None;
-        let mut asked = None;
-        let mut asked_any = None;
-        for frame in 0..6 {
-            let press = |pressed| egui::Event::PointerButton {
-                pos: at.unwrap_or_default(),
-                button: egui::PointerButton::Primary,
-                pressed,
-                modifiers: egui::Modifiers::NONE,
-            };
-            let events = match (frame, at) {
-                (0, _) | (_, None) => Vec::new(),
-                (1, Some(at)) => vec![egui::Event::PointerMoved(at)],
-                (2, Some(_)) => vec![press(true)],
-                (3, Some(_)) => vec![press(false)],
-                _ => Vec::new(),
-            };
-            let output = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| {
-                asked = show(ui, &state, |_ui| {});
-            });
-            if asked.is_some() {
-                asked_any = asked.take();
-            }
-            if frame == 0 {
-                at = crate::test_support::drawn_text_rects(&output.shapes)
-                    .into_iter()
-                    .find(|(_, text)| *text == caption)
-                    .map(|(rect, _)| rect.center());
-                assert!(at.is_some(), "the band draws {caption}");
-            }
-            output.drop_without_applying_deltas();
-        }
-        assert_eq!(asked_any, Some(HeaderAction::SetMode(TransformMode::Object)), "a click arms the gesture it names");
-    }
-
-    #[test]
-    fn the_band_fits_the_narrowest_window_beside_the_view_switches() {
-        // The band is window chrome, so it must fit the narrowest window the shell opens (640 pt)
-        // with the mark, the file actions and the tab row to its left and four view switches beside
-        // it: a mode nobody can see is a mode nobody has. The words alone are what makes that fit —
-        // the key stays in the hover — and the left group is cut at the switches' edge rather than
-        // painted under the band. The tab row is the first thing the row gives up, which is what a
-        // row that outgrows its window has always done.
-        let state = state(vec![tab(0, "cabinet.z3l", false, true)], false);
-        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, 400.0));
-        for lang in [text::Lang::En, text::Lang::Ru] {
-            let mut cells = band_cells(&state, lang, screen);
-            cells.sort_by(|left, right| left.0.left().total_cmp(&right.0.left()));
-            let [first, ..] = cells.as_slice() else { panic!("the band draws its cells in {lang:?}") };
-            let last = cells.last().expect("the band draws its last cell");
-            assert!(
-                last.0.right() <= 500.0,
-                "four view switches and the gear still fit beside the band in {lang:?}: {}",
-                last.0.right()
-            );
-            assert!(
-                last.0.right() - first.0.left() <= 300.0,
-                "the five words hold under half the row in {lang:?}: {}",
-                last.0.right() - first.0.left()
-            );
-            let output = header_frame(&state, lang, screen);
-            let painted = painted_text(&output);
-            output.drop_without_applying_deltas();
-            // The file menu and the history row are not cut away by the band.
-            let word = Message::File.text(lang);
-            let file = painted.iter().find(|(_, text)| text == word);
-            let (file, _) = file.unwrap_or_else(|| panic!("the file menu is drawn in {lang:?}"));
-            assert!(!file.is_negative(), "the file menu keeps a painted rectangle in {lang:?}");
-            // Nothing of the left group paints over the band.
-            let boundary = first.0.left() - theme::STEP;
-            let band: Vec<&str> = words_of(lang);
-            let crossing: Vec<(egui::Rect, String)> = painted
-                .iter()
-                .filter(|(rect, text)| rect.right() > boundary && !band.contains(&text.as_str()))
-                .cloned()
-                .collect();
-            assert!(crossing.is_empty(), "no left-group text paints under the band in {lang:?}: {crossing:?}");
-        }
-    }
-
-    /// The band's five words, which are the row's own text on the right.
-    fn words_of(lang: text::Lang) -> Vec<&'static str> {
-        TransformMode::ALL.iter().map(|mode| mode.label(lang)).collect()
-    }
-
-    #[test]
-    fn the_band_names_itself_as_one_control() {
-        // Five touching cells are one control: the frame carries a group name for a screen reader,
-        // so the band is not read as five unrelated buttons (U118's rule, applied to the mode band).
-        let state = state(vec![tab(0, "cabinet.z3l", false, true)], false);
-        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 400.0));
-        let ctx = egui::Context::default();
-        theme::install(&ctx);
-        ctx.enable_accesskit();
-        let output = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
-            show(ui, &state, |_ui| {});
-        });
-        let groups: Vec<String> = output
-            .platform_output
-            .accesskit_update
-            .as_ref()
-            .map(|update| {
-                update
-                    .nodes
-                    .iter()
-                    .filter(|(_, node)| node.role() == egui::accesskit::Role::Group)
-                    .filter_map(|(_, node)| node.label().map(str::to_owned))
-                    .collect()
-            })
-            .unwrap_or_default();
-        output.drop_without_applying_deltas();
-        assert!(
-            groups.contains(&Message::Gizmo.text(text::Lang::En).to_owned()),
-            "the band carries one group name: {groups:?}"
-        );
     }
 
     #[test]

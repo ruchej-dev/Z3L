@@ -2086,7 +2086,11 @@ mod tests {
     /// 5 000 spheres (0.48 M / 1.9 M / 4.8 M triangles), because the cast walked the whole index
     /// buffer of each drawable whether or not the ray could reach it. It now rejects a drawable by
     /// the box its mesh cache measured, so a click costs a small multiple of the objects (X59).
+    ///
+    /// A probe, not a test: it asserts a wall clock at five thousand spheres through the kernel, and
+    /// `cargo test` runs a thousand tests in the time one field here costs to set up.
     #[test]
+    #[ignore = "measures a wall clock at 5 000 spheres; `cargo test -p z3l --bin z3l -- --ignored`"]
     fn a_click_costs_the_objects_and_not_their_triangles() {
         for count in [500, 2_000, 5_000] {
             let session = sphere_field(count);
@@ -2150,8 +2154,41 @@ mod tests {
 
     /// One edit anywhere cost the whole scene: the walk transformed every vertex of every mesh twice
     /// to find the world box of its drawable, so 5 000 spheres were 9 M transforms per rebuild (X56).
-    /// An edit now costs the walk of the tree and the corners of what moved.
+    /// An edit now reads the boxes the cache measured, and a test-only thread-local counts the
+    /// vertices the walk touches, so that claim holds on any machine at any size of field.
     #[test]
+    fn an_edit_reads_the_boxes_and_never_the_vertices() {
+        const COUNT: u64 = 200;
+        let mut session = sphere_field(COUNT);
+        let mut kernel = TruckKernel::new();
+        let mut cache = EvaluationCache::new();
+        let flags = ViewFlags::default();
+        evaluate(&mut cache, &mut kernel, &session, &flags, None).expect("the first scene");
+        let moved = session.project().root().children().first().map(Node::id).expect("the field has a ball");
+
+        // The edit: one ball moves, which is the most expensive one-node change there is — its world
+        // box changes, so the scene box is composed again from every drawable.
+        VERTICES_TRANSFORMED.with(|count| count.set(0));
+        for step in 0..5 {
+            let placement =
+                Placement::new(DVec3::new(0.0, 0.0, step as f64 * 10.0), DQuat::IDENTITY).expect("placement");
+            let params = serde_json::json!({ "node": moved, "placement": placement });
+            session.dispatch("node.placement.set", &params).expect("move one ball");
+            evaluate(&mut cache, &mut kernel, &session, &flags, None).expect("the edited scene");
+        }
+        assert_eq!(VERTICES_TRANSFORMED.with(|count| count.get()), 0, "the walk reads boxes, never vertices");
+
+        // The box still holds everything, and it followed the ball that moved.
+        let scene = evaluate(&mut cache, &mut kernel, &session, &flags, None).expect("the settled scene");
+        assert_eq!(scene.frame.drawables().len(), COUNT as usize, "every ball is still drawn");
+        let top = scene.bounds.max().expect("the field has a box").z;
+        assert!((top - 65.0).abs() < 1.0e-6, "the last move lifted a 25 mm ball onto a 40 mm offset: {top}");
+    }
+
+    /// What that edit costs the rebuild, at the field the numbers in `docs/performance.md` were taken
+    /// on: a probe, ignored for the reason the click above is.
+    #[test]
+    #[ignore = "measures a wall clock at 5 000 objects; `cargo test -p z3l --bin z3l -- --ignored`"]
     fn an_edit_costs_the_walk_of_the_tree_and_not_the_vertices() {
         const COUNT: u64 = 5_000;
         let mut session = sphere_field(COUNT);
@@ -2177,7 +2214,6 @@ mod tests {
             evaluate(&mut cache, &mut kernel, &session, &flags, None).expect("the edited scene");
             edit = edit.min(started.elapsed());
         }
-        assert_eq!(VERTICES_TRANSFORMED.with(|count| count.get()), 0, "the walk reads boxes, never vertices");
         assert!(
             edit < std::time::Duration::from_millis(50),
             "5 000 objects rebuild in {edit:?}; the walk alone costs {walk:?}"
@@ -2186,12 +2222,6 @@ mod tests {
             edit < walk * 2 + std::time::Duration::from_millis(5),
             "an edit costs the walk of the tree, not the scene: edit {edit:?}, walk {walk:?}"
         );
-
-        // The box still holds everything, and it followed the ball that moved.
-        let scene = evaluate(&mut cache, &mut kernel, &session, &flags, None).expect("the settled scene");
-        assert_eq!(scene.frame.drawables().len(), COUNT as usize, "every ball is still drawn");
-        let top = scene.bounds.max().expect("the field has a box").z;
-        assert!((top - 65.0).abs() < 1.0e-6, "the last move lifted a 25 mm ball onto a 40 mm offset: {top}");
     }
 
     #[test]

@@ -1,12 +1,14 @@
-//! The floating viewport cluster: navigation, framing, display style, layout and display settings.
+//! The floating viewport cluster: the transform modes, the axes they follow, navigation, framing,
+//! display style, layout and display settings.
 //!
 //! The cluster floats over the scene instead of living in a bar, so the viewport starts at the model
 //! and not at a wall of labels (U40). It is anchored to the bottom centre of the viewport it belongs
 //! to and follows that view when a side panel folds or the workspace splits; nothing here is
 //! document data. The shell owns the cameras, the gizmos and the drawing tools, so the cluster only
-//! reports the actions it cannot perform itself — framing, the projection toggle, the layout choice,
-//! the display style, which belongs to the active leaf, and the axes the free handles follow (U152).
-//! Its own settings and the armed navigation mode are view state on [`ViewCluster`].
+//! reports the actions it cannot perform itself — the window's transform mode, framing, the
+//! projection toggle, the layout choice, the display style, which belongs to the active leaf, and
+//! the axes the free handles follow (U152, U153). Its own settings and the armed navigation mode are
+//! view state on [`ViewCluster`].
 
 use eframe::egui;
 use scene::Projection;
@@ -112,6 +114,8 @@ impl ViewCluster {
 pub(crate) struct ClusterView {
     /// Whether the viewport owns its navigation and projection.
     pub(crate) owns_view: bool,
+    /// The gesture the window offers, which the band in this row arms.
+    pub(crate) mode: TransformMode,
     /// The projection the target view is drawing with.
     pub(crate) projection: Projection,
     /// The work plane the pointer maps onto, for the settings popover.
@@ -134,6 +138,8 @@ pub(crate) struct ClusterView {
 /// What the cluster asks the shell to do; everything else it changes on its own state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ClusterAction {
+    /// Arm this transform gesture for the window: view state, no undo entry, no revision (ADR 0113).
+    SetMode(TransformMode),
     /// Frame the whole scene in the target view.
     FrameAll,
     /// Return the target view to the axonometric home view.
@@ -197,94 +203,113 @@ pub(crate) fn show(
                 .inner_margin(egui::Margin::symmetric(6, 4));
             frame.show(ui, |ui| {
                 // The cluster floats over the viewport, so it may never grow wider than the surface
-                // it covers: the wrapped row folds onto a second line in a narrow window instead of
-                // being clipped by the central panel.
-                ui.set_max_width((viewport.width() - 2.0 * theme::FLOATING_OFFSET).max(0.0));
-                ui.horizontal_wrapped(|ui| {
-                    if let Some(current) = view.orientation
-                        && let Some(asked) = orientation_picker(ui, current)
-                    {
-                        action = Some(ClusterAction::SetOrientation(asked));
-                    }
-                    theme::divider(ui);
-                    navigation_buttons(ui, state);
-                    theme::divider(ui);
-                    if icons::tool_button(
-                        ui,
-                        icons::view::FRAME_ALL,
-                        text::Message::ToolFrameAll.text(ui::language(ui.ctx())),
-                        Some("F"),
-                        true,
-                        false,
-                    )
-                    .clicked()
-                    {
-                        action = Some(ClusterAction::FrameAll);
-                    }
-                    if icons::tool_button(
-                        ui,
-                        icons::view::HOME,
-                        text::Message::HeaderHome.text(ui::language(ui.ctx())),
-                        None,
-                        true,
-                        false,
-                    )
-                    .clicked()
-                    {
-                        action = Some(ClusterAction::Home);
-                    }
-                    theme::divider(ui);
-                    if let Some(style) = style_buttons(ui, view.style, ui::language(ui.ctx())) {
-                        action = Some(ClusterAction::SetStyle(style));
-                    }
-                    theme::divider(ui);
-                    let open = state.layout_open;
-                    if icons::tool_button(
-                        ui,
-                        view.layout.icon(),
-                        text::Message::Layout.text(ui::language(ui.ctx())),
-                        None,
-                        true,
-                        open,
-                    )
-                    .clicked()
-                    {
-                        state.layout_open = !state.layout_open;
-                        state.settings_open = false;
-                    }
-                    // A single view already fills the workspace, so there is nothing to expand: the
-                    // button is drawn disabled instead of entering a mode it cannot leave.
-                    let (icon, label) = if view.maximized {
-                        (icons::view::RESTORE, text::Message::Restore)
-                    } else {
-                        (icons::view::MAXIMIZE, text::Message::Expand)
-                    };
-                    if icons::tool_button(
-                        ui,
-                        icon,
-                        label.text(ui::language(ui.ctx())),
-                        Some("Alt+W"),
-                        view.layout.leaves() > 1,
-                        view.maximized,
-                    )
-                    .clicked()
-                    {
-                        action = Some(ClusterAction::ToggleMaximize);
-                    }
-                    let open = state.settings_open;
-                    if icons::tool_button(
-                        ui,
-                        icons::view::SLIDERS,
-                        text::Message::DisplaySettings.text(ui::language(ui.ctx())),
-                        None,
-                        true,
-                        open,
-                    )
-                    .clicked()
-                    {
-                        state.settings_open = !state.settings_open;
-                        state.layout_open = false;
-                    }
+                // it covers, and the narrowest window the shell opens is 640 points wide. The
+                // transform tools take a line of their own above the view's controls: measured on
+                // 2026-12-12, the tools, the picker and the view together need 860 points, and the
+                // row cannot fold instead — a wrapped layout wraps between widgets, and the two bands
+                // in it (the modes, the display styles) are surfaces rather than widgets, so the
+                // wrapped row ran 767 points wide over a 640 point window (U153).
+                //
+                // The tools are the upper line because the axis picker reads beside them; the view's
+                // own controls keep the bottom line and their order untouched.
+                ui.spacing_mut().item_spacing.y = 0.0;
+                ui.vertical(|ui| {
+                    ui.horizontal(|ui| {
+                        // The two decisions a hand makes while transforming stand together in one
+                        // band: which frame the handles follow, and which gesture draws them (U152,
+                        // U153). The picker is drawn only where it reaches — the two object tools
+                        // answer in the document's world axes — so a frame without it starts the
+                        // band with the modes.
+                        if let Some(current) = view.orientation {
+                            if let Some(asked) = orientation_picker(ui, current) {
+                                action = Some(ClusterAction::SetOrientation(asked));
+                            }
+                            theme::divider(ui);
+                        }
+                        if let Some(asked) = mode_band(ui, view.mode, ui::language(ui.ctx())) {
+                            action = Some(ClusterAction::SetMode(asked));
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        navigation_buttons(ui, state);
+                        theme::divider(ui);
+                        if icons::tool_button(
+                            ui,
+                            icons::view::FRAME_ALL,
+                            text::Message::ToolFrameAll.text(ui::language(ui.ctx())),
+                            Some("F"),
+                            true,
+                            false,
+                        )
+                        .clicked()
+                        {
+                            action = Some(ClusterAction::FrameAll);
+                        }
+                        if icons::tool_button(
+                            ui,
+                            icons::view::HOME,
+                            text::Message::HeaderHome.text(ui::language(ui.ctx())),
+                            None,
+                            true,
+                            false,
+                        )
+                        .clicked()
+                        {
+                            action = Some(ClusterAction::Home);
+                        }
+                        theme::divider(ui);
+                        if let Some(style) = style_buttons(ui, view.style, ui::language(ui.ctx())) {
+                            action = Some(ClusterAction::SetStyle(style));
+                        }
+                        theme::divider(ui);
+                        let open = state.layout_open;
+                        if icons::tool_button(
+                            ui,
+                            view.layout.icon(),
+                            text::Message::Layout.text(ui::language(ui.ctx())),
+                            None,
+                            true,
+                            open,
+                        )
+                        .clicked()
+                        {
+                            state.layout_open = !state.layout_open;
+                            state.settings_open = false;
+                        }
+                        // A single view already fills the workspace, so there is nothing to expand: the
+                        // button is drawn disabled instead of entering a mode it cannot leave.
+                        let (icon, label) = if view.maximized {
+                            (icons::view::RESTORE, text::Message::Restore)
+                        } else {
+                            (icons::view::MAXIMIZE, text::Message::Expand)
+                        };
+                        if icons::tool_button(
+                            ui,
+                            icon,
+                            label.text(ui::language(ui.ctx())),
+                            Some("Alt+W"),
+                            view.layout.leaves() > 1,
+                            view.maximized,
+                        )
+                        .clicked()
+                        {
+                            action = Some(ClusterAction::ToggleMaximize);
+                        }
+                        let open = state.settings_open;
+                        if icons::tool_button(
+                            ui,
+                            icons::view::SLIDERS,
+                            text::Message::DisplaySettings.text(ui::language(ui.ctx())),
+                            None,
+                            true,
+                            open,
+                        )
+                        .clicked()
+                        {
+                            state.settings_open = !state.settings_open;
+                            state.layout_open = false;
+                        }
+                    });
                 });
             });
         });
@@ -337,6 +362,37 @@ fn orientation_picker(ui: &mut egui::Ui, current: Orientation) -> Option<Orienta
         }
     });
     picked
+}
+
+/// The five transform gestures as one band: the window's mode, the armed cell filled.
+///
+/// States of one value are one control, not five switches, so the cells touch inside one tinted frame
+/// and the cell in force draws pressed — the same grammar as the display styles' band beside it
+/// (ADR 0113). The band is here rather than in the header because the hand that transforms is at the
+/// model, and because five mode cells left the header's right cluster with no room for the tab row
+/// on the narrowest window (U115, U153).
+///
+/// A press asks the shell for that mode and changes nothing here: the mode is the window's view state,
+/// so it is read from [`ClusterView::mode`] again next frame (ADR 0113).
+fn mode_band(ui: &mut egui::Ui, mode: TransformMode, lang: text::Lang) -> Option<TransformMode> {
+    let band = egui::Frame::new()
+        .fill(theme::control(ui))
+        .corner_radius(egui::CornerRadius::same(theme::RADIUS))
+        .inner_margin(egui::Margin::symmetric(1, 0));
+    let mut asked = None;
+    let response = band.show(ui, |ui| {
+        // Touching cells are what makes one band out of five states; the row's own gap stays.
+        ui.spacing_mut().item_spacing.x = 0.0;
+        for entry in TransformMode::ALL {
+            if entry.cell(ui, entry == mode, lang).clicked() {
+                asked = Some(entry);
+            }
+        }
+    });
+    let name = text::Message::Gizmo.text(lang);
+    response.response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Group, ui.is_enabled(), name));
+    response.response.on_hover_text(name);
+    asked
 }
 
 /// The orbit, pan and zoom buttons; the armed one draws pressed and a second click disarms it.
@@ -614,6 +670,7 @@ mod tests {
     fn cluster_view(layout: LayoutKind) -> ClusterView {
         ClusterView {
             owns_view: true,
+            mode: TransformMode::Select,
             projection: Projection::Perspective { fov_y: 0.9 },
             work_plane: "XY",
             layout,
@@ -750,10 +807,9 @@ mod tests {
         let (action, output) = frame(&ctx, &mut state, view, Vec::new());
         assert!(action.is_none(), "a frame with no pointer asks for nothing");
         let named = groups(&output);
-        assert_eq!(
-            named,
-            [text::Message::ShadingGroup.text(text::Lang::En)],
-            "the band carries one name, and it says what it is"
+        assert!(
+            named.contains(&text::Message::ShadingGroup.text(text::Lang::En).to_owned()),
+            "the band carries one name, and it says what it is: {named:?}"
         );
 
         let names: Vec<String> =
@@ -782,7 +838,12 @@ mod tests {
             .collect();
         assert_eq!(frames.len(), 1, "the five cells sit inside one tinted frame");
 
-        let pressed = filled(&output, ctx.global_style().visuals.selection.bg_fill);
+        // The row also draws the window's armed transform mode pressed, so the assertion counts the
+        // fills that fall on a style cell: one value, one pressed cell (U153).
+        let pressed: Vec<egui::Rect> = filled(&output, ctx.global_style().visuals.selection.bg_fill)
+            .into_iter()
+            .filter(|rect| cells.iter().any(|(_, cell)| cell.contains(rect.center())))
+            .collect();
         assert_eq!(pressed.len(), 1, "one cell of the band draws pressed");
         let current = ShadingStyle::ALL.iter().position(|entry| *entry == style).expect("the view's style is a style");
         assert!(
@@ -859,6 +920,120 @@ mod tests {
             assert!(seen.insert(icon.uri()), "{view:?} shares its glyph with another preset");
         }
         assert_eq!(seen.len(), OpeningView::ALL.len(), "the six presets own six glyphs");
+    }
+
+    /// The hint a mode cell publishes as its accessible name, which is how a test finds it.
+    fn mode_hint(mode: TransformMode, lang: text::Lang) -> String {
+        icons::tool_hint(mode.hint(lang), mode.key())
+    }
+
+    #[test]
+    fn the_mode_band_draws_five_cells_in_order_and_asks_for_the_one_pressed() {
+        // U153: the five gestures left the header's band for the bottom row. They still read in the
+        // table's order, the armed one fills, and a press asks the shell for that mode — the band
+        // itself writes nothing, because the mode is the window's view state (ADR 0113).
+        let ctx = egui::Context::default();
+        ui::theme::install(&ctx);
+        ui::set_language(&ctx, text::Lang::En);
+        ctx.global_style_mut(|style| style.animation_time = 0.0);
+        ctx.enable_accesskit();
+        let mode = TransformMode::Object;
+        let view = ClusterView { mode, ..cluster_view(LayoutKind::Single) };
+        let mut state = ViewCluster::default();
+        settle(&ctx, &mut state, view);
+        let (action, output) = frame(&ctx, &mut state, view, Vec::new());
+        assert!(action.is_none(), "a frame with no pointer asks for nothing");
+
+        let hints: Vec<String> = TransformMode::ALL.iter().map(|entry| mode_hint(*entry, text::Lang::En)).collect();
+        let mut cells: Vec<(String, egui::Rect)> =
+            buttons(&output).into_iter().filter(|(label, _)| hints.contains(label)).collect();
+        assert_eq!(cells.len(), TransformMode::ALL.len(), "the row draws one cell per gesture: {cells:?}");
+        cells.sort_by(|left, right| left.1.left().total_cmp(&right.1.left()));
+        assert_eq!(
+            cells.iter().map(|(label, _)| label.clone()).collect::<Vec<_>>(),
+            hints,
+            "in the order the table lists them"
+        );
+
+        // The armed cell is the one that fills, and only it: the fill is a widget state, not a second
+        // drawing of the mode.
+        let armed =
+            cells[TransformMode::ALL.iter().position(|entry| *entry == mode).expect("the mode is one of the five")].1;
+        let pressed: Vec<egui::Rect> = filled(&output, ctx.global_style().visuals.selection.bg_fill)
+            .into_iter()
+            .filter(|rect| cells.iter().any(|(_, cell)| cell.contains(rect.center())))
+            .collect();
+        assert_eq!(pressed.len(), 1, "one cell of the band draws pressed: {pressed:?}");
+        assert!((pressed[0].center() - armed.center()).length() < 1.0, "and it is the mode the window is in");
+
+        // A press on another cell asks for that mode and nothing else.
+        let target = cells[TransformMode::ALL.len() - 1].1.center();
+        let last = TransformMode::ALL[TransformMode::ALL.len() - 1];
+        let mut asked = None;
+        for events in [
+            vec![egui::Event::PointerMoved(target)],
+            vec![pointer(target, true)],
+            vec![pointer(target, false)],
+            Vec::new(),
+        ] {
+            let (action, output) = frame(&ctx, &mut state, view, events);
+            output.drop_without_applying_deltas();
+            if let Some(action) = action {
+                asked = Some(action);
+            }
+        }
+        assert_eq!(asked, Some(ClusterAction::SetMode(last)), "a cell asks the shell for the mode it names");
+    }
+
+    #[test]
+    fn the_band_and_the_axes_picker_fit_the_narrowest_window() {
+        // U153: the five modes, the picker and the view's own controls share one row over the scene,
+        // and the narrowest window the shell opens is 640 pt wide. The row folds onto a second line
+        // there instead of being clipped by the panel it floats over, so every cell and the frame the
+        // picker prints stay inside the window in both languages.
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, 480.0));
+        for lang in [text::Lang::En, text::Lang::Ru] {
+            let ctx = egui::Context::default();
+            ui::theme::install(&ctx);
+            ui::set_language(&ctx, lang);
+            ctx.global_style_mut(|style| style.animation_time = 0.0);
+            ctx.enable_accesskit();
+            let view = ClusterView {
+                mode: TransformMode::Move,
+                orientation: Some(Orientation::Local),
+                ..cluster_view(LayoutKind::Single)
+            };
+            let mut state = ViewCluster::default();
+            let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+            // The floating area is drawn invisibly on its sizing pass, so the last frame is the one
+            // that has its place; every frame's texture deltas are dropped, since a test has no
+            // renderer to apply them.
+            for _ in 0..8 {
+                let mut action = None;
+                let sizing = ctx.run_ui(input.clone(), |ui| {
+                    action = show(ui, screen, &mut state, view, 92, 0.0);
+                });
+                assert!(action.is_none(), "a frame with no pointer asks for nothing");
+                sizing.drop_without_applying_deltas();
+            }
+            let output = ctx.run_ui(input.clone(), |ui| {
+                show(ui, screen, &mut state, view, 92, 0.0);
+            });
+            let hints: Vec<String> = TransformMode::ALL.iter().map(|entry| mode_hint(*entry, lang)).collect();
+            let cells: Vec<(String, egui::Rect)> =
+                buttons(&output).into_iter().filter(|(label, _)| hints.contains(label)).collect();
+            assert_eq!(cells.len(), TransformMode::ALL.len(), "five cells at 640 pt in {lang:?}: {cells:?}");
+            for (label, rect) in &cells {
+                assert!(screen.contains_rect(*rect), "`{label}` is clipped by the narrowest window: {rect:?}");
+            }
+            let picker = drawn_text_rects(&output.shapes)
+                .into_iter()
+                .find(|(_, text)| *text == Orientation::Local.label(lang))
+                .map(|(rect, _)| rect)
+                .expect("the picker prints the frame in force");
+            output.drop_without_applying_deltas();
+            assert!(screen.contains_rect(picker), "the picker is inside the narrowest window in {lang:?}: {picker:?}");
+        }
     }
 
     #[test]
@@ -957,6 +1132,7 @@ mod tests {
         let mut state = ViewCluster { settings_open: true, ..ViewCluster::default() };
         let view = ClusterView {
             owns_view: true,
+            mode: TransformMode::Rotate,
             projection: Projection::Perspective { fov_y: 0.9 },
             work_plane: "XY",
             layout: LayoutKind::Single,
