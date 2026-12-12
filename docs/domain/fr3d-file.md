@@ -11,6 +11,10 @@ The program is not a dependency, not a format we write, and nothing here is copi
 sources: the numbers are observations of its output, and the parts whose meaning is not proven are
 marked as unknown rather than guessed.
 
+A fragment is one of seven document types the program saves, and the others decide what an import
+has to read before it reaches geometry: `../basis-file.md` lists them and names what is still
+unknown about each. This file folds into that one when task I1 re-measures the rest.
+
 ## Why it matters
 
 A workshop that built its furniture in Basis-Mebelshchik owns `.fr3d` files: hinges, runners and
