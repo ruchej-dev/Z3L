@@ -19,6 +19,11 @@
 //! What a file cannot be turned into is refused and named: a model that is neither an STL nor a
 //! binary glTF, a triangle whose coordinate the document cannot hold, a glTF that draws lines or
 //! points instead of triangles, and a buffer the file keeps outside itself.
+//!
+//! Beside the mesh formats sit the two containers a workshop's other programs write, each with its
+//! own entry point and its own kind: [`k3`] reads a K3-Mebel project and [`basis`] frames a
+//! Basis-Mebelshchik document. Neither is a [`Format`] — a container is not a triangle list, and
+//! neither reader bakes a mesh the way [`read`] does.
 #![forbid(unsafe_code)]
 #![deny(
     clippy::unwrap_used,
@@ -31,6 +36,7 @@
 
 use model::Mesh;
 
+pub mod basis;
 mod error;
 mod glb;
 pub mod k3;
