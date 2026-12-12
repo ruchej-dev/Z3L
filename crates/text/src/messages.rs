@@ -873,6 +873,12 @@ messages! {
     TreeOpenProduct = ["Open the product", "Открыть изделие"],
     TreeCloseProduct = ["Close the product", "Закрыть изделие"],
     TreeActiveProduct = ["Open for parts", "Открыто для деталей"],
+    /// The tree's top-level groups: a maker looks for what an object *means*, not for the frame that
+    /// holds it (U158).
+    TreeGroupTop = ["Elements of the top", "Элементы верха"],
+    TreeGroupBottom = ["Elements of the bottom", "Элементы низа"],
+    TreeGroupLong = ["Long parts", "Длинномеры"],
+    TreeGroupOther = ["Other", "Прочее"],
 
     // ── Product card ────────────────────────────────────────────────────────
     ProductCardTitle = ["New product frame", "Новый каркас изделия"],

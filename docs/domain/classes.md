@@ -410,15 +410,17 @@ lives; a third axis below the variant would need a fourth level.
 
 ### 7.2 Boards and trim — `20`
 
-Linear stock cut to length, and the boards that belong to a surface rather than to a case. The family
-holds two supplies on purpose: a worktop is linear, a wall panel is sheet and is nested.
+Linear stock cut to length, and the boards that belong to a surface rather than to a case. Every
+row of the family is cut to length from linear stock and measured by the metre: a worktop, a cornice
+and a plinth from a profile or a postformed blank, and a wall panel from a panel-section blank — a
+panel by its body and a length of stock by its supply (0286).
 
 | Code | English / Russian | slug | level | supply | measure | nesting | extent | ops | host | opening | mount | fill |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|
 | `20.01` | Worktop / «Столешница» | `worktop` | part | linear | length | never | length | C X | `10.01.01`, `10.01.03` | — | — | — |
 | `20.02` | Plinth / «Цоколь» | `plinth` | part | linear | length | never | length | C | `10.01.01`, `10.01.03` | — | — | — |
 | `20.03` | Cornice / «Карниз» | `cornice` | part | linear | length | never | length | C | `10.01.02`, `10.01.03` | — | — | — |
-| `20.04` | Wall panel / «Стеновая панель» | `wall-panel` | part | sheet | area | member | free | C X E | — | — | — | — |
+| `20.04` | Wall panel / «Стеновая панель» | `wall-panel` | part | linear | length | never | length | C X E | — | — | — | — |
 | `20.05` | Edge profile / «Кромочный профиль» | `edge-profile` | part | linear | length | never | length | C | — | — | — | — |
 | `20.06` | Hanging rail / «Штанга» | `hanging-rail` | part | linear | length | never | length | H | `10.01.03` | — | — | — |
 | `20.07` | Filler strip / «Добор» | `filler` | part | linear | length | never | length | C | `10.01.01`, `10.01.02`, `10.01.03` | — | — | — |

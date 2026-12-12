@@ -1006,6 +1006,86 @@ fn a_modifier_click_in_the_viewport_builds_the_selection_order() {
 }
 
 #[test]
+fn the_tree_reads_by_meaning_and_a_part_inside_a_group_still_picks() {
+    // U158: the root row said *Scene* and held everything, which tells a maker nothing while there
+    // is one root. The top level now reads by the meaning of an object — what stands on the floor,
+    // what hangs on a wall, what is cut from linear stock — and the grouping is presentation only:
+    // opening one writes no revision and leaves no undo entry (ADR 0287).
+    let size =
+        model::PanelNominalSize::new(testkit::millimetres(600), testkit::millimetres(560)).expect("a panel size");
+    let thickness = testkit::millimetres(18);
+    let envelope = |height| {
+        model::Envelope::new(testkit::millimetres(600), testkit::millimetres(560), height).expect("a valid box")
+    };
+    let root = model::Container::new(Id::new(1).expect("an id"), "Root", model::Placement::IDENTITY, Vec::new());
+    let mut project = model::Project::new(root).expect("an empty document");
+    let root_id = project.root().id();
+    let floor = project
+        .add_product(
+            root_id,
+            "Base cabinet",
+            "10.01.01".parse().expect("a base cabinet"),
+            envelope(testkit::millimetres(720)),
+            model::Placement::IDENTITY,
+        )
+        .expect("a product on the floor");
+    let wall = project
+        .add_product(
+            root_id,
+            "Wall cabinet",
+            "10.01.02".parse().expect("a wall cabinet"),
+            envelope(testkit::millimetres(600)),
+            model::Placement::IDENTITY,
+        )
+        .expect("a product on a wall");
+    let worktop = project
+        .add_panel(root_id, "Worktop", size, None, thickness, model::Placement::IDENTITY)
+        .expect("a length of stock at the root");
+    project
+        .set_property(worktop, model::SYSTEM_CLASS, model::PropertyValue::class("20.01".parse().expect("a worktop")))
+        .expect("the worktop's class");
+    let shelf = project
+        .add_panel(floor, "Shelf", size, None, thickness, model::Placement::IDENTITY)
+        .expect("a part inside the product");
+    let mut harness =
+        Harness::with_session("frame-tree-groups", engine::Session::with_directory(project, testkit::sample_catalog()));
+    let chrome = harness.settle();
+
+    // The three rows the document earns, each with its count, and no row for the root or for a
+    // group nothing landed in.
+    assert!(!harness.drew("Root"), "the document's root draws no row: {:?}", harness.drawn);
+    assert!(harness.drew("Elements of the bottom  (1)"), "the floor product is under the bottom: {:?}", harness.drawn);
+    assert!(harness.drew("Elements of the top  (1)"), "the wall product is under the top: {:?}", harness.drawn);
+    assert!(harness.drew("Long parts  (1)"), "the worktop is a long part: {:?}", harness.drawn);
+    assert!(!harness.drew("Other"), "an empty group draws no row: {:?}", harness.drawn);
+
+    // A group opens and closes by its own row, and the document does not hear about it.
+    let before = harness.revision();
+    harness.click(harness.tree_row(&chrome, "Long parts"), egui::PointerButton::Primary);
+    // The collapse animates, so the frames after the click are what settles it.
+    for _ in 0..10 {
+        harness.frame();
+    }
+    assert!(!harness.drew("Worktop"), "a closed group hides its members: {:?}", harness.drawn);
+    assert_eq!(harness.revision(), before, "opening or closing a group writes no revision");
+    assert!(!harness.app.tabs.active().can_undo(), "and leaves no undo entry");
+    let closed = harness.settle();
+    harness.click(harness.tree_row(&closed, "Long parts"), egui::PointerButton::Primary);
+    for _ in 0..10 {
+        harness.frame();
+    }
+    assert!(harness.drew("Worktop"), "and opens them again: {:?}", harness.drawn);
+
+    // A part inside a group is still a document node: the row selects it.
+    let opened = harness.settle();
+    harness.click(harness.tree_row(&opened, "Shelf"), egui::PointerButton::Primary);
+    assert_eq!(harness.selected(), vec![shelf], "a part inside a group still selects");
+    assert_eq!(harness.revision(), before, "and picking it writes no revision either");
+    assert!(harness.drew("Wall cabinet"), "the wall product keeps its own row under the top: {:?}", harness.drawn);
+    assert!(wall != floor, "the two products are two nodes");
+}
+
+#[test]
 fn the_delete_key_asks_before_it_removes_a_multi_selection() {
     // U85: Shift-click builds a multi-selection but nothing removed it, and looping `node.delete`
     // left one undo entry per node. The key takes the whole set in one command and asks first,

@@ -5,6 +5,11 @@
 //! an ordinary group or a furniture component; the component badge and its furniture type come from
 //! the node's properties. Selection is view state and is shared with the viewport.
 //!
+//! The top level reads by meaning and not by container (ADR 0287): the document's root draws no row,
+//! and its children are gathered under the elements of the top, the elements of the bottom, the long
+//! parts and everything else. A group is presentation only — it has no document id, writes no
+//! revision and leaves no undo entry — and a product's own parts stay inside the product.
+//!
 //! Every row carries the session's eye and padlock. They are view state keyed by node `Id` (ADR
 //! 0065), so the tree writes them directly instead of dispatching a command; a hidden subtree is
 //! skipped by both the scene builder and picking, and a locked node is refused a drag and a
@@ -13,7 +18,7 @@
 use egui::collapsing_header::CollapsingState;
 use egui::{Align2, Color32, CornerRadius, FontId, RichText, Sense, Ui, Vec2};
 use engine::Session;
-use model::{Container, Id, Node, Panel, Project};
+use model::{Container, Id, Mount, Node, Panel, Project, Supply};
 use text::Message;
 
 use crate::icons;
@@ -141,7 +146,65 @@ impl Selection {
     }
 }
 
-/// Draws the container tree, returning the actions the user requested.
+/// The meaning groups the tree's top level reads by, in the order they are drawn.
+///
+/// A group is presentation: it owns no document id, and opening or closing one changes nothing but
+/// the view. The room's own objects have no class family yet, so their group appears the day the
+/// registry holds one (`plan/questions.md`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Group {
+    /// Products whose class mounts on a wall.
+    Top,
+    /// Products that stand on the floor.
+    Bottom,
+    /// Parts cut to length from linear stock: a worktop, a plinth, a wall panel.
+    Long,
+    /// Objects, groups, cameras, lights and any class this build does not answer.
+    Other,
+}
+
+impl Group {
+    /// Every group, in the order the tree draws them.
+    const ALL: [Self; 4] = [Self::Top, Self::Bottom, Self::Long, Self::Other];
+
+    /// The group's words.
+    fn label(self) -> Message {
+        match self {
+            Self::Top => Message::TreeGroupTop,
+            Self::Bottom => Message::TreeGroupBottom,
+            Self::Long => Message::TreeGroupLong,
+            Self::Other => Message::TreeGroupOther,
+        }
+    }
+
+    /// The group's slot in the persistent ids it keeps its open state under.
+    fn slot(self) -> u32 {
+        match self {
+            Self::Top => 0,
+            Self::Bottom => 1,
+            Self::Long => 2,
+            Self::Other => 3,
+        }
+    }
+}
+
+/// The group a root-level node belongs to, read from its class traits and never from a name.
+///
+/// A wall product goes to the top and a floor product to the bottom; a part supplied from linear
+/// stock is a long part whatever its body is; anything else — a group, an object, a camera, a light,
+/// a class this build does not carry — is *Other*. A title a maker types therefore cannot move a part
+/// from one group to another (ADR 0287).
+fn group_of(project: &Project, node: &Node) -> Group {
+    let traits = project.class(node.id()).and_then(|class| class.traits());
+    match traits {
+        Some(traits) if traits.mount() == Some(Mount::Wall) => Group::Top,
+        Some(traits) if traits.mount() == Some(Mount::Floor) => Group::Bottom,
+        Some(traits) if traits.supply() == Supply::MadeFromLinear => Group::Long,
+        _ => Group::Other,
+    }
+}
+
+/// Draws the tree, returning the actions the user requested.
 ///
 /// The tree owns no toolbar and no heading: the surface it sits on draws its own header, and every
 /// node action is reached from the row's context menu. The one multi-node action, grouping, is
@@ -156,8 +219,47 @@ pub(crate) fn show(
 ) -> Vec<NodeAction> {
     let rows = Rows { project: session.project(), active: session.active_product(), base, orientation };
     let mut actions = Vec::new();
-    show_container(ui, &rows, rows.project.root(), selection, flags, &mut actions, 0);
+    for group in Group::ALL {
+        let members: Vec<&Node> =
+            rows.project.root().children().iter().filter(|node| group_of(rows.project, node) == group).collect();
+        if members.is_empty() {
+            continue;
+        }
+        show_group(ui, &rows, group, &members, selection, flags, &mut actions);
+    }
     actions
+}
+
+/// One group: a heading that names it and counts what it holds, and its members under it.
+///
+/// The whole heading opens and closes the group, and so does the arrow beside it: a group is not a
+/// node, so a click on it has nothing else to mean. Opening it moves no revision and leaves no undo
+/// entry (ADR 0287).
+fn show_group(
+    ui: &mut Ui,
+    rows: &Rows<'_>,
+    group: Group,
+    members: &[&Node],
+    selection: &mut Selection,
+    flags: &mut ViewFlags,
+    actions: &mut Vec<NodeAction>,
+) {
+    let state_id = ui.make_persistent_id(("scene_group", group.slot()));
+    let state = CollapsingState::load_with_default_open(ui.ctx(), state_id, true);
+    let label = group.label().text(crate::language(ui.ctx()));
+    let label = RichText::new(format!("{label}  ({})", members.len())).strong();
+    let mut clicked = false;
+    let mut header = state.show_header(ui, |ui| {
+        clicked = row(ui, RowKey::Group(group), label, Role::default(), flags, false).clicked();
+    });
+    if clicked {
+        header.toggle();
+    }
+    let _ = header.body(|ui| {
+        for child in members {
+            show_node(ui, rows, child, selection, flags, actions, 1);
+        }
+    });
 }
 
 /// What every row of one tree frame reads: the document, the product it works in, the base an armed
@@ -196,9 +298,6 @@ fn container_label(
     active: Option<Id>,
 ) -> (RichText, Option<String>) {
     let name = container.name();
-    if container.id() == project.root().id() {
-        return (RichText::new(name).strong(), None);
-    }
     let lang = crate::language(ui.ctx());
     let (mut text, mut tooltip) = if !container.is_component() {
         (RichText::new(name), None)
@@ -237,17 +336,17 @@ fn show_container(
     depth: u32,
 ) {
     let id = container.id();
-    let is_root = id == rows.project.root().id();
     let is_product = container.is_product();
     let state_id = ui.make_persistent_id(("scene_container", id.get()));
     let state = CollapsingState::load_with_default_open(ui.ctx(), state_id, depth < 2);
     let label = container_label(ui, rows.project, container, rows.active);
     let role = role_of(rows, selection, id);
-    let (_toggle, header, _) = state.show_header(ui, |ui| row(ui, id, label.0, role, flags, !is_root)).body(|ui| {
-        for child in container.children() {
-            show_node(ui, rows, child, selection, flags, actions, depth.saturating_add(1));
-        }
-    });
+    let (_toggle, header, _) =
+        state.show_header(ui, |ui| row(ui, RowKey::Node(id), label.0, role, flags, true)).body(|ui| {
+            for child in container.children() {
+                show_node(ui, rows, child, selection, flags, actions, depth.saturating_add(1));
+            }
+        });
     let mut header = header.inner;
     if let Some(tooltip) = label.1 {
         header = header.on_hover_text(tooltip);
@@ -262,8 +361,7 @@ fn show_container(
     }
     // The menu reads the flags after the row drew its own toggles, so its captions say what the
     // eye and the padlock show now instead of a copy taken before the row.
-    let subject = if is_root { Subject::Root } else { Subject::Node(id) };
-    header.context_menu(|ui| node_menu(ui, subject, rows, flags, selection, actions));
+    header.context_menu(|ui| node_menu(ui, Subject::Node(id), rows, flags, selection, actions));
 }
 
 fn show_node(
@@ -299,7 +397,7 @@ fn show_leaf(
     let id = node.id();
     let label = RichText::new(format!("{}  [{}]", node.name(), kind.text(crate::language(ui.ctx()))));
     let role = role_of(rows, selection, id);
-    let response = row(ui, id, label, role, flags, true);
+    let response = row(ui, RowKey::Node(id), label, role, flags, true);
     if response.clicked() {
         select(ui, selection, id);
     }
@@ -328,7 +426,7 @@ fn show_object(
     };
     let label = RichText::new(format!("{}  [{}]", object.name(), kind.text(lang)));
     let role = role_of(rows, selection, id);
-    let response = row(ui, id, label, role, flags, true);
+    let response = row(ui, RowKey::Node(id), label, role, flags, true);
     if response.clicked() {
         select(ui, selection, id);
     }
@@ -372,7 +470,7 @@ fn show_panel(
 ) {
     let id = panel.id();
     let role = role_of(rows, selection, id);
-    let response = row(ui, id, RichText::new(panel.name()), role, flags, true);
+    let response = row(ui, RowKey::Node(id), RichText::new(panel.name()), role, flags, true);
     if response.clicked() {
         select(ui, selection, id);
     }
@@ -384,20 +482,59 @@ fn select(ui: &Ui, selection: &mut Selection, id: Id) {
     selection.pick(id, Pick::from_modifiers(&ui.input(|input| input.modifiers)));
 }
 
+/// What one row stands for: a document node, or one of the tree's meaning groups.
+///
+/// A group is not in the document, so it has no `Id`: its row takes its persistent identity from the
+/// group's own slot, and it never carries the eye, the padlock or a selection (U158).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RowKey {
+    /// A node of the document.
+    Node(Id),
+    /// A heading the tree draws over the root's children.
+    Group(Group),
+}
+
+impl RowKey {
+    /// The node the row stands for, when it stands for one.
+    fn node(self) -> Option<Id> {
+        match self {
+            Self::Node(id) => Some(id),
+            Self::Group(_) => None,
+        }
+    }
+
+    /// The row's own persistent identity.
+    fn row_id(self, ui: &Ui) -> egui::Id {
+        match self {
+            Self::Node(id) => ui.make_persistent_id(("scene_row", id.get())),
+            Self::Group(group) => ui.make_persistent_id(("scene_group_row", group.slot())),
+        }
+    }
+
+    /// The persistent identity of one toggle inside the row.
+    fn toggle_id(self, ui: &Ui, kind: &str) -> egui::Id {
+        match self {
+            Self::Node(id) => ui.make_persistent_id(("scene_toggle", id.get(), kind)),
+            Self::Group(group) => ui.make_persistent_id(("scene_group_toggle", group.slot(), kind)),
+        }
+    }
+}
+
 /// One row: its label on the left and the eye and padlock on the right.
 ///
 /// The two toggles are revealed on hover, or kept visible while their flag is set, so a row at rest
 /// reads as a name and a hidden or locked row still says why it behaves differently. They are
 /// painted inside the row's own rectangle and reserve their cells at all times, so a hover never
-/// moves the text. `toggles` is false for the root, which is a frame and not an object.
+/// moves the text. `toggles` is false for a group, which is a heading and not an object.
 ///
 /// A name is laid out whole: never wrapped and never elided. A row is as wide as the panel for a
 /// name that fits and as wide as the name for one that does not, so the list under it is what
 /// scrolls sideways and every level keeps the column a maker reads (U157).
-fn row(ui: &mut Ui, id: Id, label: RichText, role: Role, flags: &mut ViewFlags, toggles: bool) -> egui::Response {
+fn row(ui: &mut Ui, key: RowKey, label: RichText, role: Role, flags: &mut ViewFlags, toggles: bool) -> egui::Response {
     let height = ui.spacing().interact_size.y.max(TOGGLE_GLYPH + 2.0);
-    let hidden = flags.is_hidden(id);
-    let locked = flags.is_locked(id);
+    let node = key.node();
+    let hidden = node.is_some_and(|id| flags.is_hidden(id));
+    let locked = node.is_some_and(|id| flags.is_locked(id));
     let reserved = if toggles { 2.0 * TOGGLE_CELL } else { 0.0 };
     let padding = ui.spacing().button_padding.x;
     // The name is measured before it is placed, because the row's width is the name's when the
@@ -413,7 +550,7 @@ fn row(ui: &mut Ui, id: Id, label: RichText, role: Role, flags: &mut ViewFlags, 
     let needed = galley.size().x + 2.0 * padding + reserved;
     let width = ui.available_width().max(needed);
     let (rect, _) = ui.allocate_exact_size(egui::vec2(width, height), Sense::hover());
-    let row_id = ui.make_persistent_id(("scene_row", id.get()));
+    let row_id = key.row_id(ui);
     if !ui.is_rect_visible(rect) {
         return ui.interact(rect, row_id, Sense::click());
     }
@@ -438,7 +575,10 @@ fn row(ui: &mut Ui, id: Id, label: RichText, role: Role, flags: &mut ViewFlags, 
     };
     let position = egui::pos2(label_rect.left() + padding, label_rect.center().y - 0.5 * galley.size().y);
     ui.painter().with_clip_rect(label_rect).galley(position, galley, color);
-    if toggles && rect.width() > reserved {
+    if toggles
+        && let Some(id) = node
+        && rect.width() > reserved
+    {
         let eye = egui::Rect::from_min_size(
             egui::pos2(rect.right() - reserved, rect.top()),
             egui::vec2(TOGGLE_CELL, rect.height()),
@@ -451,7 +591,7 @@ fn row(ui: &mut Ui, id: Id, label: RichText, role: Role, flags: &mut ViewFlags, 
             } else {
                 (icons::actions::VISIBLE, Message::TreeHide)
             };
-            if toggle(ui, eye, id, "visibility", icon, caption) {
+            if toggle(ui, eye, key, "visibility", icon, caption) {
                 flags.set_hidden(id, !hidden);
             }
         }
@@ -461,7 +601,7 @@ fn row(ui: &mut Ui, id: Id, label: RichText, role: Role, flags: &mut ViewFlags, 
             } else {
                 (icons::actions::LOCK, Message::TreeLock)
             };
-            if toggle(ui, lock, id, "lock", icon, caption) {
+            if toggle(ui, lock, key, "lock", icon, caption) {
                 flags.set_locked(id, !locked);
             }
         }
@@ -470,8 +610,8 @@ fn row(ui: &mut Ui, id: Id, label: RichText, role: Role, flags: &mut ViewFlags, 
 }
 
 /// One 16 pt row toggle: its glyph, or its caption while the asset is an empty placeholder.
-fn toggle(ui: &mut Ui, rect: egui::Rect, id: Id, kind: &str, icon: icons::Icon, caption: Message) -> bool {
-    let response = ui.interact(rect, ui.make_persistent_id(("scene_toggle", id.get(), kind)), Sense::click());
+fn toggle(ui: &mut Ui, rect: egui::Rect, key: RowKey, kind: &str, icon: icons::Icon, caption: Message) -> bool {
+    let response = ui.interact(rect, key.toggle_id(ui, kind), Sense::click());
     let wash = if response.is_pointer_button_down_on() {
         theme::control_active(ui)
     } else if response.hovered() {
@@ -523,7 +663,7 @@ mod tests {
     #![allow(clippy::expect_used)]
 
     use model::{CameraProjection, Id, LightSpec, Node, Panel, PanelNominalSize, Placement};
-    use testkit::{sample_catalog, sample_project};
+    use testkit::{millimetres, sample_catalog, sample_project};
 
     use super::*;
 
@@ -699,6 +839,51 @@ mod tests {
         let (locked, locked_images) = draw(&session, &mut flags);
         assert!(!locked.iter().any(|text| text == "Unlock"), "the padlock is a glyph, not a caption: {locked:?}");
         assert_eq!(locked_images, 1, "a locked row keeps its padlock");
+    }
+
+    #[test]
+    fn a_group_is_read_from_the_class_and_never_from_the_name() {
+        // U158: a maker's title cannot move a part from one group to another, because the group is
+        // read from the class traits — a mount, or stock cut to length — and never from a name.
+        let envelope =
+            || model::Envelope::new(millimetres(600), millimetres(560), millimetres(720)).expect("a valid box");
+        let root = container(1, Vec::new());
+        let mut project = Project::new(root).expect("an empty document");
+        let root_id = project.root().id();
+        let floor = project
+            .add_product(
+                root_id,
+                "Wall cabinet",
+                "10.01.01".parse().expect("a base cabinet"),
+                envelope(),
+                Placement::IDENTITY,
+            )
+            .expect("a product on the floor");
+        let wall = project
+            .add_product(
+                root_id,
+                "Base cabinet",
+                "10.01.02".parse().expect("a wall cabinet"),
+                envelope(),
+                Placement::IDENTITY,
+            )
+            .expect("a product on a wall");
+        let size = || PanelNominalSize::new(millimetres(600), millimetres(400)).expect("a panel size");
+        let stock =
+            project.add_panel(root_id, "Shelf", size(), None, millimetres(18), Placement::IDENTITY).expect("a board");
+        project
+            .set_property(stock, model::SYSTEM_CLASS, model::PropertyValue::class("20.01".parse().expect("a worktop")))
+            .expect("the worktop's class");
+        let plain = project
+            .add_panel(root_id, "Worktop", size(), None, millimetres(18), Placement::IDENTITY)
+            .expect("a board with no class");
+
+        let project = &project;
+        let group_of_id = |id: Id| group_of(project, project.node(id).expect("the node"));
+        assert_eq!(group_of_id(floor), Group::Bottom, "a floor product is not moved by its title");
+        assert_eq!(group_of_id(wall), Group::Top, "nor is a wall product");
+        assert_eq!(group_of_id(stock), Group::Long, "a length of stock is read from its supply");
+        assert_eq!(group_of_id(plain), Group::Other, "a board named like a worktop stays unclassified");
     }
 
     #[test]

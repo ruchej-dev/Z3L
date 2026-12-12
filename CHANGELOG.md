@@ -229,6 +229,18 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Changed
 
+- The scene tree reads by what an object **means** instead of by the frame that holds it: the root
+  row is gone and the top level is four groups — «Элементы верха» for the products that hang on a
+  wall, «Элементы низа» for the ones that stand on the floor, «Длинномеры» for the parts cut to
+  length from linear stock, and «Прочее» for the rest — each a row with its count that opens and
+  closes, with a product's own parts still inside the product. A group with nothing in it draws no
+  row, opening one writes nothing and leaves no undo entry, and a title a maker types never moves a
+  part from one group to another (U158, ADR 0287).
+
+- A wall panel is a length of stock rather than a sheet: it is cut to length from a panel-section
+  blank like a worktop, so its report line is metres, it leaves the cutting plan and its dimensions
+  resize on the length only (U158, ADR 0286).
+
 - A name too long for the scene tree is read by dragging the list sideways instead of being cut with
   «…»: every level moves by the same offset, so the rows keep their column, and the offset returns to
   the left when the tree is reopened, another root is shown or another scene comes forward. The tree's
