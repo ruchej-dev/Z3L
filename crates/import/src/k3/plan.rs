@@ -32,15 +32,15 @@
 //! box — the union of everything the dimensions stretch — is never the envelope.
 
 use geom::{DMat3, DQuat, DVec3};
-use model::{ClassCode, Contour, Envelope, Mesh, PanelNominalSize, PanelOutline, Placement};
+use model::{ClassCode, Envelope, Mesh, Placement};
 use units::Length;
 
 use crate::error::ImportError;
-use crate::k3::board::Band;
 use crate::k3::class::Recipe;
 use crate::k3::element::{self, Record};
 use crate::k3::scene::{Kind, Node, Unit};
 use crate::k3::{Part, Project, board, malformed, shape};
+use crate::plan::{Plan, Planned, PlannedKind, Skipped};
 
 /// How far a group's size may be from an element's and still be that element, in millimetres.
 const SIZE_TOLERANCE: f64 = 0.5;
@@ -52,141 +52,6 @@ const SIZE_TOLERANCE: f64 = 0.5;
 /// and the linear dimensions beside it. The kind is `66` in every sample this build has, and a
 /// carcass is the only unit the tree gives that kind.
 const KIND_CARCASS: u16 = 66;
-
-/// One conversion: what a document would create, parents before their children.
-#[derive(Clone, Debug)]
-pub struct Plan {
-    nodes: Vec<Planned>,
-    skipped: Skipped,
-    /// The scene's banding material, when every banding type it states names the same one.
-    banding: Option<u32>,
-}
-
-impl Plan {
-    /// The nodes, in the order a document can create them: a parent always precedes its children.
-    pub fn nodes(&self) -> &[Planned] {
-        &self.nodes
-    }
-
-    /// What the conversion left behind, so a caller can say what it did not carry.
-    pub const fn skipped(&self) -> Skipped {
-        self.skipped
-    }
-
-    /// The banding material the scene states, when it states one.
-    ///
-    /// It is the file's own number, not a catalogue record: the workshop's map turns it into a band.
-    pub const fn banding(&self) -> Option<u32> {
-        self.banding
-    }
-}
-
-/// The parts of a project the conversion replaced rather than created.
-///
-/// A board is a panel and not a solid, so the sub-meshes K3 draws around it never become nodes: the
-/// panel solid itself, the banded edges glued to its ends, and the bores drilled into one face. The
-/// counts are what the shell says in one line, so a shop is told what it did not get instead of
-/// meeting a board without its edge banding and guessing why.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Skipped {
-    /// The number of boards the file gave as a parametric solid and the conversion made panels of.
-    pub panels: usize,
-    /// The band strips the file drew beside those boards that name no outline edge this build can
-    /// place, and which therefore leave their edge bare.
-    pub bands: usize,
-    /// The boards whose own cap did not cover the blank, laid down as the box they occupy.
-    pub boxed: usize,
-    /// The bores drilled into one face of a board and not through it: a cup, a blind hole.
-    pub bores: usize,
-    /// The nodes of a type this build does not read, kept counts rather than made into objects.
-    pub nodes: usize,
-    /// The machining records K3 nests under a board — a groove, a milling pass — which a panel has no
-    /// field for and which are therefore counted and not drawn.
-    pub machining: usize,
-    /// The file's own milling records (the `Frezerovka` chunk): a board's outline is a panel's, but
-    /// the toolpaths that cut it are not, so they are counted and not carried.
-    pub milling: usize,
-    /// The panel containers the conversion could not turn into a panel, which stay as containers
-    /// holding whatever parts of them read.
-    pub unconverted: usize,
-    /// The panels whose part the element list does not name: a board the shop's element tree holds no
-    /// entry for, so the shell's own name is the honest one.
-    pub unnamed: usize,
-    /// The placed parts drawn as the solid their prototype states (a cylinder or a box) rather than
-    /// as a block of meshes, so a shop knows how many parts are the file's parameters and not its
-    /// own surface.
-    pub solids: usize,
-}
-
-impl Skipped {
-    /// How many things the conversion left behind, for one sentence that says the import was partial.
-    pub const fn total(&self) -> usize {
-        self.bands
-            .saturating_add(self.boxed)
-            .saturating_add(self.bores)
-            .saturating_add(self.nodes)
-            .saturating_add(self.machining)
-            .saturating_add(self.milling)
-            .saturating_add(self.unconverted)
-    }
-}
-
-/// One node the document should hold.
-#[derive(Clone, Debug)]
-pub struct Planned {
-    /// The byte of the node this was planned from, relative to section six, or zero when the file
-    /// states no node for it (a product's own frame). A diagnostic, never a coordinate.
-    pub offset: usize,
-    /// What it is created in: the document's root when this is the product.
-    pub parent: Option<usize>,
-    /// What the file calls it, or `None` when the file states no name for it.
-    pub name: Option<String>,
-    /// The class the file states, when it states one this build knows.
-    pub class: Option<ClassCode>,
-    /// Where it stands, relative to the container it is created in.
-    pub placement: Placement,
-    /// What it is.
-    pub kind: PlannedKind,
-}
-
-/// What a planned node is.
-#[derive(Clone, Debug)]
-pub enum PlannedKind {
-    /// The project itself: one product, with the frame its carcass reserves.
-    Product {
-        /// The authored box of the product.
-        envelope: Envelope,
-    },
-    /// A container: a group the file nests, or a board's parametric solid.
-    Component,
-    /// A placed prototype, as the surface the document draws.
-    Body {
-        /// Its surface, in micrometres and its own frame.
-        mesh: Mesh,
-        /// Whether the file mirrors this instance, so its vertices were reflected to keep the world.
-        mirrored: bool,
-    },
-    /// A board: the panel its blank draws, with the holes that go through it and the edges it bands.
-    Panel {
-        /// The outline, anchored at the panel's own zero corner.
-        outline: PanelOutline,
-        /// The edge bands the file glued to it, each on the end its own strip lies against.
-        bands: Vec<Band>,
-        /// The outline's length and width.
-        size: PanelNominalSize,
-        /// The board's thickness: the panel is authored by this number and names no catalogue record.
-        thickness: Length,
-        /// The through holes, each a closed ring in the panel's own frame.
-        holes: Vec<Contour>,
-    },
-    /// A guide line, in the frame of the container it is created in.
-    Guide {
-        /// The first end.
-        from: [f64; 3],
-        /// The second end.
-        to: [f64; 3],
-    },
-}
 
 /// Turns a read project into the nodes a document would create.
 pub(crate) fn plan(project: &Project) -> Result<Plan, ImportError> {
@@ -222,7 +87,7 @@ pub(crate) fn plan(project: &Project) -> Result<Plan, ImportError> {
     let materials: std::collections::BTreeSet<u32> =
         project.scene().bandings.iter().map(|banding| banding.material).collect();
     let banding = (materials.len() == 1).then(|| materials.into_iter().next()).flatten();
-    Ok(Plan { nodes, skipped, banding })
+    Ok(Plan::new(nodes, skipped, Vec::new(), banding))
 }
 
 /// The state one walk of the tree keeps: the bodies, the element names not yet used, and the nodes

@@ -317,7 +317,7 @@ struct FitNotice {
 /// drawing while it lands (K12).
 struct ImportRun {
     path: std::path::PathBuf,
-    plan: import::k3::Plan,
+    plan: import::plan::Plan,
     /// The file's own element list, formatted once.
     elements: String,
     banding: Option<u32>,
@@ -1079,15 +1079,15 @@ impl Document {
             let Some(node) = run.plan.nodes().get(index) else { break };
             let parent = node.parent.and_then(|parent| run.ids.get(parent).copied().flatten()).unwrap_or(root);
             let name = node.name.clone().unwrap_or_else(|| match node.kind {
-                import::k3::PlannedKind::Product { .. } => fallback.clone(),
-                import::k3::PlannedKind::Component => format!("Group {}", index.saturating_add(1)),
+                import::plan::PlannedKind::Product { .. } => fallback.clone(),
+                import::plan::PlannedKind::Component => format!("Group {}", index.saturating_add(1)),
                 _ => format!("Part {}", index.saturating_add(1)),
             });
             let created = self.create_planned(scope, parent, name, node, banding).and_then(|id| match (id, node) {
                 // A board's class is written by the command that creates its panel, so the file's
                 // own pair of writes is one create and not a create followed by a property.
-                (Some(id), import::k3::Planned { kind: import::k3::PlannedKind::Panel { .. }, .. }) => Ok(Some(id)),
-                (Some(id), import::k3::Planned { class: Some(class), .. }) => {
+                (Some(id), import::plan::Planned { kind: import::plan::PlannedKind::Panel { .. }, .. }) => Ok(Some(id)),
+                (Some(id), import::plan::Planned { class: Some(class), .. }) => {
                     self.import_class(scope, id, *class).map(|()| Some(id))
                 }
                 (id, _) => Ok(id),
@@ -1181,7 +1181,7 @@ impl Document {
     }
 
     /// Says what a finished import replaced instead of creating, one line per kind.
-    fn log_import(&self, path: &Path, plan: &import::k3::Plan) {
+    fn log_import(&self, path: &Path, plan: &import::plan::Plan) {
         let skipped = plan.skipped();
         if skipped.panels > 0 {
             log::info!(
@@ -1250,10 +1250,10 @@ impl Document {
         scope: engine::EditScope,
         parent: model::Id,
         name: String,
-        node: &import::k3::Planned,
+        node: &import::plan::Planned,
         banding: Option<u32>,
     ) -> Result<Option<model::Id>, String> {
-        use import::k3::PlannedKind;
+        use import::plan::PlannedKind;
         let outcome = match &node.kind {
             PlannedKind::Product { envelope } => {
                 let params = engine::ProductCreate {
@@ -1314,7 +1314,7 @@ impl Document {
         scope: engine::EditScope,
         parent: model::Id,
         name: String,
-        node: &import::k3::Planned,
+        node: &import::plan::Planned,
         plan: PanelPlan<'_>,
     ) -> Result<Option<model::Id>, String> {
         let PanelPlan { size, thickness, outline, holes, bands, banding } = plan;
@@ -8125,14 +8125,14 @@ mod import_tests {
     }
 
     /// One board as the reader would plan it, for a figure the fixtures do not carry.
-    fn board(size: (i64, i64), thickness: i64, holes: Vec<model::Contour>) -> import::k3::Planned {
-        import::k3::Planned {
+    fn board(size: (i64, i64), thickness: i64, holes: Vec<model::Contour>) -> import::plan::Planned {
+        import::plan::Planned {
             offset: 0,
             parent: None,
             name: Some("Board".to_owned()),
             class: None,
             placement: Placement::IDENTITY,
-            kind: import::k3::PlannedKind::Panel {
+            kind: import::plan::PlannedKind::Panel {
                 outline: model::PanelOutline::default(),
                 size: model::PanelNominalSize::new(length(size.0), length(size.1)).expect("a panel's size"),
                 thickness: length(thickness),
@@ -8143,7 +8143,7 @@ mod import_tests {
     }
 
     /// Creates one planned board through the same door the import uses, and answers its id.
-    fn create(document: &mut Document, board: &import::k3::Planned) -> model::Id {
+    fn create(document: &mut Document, board: &import::plan::Planned) -> model::Id {
         let root = document.editor.creation_target(document.session.project());
         let scope = document.session.edit_scope();
         let id = document

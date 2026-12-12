@@ -40,6 +40,7 @@ pub mod basis;
 mod error;
 mod glb;
 pub mod k3;
+pub mod plan;
 mod scale;
 mod stl;
 mod weld;

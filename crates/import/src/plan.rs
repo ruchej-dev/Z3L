@@ -1,0 +1,181 @@
+//! The nodes a document would create from another program's file.
+//!
+//! Two containers a workshop's other programs write are read in this crate, and both answer the same
+//! question: which objects, in which container, where, with what outline. [`crate::k3`] answers it for
+//! a K3-Mebel project and [`crate::basis`] for a Basis-Mebelshchik document, and both answer it in
+//! these types rather than in their own, so the shell has one applier: the plan is the whole file's
+//! answer, decided before the first node is created, and a command that refuses ends the import
+//! instead of leaving a quarter of a kitchen in the scene (K18, ADR 0264).
+//!
+//! What a reader may not do here: invent. The plan states what the file states — a material by the
+//! words and the code the file writes, a thickness in the file's own number, a band on the segment the
+//! file names — and it counts what this build does not create, under the words the report prints. The
+//! shell is what turns a name into a catalogue record, because the catalogue is the shell's.
+
+use model::{ClassCode, Contour, Envelope, Mesh, PanelNominalSize, PanelOutline, Placement};
+use units::Length;
+
+use crate::k3::Band;
+
+/// One conversion: what a document would create, parents before their children.
+#[derive(Clone, Debug)]
+pub struct Plan {
+    nodes: Vec<Planned>,
+    skipped: Skipped,
+    kinds: Vec<(String, usize)>,
+    banding: Option<u32>,
+}
+
+impl Plan {
+    /// The nodes, in the order a document can create them: a parent always precedes its children.
+    pub fn nodes(&self) -> &[Planned] {
+        &self.nodes
+    }
+
+    /// What the conversion left behind, so a caller can say what it did not carry.
+    pub const fn skipped(&self) -> Skipped {
+        self.skipped
+    }
+
+    /// What a reader left behind by the name of the kind it left, in the order it first met it.
+    ///
+    /// A document states dozens of object kinds and this build makes objects of a handful of them, so
+    /// the count a person reads names the kinds — `1001 dimension frame`, `2004 extrusion` — instead
+    /// of one number that says an import was partial without saying what of.
+    pub fn kinds(&self) -> &[(String, usize)] {
+        &self.kinds
+    }
+
+    /// How many things the conversion left behind, its typed counts and its named kinds together.
+    pub fn not_carried(&self) -> usize {
+        self.kinds.iter().fold(self.skipped.total(), |sum, (_, count)| sum.saturating_add(*count))
+    }
+
+    /// The banding material the file states by its own number, when it states one and states it once.
+    ///
+    /// It is the file's own number, not a catalogue record: the workshop's map turns it into a band.
+    pub const fn banding(&self) -> Option<u32> {
+        self.banding
+    }
+
+    /// A plan built by a reader: its nodes, its typed counts, its named kinds and the banding number.
+    pub(crate) fn new(
+        nodes: Vec<Planned>,
+        skipped: Skipped,
+        kinds: Vec<(String, usize)>,
+        banding: Option<u32>,
+    ) -> Self {
+        Self { nodes, skipped, kinds, banding }
+    }
+}
+
+/// The parts of a file the conversion replaced rather than created.
+///
+/// A board is a panel and not a solid, so the sub-meshes K3 draws around it never become nodes: the
+/// panel solid itself, the banded edges glued to its ends, and the bores drilled into one face. The
+/// counts are what the shell says in one line, so a shop is told what it did not get instead of
+/// meeting a board without its edge banding and guessing why.
+///
+/// The counters here are the ones both readers share a meaning for; a count that exists in one file
+/// format alone travels in [`Plan::kinds`], where its own words say what it is.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Skipped {
+    /// The number of boards the file gave as a parametric solid and the conversion made panels of.
+    pub panels: usize,
+    /// The band strips the file drew beside those boards that name no outline edge this build can
+    /// place, and which therefore leave their edge bare.
+    pub bands: usize,
+    /// The boards whose own cap did not cover the blank, laid down as the box they occupy.
+    pub boxed: usize,
+    /// The bores drilled into one face of a board and not through it: a cup, a blind hole.
+    pub bores: usize,
+    /// The nodes of a type this build does not read, kept counts rather than made into objects.
+    pub nodes: usize,
+    /// The machining records a file nests under a board — a groove, a milling pass — which a panel has
+    /// no field for and which are therefore counted and not drawn.
+    pub machining: usize,
+    /// The file's own milling records: a board's outline is a panel's, but the toolpaths that cut it
+    /// are not, so they are counted and not carried.
+    pub milling: usize,
+    /// The panel containers the conversion could not turn into a panel, which stay as containers
+    /// holding whatever parts of them read.
+    pub unconverted: usize,
+    /// The panels whose part no element list names: a board the shop's element tree holds no entry
+    /// for, so the shell's own name is the honest one.
+    pub unnamed: usize,
+    /// The placed parts drawn as the solid their prototype states (a cylinder or a box) rather than
+    /// as a block of meshes, so a shop knows how many parts are the file's parameters and not its own
+    /// surface.
+    pub solids: usize,
+}
+
+impl Skipped {
+    /// How many things the conversion left behind, for one sentence that says the import was partial.
+    pub const fn total(&self) -> usize {
+        self.bands
+            .saturating_add(self.boxed)
+            .saturating_add(self.bores)
+            .saturating_add(self.nodes)
+            .saturating_add(self.machining)
+            .saturating_add(self.milling)
+            .saturating_add(self.unconverted)
+    }
+}
+
+/// One node the document should hold.
+#[derive(Clone, Debug)]
+pub struct Planned {
+    /// The byte of the node this was planned from, relative to its file's own geometry section, or
+    /// zero when the file states no node for it (a product's own frame). A diagnostic, never a
+    /// coordinate.
+    pub offset: usize,
+    /// What it is created in: the document's root when this is the product.
+    pub parent: Option<usize>,
+    /// What the file calls it, or `None` when the file states no name for it.
+    pub name: Option<String>,
+    /// The class the file states, when it states one this build knows.
+    pub class: Option<ClassCode>,
+    /// Where it stands, relative to the container it is created in.
+    pub placement: Placement,
+    /// What it is.
+    pub kind: PlannedKind,
+}
+
+/// What a planned node is.
+#[derive(Clone, Debug)]
+pub enum PlannedKind {
+    /// The project itself: one product, with the frame its carcass reserves.
+    Product {
+        /// The authored box of the product.
+        envelope: Envelope,
+    },
+    /// A container: a group the file nests, or a board's parametric solid.
+    Component,
+    /// A placed prototype, as the surface the document draws.
+    Body {
+        /// Its surface, in micrometres and its own frame.
+        mesh: Mesh,
+        /// Whether the file mirrors this instance, so its vertices were reflected to keep the world.
+        mirrored: bool,
+    },
+    /// A board: the panel its blank draws, with the holes that go through it and the edges it bands.
+    Panel {
+        /// The outline, anchored at the panel's own zero corner.
+        outline: PanelOutline,
+        /// The edge bands the file glued to it, each on the end its own strip lies against.
+        bands: Vec<Band>,
+        /// The outline's length and width.
+        size: PanelNominalSize,
+        /// The board's thickness: the panel is authored by this number and names no catalogue record.
+        thickness: Length,
+        /// The through holes, each a closed ring in the panel's own frame.
+        holes: Vec<Contour>,
+    },
+    /// A guide line, in the frame of the container it is created in.
+    Guide {
+        /// The first end.
+        from: [f64; 3],
+        /// The second end.
+        to: [f64; 3],
+    },
+}
