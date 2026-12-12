@@ -224,6 +224,23 @@ pub const MAX_PANEL_OPACITY: u32 = 100;
 /// The opacity a fresh workspace opens with, in percent.
 pub const DEFAULT_PANEL_OPACITY: u32 = 92;
 
+/// The narrowest an unfolded side panel may be drawn, in points.
+///
+/// Below this the card's label column and its field stop meeting and the header's title crowds its
+/// fold glyph; a workspace that wants less panel folds it to the strip instead. The list and the card
+/// keep the panel's width and scroll inside it either way (U157).
+pub const MIN_PANEL_WIDTH: u32 = 200;
+
+/// The widest an unfolded side panel may be drawn, in points.
+///
+/// 300 points is what a furniture panel's card needs, and it is the widest a pair leaves a scene
+/// between them at the narrowest window the shell opens (640 points: 2 × (300 + 8) leaves 24). Both
+/// panels take this one value, so neither can drift from the other (U136, U157).
+pub const MAX_PANEL_WIDTH: u32 = 300;
+
+/// The width the two panels open at, in points.
+pub const DEFAULT_PANEL_WIDTH: u32 = MAX_PANEL_WIDTH;
+
 /// The raster width below which [`IconColor::Auto`] falls back to one ink, in pixels.
 ///
 /// A pixel count, not a point size: at 16 px a two-tone fill reads as a muddy blob and the outline
@@ -680,14 +697,27 @@ const fn shown() -> bool {
     true
 }
 
-/// The *Panels* section: which side panels are shown and whether they are unfolded.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// The *Panels* section: how wide the two side panels are, which of them is shown and whether it is
+/// unfolded.
+///
+/// The width is one value for the pair: the tree and the inspector stand on either side of one
+/// scene, and two widths make the scene look off-centre. It is the workspace's rather than the
+/// document's, and it is read only where the two panel rectangles are built (`app::side_panels`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PanelsSettings {
+    /// The width of an unfolded panel, in points; a folded panel is a strip.
+    pub width: u32,
     /// The scene tree on the left.
     pub scene: PanelState,
     /// The inspector on the right.
     pub inspector: PanelState,
+}
+
+impl Default for PanelsSettings {
+    fn default() -> Self {
+        Self { width: DEFAULT_PANEL_WIDTH, scene: PanelState::default(), inspector: PanelState::default() }
+    }
 }
 
 /// The *Assistant* section: the local control channel an agent attaches to, the agent process the
@@ -1091,6 +1121,7 @@ impl Settings {
         self.version = SETTINGS_VERSION;
         self.appearance.ui_scale = self.appearance.ui_scale.clamp(ui_scale::MIN_PERCENT, ui_scale::MAX_PERCENT);
         self.appearance.panel_opacity = self.appearance.panel_opacity.clamp(MIN_PANEL_OPACITY, MAX_PANEL_OPACITY);
+        self.panels.width = self.panels.width.clamp(MIN_PANEL_WIDTH, MAX_PANEL_WIDTH);
         self.viewport.grid_step_mm = self.viewport.grid_step_mm.clamp(MIN_GRID_STEP_MM, MAX_GRID_STEP_MM);
         self.viewport.grid_strength = self.viewport.grid_strength.min(MAX_DISPLAY_STRENGTH);
         self.viewport.edge_strength = self.viewport.edge_strength.min(MAX_DISPLAY_STRENGTH);
@@ -1978,6 +2009,7 @@ mod tests {
                 )]),
             },
             panels: PanelsSettings {
+                width: 240,
                 scene: PanelState { visible: false, expanded: true },
                 inspector: PanelState { visible: true, expanded: false },
             },
@@ -2441,6 +2473,27 @@ mod tests {
         let read = Settings::from_json(json).expect("load");
         assert_eq!(read.panels.scene, PanelState { visible: true, expanded: false });
         assert_eq!(read.panels.inspector, PanelState::default(), "the unnamed panel keeps its default");
+    }
+
+    #[test]
+    fn the_two_panels_take_one_width_and_a_hand_edited_file_is_clamped() {
+        // U157: two panels stand either side of one scene, so two widths make the scene look
+        // off-centre. The width is one value of the workspace, and a file that names a width no
+        // window can draw is clamped to the pair the edges of a 640 pt window still fit.
+        let mut settings = Settings::default();
+        assert_eq!(settings.panels.width, DEFAULT_PANEL_WIDTH, "a fresh workspace opens at the card's width");
+        settings.panels.width = 240;
+        let json = settings.to_json().expect("serialise");
+        let read = Settings::from_json(&json).expect("parse");
+        assert_eq!(read, settings, "the workspace file keeps the one width");
+        assert_eq!(read.panels.width, 240);
+
+        let wide = Settings::from_json(r#"{"version":1,"panels":{"width":5000}}"#).expect("parse");
+        assert_eq!(wide.panels.width, MAX_PANEL_WIDTH, "a hand-edited width stops at the widest the pair may be");
+        let narrow = Settings::from_json(r#"{"version":1,"panels":{"width":1}}"#).expect("parse");
+        assert_eq!(narrow.panels.width, MIN_PANEL_WIDTH, "and at the narrowest a panel is still read at");
+        let absent = Settings::from_json(r#"{"version":1,"panels":{"scene":{"expanded":false}}}"#).expect("parse");
+        assert_eq!(absent.panels.width, DEFAULT_PANEL_WIDTH, "a file written before the width existed opens at it");
     }
 
     #[test]

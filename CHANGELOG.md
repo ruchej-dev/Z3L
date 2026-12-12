@@ -220,6 +220,13 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Changed
 
+- A name too long for the scene tree is read by dragging the list sideways instead of being cut with
+  «…»: every level moves by the same offset, so the rows keep their column, and the offset returns to
+  the left when the tree is reopened, another root is shown or another scene comes forward. The tree's
+  panel and the inspector's are one width — the workspace's own `panels.width`, 300 points or less —
+  so the two panels stand either side of the scene and the model no longer starts off-centre
+  (U157).
+
 - The two steps a drag lands on are in the bottom bar's display popover as well as in
   **Settings › Snapping**: «Шаг смещения» in millimetres and «Шаг угла поворота» in degrees stand at
   the top of the popover a maker already opens beside the model, with the same field, the same range

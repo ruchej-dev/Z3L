@@ -390,16 +390,33 @@ fn select(ui: &Ui, selection: &mut Selection, id: Id) {
 /// reads as a name and a hidden or locked row still says why it behaves differently. They are
 /// painted inside the row's own rectangle and reserve their cells at all times, so a hover never
 /// moves the text. `toggles` is false for the root, which is a frame and not an object.
+///
+/// A name is laid out whole: never wrapped and never elided. A row is as wide as the panel for a
+/// name that fits and as wide as the name for one that does not, so the list under it is what
+/// scrolls sideways and every level keeps the column a maker reads (U157).
 fn row(ui: &mut Ui, id: Id, label: RichText, role: Role, flags: &mut ViewFlags, toggles: bool) -> egui::Response {
     let height = ui.spacing().interact_size.y.max(TOGGLE_GLYPH + 2.0);
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), height), Sense::hover());
+    let hidden = flags.is_hidden(id);
+    let locked = flags.is_locked(id);
+    let reserved = if toggles { 2.0 * TOGGLE_CELL } else { 0.0 };
+    let padding = ui.spacing().button_padding.x;
+    // The name is measured before it is placed, because the row's width is the name's when the
+    // name is the wider of the two. A hidden row takes its ink here, where the row's own state is
+    // known; every other row takes it from the pointer's, below.
+    let label = if hidden { label.color(theme::text_dim(ui)) } else { label };
+    let galley = egui::WidgetText::from(label).into_galley(
+        ui,
+        Some(egui::TextWrapMode::Extend),
+        f32::INFINITY,
+        egui::TextStyle::Button,
+    );
+    let needed = galley.size().x + 2.0 * padding + reserved;
+    let width = ui.available_width().max(needed);
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, height), Sense::hover());
     let row_id = ui.make_persistent_id(("scene_row", id.get()));
     if !ui.is_rect_visible(rect) {
         return ui.interact(rect, row_id, Sense::click());
     }
-    let hidden = flags.is_hidden(id);
-    let locked = flags.is_locked(id);
-    let reserved = if toggles { 2.0 * TOGGLE_CELL } else { 0.0 };
     let label_right = (rect.right() - reserved).max(rect.left());
     let label_rect = egui::Rect::from_min_max(rect.min, egui::pos2(label_right, rect.bottom()));
     let response = ui.interact(label_rect, row_id, Sense::click());
@@ -419,20 +436,8 @@ fn row(ui: &mut Ui, id: Id, label: RichText, role: Role, flags: &mut ViewFlags, 
     } else {
         visuals.text_color()
     };
-    let label = if hidden { label.color(color) } else { label };
-    let full = label.text().to_owned();
-    let padding = ui.spacing().button_padding.x;
-    let galley = egui::WidgetText::from(label).into_galley(
-        ui,
-        Some(egui::TextWrapMode::Truncate),
-        (label_rect.width() - 2.0 * padding).max(0.0),
-        egui::TextStyle::Button,
-    );
-    let elided = galley.elided;
     let position = egui::pos2(label_rect.left() + padding, label_rect.center().y - 0.5 * galley.size().y);
     ui.painter().with_clip_rect(label_rect).galley(position, galley, color);
-    // A name that does not fit is elided with `…`, so the full name is one hover away.
-    let response = if elided { response.on_hover_text(full) } else { response };
     if toggles && rect.width() > reserved {
         let eye = egui::Rect::from_min_size(
             egui::pos2(rect.right() - reserved, rect.top()),
@@ -720,6 +725,36 @@ mod tests {
             after.iter().any(|text| text == "Drawer  [Horizontal]"),
             "the badge names the class and keeps the code for the tooltip: {after:?}"
         );
+    }
+
+    #[test]
+    fn a_name_wider_than_the_panel_is_drawn_whole_and_the_list_is_what_grows() {
+        // U157: the owner found a long name cut. A row keeps the whole name — it is neither wrapped
+        // nor elided — and the tree is as wide as its widest row, so the panel's own list scrolls
+        // sideways and the panel keeps the rectangle the shell gave it.
+        const PANEL: f32 = 180.0;
+        let name = "Back panel, cut to the wall's slope and scribed to the skirting board";
+        let mut session = Session::with_directory(sample_project(), sample_catalog());
+        let shelf = Id::new(2).expect("shelf id");
+        let params = serde_json::json!({ "panel": shelf.get(), "name": name });
+        session.dispatch("panel.rename", &params).expect("the maker's own name");
+
+        let ctx = egui::Context::default();
+        crate::theme::install(&ctx);
+        let mut flags = ViewFlags::default();
+        let mut selection = Selection::default();
+        let mut content = 0.0;
+        let output = ctx.run_ui(Default::default(), |ui| {
+            ui.set_max_width(PANEL);
+            show(ui, &session, &mut selection, &mut flags, None, Orientation::Global);
+            content = ui.min_rect().width();
+        });
+        let texts = drawn_text(&output.shapes);
+        output.drop_without_applying_deltas();
+
+        assert!(texts.iter().any(|(text, _)| text == name), "the whole name is drawn: {texts:?}");
+        assert!(!texts.iter().any(|(text, _)| text.contains('…')), "and no row is elided: {texts:?}");
+        assert!(content > PANEL + 20.0, "the list is wider than the panel it was given: {content}");
     }
 
     #[test]

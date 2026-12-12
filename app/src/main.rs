@@ -113,8 +113,8 @@ pub(crate) const APP_ID: &str = "z3l";
 use crate::settings_store::{SettingsStore, StandardsStore};
 use crate::shortcuts::{take_assistant_key, take_shortcuts};
 use crate::side_panels::{
-    ANIMATION_SECONDS, Chrome, EXPANDED_WIDTH, PanelEvent, PanelHead, PanelRects, PanelSide, PanelSlot, Panels,
-    STRIP_WIDTH, panel_top, scroll_body, show as show_panel,
+    ANIMATION_SECONDS, Chrome, PanelEvent, PanelHead, PanelRects, PanelSide, PanelSlot, Panels, STRIP_WIDTH, panel_top,
+    scroll_body, scroll_wide_body, show as show_panel,
 };
 use crate::strip::strip_rect;
 use crate::tabs::{CloseOutcome, TabId, Tabs};
@@ -1624,11 +1624,14 @@ impl App {
         let Self { shell, tabs, settings, .. } = self;
         let head = PanelHead { title: text::Message::PanelScene, icon: icons::scene::ASSEMBLY };
         let slot = PanelSlot { side: PanelSide::Left, id: "scene_tree", rect, state: shell.panels.scene, head };
+        // The list scrolls sideways, so it names the list it scrolls: another root, another tab or
+        // another unfolding is another offset, and the tree opens at its leftmost level (U157).
+        let list = (tabs.active_id(), tabs.active().session.project().root().id(), shell.panels.tree_openings());
         match show_panel(ctx, slot, settings.appearance.panel_opacity, |ui| {
-            scroll_body(ui, |ui| tabs.active_mut().show_scene_tree(ui, shell.orientation));
+            scroll_wide_body(ui, list, |ui| tabs.active_mut().show_scene_tree(ui, shell.orientation));
         }) {
-            PanelEvent::Fold => shell.panels.scene.expanded = false,
-            PanelEvent::Restore => shell.panels.scene.expanded = true,
+            PanelEvent::Fold => shell.panels.fold_scene(),
+            PanelEvent::Restore => shell.panels.unfold_scene(),
             PanelEvent::None => {}
         }
     }
@@ -1950,7 +1953,7 @@ impl App {
         let animated_band =
             ctx.animate_value_with_time(egui::Id::unique("ribbon_band_height"), band_height, ANIMATION_SECONDS);
         let width = |id: &str, state: ui::settings::PanelState| {
-            let target = if state.expanded { EXPANDED_WIDTH } else { STRIP_WIDTH };
+            let target = if state.expanded { self.settings.panels.width as f32 } else { STRIP_WIDTH };
             ctx.animate_value_with_time(egui::Id::unique((id, "panel_width")), target, ANIMATION_SECONDS)
         };
         let top = viewport.top() + panel_top(animated_band);

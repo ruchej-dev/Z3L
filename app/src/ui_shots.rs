@@ -1903,8 +1903,9 @@ fn the_panel_cards_two_material_positions_are_painted_offscreen() {
 /// The canvas a card picture is drawn on, in points.
 const CARD_CANVAS: egui::Vec2 = egui::vec2(420.0, 1900.0);
 
-/// The width of the inspector panel's column, in points (mirrors `side_panels::EXPANDED_WIDTH`).
-const CARD_COLUMN: f32 = 300.0;
+/// The width of the inspector panel's column, in points: the one width the workspace's two panels
+/// draw at (`ui::settings::DEFAULT_PANEL_WIDTH`), so a card shot and the window cannot drift.
+const CARD_COLUMN: f32 = ui::settings::DEFAULT_PANEL_WIDTH as f32;
 
 /// The gap between the canvas edge and the panel column, in points.
 const CARD_MARGIN: f32 = 8.0;

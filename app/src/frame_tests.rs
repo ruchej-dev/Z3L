@@ -280,6 +280,18 @@ impl Harness {
         self.drawn.iter().any(|line| line.contains(text))
     }
 
+    /// The rectangle the last frame drew exactly `text` in, wherever it landed.
+    ///
+    /// A row the list has scrolled is still a shape with a position even where the panel clips it,
+    /// so a test reads the row's place by the name on it rather than by what lies inside the panel.
+    fn text_rect(&self, text: &str) -> egui::Rect {
+        self.drawn_rects
+            .iter()
+            .find(|(_, drawn)| drawn == text)
+            .map(|(rect, _)| *rect)
+            .unwrap_or_else(|| panic!("the last frame drew no {text}"))
+    }
+
     /// The screen point at the middle of `node`'s own frame, so a test right-clicks that node.
     ///
     /// A panel is measured from its base corner — its nominal size and thickness — and any other
@@ -551,6 +563,89 @@ fn the_scene_rectangle_and_its_camera_hold_in_every_panel_and_ribbon_state() {
     let (open, folded) = (scenes[0], scenes[1]);
     assert!(folded.height() > open.height(), "a folded ribbon gives the scene its band");
     assert!((folded.width() - open.width()).abs() < f32::EPSILON, "and never a column of it");
+}
+
+#[test]
+fn the_two_panels_draw_one_width_and_the_tree_reads_a_long_name_by_scrolling() {
+    // U157: the owner found the scene tree's panel a different width from the inspector's and a long
+    // name still cut. The pair draws at the workspace's one width, and a name wider than the panel
+    // is read by dragging the list sideways — never by growing the panel, which would repaint the
+    // scene the chrome told picking is free.
+    const LONG: &str = "Back panel, cut to the wall's slope and scribed to the skirting board";
+    let mut session = crate::scene_build::demo_session().expect("the sample session builds");
+    let back = {
+        let project = session.project();
+        let mut panels = Vec::new();
+        collect_panels(project.root().children(), &mut panels);
+        panels
+            .iter()
+            .find(|panel| panel.name() == "Back panel")
+            .map(|panel| panel.id())
+            .expect("the sample draws a back panel")
+    };
+    let params = serde_json::json!({ "panel": back.get(), "name": LONG });
+    session.dispatch("panel.rename", &params).expect("the maker's own name");
+    let mut harness = Harness::with_session("frame-tree-scroll", session);
+
+    let chrome = harness.settle();
+    let left = chrome.panels.left.expect("the scene tree is up");
+    let right = chrome.panels.right.expect("the inspector is up");
+    assert!(
+        (left.width() - right.width()).abs() < f32::EPSILON,
+        "the two panels draw at one width: {left:?}, {right:?}"
+    );
+    assert!(
+        (left.width() - harness.app.settings.panels.width as f32).abs() < f32::EPSILON,
+        "and the width is the workspace's one value: {left:?}"
+    );
+
+    // The workspace names the width for both, so neither follows a value of its own. A panel's width
+    // is animated, and the scene rectangle does not move with it, so the test waits the animation out
+    // rather than reading the middle of it: [`settle`] watches the scene, not the chrome.
+    harness.app.settings.panels.width = 240;
+    let mut narrowed = harness.frame();
+    for _ in 0..20 {
+        narrowed = harness.frame();
+    }
+    let left = narrowed.panels.left.expect("the scene tree is up");
+    let right = narrowed.panels.right.expect("the inspector is up");
+    assert!((left.width() - 240.0).abs() < f32::EPSILON, "the tree takes the width the workspace names: {left:?}");
+    assert!((right.width() - left.width()).abs() < f32::EPSILON, "and so does the inspector: {right:?}");
+
+    // The row is wider than the panel, so the list is what moves: a drag takes it sideways and no
+    // edge of the panel moves with it.
+    let before = harness.text_rect(LONG);
+    let dragged = harness.drag(before.center(), egui::vec2(-80.0, 0.0), egui::PointerButton::Primary);
+    let after = harness
+        .drawn_rects
+        .iter()
+        .find(|(rect, drawn)| drawn == LONG && (rect.center().y - before.center().y).abs() < 1.0)
+        .map(|(rect, _)| *rect)
+        .expect("the tree still draws the row it scrolled");
+    assert!(after.left() < before.left() - 40.0, "the drag scrolled the list: {} → {}", before.left(), after.left());
+    let tree = dragged.panels.left.expect("the scene tree is up");
+    assert!(tree.width() <= left.width(), "no row grew the panel: {tree:?} against {left:?}");
+    assert!(tree.left() >= left.left(), "and the panel kept its edge, so the scene beside it is chrome-free: {tree:?}");
+
+    // A tree that comes back opens at its leftmost level, not where it was left: the list is named by
+    // the tab, the root and the unfolding, so the next unfolding is another offset (U157).
+    harness.press(egui::Key::Num0, ctrl_shift());
+    harness.press(egui::Key::Num0, ctrl_shift());
+    for _ in 0..20 {
+        harness.frame();
+    }
+    let reopened = harness
+        .drawn_rects
+        .iter()
+        .find(|(rect, drawn)| drawn == LONG && (rect.center().y - before.center().y).abs() < 1.0)
+        .map(|(rect, _)| *rect)
+        .expect("the tree draws the row again once its panel is back");
+    assert!(
+        (reopened.left() - before.left()).abs() < 1.0,
+        "a reopened tree starts at its left again: {} against {}",
+        reopened.left(),
+        before.left()
+    );
 }
 
 #[test]

@@ -14,12 +14,18 @@ use text::Message;
 use ui::settings::PanelState;
 use ui::{icons, theme};
 
-/// The width of an unfolded panel, in points.
+/// The width an unfolded panel opens at, in points: the settings' own default.
 ///
 /// 300 points is what a furniture panel's card needs: the shared label column, the 76-point scrub
 /// field and the units beside it, and the name field at full width. The 226 points this was drew
-/// the widest rows clipped and scrolled them sideways (U136).
-pub(crate) const EXPANDED_WIDTH: f32 = 300.0;
+/// the widest rows clipped and scrolled them sideways (U136). The width a window draws is the
+/// workspace's one value for the pair (`PanelsSettings::width`), so neither panel can drift (U157);
+/// the tests that build a rectangle by hand take the same default rather than a number of their own.
+#[cfg(test)]
+pub(crate) const EXPANDED_WIDTH: f32 = ui::settings::DEFAULT_PANEL_WIDTH as f32;
+
+/// The widest an unfolded panel is ever drawn, in points, whatever a settings file asks for.
+const WIDEST: f32 = ui::settings::MAX_PANEL_WIDTH as f32;
 
 /// The width of a folded panel's strip, in points.
 pub(crate) const STRIP_WIDTH: f32 = theme::COLLAPSED_PANEL_WIDTH;
@@ -76,12 +82,46 @@ pub(crate) struct Panels {
     collapsed: Option<(PanelState, PanelState)>,
     /// The exact pair to restore on the next *hide all* press.
     hidden: Option<(PanelState, PanelState)>,
+    /// How many times the scene tree has come back on screen.
+    ///
+    /// The tree's list remembers how far it was dragged sideways, and a tree that comes back scrolled
+    /// past its first level is a tree that lost the column a maker reads: this counts the openings so
+    /// the list can open at its left edge again (U157).
+    tree_openings: u32,
 }
 
 impl Panels {
     /// The pair a workspace settings file describes, without any memory of a prior gesture.
     pub(crate) const fn from_settings(panels: &ui::settings::PanelsSettings) -> Self {
-        Self { scene: panels.scene, inspector: panels.inspector, collapsed: None, hidden: None }
+        Self { scene: panels.scene, inspector: panels.inspector, collapsed: None, hidden: None, tree_openings: 0 }
+    }
+
+    /// How many times the scene tree has come back on screen, so its list opens at the left.
+    pub(crate) const fn tree_openings(&self) -> u32 {
+        self.tree_openings
+    }
+
+    /// Folds the scene tree to its strip.
+    pub(crate) fn fold_scene(&mut self) {
+        self.scene.expanded = false;
+    }
+
+    /// Unfolds the scene tree from its strip, opening its list at the leftmost level again.
+    pub(crate) fn unfold_scene(&mut self) {
+        let was = self.scene;
+        self.scene.expanded = true;
+        self.note_scene_opening(was);
+    }
+
+    /// Counts an opening when `was` was folded or hidden and the tree is up and unfolded now.
+    ///
+    /// A tree that was folded, hidden or both loses its sideways offset, because a part's name is
+    /// read from the leftmost level: the list never comes back scrolled past it (U157).
+    fn note_scene_opening(&mut self, was: PanelState) {
+        let now = self.scene;
+        if now.visible && now.expanded && !(was.visible && was.expanded) {
+            self.tree_openings = self.tree_openings.saturating_add(1);
+        }
     }
 
     /// Whether at least one panel is on screen.
@@ -105,6 +145,7 @@ impl Panels {
     /// were, so a user who folds one panel, collapses both and expands both is back where they
     /// started.
     pub(crate) fn toggle_collapse_all(&mut self) {
+        let was = self.scene;
         if self.all_collapsed() {
             match self.collapsed.take() {
                 Some((scene, inspector)) => {
@@ -118,6 +159,7 @@ impl Panels {
                     self.inspector.expanded = true;
                 }
             }
+            self.note_scene_opening(was);
             return;
         }
         self.collapsed = Some((self.scene, self.inspector));
@@ -127,6 +169,7 @@ impl Panels {
 
     /// Hides both panels, or restores the pair the last hide pushed aside.
     pub(crate) fn toggle_hide_all(&mut self) {
+        let was = self.scene;
         if self.all_hidden() {
             match self.hidden.take() {
                 Some((scene, inspector)) => {
@@ -139,6 +182,7 @@ impl Panels {
                     self.inspector = PanelState::default();
                 }
             }
+            self.note_scene_opening(was);
             return;
         }
         self.hidden = Some((self.scene, self.inspector));
@@ -213,7 +257,7 @@ pub(crate) fn panel_rect(
     if !state.visible {
         return None;
     }
-    let width = width.clamp(0.0, EXPANDED_WIDTH.max(STRIP_WIDTH));
+    let width = width.clamp(0.0, WIDEST);
     let x = match side {
         PanelSide::Left => viewport.left() + INSET,
         PanelSide::Right => viewport.right() - INSET - width,
@@ -328,6 +372,37 @@ pub(crate) fn scroll_body(
     // Vertical only: Blender's properties never scroll sideways, and a row that does not fit is
     // clipped rather than moving every row off its column (U145).
     egui::ScrollArea::vertical().auto_shrink([false, false]).content_margin(margin).show(ui, body)
+}
+
+/// Draws the scene tree's body: it scrolls sideways as well as down.
+///
+/// The tree is the one panel whose rows say more than the panel can hold: a level, a class badge and
+/// the name a maker gave the part. A name that does not fit is read by dragging the list sideways
+/// rather than by widening the panel, and one area holds the whole list, so every level moves by the
+/// same offset and the rows keep the column a maker reads (U157). The panel's own rectangle never
+/// grows: [`scroll_body`]'s rule that a body cannot repaint the scene beside it still holds.
+///
+/// `salt` names the list, so a different root, tab or unfolding starts at its leftmost level instead
+/// of wherever the last one was dragged to.
+pub(crate) fn scroll_wide_body(
+    ui: &mut egui::Ui,
+    salt: impl egui::AsIdSalt,
+    body: impl FnOnce(&mut egui::Ui),
+) -> egui::scroll_area::ScrollAreaOutput<()> {
+    let bottom = theme::STEP + scroll_bar_height(ui);
+    let margin = egui::Margin { left: 0, right: 0, top: 0, bottom: bottom.round() as i8 };
+    // Dragging the list itself moves it, the way a finger moves a sheet of paper: a row senses clicks
+    // only, so a drag that starts on one belongs to the list and reaches no row.
+    let source = egui::scroll_area::ScrollSource {
+        drag: egui::scroll_area::DragScroll::Always,
+        ..egui::scroll_area::ScrollSource::default()
+    };
+    egui::ScrollArea::both()
+        .id_salt(salt)
+        .scroll_source(source)
+        .auto_shrink([false, false])
+        .content_margin(margin)
+        .show(ui, body)
 }
 
 /// The height a floating scroll bar reaches once the pointer expands it, in points.
@@ -787,6 +862,7 @@ mod tests {
         use ui::settings::PanelsSettings;
 
         let hidden = PanelsSettings {
+            width: ui::settings::DEFAULT_PANEL_WIDTH,
             scene: PanelState { visible: false, expanded: true },
             inspector: PanelState { visible: false, expanded: true },
         };
@@ -796,12 +872,45 @@ mod tests {
         assert_eq!(panels.inspector, PanelState::default());
 
         let folded = PanelsSettings {
+            width: ui::settings::DEFAULT_PANEL_WIDTH,
             scene: PanelState { visible: true, expanded: false },
             inspector: PanelState { visible: true, expanded: false },
         };
         let mut panels = Panels::from_settings(&folded);
         panels.toggle_collapse_all();
         assert!(!panels.all_collapsed(), "the press unfolds a workspace that opened folded");
+    }
+
+    #[test]
+    fn a_tree_that_comes_back_starts_its_list_at_the_left_again() {
+        // U157: the tree scrolls sideways, so an offset that outlived a fold would open the list past
+        // its first level. Only an opening counts, so a tree that is already up keeps its place.
+        let mut panels = Panels::default();
+        assert_eq!(panels.tree_openings(), 0, "a workspace opens with the tree up, which is no opening");
+        panels.fold_scene();
+        panels.unfold_scene();
+        assert_eq!(panels.tree_openings(), 1, "a tree unfolded from its strip opens at its left");
+        panels.unfold_scene();
+        assert_eq!(panels.tree_openings(), 1, "a tree already unfolded is not a new list");
+
+        panels.toggle_collapse_all();
+        panels.toggle_collapse_all();
+        assert_eq!(panels.tree_openings(), 2, "a pair restored by *expand all* opens the tree's list too");
+    }
+
+    #[test]
+    fn the_pair_leaves_a_scene_between_them_at_the_narrowest_window() {
+        // 640 × 480 is the smallest window the shell opens, and it is what the widest panel is
+        // measured against: two panels and their insets must still leave a scene between them, not
+        // meet and not overlap (U136, U157).
+        let viewport = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, 480.0));
+        let top = panel_top(80.0);
+        let shown = PanelState::default();
+        let left = panel_rect(viewport, PanelSide::Left, top, shown, EXPANDED_WIDTH).expect("the tree is up");
+        let right = panel_rect(viewport, PanelSide::Right, top, shown, EXPANDED_WIDTH).expect("the inspector is up");
+        assert!((left.width() - right.width()).abs() < f32::EPSILON, "the pair draws at one width");
+        assert!(right.left() > left.right(), "the scene between them is a rectangle: {left:?}, {right:?}");
+        assert!(right.right() <= viewport.right(), "and neither panel leaves the window: {right:?}");
     }
 
     #[test]
