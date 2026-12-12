@@ -675,6 +675,9 @@ pub(crate) struct Document {
     /// How a snap reads a corner above the drawing plane: the workspace's mode, live here for the
     /// same reason the kinds are (U119).
     snap_mode: model::SnapMode,
+    /// The step and the turn the last frame's drag was handed, for a headless test to read (U156).
+    #[cfg(test)]
+    target_steps: (units::Length, Option<units::Degrees>),
     /// How far apart two corners of an imported model may be and still be one corner.
     ///
     /// The workshop's number, not the document's: the reader is handed it when a file is imported and
@@ -842,6 +845,8 @@ impl Document {
             display,
             snaps: settings.snaps.kinds(),
             snap_mode: settings.snaps.mode,
+            #[cfg(test)]
+            target_steps: (settings.snaps.move_step(), settings.snaps.turn_step()),
             snaps_changed: false,
             weld: settings.files.weld(),
             k3_banding: settings
@@ -4668,7 +4673,7 @@ impl Document {
         &mut self,
         ui: &mut egui::Ui,
         shell: &mut Shell,
-        settings: &Settings,
+        settings: &mut Settings,
         chrome: &Chrome,
         opacity: u32,
     ) {
@@ -5231,6 +5236,13 @@ impl Document {
             turn,
             orientation: shell.orientation,
         };
+        // The two steps the drag reads are the workspace's, and the cluster's popover edits them; a
+        // headless test reads here what this frame handed the gesture, so the row it typed into is
+        // the number the hand lands on (U156).
+        #[cfg(test)]
+        {
+            self.target_steps = (step, turn);
+        }
         // A locked node keeps its transform: the guard is checked before the gizmo is updated, so a
         // drag never starts and no command is ever dispatched (ADR 0065). The status bar names the
         // node, so the missing handles read as a refusal instead of a bug.
@@ -5918,7 +5930,7 @@ impl Document {
             // their rule answers in (U152, ADR 0280).
             orientation: view_cluster::picker_offered(shell.mode).then_some(shell.orientation),
         };
-        match view_cluster::show(ui, content, &mut shell.cluster, view, opacity, 0.0) {
+        match view_cluster::show(ui, content, &mut shell.cluster, view, &mut settings.snaps, opacity, 0.0) {
             Some(ClusterAction::SetMode(mode)) => shell.mode = mode,
             Some(ClusterAction::FrameAll) => self.frame_all(),
             Some(ClusterAction::Home) => self.home_view(),
@@ -6072,6 +6084,13 @@ impl Document {
     #[cfg(test)]
     pub(crate) fn carried_delta(&self) -> geom::DVec3 {
         self.translate_gizmo.drag_delta()
+    }
+
+    /// The step and the turn the last frame handed the drag, for a test that reads what a gesture
+    /// lands on without performing it (U156).
+    #[cfg(test)]
+    pub(crate) fn target_steps(&self) -> (units::Length, Option<units::Degrees>) {
+        self.target_steps
     }
 
     /// The rectangle the open context menu drew last frame, which the shell hands to `Chrome`.

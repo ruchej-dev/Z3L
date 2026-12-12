@@ -1650,11 +1650,18 @@ impl App {
     }
 
     fn workspace(&mut self, ui: &mut egui::Ui, chrome: &Chrome) {
+        // The display popover carries the workspace's two step numbers, and a scrub moves one on every
+        // frame of its drag: the value applies at once and the file takes it when the popover closes,
+        // the way the Settings window writes on its own close (U156).
+        let popover = self.shell.cluster.settings_open;
         egui::CentralPanel::default().show(ui, |ui| {
             let Self { tabs, shell, settings, .. } = self;
             let opacity = settings.appearance.panel_opacity;
             tabs.active_mut().viewport(ui, shell, settings, chrome, opacity);
         });
+        if popover && !self.shell.cluster.settings_open {
+            self.persist_settings();
+        }
     }
 
     /// Draws the command palette and runs the one command it returned.

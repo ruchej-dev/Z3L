@@ -386,6 +386,27 @@ impl Harness {
             .map(|(at, _)| at.center())
     }
 
+    /// The middle of the number a settings row drew beside the label `label`, inside `panel`.
+    ///
+    /// A numeric field publishes its number and not its name, so a test finds a row the way a person
+    /// reads it: the label on the left and the box on the same line (U156).
+    fn field_beside(&self, panel: egui::Rect, label: &str) -> egui::Pos2 {
+        let line = self
+            .drawn_rects
+            .iter()
+            .find(|(at, text)| panel.contains_rect(*at) && text == label)
+            .map(|(at, _)| at.center().y)
+            .unwrap_or_else(|| panic!("the surface draws no row named {label}"));
+        self.drawn_rects
+            .iter()
+            .filter(|(at, text)| {
+                panel.contains_rect(*at) && (at.center().y - line).abs() < 2.0 && text.trim().parse::<f64>().is_ok()
+            })
+            .map(|(at, _)| at.center())
+            .next()
+            .unwrap_or_else(|| panic!("the row named {label} drew no number beside it"))
+    }
+
     /// The middle of the control the last frame published as `label`.
     ///
     /// A test presses the middle of a face, so the point is what it asks for and the rectangle stays
@@ -1479,6 +1500,56 @@ fn a_turn_lands_on_the_workspaces_step() {
     let exact = turn_by(&mut harness, egui::Modifiers::ALT);
     assert!((exact - 60.0).abs() < 0.05, "Alt turns the ring by the hand's own angle: {exact}");
     assert_ne!(exact, ramp, "and not by the step: {exact} against {ramp}");
+}
+
+#[test]
+fn the_display_popovers_two_steps_are_the_workspaces_and_reach_the_next_drag() {
+    // U156: the two numbers a drag lands on are three pages deep in the workspace settings, while the
+    // hand that needs them is at the model, so the bottom bar's display popover draws the same two
+    // rows the Settings page draws — one field, one range, one hint, one stored value. Typing here is
+    // typing there, and the number reaches the next frame's `Target` without a restart.
+    let (session, _shelf) = a_shelf_at(0, 0, 1200);
+    let mut harness = Harness::with_session("frame-popover-steps", session);
+    harness.settle();
+    harness.app.tabs.active_mut().frame_all();
+    harness.settle();
+    harness.app.shell.cluster.settings_open = true;
+    harness.settle();
+    let popover = harness.app.shell.cluster.popup_rect().expect("the display popover is open");
+    assert!(harness.drew(Message::MoveStep.text(Lang::En)), "the popover draws the move step");
+    assert!(harness.drew(Message::TurnStep.text(Lang::En)), "and the turn step beside it");
+
+    let typed = |harness: &mut Harness, label: &str, text: &str| {
+        let at = harness.field_beside(popover, label);
+        assert!(popover.contains(at), "the field of {label} is inside the popover: {at:?} in {popover:?}");
+        harness.click(at, egui::PointerButton::Primary);
+        type_into_field(harness, text);
+    };
+
+    typed(&mut harness, Message::MoveStep.text(Lang::En), "7");
+    assert_eq!(harness.app.settings.snaps.move_step_mm, 7, "typing the row writes the workspace's move step");
+    assert_eq!(
+        harness.app.tabs.active().target_steps().0,
+        Length::from_millimetres(7).expect("a length"),
+        "and the next frame hands the drag the number the row holds"
+    );
+
+    typed(&mut harness, Message::TurnStep.text(Lang::En), "15");
+    assert_eq!(harness.app.settings.snaps.turn_step_degrees, 15, "typing the second row writes the turn step");
+    assert_eq!(
+        harness.app.tabs.active().target_steps().1,
+        Some(units::Degrees::from_millidegrees(15_000)),
+        "and the turn reads the same number"
+    );
+
+    // A zero in either row is the maker's answer "do not step me": the field keeps the zero and the
+    // gesture gets the exact hand back (ADR 0279).
+    typed(&mut harness, Message::MoveStep.text(Lang::En), "0");
+    typed(&mut harness, Message::TurnStep.text(Lang::En), "0");
+    assert_eq!(harness.app.settings.snaps.move_step_mm, 0, "zero is a step the row offers");
+    let (step, turn) = harness.app.tabs.active().target_steps();
+    assert_eq!(step, Length::ZERO, "and no step is what the drag is handed");
+    assert_eq!(turn, None, "the turn hands the hand's own angle back");
 }
 
 #[test]

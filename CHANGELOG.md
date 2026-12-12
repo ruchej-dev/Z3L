@@ -220,6 +220,12 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Changed
 
+- The two steps a drag lands on are in the bottom bar's display popover as well as in
+  **Settings › Snapping**: «Шаг смещения» in millimetres and «Шаг угла поворота» in degrees stand at
+  the top of the popover a maker already opens beside the model, with the same field, the same range
+  and the same hover as the page, so the two surfaces write one number and the next drag on the piece
+  follows it without a restart (U156).
+
 - The bottom bar's transform cells are five drawings and no letters: the keys **Q**, **W**, **E** and
   their shifted pair moved into the hover, so a glyph never shares its cell with a letter. The pan is
   an open hand, the free turn is the two-arc arrow with a pivot at its centre, and the object turn is

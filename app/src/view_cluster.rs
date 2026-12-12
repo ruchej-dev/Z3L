@@ -17,6 +17,7 @@ use egui::{Popup, PopupCloseBehavior, RectAlign};
 use scene::Projection;
 use ui::display::{OpeningView, ShadingStyle, shading_caption, shading_icon, shading_label, shading_message};
 use ui::menu::{self, Mark};
+use ui::settings::SnapSettings;
 use ui::{Orientation, TransformMode, icons, theme};
 
 use crate::view_layout::{LayoutKind, MAX_LEAVES};
@@ -223,12 +224,15 @@ pub(crate) fn cluster_fill(ui: &egui::Ui, opacity: u32) -> egui::Color32 {
 /// Draws the cluster over `viewport` and applies its own view-state changes.
 ///
 /// `lift` raises the cluster by that many points, so the command bar of a previewing operation can
-/// take the bottom-centre slot without the two overlapping (M71).
+/// take the bottom-centre slot without the two overlapping (M71). `snaps` is the workspace's
+/// snapping section, which the display popover writes its two step rows into: they are settings, not
+/// view state, so the shell persists them and the same rows are drawn by the Settings page (U156).
 pub(crate) fn show(
     ui: &mut egui::Ui,
     viewport: egui::Rect,
     state: &mut ViewCluster,
     view: ClusterView,
+    snaps: &mut SnapSettings,
     opacity: u32,
     lift: f32,
 ) -> Option<ClusterAction> {
@@ -396,7 +400,7 @@ pub(crate) fn show(
         if ui.ctx().input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
             state.settings_open = false;
         } else {
-            let (asked, drawn) = settings_popover(ui, viewport, rect, state, view, opacity);
+            let (asked, drawn) = settings_popover(ui, viewport, rect, state, view, snaps, opacity);
             state.popup_rect = drawn;
             action = action.or(asked);
         }
@@ -661,14 +665,16 @@ fn preset_row(ui: &mut egui::Ui, view: OpeningView, on: bool, lang: text::Lang) 
     glyph_row(ui, preset_icon(view), view.label(lang), on)
 }
 
-/// The display-settings popover above the cluster: the angle and widget switches, the projection,
-/// the contact shadow and the link to the page that owns the strengths.
+/// The display-settings popover above the cluster: the two steps a drag lands on, the angle and
+/// widget switches, the projection, the contact shadow and the link to the page that owns the
+/// strengths.
 fn settings_popover(
     ui: &mut egui::Ui,
     viewport: egui::Rect,
     cluster: egui::Rect,
     state: &mut ViewCluster,
     view: ClusterView,
+    snaps: &mut SnapSettings,
     opacity: u32,
 ) -> (Option<ClusterAction>, egui::Rect) {
     let mut action = None;
@@ -681,38 +687,36 @@ fn settings_popover(
         .show(ui.ctx(), |ui| {
             popover_frame(ui, opacity).inner_margin(egui::Margin::same(10)).show(ui, |ui| {
                 ui.set_width(230.0);
-                ui.label(egui::RichText::new(text::Message::DisplayHeading.text(ui::language(ui.ctx()))).strong());
-                let osd =
-                    ui.checkbox(&mut state.show_osd, text::Message::ShowOnScreenDisplay.text(ui::language(ui.ctx())));
+                // The two steps are what a hand lands on while it drags, so they stand at the top of
+                // the surface a maker already opens beside the model, and they write the section of
+                // the workspace file the Settings page writes rather than a copy of it (U156, U151).
+                let lang = ui::language(ui.ctx());
+                ui::settings::step_rows(ui, snaps, lang);
+                ui.separator();
+                ui.label(egui::RichText::new(text::Message::DisplayHeading.text(lang)).strong());
+                let osd = ui.checkbox(&mut state.show_osd, text::Message::ShowOnScreenDisplay.text(lang));
                 osd.on_hover_text(
                     if state.osd_visible() {
                         text::Message::OnScreenDisplayOn
                     } else {
                         text::Message::OnScreenDisplayOff
                     }
-                    .text(ui::language(ui.ctx())),
+                    .text(lang),
                 );
                 // The cube itself has its own switch beside the readout: a user who wants the corner
                 // free for the model keeps the readout's switch alone and turns the whole widget off (U73).
-                let widget = ui.checkbox(
-                    &mut state.show_widget,
-                    text::Message::ShowOrientationWidget.text(ui::language(ui.ctx())),
-                );
+                let widget = ui.checkbox(&mut state.show_widget, text::Message::ShowOrientationWidget.text(lang));
                 widget.on_hover_text(
                     if state.widget_visible() {
                         text::Message::OrientationWidgetOn
                     } else {
                         text::Message::OrientationWidgetOff
                     }
-                    .text(ui::language(ui.ctx())),
+                    .text(lang),
                 );
                 let (icon, hint) = projection_button(view.projection);
-                let toggle =
-                    icons::tool_button(ui, icon, hint.text(ui::language(ui.ctx())), Some("O"), view.owns_view, false);
-                if toggle
-                    .on_disabled_hover_text(text::Message::AuthoredCameraOwns.text(ui::language(ui.ctx())))
-                    .clicked()
-                {
+                let toggle = icons::tool_button(ui, icon, hint.text(lang), Some("O"), view.owns_view, false);
+                if toggle.on_disabled_hover_text(text::Message::AuthoredCameraOwns.text(lang)).clicked() {
                     action = Some(ClusterAction::ToggleProjection);
                 }
                 // The ground shadow's switch is not here: it belongs to the view, so it is drawn
@@ -721,8 +725,8 @@ fn settings_popover(
                 // The strengths are workspace defaults, not a scene opinion: the popover links to the
                 // one page that edits them instead of drawing three sliders over the model (U64).
                 if ui
-                    .button(text::Message::DisplayConfigure.text(ui::language(ui.ctx())))
-                    .on_hover_text(text::Message::DisplayConfigureHint.text(ui::language(ui.ctx())))
+                    .button(text::Message::DisplayConfigure.text(lang))
+                    .on_hover_text(text::Message::DisplayConfigureHint.text(lang))
                     .clicked()
                 {
                     state.settings_open = false;
@@ -730,7 +734,7 @@ fn settings_popover(
                 }
                 ui.separator();
                 ui.label(
-                    egui::RichText::new(text::Message::WorkPlane.with(ui::language(ui.ctx()), [view.work_plane]))
+                    egui::RichText::new(text::Message::WorkPlane.with(lang, [view.work_plane]))
                         .small()
                         .color(theme::text_dim(ui)),
                 );
@@ -779,15 +783,29 @@ mod tests {
     }
 
     /// One frame of the cluster: the action it asked for and what it drew.
+    ///
+    /// The two step rows are the only part of the cluster that writes a workspace setting, and a test
+    /// that types into them holds its own section so the write is read back here (U156).
     fn frame(
         ctx: &egui::Context,
         state: &mut ViewCluster,
         view: ClusterView,
         events: Vec<egui::Event>,
     ) -> (Option<ClusterAction>, egui::FullOutput) {
+        frame_with(ctx, state, view, &mut SnapSettings::default(), events)
+    }
+
+    /// One frame of the cluster whose step rows write `snaps`.
+    fn frame_with(
+        ctx: &egui::Context,
+        state: &mut ViewCluster,
+        view: ClusterView,
+        snaps: &mut SnapSettings,
+        events: Vec<egui::Event>,
+    ) -> (Option<ClusterAction>, egui::FullOutput) {
         let mut action = None;
         let output = ctx.run_ui(egui::RawInput { screen_rect: Some(viewport()), events, ..Default::default() }, |ui| {
-            action = show(ui, viewport(), state, view, 92, 0.0);
+            action = show(ui, viewport(), state, view, snaps, 92, 0.0);
         });
         (action, output)
     }
@@ -1070,18 +1088,19 @@ mod tests {
             ctx.enable_accesskit();
             let view = ClusterView { style: ShadingStyle::ShadedWithHiddenEdges, ..cluster_view(LayoutKind::Single) };
             let mut state = ViewCluster::default();
+            let mut snaps = SnapSettings::default();
             let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
             // The floating area is drawn invisibly on its sizing pass, so the last frame is the one
             // that has its place; every frame's texture deltas are dropped, since a test has no
             // renderer to apply them.
             for _ in 0..8 {
                 ctx.run_ui(input.clone(), |ui| {
-                    show(ui, screen, &mut state, view, 92, 0.0);
+                    show(ui, screen, &mut state, view, &mut snaps, 92, 0.0);
                 })
                 .drop_without_applying_deltas();
             }
             let output = ctx.run_ui(input.clone(), |ui| {
-                show(ui, screen, &mut state, view, 92, 0.0);
+                show(ui, screen, &mut state, view, &mut snaps, 92, 0.0);
             });
             let cluster = cluster_rect(&ctx, &output);
             output.drop_without_applying_deltas();
@@ -1282,6 +1301,7 @@ mod tests {
                 ..cluster_view(LayoutKind::Single)
             };
             let mut state = ViewCluster::default();
+            let mut snaps = SnapSettings::default();
             let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
             // The floating area is drawn invisibly on its sizing pass, so the last frame is the one
             // that has its place; every frame's texture deltas are dropped, since a test has no
@@ -1289,13 +1309,13 @@ mod tests {
             for _ in 0..8 {
                 let mut action = None;
                 let sizing = ctx.run_ui(input.clone(), |ui| {
-                    action = show(ui, screen, &mut state, view, 92, 0.0);
+                    action = show(ui, screen, &mut state, view, &mut snaps, 92, 0.0);
                 });
                 assert!(action.is_none(), "a frame with no pointer asks for nothing");
                 sizing.drop_without_applying_deltas();
             }
             let output = ctx.run_ui(input.clone(), |ui| {
-                show(ui, screen, &mut state, view, 92, 0.0);
+                show(ui, screen, &mut state, view, &mut snaps, 92, 0.0);
             });
             let hints: Vec<String> = TransformMode::ALL.iter().map(|entry| mode_hint(*entry, lang)).collect();
             let cells: Vec<(String, egui::Rect)> =
@@ -1420,14 +1440,15 @@ mod tests {
             orientation: None,
         };
         // An area is drawn invisibly on its sizing pass, so the second frame is the one that shows it.
+        let mut snaps = SnapSettings::default();
         for _ in 0..2 {
             let output = ctx.run_ui(input.clone(), |ui| {
-                show(ui, viewport, &mut state, view, 92, 0.0);
+                show(ui, viewport, &mut state, view, &mut snaps, 92, 0.0);
             });
             output.drop_without_applying_deltas();
         }
         let output = ctx.run_ui(input.clone(), |ui| {
-            show(ui, viewport, &mut state, view, 92, 0.0);
+            show(ui, viewport, &mut state, view, &mut snaps, 92, 0.0);
         });
         let texts = drawn_text(&output.shapes);
         output.drop_without_applying_deltas();
@@ -1445,5 +1466,64 @@ mod tests {
             !texts.iter().any(|text| text.contains("Contact shadows")),
             "the shadow switch is the View tab's alone: {texts:?}"
         );
+    }
+
+    #[test]
+    fn the_display_popover_draws_the_two_steps_the_workspace_reads() {
+        // U156: the two numbers a drag lands on stand at the top of the popover a maker already opens
+        // beside the model, not three pages deep in the workspace settings. Both languages are drawn
+        // at the narrowest window the shell opens, because the labels are the longest text the
+        // popover carries and a row that outgrew it would push the box past the window (U156).
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, 480.0));
+        for lang in [text::Lang::En, text::Lang::Ru] {
+            let ctx = egui::Context::default();
+            ui::theme::install(&ctx);
+            ui::set_language(&ctx, lang);
+            ctx.global_style_mut(|style| style.animation_time = 0.0);
+            ctx.enable_accesskit();
+            let mut state = ViewCluster { settings_open: true, ..ViewCluster::default() };
+            let mut snaps = SnapSettings { move_step_mm: 3, turn_step_degrees: 15, ..SnapSettings::default() };
+            let view = cluster_view(LayoutKind::Single);
+            let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+            for _ in 0..8 {
+                ctx.run_ui(input.clone(), |ui| {
+                    show(ui, screen, &mut state, view, &mut snaps, 92, 0.0);
+                })
+                .drop_without_applying_deltas();
+            }
+            let output = ctx.run_ui(input.clone(), |ui| {
+                show(ui, screen, &mut state, view, &mut snaps, 92, 0.0);
+            });
+            let rects = drawn_text_rects(&output.shapes);
+            output.drop_without_applying_deltas();
+            let popover = state.popup_rect().expect("the popover drew");
+            assert!(screen.contains_rect(popover), "the popover stays inside the narrowest window in {lang:?}");
+            let line = |message: text::Message| {
+                rects
+                    .iter()
+                    .find(|(_, text)| *text == message.text(lang))
+                    .map(|(at, _)| *at)
+                    .unwrap_or_else(|| panic!("the popover draws no `{}` in {lang:?}", message.text(lang)))
+            };
+            let move_step = line(text::Message::MoveStep);
+            let turn_step = line(text::Message::TurnStep);
+            let heading = line(text::Message::DisplayHeading);
+            // The two steps are what a drag lands on rather than how the picture is painted, so they
+            // stand above the display switches (U156).
+            assert!(move_step.bottom() < heading.top(), "the move step is above the display heading in {lang:?}");
+            assert!(turn_step.bottom() < heading.top(), "and the turn step beside it in {lang:?}");
+            for rect in [move_step, turn_step] {
+                assert!(popover.contains_rect(rect), "the row fits the popover in {lang:?}: {rect:?} in {popover:?}");
+            }
+            // The numbers are the workspace's: the field reads the section it writes.
+            assert!(
+                rects.iter().any(|(at, text)| popover.contains_rect(*at) && text == "3"),
+                "the move step shows the value the workspace holds in {lang:?}"
+            );
+            assert!(
+                rects.iter().any(|(at, text)| popover.contains_rect(*at) && text == "15"),
+                "the turn step shows its own value in {lang:?}"
+            );
+        }
     }
 }

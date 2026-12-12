@@ -1608,6 +1608,36 @@ fn files_ui(ui: &mut Ui, settings: &mut Settings, lang: Lang) -> bool {
     changed
 }
 
+/// The two steps a drag lands on: a carried piece's millimetres and a turn's degrees (U151).
+///
+/// The Settings page's Snapping section and the viewport cluster's display popover draw these rows,
+/// so the two surfaces are one field with one range and one hint: a number one of them offers is a
+/// number the other shows, and neither can drift from the gesture that reads the pair (U156). A zero
+/// is offered on both, because zero is the maker's answer "do not step me" (ADR 0279).
+pub fn step_rows(ui: &mut Ui, snaps: &mut SnapSettings, lang: Lang) -> bool {
+    let mut changed = false;
+    ui.horizontal(|ui| {
+        ui.label(Message::MoveStep.text(lang));
+        changed |= ui
+            .add(Scrub::new(&mut snaps.move_step_mm).range(MIN_MOVE_STEP_MM..=MAX_MOVE_STEP_MM).unit("mm").speed(0.2))
+            .on_hover_text(Message::MoveStepHint.text(lang))
+            .changed();
+    });
+    ui.horizontal(|ui| {
+        ui.label(Message::TurnStep.text(lang));
+        changed |= ui
+            .add(
+                Scrub::new(&mut snaps.turn_step_degrees)
+                    .range(MIN_TURN_STEP_DEGREES..=MAX_TURN_STEP_DEGREES)
+                    .unit("°")
+                    .speed(0.2),
+            )
+            .on_hover_text(Message::TurnStepHint.text(lang))
+            .changed();
+    });
+    changed
+}
+
 fn viewport_ui(ui: &mut Ui, settings: &mut Settings, lang: Lang) -> bool {
     let mut changed = false;
     ui.heading(Message::SectionViewport.text(lang));
@@ -1709,31 +1739,9 @@ fn viewport_ui(ui: &mut Ui, settings: &mut Settings, lang: Lang) -> bool {
     ui.add_space(theme::STEP);
     ui.label(egui::RichText::new(Message::Snapping.text(lang)).strong());
     // The two steps come first: they are what a hand lands on, and a capture is the finer answer
-    // only after the step has been taken (U151, ADR 0279).
-    ui.horizontal(|ui| {
-        ui.label(Message::MoveStep.text(lang));
-        changed |= ui
-            .add(
-                Scrub::new(&mut settings.snaps.move_step_mm)
-                    .range(MIN_MOVE_STEP_MM..=MAX_MOVE_STEP_MM)
-                    .unit("mm")
-                    .speed(0.2),
-            )
-            .on_hover_text(Message::MoveStepHint.text(lang))
-            .changed();
-    });
-    ui.horizontal(|ui| {
-        ui.label(Message::TurnStep.text(lang));
-        changed |= ui
-            .add(
-                Scrub::new(&mut settings.snaps.turn_step_degrees)
-                    .range(MIN_TURN_STEP_DEGREES..=MAX_TURN_STEP_DEGREES)
-                    .unit("°")
-                    .speed(0.2),
-            )
-            .on_hover_text(Message::TurnStepHint.text(lang))
-            .changed();
-    });
+    // only after the step has been taken (U151, ADR 0279). The rows are the cluster popover's too,
+    // so they are drawn once and read the same section of the workspace (U156).
+    changed |= step_rows(ui, &mut settings.snaps, lang);
     ui.add_space(theme::STEP);
     // How a capture reads a corner above the plane is the section's first choice: the switches
     // below decide what may capture, this decides what the capture is (U119).
