@@ -1,6 +1,6 @@
 # Status
 
-STATE: milestone=M7 phase=T task=P35 state=doing base=d226d8d updated=2026-12-13
+STATE: milestone=M7 phase=T task=- state=idle base=37d1b54 updated=2026-12-13
 STREAMS: agent=J catalog=O prototypes=Q render=Y,L import=I
 
 Read this file first; the two commands print the state and one task, `AGENTS.md` §1.1 orders a broken plan.
@@ -54,7 +54,9 @@ merge (P34, ADR 0285).
 
 ## Next
 
-P35 is next: the developer wiki is a checked, ordered book built into HTML
+Nothing is scheduled: the next batch of chapters is filed as its own task: the world frame and the
+placement the niche is measured in come before the niche in reading order, and the user book starts
+after the developer one is read end to end
 
 ## Index
 
