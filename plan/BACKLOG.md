@@ -21,6 +21,8 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
 `F` — revolution and sweep
 `G` — 2D booleans
 `H` — hardware and accessories
+`I` — importing another program's formats: the Basis-Mebelshchik hardware sets, its scenes and the
+  mounting information a fragment carries
 `J` — MCP and the assistant: the tools an agent calls and the rules it obeys
 `K` — the contract other programs read: the scene file's compatibility and the order package
 `L` — scene lighting
@@ -963,6 +965,37 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    the English the matching word); the fasteners list still draws and its actions still
    dispatch; the offscreen shot is looked at in both themes; cargo xtask ci is green.
   `files: crates/ui/src/panel_card.rs,crates/text/src/messages.rs`
+- `[ ]` **I1** the Basis-Mebelshchik formats are measured to the end, the mounting information inside a hardware fragment included
+  Why: The owner, 2026-12-12: the Basis-Mebelshchik import must be a full one, like the K3
+   import, over every format the program writes. A downloaded hardware set is a fragment — a
+   mesh that carries the meta-information saying how the fitting is mounted (the planes it is
+   screwed to, the contours it is cut by, the axes it is drilled by) — and a scene is a whole
+   furniture document. H2 measured one fragment's container, its field tree and its four meshes
+   and stopped there: the mounting information, the layout of a set as it is downloaded and the
+   scene format are unmeasured, so crates/import can read a mesh and nothing else of it, and
+   the catalogue cannot hold what a set states.
+  Shape: Three families measured, one document. The samples are the owner's own, in the
+   gitignored local/basis — 32 fragments (.fr3d), the .f3d family and the .b3d family, whose
+   roles the research names instead of assuming; a script beside the document prints a file's
+   field tree, its meshes, its planes and its contours. Inside a fragment: the fields H2 left
+   as Type, BazisFlags, Params and GrooveParams read as what they are — the mounting planes,
+   the cutout contours and the drilling axes — in the words a catalogue record (ADR 0149) and a
+   panel's machining (ADR 0150) use. The layout of a library set as it is downloaded: its
+   files, its index and its thumbnails. The scene format: the tree, the panels, the materials
+   and the hardware placements it holds. The Russian account and the evidence go to
+   docs/research/basis/, the English source of truth to docs/domain/basis-file.md, and
+   docs/domain/fr3d-file.md folds into it. No code in crates/import and no sample in the tree:
+   a fragment from a paid library is not ours to check in. The importer's tasks are filed from
+   this note.
+  Done: Every format the program writes has its grammar written in docs/domain/basis-file.md
+   and checked against at least one sample by the script, which reproduces one fragment's
+   meshes, its mounting planes and its cutout contours, and one scene's tree and panels; the
+   layout of a downloaded set is named file by file, its index and its thumbnails included; the
+   mounting information is described in the words the catalogue and a panel's machining need,
+   with each unproven field refused rather than guessed; every open question has an owner
+   answer in the note or in plan/questions.md, and the importer's tasks with their files: hints
+   are filed; cargo xtask ci is green.
+  `files: docs/research/fr3d,docs/domain/fr3d-file.md,crates/import,plan/notes`
 
 ## Done
 
