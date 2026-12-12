@@ -739,3 +739,18 @@ module size, layer arrows and duplicated knowledge, `[plan]` the plan tool and i
   Settings hints name it, and a maker at the model does not read Settings. A status-bar line for the
   length of the gesture — the step in force and the key that lifts it — would say it where the hand
   is, and would also show when Alt is already held (U151, ADR 0279).
+
+- `[mesh]` A contour ring of exactly **two** segments that meet at both ends is refused as a
+  crossing: `model::Contour::first_self_intersection` asks `shared_joint` for one shared joint per
+  pair of segments, and a two-segment ring has two — its start and its end — so the closing one reads
+  as a crossing. ADR 0221 says a half circle closed by its diameter is legal, so this is a defect of
+  the model and not of a file; no measured Basis panel has a two-record ring (228 are four, 11 are
+  one, the rest five to twelve), which is why the import is not blocked. Wants a fix in
+  `crates/model/src/contour.rs` and a regression test beside it (I3).
+
+- `[perf]` Two `crates/model` tests are wall-clock probes with a 16 and a 20 ms budget
+  (`project::move_query::a_drag_in_a_hall_of_three_hundred_bodies_is_built_at_once_and_measured_where_it_reaches`,
+  `project::snap::a_hundred_thousand_vertex_body_answers_a_corner_of_one_frame`), and under a loaded
+  machine one of them failed a `cargo xtask ci` run that every later run passed: a gate that fails at
+  random is worse than a slow one. Wants the probes to count work — bodies built, vertices walked — or
+  a budget derived from the machine, as P32 did for the two probes it removed (I3).

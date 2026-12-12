@@ -22,6 +22,16 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Added
 
+- A Basis-Mebelshchik document now imports: `File ▸ Import ▸ Basis document…` takes a product
+  (`.b3d`), a hardware document (`.f3d`) or a fragment (`.fr3d`) and lands it in the open scene in one
+  undo entry — the file's blocks as containers, its panels with their own outlines, holes, thickness
+  and material, one body per part of every fitting it places with that part's material, and its bands
+  on the edges the file names. A board the file states with no sheet, or one it states bent, is named
+  in the log rather than made into something it is not, and what this build cannot draw yet — a
+  constructive body, a drilling, a cut — is counted by kind. The piece arrives standing and facing the
+  front view: the program is Y-up and the document is Z-up, so a scene is turned once at its root,
+  with the maker's left staying their left (I3, ADR 0283).
+
 - A K3-Mebel 8.0 project now imports: its two-byte strings read as text, its geometry frames from the
   arrays each record states, and a wardrobe arrives as its product, its 35 boards with the element
   list's names, and the parts the file draws from parameters. The same reader takes a 7.4, a 7.6 and
@@ -209,6 +219,10 @@ already says what happened; history before this file is `git log --oneline`.
   the handles draw in (U152, ADR 0280).
 
 ### Changed
+
+- The two measured transform tools wear their own marks: the object move draws the body inside a
+  four-way arrow and the object turn draws the same body inside a ring with a head, so a cell says
+  which gesture it arms rather than pointing one arrow sideways (T18).
 
 - The scene's shading is one cell in the bottom bar instead of five: the cell prints the style in
   force with its own glyph and word, a press opens the list of the five with the one in use ticked,
