@@ -2,14 +2,20 @@
 //!
 //! The transform mode is view state: it belongs to the window rather than to a document, it is never
 //! serialized and a change of mode writes no undo entry (ADR 0113). It is named here rather than in
-//! the shell because three surfaces read it — the header's band, the node menu the tree and the
-//! viewport draw, and the Settings pages — and a value offered by two hand-written lists drifts apart
-//! the moment either moves.
+//! the shell because three surfaces read it — the viewport cluster's band, the node menu the tree and
+//! the viewport draw, and the Settings pages — and a value offered by two hand-written lists drifts
+//! apart the moment either moves.
 //!
 //! The five are one band and five keys (U113): the mode answers its own row of the inventory's key
 //! table, so the cell, the menu entry and the Settings row print one spelling and the shell consumes
 //! the pair the table holds. Each free gesture has its measured pair on the shifted letter, because
 //! the difference is the rule and not the tool (ADR 0147, X88).
+//!
+//! The band is the bottom cluster's, not the header's (U153): the hand that transforms is at the
+//! model, and the header's right cluster has no room for five cells beside the mark, the file
+//! actions and the tab row. A cell's face is its key, because a key is the one label that reads at
+//! any width and in either language, and the gesture's words and its sentence are in the hover, in
+//! the node menu and on the Settings page ([`TransformMode::cell`]).
 //!
 //! [`Orientation`] is the second value a hand chooses while transforming, and it is the same kind of
 //! fact: view state, remembered by the workspace, drawn by the viewport's own row and reachable by a
@@ -19,6 +25,7 @@
 
 use text::{Lang, Message};
 
+use crate::icons;
 use crate::inventory::{self, Binding};
 
 /// Which frame the free handles and rings answer in.
@@ -178,13 +185,13 @@ impl TransformMode {
         self.hint_words().text(lang)
     }
 
-    /// The icon the mode draws beside its word, when its artwork exists.
+    /// The icon the mode draws on its cell, when its artwork exists.
     ///
-    /// The object move is the one mode with a drawing so far; the other four answer `None`, and a
-    /// cell without an image is the cell it always was (`assets/README.md`).
-    pub fn icon(self) -> Option<crate::icons::Icon> {
+    /// The object move is the one mode with a drawing so far; the other four answer `None` and their
+    /// cell wears the key alone until U154 draws them (`assets/README.md`).
+    pub fn icon(self) -> Option<icons::Icon> {
         match self {
-            Self::Object => Some(crate::icons::transform::OBJECT),
+            Self::Object => Some(icons::transform::OBJECT),
             Self::Select | Self::Move | Self::Rotate | Self::ObjectRotate => None,
         }
     }
@@ -199,26 +206,28 @@ impl TransformMode {
         inventory::key_label(self.id())
     }
 
-    /// The cell the header's band draws: the mode's own word.
+    /// One cell of the bottom cluster's band: the mode's key, its glyph once the artwork exists.
     ///
-    /// The word alone, because the band shares the header with the mark, the file actions, the tab
-    /// row and four view switches: five cells that printed their keys as well needed 431 points in
-    /// the longer language, and the narrowest window the shell opens has 640 for all of it. The key
-    /// is not lost — the hover names it and so do the node menu and the Settings page — and the
-    /// binding itself is unchanged (U113, U115).
-    pub fn cell(self, ui: &egui::Ui, lang: Lang) -> egui::WidgetText {
-        let style = ui.style();
-        let body = style.text_styles.get(&egui::TextStyle::Body).cloned().unwrap_or_default();
-        let mut job = egui::text::LayoutJob::default();
-        let plain = egui::TextFormat { font_id: body, color: egui::Color32::PLACEHOLDER, ..Default::default() };
-        job.append(self.label(lang), 0.0, plain);
-        job.into()
-    }
-
-    /// The letters the cell draws, as one string, so a test and a hint can name the cell by the
-    /// words a person reads without building an `egui` layout to do it.
-    pub fn caption(self, lang: Lang) -> String {
-        self.label(lang).to_owned()
+    /// The key is the face and the words are in the hover, which is the opposite of the header band's
+    /// rule (U115) and the reason the band could leave the header at all: a key reads at any width
+    /// and in either language, while five words needed 290.5 points of the 300 the narrowest window
+    /// allowed. The glyph takes the key's place when it is drawn (the object move today, all five
+    /// after U154), and the hover keeps the sentence that tells the free gesture from its measured
+    /// twin — `Move` and `Object` are the same word for two different rules (ADR 0147, U153).
+    ///
+    /// The accessible name is that same hint, because a screen reader reading `Shift+W` names a
+    /// keymap and not a gesture.
+    pub fn cell(self, ui: &mut egui::Ui, on: bool, lang: Lang) -> egui::Response {
+        let hint = icons::tool_hint(self.hint(lang), self.key());
+        let key = self.key().unwrap_or_default();
+        let image = self.icon().and_then(|icon| icons::icon_image(ui, icon, icons::TOOL_ICON_POINT_SIZE));
+        let button = match image {
+            Some(image) => egui::Button::image_and_text(image, key),
+            None => egui::Button::new(key),
+        };
+        let response = ui.add(button.selected(on));
+        response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), on, hint.clone()));
+        response.on_hover_text(hint)
     }
 }
 
@@ -284,23 +293,66 @@ mod tests {
     }
 
     #[test]
-    fn a_cell_draws_the_caption_a_test_reads() {
-        // The cell splits the words into two faces and the caption does not: the two must spell the
-        // same thing, or a test that looks for a cell by its words looks for a cell nobody drew.
-        let ctx = egui::Context::default();
-        crate::theme::install(&ctx);
-        let mut drawn = Vec::new();
-        let output = ctx.run_ui(Default::default(), |ui| {
-            for mode in TransformMode::ALL {
-                for lang in [Lang::En, Lang::Ru] {
-                    let text = mode.cell(ui, lang).text().to_owned();
-                    drawn.push((mode, lang, text));
-                }
+    fn a_cell_wears_its_key_and_names_its_gesture() {
+        // U153: the bottom bar's cell shows the mode's key, because a key is the one face that reads
+        // at any width and in both languages, and the hover carries the sentence that tells the free
+        // gesture from its measured twin. A cell whose face and hint disagreed would teach a person
+        // a key that runs something else.
+        for mode in TransformMode::ALL {
+            for lang in [Lang::En, Lang::Ru] {
+                let ctx = egui::Context::default();
+                crate::theme::install(&ctx);
+                ctx.enable_accesskit();
+                crate::set_language(&ctx, lang);
+                let output = ctx.run_ui(Default::default(), |ui| {
+                    mode.cell(ui, true, lang);
+                });
+                let texts = painted_text(&output.shapes);
+                let labels = named_controls(&output);
+                output.drop_without_applying_deltas();
+                let key = mode.key().expect("every mode is bound to a key");
+                assert!(
+                    texts.iter().any(|text| text == key),
+                    "`{}` wears its key {key} in {lang:?}: {texts:?}",
+                    mode.id()
+                );
+                let hint = icons::tool_hint(mode.hint(lang), mode.key());
+                assert!(
+                    labels.contains(&hint),
+                    "`{}` is named by its gesture and its key in {lang:?}: {labels:?}",
+                    mode.id()
+                );
             }
-        });
-        output.drop_without_applying_deltas();
-        for (mode, lang, text) in drawn {
-            assert_eq!(text, mode.caption(lang), "`{}` draws the caption it prints", mode.id());
         }
+    }
+
+    /// The text one frame painted, so a test reads what the person sees instead of what a widget holds.
+    fn painted_text(shapes: &[egui::epaint::ClippedShape]) -> Vec<String> {
+        fn walk(shape: &egui::Shape, out: &mut Vec<String>) {
+            match shape {
+                egui::Shape::Text(text) => out.push(text.galley.text().to_owned()),
+                egui::Shape::Vec(shapes) => {
+                    for shape in shapes {
+                        walk(shape, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut out = Vec::new();
+        for clipped in shapes {
+            walk(&clipped.shape, &mut out);
+        }
+        out
+    }
+
+    /// The accessible names one frame published, which is what a screen reader reads.
+    fn named_controls(output: &egui::FullOutput) -> Vec<String> {
+        output
+            .platform_output
+            .accesskit_update
+            .as_ref()
+            .map(|update| update.nodes.iter().filter_map(|(_, node)| node.label().map(str::to_owned)).collect())
+            .unwrap_or_default()
     }
 }

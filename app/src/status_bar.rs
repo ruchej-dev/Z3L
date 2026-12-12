@@ -414,8 +414,9 @@ impl App {
     /// how the window is set.
     ///
     /// It writes nothing. The transform mode, the snap and the armed navigation gesture are the
-    /// window's and each is drawn by the surface that owns it — the header's band, the View tab's
-    /// Snaps group and the floating cluster — so the row reads them and never changes them (U115).
+    /// window's and each is drawn by the surface that owns it — the floating cluster's tool band, the
+    /// View tab's Snaps group and the cluster's own row — so it reads them and never changes them
+    /// (U115, U153).
     pub(crate) fn status_bar(&mut self, ui: &mut egui::Ui) {
         let notice = self.settings_notice.clone();
         let lang = ui::language(ui.ctx());

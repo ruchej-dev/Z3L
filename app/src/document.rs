@@ -5696,6 +5696,9 @@ impl Document {
         // it (ADR 0119).
         let view = ClusterView {
             owns_view: viewport_owns_view(self.session.project()),
+            // The gesture the band in that row arms: window view state, so the shell holds it and
+            // the cluster only reads it back (ADR 0113, U153).
+            mode: shell.mode,
             projection: self.scene.camera.projection(),
             work_plane: WorkPlane::from_camera(target_camera).label(),
             layout: self.layout.kind(),
@@ -5707,6 +5710,7 @@ impl Document {
             orientation: view_cluster::picker_offered(shell.mode).then_some(shell.orientation),
         };
         match view_cluster::show(ui, content, &mut shell.cluster, view, opacity, 0.0) {
+            Some(ClusterAction::SetMode(mode)) => shell.mode = mode,
             Some(ClusterAction::FrameAll) => self.frame_all(),
             Some(ClusterAction::Home) => self.home_view(),
             Some(ClusterAction::ToggleProjection) => self.toggle_view_projection(),

@@ -223,9 +223,10 @@ pub const ACTIONS: &[Action] = &[
     Action { id: ASSISTANT_OPEN, words: Message::ShortcutAssistant },
     Action { id: PANELS_HIDE, words: Message::ShortcutHidePanels },
     Action { id: PANELS_COLLAPSE, words: Message::ShortcutCollapsePanels },
-    // The five gestures the viewport offers are one band and five keys (U113, X88). They write no
-    // document, so no command and no undo entry answers for them; the words are the band's own, so
-    // the cell, the menu entry and the Settings row print one spelling.
+    // The five gestures the viewport offers are one band and five keys (U113, X88), and the band is
+    // the bottom cluster's upper line (U153, ADR 0281). They write no document, so no command and no
+    // undo entry answers for them; the words are the band's own, so the cell's hover, the menu entry
+    // and the Settings row print one spelling.
     Action { id: TRANSFORM_SELECT, words: Message::Select },
     Action { id: TRANSFORM_MOVE, words: Message::Move },
     Action { id: TRANSFORM_OBJECT, words: Message::Object },
@@ -257,7 +258,8 @@ pub const KEYS: &[Binding] = &[
     // The band's five keys: `Q`, `W` and `E`, each free tool beside its measured pair on the shifted
     // letter, on the letters the sketch, the view and the niche do not hold (U113, X88). The object
     // move and the object turn are the shifted pairs of the free ones because they are the same
-    // decision made by the document's rules (ADR 0147).
+    // decision made by the document's rules (ADR 0147). The key is what the cell prints, so the bar
+    // teaches the pair a person needs (U153).
     Binding { id: TRANSFORM_SELECT, key: egui::Key::Q, chord: Chord::Plain, label: "Q" },
     Binding { id: TRANSFORM_MOVE, key: egui::Key::W, chord: Chord::Plain, label: "W" },
     Binding { id: TRANSFORM_OBJECT, key: egui::Key::W, chord: Chord::Shift, label: "Shift+W" },

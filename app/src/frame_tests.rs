@@ -325,21 +325,13 @@ impl Harness {
             .unwrap_or_else(|| panic!("the tree drew no row named {name}"))
     }
 
-    /// The middle of the status bar's cell whose caption the last frame drew.
+    /// The middle of the bottom bar's cell for `mode`.
     ///
-    /// The status bar is the one strip under the scene rectangle, so the caption a test reads there
-    /// is the control it presses instead of a coordinate the bar's layout would have to repeat.
-    /// The middle of the header's mode cell that prints `caption`.
-    ///
-    /// The five gestures are one band in the header's right cluster (U115), so a cell is found above
-    /// the scene: below it is the status bar, which now reports and draws no control.
-    fn mode_cell(&self, caption: &str) -> egui::Pos2 {
-        let above_scene = self.scene().top();
-        self.drawn_rects
-            .iter()
-            .find(|(rect, text)| text == caption && rect.center().y < above_scene)
-            .map(|(rect, _)| rect.center())
-            .unwrap_or_else(|| panic!("the header drew no mode cell named {caption}"))
+    /// The five gestures are one band in the viewport cluster (U153), and a cell's face is its key,
+    /// which is short enough to read as more than itself — so a test presses the control the frame
+    /// published by the name it gave it: the gesture's own sentence and its key.
+    fn mode_cell(&self, mode: TransformMode) -> egui::Pos2 {
+        self.face(&mode_hint(mode, Lang::En)).unwrap_or_else(|| panic!("the bottom bar draws no cell for {mode:?}"))
     }
 
     /// Runs frames until `done` holds, the way a window left open does while something outside it
@@ -422,6 +414,14 @@ fn accessible_faces(output: &egui::FullOutput) -> Vec<(String, egui::Rect)> {
             Some((label.to_owned(), rect))
         })
         .collect()
+}
+
+/// The name a mode cell publishes: the gesture's sentence and the key that arms it (U153).
+///
+/// The face is the key alone, so the words a person needs to tell `Move` from `Object` are the
+/// accessible name and the hover, and a test reads the same pair the frame handed to a screen reader.
+fn mode_hint(mode: TransformMode, lang: Lang) -> String {
+    ui::icons::tool_hint(mode.hint(lang), mode.key())
 }
 
 /// The aspect ratio the renderer derives from a rectangle: each view's own, not the target's.
@@ -1266,11 +1266,8 @@ fn a_window_opens_in_select_and_the_same_press_moves_only_where_a_handle_is_draw
     harness.settle();
     assert_eq!(harness.app.shell.mode, TransformMode::Select, "a fresh window opens in Select");
     assert!(
-        harness.drew(Message::Select.text(Lang::En))
-            && harness.drew(Message::Move.text(Lang::En))
-            && harness.drew(Message::Object.text(Lang::En))
-            && harness.drew(Message::Rotate.text(Lang::En)),
-        "the header's band offers Select beside the four gestures"
+        TransformMode::ALL.iter().all(|mode| harness.face(&mode_hint(*mode, Lang::En)).is_some()),
+        "the bottom bar offers all five gestures"
     );
 
     harness.app.tabs.active_mut().editor.select_node(Some(panel));
@@ -1287,10 +1284,10 @@ fn a_window_opens_in_select_and_the_same_press_moves_only_where_a_handle_is_draw
     harness.drag(at, direction * 40.0, egui::PointerButton::Primary);
     assert_eq!(harness.revision(), revision, "and a drag there moves nothing: no gizmo is armed");
 
-    // The header's own cell changes the mode, and the same drag now moves the part.
-    let cell = harness.mode_cell(&TransformMode::Move.caption(Lang::En));
+    // The bottom bar's own cell changes the mode, and the same drag now moves the part.
+    let cell = harness.mode_cell(TransformMode::Move);
     harness.click(cell, egui::PointerButton::Primary);
-    assert_eq!(harness.app.shell.mode, TransformMode::Move, "the header's cell changes the mode");
+    assert_eq!(harness.app.shell.mode, TransformMode::Move, "the bottom bar's cell changes the mode");
     let revision = harness.revision();
     harness.drag(at, direction * 40.0, egui::PointerButton::Primary);
     assert_eq!(harness.revision().get(), revision.get() + 1, "Move draws the handle, so the press starts one drag");
@@ -1551,9 +1548,48 @@ fn each_of_the_five_gestures_answers_its_key_and_the_bar_prints_the_pair() {
         assert_eq!(harness.app.shell.mode, mode, "`{key:?}` with {modifiers:?} arms {mode:?}");
         assert_eq!(harness.revision(), revision, "a mode key writes no document");
     }
+    // The band's cell wears the key that arms it, beside the gesture's glyph once the artwork
+    // exists: the bar teaches the pair a person needs instead of hiding the key in a tooltip (U153).
     for mode in TransformMode::ALL {
-        let caption = mode.caption(Lang::En);
-        assert!(harness.drew(&caption), "the header's band prints `{caption}`: {:?}", harness.drawn);
+        let hint = mode_hint(mode, Lang::En);
+        let cell = harness
+            .faces
+            .iter()
+            .find(|(name, _)| *name == hint)
+            .map(|(_, rect)| *rect)
+            .unwrap_or_else(|| panic!("the bar draws no cell for {mode:?}"));
+        let key = mode.key().expect("every mode is bound to a key");
+        assert!(
+            harness.drawn_rects.iter().any(|(at, text)| text == key && cell.contains_rect(*at)),
+            "the cell of {mode:?} wears `{key}`: {:?}",
+            harness.drawn
+        );
+    }
+}
+
+#[test]
+fn each_cell_of_the_bottom_bar_arms_its_gesture() {
+    // U153: the five gestures are the bottom bar's, in the row beside the axes picker, so the hand
+    // that transforms reaches them without leaving the model. Every cell arms its own mode and
+    // writes no document; the picker comes and goes with the two free gestures it reaches.
+    let mut harness = Harness::new("frame-mode-cells");
+    harness.settle();
+    let revision = harness.revision();
+    for mode in TransformMode::ALL {
+        let cell = harness.mode_cell(mode);
+        assert!(
+            harness.scene().contains(cell),
+            "the cell of {mode:?} stands in the bottom cluster over the scene: {cell:?}"
+        );
+        harness.click(cell, egui::PointerButton::Primary);
+        assert_eq!(harness.app.shell.mode, mode, "the cell arms the gesture it names");
+        assert_eq!(harness.revision(), revision, "a mode is view state: no revision, no undo entry");
+        assert_eq!(
+            harness.drew(Message::Axes.text(Lang::En)),
+            matches!(mode, TransformMode::Move | TransformMode::Rotate),
+            "the axes picker stands beside the band only for the two free gestures: {:?}",
+            harness.drawn
+        );
     }
 }
 
@@ -1689,9 +1725,9 @@ fn the_furniture_move_takes_a_panel_by_its_body_and_slides_it_its_own_way() {
     harness.app.tabs.active_mut().editor.select_node(None);
     harness.settle();
 
-    let cell = harness.mode_cell(&TransformMode::Object.caption(Lang::En));
+    let cell = harness.mode_cell(TransformMode::Object);
     harness.click(cell, egui::PointerButton::Primary);
-    assert_eq!(harness.app.shell.mode, TransformMode::Object, "the header's cell arms the object move");
+    assert_eq!(harness.app.shell.mode, TransformMode::Object, "the bottom bar's cell arms the object move");
     harness.settle();
 
     let axes = harness.app.tabs.active().session.project().move_axes(&[panel]);
@@ -3629,24 +3665,34 @@ fn a_drag_on_a_frame_corner_resizes_the_envelope_in_one_undo_step() {
     // scene rectangle.
     harness.app.tabs.active_mut().frame_all();
     harness.settle();
-    let (frame, grip, reached, before) = {
+    // The view controls float over the scene's bottom centre, so the fit is wound two notches back:
+    // the bar now covers more of the bottom edge than a one-line cluster did, and the press this
+    // test asserts is a corner grip's rather than a mode cell's (U153).
+    let centre = harness.scene().center();
+    harness.hover(centre);
+    harness.run(vec![wheel(-(WHEEL_NOTCH_POINTS as f32) * 2.0)]);
+    let chrome = harness.settle();
+    let rect = harness.app.tabs.active().scene_rect().expect("a scene rectangle");
+    let (frame, grip, reached, start, before) = {
         let document = harness.app.tabs.active_mut();
         let frame = document.session.active_product().expect("the card opened a frame");
         let project = document.session.project();
         let envelope = project.container(frame).and_then(|frame| frame.envelope()).expect("an envelope");
-        let [width, depth, _height] = envelope.components().map(|side| side.millimetres_f64());
+        let start = envelope.components().map(|side| side.millimetres_f64());
+        let [width, depth, _height] = start;
         let world = project.world_placement(frame).expect("the frame's world placement");
-        let rect = document.scene_rect().expect("a drawn frame gives the scene a rectangle");
         let camera = document.camera();
         let at = |x: f64, y: f64| {
             gizmo_math::screen_point(camera, rect, world.transform_point(geom::DVec3::new(x, y, 0.0)))
                 .expect("the frame's base is on screen")
         };
-        (frame, at(width, depth), at(width - 100.0, depth - 100.0), harness.revision())
+        // The far corner is the one whose drag writes the envelope and no placement, so the whole
+        // gesture is one command.
+        (frame, at(width, depth), at(width - 100.0, depth - 100.0), start, harness.revision())
     };
     assert!(harness.app.tabs.active().editor.selected_node() == Some(frame), "the new frame is selected");
-    let rect = harness.app.tabs.active().scene_rect().expect("a scene rectangle");
     assert!(rect.contains(grip) && rect.contains(reached), "the drag stays on the scene: {grip:?} {reached:?}");
+    assert!(!chrome.covers(grip), "the corner grip is clear of the floating bar: {grip:?}");
 
     harness.press_at(grip, egui::PointerButton::Primary);
     harness.run(vec![egui::Event::PointerMoved(reached)]);
@@ -3667,12 +3713,16 @@ fn a_drag_on_a_frame_corner_resizes_the_envelope_in_one_undo_step() {
             .map(|side| side.millimetres_f64())
     };
     let sides = envelope_sides(&harness);
-    assert!((sides[0] - 500.0).abs() <= 5.0, "the width followed the corner: {sides:?}");
-    assert!((sides[1] - 460.0).abs() <= 5.0, "the depth followed the corner: {sides:?}");
+    for side in 0..2 {
+        let moved = (sides[side] - start[side]).abs();
+        assert!((moved - 100.0).abs() <= 5.0, "side {side} followed the corner by the drag: {sides:?} from {start:?}");
+    }
     assert_eq!(harness.revision().get(), before.get() + 1, "the whole drag is one command");
     harness.app.tabs.active_mut().session.undo().expect("one undo takes the drag back");
     let sides = envelope_sides(&harness);
-    assert!((sides[0] - 600.0).abs() < 1.0e-9 && (sides[1] - 560.0).abs() < 1.0e-9, "the frame is back: {sides:?}");
+    for side in 0..2 {
+        assert!((sides[side] - start[side]).abs() < 1.0e-9, "the frame is back: {sides:?}");
+    }
 }
 
 #[test]
@@ -8980,9 +9030,9 @@ fn a_carried_piece_leaves_the_panel_offering_send() {
     harness.app.tabs.active_mut().editor.select_node(None);
     harness.settle();
 
-    let cell = harness.mode_cell(&TransformMode::Object.caption(Lang::En));
+    let cell = harness.mode_cell(TransformMode::Object);
     harness.click(cell, egui::PointerButton::Primary);
-    assert_eq!(harness.app.shell.mode, TransformMode::Object, "the header's cell arms the object move");
+    assert_eq!(harness.app.shell.mode, TransformMode::Object, "the bottom bar's cell arms the object move");
     harness.settle();
     let body = harness.node_point(panel);
     harness.click(body, egui::PointerButton::Primary);
