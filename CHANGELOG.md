@@ -22,6 +22,110 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Added
 
+- A Basis-Mebelshchik document now imports: `File ▸ Import ▸ Basis document…` takes a product
+  (`.b3d`), a hardware document (`.f3d`) or a fragment (`.fr3d`) and lands it in the open scene in
+  one undo entry — the file's blocks as containers, its panels with their own outlines, holes,
+  thickness and material, one body per part of every fitting it places with that part's material,
+  and its bands on the edges the file names. A board the file states with no sheet, or one it
+  states bent, is named in the log rather than made into something it is not, and what this build
+  cannot draw yet — a constructive body or a cut — is counted by kind. The piece arrives standing
+  and facing the front view: the program is Y-up and the document is Z-up, so a scene is turned
+  once at its root, with the maker's left staying their left (I3, ADR 0283).
+
+- A Basis document's drillings now arrive as drilling lines: a fitting's hole lands in the frame of
+  the instance that places it, with the file's own axis, diameter and depth, and the boards it
+  crosses get the hole when they stand beside it or arrive later in the same file. A drill
+  cylinder that only denotes a hole never becomes a body, a cut that subtracts one keeps its other
+  operand and drops the step, two records of one point, axis, diameter and depth are one line, and
+  a hole whose point, axis, diameter or depth is not a number a line can hold is named in the log
+  instead of refusing the file. A hole's own pattern of drill points is counted, never drilled,
+  because the file states no basis for the plane it lies in (I4).
+
+- A Basis hardware document now brings its solid bodies in: a fitting arrives as the profile the
+  file sweeps by its own thickness — on the side the file's signed number names — with the boolean
+  steps it already froze, each cutter the shape the file wrote and no second object beside it. A
+  revolution arrives as the surface its profile turns, a profile that is several pieces apart and a
+  body that begins with a revolution are named in the log instead of being guessed at, and a
+  difference that subtracts a drill cylinder keeps its other operand (I5, ADR 0291).
+
+- A K3-Mebel 8.0 project now imports: its two-byte strings read as text, its geometry frames from the
+  arrays each record states, and a wardrobe arrives as its product, its 35 boards with the element
+  list's names, and the parts the file draws from parameters. The same reader takes a 7.4, a 7.6 and
+  an 8.0 file with no rule keyed to a version; the 8.0 kitchen sample now reads its tree, and what
+  still refuses it is a face with a grid of holes (K26, K27).
+
+- A panel's thickness is authored directly as well as through a material: the card carries a
+  «Материал | Толщина» switch, the thickness side has its own name and number fields and draws no
+  record row, and choosing a catalogue record again returns the panel to that record's thickness.
+  One command writes the number and the name, so one undo takes the whole change back, the two sides
+  draw the same width so switching moves no edge, and the parts table prints the board's name where
+  it printed a record (D8, ADR 0277).
+
+- A K3 project's boards now arrive with the edge banding the file glued to them: each band lands on
+  the end its own strip covers (a shelf all four, an upright three, a door none), and each end wears
+  the narrowest catalogue band wide enough for the board until the workshop writes its K3-to-catalogue
+  table, which wins when it exists. The file's own element list travels with the import on the
+  product, so a part can be traced back to the list that named it (K11).
+
+- A drilling starts from the face it drills into: one click on a plate or on an end runs the line into
+  the material along that face's own normal for the main bore's depth, the hand then slides its mouth
+  on that face while the card prints its offsets from the two edges (the arrows step 1 mm, Shift 32 mm),
+  `R` turns the line round, and Ctrl+click keeps the free two-point segment for an angled hole (U132).
+
+- The response bore of a drilling shows, greyed, in the panel behind the joint before the line is
+  committed, and Alt+drag on a drilling line copies it: the copy follows the hand, Shift keeps it on
+  the face's plane, the plate beside the hand prints the pitch from the original, and one undo takes
+  the whole copy back (U132).
+
+- The starter catalogue's confirmat is drawn as the fastener it is: a Ø9.9 head with a hexagonal
+  socket, a neck tapering to Ø6.8 and a 42 mm threaded shank of fourteen truncated cones, while its
+  drilling line keeps the response Ø7×14 in the face and the main Ø5×30 in the end (O38, O39).
+
+- A fastener pattern can place one position at **each end** of a run, not only at a pitch: the shop's
+  confirmat rule is 37 mm from each end with no pitch of its own, so a joint of two is two positions
+  and not a grid (O35, ADR 0260).
+
+- A drilling line is a segment a person keeps: it has its **own length**, it is drawn as a line and can
+  be clicked in the viewport to select and move it — the cylinders follow it while it is dragged, not
+  only when the drop commits. Its start is the point both bores are measured from: the **main** bore
+  runs forward along the line into the panel the line points at, and the **response** bore runs
+  backwards from the same start into the panel behind, so a confirmat's Ø5 goes into the end of the
+  post and its Ø7 back through the face of the board the head stands on. A line also **exists without
+  drilling**: **«Сверлить»** and **«Удалить сверловку»** sit in the ribbon's machining group beside the
+  drill, act on the selected lines or — with nothing selected — on every line of the open product,
+  take the machining away and leave every line standing, and put it back — one undo entry each (U131,
+  ADR 0274).
+
+- A drilling is drawn: its axis from the position point and a **cylinder for each bore**, as wide and
+  as deep as the card says, so a hole is seen where it was placed — the near bore in the panel the
+  axis enters and the far one behind it, a through bore as long as the board it crosses. The picture is
+  drawn over the model, because a bore lies inside the material: the panel itself is still not cut
+  (X149, ADR 0272).
+
+- A factory's **blank** is one click on the drilling card: «Наколка» is a Ø7 bit one millimetre deep
+  on one line and Ø5 on another, so the preset keeps the drill it mounts and the numbers it drills
+  by, with a through flag that spares the depth and a second bore for the panel behind. The blanks
+  live in `standards.json` beside the shop's other numbers, and the card says when the standards have
+  lost the blank a segment was made by — the segment still drills the numbers it stored (O38).
+
+- A fastener drills through the **line in its own model**: the line is a drilling segment of the
+  part document, the placed instance composes it into the scene, and the board its axis crosses gets
+  the hole. The placement's own switch turns that off without deleting the line — K3's «Без
+  сверловки» — and the instance's card lists the model's lines and says when they are switched off,
+  so a hole can be drilled «по месту» while the line stays in the model (O39, ADR 0272).
+
+- A hole can be drilled by hand: the drill cell takes two clicks — the hole's centre and a point along
+  its axis — and its card names both bores, how wide each one is and how far it travels, so a hole is
+  placed where the shop needs it and not only where a catalogue fastener asks for one. The segment's
+  inspector card lists the panels it drills, in the order the axis crosses them, with the depth each
+  bore really takes: a «through» bore is as deep as the 16 mm shelf or the 18 mm side it meets, and
+  the number is never typed (K10, ADR 0272).
+
+- A drill is a class of tool beside the blade and the bit, and the tools have a section of their own:
+  the starter files the blade, the two straight bits and four drills — Ø3, Ø5, Ø7 and Ø8 at the
+  common 118° point — under «Tools», and a drill states its diameter, its cutting length and its
+  point angle, which the record's card edits in the unit the record declares (O37).
+
 - A board can be named by its thickness when no catalogue record exists: the program ships its own
   plain boards — chipboard 10/16/18/22/25 mm, MDF 10/16/18, HDF 3, fibreboard 4 and plywood
   4/6/8/10 — with no decor, price or stock, so they can never be sold, priced or written into an
@@ -123,8 +227,136 @@ already says what happened; history before this file is `git log --oneline`.
   instead of by a cell that appears to work. The cut is stored as the body, so a saved scene reopens
   with it and one undo entry takes it back; what cut it is not listed on the card, because a mesh
   keeps no history (W2, ADR 0266).
+- The transform handles can follow the piece instead of the world: the viewport's new **Оси** picker
+  (and **Shift+Q**, and the node menu's two rows) switches the free move and the free turn between
+  the world's axes and the selected piece's own, so a cube turned by 30° is slid along its own face
+  and turned about its own axes. The workspace remembers the choice, the object move and the object
+  turn keep the world's axes their rule answers in, and the distance fields measure along the frame
+  the handles draw in (U152, ADR 0280).
 
 ### Changed
+
+- The panel card reads in the order a maker works: dimensions, material, surface, edge banding,
+  fastener lines, then the shape — where the end trims now stand beside the outline — the cuts and
+  the diagnostics. The bow's caption reads «Прогибы торцов» instead of «Изогнутые торцы» (U150).
+
+- The transform reads as one column of numbers: X, Y and Z stand one row's spacing from the box they
+  name instead of at the far side of the inspector's label column, and the coordinate and rotation
+  fields are the panel size fields' width, so the card no longer draws two field widths (U149).
+
+- The material section reads as one grid: the row under the switch carries no label of its own, so
+  the record — or the board's name — fills the column, and a board left unnamed shows the board's
+  own sentence («Плита 18 мм» in Russian), the words the order package already printed for it (U148).
+
+- The scene tree reads by what an object **means** instead of by the frame that holds it: the root
+  row is gone and the top level is four groups — «Элементы верха» for the products that hang on a
+  wall, «Элементы низа» for the ones that stand on the floor, «Длинномеры» for the parts cut to
+  length from linear stock, and «Прочее» for the rest — each a row with its count that opens and
+  closes, with a product's own parts still inside the product. A group with nothing in it draws no
+  row, opening one writes nothing and leaves no undo entry, and a title a maker types never moves a
+  part from one group to another (U158, ADR 0287).
+
+- A wall panel is a length of stock rather than a sheet: it is cut to length from a panel-section
+  blank like a worktop, so its report line is metres, it leaves the cutting plan and its dimensions
+  resize on the length only (U158, ADR 0286).
+
+- A name too long for the scene tree is read by dragging the list sideways instead of being cut with
+  «…»: every level moves by the same offset, so the rows keep their column, and the offset returns to
+  the left when the tree is reopened, another root is shown or another scene comes forward. The tree's
+  panel and the inspector's are one width — the workspace's own `panels.width`, 300 points or less —
+  so the two panels stand either side of the scene and the model no longer starts off-centre
+  (U157).
+
+- The two steps a drag lands on are in the bottom bar's display popover as well as in
+  **Settings › Snapping**: «Шаг смещения» in millimetres and «Шаг угла поворота» in degrees stand at
+  the top of the popover a maker already opens beside the model, with the same field, the same range
+  and the same hover as the page, so the two surfaces write one number and the next drag on the piece
+  follows it without a restart (U156).
+
+- The bottom bar's transform cells are five drawings and no letters: the keys **Q**, **W**, **E** and
+  their shifted pair moved into the hover, so a glyph never shares its cell with a letter. The pan is
+  an open hand, the free turn is the two-arc arrow with a pivot at its centre, and the object turn is
+  that arrow around the body (T19, ADR 0284).
+
+- The two measured transform tools wear their own marks: the object move draws the body inside a
+  four-way arrow and the object turn draws the same body inside a ring with a head, so a cell says
+  which gesture it arms rather than pointing one arrow sideways (T18).
+
+- The scene's shading is one cell in the bottom bar instead of five: the cell prints the style in
+  force with its own glyph and word, a press opens the list of the five with the one in use ticked,
+  and **Escape**, a choice or a press anywhere else closes it. The bottom bar is 45 to 56 points
+  narrower for it, and no stray press can change the shading any more (U155, ADR 0282).
+
+- Pan wears a hand and the crosshair is the move tool's: the navigation cells draw the gesture a
+  maker knows them by, and the five transform cells draw their own tools — an arrow for select, the
+  crosshair for the free move, a ring with its head for the turn, and the body beside the same mark
+  for the two tools the document measures (U154).
+
+- The five transform tools — select, the free move, the object move, the free turn and the object
+  turn — have moved from the header to the bottom bar over the scene, beside the axes switch that
+  decides which frame the handles follow. Each cell now wears the key that arms it instead of its
+  word, the word and what the gesture does are in the hover, and the axes switch appears beside them
+  only while the free move or the free turn is armed (U153, ADR 0281).
+
+- A move and a turn land on a step the workspace sets: **Settings › Snapping** has «Шаг смещения» in
+  millimetres and «Шаг угла поворота» in degrees, 1 mm and 1° in a fresh workspace, and a zero leaves
+  the hand exact in fractions. Both steps hold for the free and the measured move and for both
+  turns, a surface that captures the drag still wins over the step, and **Alt** lifts both for the
+  gesture (U151, ADR 0279).
+
+- Carrying a piece no longer puts two gap fields into the inspector: the gaps are read on the arrows
+  that measure them, and the panel shows the piece's own X, Y, Z and angles instead — live, so the
+  numbers follow the hand while the piece is carried or turned. A coordinate's scrub now moves whole
+  millimetres, one per point of the drag, and prints them whole (U137, ADR 0278).
+
+- A panel without a catalogue material is no longer a warning: it is a board authored by its
+  thickness, the inspector opens on that side, and the order package reports such a part as
+  **unpriced** — its row names the board and no sheet or material row claims a zero price (D8,
+  ADR 0277).
+
+- The inspector's card folds its **Transform** block, starts every field label on the column's left
+  edge, clips a row that does not fit instead of scrolling the card sideways, and drops the *Made* and
+  *Resolved* lines and the "no machining / banding / fasteners / properties" sentences; the bowed
+  section speaks of ends, not edges (U145).
+
+- The inspector begins with the node's name, then **Location** and **Rotation** the way Blender's
+  object tab does: the sentence naming the parent frame and the *Place at world zero* button are gone,
+  and the coordinates fill the card's width (U144).
+
+- The inspector fits a furniture panel: the right panel is 300 points wide, every number in a card
+  starts on one label column instead of stepping with the width of its word, and the panel card has
+  no read-only world-origin row, no derived-pivot card, no end-trim hint and no *Rename* button — a
+  name is written as it is typed, and one typing run is one undo entry (U136).
+
+- After importing a K3 project one node is selected — the product the file made — instead of every
+  part of it, so the window keeps its frame rate where a kitchen of seven thousand parts used to
+  drop it to one a second (K19, K18).
+
+- A K3 project lands its parts in the time the file deserves: the owner's 6.9 MB kitchen of 7 868
+  parts goes from 13.4 s to 0.9 s of importing, with the picture that follows it paid as the rebuild
+  every edit pays. The import is one planned edit instead of one edit per command, and a step the plan
+  gets wrong now ends the import and puts the document back where it was, instead of leaving a quarter
+  of a kitchen behind (K18, ADR 0275, ADR 0276).
+
+- The drilling card's two chip rows switch the bore they sit on: the card draws the **main** bore first,
+  so pressing «Глухое» on that row makes the main bore blind with its depth instead of switching the
+  response one behind the hand (U131).
+
+- A scene file written by an earlier build no longer opens: a drilling segment names the factory's
+  blank it was made by, and an instance states whether its model's lines drill, so the file carries
+  schema 45 — a scene and every part document written by an earlier build have to be re-saved
+  (O38, O39, ADR 0096).
+
+- The drilling card's two chip rows switch the bore they sit on: the card draws the **main** bore first,
+  so pressing «Глухое» on that row makes the main bore blind with its depth instead of switching the
+  response one behind the hand (U131).
+
+- A scene file written by an earlier build no longer opens: a document can hold a drilling segment —
+  a placed axis with the bores it drills — so the file carries schema 43 (K10, ADR 0272).
+
+- The drilling card's two chip rows switch the bore they sit on: the card draws the **main** bore first,
+  so pressing «Глухое» on that row makes the main bore blind with its depth instead of switching the
+  response one behind the hand (U131).
 
 - A scene file written by an earlier build no longer opens: a panel's machining stores a fastener
   line, so the document carries schema 42, and the scene the tests keep and the recipe scenes that
@@ -137,8 +369,16 @@ already says what happened; history before this file is `git log --oneline`.
   the program were re-saved. A mesh is held once per scene, so twenty doors that place one imported
   hinge no longer carry twenty copies of it (K7, K8, ADR 0262, ADR 0263).
 
+- The drilling card's two chip rows switch the bore they sit on: the card draws the **main** bore first,
+  so pressing «Глухое» on that row makes the main bore blind with its depth instead of switching the
+  response one behind the hand (U131).
+
 - A scene file written by an earlier build no longer opens: a node can place a catalogue record, so
   the file carries schema 40 (O13, ADR 0096).
+
+- The drilling card's two chip rows switch the bore they sit on: the card draws the **main** bore first,
+  so pressing «Глухое» on that row makes the main bore blind with its depth instead of switching the
+  response one behind the hand (U131).
 
 - A scene file written by an earlier build no longer opens: a milling is a pass through the board, so
   the record stores the cutter and the offset and no depth. The file carries schema 39, and the
@@ -155,6 +395,133 @@ already says what happened; history before this file is `git log --oneline`.
   record's numbers stay (O2, ADR 0259).
 
 ### Fixed
+
+- The inspector's material section holds a record with a long name: the board's name stood a second
+  time under the picker that already showed it, and that row grew the column by 90 pt, so
+  «White melamine chipboard 18 mm» pushed the panel card past its own width. The picker truncates its
+  text now, and each side draws one row per fact, so switching «Материал» for «Толщина» moves neither
+  an edge nor a row (X153).
+
+- A K3-Mebel 8.0 kitchen imports. Its boards' faces are cut by the nearest visible bridge first and,
+  where that cannot see past a grid of holes — an 880 × 2090 back with eight of them — by taking the
+  holes left to right along the ring, so the kitchen arrives as 7 931 nodes and 127 boards with the
+  element list's names (K28, ADR 0289).
+
+- A K3-Mebel 8.0 kitchen's scene tree now reads. A panel container writes a trailing block that
+  states its own length — kind `2` and a length with a presence bit, where the 8.0 wardrobe writes
+  the empty statement — and the reader frames it by that length instead of refusing the file, so the
+  kitchen's products, panels, names and sizes arrive with 47 roots and 127 boards. Accepting a
+  trailer of any length stays a refusal, because it framed six false trees (K27).
+
+- The two halves of a K3 part's seam are found by the nearest partner, within a micrometre plus five
+  parts in a million of the corner's own size, instead of a fixed micrometre. The file rounds a
+  seam corner through its transforms — the 8.0 kitchen's worst pair is 0.0005 mm apart on a corner
+  119 mm out — and a record may answer the same neighbour on two sides a micrometre apart, which is
+  a drawing and not a fault (K27, ADR 0288).
+
+- A catalogue part of an imported K3 scene is drawn at the size the file gives it: a screw, a hinge
+  and a fitting carry the factor that fits their model into the shop's world in the part's own
+  matrix, and the reader was taking only the turn, so a 7 mm screw arrived 90 mm wide and a fitting
+  authored in metres arrived a thousand times too small. The factor is now applied to the part's
+  surface, and the parts a scaled group holds stand at the world points the file states (K25).
+
+- A K3 project saved by 7.4.2295 imports the shop's own tree again: the reader began a project's
+  geometry at the first parameter record instead of at the page that opens it, so the blocks before
+  that record lost their place in the list of prototypes and every part named the wrong one. Boards
+  whose blank had been read as a 1 mm strip now arrive as the panels they are, a kitchen of 22 roots
+  no longer reads as a false tree of 43, and a cabinet project that was refused outright before now
+  opens (K24).
+
+- A kitchen with thousands of parts selected answers the hand again: the window found every selected
+  node by walking the whole document once per node and per surface, so a frame took 745 ms with all
+  7 868 nodes of the imported kitchen selected and 13 ms with a thousand — it now costs 10.5 ms and
+  2.4 ms, and the curve is linear in the selection. Every window is faster, not only a large one: a
+  document lookup no longer scans the tree (K19).
+
+- An imported K3-Mebel board now wears **its own name**: the list of the file's elements is read as
+  one block per product — a board's blank, its banded edges, then the part — and a product's boards
+  take the parts whose band counts are their own, so a side panel is «Стойка» instead of the name of a
+  screw line, and a node the file names no longer arrives as «Group 5156». A board the list states no
+  part for keeps the shell's own name and the import says how many did (K20).
+
+- A K3-Mebel board arrives as its **own panel**, and its edge strips as **bands on that panel**: the
+  conversion used to pick any part of the board's solid that read as a plank, so a 7.4 board's edge
+  strip became a one-millimetre panel standing in the wrong place and the strip itself was lost. The
+  blank is now the part the file calls one, or the largest part of the board's solid, and every other
+  part is a strip on the end it covers (`72.k3`: 155 panels and 320 bands instead of 137 panels with
+  285 bands and parts adrift) (K12).
+
+- A K3-Mebel import now runs a **batch a frame** and says how far it has got: the status bar counts
+  the parts as they land with a turning dot, instead of the window freezing for the whole file (K12).
+
+- A K3-Mebel project saved by a **7.4 build now opens as the kitchen its file draws**: its boards
+  arrive as panels, its bought parts as bodies, and the parts it states as parameters — a cylinder of
+  a radius and a height, a box of three sizes — are drawn at exactly those sizes. The reader had
+  assumed three things the 7.4 files do not share: a group's matrix may sit closer to the payload
+  than the scan looked, a geometry chain runs past the block count its page states, and a leaf's
+  prototype is counted with the parts that carry no mesh. `72.k3` reads as 43 objects, 3 024
+  containers, 137 boards and 3 125 placed parts (K12).
+
+- A K3-Mebel import now **says what it could not carry**: the status bar adds how many parts were
+  left behind, and the log lists them by kind — machining (grooves, milling passes) that a panel has
+  no field for, the file's own milling records, panel containers whose board did not read, band
+  strips without an edge, blind bores. A K3-Mebel file this build cannot read names the title the
+  file itself states instead of a byte offset (K12).
+
+- A fastener row draws the **record's model itself**: the confirmat's head, tapered neck and threaded
+  shank appear at each position the record's rule places, so the hardware is seen where it stands —
+  the head proud of the end, the shank hidden by the material it sits in (turn on the translucent or
+  x-ray display to see all of it). Until now the row drew nothing at all, or only the holes it cuts
+  (U135).
+
+- A **fastener line drills**: the record's own rule decides where the fasteners sit along the end — the
+  starter's confirmat is two of them 37 mm from each end of an 18 mm board — and the record's model
+  decides what each one drills, so its Ø5 runs into the panel and its Ø7 back into the panel behind.
+  The cylinders appear in the viewport where a hand-authored drilling's do, so adding «Конфирмат» to
+  an upright's end is no longer a row that stores and shows nothing (U134).
+
+- The fastener row's **record list offers the fasteners** the directory carries, not every record it
+  holds: a board, an edge, a drill or a cutter stays out of a fastener line's picker, which used to
+  be the whole directory in one heap. A directory that declares no fastener kind says so in words
+  instead of drawing an empty list (X151).
+
+- A fastener line can be added to **any** panel, whatever its class says about cutting: «Крепёж» on a
+  shelf, an upright, a back or a glass shelf offers the line again, and `panel.machining.add` stores
+  it. The panel's class still refuses every cut it does not admit — a cutout in a plinth, a groove in
+  a board whose row allows none — because a fastener line places a fitting and removes nothing, and
+  the fitting's own class says where it may sit (X150).
+
+- A catalogue fastener whose record carries its model is no longer judged by the article numbers in its
+  name: the wall and stack findings read the model's own line as what drills, so a fastener with a
+  line is not refused for the length of its article (O39).
+
+- A line whose axis lies in the face of a board is refused with the board named, instead of storing a
+  bore that runs along the surface: a mouth on a shelf's top face and a second click elsewhere in that
+  same face used to drill 600 mm along the 700 mm board inside its 16 mm of material. The same line
+  tilted one degree into the material still stores and drills it (X148).
+
+- The drill's axis can be locked: holding Shift while the second click moves keeps it on the world
+  axis the hand points along — X, Y or Z — instead of the surface under the pointer, so a hole can be
+  drilled straight into the face the mouth was clicked on. Shift used to change nothing at all, because
+  the face under the pointer answered before the lock did (X147).
+
+- A drilling the document refused no longer leaves the tool spent: the mouth and the card's numbers
+  stay, the axis re-opens, and the next click names the direction again. It used to keep both points
+  with nothing left to click, so the only way on was Escape (X147).
+
+- A K3-Mebel project now arrives as the product its carcass states: the cabinet is one object with
+  the file's own box, its own name and its coordinate, the boards under it are panels with their
+  classes, and the carcass's skeleton of segments and hidden dimensions — which used to become a pile
+  of guides, an over-sized product box around them — is counted and left out. A project saved by a
+  7.4 build now imports its boards as panels too: the unit tag that build writes is read like the one
+  a 7.6 build writes (K16).
+
+- The drilling card's two chip rows switch the bore they sit on: the card draws the **main** bore first,
+  so pressing «Глухое» on that row makes the main bore blind with its depth instead of switching the
+  response one behind the hand (U131).
+
+- A scene file written by an earlier build no longer opens: the drilling line gained its own length and
+  the state of its machining, so the format moves to schema 46 (U131, ADR 0096).
 
 - Zooming in an orthographic view — the axonometric one included — now scales the picture and leaves
   the camera where it stands. It used to walk the eye into the cabinet, and everything the eye had

@@ -171,6 +171,16 @@ impl Bounds {
         Self { extent: None }
     }
 
+    /// The box around a world-space [`Aabb`] a caller measured itself — a node, a selection or one
+    /// drilling — so *fit this* and *fit the scene* are one camera fit.
+    ///
+    /// The offscreen shots are the callers today: a picture of an 18 mm bore inside a 700 mm board is
+    /// taken from a view fitted to the bore, and a shot nobody can read is no eye check (U81).
+    #[cfg(test)]
+    pub fn of_aabb(extent: Aabb) -> Self {
+        Self { extent: Some(extent) }
+    }
+
     /// Includes one drawable's local box turned into the world.
     ///
     /// This is the one path a scene walk takes: the box is the mesh's own, measured when the mesh
@@ -353,6 +363,46 @@ pub fn demo_session() -> Result<Session, String> {
         .with_mesh_boolean(crate::mesh_boolean::mesh_boolean_engine()))
 }
 
+/// A 700 x 400 x 18 board with a 582 mm post standing on it, and one confirmat's line through both.
+///
+/// The joint a shop drills most: the response bore in the face of the board the screw's head sits in
+/// and the main bore in the end of the post behind it. The mouth stands five millimetres under the
+/// board, on the axis, so a picture of the bore starts where the material does and not where the
+/// maker clicked (K10, ADR 0272). It is the fixture the frame tests and the shots read: a scene built
+/// in code, because an example a person opens lives in their own folder and not in the tree.
+#[cfg(test)]
+pub fn confirmat_session() -> Session {
+    let mm = |value: i64| Length::from_micrometres(value.saturating_mul(1_000));
+    let size = model::PanelNominalSize::new(mm(700), mm(400)).expect("a size");
+    let bottom =
+        model::Panel::new(id(2).expect("id"), "Bottom", size, None, mm(18), Placement::IDENTITY).expect("a bottom");
+    // A post's thickness runs along -X from the corner it names, so this one stands at x 0..18.
+    let post_at =
+        Placement::new(DVec3::new(18.0, 0.0, 18.0), DQuat::from_rotation_y(-FRAC_PI_2)).expect("a placed post");
+    let post_size = model::PanelNominalSize::new(mm(582), mm(400)).expect("a size");
+    let post = model::Panel::new(id(5).expect("id"), "Post", post_size, None, mm(18), post_at).expect("a post");
+    let root = Container::new(id(1).expect("id"), "Root", Placement::IDENTITY, vec![bottom.into(), post.into()]);
+    let mut project = Project::new(root).expect("a project");
+    // The start sits at the joint: the main bore runs up into the post's end and the response down
+    // into the face of the board the head stands on (U131).
+    let mouth = Placement::new(DVec3::new(9.0, 200.0, 18.0), DQuat::IDENTITY).expect("a segment");
+    project
+        .add_drilling(
+            id(1).expect("id"),
+            "Confirmat",
+            mouth,
+            model::DrillingSpec::new(
+                Some(model::Bore::new(mm(7), model::BoreDepth::Blind(mm(14))).expect("a bore")),
+                Some(model::Bore::new(mm(5), model::BoreDepth::Blind(mm(30))).expect("a bore")),
+                mm(30),
+                true,
+            )
+            .expect("a line spec"),
+        )
+        .expect("the confirmat's line");
+    Session::with_directory(project, default_catalog().expect("the sample catalogue"))
+}
+
 /// Builds an empty scene around the default catalogue: a root container with no children.
 ///
 /// The window opens its first tab through `App::compose` and a new tab through the
@@ -451,6 +501,9 @@ pub fn evaluate_with(
     for child in project.root().children() {
         scene_bounds.include_bounds(evaluation.collect(std::slice::from_ref(child), root_world));
     }
+    // The fasteners a panel's rows place have no node of their own, so they are drawn after the tree
+    // and under the panel that owns them (U134).
+    scene_bounds.include_bounds(evaluation.collect_fastening());
     let Evaluation { cache, frame, levels, failures, .. } = evaluation;
     cache.finish();
     let mut frame = frame;
@@ -707,6 +760,39 @@ fn include_body(bounds: &mut Bounds, local: Option<Aabb>, transform: DMat4) {
     }
 }
 
+/// How many points a bore's drawn ring takes.
+///
+/// Twelve is enough for a hole a few points across to read as a circle, and a ring is a chain of the
+/// frame's line pass, so the count costs the batched buffer and nothing per frame. The prior art's
+/// viewer draws the same cylinder with the same twelve (I4).
+pub(crate) const BORE_RING_STEPS: usize = 12;
+
+/// The chains that draw one bore as a wire cylinder: its two rings and four walls.
+///
+/// The points are local to the line's own frame — the ring is set square on its `+Z`, which is the
+/// axis — so the frame places them once with the line's transform and a moved line carries its
+/// picture with it. `start` and `end` are the two ends along that axis, in millimetres.
+fn bore_wire(start: f64, end: f64, radius: f64) -> Vec<Vec<DVec3>> {
+    let ring = |z: f64| -> Vec<DVec3> {
+        (0..BORE_RING_STEPS)
+            .map(|step| {
+                let turn = std::f64::consts::TAU * (step as f64) / (BORE_RING_STEPS as f64);
+                DVec3::new(radius * turn.cos(), radius * turn.sin(), z)
+            })
+            .collect()
+    };
+    let (near, far) = (ring(start), ring(end));
+    let mut chains = vec![near.clone(), far.clone()];
+    let walls = 4usize;
+    for index in 0..walls {
+        let step = index * BORE_RING_STEPS / walls;
+        let Some(from) = near.get(step).copied() else { continue };
+        let Some(to) = far.get(step).copied() else { continue };
+        chains.push(vec![from, to]);
+    }
+    chains
+}
+
 /// Mutable state shared by one scene evaluation.
 struct Evaluation<'a> {
     cache: &'a mut EvaluationCache,
@@ -795,8 +881,51 @@ impl<'a> Evaluation<'a> {
             Node::Panel(panel) => self.collect_panel(panel, parent)?,
             Node::Object(object) => self.collect_object(object, parent)?,
             Node::Instance(instance) => self.collect_instance(instance, parent)?,
+            Node::Drilling(segment) => self.collect_drilling(segment, parent)?,
             Node::Camera(_) | Node::Light(_) => Bounds::empty(),
         })
+    }
+
+    /// The picture of one drilling line: its axis and, when the machining is applied, a wire
+    /// cylinder per bore.
+    ///
+    /// A line draws no solid (ADR 0272), and the frame is where its picture belongs. It is one chain
+    /// of the frame's own line pass, so every line of a scene costs one draw call and no shape of its
+    /// own, and the pass is depth-tested like every other edge: a bore inside a board is hidden by the
+    /// board, and only the ring at a mouth that lies on a visible face is drawn. Painting the same
+    /// picture as screen-space polygons was what made a kitchen of 788 imported lines 31 444 shapes a
+    /// frame and a scribble of half-transparent hoops over the boards (I4's defect, measured
+    /// 2026-12-12).
+    ///
+    /// The axis is the segment the document stores — as long as the maker drew it — and never
+    /// stretched to a board a hole happens to reach.
+    fn collect_drilling(&mut self, segment: &model::DrillingSegment, parent: Placement) -> Result<Bounds, String> {
+        let world = Placement::compose(parent, segment.placement()).map_err(describe)?;
+        let transform = DMat4::from_rotation_translation(world.rotation(), world.translation());
+        let id = segment.id();
+        let length = segment.length().millimetres_f64();
+        self.frame.push_polyline(Polyline::in_ink(id, Arc::from([DVec3::ZERO, DVec3::Z * length]), transform));
+        if !segment.drilled() {
+            return Ok(Bounds::empty());
+        }
+        for (bore, forward) in [(segment.far(), true), (segment.near(), false)] {
+            let Some(bore) = bore else { continue };
+            let radius = bore.diameter().millimetres_f64() / 2.0;
+            let depth = match bore.depth() {
+                model::BoreDepth::Blind(depth) => depth.millimetres_f64(),
+                // A through bore is as deep as the material it crosses, and the line's own length is
+                // the document's statement of how far the bore travels.
+                model::BoreDepth::Through => length,
+            };
+            if !(radius.is_finite() && radius > 0.0 && depth.is_finite() && depth > 0.0) {
+                continue;
+            }
+            let (near, far) = if forward { (0.0, depth) } else { (-depth, 0.0) };
+            for points in bore_wire(near, far, radius) {
+                self.frame.push_polyline(Polyline::in_ink(id, Arc::from(points), transform));
+            }
+        }
+        Ok(Bounds::empty())
     }
 
     /// Draws an instance's contents, or the box it was last measured at.
@@ -863,7 +992,7 @@ impl<'a> Evaluation<'a> {
                 Node::Panel(panel) => self.collect_panel_in(owner, document, panel, parent, pick),
                 Node::Object(object) => self.collect_object_in(owner, document, object, parent, pick),
                 Node::Instance(instance) => self.collect_nested_instance(instance, pick, parent, depth),
-                Node::Camera(_) | Node::Light(_) => Ok(Bounds::empty()),
+                Node::Camera(_) | Node::Light(_) | Node::Drilling(_) => Ok(Bounds::empty()),
             };
             match built {
                 Ok(child_bounds) => bounds.include_bounds(child_bounds),
@@ -872,6 +1001,30 @@ impl<'a> Evaluation<'a> {
                 // can reach.
                 Err(message) => self.failures.push(SceneFailure { id: pick, message }),
             }
+        }
+        bounds
+    }
+
+    /// Draws the models a panel's fastener rows place, under the panel's own id (U134).
+    ///
+    /// A fastener is not a node: the row's rule places one copy of the record's model at each
+    /// position, and the copy belongs to the panel whose row it is — every drawable carries the
+    /// panel's id, so a click selects the board the fastener sits in, as a click on its bore does.
+    /// The body is drawn like any bought part: the material hides what lies inside it and shows the
+    /// head that stands proud of the end.
+    fn collect_fastening(&mut self) -> Bounds {
+        let mut bounds = Bounds::empty();
+        let parts = self.resolve.fastening_parts().to_vec();
+        for part in parts {
+            if self.flags.hides(self.session.project(), part.host()) {
+                continue;
+            }
+            let Some(document) = self.resolve.document_of(part.item()).cloned() else {
+                continue;
+            };
+            let owner = CacheOwner::Part(part.item());
+            let children = document.root().children();
+            bounds.include_bounds(self.collect_part(&document, owner, part.host(), children, part.world(), 1));
         }
         bounds
     }
@@ -1379,7 +1532,7 @@ mod tests {
             match child {
                 Node::Panel(panel) => panels.push(panel),
                 Node::Container(container) => panels_in(container.children(), panels),
-                Node::Object(_) | Node::Camera(_) | Node::Light(_) | Node::Instance(_) => {}
+                Node::Object(_) | Node::Camera(_) | Node::Light(_) | Node::Instance(_) | Node::Drilling(_) => {}
             }
         }
     }
@@ -2007,7 +2160,11 @@ mod tests {
     /// 5 000 spheres (0.48 M / 1.9 M / 4.8 M triangles), because the cast walked the whole index
     /// buffer of each drawable whether or not the ray could reach it. It now rejects a drawable by
     /// the box its mesh cache measured, so a click costs a small multiple of the objects (X59).
+    ///
+    /// A probe, not a test: it asserts a wall clock at five thousand spheres through the kernel, and
+    /// `cargo test` runs a thousand tests in the time one field here costs to set up.
     #[test]
+    #[ignore = "measures a wall clock at 5 000 spheres; `cargo test -p z3l --bin z3l -- --ignored`"]
     fn a_click_costs_the_objects_and_not_their_triangles() {
         for count in [500, 2_000, 5_000] {
             let session = sphere_field(count);
@@ -2071,8 +2228,41 @@ mod tests {
 
     /// One edit anywhere cost the whole scene: the walk transformed every vertex of every mesh twice
     /// to find the world box of its drawable, so 5 000 spheres were 9 M transforms per rebuild (X56).
-    /// An edit now costs the walk of the tree and the corners of what moved.
+    /// An edit now reads the boxes the cache measured, and a test-only thread-local counts the
+    /// vertices the walk touches, so that claim holds on any machine at any size of field.
     #[test]
+    fn an_edit_reads_the_boxes_and_never_the_vertices() {
+        const COUNT: u64 = 200;
+        let mut session = sphere_field(COUNT);
+        let mut kernel = TruckKernel::new();
+        let mut cache = EvaluationCache::new();
+        let flags = ViewFlags::default();
+        evaluate(&mut cache, &mut kernel, &session, &flags, None).expect("the first scene");
+        let moved = session.project().root().children().first().map(Node::id).expect("the field has a ball");
+
+        // The edit: one ball moves, which is the most expensive one-node change there is — its world
+        // box changes, so the scene box is composed again from every drawable.
+        VERTICES_TRANSFORMED.with(|count| count.set(0));
+        for step in 0..5 {
+            let placement =
+                Placement::new(DVec3::new(0.0, 0.0, step as f64 * 10.0), DQuat::IDENTITY).expect("placement");
+            let params = serde_json::json!({ "node": moved, "placement": placement });
+            session.dispatch("node.placement.set", &params).expect("move one ball");
+            evaluate(&mut cache, &mut kernel, &session, &flags, None).expect("the edited scene");
+        }
+        assert_eq!(VERTICES_TRANSFORMED.with(|count| count.get()), 0, "the walk reads boxes, never vertices");
+
+        // The box still holds everything, and it followed the ball that moved.
+        let scene = evaluate(&mut cache, &mut kernel, &session, &flags, None).expect("the settled scene");
+        assert_eq!(scene.frame.drawables().len(), COUNT as usize, "every ball is still drawn");
+        let top = scene.bounds.max().expect("the field has a box").z;
+        assert!((top - 65.0).abs() < 1.0e-6, "the last move lifted a 25 mm ball onto a 40 mm offset: {top}");
+    }
+
+    /// What that edit costs the rebuild, at the field the numbers in `docs/performance.md` were taken
+    /// on: a probe, ignored for the reason the click above is.
+    #[test]
+    #[ignore = "measures a wall clock at 5 000 objects; `cargo test -p z3l --bin z3l -- --ignored`"]
     fn an_edit_costs_the_walk_of_the_tree_and_not_the_vertices() {
         const COUNT: u64 = 5_000;
         let mut session = sphere_field(COUNT);
@@ -2098,7 +2288,6 @@ mod tests {
             evaluate(&mut cache, &mut kernel, &session, &flags, None).expect("the edited scene");
             edit = edit.min(started.elapsed());
         }
-        assert_eq!(VERTICES_TRANSFORMED.with(|count| count.get()), 0, "the walk reads boxes, never vertices");
         assert!(
             edit < std::time::Duration::from_millis(50),
             "5 000 objects rebuild in {edit:?}; the walk alone costs {walk:?}"
@@ -2107,12 +2296,6 @@ mod tests {
             edit < walk * 2 + std::time::Duration::from_millis(5),
             "an edit costs the walk of the tree, not the scene: edit {edit:?}, walk {walk:?}"
         );
-
-        // The box still holds everything, and it followed the ball that moved.
-        let scene = evaluate(&mut cache, &mut kernel, &session, &flags, None).expect("the settled scene");
-        assert_eq!(scene.frame.drawables().len(), COUNT as usize, "every ball is still drawn");
-        let top = scene.bounds.max().expect("the field has a box").z;
-        assert!((top - 65.0).abs() < 1.0e-6, "the last move lifted a 25 mm ball onto a 40 mm offset: {top}");
     }
 
     #[test]

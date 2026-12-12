@@ -3,18 +3,18 @@
 //! The card renders session state and turns edits into engine commands. Text fields commit on Enter,
 //! on losing focus or through an explicit button; combo boxes and checkboxes dispatch immediately.
 
-use egui::{ComboBox, TextEdit, Ui};
+use egui::{ComboBox, RichText, TextEdit, Ui};
 use engine::node_cmds::NODE_MATERIAL_SET_ID;
 use engine::panel_cmds::{
     BEVEL_CLEAR_ID, BEVEL_SET_ID, BOW_CLEAR_ID, BOW_SET_ID, CORNER_BANDING_CLEAR_ID, CORNER_BANDING_SET_ID,
     CORNER_CLEAR_ID, CORNER_SET_ID, EDGE_BANDING_CLEAR_ID, EDGE_BANDING_SET_ID, MATERIAL_SET_ID, OUTLINE_CONTOUR_ID,
-    RENAME_ID, RESIZE_ID, RING_BANDING_CLEAR_ID, RING_BANDING_SET_ID, TRIM_SET_ID,
+    RESIZE_ID, RING_BANDING_CLEAR_ID, RING_BANDING_SET_ID, THICKNESS_SET_ID, TRIM_SET_ID,
 };
 use engine::{
     Dimension, EditScope, NodeMaterialSet, NodeRules, PanelBevelClear, PanelBevelSet, PanelBowClear, PanelBowSet,
     PanelCornerBandingClear, PanelCornerBandingSet, PanelCornerClear, PanelCornerSet, PanelDiagnostic,
-    PanelEdgeBandingClear, PanelEdgeBandingSet, PanelMaterialSet, PanelOutlineToContour, PanelRename, PanelResize,
-    PanelRingBandingClear, PanelRingBandingSet, PanelTrimSet, Session,
+    PanelEdgeBandingClear, PanelEdgeBandingSet, PanelMaterialSet, PanelOutlineToContour, PanelResize,
+    PanelRingBandingClear, PanelRingBandingSet, PanelThicknessSet, PanelTrimSet, Session,
 };
 use model::{
     ContourSegmentId, CornerBanding, CornerFeature, CornerFeatureKind, EdgeBanding, EdgeId, EdgeRef, Extent, Id,
@@ -27,6 +27,7 @@ use units::{Degrees, Length};
 
 use crate::command::{dispatch as dispatch_command, json};
 use crate::contour_edit::{ContourEntry, ContourTarget};
+use crate::form::labeled;
 use crate::machining::{Group, MachiningAction, MachiningSection, diagnostic_machining};
 use crate::scrub::{self, CommitPolicy, Scrub};
 use crate::section::section;
@@ -38,10 +39,16 @@ const MAX_SIZE_MM: f64 = model::Panel::MAX_LENGTH.micrometres() as f64 / 1_000.0
 /// The largest end trim a field may name, in millimetres, either way: the model's own ceiling.
 const MAX_TRIM_MM: f64 = model::MAX_TRIM.micrometres() as f64 / 1_000.0;
 
+/// The thickness field's two ends, in millimetres: one micrometre, the document's resolution, and
+/// the panel's own ceiling.
+const MIN_THICKNESS_MM: f64 = 0.001;
+const MAX_THICKNESS_MM: f64 = model::Panel::MAX_THICKNESS.micrometres() as f64 / 1_000.0;
+
 /// Persistent state of the panel card.
 #[derive(Debug, Default)]
 pub(crate) struct PanelCard {
     draft: Option<Draft>,
+    material: Option<MaterialDraft>,
     error: Option<String>,
     machining: MachiningSection,
 }
@@ -53,7 +60,6 @@ pub(crate) struct PanelCard {
 #[derive(Clone, Debug)]
 struct Draft {
     panel: Id,
-    name: String,
     length: f64,
     width: f64,
 }
@@ -61,11 +67,68 @@ struct Draft {
 impl Draft {
     fn from_panel(panel: &Panel) -> Self {
         let nominal = panel.nominal_size();
+        Self { panel: panel.id(), length: nominal.length().millimetres_f64(), width: nominal.width().millimetres_f64() }
+    }
+}
+
+/// Which side of the material section a panel is on.
+///
+/// The document does not store a mode: a panel with a catalogue material is on [`Self::Material`] and
+/// a panel with none is on [`Self::Thickness`]. The card keeps the side the person flipped to until
+/// a command lands, because flipping writes nothing (D8).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BoardMode {
+    /// The thickness is the catalogue record's.
+    Material,
+    /// The thickness is the number the maker typed, and the record is empty.
+    Thickness,
+}
+
+/// The material section's state: the side it shows, the board's name and the thickness a field
+/// edits.
+///
+/// The three `base` values are what the card last agreed with the document about, so an undo, a
+/// command from another surface or this card's own write re-reads them, while a value the person is
+/// still typing is not overwritten by a frame.
+#[derive(Clone, Debug, PartialEq)]
+struct MaterialDraft {
+    panel: Id,
+    base_material: Option<ItemId>,
+    base_name: String,
+    base_thickness: Length,
+    mode: BoardMode,
+    name: String,
+    thickness: f64,
+}
+
+impl MaterialDraft {
+    fn read(panel: &Panel) -> Self {
+        let material = panel.material();
         Self {
             panel: panel.id(),
-            name: panel.name().to_owned(),
-            length: nominal.length().millimetres_f64(),
-            width: nominal.width().millimetres_f64(),
+            base_material: material,
+            base_name: panel.material_name().unwrap_or_default().to_owned(),
+            base_thickness: panel.last_known_thickness(),
+            mode: if material.is_some() { BoardMode::Material } else { BoardMode::Thickness },
+            name: panel.material_name().unwrap_or_default().to_owned(),
+            thickness: panel.last_known_thickness().millimetres_f64(),
+        }
+    }
+
+    /// Re-reads what the document moved under the card.
+    fn sync(&mut self, panel: &Panel) {
+        if panel.material() != self.base_material {
+            self.base_material = panel.material();
+            self.mode = if self.base_material.is_some() { BoardMode::Material } else { BoardMode::Thickness };
+        }
+        let name = panel.material_name().unwrap_or_default();
+        if name != self.base_name {
+            self.base_name = name.to_owned();
+            self.name = name.to_owned();
+        }
+        if panel.last_known_thickness() != self.base_thickness {
+            self.base_thickness = panel.last_known_thickness();
+            self.thickness = self.base_thickness.millimetres_f64();
         }
     }
 }
@@ -73,10 +136,6 @@ impl Draft {
 /// One command the card wants to dispatch after the immutable UI borrow ends.
 #[derive(Clone, Debug)]
 enum Action {
-    Rename {
-        panel: Id,
-        name: String,
-    },
     Resize {
         panel: Id,
         nominal_size: PanelNominalSize,
@@ -85,6 +144,15 @@ enum Action {
     SetMaterial {
         panel: Id,
         material: ItemId,
+    },
+    /// Writes a thickness the maker typed and clears the catalogue record (D8).
+    ///
+    /// The name and the number travel together: one command, one revision, one undo entry.
+    SetThickness {
+        panel: Id,
+        thickness: Length,
+        name: String,
+        scope: Option<EditScope>,
     },
     SetSurface {
         panel: Id,
@@ -248,12 +316,19 @@ impl PanelCard {
             self.error = None;
             self.draft = session.project().panel(panel_id).map(Draft::from_panel);
         }
+        if self.material.as_ref().is_none_or(|state| state.panel != panel_id) {
+            self.material = session.project().panel(panel_id).map(MaterialDraft::read);
+        }
         let Some(panel) = session.project().panel(panel_id) else {
             self.draft = None;
+            self.material = None;
             self.error = None;
             ui.label(Message::SelectNodeInTree.text(lang));
             return PanelAction::None;
         };
+        if let Some(state) = self.material.as_mut() {
+            state.sync(panel);
+        }
         let Some(draft) = self.draft.as_mut() else {
             ui.label(Message::SelectNodeInTree.text(lang));
             return PanelAction::None;
@@ -271,127 +346,85 @@ impl PanelCard {
         let thickness = session
             .panel_geometry(panel_id)
             .map_or_else(|_| panel.last_known_thickness(), |geometry| geometry.thickness());
-        ui.separator();
-        section(ui, "panel.name", Message::SectionName.text(lang), true, |ui| {
-            ui.horizontal(|ui| {
-                let response = ui.add(TextEdit::singleline(&mut draft.name).desired_width(180.0));
-                let clicked = ui.button(Message::CmdRename.text(lang)).clicked();
-                if response.lost_focus() || clicked {
-                    let name = draft.name.trim();
-                    if name.is_empty() {
-                        errors.push(Message::PanelNameEmpty.text(lang).to_owned());
-                    } else if name != panel.name() {
-                        actions.push(Action::Rename { panel: panel_id, name: name.to_owned() });
-                    }
-                }
-            });
-        });
-
+        // One context for the two lists of records a panel carries: what is cut out of the board and
+        // what is screwed into it (O14). They are drawn in two places by the card's reading order
+        // (U150), so the context is built once before either of them.
+        let context = crate::machining::CardContext {
+            panel_id,
+            panel,
+            thickness,
+            diagnostics: &diagnostics,
+            catalogue: session.catalogue(),
+            contour_target,
+            single_selection,
+            rules,
+        };
         section(ui, "panel.dimensions", Message::SectionDimensions.text(lang), true, |ui| {
-            section(ui, "panel.dimensions.nominal_size", Message::SectionNominalSize.text(lang), true, |ui| {
-                if panel.is_contour() {
-                    ui.label(Message::PanelContourSetsSize.text(lang));
-                } else {
-                    // The class says which sides of the size a person may change; a field the class
-                    // fixes stays visible as the current value and says why it cannot move.
-                    let editable = [rules.may_resize(Dimension::Length), rules.may_resize(Dimension::Width)];
-                    let mut commit = None;
-                    for (index, (label, value)) in
-                        [(Message::Length.text(lang), &mut draft.length), (Message::Width.text(lang), &mut draft.width)]
-                            .into_iter()
-                            .enumerate()
-                    {
-                        let allowed = editable.get(index).copied().unwrap_or(false);
-                        ui.horizontal(|ui| {
-                            ui.label(label);
-                            ui.add_enabled_ui(allowed, |ui| {
-                                let outcome = Scrub::new(value)
-                                    .speed(0.5)
-                                    .range(1.0..=MAX_SIZE_MM)
-                                    .decimals(3)
-                                    .unit("mm")
-                                    .parse(scrub::parse_millimetres)
-                                    .policy(CommitPolicy::Live)
-                                    .edit(fresh)
-                                    .show(ui);
-                                if let Some(message) = outcome.error {
-                                    errors.push(message.text(lang).to_owned());
-                                }
-                                if let Some(scope) = outcome.cancelled {
-                                    actions.push(Action::CancelEdit(scope));
-                                }
-                                if outcome.commit {
-                                    commit = outcome.scope;
-                                }
-                            });
-                        });
-                    }
-                    if editable.iter().any(|allowed| !allowed) {
-                        let message = if rules.extent() == Extent::None {
-                            Message::PanelClassSizeFixed
-                        } else {
-                            Message::PanelClassLengthOnly
-                        };
-                        ui.label(message.text(lang));
-                    }
-                    if let Some(scope) = commit {
-                        match (scrub::millimetres(draft.length), scrub::millimetres(draft.width)) {
-                            (Some(length), Some(width)) => match PanelNominalSize::new(length, width) {
-                                Ok(nominal_size) if nominal_size != panel.nominal_size() => {
-                                    actions.push(Action::Resize { panel: panel_id, nominal_size, scope });
-                                }
-                                Ok(_) => {}
-                                Err(error) => errors.push(error.to_string()),
-                            },
-                            _ => errors.push(Message::LengthErrorOutOfRange.text(lang).to_owned()),
-                        }
-                    }
-                }
-            });
-
-            // The workshop's «подрезка торца»: one signed number per nominal end, positive cutting
-            // the end in and negative letting the board out past its size (ADR 0240). It sits beside
-            // the size because it is one: the number moves the side it names.
-            section(ui, "panel.dimensions.trims", Message::SectionEndTrims.text(lang), true, |ui| {
-                if panel.is_contour() {
-                    ui.label(Message::PanelTrimNotARectangle.text(lang));
-                } else {
-                    for edge in RectEdge::ALL {
-                        let edge_id = edge.id();
-                        let current = panel.trims().get(edge_id);
-                        ui.horizontal(|ui| {
-                            ui.label(edge_label(edge_id.get()).text(lang));
-                            let (committed, _) = millimetre_field(ui, current, -MAX_TRIM_MM..=MAX_TRIM_MM);
-                            if let Some(trim) = committed.and_then(signed_length)
-                                && trim != current
-                            {
-                                actions.push(Action::SetTrim { panel: panel_id, edge: edge_id, trim });
+            if panel.is_contour() {
+                ui.label(Message::PanelContourSetsSize.text(lang));
+            } else {
+                // The class says which sides of the size a person may change; a field the class
+                // fixes stays visible as the current value and says why it cannot move.
+                let editable = [rules.may_resize(Dimension::Length), rules.may_resize(Dimension::Width)];
+                let mut commit = None;
+                for (index, (label, value)) in
+                    [(Message::Length.text(lang), &mut draft.length), (Message::Width.text(lang), &mut draft.width)]
+                        .into_iter()
+                        .enumerate()
+                {
+                    let allowed = editable.get(index).copied().unwrap_or(false);
+                    labeled(ui, label, |ui| {
+                        ui.add_enabled_ui(allowed, |ui| {
+                            let outcome = Scrub::new(value)
+                                .speed(0.5)
+                                .range(1.0..=MAX_SIZE_MM)
+                                .decimals(3)
+                                .unit("mm")
+                                .parse(scrub::parse_millimetres)
+                                .policy(CommitPolicy::Live)
+                                .edit(fresh)
+                                .show(ui);
+                            if let Some(message) = outcome.error {
+                                errors.push(message.text(lang).to_owned());
+                            }
+                            if let Some(scope) = outcome.cancelled {
+                                actions.push(Action::CancelEdit(scope));
+                            }
+                            if outcome.commit {
+                                commit = outcome.scope;
                             }
                         });
-                    }
-                    // What the four numbers make of the board, beside the fields that make it: a lap
-                    // lengthens it here and a cut shortens it, so the person reads the size the saw
-                    // takes before it is cut rather than two numbers that must be added up.
-                    match panel.manufactured_size() {
-                        Ok(made) => {
-                            ui.label(Message::MadeRow.with(lang, [made.length(), made.width()]));
-                        }
-                        Err(error) => {
-                            ui.colored_label(theme::danger(ui), Message::GeometryError.with(lang, [error]));
-                        }
-                    }
-                    ui.label(Message::EndTrimHint.text(lang));
+                    });
                 }
-            });
-
-            section(ui, "panel.dimensions.resolved", Message::SectionResolved.text(lang), true, |ui| {
-                show_resolved(ui, session, panel_id);
-            });
+                if editable.iter().any(|allowed| !allowed) {
+                    let message = if rules.extent() == Extent::None {
+                        Message::PanelClassSizeFixed
+                    } else {
+                        Message::PanelClassLengthOnly
+                    };
+                    ui.label(message.text(lang));
+                }
+                if let Some(scope) = commit {
+                    match (scrub::millimetres(draft.length), scrub::millimetres(draft.width)) {
+                        (Some(length), Some(width)) => match PanelNominalSize::new(length, width) {
+                            Ok(nominal_size) if nominal_size != panel.nominal_size() => {
+                                actions.push(Action::Resize { panel: panel_id, nominal_size, scope });
+                            }
+                            Ok(_) => {}
+                            Err(error) => errors.push(error.to_string()),
+                        },
+                        _ => errors.push(Message::LengthErrorOutOfRange.text(lang).to_owned()),
+                    }
+                }
+            }
         });
 
         ui.separator();
         section(ui, "panel.material", Message::SectionMaterial.text(lang), true, |ui| {
-            self.show_material(ui, session, panel_id, panel.material(), &mut actions);
+            if let Some(state) = self.material.as_mut() {
+                let board = MaterialView { session, panel, effective: thickness };
+                show_material(ui, board, state, fresh, &mut errors, &mut actions);
+            }
         });
         // The record every surface of the board wears sits beside the catalogue material it is cut
         // from: the first decides the size and the cut list, the second decides what the frame and
@@ -403,38 +436,25 @@ impl PanelCard {
             }
         });
         ui.separator();
+        section(ui, "panel.banding", Message::SectionBanding.text(lang), true, |ui| {
+            self.show_bands(ui, session, panel_id, panel, rules, &mut actions);
+        });
+        // A fastener line drills through the board it names, so the lines a panel carries are read
+        // beside its bands and above the shape they cross (U150); the cuts stay below the shape.
+        ui.separator();
+        section(ui, "panel.fasteners", Message::SectionFasteners.text(lang), true, |ui| {
+            self.machining.show(ui, &context, &mut machining_actions, Group::Fasteners);
+        });
+        ui.separator();
         section(ui, "panel.shape", Message::SectionShape.text(lang), true, |ui| {
             contour_request = self.show_shape(ui, panel_id, panel, panel_entry, rules, &mut actions);
         });
         ui.separator();
-        section(ui, "panel.banding", Message::SectionBanding.text(lang), true, |ui| {
-            self.show_bands(ui, session, panel_id, panel, rules, &mut actions);
+        section(ui, "panel.machining", Message::SectionMachining.text(lang), true, |ui| {
+            if let Some(machining) = self.machining.show(ui, &context, &mut machining_actions, Group::Cuts) {
+                contour_request = PanelAction::StartCutoutContour { panel: panel_id, machining };
+            }
         });
-        // Two lists of one panel's records, drawn from one context: what is cut out of the board,
-        // and what is screwed into it. A fastener line removes nothing (ADR 0150), and a workshop
-        // reads the bores of a part beside the hardware it carries, not inside it (O14).
-        ui.separator();
-        {
-            let context = crate::machining::CardContext {
-                panel_id,
-                panel,
-                thickness,
-                diagnostics: &diagnostics,
-                catalogue: session.catalogue(),
-                contour_target,
-                single_selection,
-                rules,
-            };
-            section(ui, "panel.machining", Message::SectionMachining.text(lang), true, |ui| {
-                if let Some(machining) = self.machining.show(ui, &context, &mut machining_actions, Group::Cuts) {
-                    contour_request = PanelAction::StartCutoutContour { panel: panel_id, machining };
-                }
-            });
-            ui.separator();
-            section(ui, "panel.fasteners", Message::SectionFasteners.text(lang), true, |ui| {
-                self.machining.show(ui, &context, &mut machining_actions, Group::Fasteners);
-            });
-        }
         ui.separator();
         section(ui, "panel.diagnostics", Message::SectionDiagnostics.text(lang), true, |ui| {
             self.show_diagnostics(ui, &diagnostics);
@@ -459,7 +479,7 @@ impl PanelCard {
                 if matches!(action, Action::ToContour { .. }) {
                     contour_request = PanelAction::StartContour;
                 }
-                if matches!(action, Action::Rename { .. } | Action::Resize { .. }) {
+                if matches!(action, Action::Resize { .. }) {
                     self.draft = None;
                 }
             }
@@ -477,37 +497,6 @@ impl PanelCard {
             ui.ctx().request_repaint();
         }
         contour_request
-    }
-
-    fn show_material(
-        &self,
-        ui: &mut Ui,
-        session: &Session,
-        panel_id: Id,
-        current: Option<ItemId>,
-        actions: &mut Vec<Action>,
-    ) {
-        let lang = crate::language(ui.ctx());
-        if let Some(material) = current
-            && session.catalogue().board(material).is_none()
-        {
-            ui.colored_label(theme::danger(ui), Message::PanelMaterialMissingCatalogue.with(lang, [material]));
-        }
-        let selected_text = match current {
-            Some(material) => session
-                .catalogue()
-                .board(material)
-                .map_or_else(|| Message::MissingMaterial.with(lang, [material]), |material| material.name.to_owned()),
-            None => Message::NoMaterial.text(lang).to_owned(),
-        };
-        ComboBox::from_id_salt(("panel_material", panel_id.get())).selected_text(selected_text).show_ui(ui, |ui| {
-            for material in session.catalogue().boards().collect::<Vec<_>>() {
-                let selected = current == Some(material.id);
-                if ui.selectable_label(selected, material.name).clicked() && !selected {
-                    actions.push(Action::SetMaterial { panel: panel_id, material: material.id });
-                }
-            }
-        });
     }
 
     /// Draws the outline section and reports a contour-edit request.
@@ -529,7 +518,8 @@ impl PanelCard {
             return PanelAction::None;
         }
         let mut request = PanelAction::None;
-        section(ui, "panel.shape.outline", Message::SectionOutline.text(lang), true, |ui| {
+        ui.label(RichText::new(Message::SectionOutline.text(lang)).color(theme::text_dim(ui)));
+        {
             if panel.is_contour() {
                 if let Some(contour) = panel.outline_contour() {
                     let segments = contour.segments().len();
@@ -555,16 +545,47 @@ impl PanelCard {
                     actions.push(Action::ToContour { panel: panel_id });
                 }
             }
-        });
-        if !panel.is_contour() {
-            section(ui, "panel.shape.bowed_edges", Message::SectionBowedEdges.text(lang), true, |ui| {
-                self.show_bowed_edges(ui, panel_id, panel, actions);
-            });
         }
-        section(ui, "panel.shape.bevels", Message::SectionBevels.text(lang), true, |ui| {
-            self.show_bevels(ui, panel_id, panel, actions);
-        });
+        // The workshop's «подрезка торца» is part of the outline: one signed number per end,
+        // positive cutting the end in and negative letting the board out past its size, and the
+        // number moves the side it names (ADR 0240, U150). A ring says where its ends live instead.
+        self.show_end_trims(ui, panel_id, panel, actions);
+        if !panel.is_contour() {
+            ui.add_space(theme::STEP * 2.0);
+            ui.label(RichText::new(Message::SectionBowedEdges.text(lang)).color(theme::text_dim(ui)));
+            self.show_bowed_edges(ui, panel_id, panel, actions);
+        }
+        ui.add_space(theme::STEP * 2.0);
+        ui.label(RichText::new(Message::SectionBevels.text(lang)).color(theme::text_dim(ui)));
+        self.show_bevels(ui, panel_id, panel, actions);
         request
+    }
+
+    /// Draws one signed number per nominal end: the saw's cut made after a board is sized (ADR 0240).
+    ///
+    /// A contour panel has no rectangle ends, so its card says where the numbers live instead.
+    fn show_end_trims(&self, ui: &mut Ui, panel_id: Id, panel: &Panel, actions: &mut Vec<Action>) {
+        let lang = crate::language(ui.ctx());
+        ui.add_space(theme::STEP * 2.0);
+        ui.label(RichText::new(Message::SectionEndTrims.text(lang)).color(theme::text_dim(ui)));
+        if panel.is_contour() {
+            ui.label(Message::PanelTrimNotARectangle.text(lang));
+            return;
+        }
+        for edge in RectEdge::ALL {
+            let edge_id = edge.id();
+            let current = panel.trims().get(edge_id);
+            let mut trim = None;
+            labeled(ui, edge_label(edge_id.get()).text(lang), |ui| {
+                let (committed, _) = millimetre_field(ui, current, -MAX_TRIM_MM..=MAX_TRIM_MM);
+                trim = committed.and_then(signed_length);
+            });
+            if let Some(trim) = trim
+                && trim != current
+            {
+                actions.push(Action::SetTrim { panel: panel_id, edge: edge_id, trim });
+            }
+        }
     }
 
     /// Draws one row per straight outline edge that can take an end bevel.
@@ -574,12 +595,9 @@ impl PanelCard {
     /// *Clear* button, so an unset edge needs no second control.
     fn show_bevels(&self, ui: &mut Ui, panel_id: Id, panel: &Panel, actions: &mut Vec<Action>) {
         let lang = crate::language(ui.ctx());
-        let mut rows = 0;
         for (source, label) in bevel_sources(panel, lang) {
-            rows += 1;
             let current = panel.bevel_at(source);
-            ui.horizontal(|ui| {
-                ui.label(label);
+            labeled(ui, label, |ui| {
                 let (committed, _) = degrees_field(
                     ui,
                     current.map_or(Degrees::ZERO, |bevel| bevel.angle()),
@@ -599,10 +617,6 @@ impl PanelCard {
                 }
             });
         }
-        if rows == 0 {
-            ui.label(Message::NoBevelledEnds.text(lang));
-        }
-        ui.label(Message::BevelAngleHint.text(lang));
     }
 
     fn show_outline(&self, ui: &mut Ui, panel_id: Id, panel: &Panel, actions: &mut Vec<Action>) {
@@ -681,8 +695,7 @@ impl PanelCard {
         for edge in RectEdge::ALL {
             let edge_id = edge.id();
             let current = panel.edge_bow(edge_id);
-            ui.horizontal(|ui| {
-                ui.label(edge_label(edge_id.get()).text(lang));
+            labeled(ui, edge_label(edge_id.get()).text(lang), |ui| {
                 let current_sagitta = current.map_or(Length::ZERO, |bow| bow.sagitta());
                 let (committed, _) = millimetre_field(ui, current_sagitta, -1_000.0..=1_000.0);
                 if let Some(sagitta) = committed.and_then(signed_length) {
@@ -712,9 +725,6 @@ impl PanelCard {
     ) {
         let lang = crate::language(ui.ctx());
         let listed = listed_band_sources(panel);
-        if listed.is_empty() {
-            ui.label(Message::NoBanding.text(lang));
-        }
         for source in &listed {
             match *source {
                 SegmentSource::Edge(edge) => {
@@ -744,11 +754,6 @@ impl PanelCard {
         ui.add_space(4.0);
         let available = available_band_segments(panel);
         if available.is_empty() {
-            if listed.is_empty() {
-                ui.label(Message::AddChamferOrRadius.text(lang));
-            } else {
-                ui.label(Message::AllSegmentsBanded.text(lang));
-            }
             return;
         }
         let bands: Vec<catalog::BandingView> = session.catalogue().bandings().collect();
@@ -815,26 +820,142 @@ impl PanelCard {
     }
 }
 
-fn show_resolved(ui: &mut Ui, session: &Session, panel_id: Id) {
+/// The board the material section draws this frame.
+///
+/// The record and the effective thickness are resolved once by the card, so the section reads one
+/// answer instead of re-deriving them per row.
+struct MaterialView<'a> {
+    session: &'a Session,
+    panel: &'a Panel,
+    effective: Length,
+}
+
+/// Draws the material section: the side the panel is on, the board's name or record, and the
+/// thickness.
+///
+/// The two positions are the two ways a board's third side is authored, and the document is the
+/// truth: a panel with a record opens on «Материал», a board written by thickness opens on
+/// «Толщина». Both sides draw one row per fact — the board it is, then how thick — so flipping the
+/// switch moves neither an edge nor a row (D8, X153). Flipping writes nothing: the first committed
+/// thickness clears the record in the same command, and picking a record on the other side sets it
+/// again (D8).
+fn show_material(
+    ui: &mut Ui,
+    board: MaterialView<'_>,
+    state: &mut MaterialDraft,
+    fresh: EditScope,
+    errors: &mut Vec<String>,
+    actions: &mut Vec<Action>,
+) {
+    let MaterialView { session, panel, effective } = board;
     let lang = crate::language(ui.ctx());
-    match session.panel_geometry(panel_id) {
-        Ok(geometry) => {
-            ui.label(Message::ThicknessRow.with(lang, [geometry.thickness()]));
-            ui.label(Message::CoreRow.with(lang, [geometry.core_length(), geometry.core_width()]));
-            ui.label(Message::OverallRow.with(lang, [geometry.overall_length(), geometry.overall_width()]));
-        }
-        Err(error) => {
-            ui.colored_label(theme::danger(ui), Message::GeometryError.with(lang, [error]));
+    let material = panel.material();
+    let record = material.and_then(|id| session.catalogue().board(id));
+    let record_name = record.as_ref().map(|board| board.name.clone());
+    if let Some(material) = material
+        && record.is_none()
+    {
+        ui.colored_label(theme::danger(ui), Message::PanelMaterialMissingCatalogue.with(lang, [material]));
+    }
+
+    let before = state.mode;
+    ui.horizontal(|ui| {
+        ui.selectable_value(&mut state.mode, BoardMode::Material, Message::SectionMaterial.text(lang));
+        ui.selectable_value(&mut state.mode, BoardMode::Thickness, Message::PropertyThickness.text(lang));
+    });
+    // A panel that still names a record starts the field on the record's own thickness, so the number
+    // a person sees when they flip the switch is the board in front of them.
+    if before == BoardMode::Material && state.mode == BoardMode::Thickness {
+        state.thickness = effective.millimetres_f64();
+    }
+
+    // The board's own row: the record picker here on «Материал», the name field below on «Толщина».
+    // The switch above already names the side, so the row carries no label and one control fills the
+    // column on both sides, one row for one fact (U148).
+    if state.mode == BoardMode::Material {
+        let selected_text = match material {
+            Some(id) => record_name.clone().unwrap_or_else(|| Message::MissingMaterial.with(lang, [id])),
+            None => Message::NoMaterial.text(lang).to_owned(),
+        };
+        // The row fills the column and truncates the selected text, so a record named as long as a
+        // workshop stocks one neither widens the card nor wraps onto a second line.
+        ComboBox::from_id_salt(("panel_material", panel.id().get()))
+            .width(ui.available_width())
+            .truncate()
+            .selected_text(selected_text)
+            .show_ui(ui, |ui| {
+                for board in session.catalogue().boards().collect::<Vec<_>>() {
+                    let selected = material == Some(board.id);
+                    if ui.selectable_label(selected, board.name).clicked() && !selected {
+                        actions.push(Action::SetMaterial { panel: panel.id(), material: board.id });
+                    }
+                }
+            });
+    }
+
+    // The record's name is the picker's own text, so the Material side draws no second copy of it:
+    // the other side's row is the board a person is naming, and only a board written by thickness
+    // carries one (D8). Its placeholder names the board an empty name builds — the same message the
+    // order package prints — so a maker who types nothing still gets a board that reads as one
+    // (U148).
+    if state.mode == BoardMode::Thickness {
+        let board = scrub::millimetres(state.thickness).unwrap_or(effective);
+        let response = ui.add(
+            TextEdit::singleline(&mut state.name)
+                .hint_text(Message::PanelBoardByThickness.with(lang, [board.millimetres_text()]))
+                .desired_width(ui.available_width()),
+        );
+        // The field commits when it is left, the way a text property does: one write, one undo
+        // entry, and no revision for every keystroke.
+        if response.lost_focus() && state.name != state.base_name {
+            match scrub::millimetres(state.thickness) {
+                Some(thickness) => actions.push(Action::SetThickness {
+                    panel: panel.id(),
+                    thickness,
+                    name: state.name.trim().to_owned(),
+                    scope: None,
+                }),
+                None => errors.push(Message::LengthErrorOutOfRange.text(lang).to_owned()),
+            }
         }
     }
+
+    labeled(ui, Message::PropertyThickness.text(lang), |ui| {
+        if state.mode != BoardMode::Thickness {
+            ui.label(effective.to_string());
+            return;
+        }
+        let outcome = Scrub::new(&mut state.thickness)
+            .speed(0.5)
+            .range(MIN_THICKNESS_MM..=MAX_THICKNESS_MM)
+            .decimals(3)
+            .unit("mm")
+            .parse(scrub::parse_millimetres)
+            .policy(CommitPolicy::Live)
+            .edit(fresh)
+            .show(ui);
+        if let Some(message) = outcome.error {
+            errors.push(message.text(lang).to_owned());
+        }
+        if let Some(scope) = outcome.cancelled {
+            actions.push(Action::CancelEdit(scope));
+        }
+        if outcome.commit
+            && let Some(thickness) = scrub::millimetres(state.thickness)
+            && thickness != panel.last_known_thickness()
+        {
+            actions.push(Action::SetThickness {
+                panel: panel.id(),
+                thickness,
+                name: state.name.trim().to_owned(),
+                scope: outcome.scope,
+            });
+        }
+    });
 }
 
 fn run_action(session: &mut Session, action: &Action) -> Result<(), String> {
     match action {
-        Action::Rename { panel, name } => {
-            let params = json(&PanelRename { panel: *panel, name: name.clone() })?;
-            dispatch(session, RENAME_ID, &params)
-        }
         Action::Resize { panel, nominal_size, scope } => {
             let params = json(&PanelResize { panel: *panel, nominal_size: *nominal_size })?;
             dispatch_in(session, *scope, RESIZE_ID, &params)
@@ -842,6 +963,13 @@ fn run_action(session: &mut Session, action: &Action) -> Result<(), String> {
         Action::SetMaterial { panel, material } => {
             let params = json(&PanelMaterialSet { panel: *panel, material: *material })?;
             dispatch(session, MATERIAL_SET_ID, &params)
+        }
+        Action::SetThickness { panel, thickness, name, scope } => {
+            let params = json(&PanelThicknessSet { panel: *panel, thickness: *thickness, name: name.clone() })?;
+            match scope {
+                Some(scope) => dispatch_in(session, *scope, THICKNESS_SET_ID, &params),
+                None => dispatch(session, THICKNESS_SET_ID, &params).map(|_| ()),
+            }
         }
         Action::SetSurface { panel, material } => {
             let params = json(&NodeMaterialSet { node: *panel, material: *material })?;
@@ -1058,7 +1186,6 @@ fn bevel_sources(panel: &Panel, lang: crate::Lang) -> Vec<(EdgeRef, String)> {
 pub(crate) fn diagnostic_message(diagnostic: &PanelDiagnostic, lang: crate::Lang) -> std::borrow::Cow<'static, str> {
     use std::borrow::Cow;
     match diagnostic {
-        PanelDiagnostic::NoMaterial => Cow::Borrowed(Message::DiagNoMaterial.text(lang)),
         PanelDiagnostic::MissingMaterial { material } => {
             Cow::Owned(Message::DiagPanelMaterialMissing.with(lang, [material]))
         }
@@ -1363,7 +1490,6 @@ mod tests {
 
     #[test]
     fn diagnostics_have_readable_messages() {
-        assert_eq!(diagnostic_message_en(&PanelDiagnostic::NoMaterial), "No panel material is assigned.");
         assert_eq!(
             diagnostic_message_en(&PanelDiagnostic::MissingMaterial { material: material(7) }),
             "Panel material 1-7 is missing from the catalogue."
@@ -1525,9 +1651,6 @@ mod tests {
     fn card_actions_dispatch_through_the_engine() {
         let mut session = Session::with_directory(testkit::sample_project(), testkit::sample_catalog());
         let panel_id = Id::new(2).expect("panel id");
-
-        run_action(&mut session, &Action::Rename { panel: panel_id, name: "Renamed".to_owned() }).expect("rename");
-        assert_eq!(session.project().panel(panel_id).expect("panel").name(), "Renamed");
 
         let material = testkit::sample_material_id();
         run_action(&mut session, &Action::SetMaterial { panel: panel_id, material }).expect("set material");
@@ -1783,9 +1906,10 @@ mod tests {
         let lapped = Action::SetTrim { panel: panel_id, edge: RectEdge::Top.id(), trim: lap };
         run_action(&mut session, &lapped).expect("a lap at the other end");
         let made = session.project().panel(panel_id).expect("panel").manufactured_size().expect("the board");
+        assert_eq!(made.length(), Length::from_millimetres(700).expect("a length"), "the X pair is untouched");
+        assert_eq!(made.width(), Length::from_millimetres(512).expect("a width"), "a cut and a lap make the board");
         let texts = drawn_texts(&context, &mut session, panel_id);
-        let expected = Message::MadeRow.with(crate::Lang::En, [made.length(), made.width()]);
-        assert!(texts.contains(&expected), "the made size is on the card: {texts:?}");
+        assert!(!texts.iter().any(|text| text.contains("Made")), "the made row is gone: {texts:?}");
 
         // A ring stores a curve, not four nominal ends, and the card says so instead of drawing fields.
         let (mut session, ringed) = contour_session();
@@ -2178,5 +2302,302 @@ mod tests {
         let (mut session, panel) = classed_panel_session(Some("50.02.01"));
         let hinge = drawn_texts(&context, &mut session, panel);
         assert!(hinge.iter().any(|text| text.contains("fixes the size")), "a hinge's fixed size is named: {hinge:?}");
+    }
+
+    /// The record name the owner's report measured, and the longest a card must survive (X153).
+    const LONG_MATERIAL_NAME: &str = "White melamine chipboard 18 mm";
+
+    /// Every text `run` draws, with the rect it occupies, and the rect the draw used.
+    ///
+    /// A section's rows are told apart by where they stand, so a test that asks whether one moved
+    /// needs the rects and not only the words.
+    fn drawn_rows(
+        context: &egui::Context,
+        mut run: impl FnMut(&mut egui::Ui),
+    ) -> (Vec<(String, egui::Rect)>, egui::Rect) {
+        let mut used = egui::Rect::NOTHING;
+        let mut output = context.run_ui(
+            egui::RawInput {
+                // Tall enough for the whole panel card with every section open, so a section at the
+                // bottom of the card is measured rather than clipped away.
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(340.0, 2600.0))),
+                ..Default::default()
+            },
+            |ui| {
+                ui.set_max_width(300.0);
+                run(ui);
+                used = ui.min_rect();
+            },
+        );
+        output.textures_delta.clear();
+        use egui::epaint::Shape;
+        fn walk(shape: &Shape, rows: &mut Vec<(String, egui::Rect)>) {
+            match shape {
+                Shape::Text(text) => {
+                    rows.push((text.galley.text().to_owned(), egui::Rect::from_min_size(text.pos, text.galley.size())));
+                }
+                Shape::Vec(shapes) => {
+                    for shape in shapes {
+                        walk(shape, rows);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut rows = Vec::new();
+        for clipped in &output.shapes {
+            walk(&clipped.shape, &mut rows);
+        }
+        (rows, used)
+    }
+
+    #[test]
+    fn the_card_reads_the_sections_in_the_order_a_maker_reads_them() {
+        // U150, the owner's report: the sections held the order the code grew them in — banding
+        // under the shape, fasteners inside the machining block — and the end trims sat in
+        // Dimensions although they move an end.
+        let context = egui::Context::default();
+        crate::theme::install(&context);
+        crate::set_language(&context, crate::Lang::En);
+        let mut session = Session::with_directory(testkit::sample_project(), testkit::sample_catalog());
+        let panel = Id::new(2).expect("panel id");
+        let (rows, _) = drawn_rows(&context, |ui| {
+            let mut card = PanelCard::default();
+            let _ = card.show(ui, &mut session, Some(panel), None, true);
+        });
+        let headers =
+            ["Dimensions", "Material", "Surface", "Banding", "Fasteners", "Shape", "Machining", "Diagnostics"];
+        let mut drawn: Vec<&str> = Vec::new();
+        // The material switch names its side with the same word as the header above it, so a header
+        // is the first time its word is drawn.
+        for (text, _) in &rows {
+            if headers.contains(&text.as_str()) && !drawn.contains(&text.as_str()) {
+                drawn.push(text.as_str());
+            }
+        }
+        assert_eq!(drawn, headers.to_vec(), "the sections read in the maker's order: {rows:?}");
+
+        let top = |text: &str| rows.iter().find(|(drawn, _)| drawn == text).map(|(_, rect)| rect.top());
+        let shape = top("Shape").expect("the shape header");
+        let outline = top("Outline").expect("the outline caption");
+        let trims = top("End trims").expect("the trims caption");
+        let bows = top("End bows").expect("the bows caption");
+        assert!(shape < outline && outline < trims, "the trims follow the outline: {shape} {outline} {trims}");
+        assert!(trims < bows, "and stand before the bows: {trims} {bows}");
+        let ends = ["Bottom", "Right", "Top", "Left"];
+        let drawn_trims = rows
+            .iter()
+            .filter(|(text, rect)| ends.contains(&text.as_str()) && rect.top() > trims && rect.top() < bows)
+            .count();
+        assert_eq!(drawn_trims, 4, "one signed number per end, inside the shape: {rows:?}");
+
+        // The fasteners section moved out of the machining block and still offers its action.
+        assert!(top("Add a fastener line").is_some(), "the fasteners section draws its row: {rows:?}");
+    }
+
+    #[test]
+    fn the_material_section_does_not_widen_the_card_on_either_side() {
+        // D8, the owner's reports (X153, U148): switching «Материал» for «Толщина» must move neither
+        // an edge nor a row, and a record's own name must not widen the card. Both are measured with
+        // the long record name the fixture's «Chipboard» hid, at the inspector's 300 pt column.
+        let context = egui::Context::default();
+        crate::theme::install(&context);
+        crate::set_language(&context, crate::Lang::En);
+        let mut session =
+            Session::with_directory(testkit::sample_project(), testkit::sample_catalog_named(LONG_MATERIAL_NAME));
+        let panel = Id::new(2).expect("panel id");
+        let mut card_widths = Vec::new();
+        let mut section_widths = Vec::new();
+        let mut tops = Vec::new();
+        for with_material in [false, true] {
+            if with_material {
+                let request = PanelMaterialSet { panel, material: testkit::sample_material_id() };
+                session
+                    .dispatch(MATERIAL_SET_ID, &crate::command::json(&request).expect("parameters"))
+                    .expect("the record lands");
+            }
+            let mut width = 0.0;
+            let output = context.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(340.0, 1600.0))),
+                    ..Default::default()
+                },
+                |ui| {
+                    ui.set_max_width(300.0);
+                    let mut card = PanelCard::default();
+                    let _ = card.show(ui, &mut session, Some(panel), None, true);
+                    width = ui.min_rect().width();
+                },
+            );
+            output.drop_without_applying_deltas();
+            card_widths.push(width);
+
+            // The section's own body at the same column: its rows, the rect they use, and where each
+            // row stands are what a flip of the switch must leave where they were.
+            let fresh = session.edit_scope();
+            let current = session.project().panel(panel).expect("the panel is in the document");
+            let effective = session
+                .panel_geometry(panel)
+                .map_or_else(|_| current.last_known_thickness(), |geometry| geometry.thickness());
+            let mut state = MaterialDraft::read(current);
+            let mut errors = Vec::new();
+            let mut actions = Vec::new();
+            let (rows, used) = drawn_rows(&context, |ui| {
+                let board = MaterialView { session: &session, panel: current, effective };
+                show_material(ui, board, &mut state, fresh, &mut errors, &mut actions);
+            });
+            assert!(actions.is_empty(), "drawing the section dispatches nothing: {actions:?}");
+            let row = |text: &str| rows.iter().find(|(drawn, _)| drawn == text).map(|(_, rect)| *rect);
+            // The switch names the side, so each side's own row carries no label: the record's name,
+            // or the placeholder of the board an empty name builds, starts at the column's edge.
+            let board_row = if with_material { row(LONG_MATERIAL_NAME) } else { row("Plain 18 mm board") };
+            let board_row = board_row.unwrap_or_else(|| panic!("the board row is drawn: {rows:?}"));
+            assert!(
+                board_row.left() - used.left() < 20.0,
+                "the board row fills the column instead of starting after a label: {board_row:?} {rows:?}"
+            );
+            assert!(!rows.iter().any(|(drawn, _)| drawn == "Name"), "the name row has no label: {rows:?}");
+            if with_material {
+                let labels = rows.iter().filter(|(drawn, _)| drawn == "Material").count();
+                assert_eq!(labels, 1, "the material side names itself only in the switch: {rows:?}");
+            }
+            // The thickness row is the lowest row both sides name: the switch above it says the same
+            // word, so the row is the last one drawn with it, and it stands at one y on both sides.
+            let thickness = rows
+                .iter()
+                .rev()
+                .find(|(drawn, _)| drawn == "Thickness")
+                .map(|(_, rect)| *rect)
+                .unwrap_or_else(|| panic!("the thickness row is drawn: {rows:?}"));
+            assert!(thickness.top() > board_row.top(), "the thickness row follows the board row: {rows:?}");
+            tops.push(thickness.top());
+            section_widths.push(used.width());
+        }
+        assert!(
+            card_widths.iter().all(|width| *width <= 300.5),
+            "no row grows the card past the column: {card_widths:?}"
+        );
+        assert_eq!(card_widths[0], card_widths[1], "the two sides draw the same width: {card_widths:?}");
+        assert!(
+            section_widths.iter().all(|width| *width <= 300.5),
+            "the section stays inside the column on both sides: {section_widths:?}"
+        );
+        assert_eq!(section_widths[0], section_widths[1], "the two sides draw the same width: {section_widths:?}");
+        // The picker's button is 0.4 pt taller than a text field at this style, so the two sides land
+        // inside a point of each other; a row lost or gained costs 22.
+        assert!((tops[0] - tops[1]).abs() < 1.0, "the thickness row stands at one y: {tops:?}");
+    }
+
+    #[test]
+    fn the_material_section_draws_the_record_name_once() {
+        // The picker already shows the record, so the section no longer prints its name a second time
+        // under it: one fact, one row (X153, the owner's report).
+        let context = egui::Context::default();
+        crate::theme::install(&context);
+        crate::set_language(&context, crate::Lang::En);
+        let mut session =
+            Session::with_directory(testkit::sample_project(), testkit::sample_catalog_named(LONG_MATERIAL_NAME));
+        let panel = Id::new(2).expect("panel id");
+        let request = PanelMaterialSet { panel, material: testkit::sample_material_id() };
+        session
+            .dispatch(MATERIAL_SET_ID, &crate::command::json(&request).expect("parameters"))
+            .expect("the record lands");
+        let texts = drawn_texts(&context, &mut session, panel);
+        let drawn = texts.iter().filter(|text| *text == LONG_MATERIAL_NAME).count();
+        assert_eq!(drawn, 1, "the record's name is the picker's, drawn once: {texts:?}");
+    }
+
+    #[test]
+    fn the_material_section_opens_on_the_side_the_document_states() {
+        // D8, U148: the switch is not a stored mode — a panel with no record opens on «Толщина» with
+        // the board's sentence as its placeholder, a panel cut from a record opens on «Материал» with
+        // that record's name and thickness, and the two sides draw different rows.
+        let context = egui::Context::default();
+        crate::theme::install(&context);
+        crate::set_language(&context, crate::Lang::En);
+        let mut session = Session::with_directory(testkit::sample_project(), testkit::sample_catalog());
+        let panel = Id::new(2).expect("panel id");
+
+        let typed = drawn_texts(&context, &mut session, panel);
+        assert!(typed.iter().any(|text| text == "Material"), "the side that names a record is there");
+        assert!(typed.iter().any(|text| text == "Thickness"), "and the side that types one");
+        assert!(
+            typed.iter().any(|text| text == "Plain 18 mm board"),
+            "the name field offers the board an empty name builds: {typed:?}"
+        );
+        assert!(
+            !typed.iter().any(|text| text == "Chipboard"),
+            "a board by thickness draws no record row at all: {typed:?}"
+        );
+        // An unnamed board stays unnamed: the sentence is a placeholder, not the property.
+        let name = session.project().panel(panel).and_then(|panel| panel.material_name()).unwrap_or_default();
+        assert!(name.is_empty(), "the placeholder writes nothing: {name:?}");
+
+        let request = PanelMaterialSet { panel, material: testkit::sample_material_id() };
+        session
+            .dispatch(MATERIAL_SET_ID, &crate::command::json(&request).expect("parameters"))
+            .expect("the record lands");
+        let recorded = drawn_texts(&context, &mut session, panel);
+        assert!(recorded.iter().any(|text| text == "Chipboard"), "the record's name is the row: {recorded:?}");
+        assert!(recorded.iter().any(|text| text == "18 mm"), "and its thickness is read out: {recorded:?}");
+        assert!(
+            !recorded.iter().any(|text| text == "Plain 18 mm board"),
+            "the name is the record's, not a field: {recorded:?}"
+        );
+    }
+
+    #[test]
+    fn a_typed_name_and_number_come_back_in_one_undo() {
+        // U148: the name row writes the board's name and number in one command, so one undo puts the
+        // board the card showed before it back.
+        let mut session = Session::with_directory(testkit::sample_project(), testkit::sample_catalog());
+        let panel = Id::new(2).expect("panel id");
+        let before = session
+            .project()
+            .panel(panel)
+            .map(|panel| (panel.material_name().map(str::to_owned), panel.last_known_thickness()))
+            .expect("the panel is in the document");
+        run_action(
+            &mut session,
+            &Action::SetThickness {
+                panel,
+                thickness: Length::from_micrometres(15_800),
+                name: "Birch".to_owned(),
+                scope: None,
+            },
+        )
+        .expect("the thickness and the name land as one write");
+        session.undo().expect("one undo takes the whole write back");
+        let after = session
+            .project()
+            .panel(panel)
+            .map(|panel| (panel.material_name().map(str::to_owned), panel.last_known_thickness()))
+            .expect("the panel is in the document");
+        assert_eq!(after, before, "the name and the number come back together");
+    }
+
+    #[test]
+    fn a_typed_name_and_thickness_are_the_board_the_card_shows() {
+        // The command is the card's only write: it displaces the record, stores the name and the
+        // number together, and the card reads the side from the document again.
+        let context = egui::Context::default();
+        crate::theme::install(&context);
+        crate::set_language(&context, crate::Lang::En);
+        let mut session = Session::with_directory(testkit::sample_project(), testkit::sample_catalog());
+        let panel = Id::new(2).expect("panel id");
+        run_action(
+            &mut session,
+            &Action::SetThickness {
+                panel,
+                thickness: Length::from_micrometres(15_800),
+                name: "Birch".to_owned(),
+                scope: None,
+            },
+        )
+        .expect("the thickness and the name land as one write");
+        let texts = drawn_texts(&context, &mut session, panel);
+        assert!(texts.iter().any(|text| text == "Birch"), "the board's own name is the row: {texts:?}");
+        assert!(texts.iter().any(|text| text == "15.8"), "and its number is the field: {texts:?}");
+        assert!(texts.iter().any(|text| text == "Material") && texts.iter().any(|text| text == "Thickness"));
     }
 }

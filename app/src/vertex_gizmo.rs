@@ -192,7 +192,7 @@ impl VertexGizmo {
         let Some(pointer) = response.hover_pos() else {
             return Ok(None);
         };
-        let spec = HandleSpec { axes: editable_axes(project, object), length: handle_length };
+        let spec = HandleSpec::world(editable_axes(project, object), handle_length);
         let Some(axis) = hit_axis(camera, viewport, origin_world, pointer, spec) else {
             return Ok(None);
         };
@@ -244,7 +244,7 @@ impl VertexGizmo {
             origin_world,
             self.hover,
             self.drag.as_ref().map(|drag| drag.axis),
-            HandleSpec { axes: editable_axes(project, object), length: handle_length },
+            HandleSpec::world(editable_axes(project, object), handle_length),
         );
         // The glyph names what took the pointer, and it stands on the point the release writes: the
         // handles' origin moved to that same place a line above (U119).

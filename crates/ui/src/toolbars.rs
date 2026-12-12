@@ -93,6 +93,9 @@ pub enum ToolAction {
     DrawProductFrameContour,
     /// Arms the free-outline tool, whose closed ring becomes one panel cut to it.
     DrawPanelContour,
+    /// Arms the drill: the first click names the hole's centre and the second a point along its
+    /// axis, and the card names the two bores (K10, ADR 0272).
+    Drilling,
     /// Arms the by-points tool: the first three clicks fix the plane, and the method says what the
     /// figure becomes.
     DrawPanelPoints {
@@ -159,6 +162,12 @@ pub enum ToolAction {
     ContourBoolean(ContourOp),
     /// Arms one body boolean over the selected body, or drops it when it is already armed (W1).
     BodyBoolean(ContourOp),
+    /// Applies or removes the machining of the drilling lines in scope: K3's two buttons of the
+    /// common panel (U131).
+    DrillingMachining {
+        /// Whether the press applies the machining; `false` removes it and leaves the lines.
+        apply: bool,
+    },
 }
 
 /// Every drawing tool a key starts, in shortcut order: the draw group then the shapes.
@@ -223,6 +232,8 @@ pub enum ToolActivity {
     },
     /// The ruler is armed and owns the next click.
     Measure,
+    /// The drill is armed and owns the next two clicks: the mouth and a point along the axis (K10).
+    Drilling,
     /// The area pull is armed: the pointer names an area of the selected drawing, and a click pulls
     /// it into a body of its own (G4).
     AreaPull,
@@ -232,20 +243,37 @@ pub enum ToolActivity {
     BodyBoolean(ContourOp),
 }
 
+/// The sources of an armed tool, from which the pressed cell follows.
+///
+/// A struct rather than seven more arguments: the list grows every time the editor gains a mode, and
+/// the caller names the fields it fills instead of counting positions (`AGENTS.md` §1.5).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Armed {
+    /// The running draft: its tool and what its close will become.
+    pub drawing: Option<(DrawTool, DrawIntent)>,
+    /// A box draft is pulling its height.
+    pub frame: bool,
+    /// The empty-space tool is armed with a class and a build.
+    pub fill: Option<(ClassCode, FillMode)>,
+    /// The ruler is armed.
+    pub measure: bool,
+    /// The area pull is armed.
+    pub pull: bool,
+    /// A contour or body boolean is armed with its operation.
+    pub boolean: Option<(crate::editor::BooleanOperand, ContourOp)>,
+    /// The by-points tool is armed with one of its methods.
+    pub points: Option<crate::panel_points::PanelPoints>,
+    /// The drill is armed and waiting for its two clicks.
+    pub drilling: bool,
+}
+
 /// The activity whose button is pressed, from what the editor holds.
 ///
 /// The arguments are the sources of an armed tool, not a decision: a running draft names its tool
 /// and what it will become, a box draft names the field it will write and a fill arm names its
 /// class. None outranks another because the editor never holds two at once.
-pub fn tool_activity(
-    drawing: Option<(DrawTool, DrawIntent)>,
-    frame: bool,
-    fill: Option<(ClassCode, FillMode)>,
-    measure: bool,
-    pull: bool,
-    boolean: Option<(crate::editor::BooleanOperand, ContourOp)>,
-    points: Option<crate::panel_points::PanelPoints>,
-) -> Option<ToolActivity> {
+pub fn tool_activity(armed: Armed) -> Option<ToolActivity> {
+    let Armed { drawing, frame, fill, measure, pull, boolean, points, drilling } = armed;
     let drawing = match (drawing, frame, fill, measure) {
         (Some((tool, DrawIntent::Path)), _, _, _) => Some(ToolActivity::Draw(tool)),
         (Some((tool, DrawIntent::Body)), _, _, _) => Some(ToolActivity::Body(tool)),
@@ -265,6 +293,8 @@ pub fn tool_activity(
     // The by-points tool is a mode of its own over the pointer, and the cell is one, so the method
     // decides which row draws pressed (U126).
     let drawing = drawing.or(points.map(ToolActivity::PanelPoints));
+    // A drilling owns the pointer the same way, and its cell is the machining group's only live one.
+    let drawing = drawing.or(drilling.then_some(ToolActivity::Drilling));
     drawing.or(pull.then_some(ToolActivity::AreaPull)).or(boolean.map(|(kind, op)| match kind {
         crate::editor::BooleanOperand::Rings => ToolActivity::ContourBoolean(op),
         crate::editor::BooleanOperand::Bodies => ToolActivity::BodyBoolean(op),
@@ -291,6 +321,7 @@ fn is_armed(activity: Option<ToolActivity>, kind: ToolKind) -> bool {
         // (U123): the card and the part's own menu say which one it is.
         (Some(ToolActivity::Fill { .. }), ToolKind::Fill) => true,
         (Some(ToolActivity::Measure), ToolKind::Measure) => true,
+        (Some(ToolActivity::Drilling), ToolKind::Drilling) => true,
         // The pull owns the pointer and the Extrude cell's second method is the one that armed it
         // (G4).
         (Some(ToolActivity::AreaPull), ToolKind::AreaPull) => true,
@@ -358,6 +389,9 @@ pub struct RibbonView {
     pub shadows: bool,
     /// The active view draws a decorated board's tiling grid (Y16).
     pub decor_grid: bool,
+    /// Whether any drilling line is drawn: the line is the only picture a drilling has, so this is
+    /// what lets the common panel's two buttons offer the whole open product (U131).
+    pub lines_drawn: bool,
 }
 
 /// What one ribbon click asked the shell's view to do.
@@ -434,6 +468,12 @@ pub struct RibbonContext {
     pub selected_body: bool,
     /// The tool that owns the next click.
     pub active: Option<ToolActivity>,
+    /// Whether a drilling line is among the selected nodes, which is what `drilling.apply` and
+    /// `drilling.remove` act on when there is a selection at all (U131).
+    pub line_selected: bool,
+    /// Whether any drilling line is drawn; with nothing selected the two buttons act on the whole
+    /// open product, and this is what says one is there (U131).
+    pub lines_drawn: bool,
     /// The view is perspective rather than orthographic.
     pub perspective: bool,
     /// Whether the viewport owns its projection; an authored camera pins it.
@@ -902,6 +942,9 @@ mod tests {
             selected_drawing: false,
             selected_body: false,
             active: None,
+            line_selected: false,
+            // A line is drawn, so the common panel's two buttons can run: they need a line in scope.
+            lines_drawn: true,
             perspective: true,
             owns_view: true,
             snaps: model::SnapKinds::ALL,
@@ -1057,10 +1100,14 @@ mod tests {
             (
                 "furniture",
                 &[
+                    "Apply drilling",
+                    // The drill's hint says what the two clicks do, in the domain's words (K10).
+                    "Click the hole's centre, then a point along its axis",
                     "Panel by points: Three points",
                     "Panel from contour: click the outline, then close the ring",
                     "Panel: Rectangle",
                     "Product frame",
+                    "Remove drilling",
                 ],
             ),
             ("scene", &["Assembly", "Camera", "Light"]),
@@ -1351,7 +1398,7 @@ mod tests {
                 _ => None,
             };
             assert_eq!(
-                tool_activity(drawing, frame, fill, measure, false, boolean, None),
+                tool_activity(Armed { drawing, frame, fill, measure, boolean, ..Armed::default() }),
                 expected,
                 "drawing={drawing:?} frame={frame} fill={fill:?} measure={measure} boolean={boolean:?}"
             );
@@ -1360,9 +1407,14 @@ mod tests {
 
     #[test]
     fn an_armed_area_pull_is_the_pressed_extrude_cell() {
-        let activity = tool_activity(None, false, None, false, true, None, None);
+        let activity = tool_activity(Armed { pull: true, ..Armed::default() });
         assert_eq!(activity, Some(ToolActivity::AreaPull));
-        assert_eq!(tool_activity(None, false, None, false, false, None, None), None, "no pull, no armed cell");
+        assert_eq!(tool_activity(Armed::default()), None, "no pull, no armed cell");
+        assert_eq!(
+            tool_activity(Armed { drilling: true, ..Armed::default() }),
+            Some(ToolActivity::Drilling),
+            "the drill presses its own cell (K10)"
+        );
     }
 
     #[test]
@@ -1790,6 +1842,54 @@ mod tests {
         context.shadows = false;
         let off = ready(ToolKind::Shadows, tool("view.display.shadows"), &state, context, Lang::En);
         assert!(!off.armed, "a shadow that is off draws quiet");
+    }
+
+    #[test]
+    fn the_common_panels_two_drilling_buttons_follow_the_lines_in_scope() {
+        // U131: «Сверлить» and «Удалить сверловку» act on the lines of the selection and, with
+        // nothing selected, on the whole open product. A press with no line in scope is a dead
+        // button, so the cell says what is missing instead of dispatching an empty walk.
+        let state = Toolbars::new();
+        let apply = tool("furniture.machining.apply");
+        let remove = tool("furniture.machining.remove");
+        assert_eq!(apply.icon, Some(icons::scene::DRILL), "the apply borrows the drill's own drawing");
+        assert_eq!(remove.icon, Some(icons::scene::DRILL_OFF), "the remove carries the struck one");
+
+        let idle = RibbonContext { lines_drawn: false, ..full_context() };
+        for (kind, cell) in [
+            (ToolKind::DrillingMachining { apply: true }, apply),
+            (ToolKind::DrillingMachining { apply: false }, remove),
+        ] {
+            let off = ready(kind, cell, &state, idle, Lang::En);
+            assert!(!off.enabled, "no line and no selection leaves the cell off");
+            assert_eq!(off.action, None, "and a press asks for nothing");
+            assert_eq!(off.hint, Message::DrillingNeedsLine.text(Lang::En), "the hint says what a press would need");
+        }
+
+        // A drawn line and nothing selected: both act on the whole piece.
+        let piece = RibbonContext { lines_drawn: true, ..idle };
+        assert_eq!(
+            ready(ToolKind::DrillingMachining { apply: true }, apply, &state, piece, Lang::En).action,
+            Some(ToolAction::DrillingMachining { apply: true })
+        );
+        assert_eq!(
+            ready(ToolKind::DrillingMachining { apply: false }, remove, &state, piece, Lang::En).action,
+            Some(ToolAction::DrillingMachining { apply: false })
+        );
+
+        // A selected panel is a selection with no line in it, and a line beside it is the line the
+        // press acts on.
+        let panel = RibbonContext { selected: Some(Id::new(2).expect("an id")), ..piece };
+        assert!(!ready(ToolKind::DrillingMachining { apply: true }, apply, &state, panel, Lang::En).enabled);
+        let line = RibbonContext { line_selected: true, ..panel };
+        assert!(ready(ToolKind::DrillingMachining { apply: true }, apply, &state, line, Lang::En).enabled);
+
+        // Both cells are drawn in the machining group of the Furniture tab.
+        let mut state = Toolbars::new();
+        state.set_tab(tab("furniture"));
+        let (_, labels, _) = draw(&mut state, piece);
+        assert!(labels.iter().any(|label| label == Message::CmdApplyDrilling.text(Lang::En)), "{labels:?}");
+        assert!(labels.iter().any(|label| label == Message::CmdRemoveDrilling.text(Lang::En)), "{labels:?}");
     }
 
     #[test]

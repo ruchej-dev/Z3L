@@ -931,8 +931,7 @@ fn class_allows_parent(
 }
 
 pub(crate) fn parse<T: serde::de::DeserializeOwned>(params: &Value, command: &'static str) -> Result<T, CommandError> {
-    serde_json::from_value(params.clone())
-        .map_err(|error| CommandError::InvalidParams { command, message: error.to_string() })
+    T::deserialize(params).map_err(|error| CommandError::InvalidParams { command, message: error.to_string() })
 }
 
 fn valid_name(name: &str) -> bool {

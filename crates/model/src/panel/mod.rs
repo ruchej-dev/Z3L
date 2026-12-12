@@ -159,6 +159,11 @@ impl Panel {
     pub const MAX_WIDTH: Length = Length::from_micrometres(1_000_000_000);
     /// Largest accepted panel thickness: one metre.
     pub const MAX_THICKNESS: Length = Length::from_micrometres(1_000_000);
+    /// Smallest accepted panel thickness: one micrometre, the document's own resolution.
+    ///
+    /// A board has to be something; the lower end is not a shop's number but the smallest positive
+    /// [`Length`] an integer micrometre count can hold.
+    pub const MIN_THICKNESS: Length = Length::from_micrometres(1);
 
     /// Creates a panel with a validated fallback thickness.
     ///
@@ -328,6 +333,17 @@ impl Panel {
     /// The fallback thickness used when the material is absent.
     pub const fn last_known_thickness(&self) -> Length {
         self.last_known_thickness
+    }
+
+    /// The board's own name, when the maker authored this panel by thickness (D8).
+    ///
+    /// It is the `material.name` property: absent on a panel that names a catalogue record, where the
+    /// record itself is the name every surface prints.
+    pub fn material_name(&self) -> Option<&str> {
+        match self.properties.get(crate::SYSTEM_MATERIAL_NAME) {
+            Some(PropertyValue::Text { value }) if !value.trim().is_empty() => Some(value.as_str()),
+            _ => None,
+        }
     }
 
     /// The placement relative to the parent frame, anchored at the nominal minimum corner.

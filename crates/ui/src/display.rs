@@ -9,7 +9,10 @@ use text::{Lang, Message};
 
 pub use scene::ShadingStyle;
 
-/// The short face of a style, used while the toolbar icon is still a placeholder.
+/// The short face a style wears in the cluster's cell, beside its glyph.
+///
+/// The cell also has a list behind it, so its face is the word a maker reads at a glance and the full
+/// name is the hover (U155).
 pub const fn shading_caption(style: ShadingStyle, lang: Lang) -> &'static str {
     match style {
         ShadingStyle::ShadedWithEdges => Message::ShadingEdgesCaption,
@@ -21,8 +24,11 @@ pub const fn shading_caption(style: ShadingStyle, lang: Lang) -> &'static str {
     .text(lang)
 }
 
-/// The full name, used as the tooltip and the accessible name.
-pub const fn shading_label(style: ShadingStyle, lang: Lang) -> &'static str {
+/// The style's own name, as the message the table holds.
+///
+/// A list of styles is a list of messages with a tick, so the name is asked for as the message and not
+/// only as the words: the list, the cell's hover and the settings page print one row of the table.
+pub const fn shading_message(style: ShadingStyle) -> Message {
     match style {
         ShadingStyle::ShadedWithEdges => Message::ShadingShadedWithEdges,
         ShadingStyle::Shaded => Message::ShadingShaded,
@@ -30,7 +36,11 @@ pub const fn shading_label(style: ShadingStyle, lang: Lang) -> &'static str {
         ShadingStyle::ShadedWithHiddenEdges => Message::ShadingHiddenEdges,
         ShadingStyle::Translucent => Message::ShadingTranslucent,
     }
-    .text(lang)
+}
+
+/// The full name, used as the tooltip and the accessible name.
+pub const fn shading_label(style: ShadingStyle, lang: Lang) -> &'static str {
+    shading_message(style).text(lang)
 }
 
 /// The icon asset that names the style once it is drawn.

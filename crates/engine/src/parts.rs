@@ -18,7 +18,12 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use catalog::{Catalogue, ContentHash, PartPath, PartRef};
-use model::{Bounds, Id, ItemId, Node, Project, Revision};
+use geom::{DQuat, DVec3};
+use model::{
+    Bore, BoreDepth, Bounds, Drilling, DrillingAt, DrillingSegment, EdgeRef, Id, ItemId, Node, Panel, Placement,
+    Project, RectEdge, Revision,
+};
+use units::Length;
 
 /// How deeply a part document may instantiate another before the walk refuses.
 ///
@@ -124,6 +129,34 @@ pub enum InstanceState {
     },
 }
 
+/// One copy of a record's model, placed by a fastener row on a panel.
+///
+/// A fastener is not a node, so the copy has no id of its own: it belongs to the panel whose row
+/// placed it, and the scene draws its bodies under that panel's id (U134).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FasteningPart {
+    host: Id,
+    item: ItemId,
+    world: Placement,
+}
+
+impl FasteningPart {
+    /// The panel whose row placed the copy.
+    pub const fn host(self) -> Id {
+        self.host
+    }
+
+    /// The catalogue record the copy is a model of.
+    pub const fn item(self) -> ItemId {
+        self.item
+    }
+
+    /// Where the model's own frame sits in the scene.
+    pub const fn world(self) -> Placement {
+        self.world
+    }
+}
+
 /// The answer of one resolve: what each instance resolved to, and why the rest did not.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Resolve {
@@ -134,6 +167,20 @@ pub struct Resolve {
     /// frame draws a part document's nested instances from this map, and `catalogue.detach` copies
     /// one of these documents into the scene without a second read.
     documents: BTreeMap<ItemId, Arc<Project>>,
+    /// The lines of drilling the resolved models bring, in the scene's frame (O39).
+    ///
+    /// A line lives in its model and drills the panels its axis crosses, one line per placed
+    /// instance; a placement whose switch is off contributes none. The source every derived hole
+    /// names is the instance node, which is the object a person can select.
+    lines: Vec<DrillingAt>,
+    /// The lines a panel's fastener rows place, in the scene's frame (U134).
+    ///
+    /// A fastener is not a node: the row names a record and a stretch of one end, the record's rule
+    /// answers where the fasteners sit and its part document answers what each one drills. Every line
+    /// names its host panel as the source, because that is the object a person selected to author it.
+    fastening: Vec<DrillingAt>,
+    /// One copy of a record's model per fastener the rows place, for the scene to draw (U134).
+    fastening_parts: Vec<FasteningPart>,
 }
 
 impl Resolve {
@@ -162,6 +209,21 @@ impl Resolve {
     /// enclosing instance.
     pub fn document_of(&self, item: ItemId) -> Option<&Arc<Project>> {
         self.documents.get(&item)
+    }
+
+    /// The lines of drilling the resolved models bring, in the scene's frame (O39).
+    pub fn lines(&self) -> &[DrillingAt] {
+        &self.lines
+    }
+
+    /// The lines the panels' fastener rows place, in the scene's frame (U134).
+    pub fn fastening(&self) -> &[DrillingAt] {
+        &self.fastening
+    }
+
+    /// One model copy per fastener a row place, for the scene to draw (U134).
+    pub fn fastening_parts(&self) -> &[FasteningPart] {
+        &self.fastening_parts
     }
 
     /// Whether anything at all failed to resolve.
@@ -307,6 +369,58 @@ impl PartCache {
     }
 }
 
+/// The thickness a panel's fastener rule is read at.
+fn thickness_of(catalogue: &Catalogue, panel: &Panel) -> Length {
+    panel
+        .material()
+        .and_then(|material| catalogue.board(material))
+        .map_or_else(|| panel.last_known_thickness(), |board| board.thickness)
+}
+
+/// The length of one rectangular end.
+fn rect_length(panel: &Panel, rect: RectEdge) -> Option<Length> {
+    let size = panel.nominal_size();
+    match rect {
+        RectEdge::Bottom | RectEdge::Top => Some(size.length()),
+        RectEdge::Right | RectEdge::Left => Some(size.width()),
+    }
+}
+
+/// One fastener's placement, in the panel's own frame at `offset` along the end.
+///
+/// The start is on the end's face at the middle of the panel's thickness, and the frame's `+Z` is the
+/// end's inward normal — the direction the record's line runs its main bore. The panel's world frame
+/// then places the whole copy where the panel stands.
+fn placed_frame(
+    panel: &Panel,
+    world: Placement,
+    rect: RectEdge,
+    thickness: Length,
+    offset: Length,
+) -> Option<Placement> {
+    let size = panel.nominal_size();
+    let (length, width) = (size.length().millimetres_f64(), size.width().millimetres_f64());
+    let (start, direction) = match rect {
+        RectEdge::Bottom => (DVec3::new(0.0, 0.0, 0.0), DVec3::new(1.0, 0.0, 0.0)),
+        RectEdge::Right => (DVec3::new(length, 0.0, 0.0), DVec3::new(0.0, 1.0, 0.0)),
+        RectEdge::Top => (DVec3::new(length, width, 0.0), DVec3::new(-1.0, 0.0, 0.0)),
+        RectEdge::Left => (DVec3::new(0.0, width, 0.0), DVec3::new(0.0, -1.0, 0.0)),
+    };
+    // A counter-clockwise outline keeps the material on the left of each directed end.
+    let inward = DVec3::new(-direction.y, direction.x, 0.0);
+    let point = start + direction * offset.millimetres_f64() + DVec3::new(0.0, 0.0, thickness.millimetres_f64() / 2.0);
+    let local = Placement::new(point, DQuat::from_rotation_arc(DVec3::Z, inward)).ok()?;
+    Placement::compose(world, local).ok()
+}
+
+/// The line a placed model's record drills, in the scene's frame.
+///
+/// The record's model is the authority for the bores, so a 30 mm shank and a 14 mm response drill the
+/// record's numbers and not ours.
+fn placed_line(line: DrillingAt, source: Id, placed: Placement) -> DrillingAt {
+    DrillingAt::new(source, placed.translation(), placed.transform_vector(DVec3::Z), line.near(), line.far())
+}
+
 /// Resolves every instance in `project` through `catalogue` and `source`.
 ///
 /// The walk visits instances in tree order, so the answer is stable across runs and a test can assert
@@ -314,7 +428,7 @@ impl PartCache {
 /// and the card reports it (`docs/domain/document.md` §5.4).
 pub fn resolve(project: &Project, catalogue: &Catalogue, source: &dyn PartSource, cache: &mut PartCache) -> Resolve {
     let mut walk = Walk { catalogue, source, cache, budget: MAX_PART_BUDGET, resolve: Resolve::default() };
-    walk.children(project.root().children(), 1, &[]);
+    walk.children(project.root().children(), 1, &[], Placement::IDENTITY);
     walk.resolve
 }
 
@@ -328,24 +442,47 @@ struct Walk<'a> {
 }
 
 impl Walk<'_> {
-    fn children(&mut self, children: &[Node], depth: u32, chain: &[ItemId]) {
+    /// Walks one container's children, carrying the world frame they are placed in.
+    ///
+    /// The frame is what lets a resolved model's lines be composed into the scene (O39): a segment
+    /// inside a part document is written in the model's own frame, and the panels it drills live in
+    /// the scene's.
+    fn children(&mut self, children: &[Node], depth: u32, chain: &[ItemId], world: Placement) {
         if depth > Project::MAX_ASSEMBLY_DEPTH {
             return;
         }
         for child in children {
             match child {
-                Node::Container(container) => self.children(container.children(), depth.saturating_add(1), chain),
+                Node::Container(container) => {
+                    // A frame that cannot be composed is a document past the numbers this build
+                    // places with; its subtree resolves to nothing rather than to a wrong place.
+                    let Some(child_world) = Placement::compose(world, container.placement()).ok() else {
+                        continue;
+                    };
+                    self.children(container.children(), depth.saturating_add(1), chain, child_world);
+                }
                 Node::Instance(instance) => {
-                    let state = self.instance(instance.item(), chain);
+                    let state = self.instance(instance, world, chain);
                     self.resolve.states.insert(instance.id(), state);
                 }
-                Node::Panel(_) | Node::Object(_) | Node::Camera(_) | Node::Light(_) => {}
+                Node::Panel(panel) => {
+                    // A panel's own placement is relative to the container `world` already names, so
+                    // the row's lines are placed in the frame the panel really stands in.
+                    if let Ok(placed) = Placement::compose(world, panel.placement()) {
+                        self.fasten(panel, placed);
+                    }
+                }
+                Node::Object(_) | Node::Camera(_) | Node::Light(_) | Node::Drilling(_) => {}
             }
         }
     }
 
-    /// What `item` resolves to, on the way down from `chain`.
-    fn instance(&mut self, item: ItemId, chain: &[ItemId]) -> InstanceState {
+    /// What the instance `node` resolves to, on the way down from `chain`.
+    ///
+    /// `parent` is the world frame the instance's own placement is relative to; the placement's world
+    /// frame is where the model sits, so a line inside it drills the scene's panels where they are.
+    fn instance(&mut self, node: &model::Instance, parent: Placement, chain: &[ItemId]) -> InstanceState {
+        let item = node.item();
         if let Some(position) = chain.iter().position(|seen| *seen == item) {
             // The chain is spelled out in full, from where the walk started, because a person has to
             // find the two records that point at each other (ADR 0149).
@@ -386,35 +523,173 @@ impl Walk<'_> {
             Some(shared) => Arc::clone(shared),
             None => Arc::new(document),
         };
+        let Some(world) = Placement::compose(parent, node.placement()).ok() else {
+            return InstanceState::Refused {
+                item,
+                message: "its placement reaches past the numbers this build places with".to_owned(),
+            };
+        };
         let mut down = chain.to_vec();
         down.push(item);
+        let mut lines = Vec::new();
         // A part that cannot resolve makes the instance that brings it unresolvable too: half of a
         // hinge is worse than a placeholder, and the state names the record that broke.
-        if let Some(broken) = self.parts(&document, down.as_slice()) {
+        let frame = PartFrame { chain: down.as_slice(), world, source: node.id(), drill: node.drill() };
+        if let Some(broken) = self.parts(&document, frame, &mut lines) {
             return broken;
         }
         let bounds = bounds_of(&document);
         self.resolve.documents.insert(item, Arc::clone(&document));
+        self.resolve.lines.extend(lines);
         InstanceState::Resolved { item, document, bounds }
     }
 
-    /// Walks the instance nodes a part document itself carries, answering the first failure.
+    /// The drilling lines and the model copies a panel's fastener rows place (U134).
+    ///
+    /// One row names a record and a stretch of one end: the record's own layout rule answers where
+    /// its fasteners sit along that stretch, and the record's part document answers what each one
+    /// drills and looks like. Each copy is placed so the model's line starts on the end's face with
+    /// its main bore running into the panel, so the response bore goes backwards into the panel
+    /// behind it — the joint a confirmat makes. A row anchored to a contour's segment, a record
+    /// without a part, a rule or a matching hash places nothing rather than guessing a number nobody
+    /// derived.
+    fn fasten(&mut self, panel: &Panel, world: Placement) {
+        for record in panel.machining() {
+            let Some(fastening) = record.fastening() else {
+                continue;
+            };
+            let Some(EdgeRef::Rect { edge }) = record.anchor().as_edge() else {
+                continue;
+            };
+            let Some(rect) = RectEdge::ALL.into_iter().find(|candidate| candidate.id() == edge) else {
+                continue;
+            };
+            let Some(available) = rect_length(panel, rect) else {
+                continue;
+            };
+            let Some((start, finish)) = fastening.span().along(available) else {
+                continue;
+            };
+            let Some(span) = finish.checked_sub(start) else {
+                continue;
+            };
+            let thickness = thickness_of(self.catalogue, panel);
+            let Some(positions) = self.catalogue.fastener_positions(fastening.fastener(), thickness, span) else {
+                continue;
+            };
+            let Some(record) = self.catalogue.item(fastening.fastener()) else {
+                continue;
+            };
+            let Some(part) = record.part().cloned() else {
+                continue;
+            };
+            let Some((document, line, frame)) = self.part_line(fastening.fastener(), &part) else {
+                continue;
+            };
+            self.resolve.documents.entry(fastening.fastener()).or_insert_with(|| Arc::clone(&document));
+            for position in positions {
+                let Some(offset) = start.checked_add(position) else {
+                    continue;
+                };
+                let Some(placed) = placed_frame(panel, world, rect, thickness, offset) else {
+                    continue;
+                };
+                self.resolve.fastening.push(placed_line(line, panel.id(), placed));
+                // The model's own frame is where its line lands, composed with the line's frame in
+                // the part document: the twist of the model around the fastener is the file's.
+                let Ok(inverse) = frame.inverse() else {
+                    continue;
+                };
+                let Ok(model) = Placement::compose(placed, inverse) else {
+                    continue;
+                };
+                self.resolve.fastening_parts.push(FasteningPart {
+                    host: panel.id(),
+                    item: fastening.fastener(),
+                    world: model,
+                });
+            }
+        }
+    }
+
+    /// A record's part document, its first drilling line and that line's frame in the document.
+    ///
+    /// A moved part file is a notice and a re-link, never a silent new bore (ADR 0149), and a line
+    /// whose machining is switched off places nothing.
+    fn part_line(&mut self, item: ItemId, part: &PartRef) -> Option<(Arc<Project>, DrillingAt, Placement)> {
+        let read = self.cache.read(item, part, self.source);
+        let PartRead::Document { document, hash } = read else {
+            return None;
+        };
+        if hash != *part.hash() {
+            return None;
+        }
+        let document = *document;
+        let document = match self.resolve.documents.get(&item) {
+            // A record placed by two panels is one file and one parsed document.
+            Some(shared) => Arc::clone(shared),
+            None => Arc::new(document),
+        };
+        let line = document
+            .drillings()
+            .into_iter()
+            .find(|at| document.drilling(at.id()).is_some_and(DrillingSegment::drilled))?;
+        let frame = document.world_placement(line.id())?;
+        Some((document, line, frame))
+    }
+
+    /// Walks a part document the instance brings: its nested instances and its lines of drilling.
     ///
     /// The nested nodes belong to the part document and not to the scene, so their ids are not the
     /// scene's: what comes back is the *reason*, which the enclosing instance takes as its own state.
-    /// A part document that brings no instance resolves to nothing here.
-    fn parts(&mut self, document: &Project, chain: &[ItemId]) -> Option<InstanceState> {
-        fn inner(walk: &mut Walk<'_>, children: &[Node], depth: u32, chain: &[ItemId]) -> Option<InstanceState> {
+    /// A line the model cannot place is a refusal naming the record and the line, because a hole in
+    /// the wrong place is worse than a part that says why (O39). The frame's `drill` is the switch of
+    /// the instance that owns this document: off, its own lines yield nothing at all, and a nested
+    /// instance is gated by its own switch.
+    fn parts(&mut self, document: &Project, frame: PartFrame<'_>, out: &mut Vec<DrillingAt>) -> Option<InstanceState> {
+        fn inner(
+            walk: &mut Walk<'_>,
+            children: &[Node],
+            depth: u32,
+            frame: PartFrame<'_>,
+            out: &mut Vec<DrillingAt>,
+        ) -> Option<InstanceState> {
             if depth > Project::MAX_ASSEMBLY_DEPTH {
                 return None;
             }
             for child in children {
                 let broken = match child {
-                    Node::Container(container) => inner(walk, container.children(), depth.saturating_add(1), chain),
-                    Node::Instance(instance) => match walk.instance(instance.item(), chain) {
+                    Node::Container(container) => {
+                        let Some(child_world) = Placement::compose(frame.world, container.placement()).ok() else {
+                            continue;
+                        };
+                        inner(
+                            walk,
+                            container.children(),
+                            depth.saturating_add(1),
+                            PartFrame { world: child_world, ..frame },
+                            out,
+                        )
+                    }
+                    Node::Instance(instance) => match walk.instance(instance, frame.world, frame.chain) {
                         InstanceState::Resolved { .. } | InstanceState::NoPart { .. } => None,
                         failure => Some(failure),
                     },
+                    Node::Drilling(segment) => {
+                        if !frame.drill {
+                            continue;
+                        }
+                        match line_at(segment, frame.world, frame.source) {
+                            Ok(line) => {
+                                out.push(line);
+                                None
+                            }
+                            Err(reason) => {
+                                let item = frame.chain.last().copied()?;
+                                Some(InstanceState::Refused { item, message: reason })
+                            }
+                        }
+                    }
                     Node::Panel(_) | Node::Object(_) | Node::Camera(_) | Node::Light(_) => None,
                 };
                 if broken.is_some() {
@@ -423,8 +698,42 @@ impl Walk<'_> {
             }
             None
         }
-        inner(self, document.root().children(), 1, chain)
+        inner(self, document.root().children(), 1, frame, out)
     }
+}
+
+/// What one part document's walk carries: the frame its nodes stand in, the chain of records it came
+/// by, the scene node its lines are attributed to and the switch that gates them (O39).
+#[derive(Clone, Copy)]
+struct PartFrame<'a> {
+    /// The records the walk entered, the instance's own being the last.
+    chain: &'a [ItemId],
+    /// The world frame the document's root stands in.
+    world: Placement,
+    /// The scene instance node every derived hole names as its source.
+    source: Id,
+    /// Whether the owning instance's model lines drill at all.
+    drill: bool,
+}
+
+/// One line of drilling as it stands in the host's frame, refused when its frame cannot drill.
+///
+/// The line is a segment of a part document; its placement is composed with the instance's world to
+/// reach the scene, and the document's own [`Drilling`] checks the frame — a finite mouth, an axis
+/// this build can travel along and a diameter it can cut with. The sentence names the line, so a
+/// person can find it in the model; the instance state names the record.
+fn line_at(segment: &DrillingSegment, parent: Placement, source: Id) -> Result<DrillingAt, String> {
+    let world = Placement::compose(parent, segment.placement())
+        .map_err(|error| format!("the model's line \"{}\" cannot be placed: {error}", segment.name()))?;
+    let (origin, axis) = (world.translation(), world.transform_vector(DVec3::Z));
+    // One bore is enough to prove the frame: `Drilling` is the document's own judge of a mouth, an
+    // axis and a cut diameter, and a line the document would refuse must not drill a panel here.
+    let Some(diameter) = segment.near().or(segment.far()).map(Bore::diameter) else {
+        return Err(format!("the model's line \"{}\" names no bore", segment.name()));
+    };
+    Drilling::new(source, origin, axis, diameter, BoreDepth::Through)
+        .map_err(|error| format!("the model's line \"{}\" cannot drill: {error}", segment.name()))?;
+    Ok(DrillingAt::new(source, origin, axis, segment.near(), segment.far()))
 }
 
 /// The box a part document's contents occupy, in its own root frame.
@@ -454,8 +763,11 @@ mod tests {
     use std::sync::Mutex;
 
     use catalog::{ContentHash, PartPath, PartRef};
-    use model::{Container, ItemId, Placement};
+    use geom::{DQuat, DVec3};
+    use model::{Bore, Container, Id, ItemId, PanelNominalSize, Placement, Project};
     use testkit::{millimetres, sample_project};
+
+    use crate::session::Session;
 
     /// A reader over a map, which counts what it was asked for so a test can prove the cache.
     #[derive(Debug, Default)]
@@ -484,12 +796,81 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_fastener_line_is_placed_on_the_ends_face_and_drills_the_host_and_the_panel_behind() {
+        // U134: the record's rule answers where the fasteners sit along the end, and its model's line
+        // is the bore. The mouth is on the end's face at the middle of the thickness, the main bore
+        // runs into the panel and the response backwards into the panel behind it — a confirmat's
+        // joint, whichever way round the two boards stand.
+        use std::f64::consts::FRAC_PI_2;
+        let size = model::PanelNominalSize::new(millimetres(720), millimetres(560)).expect("a size");
+        let host = model::Panel::new(Id::new(2).expect("id"), "Post", size, None, millimetres(18), Placement::IDENTITY)
+            .expect("a post");
+        // The board behind stands on its own large face: its thickness runs along -Y from the joint.
+        let standing = Placement::new(DVec3::ZERO, DQuat::from_rotation_x(FRAC_PI_2)).expect("a standing board");
+        let board = model::Panel::new(Id::new(5).expect("id"), "Board", size, None, millimetres(18), standing)
+            .expect("a board");
+        let root =
+            Container::new(Id::new(1).expect("id"), "Root", Placement::IDENTITY, vec![host.into(), board.into()]);
+        let project = Project::new(root).expect("a project");
+
+        let response = Bore::new(millimetres(7), BoreDepth::Blind(millimetres(14))).expect("a response bore");
+        let main = Bore::new(millimetres(5), BoreDepth::Blind(millimetres(30))).expect("a main bore");
+        let part = part_with_line(Placement::IDENTITY, Some(response), Some(main));
+        let line = part.drillings().into_iter().next().expect("the model's line");
+
+        // 37 mm along the bottom end, as the shop's rule places a confirmat.
+        let post = project.panel(Id::new(2).expect("id")).expect("the post");
+        let frame = placed_frame(post, Placement::IDENTITY, RectEdge::Bottom, millimetres(18), millimetres(37))
+            .expect("a placed frame");
+        let at = placed_line(line, post.id(), frame);
+        assert_eq!(at.origin(), DVec3::new(37.0, 0.0, 9.0), "the mouth is on the end's face, mid-thickness");
+        assert!(at.axis().abs_diff_eq(DVec3::new(0.0, 1.0, 0.0), 1.0e-9), "the main bore runs into the panel");
+        // The panel's own world frame places the line where the panel stands, not at the origin.
+        let world = Placement::new(DVec3::new(100.0, 200.0, 300.0), DQuat::IDENTITY).expect("a world frame");
+        let moved_frame =
+            placed_frame(post, world, RectEdge::Bottom, millimetres(18), millimetres(37)).expect("a placed frame");
+        let placed = placed_line(line, post.id(), moved_frame);
+        assert_eq!(placed.origin(), DVec3::new(137.0, 200.0, 309.0), "and the panel's frame carries it");
+        // The model's own frame is the placed frame composed with the line's frame in the document:
+        // composing it back with the line lands exactly where the row placed the fastener.
+        let line_frame = part.world_placement(line.id()).expect("the line's frame in the part");
+        let model = Placement::compose(frame, line_frame.inverse().expect("a rigid inverse")).expect("a model frame");
+        let back = Placement::compose(model, line_frame).expect("the line back");
+        assert_eq!(back, frame, "the model's line lands where the row placed it");
+        assert_eq!(model.translation(), frame.translation(), "and this model's line sits at its own origin");
+        assert_eq!(at.far().map(Bore::diameter), Some(millimetres(5)), "and carries the model's main bore");
+        assert_eq!(at.near().map(Bore::diameter), Some(millimetres(7)), "with the model's response bore");
+
+        let host_geometry = post.geometry_with_fallbacks().expect("geometry");
+        let holes = project.holes_with(Id::new(2).expect("id"), &host_geometry, &[at]).expect("the host's holes");
+        assert_eq!(holes.holes().len(), 1, "the panel ahead receives the main bore");
+        assert_eq!(holes.holes()[0].diameter(), millimetres(5));
+
+        let board = project.panel(Id::new(5).expect("id")).expect("the board");
+        let board_geometry = board.geometry_with_fallbacks().expect("geometry");
+        let holes = project.holes_with(Id::new(5).expect("id"), &board_geometry, &[at]).expect("the board's holes");
+        assert_eq!(holes.holes().len(), 1, "the panel behind receives the response bore");
+        assert_eq!(holes.holes()[0].diameter(), millimetres(7));
+
+        let listed = crate::drilled_holes_of(&project, &testkit::sample_catalog(), at);
+        assert_eq!(listed.len(), 2, "the picture lists both bores of a fastener line");
+    }
+
     fn hash() -> ContentHash {
         ContentHash::new("9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08").expect("a digest")
     }
 
     fn part_of(path: &str) -> PartRef {
         PartRef::new(PartPath::new(path).expect("a path"), hash(), None)
+    }
+
+    /// A part document holding one drilling line at `at`, with the bores it states.
+    fn part_with_line(at: Placement, near: Option<Bore>, far: Option<Bore>) -> Project {
+        let spec = model::DrillingSpec::new(near, far, millimetres(30), true).expect("a line spec");
+        let segment = model::DrillingSegment::new(Id::new(3).expect("id"), "Line", at, spec).expect("a line");
+        let root = Container::new(Id::new(1).expect("id"), "Part", Placement::IDENTITY, vec![segment.into()]);
+        Project::new(root).expect("a part document")
     }
 
     /// A part document holding one instance of `item`, or a body when `item` is `None`.
@@ -714,7 +1095,8 @@ mod tests {
         let mut cache = PartCache::new();
         let mut walk =
             Walk { catalogue: &catalogue, source: &source, cache: &mut cache, budget: 0, resolve: Resolve::default() };
-        let state = walk.instance(items[0], &[]);
+        let node = model::Instance::new(Id::new(9).expect("id"), "Hinge", items[0], Placement::IDENTITY, None);
+        let state = walk.instance(&node, Placement::IDENTITY, &[]);
         assert!(matches!(state, InstanceState::Budget { .. }), "a walk with no budget reads nothing, was {state:?}");
     }
 
@@ -744,5 +1126,178 @@ mod tests {
         };
         assert_eq!(bounds.min(), [units::Length::ZERO; 3]);
         assert_eq!(bounds.size(), [millimetres(700), millimetres(500), millimetres(18)]);
+    }
+
+    /// A line a fastener's model drills with: `Ø7` through the first panel, pointing down `-Z`.
+    fn through_line() -> Project {
+        let turn = DQuat::from_rotation_x(std::f64::consts::PI);
+        part_with_line(
+            Placement::new(DVec3::new(10.0, 20.0, 30.0), turn).expect("a line"),
+            None,
+            Some(Bore::through(millimetres(7)).expect("a through bore")),
+        )
+    }
+
+    #[test]
+    fn a_resolved_models_line_arrives_in_the_scene_frame_one_per_placement() {
+        // O39: the line lives in the model, and the resolver composes it into the scene where the
+        // instance was placed, so two hinges of one record drill where each of them stands.
+        let hinge = ItemId::new(2, 7).expect("an item");
+        let catalogue = catalogue_with(&[(hinge, "parts/hinge.z3l")]);
+        let source =
+            MapSource::default().with(hinge, PartRead::Document { document: Box::new(through_line()), hash: hash() });
+        let (mut project, doors) = scene_with(2, hinge);
+        let first = Placement::new(DVec3::new(100.0, 0.0, 0.0), DQuat::IDENTITY).expect("a place");
+        let second = Placement::new(DVec3::new(300.0, 0.0, 0.0), DQuat::IDENTITY).expect("a place");
+        project.set_node_placement(doors[0], first).expect("the first place");
+        project.set_node_placement(doors[1], second).expect("the second place");
+
+        let resolved = resolve(&project, &catalogue, &source, &mut PartCache::new());
+        let lines = resolved.lines();
+        assert_eq!(lines.len(), 2, "one line per placed instance");
+        assert_eq!(lines[0].id(), doors[0], "the hole names the instance, not the model's own node");
+        assert_eq!(lines[0].origin(), DVec3::new(110.0, 20.0, 30.0), "composed with the instance's placement");
+        assert_eq!(lines[1].origin(), DVec3::new(310.0, 20.0, 30.0), "and the second one at its own");
+        assert_eq!(lines[0].far().map(Bore::diameter), Some(millimetres(7)), "the main bore runs forward");
+    }
+
+    #[test]
+    fn the_switch_of_one_placement_yields_no_line_and_gives_it_back() {
+        let hinge = ItemId::new(2, 7).expect("an item");
+        let catalogue = catalogue_with(&[(hinge, "parts/hinge.z3l")]);
+        let source =
+            MapSource::default().with(hinge, PartRead::Document { document: Box::new(through_line()), hash: hash() });
+        let (mut project, doors) = scene_with(1, hinge);
+        let mut cache = PartCache::new();
+        assert_eq!(resolve(&project, &catalogue, &source, &mut cache).lines().len(), 1);
+
+        project.set_instance_drill(doors[0], false).expect("switch the line off");
+        assert!(
+            resolve(&project, &catalogue, &source, &mut cache).lines().is_empty(),
+            "a placement without drilling yields no line at all"
+        );
+
+        project.set_instance_drill(doors[0], true).expect("switch it back on");
+        assert_eq!(
+            resolve(&project, &catalogue, &source, &mut cache).lines().len(),
+            1,
+            "and the line is there again, because it was never removed from the model"
+        );
+    }
+
+    /// A scene of one 700 x 500 x 18 mm board with a hinge placed over it, drilling down.
+    fn drilled_scene() -> (Session, Id, Id) {
+        let hinge = ItemId::new(2, 7).expect("an item");
+        let catalogue = catalogue_with(&[(hinge, "parts/hinge.z3l")]);
+        let source =
+            MapSource::default().with(hinge, PartRead::Document { document: Box::new(through_line()), hash: hash() });
+        let root = Container::new(Id::new(1).expect("id"), "Root", Placement::IDENTITY, Vec::new());
+        let mut project = Project::new(root).expect("a project");
+        let root = project.root().id();
+        let shelf = project
+            .add_panel(
+                root,
+                "Shelf",
+                PanelNominalSize::new(millimetres(700), millimetres(500)).expect("a size"),
+                None,
+                millimetres(18),
+                Placement::IDENTITY,
+            )
+            .expect("a shelf");
+        // The hinge stands 50 mm above the board, and the model's line points down and enters it.
+        let over = Placement::new(DVec3::new(100.0, 100.0, 50.0), DQuat::IDENTITY).expect("a place");
+        let instance = project.add_instance(root, "Hinge", hinge, over, None).expect("a hinge");
+        let session = Session::with_directory(project, catalogue).with_parts(Arc::new(source));
+        (session, shelf, instance)
+    }
+
+    #[test]
+    fn a_models_line_drills_the_host_panel_at_its_own_diameter() {
+        let (mut session, shelf, _instance) = drilled_scene();
+        session.resolve_instances();
+        let holes = session.panel_holes(shelf).expect("the shelf derives its holes");
+        assert_eq!(holes.holes().len(), 1, "the model's line drills the board it crosses");
+        assert_eq!(holes.holes()[0].diameter(), millimetres(7), "at the model's own diameter");
+    }
+
+    #[test]
+    fn the_switch_taking_the_line_off_leaves_the_host_undrilled() {
+        let (mut session, shelf, instance) = drilled_scene();
+        session.resolve_instances();
+        assert_eq!(session.panel_holes(shelf).expect("the holes").holes().len(), 1);
+
+        let params = serde_json::json!({ "node": instance.get(), "drill": false });
+        session.dispatch(crate::catalogue_cmds::INSTANCE_DRILL_SET_ID, &params).expect("the switch is one command");
+        session.resolve_instances();
+        assert_eq!(
+            session.panel_holes(shelf).expect("the holes").holes().len(),
+            0,
+            "off means the model's line yields no drilling at all"
+        );
+
+        let params = serde_json::json!({ "node": instance.get(), "drill": true });
+        session.dispatch(crate::catalogue_cmds::INSTANCE_DRILL_SET_ID, &params).expect("and back on");
+        session.resolve_instances();
+        assert_eq!(session.panel_holes(shelf).expect("the holes").holes().len(), 1, "the line is still there");
+    }
+
+    #[test]
+    fn the_same_record_placed_twice_drills_two_hosts_at_their_own_placements() {
+        let hinge = ItemId::new(2, 7).expect("an item");
+        let catalogue = catalogue_with(&[(hinge, "parts/hinge.z3l")]);
+        let source =
+            MapSource::default().with(hinge, PartRead::Document { document: Box::new(through_line()), hash: hash() });
+        let root = Container::new(Id::new(1).expect("id"), "Root", Placement::IDENTITY, Vec::new());
+        let mut project = Project::new(root).expect("a project");
+        let root = project.root().id();
+        let mut panels = Vec::new();
+        for x in [0.0_f64, 400.0] {
+            let at = Placement::new(DVec3::new(x, 0.0, 0.0), DQuat::IDENTITY).expect("a place");
+            let panel = project
+                .add_panel(
+                    root,
+                    "Shelf",
+                    PanelNominalSize::new(millimetres(300), millimetres(500)).expect("a size"),
+                    None,
+                    millimetres(18),
+                    at,
+                )
+                .expect("a shelf");
+            let over = Placement::new(DVec3::new(x + 100.0, 100.0, 50.0), DQuat::IDENTITY).expect("a place");
+            project.add_instance(root, "Hinge", hinge, over, None).expect("a hinge");
+            panels.push(panel);
+        }
+        let mut session = Session::with_directory(project, catalogue).with_parts(Arc::new(source));
+        session.resolve_instances();
+        for panel in panels {
+            assert_eq!(
+                session.panel_holes(panel).expect("the holes").holes().len(),
+                1,
+                "each host derives the hole under its own hinge"
+            );
+        }
+    }
+
+    #[test]
+    fn a_line_the_model_cannot_place_is_a_refusal_naming_the_model_and_the_line() {
+        // A model whose line stands past the numbers this build can compose is refused where the
+        // instance is placed, and the sentence names the line while the state names the record: a
+        // hole in the wrong place is worse than a part that says why (O39).
+        let hinge = ItemId::new(2, 7).expect("an item");
+        let catalogue = catalogue_with(&[(hinge, "parts/hinge.z3l")]);
+        let far = Placement::new(DVec3::new(1.0e308, 0.0, 0.0), DQuat::IDENTITY).expect("a frame past the sum");
+        let document = part_with_line(far, None, Some(Bore::through(millimetres(7)).expect("a bore")));
+        let source =
+            MapSource::default().with(hinge, PartRead::Document { document: Box::new(document), hash: hash() });
+        let (mut project, doors) = scene_with(1, hinge);
+        project.set_node_placement(doors[0], far).expect("a frame past the sum");
+
+        let resolved = resolve(&project, &catalogue, &source, &mut PartCache::new());
+        let Some(InstanceState::Refused { item, message }) = resolved.state(doors[0]) else {
+            panic!("a line past the numbers is refused, was {:?}", resolved.state(doors[0]));
+        };
+        assert_eq!(*item, hinge, "the state names the model");
+        assert!(message.contains("Line"), "and the sentence names the line: {message}");
+        assert!(resolved.lines().is_empty(), "and it contributes no drilling");
     }
 }

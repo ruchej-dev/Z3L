@@ -1,0 +1,28 @@
+{
+  "id": "1-103",
+  "kind": "edge-banding",
+  "name": "White ABS edge 1 mm",
+  "slug": "band-103",
+  "folder": "banding",
+  "unit": "m",
+  "archived": false,
+  "props": {
+    "color": {
+      "type": "text",
+      "value": "white"
+    },
+    "material": {
+      "type": "text",
+      "value": "abs"
+    },
+    "thickness": {
+      "type": "length",
+      "value": 1000
+    },
+    "width": {
+      "type": "length",
+      "value": 22000
+    }
+  },
+  "external": []
+}

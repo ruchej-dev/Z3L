@@ -7,9 +7,11 @@ ordered list of anchored machining records and the list has one kind, a cutout
 (`crates/model/src/panel/machining.rs`, ADR 0045, 0046). The crossing that turns a drilling object
 into a hole is computed: `model::derive_holes` clips one resolved drilling object against the panel's
 own material and the evaluation cache keys the result by the panel, its placement and the objects
-(`crates/model/src/panel/hole.rs`, `crates/mesh/src/lib.rs`). What carries those objects — a part
-document and the instance that places it — is not in the program yet, so no scene drills a panel, and
-the body is drawn undrilled.
+(`crates/model/src/panel/hole.rs`, `crates/mesh/src/lib.rs`). The objects come from the scene's own
+segments (`model::Project::holes`) and from the lines the placed models carry: the instance resolver
+composes a part document's segment into the scene's frame and `engine::Session::panel_holes` takes
+both, so a fastener's own model drills the board it is placed on (O39, ADR 0272). The derived hole is
+not painted yet (`plan/debt.md` `[mesh]`).
 
 The placement rules are tables already: a package carries them as `rules/<id>.json`, its manifest
 names every one, and the directory checks completeness and overlap when it loads — a gap is a refusal
@@ -42,6 +44,13 @@ The split is the reason a panel has no drilling parameter: a hole belongs to the
 it, and a panel that stored its own holes would disagree with the hardware the moment a hinge model
 changed.
 
+A fastener **drills through the line in its own model**. The line is a drilling segment of the part
+document — a frame whose local `+Z` is the axis, a near bore and a far one — and the record itself
+carries no bore at all: an article number is a name a shop buys, not a cut. The instance that places
+the record composes the line into the scene's frame and so drills the panels its axis crosses; the
+placement's own switch turns that off without touching the model or the record, exactly as K3's
+«устанавливать крепёж без сверловки» does (O39, ADR 0269, ADR 0272).
+
 ## 2. Authored machining
 
 The record keeps the shape it has: a stable `MachiningId`, an anchor (a face or an edge), typed
@@ -63,10 +72,11 @@ cutout already is.
 
 A **drilling** is a value the document derives, not a record the directory stores: an entry point, a
 direction, a diameter and a depth in world millimetres (`model::Drilling`). Its numbers are the
-article's — a fastener's diameter and reach — and its place is the document's: a derived position of a
-run, a hinge's mounting pattern, whatever a person authored. A directory carries no drilling, a part
-document carries no drilling attribute, and a record with no model drills exactly as one with a model
-(ADR 0269, superseding the part-document reading of ADR 0150).
+line's — a segment's diameter and reach, or a factory's blank applied over them — and its place is
+the document's: a segment a person authored, a model's line composed by the instance that places it,
+whatever the derivation holds. A directory carries no drilling and a record with no model drills
+nothing, because the line lives in a document and never in an article (O39, ADR 0269, ADR 0272): the
+previous reading — a record's article numbers drilling on their own — is what O39 replaced.
 
 The rule:
 
@@ -98,7 +108,7 @@ change the shape?*
 |---|---|---|
 | contour milling | the cutter's `ItemId`, offset | **stored**: the radius is the corner radius and the offset |
 | groove, kerf | width, depth | selected at post-processing from the park |
-| drilled hole | diameter, depth (from the drilling the document derives) | selected at post-processing |
+| drilled hole | diameter, depth (from the line in the document or in the model of a placed instance) | selected at post-processing |
 
 - A stored cutter that is no longer in the catalogue is a diagnostic that names the tool; the last
   resolved offset is the fallback, so the panel still draws and the report says what it lost.
@@ -110,12 +120,20 @@ change the shape?*
   a loose ring — and that is a diagnostic, never a moved cutter. A pass that stops at a depth (a
   rebate along the edge) waits for a kernel that can subtract a band with material on both sides of
   it (`plan/debt.md` `[panel]`).
-- The **class is a trait of the kind**, not a property: `Saw` and `Router`, so a blade is asked for its
-  kerf and a bit for its diameter and neither can answer the other's question. The directory answers
-  `tool(id)` with the class, the size, the cutting length, the width one pass clears and the radius a
-  bit cuts with, and `groove_cut(width)` with the park's own choice — a blade whose kerf is exactly
-  the width in one pass, else the widest bit that fits in `ceil(width / diameter)` passes
-  (`crates/catalog/src/view.rs`).
+- The **class is a trait of the kind**, not a property: `Saw`, `Router` and `Drill`, so a blade is
+  asked for its kerf, a bit for its diameter and a drill for its point angle, and none can answer
+  another's question. The directory answers `tool(id)` with the class, the kerf, the diameter, the
+  cutting length, the point angle, the width one pass clears and the radius a bit cuts with,
+  `drill(id)` for a record that is a drill, `drill_for(diameter)` with the drill whose diameter is
+  exactly the bore's, and `groove_cut(width)` with the park's own choice — a blade whose kerf is
+  exactly the width in one pass, else the widest bit that fits in `ceil(width / diameter)` passes
+  (`crates/catalog/src/view.rs`). Tools are filed under the catalogue's own *Tools* section, not
+  beside the profiles and cutters they were once grouped with.
+- A drill **states no cut width and no radius**: the bore's width is the operation's own number, and a
+  drill follows no outline. What it states beyond its diameter is its **point angle** — the cone a
+  blind bore ends in — so it is the one number a bore's shape takes from the tool. A diameter no
+  drill in the park has is a refusal naming that diameter and never the nearest drill: a program that
+  rounded a Ø7 bore to Ø8 would drill another part.
 - Cutting parameters — feed, speed, coolant, entry point, order of operations — belong to the park
   package and never to the document: the same panel goes to a second machine without its geometry
   changing.
@@ -184,6 +202,10 @@ operation used, and it does not move after it is written (ADR 0120).
   corner where the panel body differs from its nominal outline — the crossing is tested today with a
   resolved `Drilling` (`crates/model/src/panel/hole.rs`); the derivation that fills the list lands in
   the shell (O13);
+- a fastener's model line drills the host panel at the model's diameter, the placement's switch
+  yields no line when it is off, and one record placed twice drills two hosts at their own
+  placements (O39);
+- a line whose frame cannot be composed into the scene is a refusal naming the model and the line;
 - the same hinge on two doors shares one resolved part and one mesh — waits for the instance node;
 - a hole list is stable and ordered across two builds, and an untouched panel is not derived again;
 - a fastener pattern on a side panel produces the expected positions for system 32, and a panel

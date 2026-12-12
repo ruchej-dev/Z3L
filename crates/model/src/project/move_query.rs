@@ -19,9 +19,11 @@
 //!   solid body is measured by its own faces, so a turned body stops where it touches and not at the
 //!   box around it (ADR 0165);
 //! - **snapping**: the moved box's faces fall onto the world coordinate planes (the floor included),
-//!   onto the virtual faces of the product frames around it, onto a neighbouring part's face, or
-//!   onto the 1 mm grid. A body measured by its own faces takes the planes and the grid and not
-//!   another part's world box, which is the coarse reading it does not share (ADR 0165);
+//!   onto the virtual faces of the product frames around it, or onto a neighbouring part's face. A
+//!   body measured by its own faces takes the planes and not another part's world box, which is the
+//!   coarse reading it does not share (ADR 0165). A drag that captures nothing keeps the hand's own
+//!   distance: the step it lands on is the workspace's and the gesture's, applied before the rule is
+//!   asked, so it can be lifted for one hand (U151, ADR 0279);
 //! - **the floor**: the workspace keeps an invisible floor at Z = 0, and it is a lower bound on every
 //!   moved body rather than a capture, so it stops a drag whatever the snapping is set to and stays
 //!   off when the workspace turns it off (X87, ADR 0177).
@@ -309,12 +311,6 @@ impl MoveSettings {
         Self { axes: MoveAxes::Every, snaps: None, floor: false, measured: false }
     }
 }
-
-/// The grid step of an object move, in millimetres.
-///
-/// The maker's own clearance is one millimetre (ADR 0102), so an object drag lands on the whole
-/// millimetre unless a surface captures it first.
-const GRID_MM: f64 = 1.0;
 
 impl Project {
     /// The rule that measures a drag of `moving`, or `None` when nothing movable is selected.
@@ -700,7 +696,8 @@ impl Project {
                 // The instance's own box is the fallback it was measured at, and the parts inside
                 // it are the item's: the drag moves the node and the resolve redraws it, so it
                 // neither blocks nor is blocked here (`plan/debt.md`, O13).
-                Node::Camera(_) | Node::Light(_) | Node::Instance(_) => {}
+                // A drilling is a rule about where a bore goes and reserves no body of its own.
+                Node::Camera(_) | Node::Light(_) | Node::Instance(_) | Node::Drilling(_) => {}
             }
         }
     }
@@ -922,7 +919,7 @@ impl MoveRule {
     /// The distance a proposal may travel along a world axis.
     ///
     /// The proposal is zeroed on the vertical when a moved product is floor-bound, then snapped to
-    /// the 1 mm grid or to a surface within [`SnapSettings::tolerance`] — or left exactly as it is
+    /// the workspace's step or to a surface within [`SnapSettings::tolerance`] — or left exactly as it is
     /// when the drag snaps to nothing — and finally cut at the first surface in the way; the contact
     /// is reported so a caller can say what stopped the drag, and the capture so it can draw the
     /// surface the piece jumped to. A proposal that is not finite comes back as no movement.
@@ -1468,19 +1465,15 @@ fn snap_distance(
             capture(0.0, SnapSurface::Plane);
         }
     }
-    best.map_or((round_to_grid(proposed), None), |(_, distance, capture)| (distance, Some(capture)))
+    // Nothing captured, so the drag keeps the distance the hand proposed; the step a hand lands on
+    // is the gesture's own and is applied before this question is asked (U151).
+    best.map_or((proposed, None), |(_, distance, capture)| (distance, Some(capture)))
 }
 
 /// Rounds a distance to the micrometre the document stores, so the preview and the placement that
 /// records it are the same number.
 fn quantised(value: f64) -> f64 {
     let rounded = (value * 1000.0).round() / 1000.0;
-    if rounded.is_finite() { rounded } else { 0.0 }
-}
-
-/// Rounds a drag distance to the 1 mm grid.
-fn round_to_grid(value: f64) -> f64 {
-    let rounded = (value / GRID_MM).round() * GRID_MM;
     if rounded.is_finite() { rounded } else { 0.0 }
 }
 
@@ -1986,7 +1979,9 @@ mod tests {
         assert!(rule.allows(MoveAxis::Z), "the shelf rises and falls");
         assert!(!rule.allows(MoveAxis::X) && !rule.allows(MoveAxis::Y), "and does not slide in its own plane");
         assert_eq!(rule.limit(MoveAxis::X, 100.0), moved(0.0), "a drag across the board moves nothing");
-        assert_eq!(rule.limit(MoveAxis::Z, 40.4), moved(40.0), "along its thickness it keeps the move grid");
+        // The hand's own distance comes back unchanged: the step it lands on is the gesture's, applied
+        // before this question (U151, ADR 0279).
+        assert_eq!(rule.limit(MoveAxis::Z, 40.4), moved(40.4), "along its thickness the hand's distance is kept");
     }
 
     #[test]
@@ -1998,8 +1993,8 @@ mod tests {
         assert_eq!(project.move_axes(&[divider]), [true, false, false], "a divider crosses the case");
         assert_eq!(
             rule(&project, &[divider]).limit(MoveAxis::X, 120.4),
-            moved(120.0),
-            "and its drag runs along the width of the case"
+            moved(120.4),
+            "and its drag runs along the width of the case, unrounded"
         );
 
         let back = turned_panel(&mut project, piece, "Back", 'x', 90);
@@ -2037,16 +2032,16 @@ mod tests {
     }
 
     #[test]
-    fn the_panel_axis_holds_outside_a_product_and_the_move_snaps_anywhere() {
+    fn the_panel_axis_holds_outside_a_product_and_the_hand_keeps_its_distance() {
         // A board at the root is not furniture, but it is still a board: it slides along its
-        // thickness only (N22), while its drag is the object move, so it lands on the workspace's
-        // grid like every other body (ADR 0165).
+        // thickness only (N22), while its drag is the object move, so it is measured like every other
+        // body (ADR 0165) and keeps the pointer's own distance (U151).
         let project = sample_project();
         let loose = Id::new(2).expect("id");
         assert_eq!(project.move_axes(&[loose]), [false, false, true], "the sample shelf is a board");
         let loose_rule = rule_with(&project, &[loose], SnapSettings::default());
         assert!(!loose_rule.allows(MoveAxis::X), "and the tool keeps it in its own plane");
-        assert_eq!(loose_rule.limit(MoveAxis::Z, 40.4), moved(40.0), "a drag lands on the 1 mm grid");
+        assert_eq!(loose_rule.limit(MoveAxis::Z, 40.4), moved(40.4), "a drag keeps the hand's distance");
         assert_eq!(project.move_axes(&[]), [true, true, true], "nothing selected offers every axis");
     }
 
@@ -2625,9 +2620,10 @@ mod tests {
     }
 
     #[test]
-    fn a_floor_bound_product_still_slides_and_snaps_on_the_floor() {
+    fn a_floor_bound_product_slides_and_keeps_the_hands_distance() {
+        // The floor holds its height; the travel across it is the hand's own (U151).
         let (project, id) = product_project("10.01.01");
-        assert_eq!(limit(&project, &[id], MoveAxis::X, 297.4), moved(297.0));
+        assert_eq!(limit(&project, &[id], MoveAxis::X, 297.4), moved(297.4));
     }
 
     #[test]
@@ -2727,20 +2723,20 @@ mod tests {
     }
 
     #[test]
-    fn a_drag_lands_on_the_grid_and_on_a_face() {
-        // A lone part inside a piece: nothing to meet, so the 1 mm grid decides.
+    fn a_drag_keeps_the_hands_distance_and_lands_on_a_face() {
+        // A lone part inside a piece: nothing to meet, so the hand's own distance is the answer.
         let (mut project, piece) = product_project("10.01.01");
         let shelf = panel(&mut project, piece, "Shelf", (0, 1000, 0));
-        assert_eq!(limit(&project, &[shelf], MoveAxis::Z, 97.4), moved(97.0));
+        assert_eq!(limit(&project, &[shelf], MoveAxis::Z, 97.4), moved(97.4));
 
         // A neighbour frame's virtual face at z = 1000 captures the shelf's upper face, and a body
-        // never stops at a shell, so the face — not the grid — is the answer.
+        // never stops at a shell, so the face — not the hand's distance — is the answer.
         let frame = product(&mut project, "10.01.01", (600, 560, 720), (0, 0, 1000));
         let shelf = panel(&mut project, piece, "Second shelf", (0, 0, 0));
         assert_eq!(
             limit(&project, &[shelf], MoveAxis::Z, 979.4),
             landed(982.0, 1000.0, SnapSurface::Frame(frame)),
-            "the shelf's upper face lands on the neighbouring frame's virtual face, not on the grid"
+            "the shelf's upper face lands on the neighbouring frame's virtual face"
         );
 
         // The same drag in a world where the frame is gone: the part's own face is the surface the
@@ -2775,11 +2771,11 @@ mod tests {
             }
         );
 
-        // The same drag with the centre kind off lands on the millimetre grid again.
+        // The same drag with the centre kind off keeps the hand's own distance.
         let mut kinds = SnapKinds::ALL;
         kinds.centre = false;
         let without = rule_with(&project, &[shelf], SnapSettings { kinds, ..SnapSettings::default() });
-        assert_eq!(without.limit(MoveAxis::Z, 340.6), moved(341.0), "the grid rounds the travel");
+        assert_eq!(without.limit(MoveAxis::Z, 340.6), moved(340.6), "with nothing to capture, the hand decides");
     }
 
     #[test]
@@ -2798,11 +2794,10 @@ mod tests {
     }
 
     #[test]
-    fn a_drag_of_a_solid_body_takes_the_planes_and_the_grid_and_not_another_parts_box() {
-        // A body that is not furniture is a solid: the object move lands it on the coordinate planes
-        // and the millimetre grid, while another part's world box captures nothing, because that box
-        // is the coarse reading the body is no longer measured by (ADR 0165). Contact is still the
-        // document's rule (ADR 0162).
+    fn a_drag_of_a_solid_body_takes_the_planes_and_not_another_parts_box() {
+        // A body that is not furniture is a solid: the object move lands it on the coordinate planes,
+        // while another part's world box captures nothing, because that box is the coarse reading the
+        // body is no longer measured by (ADR 0165). Contact is still the document's rule (ADR 0162).
         let mut project = empty_project();
         let root = project.root().id();
         let body = solid_box(&mut project, root, "Body", (100, 100, 100), place((0.0, 0.0, 1500.0)));
@@ -2812,7 +2807,7 @@ mod tests {
             MoveLimit { distance_mm: -1500.0, contact: None, capture: plane },
             "the body lands on the floor plane"
         );
-        assert_eq!(limit(&project, &[body], MoveAxis::Z, -97.4), moved(-97.0), "and on the millimetre grid");
+        assert_eq!(limit(&project, &[body], MoveAxis::Z, -97.4), moved(-97.4), "and keeps the hand's distance");
 
         // A neighbour 2 mm above: a furniture piece would jump onto its face, a solid body does not,
         // because the face it would land on is the neighbour's own and no world box stands in for it.
@@ -2826,7 +2821,7 @@ mod tests {
             "it stops where its own face meets the neighbour"
         );
 
-        // The free move keeps its own reading: no grid, no plane, no face, the pointer's distance.
+        // The free move keeps its own reading: no plane, no face, the pointer's distance.
         let free = project.move_rule(&[body], MoveSettings::default().free(), None).expect("a solid body");
         assert_eq!(free.limit(MoveAxis::Z, 40.4), moved(40.4), "the free move snaps to nothing");
     }
@@ -2917,7 +2912,7 @@ mod tests {
     }
 
     #[test]
-    fn turning_the_planes_off_leaves_the_piece_on_the_grid() {
+    fn turning_the_planes_off_leaves_the_piece_in_the_hands() {
         let mut project = empty_project();
         let piece = product(&mut project, "10.01.01", (600, 560, 720), (0, 1500, 0));
         let no_planes = rule_with(&project, &[piece], snapping(false, true));
@@ -2931,8 +2926,8 @@ mod tests {
         let hanging = product(&mut project, "10.01.02", (600, 560, 720), (0, 0, 3));
         assert_eq!(
             rule_with(&project, &[hanging], snapping(false, true)).limit(MoveAxis::Z, -1.5),
-            moved(-2.0),
-            "the floor snap is off with the planes"
+            moved(-1.5),
+            "the floor snap is off with the planes, so no rounding brings it back"
         );
     }
 

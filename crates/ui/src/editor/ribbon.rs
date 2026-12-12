@@ -58,15 +58,20 @@ impl Editor {
                 geometry.as_constructive().is_some() || geometry.as_primitive().is_some()
             })
         });
-        let active = toolbars::tool_activity(
-            self.drawing.as_ref().map(|draft| (draft.tool(), self.drawing_intent)),
-            self.box_draft().is_some(),
-            self.fill_arm().map(|arm| (arm.class, arm.mode)),
-            self.measure().is_some(),
-            self.area_pull().is_some(),
-            self.boolean_arm().map(|arm| (arm.kind(), arm.op())),
-            self.points.as_ref().map(crate::panel_points::PointsDraft::method),
-        );
+        // The common panel's two buttons act on the selected lines, and a selection that holds one
+        // besides a panel acts on the line: the primary alone would hide half a multi-selection
+        // (U131).
+        let line_selected = self.selection.ids().iter().any(|id| session.project().drilling(*id).is_some());
+        let active = toolbars::tool_activity(toolbars::Armed {
+            drawing: self.drawing.as_ref().map(|draft| (draft.tool(), self.drawing_intent)),
+            frame: self.box_draft().is_some(),
+            fill: self.fill_arm().map(|arm| (arm.class, arm.mode)),
+            measure: self.measure().is_some(),
+            pull: self.area_pull().is_some(),
+            boolean: self.boolean_arm().map(|arm| (arm.kind(), arm.op())),
+            points: self.points.as_ref().map(crate::panel_points::PointsDraft::method),
+            drilling: self.drilling.is_some(),
+        });
         let draft = self.drawing.as_ref().map(|draft| (draft.tool(), draft.len(), draft.is_closed()));
         let context = toolbars::RibbonContext {
             has_panel_material,
@@ -77,6 +82,8 @@ impl Editor {
             selected_drawing,
             selected_body,
             active,
+            line_selected,
+            lines_drawn: view.lines_drawn,
             perspective: view.perspective,
             owns_view: view.owns_view,
             snaps: view.snaps,
@@ -133,6 +140,17 @@ impl Editor {
                     self.start_panel_drawing();
                     outcome.started_drawing = true;
                 }
+                ToolAction::Drilling => {
+                    // A second press drops the tool, like the by-points cell: the mode owns the next
+                    // clicks until the person leaves it (K10).
+                    if self.drilling().is_some() {
+                        self.cancel_drilling();
+                    } else {
+                        self.start_drilling();
+                        outcome.started_drawing = true;
+                    }
+                }
+                ToolAction::DrillingMachining { apply } => self.drill_lines(session, apply)?,
                 ToolAction::DrawPanelPoints { method } => {
                     // A second press on the same method drops the tool, like the ruler and the fill:
                     // the mode owns the next clicks until the person leaves it (U126).

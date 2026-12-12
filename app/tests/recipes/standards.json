@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "profile": {
+    "blanks": [
+      {
+        "label": "Наколка",
+        "tool": "1-206",
+        "tool_diameter": 7000,
+        "near": { "diameter": 7000, "depth": "through" }
+      },
+      {
+        "label": "Конфирмат 7x50",
+        "tool": "1-206",
+        "tool_diameter": 7000,
+        "near": { "diameter": 7000, "depth": { "blind": 14000 } },
+        "far": { "diameter": 5000, "depth": { "blind": 30000 } }
+      }
+    ]
+  }
+}

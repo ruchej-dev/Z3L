@@ -1,0 +1,28 @@
+{
+  "id": "1-304",
+  "kind": "component",
+  "name": "Hinge 35",
+  "slug": "component-304",
+  "folder": "components",
+  "unit": "piece",
+  "archived": false,
+  "props": {
+    "depth": {
+      "type": "length",
+      "value": 13000
+    },
+    "length": {
+      "type": "length",
+      "value": 35000
+    },
+    "width": {
+      "type": "length",
+      "value": 35000
+    }
+  },
+  "external": [],
+  "part": {
+    "path": "parts/hinge-35.z3l",
+    "hash": "e58af0cf0c563a699df16f7a88a78aa7bc7aaa7cc88d93f6bcc7b69adeecdec0"
+  }
+}

@@ -410,15 +410,17 @@ lives; a third axis below the variant would need a fourth level.
 
 ### 7.2 Boards and trim — `20`
 
-Linear stock cut to length, and the boards that belong to a surface rather than to a case. The family
-holds two supplies on purpose: a worktop is linear, a wall panel is sheet and is nested.
+Linear stock cut to length, and the boards that belong to a surface rather than to a case. Every
+row of the family is cut to length from linear stock and measured by the metre: a worktop, a cornice
+and a plinth from a profile or a postformed blank, and a wall panel from a panel-section blank — a
+panel by its body and a length of stock by its supply (0286).
 
 | Code | English / Russian | slug | level | supply | measure | nesting | extent | ops | host | opening | mount | fill |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|
 | `20.01` | Worktop / «Столешница» | `worktop` | part | linear | length | never | length | C X | `10.01.01`, `10.01.03` | — | — | — |
 | `20.02` | Plinth / «Цоколь» | `plinth` | part | linear | length | never | length | C | `10.01.01`, `10.01.03` | — | — | — |
 | `20.03` | Cornice / «Карниз» | `cornice` | part | linear | length | never | length | C | `10.01.02`, `10.01.03` | — | — | — |
-| `20.04` | Wall panel / «Стеновая панель» | `wall-panel` | part | sheet | area | member | free | C X E | — | — | — | — |
+| `20.04` | Wall panel / «Стеновая панель» | `wall-panel` | part | linear | length | never | length | C X E | — | — | — | — |
 | `20.05` | Edge profile / «Кромочный профиль» | `edge-profile` | part | linear | length | never | length | C | — | — | — | — |
 | `20.06` | Hanging rail / «Штанга» | `hanging-rail` | part | linear | length | never | length | H | `10.01.03` | — | — | — |
 | `20.07` | Filler strip / «Добор» | `filler` | part | linear | length | never | length | C | `10.01.01`, `10.01.02`, `10.01.03` | — | — | — |
@@ -502,7 +504,9 @@ buys it by the metre and cuts it.
 
 The fastener is the worked case of a *domain* (§5.1): a screw, a confirmat, a dowel and a biscuit
 differ in an article, a length, a diameter and a pitch, and in nothing the editor does, so they are
-one row and the record's own name gives the purchase line. The cam connector stays `50.05`: its two
+one row and the record's own name gives the purchase line. **The host's `operations` does not gate a
+fastener line**: the line places a fitting on the panel and removes nothing, the fitting's class says
+where it may sit, and a shelf pin goes into glass as into a board (X150). The cam connector stays `50.05`: its two
 bores are a mounting pattern, not a row along an end. A fastener is placed in one of two ways, and
 the difference is what it is anchored to — a **row on an end**, along one edge of a panel's contour,
 where the run's stretch is that edge's; or a **free line**, placed in space with no edge behind it,

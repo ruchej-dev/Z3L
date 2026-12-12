@@ -25,7 +25,7 @@
 use model::ClassCode;
 
 use crate::k3::container::{self, Value};
-use crate::k3::element::decode_cp1251;
+use crate::k3::text;
 
 /// The classifier's value for an element it does not classify.
 pub const UNCLASSIFIED: &str = "000000";
@@ -100,7 +100,7 @@ pub(crate) fn read(scene: &[u8]) -> Vec<FurnType> {
     container::values(payload)
         .into_iter()
         .filter_map(|value| match value {
-            Value::Text(bytes) => Some(decode_cp1251(bytes)),
+            Value::Text(bytes) => Some(text::first(bytes)),
             _ => None,
         })
         .filter(|code| is_code(code))
@@ -453,7 +453,7 @@ pub(crate) fn recipes(scene: &[u8]) -> Vec<Recipe> {
     container::records(payload)
         .into_iter()
         .filter_map(|(kind, record)| match kind {
-            1 => Some(decode_cp1251(record)),
+            1 => Some(text::decode(record)),
             _ => None,
         })
         .filter_map(|body| {

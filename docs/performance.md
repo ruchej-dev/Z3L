@@ -29,6 +29,12 @@ Dev profile, headless, 2026-11-17, root spheres of 32 × 16 facets at 500 / 2 00
 | One drawable's upload after an edit | 0.26 ms | 0.92 ms | — | `an_edit_uploads_one_drawable_and_not_the_scene` |
 | Cold evaluation of the scene | 0.58 s | 2.2 s | 5.5 s | `an_edit_costs_the_walk_of_the_tree_and_not_the_vertices` |
 
+The probes that assert a wall clock are `#[ignore]`d, because setting up a field of five thousand
+spheres costs more than the rest of `cargo test` together, and a busy machine would fail a threshold
+the machine is the cause of: `cargo test -p z3l --bin z3l -- --ignored` runs them and prints their
+numbers, and `cargo xtask ci` does not (P32). The claim they guard is asserted without a clock beside
+them, by the counter that makes a vertex-transforming walk fail on any machine.
+
 The three numbers that matter for the interaction bar: a rebuild costs **3.7 µs per node**, a chrome
 frame costs **1.9 µs per tree row**, and a click costs **the objects, not their triangles** (X59
 turned 16 / 64 / 161 ms into 0.06 / 0.25 / 0.62 ms). Before X56 and X57 the same edit cost
@@ -37,6 +43,128 @@ turned 16 / 64 / 161 ms into 0.06 / 0.25 / 0.62 ms). Before X56 and X57 the same
 `SLOW_REBUILD` is 250 ms: a scene whose last rebuild overran it paints «Перестроение…», waits one
 frame and runs the work on the next one, so the window answers input while a large scene builds
 (`app/src/document.rs`).
+
+### 1.1 An import
+
+Release build, 2026-12-10, one run each; probe `an_import_costs_the_nodes_and_not_the_document`
+(`app/src/document.rs`), which takes the owner's `72.k3` from `Z3L_K3` and otherwise from the
+gitignored `local/k3/72.k3`; neither exists on a machine without the owner's files, and then the
+probe stops after the fixture's part.
+
+| Phase | `1.k3` (287 nodes) | `72.k3` (7 868 nodes) |
+|---|---|---|
+| read + plan | 43 ms | 442–497 ms |
+| the commands | 93 ms | 13.4 s → 3.3 s → 0.57–0.65 s → **0.42–0.45 s** |
+| the closing rebuild (meshing) | 45 ms | 1.7 s → 1.37 s → **1.15–1.17 s** |
+| **read + plan + the commands** | **136 ms** | **0.89–0.95 s** |
+
+The creation phase was 1.7 ms per node and followed the size of the *scene*, not of the file: every
+command ran on a copy of the whole document, so an import is O(n²) and the copies were 10.0 s of the
+13.4 s. An import is now one *planned* edit — the file is read, the plan is what will be created, and
+the commands run on the document itself with one copy for the whole edit, which is the entry `undo`
+restores (`Session::planned_edit_scope`, K18). The cost of a node no longer follows the scene: five
+imports of the room into one document cost 93 → 101 ms where they cost 129 → 267 ms before.
+
+What the commands cost, in the three measured rounds of 2026-12-10 with the same probe:
+
+- **the fastening resolve per command — gone.** `InstanceResolve::resolve` keyed its stamp on the
+document revision, which every command moves, so all 8 157 dispatches re-walked the document to
+answer a question one command asks: 0.6 s. A command now declares that it reads the resolved
+instances (`CommandSpec::reading_instances`), the session resolves for those and hands every other
+one `None` (ADR 0276), and the import dispatches no such command. `catalogue.detach` is the one that
+declares it.
+- **the tree walk a command made — gone with the id → parent index** (§1.2). A `panel.create` no
+longer follows the size of the scene.
+- **the parameter payload was copied, and that was the last 0.2 s.** `72.k3` is 2 717 baked meshes
+  and 5 151 groups, so `object.mesh.create` carries the mesh itself: 615 k vertices and 1.22 M
+  triangles in the parameters of one command. `parse` cloned the whole `Value` tree before
+  deserializing it — `serde_json::from_value(params.clone())` — which is a second copy of 5.5 M
+  numbers per command. Deserializing from the borrowed `&Value` took the parse from **234 ms to
+  41 ms** of the import, and it is a change no command's behaviour can see. What a mesh command
+  still costs, in the same measurement: 27 ms copying positions and faces out of the plan, 115 ms in
+  `serde_json::to_value` on the sending side, 41 ms to parse, 95 ms in `Mesh::new`'s own checks and
+  37 ms to insert the node. A kitchen of boards alone would not pay any of it; a K3 project is meshes.
+
+The import's own number — what a person waits for before the last rebuild starts — is the first
+three rows: **0.89–0.95 s** on this machine, release build, three runs. The meshing is the frame's
+work and not the import's, which is why the probe prints it apart and why the table has a fourth row
+(the owner's reading of the clause, 2026-12-11, `plan/notes/K18.md`).
+
+The closing rebuild is the frame's work, not the import's: it is the same evaluation every edit pays,
+and the import only pays more of it at once. It is 1.15–1.17 s for these nodes, and the profile and
+the candidate that remains are §4.1. Inside it, a three-point face stopped being ear-clipped: 1.2 M
+faces of this kitchen are triangles already, and `object_mesh` now pushes their three points in the
+order the face states them instead of projecting the face, checking that it was simple and picking an
+ear to reach the same three vertices — 155 ms → 102 ms of the rebuild, measured before and after.
+
+### 1.2 A selection of thousands
+
+Release, 2026-12-10, best of five headless frames of the owner's `72.z3l` (19 MB, 7 868 nodes);
+probe `a_frame_of_a_selected_kitchen_costs_the_selection_and_not_the_document`
+(`app/src/frame_tests.rs`), which reads the scene into a session and drives `App::frame` with
+`RawInput`. The file is the owner's, so the probe runs only when `Z3L_SCENE` names a scene or the
+gitignored `local/scenes/72.z3l` is checked out.
+
+| selection | before (2026-12-10) | now |
+|---|---|---|
+| nothing | 5.1 ms | 1.5 ms |
+| 1 000 nodes | 13 ms | 2.3 ms |
+| 3 000 nodes | 82 ms | 4.7 ms |
+| 7 868 nodes (all) | 745 ms | 10.4 ms |
+| the 272 nodes at the deepest level | — | 2.3 ms |
+
+The before column was quadratic in the selection and linear in the document, because a document
+lookup was a walk of the tree: `node`, `container`, `panel`, `parent_of` and `world_placement` each
+scanned all 7 868 nodes, and the card, the gizmo, the ribbon, the tree and the drilling filter asked
+per selected member. Where the 745 ms went, timed around the frame's surfaces: the viewport 390 ms,
+the scene tree 165 ms and the ribbon 160 ms — the last one entirely `line_selected`, one
+`Project::drilling` lookup per member. Inside the viewport, grooming the movable nodes cost 466 ms
+across the three times that frame asked for it.
+
+`Project` now keeps an id → parent index (`crates/model/src/tree.rs`, `Parents`), built with the tree
+and kept by the four functions that change its shape (`attach`, `detach`, `index_hanging`,
+`replace_contents`), skipped by the serializer and by `same_content`. A lookup is one hash per level
+and one scan of the siblings — 45 at the widest container of this scene — and the path it walks lives
+on the stack (`Chain`, 64 ids, the document's own depth limit), so no lookup allocates.
+`Project::validate` rebuilds the index and compares it in a debug build, which is what makes a
+command that forgot to declare a move a failing test rather than a slow frame.
+
+The deepest level is measured apart because it is what a rubber band takes: a band of parts that
+contains none of the others, so every member needs its own branch for a world placement and no
+container above it is selected in its place. Those 272 nodes cost 2.3 ms a frame, because
+`world_placement` — which used to scan the tree for the one node — composes the stored placements
+down the chain.
+
+What is left is the selection's own cost, now linear: grooming the movable nodes (3.2 ms of the
+10.4, asked once a frame and shared by the interaction, the overlay and the drilling filter), the
+tree's retaining of the selection and its rows (2.9 ms), the ribbon's `line_selected` (2.0 ms) and
+the overlay's paint (1.3 ms). The index costs one `HashMap` entry per node — about 300 KB on this
+scene — and it travels with an undo snapshot.
+
+### 1.3 A drilling's picture
+
+Dev profile, headless, 2026-12-12, the owner's own Basis kitchen (788 imported drilling lines, 1 251
+nodes, 83 panels); the offscreen frame path of `app/src/ui_shots.rs` for the picture and
+`a_kitchens_drilling_picture_costs_the_lines_and_not_a_frame` (`app/src/document.rs`) for the picture's
+build. The file is the owner's, so the probe runs only when the gitignored
+`local/basis/b3d/Моя кухня v3.b3d` is checked out; without it the probe prints a sentence and returns.
+
+| | painted per frame | in the frame |
+|---|---|---|
+| a frame, no drilling picture | 1.4 ms | — |
+| a frame, 788 lines painted in `egui` | **43.9 ms** | — |
+| a frame now | **3.3 ms** | — |
+| the picture's own build, per rebuild | **4.4 s** | **0.5 ms** |
+| `egui` shapes of the picture, per frame | **31 444** | 0 |
+| chains the frame carries | — | 5 516 (26 792 points, one draw call) |
+| GPU, the whole window | 17.7 ms | 12.9 ms |
+
+The defect was that the picture was screen-space paint: an axis and, per bore, two 32-point rings, a
+translucent body and four walls, rebuilt on every rebuild by a per-line derivation that walked every
+line for every panel. The frame now carries the axis and a wire cylinder per bore as chains of the
+batched, depth-tested line pass (ADR 0290), so the cost of a picture follows the line count's
+coordinates and not the frame's, and a bore inside a board is hidden by the board instead of being
+painted over it.
 
 ## 2. Memory layout and alignment
 
@@ -73,7 +201,7 @@ Measured with `size_of` on the shipped crates, 2026-11-24:
 | `model::Node` (enum, largest variant `Panel`) | 400 | 8 | ≤ 7 |
 | `model::Container` | 280 | 8 | ≤ 7 |
 | `model::CameraNode` | 152 | 8 | — |
-| `model::Project` | 312 | 8 | — |
+| `model::Project` | 360 | 8 | — |
 | `scene::Drawable` | 312 | 8 | 0 |
 | `scene::SceneFrame` | 584 | 8 | — |
 | `geom::Aabb` | 48 | 8 | 0 |
@@ -145,11 +273,12 @@ walk inside `authored_lighting_with`, the per-panel `PanelEval` and `HoleInputs:
 `SipHash` lookups in `EvaluationCache`. This is the first thing to profile, because it is the cost
 the owner feels as "the editor thinks before it draws" on every drag.
 
-**History — a full document clone per command.** `Session` keeps `undo: Vec<Project>`, so one command
-copies the whole tree: 400 bytes per node plus every heap payload. A kitchen of 10 000 nodes is 4 MB
-per undo entry and a deep copy on each keystroke-sized edit. The fix is not alignment or padding: it
-is a delta entry, or boxing `Panel` out of the `Node` enum so a camera no longer costs a panel's
-width.
+**History — one document copy per edit, not per command.** A guarded edit (§1.1) still copies the
+document for every command, because that copy is what protects a refused command from the steps
+before it; an edit whose steps are planned copies it once. `Session` keeps `undo: Vec<Project>`, so
+the entry itself is still the whole tree: 400 bytes per node plus every heap payload, and a kitchen of
+10 000 nodes is 4 MB per undo entry. The fix is not alignment or padding: it is a delta entry, or
+boxing `Panel` out of the `Node` enum so a camera no longer costs a panel's width.
 
 **The tracer — GPU, laid out by hand, unmeasured in the small.** The BVH build on the CPU produces
 `Face` at 144 bytes and a 216-byte build item per triangle; the traversal is a compute shader over
@@ -174,8 +303,17 @@ own filter — at 16 samples a small image nearly is.
 
 ## 4. What to do next, in this order
 
-1. **Profile the rebuild walk** with the existing probe and name the per-node cost. This is the
-   highest-value unknown in the tree and the cheapest to answer.
+1. **Stop welding the same edge list twice per mesh object.** The rebuild of `72.k3` (1.2 s,
+   §1.1) is `solid_geometry` for 4 725 baked meshes and nothing else: `mesh_edges` 537 ms and
+   `mesh_all_edges` 377 ms, against `object_mesh` 102 ms. Both walk the same 1.2 M triangles, quantise
+   the same vertices to the micrometre and dedupe the same edges through two hashed sets — one of them
+   (`mesh_all_edges`) serving only the optional *all surface edges* style. The keys are computed per
+   edge instead of per vertex, the hasher is the default SipHash over a 48-byte key, and the second
+   pass repeats the first one's work. The two named candidates: quantise each vertex once into an
+   array indexed by vertex, and dedupe by sorting the keys rather than hashing them; then either the
+   all-edges list is derived when the style is on, or one pass produces both. Missing edges would
+   show as missing model lines, so it lands with a probe of the rebuild and a test that the edge lists
+   of a cube, a sphere and a baked K3 mesh are unchanged, byte for byte.
 2. **Virtualise the scene tree rows** (9.5 ms → under 2 ms at 5 000 nodes) if a profile still shows
    the chrome leading the frame.
 3. **A/B `GpuNode` 48 vs 64** on `z3l render` with a fixed seed and sample count, and keep the answer
@@ -185,6 +323,11 @@ own filter — at 16 samples a small image nearly is.
 5. **Shrink the history entry** (delta, or `Box<Panel>`), so a large scene stops paying 400 bytes per
    node per command.
 6. **Shrink `Face` / the BVH build item** if the tracer's build ever shows up in a profile.
+
+Landed from this list on 2026-12-10: the id → parent index in `Project`, which took the tree walk out
+of every command (§1.2, K19), and the fastening resolve, which is now asked for where it is read
+instead of on every dispatch (§1.1, ADR 0276). Item 1 above is what is left of the rebuild walk the
+list asked to profile.
 
 Each of these lands with its probe, its before/after number in `plan/debt.md`, and — when the decision
 is not reversible — an ADR. A change that only borrows a faster-looking shape without a number is not

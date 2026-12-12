@@ -8,7 +8,7 @@ editing, `[object]` constructive objects, `[panel]` panels and banding, `[scene]
 `[gizmo]` manipulation, `[types]` properties and furniture types, `[engine]` commands and history,
 `[perf]` frame and picking cost, `[assistant]`, `[ui]` panels, toolbars and icon artwork, `[design]`
 module size, layer arrows and duplicated knowledge, `[plan]` the plan tool and its format,
-`[vendor]`.
+`[import]` the Basis and K3 readers, `[vendor]`.
 
 - `[scene]` A scene's factory numbers are one number and a build's default: `overlay_lap` is
   fourteen millimetres in `DEFAULT_OVERLAY_LAP` (`crates/project/src/lib.rs`) and a file written
@@ -658,14 +658,16 @@ module size, layer arrows and duplicated knowledge, `[plan]` the plan tool and i
   `Project::snap_marks` expands a body inside the budget into one `SceneMark` per place on every ask,
   which a vertex drag pays per frame while the pointer path does not expand at all (U130, ADR 0265).
 
-- `[ui]` A fastener line is authored in the card and nowhere else, and the card does not yet print
-  what the row would drill: the count and the pitch follow from the fastener's own rule (`FixOrder`
-  on the type in K3; `Pattern::positions` here, ADR 0150, ADR 0260), and the catalogue cannot answer
-  it — `Catalogue::rule_for` is keyed by the rule's slug and `model::Fastening` stores none. The
-  starter package also carries no fastener record with a pattern, so a new row's picker offers
-  boards and bandings. What lands it: a catalogue query "the Fasten table this record answers" over
-  item → prototype → standard, refusing when one owner carries two, and the card's own line of
-  numbers beside the stretch once O17 gives the shop bought records (O14).
+- `[ui]` A fastener row places its bores and draws its record's model (U134, U135), and three pieces
+  are still missing. The card prints the record and the stretch but not the count and the pitch the
+  rule answers, so a maker reads "2 x 37 mm" only in the viewport. The response bore is not pictured
+  where a panel stands behind the end: the body is the picture and the hole inside the neighbour is
+  hidden, waiting for the cut mesh the whole program still owes (`[mesh]`). And only a rectangular
+  end is placed — a contour panel's segment (`EdgeRef::Ring`) places nothing — while a record without
+  a rule, without a part, whose file changed or whose thickness the rule does not answer places
+  nothing **silently**; the card should say which of the three it was. What lands it:
+  `Pattern::positions` rendered as numbers beside the stretch, the cut mesh's holes, and one sentence
+  per refusal on the row (O14, O17, K13).
 
 - `[ui]` A panel's end is chosen from a list, not pointed at: K3's other way — «укажите торец» in the
   viewport, or the panel and then its end — is not in the program, so a fastener line costs an add
@@ -675,18 +677,25 @@ module size, layer arrows and duplicated knowledge, `[plan]` the plan tool and i
   `Editor`, a highlight of that end under the hand and one `panel.machining.update` on the click
   (O14).
 
-- [scene] A K3 project saved with a catalogue export is read as the wrong stream; measured
-  2026-12-05 and filed as K14 rather than left accepted: `1.k3` (7.6.1289, 788 762 B) returns six
-  roots with twelve bodies and no unit, while the file's own roots end at 507 033 and seven product
-  units of 25-39 KB follow them to the section end. A group may also declare no children — a unit
-  that is its own whole part — which the reader now reads instead of skipping its matrix. Also
-  measured: `110.k3` (7.6, 1.4 MB) is refused by the pool locator at byte 0, "a pool needs ten
-  bytes before its first record", so its pool is framed differently from the samples' (K12).
-- `[scene]` A K3 project's boards arrive as panels cut from their blanks, and the banded edges the
-  file glues to them are counted and left behind (`Plan::skipped().bands`): our panel carries banding
-  as a record per edge, and matching K3's 0.4 mm band sub-meshes to the four ends of a ring is a
-  second geometric reading of the same board. A maker sets the banding by hand until the import
-  writes `panel.edge_banding.set` from the file's own band parts (K9).
+- [scene] A K3-Mebel project whose geometry is not in the file is refused, and rightly so, but the
+  door is not explained: `110.k3` (7.4.2295, 1 436 886 B) holds chunks and recipes and no mesh
+  record, and `1517.k3` (71 453 B) one 209-byte leaf and no pool — they are product documents whose
+  geometry lives beside them, and `File › Import` makes a scene. Whether such a file is read as a
+  catalogue (the `crates/catalog` door) or refused with a sentence that says it is not a scene is
+  the owner's (K12).
+- [scene] A 7.4 K3 project's boards whose unit states a position but whose blank is not a panel
+  container stay containers rather than panels: `72.k3` has 22 of 159, and their geometry is drawn
+  as the body the file's own block holds, so nothing is lost but the outline is not editable. Which
+  of the two is the rule that build writes — a blank block, or a panel container this build did not
+  read — is not measured (K12).
+- [scene] A multi-product K3 project's parts overhang section 2's box: `72.k3` states
+  1750 × 2800 × 2752 and its bodies run to 2865 wide and 3472 high (a panel and a profile that hang
+  outside the room), so "the world box is the box section 2 states" holds for a one-product file and
+  not for this one (K12).
+- [scene] A K3 project's milling is counted and not carried: the `Frezerovka` chunk (30 records in
+  `72.k3`) is the toolpath a board is cut with, and a panel has an outline and holes, not a pass;
+  machining nodes (type 0 and 8) are counted the same way (`Skipped::machining`, `Skipped::milling`)
+  (K12).
 - `[scene]` A K3 board's blind machining is not carried: a ring on one cap alone is counted
   (`Skipped::bores`) and nothing is drilled, because our panel derives a hole from a `Drilling`
   object and the file's cup bore names no fastener this build writes. A through hole is carried as a
@@ -700,13 +709,6 @@ module size, layer arrows and duplicated knowledge, `[plan]` the plan tool and i
   mirrored across one of its in-plane axes would therefore land with the wrong handedness while the
   bodies beside it bake the mirror into their vertices. No fixture draws one; the day one does, the
   ring must be reflected and re-wound the way a body's mesh already is (K9).
-- `[plan]` A research note cannot be condensed: `task note` only appends
-  (`state-contract/src/cli/write.rs`, `fn note`), and `cargo xtask file` refuses
-  `plan/notes/<ID>.md` because no `file` command owns it. The budget is now 250 lines, so a long
-  task no longer runs out of room, but a note that grew noisy can only be replaced by a hand edit.
-  The fix is the verb `debt` already has: `task note --replace`, a whole-file rewrite behind the
-  same gate (K9, P29).
-- `[scene]` A K3 scene's *room* is opaque: `1.k3` keeps its four walls, floor and ceiling in one node
   of type 16, whose own layout this build does not read, so the import skips it and counts it
   (`Skipped::nodes`) — the products arrive without the shell they stood in. What lands it: read type
   16 and make its objects bodies, or give the document a room of its own, which it does not have
@@ -715,3 +717,79 @@ module size, layer arrows and duplicated knowledge, `[plan]` the plan tool and i
   no class and no unit kind this build reads, so `product.create` is never called and the piece
   reserves no envelope even though its own box is right there. What lands it: a product predicate for
   a node whose children are boards and rails, with its raw box as the envelope (K14, K9).
+- `[panel]` A K3 project states its banding width in its own banding-type string (`7230#260#9#16` — the
+  16 is the band's width, which a shop cuts to the board), and `panel.edge_banding.set` takes the
+  width from the catalogue record instead, so an imported band can report a catalogue width that
+  differs from the file's. What lands it: an optional width on `PanelEdgeBandingSet`, and the import
+  passing the string's width or the panel's thickness (K11).
+- `[scene]` A K3 band has no catalogue record of its own: the file names its material and colour
+  (`7230`, `260`), and `Settings.files.k3_banding` can map that number by hand but nothing reads or
+  writes the table in the interface, so the import picks a band by the board's thickness instead. The
+  owner's shape for closing it is a mapping table shown at import time — K3 material on the left, our
+  record on the right — written from the same card, not only by hand. (K11)
+- `[perf]` A mesh object's rebuild welds the same edges twice: `solid_geometry` runs `mesh_edges`
+  and `mesh_all_edges` over the same triangles, quantising the same vertices to the micrometre and
+  deduplicating the same edges through two hashed sets, one of which serves only the optional *all
+  surface edges* style. Measured on the rebuild of `72.k3` (2026-12-10): 537 ms and 377 ms of the
+  1.2 s, against 102 ms for `object_mesh` and 1.2 M faces. What lands it: the vertex key computed once
+  per vertex, dedup by sorting instead of hashing, and the all-edges list derived only when that
+  style is on; with a test that the two lists are unchanged for a cube, a sphere and a baked mesh
+  (K18 filed it, `docs/performance.md` §4.1).
+- `[ui]` The two steps are lifted by holding Alt, and nothing on screen says so while a drag runs: the
+  Settings hints name it, and a maker at the model does not read Settings. A status-bar line for the
+  length of the gesture — the step in force and the key that lifts it — would say it where the hand
+  is, and would also show when Alt is already held (U151, ADR 0279).
+
+- `[mesh]` A contour ring of exactly **two** segments that meet at both ends is refused as a
+  crossing: `model::Contour::first_self_intersection` asks `shared_joint` for one shared joint per
+  pair of segments, and a two-segment ring has two — its start and its end — so the closing one reads
+  as a crossing. ADR 0221 says a half circle closed by its diameter is legal, so this is a defect of
+  the model and not of a file; no measured Basis panel has a two-record ring (228 are four, 11 are
+  one, the rest five to twelve), which is why the import is not blocked. Wants a fix in
+  `crates/model/src/contour.rs` and a regression test beside it (I3).
+
+- `[perf]` Two `crates/model` tests are wall-clock probes with a 16 and a 20 ms budget
+  (`project::move_query::a_drag_in_a_hall_of_three_hundred_bodies_is_built_at_once_and_measured_where_it_reaches`,
+  `project::snap::a_hundred_thousand_vertex_body_answers_a_corner_of_one_frame`), and under a loaded
+  machine one of them failed a `cargo xtask ci` run that every later run passed: a gate that fails at
+  random is worse than a slow one. Wants the probes to count work — bodies built, vertices walked — or
+  a budget derived from the machine, as P32 did for the two probes it removed (I3).
+
+- `[import]` A Basis document's `Edges` blobs are not read: 133 in the owner's corpus, and a
+  third-party viewer frames one as a `u32` record count followed by five kinds of record. Nothing of
+  this build needs them yet — a board's bands come from its own strip boxes — but a band's own
+  grammar would give a cap's exact trim where the box gives its extent (I4).
+
+- `[import]` A drilling pattern's plane basis is unproven: eight of 1 832 holes carry a `Contour`,
+  two of them 24 circles, and the file states the circle's `(x, y)` with no basis for the plane it
+  lies in. The two candidate readings disagree (`docs/domain/basis-file.md`), and a wrong one drills
+  24 holes in the wrong place, so a pattern is counted and named and only the hole's own line lands;
+  a maker who wants the 24 points of a slide imported has to name the basis (I4).
+
+- `[import]` The 472 holes of a `.f3d` document's components wait for a task that ties a component's
+  holes to its body: the body of a `.f3d` already imports, but the document holds no instance that
+  would set the component's frame in the world, so the import counts them and names the file (I4).
+
+- `[plan]` The primary's `task close` for a task of a declared stream says "the work order is
+  empty" when it folds it: the message prints `next`, and `next` is `None` by design for a task
+  that is not the plan's own (the close leaves `STATE:` and `## Next` alone). Observed closing I4
+  at `a57555b` with U158 still the head of `## Now`. Wants the sentence to say which order it left
+  alone, and a test that a stream's fold prints it (I4).
+
+- `[import]` A Basis `2001` sweep is counted, not baked: the file states no station frame for its
+  section — on `Дверь R-1` the section's own box (x −19…0, y 557…577.5) and the trajectory's corner
+  (282.06, 555.56) agree in neither of the two candidate readings, 20 mm apart — so the 8 sweeps of
+  the corpus stay in the report and the door frames' members are missing (I5).
+
+- `[import]` A `.f3d` body whose profile is several disjoint pieces is not imported: one extrusion in
+  the corpus states three rings that share no area (`Двойной_держатель_для_навески_SCARPI_4.f3d`,
+  `#131`), and this document's body is one ring with holes, so the fitting is named rather than
+  stored without two of its solids (I5).
+
+- `[import]` A constructive body that would begin with a revolution is not imported: `Constrictive`
+  begins with an extrusion, and no command evaluates boolean steps onto a baked base, so the trees of
+  `Конфирмат` and `Полкодержатель_П_образный` are named. `Feature::Revolve` or a second command is a
+  task of its own (I5).
+
+- `[import]` `object.constructive.create` has no surface of its own: a file operation is the shell's,
+  so the command is reachable through the API alone, as `object.mesh.create` is (I5, ADR 0291).

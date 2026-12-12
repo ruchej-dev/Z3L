@@ -1,0 +1,24 @@
+{
+  "id": "1-301",
+  "kind": "component",
+  "name": "Adjustable leg 60 x 60 x 50",
+  "slug": "component-301",
+  "folder": "components",
+  "unit": "piece",
+  "archived": false,
+  "props": {
+    "depth": {
+      "type": "length",
+      "value": 50000
+    },
+    "length": {
+      "type": "length",
+      "value": 60000
+    },
+    "width": {
+      "type": "length",
+      "value": 60000
+    }
+  },
+  "external": []
+}

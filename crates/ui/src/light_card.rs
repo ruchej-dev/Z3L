@@ -10,10 +10,9 @@
 //! [ADR 0039]: ../docs/decisions/0039-point-lights-use-watts-and-inverse-square-falloff.md
 //! [ADR 0247]: ../docs/decisions/0247-a-rectangular-light-is-a-face-at-watts.md
 
-use egui::{TextEdit, Ui};
-use engine::node_cmds::NODE_RENAME_ID;
+use egui::Ui;
 use engine::scene_cmds::LIGHT_PARAMS_SET_ID;
-use engine::{EditScope, LightParamsSet, NodeRename, Session};
+use engine::{EditScope, LightParamsSet, Session};
 use model::{Id, LightKind, LightNode, LightSize};
 use text::{Lang, Message};
 use units::Length;
@@ -41,7 +40,6 @@ pub(crate) struct LightCard {
 struct Draft {
     light: Id,
     base: (LightKind, [f32; 3], f32, LightSize),
-    name: String,
     kind: LightKind,
     color: [f32; 3],
     intensity: f32,
@@ -50,11 +48,10 @@ struct Draft {
 }
 
 impl Draft {
-    fn new(light: Id, name: &str, kind: LightKind, color: [f32; 3], intensity: f32, size: LightSize) -> Self {
+    fn new(light: Id, kind: LightKind, color: [f32; 3], intensity: f32, size: LightSize) -> Self {
         Self {
             light,
             base: (kind, color, intensity, size),
-            name: name.to_owned(),
             kind,
             color,
             intensity,
@@ -72,11 +69,10 @@ impl LightCard {
             self.error = None;
             return;
         };
-        let name = light.name().to_owned();
         let base = (light.kind(), light.color(), light.intensity(), light.size());
-        if self.draft.as_ref().is_none_or(|draft| draft.light != light_id || draft.base != base || draft.name != name) {
+        if self.draft.as_ref().is_none_or(|draft| draft.light != light_id || draft.base != base) {
             self.error = None;
-            self.draft = Some(Draft::new(light_id, &name, base.0, base.1, base.2, base.3));
+            self.draft = Some(Draft::new(light_id, base.0, base.1, base.2, base.3));
         }
         let Some(draft) = self.draft.as_mut() else {
             return;
@@ -86,24 +82,6 @@ impl LightCard {
         // One token per frame for the colour and intensity fields: the edit that takes it is one
         // undo entry.
         let fresh = session.edit_scope();
-        let mut rename = None;
-        let mut name_error = None;
-        ui.separator();
-        section(ui, "light.name", Message::SectionName.text(lang), true, |ui| {
-            ui.horizontal(|ui| {
-                let response = ui.add(TextEdit::singleline(&mut draft.name).desired_width(180.0));
-                let clicked = ui.button(Message::CmdRename.text(lang)).clicked();
-                if response.lost_focus() || clicked {
-                    let trimmed = draft.name.trim();
-                    if trimmed.is_empty() {
-                        name_error = Some(Message::LightNameEmpty.text(lang).to_owned());
-                    } else if trimmed != name {
-                        rename = Some(trimmed.to_owned());
-                    }
-                }
-            });
-        });
-
         let mut switched = false;
         let mut commit = None;
         let mut cancelled = Vec::new();
@@ -177,17 +155,6 @@ impl LightCard {
             ui.colored_label(theme::danger(ui), error);
         }
 
-        if let Some(name) = rename {
-            match apply_rename(session, light_id, name) {
-                Ok(()) => {
-                    self.error = None;
-                    self.draft = None;
-                }
-                Err(error) => self.error = Some(error),
-            }
-            ui.ctx().request_repaint();
-            return;
-        }
         for scope in cancelled {
             session.cancel_edit(scope);
         }
@@ -206,8 +173,6 @@ impl LightCard {
             ui.ctx().request_repaint();
         } else if let Some(message) = refused {
             self.error = Some(message.text(lang).to_owned());
-        } else if let Some(error) = name_error {
-            self.error = Some(error);
         }
     }
 }
@@ -282,11 +247,6 @@ fn whole_millimetres(value: f64) -> Length {
     Length::from_millimetres_f64(value).unwrap_or(Length::ZERO)
 }
 
-fn apply_rename(session: &mut Session, light: Id, name: String) -> Result<(), String> {
-    let params = json(&NodeRename { node: light, name })?;
-    dispatch(session, NODE_RENAME_ID, &params).map(|_| ())
-}
-
 /// Applies the parameters; with a scope, the whole drag is one undo entry.
 fn apply_params(session: &mut Session, request: LightParamsSet, scope: Option<EditScope>) -> Result<(), String> {
     let params = json(&request)?;
@@ -330,7 +290,7 @@ mod tests {
     #[test]
     fn the_draft_reads_the_document_and_builds_one_request() {
         let (_, light) = light_session();
-        let draft = Draft::new(light, "Key", LightKind::Sun, [1.0, 0.9, 0.8], 2.0, LightSize::DEFAULT);
+        let draft = Draft::new(light, LightKind::Sun, [1.0, 0.9, 0.8], 2.0, LightSize::DEFAULT);
         assert_eq!(
             params_from_draft(&draft, Lang::En),
             Ok(LightParamsSet {
@@ -350,7 +310,6 @@ mod tests {
         let bad_color = Draft {
             light,
             base: (LightKind::Sun, [1.0; 3], 1.0, LightSize::DEFAULT),
-            name: "Key".to_owned(),
             kind: LightKind::Point,
             color: [1.5, 0.0, 0.0],
             intensity: 1.0,
@@ -364,7 +323,6 @@ mod tests {
         let bad_face = Draft {
             light,
             base: (LightKind::Area, [1.0; 3], 40.0, LightSize::DEFAULT),
-            name: "Window".to_owned(),
             kind: LightKind::Area,
             color: [1.0; 3],
             intensity: 40.0,

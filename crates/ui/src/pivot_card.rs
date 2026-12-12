@@ -6,18 +6,17 @@
 //! moves and the whole gesture is one undo entry, typed text lands after a short debounce, and Escape
 //! during a drag puts the value back. The Center button dispatches `node.pivot.center`, which puts
 //! the offset at the centre of the node's local bounds. An unchanged value does not touch history.
-//! A panel's pivot is derived from its geometry — the base corner — so the card shows *Pivot follows
-//! origin (offset 0)* read-only. A read-only *Pivot (world)* row prints `Project::pivot_world`; the
-//! card never turns the point itself.
+//! A panel's pivot is derived from its geometry — the base corner — so the card draws nothing at
+//! all: there is no number to read and no sentence a maker can act on (U136).
 
-use egui::{RichText, Ui};
+use egui::Ui;
 use engine::node_cmds::{NODE_PIVOT_CENTER_ID, NODE_PIVOT_SET_ID};
 use engine::{EditScope, NodePivotCenter, NodePivotSet, Session};
 use model::{Id, PivotLocal, Project};
 use text::{Lang, Message};
 
 use crate::command::{dispatch, json};
-use crate::coords;
+use crate::form::labeled;
 use crate::scrub::{self, CommitPolicy, Scrub};
 use crate::section::section;
 use crate::theme;
@@ -75,15 +74,9 @@ impl PivotCard {
         };
 
         let lang = crate::language(ui.ctx());
-        ui.label(RichText::new(Message::Pivot.text(lang)).strong());
         if pivot_is_derived(session.project(), node) {
             self.draft = None;
             self.error = None;
-            ui.label(Message::PanelPivotFollowsOrigin.text(lang));
-            match coords::world_pivot(session.project(), node) {
-                Some(world) => ui.label(Message::PivotWorld.with(lang, [world])),
-                None => ui.label(Message::PivotWorldOutOfRange.text(lang)),
-            };
             return;
         }
 
@@ -91,8 +84,6 @@ impl PivotCard {
             self.error = None;
             self.draft = Some(Draft::new(node, current));
         }
-
-        ui.label(Message::PivotInNodeFrame.text(lang));
 
         let Some(draft) = self.draft.as_mut() else {
             ui.colored_label(theme::danger(ui), Message::PivotNotEditable.text(lang));
@@ -103,10 +94,9 @@ impl PivotCard {
         let mut edits: Vec<(usize, f64, EditScope)> = Vec::new();
         let mut cancelled: Vec<EditScope> = Vec::new();
         let mut refused: Option<Message> = None;
-        section(ui, "pivot.local", Message::PivotLocalOffset.text(lang), true, |ui| {
+        section(ui, "pivot.local", Message::Pivot.text(lang), false, |ui| {
             for (label, axis) in AXES {
-                ui.horizontal(|ui| {
-                    ui.label(label);
+                labeled(ui, label, |ui| {
                     let outcome = Scrub::new(draft.axis(axis))
                         .speed(0.5)
                         .range(-1_000_000.0..=1_000_000.0)
@@ -131,10 +121,6 @@ impl PivotCard {
                 }
             });
         });
-        match coords::world_pivot(session.project(), node) {
-            Some(world) => ui.label(Message::PivotWorld.with(lang, [world])),
-            None => ui.label(Message::PivotWorldOutOfRange.text(lang)),
-        };
         if let Some(message) = refused {
             ui.colored_label(theme::danger(ui), message.text(lang));
         }

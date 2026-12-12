@@ -23,7 +23,7 @@ use std::collections::BTreeMap;
 use egui::{RichText, TextEdit, Ui};
 use engine::node_cmds::{NODE_PROPERTY_CLEAR_ID, NODE_PROPERTY_SET_ID};
 use engine::{EditScope, NodePropertyClear, NodePropertySet, Session};
-use model::{ClassCode, Id, PropertyValue, SYSTEM_CLASS, registry};
+use model::{ClassCode, Id, PropertyValue, SYSTEM_CLASS, SYSTEM_MATERIAL_NAME, registry};
 use text::{Lang, Message};
 use units::{Degrees, Length};
 
@@ -185,22 +185,26 @@ impl PropertiesCard {
                 }
             });
 
-            if properties.is_empty() {
-                ui.label(Message::NoProperties.text(lang));
-            }
             for (key, value) in properties.iter() {
-                if key == SYSTEM_CLASS {
+                // The class has its own row above; the board's typed name is the material section's
+                // field, not a free-form property a person edits here (D8).
+                if key == SYSTEM_CLASS || key == SYSTEM_MATERIAL_NAME {
                     continue;
                 }
                 edit_row(ui, key, value, &mut self.drafts, fresh, &mut changes);
             }
 
             ui.separator();
+            // Two rows, because the key, the kind and the button do not fit the inspector's column
+            // together, and a row that overflows it scrolls the whole card sideways (U136).
             ui.horizontal(|ui| {
+                let width = (ui.available_width() - 120.0).max(90.0);
                 ui.add(
-                    TextEdit::singleline(&mut self.new_key).hint_text(Message::KeyHint.text(lang)).desired_width(140.0),
+                    TextEdit::singleline(&mut self.new_key).hint_text(Message::KeyHint.text(lang)).desired_width(width),
                 );
                 egui::ComboBox::from_id_salt("properties.new_kind")
+                    // Its menu holds longer words than the field shows; the box keeps the column.
+                    .width(90.0)
                     .selected_text(
                         NEW_KIND_NAMES.get(self.new_kind).copied().unwrap_or(Message::PropertyKindText).text(lang),
                     )
@@ -209,15 +213,15 @@ impl PropertiesCard {
                             ui.selectable_value(&mut self.new_kind, index, name.text(lang));
                         }
                     });
-                let can_add = valid_new_key(&self.new_key) && !properties.contains_key(self.new_key.trim());
-                if ui.add_enabled(can_add, egui::Button::new(Message::Add.text(lang))).clicked() {
-                    let key = self.new_key.trim().to_owned();
-                    changes.edits.push(Edit::Set { key: key.clone(), value: new_value(self.new_kind), scope: None });
-                    self.drafts.text.remove(&key);
-                    self.drafts.numbers.remove(&key);
-                    self.new_key.clear();
-                }
             });
+            let can_add = valid_new_key(&self.new_key) && !properties.contains_key(self.new_key.trim());
+            if ui.add_enabled(can_add, egui::Button::new(Message::Add.text(lang))).clicked() {
+                let key = self.new_key.trim().to_owned();
+                changes.edits.push(Edit::Set { key: key.clone(), value: new_value(self.new_kind), scope: None });
+                self.drafts.text.remove(&key);
+                self.drafts.numbers.remove(&key);
+                self.new_key.clear();
+            }
         });
         if folded.is_none() {
             self.class_picker.close();
@@ -527,6 +531,37 @@ mod tests {
             walk(&clipped.shape, &mut out);
         }
         out
+    }
+
+    #[test]
+    fn the_board_name_property_is_not_a_row_of_the_properties_card() {
+        // D8: the typed board name has its own field in the material section, so the generic list
+        // does not offer it a second time.
+        let mut session = Session::with_directory(sample_project(), sample_catalog());
+        let panel = Id::new(2).expect("panel id");
+        apply(
+            &mut session,
+            panel,
+            Edit::Set { key: SYSTEM_MATERIAL_NAME.to_owned(), value: PropertyValue::text("Birch"), scope: None },
+        )
+        .expect("the board's name is a legal property");
+        let mut card = PropertiesCard::default();
+        let ctx = egui::Context::default();
+        crate::theme::install(&ctx);
+        crate::set_language(&ctx, Lang::En);
+        let output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0))),
+                ..Default::default()
+            },
+            |ui| card.show(ui, &mut session, panel),
+        );
+        let texts = drawn_text(&output.shapes);
+        output.drop_without_applying_deltas();
+        assert!(!texts.iter().any(|text| text == SYSTEM_MATERIAL_NAME), "the key is hidden: {texts:?}");
+        assert!(!texts.iter().any(|text| text == "Birch"), "and so is the value: {texts:?}");
+        // The class has its own row, which is the other reserved key the list filters.
+        assert!(texts.iter().any(|text| text == Message::PropertyKindClass.text(Lang::En)));
     }
 
     #[test]

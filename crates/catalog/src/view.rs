@@ -7,9 +7,10 @@
 //! answers the same query.
 
 use model::{Bounds, ItemId, MaterialRef};
-use units::Length;
+use units::{Degrees, Length};
 
 use crate::catalogue::Catalogue;
+use crate::error::CatalogError;
 use crate::item::NomenclatureItem;
 use crate::kind::{Kind, Trait};
 use crate::price::PriceView;
@@ -42,6 +43,8 @@ pub const DIAMETER_SLUG: &str = "diameter";
 pub const LAYOUT_RULE_SLUG: &str = "layout-rule";
 /// The property naming how deep a tool reaches in one pass.
 pub const CUTTING_LENGTH_SLUG: &str = "cutting-length";
+/// The property naming the angle a drill's point comes to, which shapes the end of a blind bore.
+pub const POINT_ANGLE_SLUG: &str = "point-angle";
 /// The property naming what a record looks like, as the decor's own name: `oak`, `white`.
 ///
 /// A text rather than a colour: a workshop reads its decor by name, and the scene's material arrives
@@ -131,29 +134,32 @@ pub struct StockView {
     pub price: Option<PriceView>,
 }
 
-/// What a tool does to the material, which is what tells a blade from a bit.
+/// What a tool does to the material, which is what tells a blade from a bit or a drill.
 ///
 /// The class is a trait of the kind and not a property, because it decides behaviour: a blade's kerf
-/// *is* the slot's width and a bit's diameter *is* the narrowest slot it can cut, so a reader that
-/// asked every tool for a diameter would let a blade answer a router's question
-/// (`docs/domain/technology.md` §4).
+/// *is* the slot's width, a bit's diameter *is* the narrowest slot it can cut and a drill's point
+/// angle *is* the cone at the end of the bore it makes, so a reader that asked every tool for a
+/// diameter would let a blade answer a router's question (`docs/domain/technology.md` §4).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ToolClass {
     /// A blade: one pass of its own kerf, in from an end.
     Saw,
     /// A bit that plunges and follows an outline or a bound; its diameter is the cut's own radius.
     Router,
+    /// A drill: it bores along its own axis, and its point angle ends a blind bore.
+    Drill,
 }
 
 impl ToolClass {
     /// Every class, in the order the card lists them.
-    pub const ALL: [Self; 2] = [Self::Saw, Self::Router];
+    pub const ALL: [Self; 3] = [Self::Saw, Self::Router, Self::Drill];
 
     /// The trait that declares this class on a kind.
     pub const fn as_trait(self) -> Trait {
         match self {
             Self::Saw => Trait::Saw,
             Self::Router => Trait::Router,
+            Self::Drill => Trait::Drill,
         }
     }
 
@@ -168,12 +174,13 @@ impl ToolClass {
     }
 }
 
-/// A cutter, a blade or a bit, seen the way a machining operation and the workshop's park need it.
+/// A cutter, a blade, a bit or a drill, seen the way a machining operation and the workshop's park
+/// need it.
 ///
-/// The size fields are the two ways a tool states its cut and only its own class answers with one: a
-/// saw's `kerf`, a router's `diameter`. Both are optional in the record, so a tool whose size a
-/// package has not filled in still resolves as itself and the operation that needs the number says
-/// what it is missing.
+/// The size fields are the ways a tool states its cut and only its own class answers with one: a
+/// saw's `kerf`, a router's `diameter`, a drill's `diameter` and `point_angle`. All of them are
+/// optional in the record, so a tool whose size a package has not filled in still resolves as itself
+/// and the operation that needs the number says what it is missing.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ToolView {
     /// The record.
@@ -184,25 +191,31 @@ pub struct ToolView {
     pub class: ToolClass,
     /// The width of material a blade removes, when the record is a saw's.
     pub kerf: Option<Length>,
-    /// The diameter of the cut a bit makes, when the record is a router's.
+    /// The diameter of the cut a bit makes, when the record is a router's or a drill's.
     pub diameter: Option<Length>,
     /// How deep the tool reaches in one pass, when the record says.
     pub cutting_length: Option<Length>,
+    /// The angle a drill's point comes to, when the record is a drill's.
+    pub point_angle: Option<Degrees>,
 }
 
 impl ToolView {
     /// The width of the cut this tool makes in one pass: a blade's kerf or a bit's diameter.
+    ///
+    /// A drill answers `None`: the bore's width is the operation's own number and a drill is chosen
+    /// for it, so a drill that answered a diameter here would be read as a tool that cuts a slot.
     pub fn cut_width(&self) -> Option<Length> {
         match self.class {
             ToolClass::Saw => self.kerf,
             ToolClass::Router => self.diameter,
+            ToolClass::Drill => None,
         }
     }
 
     /// The radius this tool cuts around the axis it follows, when it is one that follows an outline.
     ///
     /// Only a router's radius is a shape on the panel — a milling's corner radius *is* that number —
-    /// so a blade answers `None` here even when a diameter is written on its record.
+    /// so a blade or a drill answers `None` here even when a diameter is written on its record.
     pub fn radius(&self) -> Option<Length> {
         if self.class != ToolClass::Router {
             return None;
@@ -367,12 +380,40 @@ impl Catalogue {
             kerf: self.length(item, KERF_SLUG),
             diameter: self.length(item, DIAMETER_SLUG),
             cutting_length: self.length(item, CUTTING_LENGTH_SLUG),
+            point_angle: self.angle(item, POINT_ANGLE_SLUG),
         })
+    }
+
+    /// The drill with `id`, when the record is one and its kind says so.
+    ///
+    /// A drill is a tool whose class is [`ToolClass::Drill`], so a blade or a bit asks for nothing
+    /// here and a drill answers the numbers a bore is made with: its diameter, its cutting length and
+    /// the point angle that ends a blind bore (`docs/domain/technology.md` §4).
+    pub fn drill(&self, id: ItemId) -> Option<ToolView> {
+        self.tool(id).filter(|tool| tool.class == ToolClass::Drill)
+    }
+
+    /// The drill whose diameter is exactly `width`, or the sentence naming the width it has none for.
+    ///
+    /// The park is asked at post-processing and the answer is never the nearest drill: a workshop's
+    /// bore is Ø7 or it is not, and a program that rounded a bore to Ø8 would drill another part
+    /// (`docs/domain/technology.md` §4). Two drills of one diameter resolve to the first in id order,
+    /// because a park that holds two of a size has chosen neither for us.
+    pub fn drill_for(&self, width: Length) -> Result<ToolView, CatalogError> {
+        self.tools()
+            .filter(|tool| tool.class == ToolClass::Drill)
+            .find(|tool| tool.diameter == Some(width))
+            .ok_or(CatalogError::NoDrill { diameter: width })
     }
 
     /// Every tool the park carries, in id order.
     pub fn tools(&self) -> impl Iterator<Item = ToolView> + '_ {
         self.items().filter_map(move |item| self.tool(item.id()))
+    }
+
+    /// Every drill the park carries, in id order.
+    pub fn drills(&self) -> impl Iterator<Item = ToolView> + '_ {
+        self.tools().filter(|tool| tool.class == ToolClass::Drill)
     }
 
     /// How the park cuts a slot `width` wide, or `None` when nothing in it can.
@@ -429,6 +470,18 @@ impl Catalogue {
     pub fn text<'a>(&'a self, item: &'a NomenclatureItem, slug: &str) -> Option<&'a str> {
         match self.prop_by_slug(item, slug)?.1 {
             PropertyValue::Text(text) => Some(text.as_str()),
+            _ => None,
+        }
+    }
+
+    /// An angle property of `item`, looked up by the row's slug and read only when it is a number.
+    ///
+    /// A measured number is stored in the base of the unit its row declares
+    /// (`docs/domain/nomenclature.md` §5.4), so an angle in a `degree` row is millidegrees and the
+    /// answer is the document's own `Degrees`.
+    pub fn angle(&self, item: &NomenclatureItem, slug: &str) -> Option<Degrees> {
+        match self.prop_by_slug(item, slug)?.1 {
+            PropertyValue::Number(millidegrees) => Some(Degrees::from_millidegrees(*millidegrees)),
             _ => None,
         }
     }
@@ -562,10 +615,11 @@ mod tests {
         .expect("a directory")
     }
 
-    // The tool rows carry the three slugs a cutter states its size with, on codes of their own.
+    // The tool rows carry the slugs a cutter or a drill states its size with, on codes of their own.
     const KERF: u16 = 10;
     const DIAMETER: u16 = 11;
     const CUTTING_LENGTH: u16 = 12;
+    const POINT_ANGLE: u16 = 13;
 
     fn tool_registry() -> PropertyRegistry {
         let range = |min: i64, max: i64| PropertyType::Length {
@@ -577,8 +631,30 @@ mod tests {
             Property::new(code(DIAMETER), slug(DIAMETER_SLUG), "Diameter", range(1, 100)).expect("a row"),
             Property::new(code(CUTTING_LENGTH), slug(CUTTING_LENGTH_SLUG), "Cutting length", range(1, 100))
                 .expect("a row"),
+            // A drill's point angle, read in the degrees a person types and stored in millidegrees.
+            Property::new(
+                code(POINT_ANGLE),
+                slug(POINT_ANGLE_SLUG),
+                "Point angle",
+                PropertyType::Number { unit: slug("degree"), min: 30_000, max: 180_000 },
+            )
+            .expect("a row"),
         ])
-        .expect("three rows")
+        .expect("four rows")
+    }
+
+    /// The one unit a measured number in these tests is read in.
+    fn degrees() -> crate::unit::UnitRegistry {
+        crate::unit::UnitRegistry::new([crate::unit::Unit::new(
+            crate::unit::UnitCode::new(1).expect("a unit code"),
+            slug("degree"),
+            "Degree",
+            crate::unit::Quantity::Angle,
+            1_000,
+            0,
+        )
+        .expect("a unit")])
+        .expect("a registry")
     }
 
     /// A kind that accepts the three tool rows and carries `traits`.
@@ -587,7 +663,7 @@ mod tests {
             KindCode::new(kind).expect("a kind code"),
             slug(&format!("tool-{kind}")),
             label,
-            [code(KERF), code(DIAMETER), code(CUTTING_LENGTH)],
+            [code(KERF), code(DIAMETER), code(CUTTING_LENGTH), code(POINT_ANGLE)],
             [],
             traits,
         )
@@ -615,6 +691,7 @@ mod tests {
             crate::catalogue::Registries {
                 kinds: crate::kind::KindRegistry::new(kinds).expect("kinds"),
                 properties: tool_registry(),
+                units: degrees(),
                 ..crate::catalogue::Registries::default()
             },
         )
@@ -689,6 +766,33 @@ mod tests {
             [tool_kind(21, "Ambiguous", [Trait::Saw, Trait::Router])],
         );
         assert!(both.tool(ambiguous).is_none(), "two classes name no class");
+    }
+
+    #[test]
+    fn a_drill_answers_its_diameter_and_point_angle_and_never_a_cut_width() {
+        let id = ItemId::new(7, 1).expect("an id");
+        let row = tool(
+            1,
+            15,
+            "Ø7 through drill",
+            BTreeMap::from([
+                (code(DIAMETER), PropertyValue::Length(millimetres(7))),
+                (code(CUTTING_LENGTH), PropertyValue::Length(millimetres(70))),
+                (code(POINT_ANGLE), PropertyValue::Number(118_000)),
+            ]),
+        );
+        let park = park([row], [tool_kind(15, "Drill", [Trait::Drill, Trait::Piece])]);
+        let drill = park.drill(id).expect("a drill");
+        assert_eq!(drill.class, ToolClass::Drill, "the class is the kind's trait");
+        assert_eq!(drill.diameter, Some(millimetres(7)));
+        assert_eq!(drill.point_angle, Some(units::Degrees::from_millidegrees(118_000)), "118° stored in millidegrees");
+        assert_eq!(drill.cut_width(), None, "a bore's width is the operation's number, not the drill's");
+        assert_eq!(drill.radius(), None, "a drill follows no outline, so it has no corner radius");
+        assert_eq!(park.drills().count(), 1);
+        assert_eq!(park.drill_for(millimetres(7)).map(|drill| drill.id), Ok(id));
+        let refusal = park.drill_for(millimetres(6)).expect_err("the park holds no Ø6 drill");
+        assert!(refusal.to_string().contains("6 mm"), "the sentence names the diameter: {refusal}");
+        assert_eq!(ToolClass::ALL.len(), 3, "three classes of tool");
     }
 
     #[test]

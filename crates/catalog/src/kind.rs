@@ -88,11 +88,13 @@ pub enum Trait {
     Saw,
     /// A bit that plunges into a face and follows an outline or a bound is the cut's own radius.
     Router,
+    /// A drill: it bores into a face along its own axis, its point angle ending a blind bore.
+    Drill,
 }
 
 impl Trait {
     /// Every trait, in the order a card lists them.
-    pub const ALL: [Self; 15] = [
+    pub const ALL: [Self; 16] = [
         Self::Sheet,
         Self::Linear,
         Self::Piece,
@@ -108,6 +110,7 @@ impl Trait {
         Self::Expandable,
         Self::Saw,
         Self::Router,
+        Self::Drill,
     ];
 
     /// Whether the item is bought as a sheet, which is what a panel's material needs.

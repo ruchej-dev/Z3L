@@ -5,7 +5,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::{CameraNode, Container, Id, Instance, LightNode, Object, Panel, Placement, Properties};
+use crate::{CameraNode, Container, DrillingSegment, Id, Instance, LightNode, Object, Panel, Placement, Properties};
 
 /// A child of a container.
 ///
@@ -25,6 +25,8 @@ pub enum Node {
     Light(LightNode),
     /// An instance of a catalogue item: contents derived, placement owned (ADR 0149).
     Instance(Instance),
+    /// A drilling segment: a placed axis and the bores it drills, with no hole stored (ADR 0272).
+    Drilling(DrillingSegment),
 }
 
 impl From<Container> for Node {
@@ -63,6 +65,12 @@ impl From<Instance> for Node {
     }
 }
 
+impl From<DrillingSegment> for Node {
+    fn from(drilling: DrillingSegment) -> Self {
+        Self::Drilling(drilling)
+    }
+}
+
 impl Node {
     /// The stable node id, shared by every node kind.
     pub const fn id(&self) -> Id {
@@ -73,6 +81,7 @@ impl Node {
             Self::Camera(camera) => camera.id(),
             Self::Light(light) => light.id(),
             Self::Instance(instance) => instance.id(),
+            Self::Drilling(drilling) => drilling.id(),
         }
     }
 
@@ -85,6 +94,7 @@ impl Node {
             Self::Camera(camera) => camera.name(),
             Self::Light(light) => light.name(),
             Self::Instance(instance) => instance.name(),
+            Self::Drilling(drilling) => drilling.name(),
         }
     }
 
@@ -97,6 +107,7 @@ impl Node {
             Self::Camera(camera) => camera.placement(),
             Self::Light(light) => light.placement(),
             Self::Instance(instance) => instance.placement(),
+            Self::Drilling(drilling) => drilling.placement(),
         }
     }
 
@@ -104,14 +115,24 @@ impl Node {
     pub fn children(&self) -> Option<&[Node]> {
         match self {
             Self::Container(container) => Some(container.children()),
-            Self::Panel(_) | Self::Object(_) | Self::Camera(_) | Self::Light(_) | Self::Instance(_) => None,
+            Self::Panel(_)
+            | Self::Object(_)
+            | Self::Camera(_)
+            | Self::Light(_)
+            | Self::Instance(_)
+            | Self::Drilling(_) => None,
         }
     }
 
     pub(crate) fn children_mut(&mut self) -> Option<&mut Vec<Node>> {
         match self {
             Self::Container(container) => Some(container.children_mut()),
-            Self::Panel(_) | Self::Object(_) | Self::Camera(_) | Self::Light(_) | Self::Instance(_) => None,
+            Self::Panel(_)
+            | Self::Object(_)
+            | Self::Camera(_)
+            | Self::Light(_)
+            | Self::Instance(_)
+            | Self::Drilling(_) => None,
         }
     }
 
@@ -119,7 +140,12 @@ impl Node {
     pub const fn as_container(&self) -> Option<&Container> {
         match self {
             Self::Container(container) => Some(container),
-            Self::Panel(_) | Self::Object(_) | Self::Camera(_) | Self::Light(_) | Self::Instance(_) => None,
+            Self::Panel(_)
+            | Self::Object(_)
+            | Self::Camera(_)
+            | Self::Light(_)
+            | Self::Instance(_)
+            | Self::Drilling(_) => None,
         }
     }
 
@@ -127,7 +153,25 @@ impl Node {
     pub const fn as_panel(&self) -> Option<&Panel> {
         match self {
             Self::Panel(panel) => Some(panel),
-            Self::Container(_) | Self::Object(_) | Self::Camera(_) | Self::Light(_) | Self::Instance(_) => None,
+            Self::Container(_)
+            | Self::Object(_)
+            | Self::Camera(_)
+            | Self::Light(_)
+            | Self::Instance(_)
+            | Self::Drilling(_) => None,
+        }
+    }
+
+    /// The panel for mutation, or `None` for another node kind.
+    pub const fn as_panel_mut(&mut self) -> Option<&mut Panel> {
+        match self {
+            Self::Panel(panel) => Some(panel),
+            Self::Container(_)
+            | Self::Object(_)
+            | Self::Camera(_)
+            | Self::Light(_)
+            | Self::Instance(_)
+            | Self::Drilling(_) => None,
         }
     }
 
@@ -135,7 +179,12 @@ impl Node {
     pub const fn as_object(&self) -> Option<&Object> {
         match self {
             Self::Object(object) => Some(object),
-            Self::Container(_) | Self::Panel(_) | Self::Camera(_) | Self::Light(_) | Self::Instance(_) => None,
+            Self::Container(_)
+            | Self::Panel(_)
+            | Self::Camera(_)
+            | Self::Light(_)
+            | Self::Instance(_)
+            | Self::Drilling(_) => None,
         }
     }
 
@@ -143,7 +192,12 @@ impl Node {
     pub const fn as_object_mut(&mut self) -> Option<&mut Object> {
         match self {
             Self::Object(object) => Some(object),
-            Self::Container(_) | Self::Panel(_) | Self::Camera(_) | Self::Light(_) | Self::Instance(_) => None,
+            Self::Container(_)
+            | Self::Panel(_)
+            | Self::Camera(_)
+            | Self::Light(_)
+            | Self::Instance(_)
+            | Self::Drilling(_) => None,
         }
     }
 
@@ -151,7 +205,12 @@ impl Node {
     pub const fn as_camera(&self) -> Option<&CameraNode> {
         match self {
             Self::Camera(camera) => Some(camera),
-            Self::Container(_) | Self::Panel(_) | Self::Object(_) | Self::Light(_) | Self::Instance(_) => None,
+            Self::Container(_)
+            | Self::Panel(_)
+            | Self::Object(_)
+            | Self::Light(_)
+            | Self::Instance(_)
+            | Self::Drilling(_) => None,
         }
     }
 
@@ -159,7 +218,12 @@ impl Node {
     pub const fn as_camera_mut(&mut self) -> Option<&mut CameraNode> {
         match self {
             Self::Camera(camera) => Some(camera),
-            Self::Container(_) | Self::Panel(_) | Self::Object(_) | Self::Light(_) | Self::Instance(_) => None,
+            Self::Container(_)
+            | Self::Panel(_)
+            | Self::Object(_)
+            | Self::Light(_)
+            | Self::Instance(_)
+            | Self::Drilling(_) => None,
         }
     }
 
@@ -167,7 +231,12 @@ impl Node {
     pub const fn as_light_mut(&mut self) -> Option<&mut LightNode> {
         match self {
             Self::Light(light) => Some(light),
-            Self::Container(_) | Self::Panel(_) | Self::Object(_) | Self::Camera(_) | Self::Instance(_) => None,
+            Self::Container(_)
+            | Self::Panel(_)
+            | Self::Object(_)
+            | Self::Camera(_)
+            | Self::Instance(_)
+            | Self::Drilling(_) => None,
         }
     }
 
@@ -175,7 +244,12 @@ impl Node {
     pub const fn as_light(&self) -> Option<&LightNode> {
         match self {
             Self::Light(light) => Some(light),
-            Self::Container(_) | Self::Panel(_) | Self::Object(_) | Self::Camera(_) | Self::Instance(_) => None,
+            Self::Container(_)
+            | Self::Panel(_)
+            | Self::Object(_)
+            | Self::Camera(_)
+            | Self::Instance(_)
+            | Self::Drilling(_) => None,
         }
     }
 
@@ -183,7 +257,12 @@ impl Node {
     pub const fn as_instance(&self) -> Option<&Instance> {
         match self {
             Self::Instance(instance) => Some(instance),
-            Self::Container(_) | Self::Panel(_) | Self::Object(_) | Self::Camera(_) | Self::Light(_) => None,
+            Self::Container(_)
+            | Self::Panel(_)
+            | Self::Object(_)
+            | Self::Camera(_)
+            | Self::Light(_)
+            | Self::Drilling(_) => None,
         }
     }
 
@@ -191,7 +270,38 @@ impl Node {
     pub const fn as_instance_mut(&mut self) -> Option<&mut Instance> {
         match self {
             Self::Instance(instance) => Some(instance),
-            Self::Container(_) | Self::Panel(_) | Self::Object(_) | Self::Camera(_) | Self::Light(_) => None,
+            Self::Container(_)
+            | Self::Panel(_)
+            | Self::Object(_)
+            | Self::Camera(_)
+            | Self::Light(_)
+            | Self::Drilling(_) => None,
+        }
+    }
+
+    /// The drilling segment, or `None` for another node kind.
+    pub const fn as_drilling(&self) -> Option<&DrillingSegment> {
+        match self {
+            Self::Drilling(drilling) => Some(drilling),
+            Self::Container(_)
+            | Self::Panel(_)
+            | Self::Object(_)
+            | Self::Camera(_)
+            | Self::Light(_)
+            | Self::Instance(_) => None,
+        }
+    }
+
+    /// The drilling segment for mutation, or `None` for another node kind.
+    pub const fn as_drilling_mut(&mut self) -> Option<&mut DrillingSegment> {
+        match self {
+            Self::Drilling(drilling) => Some(drilling),
+            Self::Container(_)
+            | Self::Panel(_)
+            | Self::Object(_)
+            | Self::Camera(_)
+            | Self::Light(_)
+            | Self::Instance(_) => None,
         }
     }
 
@@ -204,6 +314,7 @@ impl Node {
             Self::Camera(camera) => camera.properties(),
             Self::Light(light) => light.properties(),
             Self::Instance(instance) => instance.properties(),
+            Self::Drilling(drilling) => drilling.properties(),
         }
     }
 
@@ -216,6 +327,7 @@ impl Node {
             Self::Camera(camera) => camera.properties_mut(),
             Self::Light(light) => light.properties_mut(),
             Self::Instance(instance) => instance.properties_mut(),
+            Self::Drilling(drilling) => drilling.properties_mut(),
         }
     }
 
@@ -227,6 +339,7 @@ impl Node {
             Self::Camera(camera) => camera.set_name(name),
             Self::Light(light) => light.set_name(name),
             Self::Instance(instance) => instance.set_name(name),
+            Self::Drilling(drilling) => drilling.set_name(name),
         }
     }
 
@@ -238,6 +351,7 @@ impl Node {
             Self::Camera(camera) => camera.set_placement(placement),
             Self::Light(light) => light.set_placement(placement),
             Self::Instance(instance) => instance.set_placement(placement),
+            Self::Drilling(drilling) => drilling.set_placement(placement),
         }
     }
 }

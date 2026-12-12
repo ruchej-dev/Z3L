@@ -7,7 +7,14 @@
 //! The note is not a second plan: it carries no status, no `files:` hint and no commit. It survives
 //! the task, because "what the research ruled out" stays useful after the work lands; the outcome
 //! itself belongs in the backlog entry, where the reader looks first.
+//!
+//! One line of a note is the exception, and it is a marker rather than prose. A stream checkout may
+//! not write `plan/BACKLOG.md` (AGENTS §6.2), so `task close` there records the close in the one file
+//! it owns — the note — as `<!-- z3l-closed <hash> <date> -->`. The gate reads it, the primary's
+//! `task close` folds it into the backlog and takes the line out, so the state has one home at rest
+//! (ADR 0285).
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use crate::{RelatedNote, Task};
@@ -23,6 +30,69 @@ pub const MAX_NOTE_LINES: usize = 250;
 /// The file a note for `id` lives in.
 pub fn note_path(root: &Path, id: &str) -> PathBuf {
     root.join("plan").join("notes").join(format!("{id}.md"))
+}
+
+/// The tag a stream's close leaves in a task's note until the primary folds it into the backlog.
+pub const CLOSED_TAG: &str = "z3l-closed";
+
+/// The line a stream's close appends to the note: the commit it landed at and the day it was closed.
+///
+/// It is an HTML comment, so a reader of the note sees the research and not the paperwork, and a
+/// program finds it by its tag rather than by reading prose.
+pub fn closed_line(hash: &str, date: &str) -> String {
+    format!("<!-- {CLOSED_TAG} {hash} {date} -->")
+}
+
+/// The commit a note is closed at, when a stream closed the task and the primary has not folded it.
+pub fn closed_at(note: &str) -> Option<&str> {
+    note.lines().find_map(|line| {
+        let rest = line.trim().strip_prefix("<!-- ")?.strip_prefix(CLOSED_TAG)?.trim_end();
+        let rest = rest.strip_suffix(" -->")?.trim();
+        rest.split_whitespace().next()
+    })
+}
+
+/// The note without its close lines, which is what the primary's fold leaves behind.
+pub fn without_closed(note: &str) -> String {
+    let kept: Vec<&str> = note.lines().filter(|line| closed_at(line).is_none()).collect();
+    let mut text = kept.join("\n");
+    text.push('\n');
+    text
+}
+
+/// The tasks closed in their stream and not yet folded into the backlog: `id` → the commit.
+///
+/// The id is the note's own file name: a note belongs to the task it is named after, which is the
+/// same rule [`note_path`] states from the other side.
+pub fn closed(root: &Path) -> BTreeMap<String, String> {
+    let directory = root.join("plan").join("notes");
+    let Ok(entries) = std::fs::read_dir(&directory) else {
+        return BTreeMap::new();
+    };
+    let mut out = BTreeMap::new();
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let Some(id) = name.strip_suffix(".md") else { continue };
+        let Ok(text) = std::fs::read_to_string(entry.path()) else { continue };
+        if let Some(hash) = closed_at(&text) {
+            out.insert(id.to_owned(), hash.to_owned());
+        }
+    }
+    out
+}
+
+/// The same question asked of notes a writer is about to write.
+pub fn closed_in(notes: &[(String, String)]) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+    for (name, text) in notes {
+        let name = name.strip_prefix("plan/").unwrap_or(name);
+        let name = name.strip_prefix("notes/").unwrap_or(name);
+        let Some(id) = name.strip_suffix(".md") else { continue };
+        if let Some(hash) = closed_at(text) {
+            out.insert(id.to_owned(), hash.to_owned());
+        }
+    }
+    out
 }
 
 /// The note for `id`, or `None` when the task has none.

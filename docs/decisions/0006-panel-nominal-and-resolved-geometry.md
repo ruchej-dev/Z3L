@@ -1,6 +1,7 @@
 # 0006. Panels store nominal size; geometry is resolved
 
-- Status: Accepted; core-origin placement superseded by 0009
+- Status: Accepted; core-origin placement superseded by 0009, a panel without a material is a board
+  authored by thickness since 0277
 - Date: 2026-10-23
 
 ## Context
@@ -31,7 +32,8 @@ face. This keeps machining coordinates and the placement frame identical in v1.
 
 The old `PanelSize` is not kept as a second source of truth: nominal size is stored, resolved geometry
 is derived. A legacy panel without a material loads with its old thickness as `last_known_thickness`,
-its old length/width as nominal size, `material = None`, and a `NoMaterial` diagnostic.
+its old length/width as nominal size and `material = None`; since 0277 that is a board authored by its
+thickness and not a diagnostic.
 
 ## Consequences
 

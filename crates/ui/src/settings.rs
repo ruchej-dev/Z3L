@@ -21,6 +21,7 @@ use text::{Lang, Message};
 
 use crate::display::{OpeningView, ShadingStyle, shading_label};
 use crate::scrub::Scrub;
+use crate::transform::Orientation;
 use crate::{theme, ui_scale};
 
 /// The settings schema this build writes and reads.
@@ -46,6 +47,24 @@ pub const MAX_SNAP_MM: u32 = 50;
 
 /// The tolerance a fresh workspace snaps at, in millimetres.
 pub const DEFAULT_SNAP_MM: u32 = 5;
+
+/// The smallest step a moved piece lands on, in millimetres: zero, which is no step at all.
+pub const MIN_MOVE_STEP_MM: u32 = 0;
+
+/// The largest step a moved piece lands on, in millimetres.
+pub const MAX_MOVE_STEP_MM: u32 = 1000;
+
+/// The step a fresh workspace lands a move on: the whole millimetre the object move always used.
+pub const DEFAULT_MOVE_STEP_MM: u32 = 1;
+
+/// The smallest step a turn lands on, in degrees: zero, which is no step at all.
+pub const MIN_TURN_STEP_DEGREES: u32 = 0;
+
+/// The largest step a turn lands on, in degrees.
+pub const MAX_TURN_STEP_DEGREES: u32 = 90;
+
+/// The step a fresh workspace lands a turn on: the whole degree a maker reads on a drawing (U151).
+pub const DEFAULT_TURN_STEP_DEGREES: u32 = 1;
 
 /// The smallest hand-turn step of the roll ring, in degrees.
 pub const MIN_ROLL_STEP_DEGREES: u32 = 1;
@@ -205,6 +224,23 @@ pub const MAX_PANEL_OPACITY: u32 = 100;
 /// The opacity a fresh workspace opens with, in percent.
 pub const DEFAULT_PANEL_OPACITY: u32 = 92;
 
+/// The narrowest an unfolded side panel may be drawn, in points.
+///
+/// Below this the card's label column and its field stop meeting and the header's title crowds its
+/// fold glyph; a workspace that wants less panel folds it to the strip instead. The list and the card
+/// keep the panel's width and scroll inside it either way (U157).
+pub const MIN_PANEL_WIDTH: u32 = 200;
+
+/// The widest an unfolded side panel may be drawn, in points.
+///
+/// 300 points is what a furniture panel's card needs, and it is the widest a pair leaves a scene
+/// between them at the narrowest window the shell opens (640 points: 2 × (300 + 8) leaves 24). Both
+/// panels take this one value, so neither can drift from the other (U136, U157).
+pub const MAX_PANEL_WIDTH: u32 = 300;
+
+/// The width the two panels open at, in points.
+pub const DEFAULT_PANEL_WIDTH: u32 = MAX_PANEL_WIDTH;
+
 /// The raster width below which [`IconColor::Auto`] falls back to one ink, in pixels.
 ///
 /// A pixel count, not a point size: at 16 px a two-tone fill reads as a muddy blob and the outline
@@ -361,12 +397,14 @@ impl Default for ViewportSettings {
     }
 }
 
-/// The *Gizmo* section: how large the transform gizmos draw under the pointer.
+/// The *Gizmo* section: how large the transform gizmos draw under the pointer, and which axes their
+/// free handles follow.
 ///
 /// The sizes are screen terms — points for the translate handles, a percentage of the camera
 /// distance for the rotate rings — so a hand that works at 4K and a hand that works at 1080p can
-/// pick the size that suits it. Nothing here reaches the document: changing a size moves no
-/// revision and leaves no undo entry (U86).
+/// pick the size that suits it. The axes are the workspace's habit rather than the document's: a
+/// shop that works on turned bodies keeps *Local* between runs. Nothing here reaches the document:
+/// changing any of it moves no revision and leaves no undo entry (U86, U152).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct GizmoSettings {
@@ -374,11 +412,17 @@ pub struct GizmoSettings {
     pub handle_points: u32,
     /// The radius of a rotate ring, in percent of the camera distance.
     pub ring_percent: u32,
+    /// Which frame the free handles and rings answer in (U152).
+    pub orientation: Orientation,
 }
 
 impl Default for GizmoSettings {
     fn default() -> Self {
-        Self { handle_points: DEFAULT_HANDLE_POINTS, ring_percent: DEFAULT_RING_PERCENT }
+        Self {
+            handle_points: DEFAULT_HANDLE_POINTS,
+            ring_percent: DEFAULT_RING_PERCENT,
+            orientation: Orientation::Global,
+        }
     }
 }
 
@@ -426,6 +470,19 @@ pub struct SnapSettings {
     /// How a snap reads a corner above the drawing plane: the point itself, or its foot on the
     /// plane (U119, `model::SnapMode`).
     pub mode: model::SnapMode,
+    /// The step a moved piece lands on, in millimetres; zero leaves the hand exact (U151).
+    ///
+    /// A step is what a hand lands on, so it belongs beside the grid and the tolerance and belongs to
+    /// the workspace: turning it off costs no undo entry and leaves no revision behind. It reaches
+    /// every move — the pointer's own and the one the document measures — and holding Alt lifts it
+    /// for the gesture (ADR 0279).
+    pub move_step_mm: u32,
+    /// The step a turn lands on, in degrees; zero leaves the hand exact (U151).
+    ///
+    /// The turn keeps counting the hand's own angle and lands on the step, so a ring clicks in whole
+    /// degrees while a slow hand carries half a step into the next one (ADR 0279). Alt lifts it here
+    /// as it does for a move.
+    pub turn_step_degrees: u32,
 }
 
 /// The pointer's snap kinds: what one click may capture in the scene.
@@ -496,6 +553,8 @@ impl Default for SnapSettings {
             floor: true,
             kinds: PointerKinds::default(),
             mode: model::SnapMode::default(),
+            move_step_mm: DEFAULT_MOVE_STEP_MM,
+            turn_step_degrees: DEFAULT_TURN_STEP_DEGREES,
         }
     }
 }
@@ -531,6 +590,18 @@ impl SnapSettings {
             face: kinds.face,
             grid: kinds.grid,
         };
+    }
+
+    /// The step a translate drag lands on, in the document's own unit; a zero step is no step.
+    pub fn move_step(&self) -> units::Length {
+        let millimetres = i64::from(self.move_step_mm);
+        units::Length::from_micrometres(millimetres.saturating_mul(1000))
+    }
+
+    /// The step a turn lands on, or `None` when the workspace asks for the hand's own angle.
+    pub fn turn_step(&self) -> Option<units::Degrees> {
+        let degrees = i64::from(self.turn_step_degrees);
+        (degrees > 0).then(|| units::Degrees::from_millidegrees(degrees.saturating_mul(1000)))
     }
 
     /// The value the move rule reads: the same facts, with the tolerance as the document's own unit so
@@ -626,14 +697,27 @@ const fn shown() -> bool {
     true
 }
 
-/// The *Panels* section: which side panels are shown and whether they are unfolded.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// The *Panels* section: how wide the two side panels are, which of them is shown and whether it is
+/// unfolded.
+///
+/// The width is one value for the pair: the tree and the inspector stand on either side of one
+/// scene, and two widths make the scene look off-centre. It is the workspace's rather than the
+/// document's, and it is read only where the two panel rectangles are built (`app::side_panels`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PanelsSettings {
+    /// The width of an unfolded panel, in points; a folded panel is a strip.
+    pub width: u32,
     /// The scene tree on the left.
     pub scene: PanelState,
     /// The inspector on the right.
     pub inspector: PanelState,
+}
+
+impl Default for PanelsSettings {
+    fn default() -> Self {
+        Self { width: DEFAULT_PANEL_WIDTH, scene: PanelState::default(), inspector: PanelState::default() }
+    }
 }
 
 /// The *Assistant* section: the local control channel an agent attaches to, the agent process the
@@ -895,11 +979,18 @@ impl AssistantSettings {
 pub struct FilesSettings {
     /// How close two corners of an imported body must be to become one, in micrometres.
     pub weld_um: u32,
+    /// The workshop's map from a K3 banding material number to the catalogue band record it means.
+    ///
+    /// K3 states its own material numbers for the bands it glues, and they are not our catalogue's
+    /// records: this is the one place the two are written down. The value is the record's own
+    /// `package-serial` text, as the catalogue prints it, and a number with no entry leaves that
+    /// edge bare with a sentence naming it (K11).
+    pub k3_banding: std::collections::BTreeMap<u32, String>,
 }
 
 impl Default for FilesSettings {
     fn default() -> Self {
-        Self { weld_um: DEFAULT_WELD_UM }
+        Self { weld_um: DEFAULT_WELD_UM, k3_banding: std::collections::BTreeMap::new() }
     }
 }
 
@@ -1030,6 +1121,7 @@ impl Settings {
         self.version = SETTINGS_VERSION;
         self.appearance.ui_scale = self.appearance.ui_scale.clamp(ui_scale::MIN_PERCENT, ui_scale::MAX_PERCENT);
         self.appearance.panel_opacity = self.appearance.panel_opacity.clamp(MIN_PANEL_OPACITY, MAX_PANEL_OPACITY);
+        self.panels.width = self.panels.width.clamp(MIN_PANEL_WIDTH, MAX_PANEL_WIDTH);
         self.viewport.grid_step_mm = self.viewport.grid_step_mm.clamp(MIN_GRID_STEP_MM, MAX_GRID_STEP_MM);
         self.viewport.grid_strength = self.viewport.grid_strength.min(MAX_DISPLAY_STRENGTH);
         self.viewport.edge_strength = self.viewport.edge_strength.min(MAX_DISPLAY_STRENGTH);
@@ -1040,6 +1132,8 @@ impl Settings {
         self.gizmo.handle_points = self.gizmo.handle_points.clamp(MIN_HANDLE_POINTS, MAX_HANDLE_POINTS);
         self.gizmo.ring_percent = self.gizmo.ring_percent.clamp(MIN_RING_PERCENT, MAX_RING_PERCENT);
         self.snaps.tolerance_mm = self.snaps.tolerance_mm.clamp(MIN_SNAP_MM, MAX_SNAP_MM);
+        self.snaps.move_step_mm = self.snaps.move_step_mm.clamp(MIN_MOVE_STEP_MM, MAX_MOVE_STEP_MM);
+        self.snaps.turn_step_degrees = self.snaps.turn_step_degrees.clamp(MIN_TURN_STEP_DEGREES, MAX_TURN_STEP_DEGREES);
         self.pointer.cursor_size = self.pointer.cursor_size.clamp(MIN_CURSOR_POINTS, MAX_CURSOR_POINTS);
         self.files.weld_um = self.files.weld_um.min(MAX_WELD_UM);
         let mut seen = Vec::new();
@@ -1545,6 +1639,36 @@ fn files_ui(ui: &mut Ui, settings: &mut Settings, lang: Lang) -> bool {
     changed
 }
 
+/// The two steps a drag lands on: a carried piece's millimetres and a turn's degrees (U151).
+///
+/// The Settings page's Snapping section and the viewport cluster's display popover draw these rows,
+/// so the two surfaces are one field with one range and one hint: a number one of them offers is a
+/// number the other shows, and neither can drift from the gesture that reads the pair (U156). A zero
+/// is offered on both, because zero is the maker's answer "do not step me" (ADR 0279).
+pub fn step_rows(ui: &mut Ui, snaps: &mut SnapSettings, lang: Lang) -> bool {
+    let mut changed = false;
+    ui.horizontal(|ui| {
+        ui.label(Message::MoveStep.text(lang));
+        changed |= ui
+            .add(Scrub::new(&mut snaps.move_step_mm).range(MIN_MOVE_STEP_MM..=MAX_MOVE_STEP_MM).unit("mm").speed(0.2))
+            .on_hover_text(Message::MoveStepHint.text(lang))
+            .changed();
+    });
+    ui.horizontal(|ui| {
+        ui.label(Message::TurnStep.text(lang));
+        changed |= ui
+            .add(
+                Scrub::new(&mut snaps.turn_step_degrees)
+                    .range(MIN_TURN_STEP_DEGREES..=MAX_TURN_STEP_DEGREES)
+                    .unit("°")
+                    .speed(0.2),
+            )
+            .on_hover_text(Message::TurnStepHint.text(lang))
+            .changed();
+    });
+    changed
+}
+
 fn viewport_ui(ui: &mut Ui, settings: &mut Settings, lang: Lang) -> bool {
     let mut changed = false;
     ui.heading(Message::SectionViewport.text(lang));
@@ -1645,6 +1769,11 @@ fn viewport_ui(ui: &mut Ui, settings: &mut Settings, lang: Lang) -> bool {
     // piece lands on when it is dragged (N21, ADR 0146).
     ui.add_space(theme::STEP);
     ui.label(egui::RichText::new(Message::Snapping.text(lang)).strong());
+    // The two steps come first: they are what a hand lands on, and a capture is the finer answer
+    // only after the step has been taken (U151, ADR 0279). The rows are the cluster popover's too,
+    // so they are drawn once and read the same section of the workspace (U156).
+    changed |= step_rows(ui, &mut settings.snaps, lang);
+    ui.add_space(theme::STEP);
     // How a capture reads a corner above the plane is the section's first choice: the switches
     // below decide what may capture, this decides what the capture is (U119).
     ui.horizontal(|ui| {
@@ -1795,6 +1924,7 @@ mod tests {
     #![allow(clippy::expect_used)]
 
     use model::{Container, Id, Placement, Project};
+    use units::Length;
 
     use super::*;
 
@@ -1858,7 +1988,7 @@ mod tests {
                 opening_view: OpeningView::Top,
                 roll_step_degrees: 5,
             },
-            gizmo: GizmoSettings { handle_points: 48, ring_percent: 7 },
+            gizmo: GizmoSettings { handle_points: 48, ring_percent: 7, orientation: Orientation::Local },
             snaps: SnapSettings {
                 planes: false,
                 frames: true,
@@ -1866,6 +1996,8 @@ mod tests {
                 floor: false,
                 kinds: PointerKinds { grid: false, ..PointerKinds::default() },
                 mode: model::SnapMode::Foot,
+                move_step_mm: 5,
+                turn_step_degrees: 15,
             },
             pointer: PointerSettings { cursor_size: 20, crosshair: true },
             recent: vec![PathBuf::from("/tmp/cabinet.z3l"), PathBuf::from("/tmp/shelf.z3l")],
@@ -1877,10 +2009,11 @@ mod tests {
                 )]),
             },
             panels: PanelsSettings {
+                width: 240,
                 scene: PanelState { visible: false, expanded: true },
                 inspector: PanelState { visible: true, expanded: false },
             },
-            files: FilesSettings { weld_um: 4 },
+            files: FilesSettings { weld_um: 4, k3_banding: std::collections::BTreeMap::new() },
             assistant: AssistantSettings {
                 attach: false,
                 agent: String::new(),
@@ -1903,7 +2036,11 @@ mod tests {
         assert_eq!(restored.panels.scene, PanelState { visible: false, expanded: true });
         assert_eq!(restored.panels.inspector, PanelState { visible: true, expanded: false });
         assert_eq!(restored.appearance.icon_color, IconColor::Never);
-        assert_eq!(restored.gizmo, GizmoSettings { handle_points: 48, ring_percent: 7 });
+        assert_eq!(
+            restored.gizmo,
+            GizmoSettings { handle_points: 48, ring_percent: 7, orientation: Orientation::Local }
+        );
+        assert_eq!(restored.gizmo.orientation, Orientation::Local, "the axes frame survives the file");
         assert_eq!(
             restored.snaps,
             SnapSettings {
@@ -1913,8 +2050,46 @@ mod tests {
                 floor: false,
                 kinds: PointerKinds { grid: false, ..PointerKinds::default() },
                 mode: model::SnapMode::Foot,
+                move_step_mm: 5,
+                turn_step_degrees: 15,
             }
         );
+    }
+
+    #[test]
+    fn the_two_steps_are_the_workspace_units_and_zero_is_no_step() {
+        // U151, ADR 0279: the rows are whole numbers a maker type, the document takes micrometres and
+        // millidegrees, and a zero is the absence of a step rather than a step of nothing.
+        let fresh = Settings::default();
+        assert_eq!(fresh.snaps.move_step(), Length::from_micrometres(1000), "a fresh workspace lands on 1 mm");
+        assert_eq!(
+            fresh.snaps.turn_step(),
+            Some(units::Degrees::from_millidegrees(1000)),
+            "and turns in whole degrees"
+        );
+
+        let mut no_step = Settings::default();
+        no_step.snaps.move_step_mm = 0;
+        no_step.snaps.turn_step_degrees = 0;
+        assert_eq!(no_step.snaps.move_step(), Length::ZERO, "zero millimetres is no step");
+        assert_eq!(no_step.snaps.turn_step(), None, "and zero degrees is the hand's own angle");
+
+        // A file from another machine is clamped, not trusted: the step never exceeds what the row
+        // offers, and the turn step cannot become finer than the degree the drawing reads.
+        let mut wild = Settings::default();
+        wild.snaps.move_step_mm = 5000;
+        wild.snaps.turn_step_degrees = 4000;
+        wild.sanitize();
+        assert_eq!(wild.snaps.move_step_mm, MAX_MOVE_STEP_MM);
+        assert_eq!(wild.snaps.turn_step_degrees, MAX_TURN_STEP_DEGREES);
+    }
+
+    #[test]
+    fn a_workspace_file_without_the_two_steps_reads_the_fresh_defaults() {
+        let settings = Settings::from_json(r#"{"version":1,"snaps":{"planes":false}}"#).expect("an older file");
+        assert_eq!(settings.snaps.move_step_mm, DEFAULT_MOVE_STEP_MM, "the move keeps its millimetre");
+        assert_eq!(settings.snaps.turn_step_degrees, DEFAULT_TURN_STEP_DEGREES, "the turn its degree");
+        assert!(!settings.snaps.planes, "and the keys the file does hold are kept");
     }
 
     #[test]
@@ -2298,6 +2473,27 @@ mod tests {
         let read = Settings::from_json(json).expect("load");
         assert_eq!(read.panels.scene, PanelState { visible: true, expanded: false });
         assert_eq!(read.panels.inspector, PanelState::default(), "the unnamed panel keeps its default");
+    }
+
+    #[test]
+    fn the_two_panels_take_one_width_and_a_hand_edited_file_is_clamped() {
+        // U157: two panels stand either side of one scene, so two widths make the scene look
+        // off-centre. The width is one value of the workspace, and a file that names a width no
+        // window can draw is clamped to the pair the edges of a 640 pt window still fit.
+        let mut settings = Settings::default();
+        assert_eq!(settings.panels.width, DEFAULT_PANEL_WIDTH, "a fresh workspace opens at the card's width");
+        settings.panels.width = 240;
+        let json = settings.to_json().expect("serialise");
+        let read = Settings::from_json(&json).expect("parse");
+        assert_eq!(read, settings, "the workspace file keeps the one width");
+        assert_eq!(read.panels.width, 240);
+
+        let wide = Settings::from_json(r#"{"version":1,"panels":{"width":5000}}"#).expect("parse");
+        assert_eq!(wide.panels.width, MAX_PANEL_WIDTH, "a hand-edited width stops at the widest the pair may be");
+        let narrow = Settings::from_json(r#"{"version":1,"panels":{"width":1}}"#).expect("parse");
+        assert_eq!(narrow.panels.width, MIN_PANEL_WIDTH, "and at the narrowest a panel is still read at");
+        let absent = Settings::from_json(r#"{"version":1,"panels":{"scene":{"expanded":false}}}"#).expect("parse");
+        assert_eq!(absent.panels.width, DEFAULT_PANEL_WIDTH, "a file written before the width existed opens at it");
     }
 
     #[test]

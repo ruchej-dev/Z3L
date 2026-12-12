@@ -31,16 +31,23 @@ pub(crate) mod face;
 pub(crate) mod plan;
 pub(crate) mod pool;
 pub(crate) mod scene;
+mod shape;
+mod text;
 pub(crate) mod topology;
 
 use crate::error::ImportError;
+use crate::plan::Plan;
+#[cfg(test)]
+use crate::plan::{Planned, PlannedKind};
 
+pub use board::Band;
 pub use body::Body;
 pub use class::{FurnType, PanelType, Recipe, class_of, unit_kind};
 pub use element::Element;
-pub use plan::{Plan, Planned, PlannedKind};
+
+pub use pool::Prototype;
 pub use pool::{Block, MeshRecord};
-pub use scene::{Counts, Kind, Node, Scene};
+pub use scene::{Banding, Counts, Kind, Node, Part, Scene};
 
 /// The extension a shell's file manager filters K3 projects by, without the dot.
 pub const EXTENSIONS: &[&str] = &["k3"];
@@ -63,6 +70,8 @@ pub struct Project {
     title: String,
     pool_end: usize,
     blocks: Vec<Block>,
+    prototypes: Vec<Prototype>,
+    milling: usize,
     elements: Vec<Element>,
     furn_types: Vec<FurnType>,
     recipes: Vec<Recipe>,
@@ -93,6 +102,18 @@ impl Project {
     /// The prototype blocks, in storage order.
     pub fn blocks(&self) -> &[Block] {
         &self.blocks
+    }
+
+    /// Every prototype the file states, in its own order: a block's index, or the parameters of a
+    /// solid the conversion builds itself.
+    pub fn prototypes(&self) -> &[Prototype] {
+        &self.prototypes
+    }
+
+    /// How many milling records the file states: the toolpaths a board is cut with, which a panel has
+    /// no field for yet, so they are counted and the import says how many it left behind.
+    pub const fn milling(&self) -> usize {
+        self.milling
     }
 
     /// The product's element list: what its parts are called and how big the file says they are.
@@ -147,19 +168,36 @@ pub fn read(bytes: &[u8]) -> Result<Project, ImportError> {
     }
     let container = container::Container::read(bytes)?;
     let scene = container.scene()?;
-    let pool = pool::locate(scene)?;
+    // Every refusal past the container names the file's own title: it is the only sentence K3
+    // writes that says what the file is, and a person holding it can act on that and not on a byte.
+    let pool = pool::locate(scene).map_err(|error| scene::named(error, container.title()))?;
     let elements = element::read(scene);
-    let tree = scene::read(scene, pool.span.end, container.title(), &pool.blocks)?;
+    let tree = scene::read(scene, pool.span.end, container.title(), &pool)?;
     Ok(Project {
         world_box: container.world_box(),
         title: container.title().to_owned(),
         pool_end: pool.span.end,
         blocks: pool.blocks,
+        prototypes: pool.prototypes,
+        milling: milling(scene),
         elements,
         furn_types: class::read(scene),
         recipes: class::recipes(scene),
         scene: tree,
     })
+}
+
+/// How many milling records the file states, which this build counts and does not carry.
+///
+/// The `Frezerovka` chunk holds the toolpaths a board is cut with. A panel has an outline and its
+/// machining, and a milling pass is not one of the things this build can place there yet, so the
+/// records are counted and the import says how many it left behind instead of drawing nothing and
+/// staying quiet. The payload's length is read the way every chunk's is — up to the next chunk's
+/// name — so the count is what the file states and not a proof of each record.
+pub(crate) fn milling(scene: &[u8]) -> usize {
+    let chunks = container::chunks(scene);
+    let Some(index) = chunks.iter().position(|chunk| chunk.name == "Frezerovka") else { return 0 };
+    container::payload(scene, &chunks, index).map(container::values).map_or(0, |values| values.len())
 }
 
 /// One reason a K3 project is not shaped the way its own grammar says.
@@ -180,30 +218,58 @@ mod tests {
     const HINGE: &[u8] = include_bytes!("../../tests/fixtures/k3/Накладная.k3");
     const CABINET: &[u8] = include_bytes!("../../tests/fixtures/k3/214.k3");
     const ROOM: &[u8] = include_bytes!("../../tests/fixtures/k3/1.k3");
+    const SMALL_74: &[u8] = include_bytes!("../../tests/fixtures/k3/1-74.k3");
+    const WARDROBE: &[u8] = include_bytes!("../../tests/fixtures/k3/80_7.k3");
 
     #[test]
-    fn a_file_from_another_version_is_refused_by_its_own_title() {
-        // The reader was measured on 7.6.1289. A project from another version frames its tree
-        // differently, so the refusal has to be the version the file states and not a byte offset:
-        // the fixtures all carry a title, and a file of a version this build does not know is read
-        // by nobody's guess.
-        let bytes = std::fs::read("/home/alx/Downloads/Telegram Desktop/72.k3");
-        let Ok(bytes) = bytes else {
-            // The sample lives on the owner's machine and not in the tree; the test still proves
-            // the sentence for a file whose title says another version.
-            return;
-        };
-        let sentence = match read(&bytes) {
-            Err(error) => error.to_string(),
-            Ok(project) => match project.plan() {
-                // The container and the pools of this file read; its tree does not, and a leaf that
-                // names a prototype the geometry does not hold is where another version shows.
-                Ok(_) => panic!("7.4 is not the layout this build reads"),
-                Err(error) => error.to_string(),
-            },
-        };
-        assert!(sentence.contains("7.4.2295"), "the refusal names the file's version: {sentence}");
-        assert!(sentence.contains("7.6"), "and the layout this build reads: {sentence}");
+    fn a_project_of_another_layout_is_refused_by_the_title_it_carries() {
+        // The title is the only place K3 states its own version, and that sentence is what a person
+        // holding the file can act on. Here the container is a real one of this build's shape —
+        // header, section table, box — whose section six holds no geometry at all, so the refusal
+        // comes from the pool and still carries the title.
+        let title = "K3-Mebel PKM Versiya 9.9.9999 1 yanvarya 2030g.";
+        let bytes = container(title, &[0u8; 96]);
+        let sentence = read(&bytes).expect_err("no geometry pool").to_string();
+        assert!(sentence.contains(title), "the refusal names the file's own title: {sentence}");
+        assert!(sentence.contains("mesh records"), "and says what it could not find: {sentence}");
+    }
+
+    /// A K3 container of this build's shape, made by hand around a given title and section six.
+    fn container(title: &str, six: &[u8]) -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend_from_slice(b"\xca3Scene");
+        out.push(0xff);
+        out.push(0x01);
+        // The title is stated with its terminator inside the length.
+        let mut title_bytes = title.as_bytes().to_vec();
+        title_bytes.push(0);
+        out.push(u8::try_from(title_bytes.len()).expect("a short title"));
+        out.extend_from_slice(&title_bytes);
+        // The one header record is the section table: sixteen unknown bytes, a service word, and
+        // the eight (offset, length) pairs.
+        let table_at = out.len();
+        out.push(4);
+        out.push(80);
+        let world_at = table_at + 2 + 80 + 1;
+        let six_at = world_at + 48;
+        let mut table = vec![0u8; 16];
+        table.extend_from_slice(&0u32.to_le_bytes());
+        for index in 0..8usize {
+            let (offset, length) = match index {
+                2 => (world_at, 48usize),
+                6 => (six_at, six.len()),
+                _ => (0, 0),
+            };
+            table.extend_from_slice(&u32::try_from(offset).expect("a short file").to_le_bytes());
+            table.extend_from_slice(&u32::try_from(length).expect("a short section").to_le_bytes());
+        }
+        out.extend_from_slice(&table);
+        out.push(0);
+        for value in [0.0f64, 0.0, 0.0, 100.0, 100.0, 100.0] {
+            out.extend_from_slice(&value.to_le_bytes());
+        }
+        out.extend_from_slice(six);
+        out
     }
 
     #[test]
@@ -255,6 +321,7 @@ mod tests {
             (HINGE, 7, 120, 727, 743),
             (CABINET, 31, 340, 2745, 2765),
             (ROOM, 192, 721, 1716, 1736),
+            (SMALL_74, 6, 79, 1048, 1049),
         ] {
             let project = read(bytes).expect("a K3 project");
             assert_eq!(project.blocks().len(), blocks);
@@ -342,7 +409,7 @@ mod tests {
         assert_eq!(cube.scene().roots.len(), 1, "the cube has one root");
         assert_eq!(
             cube.scene().counts(),
-            Counts { instances: 1, lines: 0, groups: 0, panels: 0, opaque: 0 },
+            Counts { instances: 1, solids: 0, lines: 0, groups: 0, panels: 0, opaque: 0 },
             "one placed prototype and nothing else"
         );
         let placed = cube.scene().instances()[0].clone();
@@ -354,10 +421,16 @@ mod tests {
         );
 
         let hinge = read(HINGE).expect("the hinge");
-        assert_eq!(hinge.scene().counts(), Counts { instances: 8, lines: 3, groups: 2, panels: 0, opaque: 0 });
+        assert_eq!(
+            hinge.scene().counts(),
+            Counts { instances: 8, solids: 0, lines: 3, groups: 2, panels: 0, opaque: 0 }
+        );
 
         let cabinet = read(CABINET).expect("the cabinet");
-        assert_eq!(cabinet.scene().counts(), Counts { instances: 55, lines: 32, groups: 63, panels: 7, opaque: 0 });
+        assert_eq!(
+            cabinet.scene().counts(),
+            Counts { instances: 55, solids: 0, lines: 32, groups: 63, panels: 7, opaque: 0 }
+        );
         assert_eq!(cabinet.scene().instances().len(), 55, "every leaf names one block");
 
         // A file that holds types this build does not model: the room is one node of type 16 and
@@ -368,7 +441,7 @@ mod tests {
         assert_eq!(room.scene().roots.len(), 8, "the room and seven products");
         assert_eq!(
             room.scene().counts(),
-            Counts { instances: 248, lines: 146, groups: 204, panels: 86, opaque: 50 },
+            Counts { instances: 248, solids: 0, lines: 146, groups: 204, panels: 86, opaque: 50 },
             "seven products of ten boards each, with their rails, guides and machining"
         );
         assert_eq!(room.scene().roots.len(), 8, "the room and seven products");
@@ -457,6 +530,143 @@ mod tests {
     }
 
     #[test]
+    fn an_8_0_project_names_its_chunks_and_its_elements_in_two_byte_text() {
+        // K26: the wardrobe is written by K3 8.0, which spells every string in UTF-16LE; the chunk
+        // layer reads it through the same scan as the 7.x files.
+        let container = container::Container::read(WARDROBE).expect("a container");
+        let scene = container.scene().expect("section six");
+        let chunks = container::chunks(scene);
+        assert!(container.title().contains("8.0.1093"), "the title is {}", container.title());
+        for name in ["$Material", "ElemName", "XUnit", "YUnit", "ZUnit", "ProtoParams", "FurnType"] {
+            assert!(chunks.iter().any(|chunk| chunk.name == name), "the file carries {name}");
+        }
+        let list = chunks.iter().find(|chunk| chunk.name == "ElemName").expect("the element list");
+        let payload = scene.get(list.payload..).expect("the payload starts inside the section");
+        let names: Vec<String> = container::values(payload)
+            .into_iter()
+            .filter_map(|value| match value {
+                container::Value::Text(text) => Some(crate::k3::text::first(text)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(chunks.len(), 70, "the wardrobe's named chunks");
+        assert_eq!(names.len(), 661, "the wardrobe's elements");
+        assert!(names.iter().any(|name| name == "Полотно панели"), "the list names a blank");
+    }
+
+    #[test]
+    fn an_8_0_project_reads_as_its_tree_and_its_panels() {
+        // K26: the wardrobe's pool, its tree and its conversion, through the same reader as the 7.x
+        // samples. Every number here is measured on the file; the two 8.0 files are the only ones
+        // whose strings are two bytes and whose tails state their own arrays.
+        let project = read(WARDROBE).expect("the wardrobe is a K3 project");
+        assert!(project.title().contains("8.0.1093"), "the title is {}", project.title());
+        assert_eq!(project.blocks().len(), 90, "the wardrobe's prototype blocks");
+        assert_eq!(project.meshes(), 451, "its mesh records");
+        assert_eq!(project.elements().len(), 662, "its element list");
+        assert_eq!(project.scene().roots.len(), 1, "one product and no room");
+        assert_eq!(
+            project.scene().counts(),
+            Counts { instances: 487, solids: 252, lines: 760, groups: 731, panels: 35, opaque: 25 }
+        );
+        let box_ = project.world_box();
+        for (measured, expected) in box_.iter().zip([-2.0, -3.0, 0.0, 1902.0, 606.0, 2202.0]) {
+            assert!((measured - expected).abs() < 0.01, "the file's own box is {box_:?}");
+        }
+        let plan = project.plan().expect("the wardrobe plans");
+        let panels: Vec<&Planned> =
+            plan.nodes().iter().filter(|node| matches!(node.kind, PlannedKind::Panel { .. })).collect();
+        assert_eq!(panels.len(), 35, "the wardrobe's boards");
+        assert_eq!(plan.skipped().solids, 252, "the parts drawn from a prototype's parameters");
+        assert_eq!(plan.skipped().unnamed, 1, "the one board the list states no name for");
+        assert_eq!(plan.skipped().bands, 0, "every strip names the edge it covers");
+        // A board keeps the name the element list states beside its blank, and the class the board's
+        // own position code gives it. The list is in the shop's stored order rather than the scene's,
+        // so a name is proved here and a size is proved from the board's own blank.
+        let mut names: Vec<&str> = panels.iter().filter_map(|node| node.name.as_deref()).collect();
+        names.sort_unstable();
+        assert_eq!(names.len(), 34, "every board but the one the list leaves unnamed");
+        for wanted in ["Цоколь", "Стенка накладная", "Полка жесткая", "Стойка правая", "Стойка левая", "Крышка"]
+        {
+            assert!(names.contains(&wanted), "the list names a {wanted}");
+        }
+        let overlay = panels
+            .iter()
+            .find(|node| {
+                matches!(&node.kind, PlannedKind::Panel { size, thickness, .. }
+                    if size.length().micrometres() == 2_116_000
+                        && size.width().micrometres() == 1_896_000
+                        && thickness.micrometres() == 4_000)
+            })
+            .expect("the 2116 by 1896 by 4 board");
+        assert_eq!(
+            overlay.class,
+            model::ClassCode::from_code(101_200),
+            "the board whose position code is 13 is a face-mounted wall"
+        );
+        let shelf = panels
+            .iter()
+            .find(|node| {
+                matches!(&node.kind, PlannedKind::Panel { size, .. }
+                    if size.length().micrometres() == 611_000 && size.width().micrometres() == 498_500)
+            })
+            .expect("a 611 by 498.5 shelf");
+        assert_eq!(shelf.class, model::ClassCode::from_code(101_100), "a shelf spans between uprights");
+    }
+
+    #[test]
+    fn one_path_reads_a_7_4_a_7_6_and_an_8_0_project() {
+        // The rule the whole file stands on: no reading is chosen by the version in the title. The
+        // pool, the records, the tree and the conversion are one path over three builds.
+        for (name, bytes, title) in
+            [("7.4", SMALL_74, "7.4.1659"), ("7.6", CABINET, "7.6.1289"), ("8.0", WARDROBE, "8.0.1093")]
+        {
+            let project = read(bytes).unwrap_or_else(|error| panic!("{name} reads: {error}"));
+            assert!(project.title().contains(title), "{name}: the title is {}", project.title());
+            assert!(!project.blocks().is_empty(), "{name}: a pool");
+            assert!(!project.scene().roots.is_empty(), "{name}: a tree");
+            let plan = project.plan().unwrap_or_else(|error| panic!("{name} plans: {error}"));
+            assert!(!plan.nodes().is_empty(), "{name}: something to create");
+        }
+    }
+
+    #[test]
+    fn the_8_0_kitchen_reads_its_tree_when_the_file_is_beside_the_checkout() {
+        // K27: the owner's kitchen is 28 MB and gitignored, so this test reads it where it lies —
+        // `local/k3/81_1.k3` — and says nothing on a machine without it. The numbers are the
+        // measurement a session made on that file: 743 blocks and 4 042 records, the wardrobe's
+        // grammar with a panel trailer this build frames by the length it states.
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../local/k3/81_1.k3");
+        let Ok(bytes) = std::fs::read(&path) else {
+            return;
+        };
+        let project = read(&bytes).expect("the kitchen's tree runs past the panel trailer");
+        assert!(project.title().contains("8.0.1093"), "the title is {}", project.title());
+        assert_eq!(project.blocks().len(), 743, "the kitchen's prototype blocks");
+        assert_eq!(project.meshes(), 4042, "its mesh records");
+        assert_eq!(project.elements().len(), 2_230, "its element list");
+        assert_eq!(project.scene().roots.len(), 47, "forty-seven roots, where the relaxed rule read false ones");
+        assert_eq!(
+            project.scene().counts(),
+            Counts { instances: 1_788, solids: 946, lines: 3_107, groups: 2_442, panels: 127, opaque: 51 }
+        );
+        let box_ = project.world_box();
+        for (measured, expected) in box_.iter().zip([-85.0, -50.0, -60.0, 3_050.0, 3_050.0, 2_530.0]) {
+            assert!((measured - expected).abs() < 0.01, "the file's own box is {box_:?}");
+        }
+        // The conversion: 127 boards, the element list naming 88 of them and leaving 39 unnamed, and
+        // the parts drawn from a prototype's parameters counted as solids. A face of the boards is a
+        // back with eight holes in a grid, which is the face the bridge had to learn to cut (K28).
+        let plan = project.plan().expect("the kitchen plans");
+        let panels: Vec<&Planned> =
+            plan.nodes().iter().filter(|node| matches!(node.kind, PlannedKind::Panel { .. })).collect();
+        assert_eq!(panels.len(), 127, "the kitchen's boards");
+        assert_eq!(panels.iter().filter(|node| node.name.is_some()).count(), 88, "the boards it names");
+        assert_eq!(plan.skipped().unnamed, 39, "the boards the list leaves unnamed");
+        assert_eq!(plan.skipped().solids, 946, "the parts drawn from parameters");
+    }
+
+    #[test]
     fn the_chunks_of_a_cabinet_are_named_and_hold_its_elements() {
         let container = container::Container::read(CABINET).expect("a container");
         let chunks = container::chunks(container.scene().expect("section 6"));
@@ -466,11 +676,12 @@ mod tests {
         }
         let elements = chunks.iter().find(|chunk| chunk.name == "ElemName").expect("the element list");
         let scene = container.scene().expect("section 6");
-        let payload = &scene[elements.payload..];
-        let names: Vec<&[u8]> = container::values(payload)
+        let offset = elements.payload;
+        let payload = scene.get(offset..).expect("the payload starts inside the section");
+        let names: Vec<String> = container::values(payload)
             .into_iter()
             .filter_map(|value| match value {
-                container::Value::Text(text) => Some(text),
+                container::Value::Text(text) => Some(crate::k3::text::first(text)),
                 _ => None,
             })
             .collect();

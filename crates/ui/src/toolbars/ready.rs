@@ -42,6 +42,8 @@ pub(super) fn ready(kind: ToolKind, tool: &ToolSpec, state: &Toolbars, context: 
         selected_drawing,
         selected_body,
         active,
+        line_selected,
+        lines_drawn,
         owns_view,
         snaps,
         shadows,
@@ -181,6 +183,29 @@ pub(super) fn ready(kind: ToolKind, tool: &ToolSpec, state: &Toolbars, context: 
                 hint: tool_hint(hint, tool.key()),
                 action: enabled.then_some(ToolAction::DrawPanelPoints { method }),
             }
+        }
+        ToolKind::Drilling => {
+            // A drilling crosses the panels of the piece that is open (ADR 0098, K10): without one
+            // there is nothing to drill, so the cell is off and names what is missing.
+            let hint = if product_open { Message::DrillingHint } else { Message::CreationNeedsProduct };
+            Ready {
+                enabled: product_open,
+                armed: is_armed(active, kind),
+                hint: tool_hint(hint.text(lang), tool.key()),
+                action: product_open.then_some(ToolAction::Drilling),
+            }
+        }
+        ToolKind::DrillingMachining { apply } => {
+            // K3's common-panel button acts on the lines the person picked and, with nothing selected,
+            // on the whole open product: a press with neither is a dead button, so the cell names what
+            // is missing instead of dispatching a command that walks an empty list (U131).
+            let enabled = if selected.is_some() { line_selected } else { lines_drawn };
+            let hint = if enabled {
+                tool_hint(tool.label.text(lang), None)
+            } else {
+                tool_hint(Message::DrillingNeedsLine.text(lang), None)
+            };
+            Ready { enabled, armed: false, hint, action: enabled.then_some(ToolAction::DrillingMachining { apply }) }
         }
         ToolKind::Fill => {
             // A niche belongs to the open product (ADR 0098) and a part needs a material to take its

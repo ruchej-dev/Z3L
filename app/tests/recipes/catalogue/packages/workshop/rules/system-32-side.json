@@ -1,4 +1,5 @@
-{ "version": 1,
+{
+  "version": 1,
   "id": "system-32-side",
   "rule": "side-panel-pattern",
   "label": "System 32 row on a side panel",
@@ -15,4 +16,5 @@
     { "keys": [18000], "result": { "pattern": { "pitch": 32000, "setback": 37000, "min_corner": 32000, "count": { "kind": "fit" } }, "min-wall": 4000, "engagement": 12000 } },
     { "keys": [20000], "result": { "pattern": { "pitch": 32000, "setback": 37000, "min_corner": 32000, "count": { "kind": "fit" } }, "min-wall": 4000, "engagement": 12000 } },
     { "keys": [22000], "result": { "pattern": { "pitch": 32000, "setback": 37000, "min_corner": 32000, "count": { "kind": "fit" } }, "min-wall": 4000, "engagement": 12000 } }
-  ] }
+  ]
+}

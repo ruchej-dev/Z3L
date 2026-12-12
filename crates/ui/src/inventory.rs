@@ -82,6 +82,10 @@ pub enum ActsOn {
     Camera,
     /// A light the document owns.
     Light,
+    /// A drilling segment.
+    Drilling,
+    /// A catalogue record placed as one node (O39).
+    Instance,
 }
 
 /// One capability: the id it is known by, and what every surface needs to draw and run it.
@@ -202,6 +206,11 @@ pub const TRANSFORM_OBJECT: &str = "view.transform.object";
 pub const TRANSFORM_ROTATE: &str = "view.transform.rotate";
 /// The id of the object turn, which stops where another body does.
 pub const TRANSFORM_OBJECT_ROTATE: &str = "view.transform.object-rotate";
+/// The id of the axes switch: which frame the free handles and rings answer in (U152).
+///
+/// One id for both values, because the key toggles one fact: the picker and the node menu list the
+/// values, and a value is not a capability of its own.
+pub const ORIENTATION: &str = "view.transform.orientation";
 
 /// Every interface action the shell runs from a key, with no command behind it.
 pub const ACTIONS: &[Action] = &[
@@ -214,14 +223,18 @@ pub const ACTIONS: &[Action] = &[
     Action { id: ASSISTANT_OPEN, words: Message::ShortcutAssistant },
     Action { id: PANELS_HIDE, words: Message::ShortcutHidePanels },
     Action { id: PANELS_COLLAPSE, words: Message::ShortcutCollapsePanels },
-    // The five gestures the viewport offers are one band and five keys (U113, X88). They write no
-    // document, so no command and no undo entry answers for them; the words are the band's own, so
-    // the cell, the menu entry and the Settings row print one spelling.
+    // The five gestures the viewport offers are one band and five keys (U113, X88), and the band is
+    // the bottom cluster's upper line (U153, ADR 0281). They write no document, so no command and no
+    // undo entry answers for them; the words are the band's own, so the cell's hover, the menu entry
+    // and the Settings row print one spelling.
     Action { id: TRANSFORM_SELECT, words: Message::Select },
     Action { id: TRANSFORM_MOVE, words: Message::Move },
     Action { id: TRANSFORM_OBJECT, words: Message::Object },
     Action { id: TRANSFORM_ROTATE, words: Message::Rotate },
     Action { id: TRANSFORM_OBJECT_ROTATE, words: Message::ObjectRotate },
+    // The axes switch is the same kind of fact: view state with no command, no undo entry and no
+    // document (U152, ADR 0280).
+    Action { id: ORIENTATION, words: Message::Axes },
 ];
 
 /// Every key the interface binds, in the order the Settings page lists them.
@@ -245,12 +258,16 @@ pub const KEYS: &[Binding] = &[
     // The band's five keys: `Q`, `W` and `E`, each free tool beside its measured pair on the shifted
     // letter, on the letters the sketch, the view and the niche do not hold (U113, X88). The object
     // move and the object turn are the shifted pairs of the free ones because they are the same
-    // decision made by the document's rules (ADR 0147).
+    // decision made by the document's rules (ADR 0147). The key is what the cell prints, so the bar
+    // teaches the pair a person needs (U153).
     Binding { id: TRANSFORM_SELECT, key: egui::Key::Q, chord: Chord::Plain, label: "Q" },
     Binding { id: TRANSFORM_MOVE, key: egui::Key::W, chord: Chord::Plain, label: "W" },
     Binding { id: TRANSFORM_OBJECT, key: egui::Key::W, chord: Chord::Shift, label: "Shift+W" },
     Binding { id: TRANSFORM_ROTATE, key: egui::Key::E, chord: Chord::Plain, label: "E" },
     Binding { id: TRANSFORM_OBJECT_ROTATE, key: egui::Key::E, chord: Chord::Shift, label: "Shift+E" },
+    // The axes switch sits on the shifted letter of the band's leftmost key, so the two decisions a
+    // hand makes while transforming — which gesture, and in which frame — are one reach apart (U152).
+    Binding { id: ORIENTATION, key: egui::Key::Q, chord: Chord::Shift, label: "Shift+Q" },
     Binding { id: "node.delete", key: egui::Key::Delete, chord: Chord::Plain, label: "Delete" },
     Binding { id: "view.projection.toggle", key: egui::Key::O, chord: Chord::Plain, label: "O" },
     Binding { id: "view.projection.frame-all", key: egui::Key::F, chord: Chord::Plain, label: "F" },
@@ -334,6 +351,10 @@ pub enum NodeKind {
     Container,
     Camera,
     Light,
+    /// A drilling segment.
+    Drilling,
+    /// A catalogue record placed as one node: the record's contents and the placement's switch.
+    Instance,
     /// No node under the pointer.
     Empty,
 }
@@ -373,6 +394,8 @@ impl Row {
             Applies::Context(ActsOn::Object) => kind == NodeKind::Object,
             Applies::Context(ActsOn::Camera) => kind == NodeKind::Camera,
             Applies::Context(ActsOn::Light) => kind == NodeKind::Light,
+            Applies::Context(ActsOn::Drilling) => kind == NodeKind::Drilling,
+            Applies::Context(ActsOn::Instance) => kind == NodeKind::Instance,
         }
     }
 
@@ -501,6 +524,13 @@ pub const ROWS: &[Row] = &[
         icon: None,
     },
     Row {
+        id: "panel.thickness.set",
+        label: Message::CmdSetPanelThickness,
+        places: &[Place::Card],
+        applies: Applies::Context(ActsOn::Panel),
+        icon: None,
+    },
+    Row {
         id: "panel.edge_banding.set",
         label: Message::CmdSetEdgeBanding,
         places: &[Place::Card],
@@ -619,6 +649,62 @@ pub const ROWS: &[Row] = &[
         label: Message::CmdMoveMachining,
         places: &[Place::Card],
         applies: Applies::Context(ActsOn::Panel),
+        icon: None,
+    },
+    // A drilling segment is authored the way K3 authors one: a click at the mouth and a click along
+    // the axis (K10, ADR 0272). The cell arms the gesture, the tool card holds its two bores, and the
+    // command keeps the API door open for the assistant and the command line.
+    Row {
+        id: "drilling.create",
+        label: Message::CmdCreateDrilling,
+        places: &[Place::Ribbon, Place::ToolCard],
+        applies: Applies::Always,
+        icon: Some(crate::icons::scene::DRILL),
+    },
+    // The segment's own card edits its numbers: the same rows the tool card draws, committed as one
+    // replacement of the bores that leaves the drawn axis where it is.
+    Row {
+        id: "drilling.replace",
+        label: Message::CmdReplaceDrilling,
+        places: &[Place::Card],
+        applies: Applies::Context(ActsOn::Drilling),
+        icon: None,
+    },
+    // K3's two buttons of the common panel: «Сверлить» applies the machining of the lines a person
+    // selected — or of the whole open piece when nothing is selected — and «Удалить сверловку» takes
+    // it away and leaves every line standing (U131). They sit in the ribbon's machining group beside
+    // the drill that authors a line. The apply borrows the drill's own drawing because it is the same
+    // act; the remove carries a struck one, so the pair reads as a switch (ADR 0274).
+    Row {
+        id: "drilling.apply",
+        label: Message::CmdApplyDrilling,
+        places: &[Place::Ribbon],
+        applies: Applies::Always,
+        icon: Some(crate::icons::scene::DRILL),
+    },
+    Row {
+        id: "drilling.remove",
+        label: Message::CmdRemoveDrilling,
+        places: &[Place::Ribbon],
+        applies: Applies::Always,
+        icon: Some(crate::icons::scene::DRILL_OFF),
+    },
+    // The factory's blank on the same card: one click writes the preset's numbers, its through flags
+    // and the label it came from, as one undo entry (O38).
+    Row {
+        id: "drilling.blank.apply",
+        label: Message::CmdApplyBlank,
+        places: &[Place::Card],
+        applies: Applies::Context(ActsOn::Drilling),
+        icon: None,
+    },
+    // An instance's model lines drill or stand still by this placement's own switch; the record
+    // and the model are untouched (O39).
+    Row {
+        id: "instance.drill.set",
+        label: Message::CmdSetInstanceDrill,
+        places: &[Place::Card],
+        applies: Applies::Context(ActsOn::Instance),
         icon: None,
     },
     Row {
@@ -889,6 +975,15 @@ pub const ROWS: &[Row] = &[
         applies: Applies::Always,
         icon: None,
     },
+    // A constructive body read from a file's own history has the same one home as the mesh beside it:
+    // the import is the shell's, and no surface builds a step the file already froze.
+    Row {
+        id: "object.constructive.create",
+        label: Message::CmdCreateConstructive,
+        places: &[Place::Api],
+        applies: Applies::Always,
+        icon: None,
+    },
     Row {
         id: "mesh.vertices.move",
         label: Message::CmdMoveVertices,
@@ -1078,13 +1173,20 @@ mod tests {
     }
 
     #[test]
-    fn an_icon_belongs_to_one_row() {
-        let mut icons = BTreeMap::new();
+    fn one_drawing_is_shared_only_by_the_pair_this_test_names() {
+        // ADR 0117: one icon file shared by two related actions is reported for review, not refused.
+        // The tree has one such pair — the drill — because the cell that authors a line and the
+        // button that applies the machining of authored lines are the same act (U131). A second
+        // sharing is a new decision, and this test is where it is declared.
+        let mut icons: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
         for row in ROWS {
             if let Some(icon) = row.icon {
-                assert!(icons.insert(icon.uri(), row.id).is_none(), "one drawing names two commands");
+                icons.entry(icon.uri()).or_default().push(row.id);
             }
         }
+        let shared: BTreeMap<&str, Vec<&str>> = icons.into_iter().filter(|(_, rows)| rows.len() > 1).collect();
+        let expected = BTreeMap::from([("bytes://icons/scene/drill.svg", vec!["drilling.create", "drilling.apply"])]);
+        assert_eq!(shared, expected, "a drawing shared by commands the review has not named");
     }
 
     #[test]

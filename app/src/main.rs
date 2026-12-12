@@ -33,6 +33,9 @@ mod cli;
 mod contour_gizmo;
 mod document;
 mod draw_gizmo;
+mod drill_copy;
+mod drilling_gizmo;
+mod drilling_paint;
 mod extrude_gizmo;
 mod file_menu;
 /// The system file manager: *Open* and *Save as* ask the operating system for a path (X91).
@@ -92,7 +95,7 @@ use scene::SceneColors;
 use ui::product_card::ProductCard;
 use ui::settings::{Settings, SettingsSection};
 use ui::ui_scale;
-use ui::{Palette, TransformMode, icons, theme};
+use ui::{Orientation, Palette, TransformMode, icons, theme};
 
 use crate::chat::ChatAction;
 use crate::document::{DeleteRequest, Document, SnapChoice, delete_request};
@@ -110,8 +113,8 @@ pub(crate) const APP_ID: &str = "z3l";
 use crate::settings_store::{SettingsStore, StandardsStore};
 use crate::shortcuts::{take_assistant_key, take_shortcuts};
 use crate::side_panels::{
-    ANIMATION_SECONDS, Chrome, EXPANDED_WIDTH, PanelEvent, PanelHead, PanelRects, PanelSide, PanelSlot, Panels,
-    STRIP_WIDTH, panel_top, scroll_body, show as show_panel,
+    ANIMATION_SECONDS, Chrome, PanelEvent, PanelHead, PanelRects, PanelSide, PanelSlot, Panels, STRIP_WIDTH, panel_top,
+    scroll_body, scroll_wide_body, show as show_panel,
 };
 use crate::strip::strip_rect;
 use crate::tabs::{CloseOutcome, TabId, Tabs};
@@ -182,6 +185,13 @@ pub(crate) struct Shell {
     pub(crate) cluster: ViewCluster,
     /// Which transform gesture the viewport offers. Starts at [`TransformMode::Select`].
     pub(crate) mode: TransformMode,
+    /// Which axes the free handles and rings answer in (U152).
+    ///
+    /// The mode and this are the two decisions a hand makes while transforming, so they live beside
+    /// each other: the mode says what the gesture does and this says which frame it does it in. The
+    /// workspace remembers it between runs (`Settings::gizmo`), and the two object tools keep the
+    /// world's frame whatever it says (ADR 0280).
+    pub(crate) orientation: Orientation,
     /// The pointer in viewport points from the previous frame, so a border hover can show its resize
     /// cursor and the wheel can tell whether it is over the active view.
     pub(crate) pointer_position: Option<egui::Pos2>,
@@ -222,6 +232,7 @@ impl Default for Shell {
             panels: Panels::default(),
             cluster: ViewCluster::default(),
             mode: TransformMode::Select,
+            orientation: Orientation::Global,
             pointer_position: None,
             ribbon_rect: None,
             list_rect: None,
@@ -431,7 +442,7 @@ impl App {
         let materials_watch = materials_watch::Watch::start(store, materials.revision);
         let session = empty_session_with(start.catalogue)?
             .with_materials(materials.library)
-            .with_profile(standards.standards.profile);
+            .with_profile(standards.standards.profile.clone());
         let watching = Watching { catalogue: catalogue_watch, materials: materials_watch };
         let mut app = Self::build(ctx, render_state, settings_store, loaded, standards, session, watching)?;
         app.apply_channel(ctx);
@@ -483,7 +494,7 @@ impl App {
         // shell to read, and never touches the developer's own (O2).
         let standards_store = StandardsStore::beside(&settings_store);
         let standards = standards_store.load();
-        let session = session.with_profile(standards.standards.profile);
+        let session = session.with_profile(standards.standards.profile.clone());
         // A test drives the same worker the window drives, over the folder beside its own settings
         // file. The stamp is taken now, so the folder the test wrote before it built the shell is
         // the state the shell starts from and only a later write is a reload (O5).
@@ -521,6 +532,9 @@ impl App {
         let shell = Shell {
             panels: Panels::from_settings(&settings.panels),
             colors: theme::scene_colors(ctx.theme()),
+            // The axes switch is the workspace's habit: a shop that works on turned bodies opens
+            // with the piece's own axes (U152).
+            orientation: settings.gizmo.orientation,
             ..Shell::default()
         };
         let document = Document::new(
@@ -875,6 +889,10 @@ impl App {
             // A K3 project is an import too: it lands as an edit of this document in one undo entry,
             // so the person can take it back, and saving as a scene is what keeps it.
             PickMode::Project => FileAction::ImportProject(path),
+            // A Basis document is the third container of the same kind: a product, a fitting or a
+            // fragment, imported as an edit of this document in one undo entry. Which of the three
+            // it is comes from what the file holds, so one row and one path serve them all.
+            PickMode::Basis => FileAction::ImportBasis(path),
             // The dialog filters by the scene extension but does not append it, so a name typed
             // without one becomes a file the next *Open* can see.
             PickMode::Save => FileAction::Save(scene_file(path)),
@@ -923,9 +941,6 @@ impl App {
                 self.tabs.active_mut().set_ribbon_open(open);
                 self.sync_ribbon_fold();
             }
-            // A gesture is the window's view state: the band arms it for every tab and no document
-            // is written (ADR 0113, U115).
-            HeaderAction::SetMode(mode) => self.shell.mode = mode,
             HeaderAction::NewTab => {
                 if let Err(error) = self.new_tab() {
                     self.failed(error);
@@ -952,6 +967,7 @@ impl App {
             | FileAction::Pick(_)
             | FileAction::Import(_)
             | FileAction::ImportProject(_)
+            | FileAction::ImportBasis(_)
             | FileAction::Close
             | FileAction::Quit => None,
         };
@@ -962,7 +978,11 @@ impl App {
             // The import is an edit of the scene in front, so it is the active tab's and one undo
             // entry; a file the reader refuses is a sentence in the status bar.
             FileAction::Import(path) => self.tabs.active_mut().import_model(&path).map(|_| ()),
-            FileAction::ImportProject(path) => self.tabs.active_mut().import_project(&path).map(|_| ()),
+            // The reading and the plan happen now; the nodes land a batch a frame, so the window
+            // keeps drawing and the status bar counts them (K12).
+            FileAction::ImportProject(path) | FileAction::ImportBasis(path) => {
+                self.tabs.active_mut().start_import(&path)
+            }
             // The file manager is asked, not waited for: the window keeps drawing and the answer
             // lands at the next frame boundary (ADR 0182).
             FileAction::Pick(order) => match self.picker.start(ctx, order) {
@@ -1023,7 +1043,7 @@ impl App {
         let library = self.tabs.active().session.materials_shared();
         let session = empty_session_with(self.tabs.active().session.catalogue_shared())?
             .with_materials(library)
-            .with_profile(self.standards.profile);
+            .with_profile(self.standards.profile.clone());
         let settings = &self.settings;
         let shell = &self.shell;
         let pictures = self.settings_store.materials();
@@ -1148,7 +1168,7 @@ impl App {
                 self.render_state.as_ref(),
                 &self.settings,
                 &self.shell,
-                plan_mode(session.with_materials(library).with_profile(self.standards.profile)),
+                plan_mode(session.with_materials(library).with_profile(self.standards.profile.clone())),
                 PreservedSections::new(),
                 pictures,
                 self.settings_store.parts(),
@@ -1487,6 +1507,20 @@ impl App {
         }
     }
 
+    /// Remembers the frame the free handles answer in, when the frame changed this frame.
+    ///
+    /// The value is the window's view state (ADR 0113) and the memory is the workspace's: a shop that
+    /// works on turned bodies opens with the piece's own axes (U152). It is written here rather than
+    /// by the surface that changed it because three surfaces change it — the key, the cluster's
+    /// picker and the node menu — and one of them is a tab that cannot reach the settings file.
+    fn sync_orientation(&mut self) {
+        if self.settings.gizmo.orientation == self.shell.orientation {
+            return;
+        }
+        self.settings.gizmo.orientation = self.shell.orientation;
+        self.persist_settings();
+    }
+
     /// Writes the workspace settings and reports a failure in the status bar.
     ///
     /// The write is cheap and rare — a settings close, an opened or saved scene — so it happens at
@@ -1590,11 +1624,14 @@ impl App {
         let Self { shell, tabs, settings, .. } = self;
         let head = PanelHead { title: text::Message::PanelScene, icon: icons::scene::ASSEMBLY };
         let slot = PanelSlot { side: PanelSide::Left, id: "scene_tree", rect, state: shell.panels.scene, head };
+        // The list scrolls sideways, so it names the list it scrolls: another root, another tab or
+        // another unfolding is another offset, and the tree opens at its leftmost level (U157).
+        let list = (tabs.active_id(), tabs.active().session.project().root().id(), shell.panels.tree_openings());
         match show_panel(ctx, slot, settings.appearance.panel_opacity, |ui| {
-            scroll_body(ui, |ui| tabs.active_mut().show_scene_tree(ui));
+            scroll_wide_body(ui, list, |ui| tabs.active_mut().show_scene_tree(ui, shell.orientation));
         }) {
-            PanelEvent::Fold => shell.panels.scene.expanded = false,
-            PanelEvent::Restore => shell.panels.scene.expanded = true,
+            PanelEvent::Fold => shell.panels.fold_scene(),
+            PanelEvent::Restore => shell.panels.unfold_scene(),
             PanelEvent::None => {}
         }
     }
@@ -1605,7 +1642,7 @@ impl App {
         let head = PanelHead { title: text::Message::PanelInspector, icon: icons::actions::SETTINGS };
         let slot = PanelSlot { side: PanelSide::Right, id: "panel_card", rect, state: shell.panels.inspector, head };
         // The inspector's rows (the name field and its button, the property rows) are wider than a
-        // 226 pt panel, so the body scrolls sideways instead of widening the panel (U73).
+        // panel, so the body scrolls sideways instead of widening the panel (U73).
         match show_panel(ctx, slot, settings.appearance.panel_opacity, |ui| {
             scroll_body(ui, |ui| tabs.active_mut().show_card(ui));
         }) {
@@ -1616,11 +1653,18 @@ impl App {
     }
 
     fn workspace(&mut self, ui: &mut egui::Ui, chrome: &Chrome) {
+        // The display popover carries the workspace's two step numbers, and a scrub moves one on every
+        // frame of its drag: the value applies at once and the file takes it when the popover closes,
+        // the way the Settings window writes on its own close (U156).
+        let popover = self.shell.cluster.settings_open;
         egui::CentralPanel::default().show(ui, |ui| {
             let Self { tabs, shell, settings, .. } = self;
             let opacity = settings.appearance.panel_opacity;
             tabs.active_mut().viewport(ui, shell, settings, chrome, opacity);
         });
+        if popover && !self.shell.cluster.settings_open {
+            self.persist_settings();
+        }
     }
 
     /// Draws the command palette and runs the one command it returned.
@@ -1909,7 +1953,7 @@ impl App {
         let animated_band =
             ctx.animate_value_with_time(egui::Id::unique("ribbon_band_height"), band_height, ANIMATION_SECONDS);
         let width = |id: &str, state: ui::settings::PanelState| {
-            let target = if state.expanded { EXPANDED_WIDTH } else { STRIP_WIDTH };
+            let target = if state.expanded { self.settings.panels.width as f32 } else { STRIP_WIDTH };
             ctx.animate_value_with_time(egui::Id::unique((id, "panel_width")), target, ANIMATION_SECONDS)
         };
         let top = viewport.top() + panel_top(animated_band);
@@ -1941,6 +1985,11 @@ impl App {
         if let Some(mode) = self.tabs.active_mut().take_mode_request() {
             self.shell.mode = mode;
         }
+        // The node menu's axes rows are window state too, for the same reason (U152).
+        if let Some(orientation) = self.tabs.active_mut().take_orientation_request() {
+            self.shell.orientation = orientation;
+        }
+        self.sync_orientation();
         chrome
     }
 
@@ -1954,6 +2003,15 @@ impl App {
         // An agent's call is answered here, between frames, before anything this frame derives: a
         // command lands in the active document and the scene is built from what it left (ADR 0187).
         self.serve_channel(ui.ctx());
+        // An import in flight creates one batch here, at the frame boundary, before anything this
+        // frame derives: the count in the status bar is the batch's, not a guess (K12).
+        if self.tabs.active_mut().import_running() {
+            let stepped = self.tabs.active_mut().import_step();
+            if let Err(error) = stepped {
+                self.failed(error);
+            }
+            ui.ctx().request_repaint();
+        }
         // A chat turn takes the same boundary: one answer per frame, so the person's stop lands
         // between two calls and the scene this frame draws is what the agent left (ADR 0187).
         let lang = ui::language(ui.ctx());
@@ -2070,6 +2128,11 @@ impl App {
             if let Some(mode) = shortcuts.mode {
                 self.shell.mode = mode;
             }
+            // The axes switch is the same kind of value: one press toggles the frame the free
+            // handles follow, and `sync_orientation` writes it to the workspace (U152, ADR 0280).
+            if shortcuts.orientation {
+                self.shell.orientation = self.shell.orientation.toggled();
+            }
         }
 
         let header_state = {
@@ -2090,7 +2153,6 @@ impl App {
                 ribbon_open: self.tabs.active().ribbon_open(),
                 panels_hidden: !self.shell.panels.any_visible(),
                 panels_collapsed: self.shell.panels.all_collapsed(),
-                mode: self.shell.mode,
                 render_open: self.render_open,
                 assistant_open: self.assistant_open,
             }

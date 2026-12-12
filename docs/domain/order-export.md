@@ -175,7 +175,10 @@ makes a per-cabinet report a `GROUP BY`; zero outside every product), `class`, `
 banding and the panel's end trims), `area_mm2` (the core region, which is what is cut from the sheet), `grain` (`none`,
 `length`, `width`), `nesting` (`member` or `never`, from the class; empty when the class says
 nothing), `banding_total_um`, `price_minor` (the part's share of one sheet's price, rounded to the
-nearest minor unit; zero when the material has no price). Version 1 writes `grain = none` because the
+nearest minor unit; zero when the material has no price), `material` (the board's name as a person
+reads it: the catalogue record's own name, the name the maker typed when the board was authored by
+thickness, or `Plain <n> mm board` when it has neither — the field that says why a part with an
+empty `material_id` is **unpriced** rather than free). Version 1 writes `grain = none` because the
 document does not store a grain direction yet; the column is present so a later document can fill it
 without a new table.
 

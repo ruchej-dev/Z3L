@@ -5,9 +5,7 @@
 //! here writes is therefore only what this document owns: the reference, the placement, and the box
 //! a resolve measured, which is the fallback a scene without its directory still draws.
 
-use crate::tree::{
-    assign_new_container_ids, count_container_nodes, find_container_mut, find_node_mut, remap_references,
-};
+use crate::tree::{assign_new_container_ids, count_container_nodes, remap_references};
 use crate::*;
 
 impl Project {
@@ -30,10 +28,9 @@ impl Project {
         let next_revision = self.next_revision()?;
         let id = self.allocate_id()?;
         let instance = Instance::new(id, name, item, placement, bounds);
-        let Some((_depth, children)) = find_container_mut(&mut self.root, parent, 1) else {
+        if self.attach(parent, None, Node::Instance(instance)).is_none() {
             return Err(ProjectError::ContainerNotFound { id: parent });
-        };
-        children.push(Node::Instance(instance));
+        }
         self.revision = next_revision;
         Ok(id)
     }
@@ -48,13 +45,33 @@ impl Project {
             return Err(ProjectError::NodeNotFound { id });
         }
         let next_revision = self.next_revision()?;
-        let Some(node) = find_node_mut(&mut self.root, id) else {
+        let Some(node) = self.node_mut(id) else {
             return Err(ProjectError::NodeNotFound { id });
         };
         let Some(instance) = node.as_instance_mut() else {
             return Err(ProjectError::NodeNotFound { id });
         };
         instance.set_last_known_bounds(bounds);
+        self.revision = next_revision;
+        Ok(next_revision)
+    }
+
+    /// Sets whether the model's lines of drilling drill the panels they cross, in one revision.
+    ///
+    /// The switch is the placement's own decision and not the package's (O39): the line stays in the
+    /// model, and this node stops deriving the drillings it would cause.
+    pub fn set_instance_drill(&mut self, id: Id, drill: bool) -> Result<Revision, ProjectError> {
+        if self.instance(id).is_none() {
+            return Err(ProjectError::NotAnInstance { id });
+        }
+        let next_revision = self.next_revision()?;
+        let Some(node) = self.node_mut(id) else {
+            return Err(ProjectError::NodeNotFound { id });
+        };
+        let Some(instance) = node.as_instance_mut() else {
+            return Err(ProjectError::NotAnInstance { id });
+        };
+        instance.set_drill(drill);
         self.revision = next_revision;
         Ok(next_revision)
     }
@@ -77,8 +94,6 @@ impl Project {
         };
         let instance = instance.clone();
         let next_revision = self.next_revision()?;
-        let parent_id = self.parent_of(id).ok_or(ProjectError::NodeNotFound { id })?;
-
         let mut root = contents.root().clone();
         let count = count_container_nodes(&root);
         let ids = self.allocate_ids(count)?;
@@ -97,13 +112,11 @@ impl Project {
         properties.remap_references(&map);
         *group.properties_mut() = properties;
 
-        let Some((_depth, children)) = find_container_mut(&mut self.root, parent_id, 1) else {
-            return Err(ProjectError::ContainerNotFound { id: parent_id });
-        };
-        let Some(slot) = children.iter_mut().find(|child| child.id() == id) else {
+        // The instance keeps its id and its place, and everything the part document brought hangs
+        // inside it now, so the index learns the new interior in one step.
+        if !self.replace_contents(id, Node::Container(group)) {
             return Err(ProjectError::NodeNotFound { id });
-        };
-        *slot = Node::Container(group);
+        }
         self.revision = next_revision;
         Ok(next_revision)
     }

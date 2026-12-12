@@ -2,7 +2,6 @@
 
 use super::product_cmds::validate_class_change;
 use crate::properties::validate_property_value;
-use crate::tree::find_node_mut;
 use crate::*;
 
 impl Project {
@@ -38,7 +37,7 @@ impl Project {
         }
         let next_revision = self.next_revision()?;
         for change in changes {
-            let Some(node) = find_node_mut(&mut self.root, change.node) else {
+            let Some(node) = self.node_mut(change.node) else {
                 return Err(ProjectError::NodeNotFound { id: change.node });
             };
             match node {
@@ -48,6 +47,7 @@ impl Project {
                 Node::Camera(camera) => camera.set_property(&change.key, change.value.clone())?,
                 Node::Light(light) => light.set_property(&change.key, change.value.clone())?,
                 Node::Instance(instance) => instance.set_property(&change.key, change.value.clone())?,
+                Node::Drilling(drilling) => drilling.set_property(&change.key, change.value.clone())?,
             }
         }
         self.revision = next_revision;
@@ -63,7 +63,7 @@ impl Project {
             validate_class_change(self, id, ClassCode::UNCLASSIFIED)?;
         }
         let next_revision = self.next_revision()?;
-        let Some(node) = find_node_mut(&mut self.root, id) else {
+        let Some(node) = self.node_mut(id) else {
             return Err(ProjectError::NodeNotFound { id });
         };
         let removed = match node {
@@ -73,6 +73,7 @@ impl Project {
             Node::Camera(camera) => camera.clear_property(key),
             Node::Light(light) => light.clear_property(key),
             Node::Instance(instance) => instance.clear_property(key),
+            Node::Drilling(drilling) => drilling.clear_property(key),
         };
         if !removed {
             return Err(ProjectError::PropertyNotFound { node: id, key: key.to_owned() });

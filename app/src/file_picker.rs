@@ -41,6 +41,11 @@ pub(crate) enum PickMode {
     Model,
     /// Read a K3-Mebel project: a whole furniture project, imported into the open document.
     Project,
+    /// Read a Basis-Mebelshchik document: a product, a fitting or a fragment, imported the same way.
+    ///
+    /// Its three extensions are one pick because the program writes its three document kinds in one
+    /// container: the reader tells them apart by what the file holds and never by the name on disk.
+    Basis,
 }
 
 /// The order one gesture gives the system file manager.
@@ -71,6 +76,7 @@ impl Order {
             PickMode::Picture => Message::ChoosePictureTitle,
             PickMode::Model => Message::ImportModelTitle,
             PickMode::Project => Message::ImportProjectTitle,
+            PickMode::Basis => Message::ImportBasisTitle,
         }
         .text(self.lang)
     }
@@ -82,6 +88,7 @@ impl Order {
             PickMode::Image | PickMode::Picture => Message::ImageFiles,
             PickMode::Model => Message::ModelFiles,
             PickMode::Project => Message::ProjectFiles,
+            PickMode::Basis => Message::BasisFiles,
             PickMode::Open | PickMode::Save => Message::SceneFiles,
         }
         .text(self.lang)
@@ -97,6 +104,7 @@ impl Order {
             PickMode::Image | PickMode::Picture => &[IMAGE_EXTENSION],
             PickMode::Model => import::EXTENSIONS,
             PickMode::Project => import::k3::EXTENSIONS,
+            PickMode::Basis => import::basis::EXTENSIONS,
             PickMode::Open | PickMode::Save => &[EXTENSION],
         }
     }
@@ -251,9 +259,12 @@ fn ask(order: &Order) -> Option<PathBuf> {
         dialog = dialog.set_file_name(name);
     }
     let picked = match order.mode {
-        PickMode::Open | PickMode::Prices | PickMode::Picture | PickMode::Model | PickMode::Project => {
-            pollster::block_on(dialog.pick_file())
-        }
+        PickMode::Open
+        | PickMode::Prices
+        | PickMode::Picture
+        | PickMode::Model
+        | PickMode::Project
+        | PickMode::Basis => pollster::block_on(dialog.pick_file()),
         PickMode::Save | PickMode::Image => pollster::block_on(dialog.save_file()),
     };
     picked.map(|handle| handle.path().to_owned())

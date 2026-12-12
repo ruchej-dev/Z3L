@@ -19,7 +19,8 @@ ends**, with 0.5 or 1 mm edge — whichever the workshop stocks.
 | `wardrobe-800x460x2200.jsonl` | the recipe: 38 commands, one per line, one batch and one undo entry, each creating line named so a later line can refer to what it made |
 | `wardrobe-start.z3l` | the scene it starts from: an empty document with the product frame (id 2) already made |
 | `empty-scene.z3l` | the document `wardrobe-start.z3l` was made from, kept so the frame can be re-made |
-| `catalogue/` | the workshop rows the recipe names: an 18 mm board, a 4 mm back sheet, a 1 mm edge, and a fastener with the layout rule it is laid by (O35) |
+| `catalogue/` | the workshop directory a test — and a person — points the program at: one package `workshop` with the vocabulary, twenty records, four part documents and the System 32 rule (O35, O38, O39) |
+| `standards.json` | the same workshop's numbers, with the factory's two blanks — «Наколка» and «Конфирмат 7x50» — so the drilling card has presets to apply (O38) |
 
 **A line names what it makes.** Every creating line carries `"as": "<name>"`, and a line that needs
 that id writes `{"$ref": "<name>"}` in its place: `panel.edge_banding.set` bands the panel its own
@@ -39,6 +40,59 @@ XDG_CONFIG_HOME=/tmp/verify target/debug/z3l query /tmp/wardrobe.z3l parts
 `--dry-run` plans all 38 steps and writes nothing. The catalogue is a fixture because the ids in a
 recipe name records of one package: `1-2` is the board, `1-3` the back and `1-103` the edge here,
 and the machine's own workshop package names other rows with the same numbers.
+
+## The nomenclature base
+
+`catalogue/` is a whole workshop, not only the rows the wardrobe names: one package, `workshop`, with
+the vocabulary (`registry.json`), twenty records, four models and one rule. It is the fixture the MCP
+scenarios copy, and it is what a person copies into the settings folder to try the editor against a
+stocked workshop:
+
+```sh
+mkdir -p /tmp/workshop/z3l
+cp -r app/tests/recipes/catalogue /tmp/workshop/z3l/nomenclature
+cp app/tests/recipes/standards.json /tmp/workshop/z3l/standards.json
+XDG_CONFIG_HOME=/tmp/workshop target/debug/z3l             # the editor, on this workshop
+XDG_CONFIG_HOME=/tmp/workshop target/debug/z3l catalogue   # or the catalogue window alone
+```
+
+Use a scratch `XDG_CONFIG_HOME` and never your own: the editor reads that folder as its workspace,
+so copying into `~/.config/z3l` replaces the workshop you work in.
+
+| id | record | kind |
+|---|---|---|
+| `1-2`, `1-4`, `1-5`, `1-6` | chipboard 18 white, 16 white, 10 white, 18 oak | chipboard |
+| `1-3` | HDF back sheet 4 mm | fibreboard |
+| `1-101`, `1-103` | ABS edge 2 mm oak, 1 mm white | edge-banding |
+| `1-201`, `1-202` | 4 mm kerf blade, 6 mm straight bit | saw-blade, router-bit |
+| `1-205`, `1-206`, `1-207` | Ø5, Ø7 and Ø8 twist drills at 118° | drill |
+| `1-301` | adjustable leg 60 x 60 x 50 | component |
+| `1-302` | dowel 8 x 30, **no model** | fastener |
+| `1-303` | confirmat 7 x 50, model drills Ø7 through | fastener |
+| `1-304` | hinge 35, model drills Ø35 x 13 | component |
+| `1-305`, `1-306` | runner 450, handle 128 | component |
+| `1-401` | chrome hanging pipe 25 | bar |
+| `1-501` | hanging rail assembly | assembly |
+
+The four models under `packages/workshop/parts/` are drawn simply, as the recipe draws its legs: a
+cylinder for the confirmat, boxes for the hinge, the runner and the handle. A model's line of
+drilling runs along its local `-Z`, so a placement whose `+Z` is the face normal drills into the
+board it hangs on; the confirmat and the hinge carry one, the runner and the handle do not, and the
+dowel has no model at all — a record with no model drills nothing (O39, ADR 0272). `standards.json`
+names the two drills as the blanks a factory drills by: «Наколка» is Ø7 through, «Конфирмат 7x50»
+is Ø7 blind 12 into the near board and Ø5 blind 10 into the far one (O38).
+
+The package is generated, because a part document is a scene container and a record names the hash of
+its bytes:
+
+```sh
+cargo test -p app --test make_catalogue -- --ignored
+```
+
+`app/tests/make_catalogue.rs` writes `directory.json`, the manifest, the registry, the rule, the four
+part documents and every record, then reads the base back through the reader the program uses. Two
+tests that do run with `cargo test` guard the checked-in copy: the base reads with its twenty records
+and four parts linked to their exact bytes, and `standards.json` is one this build accepts.
 
 ## The numbers
 

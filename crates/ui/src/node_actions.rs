@@ -15,50 +15,24 @@
 //! Changes when: a node kind gains an action, a command moves in or out of the context menu, or the
 //! popup's anchors and dismissal change.
 
-use egui::{Align2, CornerRadius, FontId, Margin, Order, Rect, Sense, Stroke, StrokeKind, Vec2};
+use egui::{CornerRadius, Margin, Order, Rect, Stroke};
 
 use model::{ClassCode, Container, FillMode, Id, Project};
-use text::{Lang, Message};
+use text::Message;
 
 use crate::editor::{FILL_CLASSES, FillSpread, PanelBuild};
 use crate::inventory::{self, NodeKind, Place};
-use crate::transform::TransformMode;
+use crate::menu::{self, Mark};
+use crate::theme;
+use crate::transform::{Orientation, TransformMode};
 use crate::view_flags::ViewFlags;
-use crate::{icons, language, theme};
 
 /// The width of the popup, in points: the tick column, the longest command label and a gutter on
 /// the right, so a long word never reads as cropped by the frame.
-const MENU_WIDTH: f32 = 178.0;
-
-/// The height of one row, in points: a control the pointer finds without aiming.
-const ROW_HEIGHT: f32 = 24.0;
-
-/// The air between the popup's edge and the first column of its rows, in points.
-const ROW_INSET: f32 = 10.0;
-
-/// The width of the tick column, in points.
 ///
-/// The column is reserved on every row, marked or not, so the labels of a section share one left
-/// edge whether their row carries a tick, a box or nothing (U128).
-const TICK_COLUMN: f32 = 18.0;
-
-/// The air between the tick column and the label, in points.
-const LABEL_GAP: f32 = 4.0;
-
-/// The air kept on the right of every label, in points.
-const LABEL_GUTTER: f32 = 14.0;
-
-/// The side of the box a switch row draws, in points.
-const SWITCH_BOX: f32 = 12.0;
-
-/// The point size of a row's label, in points.
-const LABEL_POINT_SIZE: f32 = 13.0;
-
-/// The point size of a row's tick, in points.
-const TICK_POINT_SIZE: f32 = 14.0;
-
-/// The height of the hairline between two sections, in points.
-const SEPARATOR_HEIGHT: f32 = 9.0;
+/// A command menu keeps one width whatever it holds, because the node it is about changes between
+/// right clicks and a menu that resizes under the hand would move the row the person aimed at.
+const MENU_WIDTH: f32 = 178.0;
 
 /// What a context menu is about.
 ///
@@ -159,6 +133,12 @@ pub enum NodeAction {
     /// The mode is the window's view state and not the document's, so the entry names it and the
     /// shell writes it: no command, no revision and no undo entry (ADR 0113, U113).
     Mode(TransformMode),
+    /// Chooses the axes frame the two free gestures draw their handles in (U152).
+    ///
+    /// The second decision a hand makes while transforming, and the same kind of fact as the mode:
+    /// the window owns it, this tab only records the wish, and no revision and no undo entry follow
+    /// (ADR 0280).
+    Orientation(Orientation),
 }
 
 impl NodeAction {
@@ -168,33 +148,6 @@ impl NodeAction {
     /// already on, so it is never the row that deletes.
     pub fn is_destructive(&self) -> bool {
         matches!(self, NodeAction::Delete { .. })
-    }
-}
-
-/// The mark a row carries in the tick column, left of its label.
-///
-/// A mark is what the row's state looks like, never a second control: the whole row is the press
-/// target, so a tick in the margin is a reading and not a checkbox to aim at.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Mark {
-    /// An ordinary entry: the column stays empty.
-    #[default]
-    None,
-    /// One of a set of alternatives: a tick when this one is chosen, nothing when it is not.
-    Chosen(bool),
-    /// A switch: a box, ticked while it is on.
-    Switch(bool),
-}
-
-impl Mark {
-    /// The tick a switch carries when it is on, or the alternative that is currently chosen.
-    pub const fn is_on(self) -> bool {
-        matches!(self, Self::Chosen(true) | Self::Switch(true))
-    }
-
-    /// Whether the row draws a box in its tick column: a switch does, an alternative does not.
-    pub const fn is_switch(self) -> bool {
-        matches!(self, Self::Switch(_))
     }
 }
 
@@ -248,6 +201,8 @@ pub struct MenuSource<'a> {
     /// would, and the node's rows stay in the tree (U128). The tree hands `None`, because its menu
     /// acts on a node whatever tool is armed.
     pub fill: Option<PanelBuild>,
+    /// The axes frame the window holds, which is what the two axes rows tick (U152).
+    pub orientation: Orientation,
 }
 
 /// The entries `subject` owns, in the order a menu draws them.
@@ -339,7 +294,7 @@ pub fn entries(subject: Subject, source: &MenuSource<'_>) -> Vec<Entry> {
     // The window's four gestures, beside the view entries because they write no document either:
     // the mode is view state, so a node's row menu is where a maker reaches it without leaving the
     // piece in hand (U113). Empty space and the root draw no entry of their own here: a mode acts on
-    // a selection, and the header's band is always one press away (U115).
+    // a selection, and the bottom bar's band is always one press away (U115, U153).
     if node.is_some() && std::env::var("Z3L_NO_MODES").is_err() {
         for (index, mode) in TransformMode::ALL.into_iter().enumerate() {
             entries.push(Entry {
@@ -350,6 +305,20 @@ pub fn entries(subject: Subject, source: &MenuSource<'_>) -> Vec<Entry> {
                 reason: Some(mode.hint_words()),
                 section: index == 0,
                 mark: Mark::None,
+            });
+        }
+        // The axes the free handles follow: one fact with two values, the window's own, so the rows
+        // tick the frame it holds and never a node's (U152). They stand in a section of their own
+        // because they are a second decision and not a sixth gesture.
+        for (index, orientation) in Orientation::ALL.into_iter().enumerate() {
+            entries.push(Entry {
+                id: None,
+                label: orientation.words(),
+                action: NodeAction::Orientation(orientation),
+                enabled: true,
+                reason: Some(orientation.hint_words()),
+                section: index == 0,
+                mark: Mark::Chosen(source.orientation == orientation),
             });
         }
     }
@@ -560,6 +529,10 @@ fn kind_of(project: &Project, subject: Subject) -> NodeKind {
         NodeKind::Camera
     } else if project.light(id).is_some() {
         NodeKind::Light
+    } else if project.drilling(id).is_some() {
+        NodeKind::Drilling
+    } else if project.instance(id).is_some() {
+        NodeKind::Instance
     } else {
         NodeKind::Empty
     }
@@ -568,75 +541,23 @@ fn kind_of(project: &Project, subject: Subject) -> NodeKind {
 /// Draws `entries` into the current `Ui`, returning the action the person chose this frame.
 ///
 /// The drawing is shared by the tree row's menu and the viewport popup, so the two cannot drift in
-/// wording, order or enablement. Every row is drawn here rather than handed to a button: the tick
-/// column has to stand to the left of the label, on one left edge for the whole section, and a
-/// button centres its text (U128). A refused entry keeps its place, drawn in the dim ink with its
-/// reason as the hover text; the caller closes its own surface.
+/// wording, order or enablement, and it is [`menu::show`]'s rather than this module's, so a menu of
+/// commands and a menu of one value's states are drawn by one list. A refused entry keeps its place,
+/// drawn in the dim ink with its reason as the hover text; the caller closes its own surface.
 pub fn show(ui: &mut egui::Ui, entries: &[Entry]) -> Option<NodeAction> {
-    let lang = language(ui.ctx());
-    let mut chosen = None;
-    for (index, entry) in entries.iter().enumerate() {
-        if entry.section && index > 0 {
-            separator(ui);
-        }
-        // A refused row takes no press: the pointer finds it, reads its reason and runs nothing.
-        let sense = if entry.enabled { Sense::click() } else { Sense::hover() };
-        let (rect, response) = ui.allocate_exact_size(Vec2::new(MENU_WIDTH, ROW_HEIGHT), sense);
-        if ui.is_rect_visible(rect) {
-            if entry.enabled && ui.rect_contains_pointer(rect) {
-                ui.painter().rect_filled(rect, CornerRadius::same(3), theme::control_hover(ui));
-            }
-            row(ui, rect, entry, lang);
-        }
-        let response = match entry.reason {
-            Some(reason) => response.on_hover_text(reason.text(lang)),
-            None => response,
-        };
-        if response.clicked() {
-            chosen = Some(entry.action.clone());
-        }
-    }
-    chosen
-}
-
-/// Draws the hairline that opens a section, inset from the popup's edge so it reads as a rule and
-/// not as a second frame.
-fn separator(ui: &mut egui::Ui) {
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(MENU_WIDTH, SEPARATOR_HEIGHT), Sense::hover());
-    if !ui.is_rect_visible(rect) {
-        return;
-    }
-    let run = egui::Rangef::new(rect.left() + ROW_INSET, rect.right() - LABEL_GUTTER);
-    ui.painter().hline(run, rect.center().y, Stroke::new(1.0, theme::line(ui)));
-}
-
-/// Draws one row: its mark in the tick column and its label, left-aligned on the shared edge.
-fn row(ui: &egui::Ui, rect: Rect, entry: &Entry, lang: Lang) {
-    let painter = ui.painter();
-    let ink = if entry.enabled { theme::text(ui) } else { theme::text_dim(ui) };
-    let column = Rect::from_min_size(
-        egui::pos2(rect.left() + ROW_INSET, rect.center().y - TICK_COLUMN * 0.5),
-        Vec2::new(TICK_COLUMN, TICK_COLUMN),
-    );
-    // A switch draws its box on every row of the set, so the column says what pressing does: one of
-    // these becomes true, or this one flips. An alternative leaves the column empty until chosen.
-    if entry.mark.is_switch() {
-        let box_rect = Rect::from_center_size(column.center(), Vec2::splat(SWITCH_BOX));
-        let stroke = Stroke::new(1.2, if entry.mark.is_on() { theme::accent(ui) } else { theme::line(ui) });
-        painter.rect_stroke(box_rect, CornerRadius::same(2), stroke, StrokeKind::Inside);
-    }
-    if entry.mark.is_on() {
-        let tick_rect = Rect::from_center_size(column.center(), Vec2::splat(TICK_POINT_SIZE));
-        icons::draw_icon(ui, icons::actions::CONFIRM, tick_rect, TICK_POINT_SIZE, theme::accent(ui));
-    }
-    let text_x = column.right() + LABEL_GAP;
-    painter.text(
-        egui::pos2(text_x, rect.center().y),
-        Align2::LEFT_CENTER,
-        entry.label.text(lang),
-        FontId::proportional(LABEL_POINT_SIZE),
-        ink,
-    );
+    let rows: Vec<menu::Row> = entries
+        .iter()
+        .map(|entry| menu::Row {
+            label: entry.label,
+            icon: None,
+            enabled: entry.enabled,
+            reason: entry.reason,
+            section: entry.section,
+            mark: entry.mark,
+        })
+        .collect();
+    let chosen = menu::show(ui, MENU_WIDTH, &rows)?;
+    entries.get(chosen).map(|entry| entry.action.clone())
 }
 
 /// The context menu the viewport draws at the pointer.
@@ -756,7 +677,14 @@ mod tests {
 
     /// The menu of one subject in the sample project.
     fn menu(project: &Project, flags: &ViewFlags, selection: &[Id], subject: Subject) -> Vec<Entry> {
-        let source = MenuSource { project, flags, selection, active_product: None, fill: None };
+        let source = MenuSource {
+            project,
+            flags,
+            selection,
+            active_product: None,
+            fill: None,
+            orientation: Orientation::Global,
+        };
         entries(subject, &source)
     }
 
@@ -791,8 +719,14 @@ mod tests {
     fn fill_menu(build: PanelBuild) -> Vec<Entry> {
         let project = sample_project();
         let flags = ViewFlags::default();
-        let source =
-            MenuSource { project: &project, flags: &flags, selection: &[], active_product: None, fill: Some(build) };
+        let source = MenuSource {
+            project: &project,
+            flags: &flags,
+            selection: &[],
+            active_product: None,
+            fill: Some(build),
+            orientation: Orientation::Global,
+        };
         entries(Subject::Empty, &source)
     }
 
@@ -902,7 +836,7 @@ mod tests {
             unmarked.left()
         );
         assert!(
-            (unmarked.left() - (ROW_INSET + TICK_COLUMN + LABEL_GAP)).abs() < 1.0,
+            (unmarked.left() - (menu::ROW_INSET + menu::TICK_COLUMN + menu::LABEL_GAP)).abs() < 1.0,
             "the label stands after the tick column: {}",
             unmarked.left()
         );
@@ -925,11 +859,44 @@ mod tests {
                 Message::Object,
                 Message::Rotate,
                 Message::ObjectRotate,
+                Message::AxesGlobal,
+                Message::AxesLocal,
                 Message::CmdDuplicate,
                 Message::CmdDelete,
             ],
             "a panel's menu: the eye, the padlock, the view entries and the five gestures, then its edits"
         );
+    }
+
+    #[test]
+    fn the_menu_offers_the_two_frames_and_ticks_the_one_the_window_holds() {
+        // U152: the frame is one fact with two values, so the menu is a radio pair and never a blind
+        // toggle — a person who opens it must see which axes the handles follow.
+        let project = sample_project();
+        let flags = ViewFlags::default();
+        for chosen in Orientation::ALL {
+            let source = MenuSource {
+                project: &project,
+                flags: &flags,
+                selection: &[id(2)],
+                active_product: None,
+                fill: None,
+                orientation: chosen,
+            };
+            let rows: Vec<Entry> = entries(Subject::Node(id(2)), &source)
+                .into_iter()
+                .filter(|entry| matches!(entry.action, NodeAction::Orientation(_)))
+                .collect();
+            assert_eq!(rows.len(), 2, "one row per value");
+            for row in &rows {
+                let NodeAction::Orientation(value) = row.action else { continue };
+                assert_eq!(row.label, value.words(), "the row prints the value it chooses");
+                assert_eq!(row.mark, Mark::Chosen(value == chosen), "the window's frame is ticked");
+                assert!(row.enabled, "a view switch is never refused");
+                assert!(row.id.is_none(), "and it names no command");
+            }
+            assert!(rows[0].section && !rows[1].section, "the pair opens one section");
+        }
     }
 
     #[test]
@@ -949,6 +916,8 @@ mod tests {
                 Message::Object,
                 Message::Rotate,
                 Message::ObjectRotate,
+                Message::AxesGlobal,
+                Message::AxesLocal,
                 Message::TreeAddChild,
                 Message::CmdInsertRecord,
                 Message::CmdDuplicate,
@@ -983,6 +952,8 @@ mod tests {
                 Message::Object,
                 Message::Rotate,
                 Message::ObjectRotate,
+                Message::AxesGlobal,
+                Message::AxesLocal,
                 Message::CmdDuplicate,
                 Message::CmdDelete,
             ],
@@ -1181,8 +1152,14 @@ mod tests {
         let project = sample_project();
         let flags = ViewFlags::default();
         let selection = [id(2)];
-        let source =
-            MenuSource { project: &project, flags: &flags, selection: &selection, active_product: None, fill: None };
+        let source = MenuSource {
+            project: &project,
+            flags: &flags,
+            selection: &selection,
+            active_product: None,
+            fill: None,
+            orientation: Orientation::Global,
+        };
         let viewport = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 320.0));
         let mut menu = ViewportMenu::default();
         // Twenty points stay below the pointer, and ten rows need far more than that.
@@ -1240,8 +1217,14 @@ mod tests {
         let project = sample_project();
         let flags = ViewFlags::default();
         let selection = [id(2)];
-        let source =
-            MenuSource { project: &project, flags: &flags, selection: &selection, active_product: None, fill: None };
+        let source = MenuSource {
+            project: &project,
+            flags: &flags,
+            selection: &selection,
+            active_product: None,
+            fill: None,
+            orientation: Orientation::Global,
+        };
         let viewport = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
         let mut menu = ViewportMenu::default();
         menu.open(Subject::Node(id(2)), egui::pos2(100.0, 100.0));

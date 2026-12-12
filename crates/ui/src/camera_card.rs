@@ -13,10 +13,9 @@
 //! [ADR 0036]: ../docs/decisions/0036-cameras-and-lights-are-scene-objects.md
 //! [ADR 0249]: ../docs/decisions/0249-a-cameras-lens-is-document-data.md
 
-use egui::{TextEdit, Ui};
-use engine::node_cmds::NODE_RENAME_ID;
+use egui::Ui;
 use engine::scene_cmds::{CAMERA_LENS_SET_ID, CAMERA_PROJECTION_SET_ID, SCENE_ACTIVE_CAMERA_SET_ID};
-use engine::{CameraLensSet, CameraProjectionSet, EditScope, NodeRename, SceneActiveCameraSet, Session};
+use engine::{CameraLensSet, CameraProjectionSet, EditScope, SceneActiveCameraSet, Session};
 use model::{CameraLens, CameraProjection, Id};
 use text::{Lang, Message};
 use units::{Degrees, Length};
@@ -47,7 +46,6 @@ pub(crate) struct CameraCard {
 struct Draft {
     camera: Id,
     base: (CameraProjection, CameraLens),
-    name: String,
     perspective: bool,
     fov: f64,
     height: f64,
@@ -56,7 +54,7 @@ struct Draft {
 }
 
 impl Draft {
-    fn new(camera: Id, name: &str, projection: CameraProjection, lens: CameraLens) -> Self {
+    fn new(camera: Id, projection: CameraProjection, lens: CameraLens) -> Self {
         let (fov, height) = match projection {
             CameraProjection::Perspective { fov_y } => (fov_y.degrees_f64(), DEFAULT_HEIGHT_MILLIMETRES),
             CameraProjection::Orthographic { height } => (DEFAULT_FOV_DEGREES, height.millimetres_f64()),
@@ -65,7 +63,6 @@ impl Draft {
         Self {
             camera,
             base: (projection, lens),
-            name: name.to_owned(),
             perspective,
             fov,
             height,
@@ -85,39 +82,16 @@ impl CameraCard {
             self.error = None;
             return;
         };
-        let name = camera.name().to_owned();
         let project = (camera.projection(), camera.lens());
-        if self
-            .draft
-            .as_ref()
-            .is_none_or(|draft| draft.camera != camera_id || draft.base != project || draft.name != name)
-        {
+        if self.draft.as_ref().is_none_or(|draft| draft.camera != camera_id || draft.base != project) {
             self.error = None;
-            self.draft = Some(Draft::new(camera_id, &name, project.0, project.1));
+            self.draft = Some(Draft::new(camera_id, project.0, project.1));
         }
         let Some(draft) = self.draft.as_mut() else {
             return;
         };
 
         let lang = crate::language(ui.ctx());
-        let mut rename = None;
-        let mut name_error = None;
-        ui.separator();
-        section(ui, "camera.name", Message::SectionName.text(lang), true, |ui| {
-            ui.horizontal(|ui| {
-                let response = ui.add(TextEdit::singleline(&mut draft.name).desired_width(180.0));
-                let clicked = ui.button(Message::CmdRename.text(lang)).clicked();
-                if response.lost_focus() || clicked {
-                    let trimmed = draft.name.trim();
-                    if trimmed.is_empty() {
-                        name_error = Some(Message::CameraNameEmpty.text(lang).to_owned());
-                    } else if trimmed != name {
-                        rename = Some(trimmed.to_owned());
-                    }
-                }
-            });
-        });
-
         let mut switched = false;
         let mut commit = None;
         // The lens takes its own token: the two commands write two fields of one camera, and a frame
@@ -237,17 +211,6 @@ impl CameraCard {
             session.cancel_edit(scope);
         }
 
-        if let Some(name) = rename {
-            match apply_rename(session, camera_id, name) {
-                Ok(()) => {
-                    self.error = None;
-                    self.draft = None;
-                }
-                Err(error) => self.error = Some(error),
-            }
-            ui.ctx().request_repaint();
-            return;
-        }
         let projection_change = if !switched && commit.is_none() {
             None
         } else {
@@ -257,7 +220,6 @@ impl CameraCard {
             }
         };
         let dispatched = projection_change.is_some();
-        let refused_name = name_error.is_some();
         match projection_change {
             Some(Ok((scope, next))) => match apply_projection(session, camera_id, next, scope) {
                 Ok(()) => {
@@ -270,8 +232,6 @@ impl CameraCard {
             None => {
                 if let Some(error) = refused {
                     self.error = Some(error.text(lang).to_owned());
-                } else if let Some(error) = name_error {
-                    self.error = Some(error);
                 }
             }
         }
@@ -289,7 +249,7 @@ impl CameraCard {
         } else {
             false
         };
-        if dispatched || lens_dispatched || refused.is_some() || refused_name {
+        if dispatched || lens_dispatched || refused.is_some() {
             ui.ctx().request_repaint();
         }
 
@@ -378,11 +338,6 @@ fn projection_from_draft(draft: &Draft, lang: Lang) -> Result<CameraProjection, 
     }
 }
 
-fn apply_rename(session: &mut Session, camera: Id, name: String) -> Result<(), String> {
-    let params = json(&NodeRename { node: camera, name })?;
-    dispatch(session, NODE_RENAME_ID, &params).map(|_| ())
-}
-
 /// Sets the projection; with a scope, the whole drag is one undo entry.
 fn apply_projection(
     session: &mut Session,
@@ -432,7 +387,7 @@ mod tests {
     #[test]
     fn the_draft_shows_and_parses_the_current_projection() {
         let (_, camera) = camera_session();
-        let draft = Draft::new(camera, "Camera", CameraProjection::DEFAULT, CameraLens::PINHOLE);
+        let draft = Draft::new(camera, CameraProjection::DEFAULT, CameraLens::PINHOLE);
         assert!(draft.perspective);
         assert_eq!(draft.fov, 50.0);
         assert_eq!(projection_from_draft(&draft, Lang::En), Ok(CameraProjection::DEFAULT));
@@ -449,7 +404,7 @@ mod tests {
         // The lens is the camera's own setting (Y11, ADR 0249): the card reads it from the document,
         // turns two millimetre fields into one command, and applies it as one undo entry.
         let (mut session, camera) = camera_session();
-        let draft = Draft::new(camera, "Camera", CameraProjection::DEFAULT, CameraLens::PINHOLE);
+        let draft = Draft::new(camera, CameraProjection::DEFAULT, CameraLens::PINHOLE);
         assert_eq!(draft.aperture_mm, 0.0, "a camera is born a pinhole");
         assert_eq!(draft.focus_mm, 1_200.0, "and carries the default focus");
         assert_eq!(lens_from_draft(&draft, Lang::En), Ok(CameraLens::PINHOLE));
@@ -479,7 +434,7 @@ mod tests {
     fn a_value_outside_the_range_is_reported_instead_of_dispatching() {
         let (session, camera) = camera_session();
         let before = session.project().revision();
-        let draft = Draft::new(camera, "Camera", CameraProjection::DEFAULT, CameraLens::PINHOLE);
+        let draft = Draft::new(camera, CameraProjection::DEFAULT, CameraLens::PINHOLE);
 
         let outside = Draft { fov: 0.0, ..draft.clone() };
         assert!(projection_from_draft(&outside, Lang::En).is_err());
@@ -494,7 +449,7 @@ mod tests {
         let before = session.project().camera(camera).expect("camera").projection();
         let scope = session.edit_scope();
         for fov in [55.0, 60.0, 65.0] {
-            let draft = Draft { fov, ..Draft::new(camera, "Camera", before, CameraLens::PINHOLE) };
+            let draft = Draft { fov, ..Draft::new(camera, before, CameraLens::PINHOLE) };
             let next = projection_from_draft(&draft, Lang::En).expect("a valid projection");
             apply_projection(&mut session, camera, next, Some(scope)).expect("set projection");
         }

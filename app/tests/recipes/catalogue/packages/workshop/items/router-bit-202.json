@@ -1,0 +1,20 @@
+{
+  "id": "1-202",
+  "kind": "router-bit",
+  "name": "6 mm straight bit",
+  "slug": "bit-202",
+  "folder": "tools",
+  "unit": "piece",
+  "archived": false,
+  "props": {
+    "cutting-length": {
+      "type": "length",
+      "value": 18000
+    },
+    "diameter": {
+      "type": "length",
+      "value": 6000
+    }
+  },
+  "external": []
+}

@@ -44,6 +44,7 @@ messages! {
     MenuImport = ["Import", "Импорт"],
     MenuImportModel = ["3D model…", "3D-модель…"],
     MenuImportProject = ["K3 project…", "Проект К3…"],
+    MenuImportBasis = ["Basis document…", "Документ Базис…"],
     MenuSave = ["Save", "Сохранить"],
     MenuSaveAs = ["Save As…", "Сохранить как…"],
     MenuCloseTab = ["Close tab", "Закрыть вкладку"],
@@ -77,11 +78,17 @@ messages! {
     ImportModelTitle = ["Import a 3D model", "Импорт 3D-модели"],
     ModelFiles = ["3D models (STL, glTF)", "3D-модели (STL, glTF)"],
     ImportProjectTitle = ["Import a K3 project", "Импорт проекта К3"],
+    ImportBasisTitle = ["Import a Basis-Mebelshchik document", "Импорт документа Базис-Мебельщик"],
 
     StatusImportedOne = ["Imported {} object", "Импортирован {} объект"],
     StatusImportedFew = ["Imported {} objects", "Импортировано {} объекта"],
     StatusImportedMany = ["Imported {} objects", "Импортировано {} объектов"],
+    StatusImportRunning = ["Importing {} of {} parts", "Импорт: {} из {} частей"],
+    StatusImportNotCarriedOne = ["{} part was not carried", "{} элемент не перенесён"],
+    StatusImportNotCarriedFew = ["{} parts were not carried", "{} элемента не перенесены"],
+    StatusImportNotCarriedMany = ["{} parts were not carried", "{} элементов не перенесено"],
     ProjectFiles = ["K3 projects", "Проекты К3"],
+    BasisFiles = ["Basis documents (b3d, f3d, fr3d)", "Документы Базиса (b3d, f3d, fr3d)"],
     SaveSceneAsTitle = ["Save scene as", "Сохранить сцену как"],
     SceneFiles = ["Scene files", "Сцены"],
     PickFailed = [
@@ -239,6 +246,20 @@ messages! {
         "Turn a body about its pivot: the ring stops where another body stops it",
         "Поворачивать тело вокруг пивота: кольцо останавливается там, где его останавливает другое тело"
     ],
+    // The axes the free handles and rings follow (U152). The words say «axes» and not
+    // «orientation», which the corner cube already owns (`ShowOrientationWidget`).
+    Axes = ["Axes", "Оси"],
+    AxesGlobal = ["Global", "Глобальные"],
+    AxesLocal = ["Local", "Локальные"],
+    AxesHint = [
+        "The axes the transform handles follow; Shift+Q switches them",
+        "Оси, по которым идут ручки преобразования; Shift+Q переключает их"
+    ],
+    AxesGlobalHint = ["The handles follow the world's axes", "Ручки идут по мировым осям"],
+    AxesLocalHint = [
+        "The handles follow the selected piece's own axes",
+        "Ручки идут по осям выбранного предмета"
+    ],
     MeshEditStatusOne = ["Mesh edit · {} vertex selected", "Редактирование сетки · выбрана {} вершина"],
     MeshEditStatusFew = ["Mesh edit · {} vertices selected", "Редактирование сетки · выбрано {} вершины"],
     MeshEditStatusMany = ["Mesh edit · {} vertices selected", "Редактирование сетки · выбрано {} вершин"],
@@ -269,11 +290,6 @@ messages! {
     Expand = ["Expand", "Развернуть"],
     DisplaySettings = ["Display settings", "Настройки отображения"],
     ViewPreset = ["View preset", "Предустановка вида"],
-    ShadingGroup = ["Shading", "Заливка"],
-    ShadingGroupHint = [
-        "How this view draws the model: one of the five shading styles, and the filled cell is the one it uses",
-        "Как этот вид рисует модель: один из пяти стилей заливки, заполненная ячейка — используемый"
-    ],
     DisplayHeading = ["Display", "Отображение"],
     ShowOnScreenDisplay = ["Show the on-screen display", "Показывать экранную информацию"],
     OnScreenDisplayOn = [
@@ -341,7 +357,6 @@ messages! {
     ],
 
     // ── Machining ───────────────────────────────────────────────────────────
-    NoMachining = ["No machining.", "Обработок нет."],
     MachiningClassNotAdmitted = [
         "The class does not allow this machining.",
         "Класс не допускает эту обработку."
@@ -370,7 +385,6 @@ messages! {
     MachiningFasten = ["Fastener line", "Линия крепёжа"],
     MachiningCategoryFasten = ["Fasten", "Крепёж"],
     SectionFasteners = ["Fasteners", "Крепежи"],
-    NoFastening = ["No fasteners.", "Крепежей нет."],
     AddFastenerLine = ["Add a fastener line", "Добавить линию крепёжа"],
     FieldEnd = ["End", "Торец"],
     FieldFastener = ["Fastener", "Крепёж"],
@@ -412,7 +426,6 @@ messages! {
     NotAnAngle = ["Not an angle: {}", "Не угол: {}"],
 
     // ── Object card ─────────────────────────────────────────────────────────
-    ObjectNameEmpty = ["Object name must not be empty.", "Имя объекта не должно быть пустым."],
     ObjectSelectSingle = [
         "Select only this object to edit it or to collapse it.",
         "Выберите только этот объект, чтобы его редактировать или свернуть."
@@ -500,7 +513,6 @@ messages! {
     CornerNone = ["None", "Нет"],
     CornerRadius = ["Radius", "Радиус"],
     CornerChamfer = ["Chamfer", "Фаска"],
-    PanelNameEmpty = ["Panel name must not be empty.", "Имя панели не должно быть пустым."],
     SectionDimensions = ["Dimensions", "Размеры"],
     SectionNominalSize = ["Nominal size", "Номинальный размер"],
     PanelContourSetsSize = [
@@ -519,8 +531,8 @@ messages! {
     Width = ["Width", "Ширина"],
     LengthField = ["Length: {}", "Длина: {}"],
     WidthField = ["Width: {}", "Ширина: {}"],
-    SectionResolved = ["Resolved", "Расчётные"],
     SectionMaterial = ["Material", "Материал"],
+    PanelBoardByThickness = ["Plain {} mm board", "Плита {} мм"],
     SectionSurface = ["Surface", "Поверхность"],
     SectionShape = ["Shape", "Форма"],
     SectionBanding = ["Banding", "Кромка"],
@@ -554,23 +566,12 @@ messages! {
         "Reshapes the ring in the viewport. Undo restores it.",
         "Изменяет кольцо в области просмотра. Отмена вернёт прежнее."
     ],
-    SectionBowedEdges = ["Bowed edges", "Изогнутые кромки"],
+    SectionBowedEdges = ["End bows", "Прогибы торцов"],
     SectionBevels = ["End bevels", "Скосы торцов"],
-    NoBevelledEnds = ["This outline has no straight edge to bevel.", "В этом контуре нет прямой кромки для скоса."],
-    BevelAngleHint = [
-        "The end face tilts by this angle across the thickness; 0 to 89°.",
-        "Торец наклоняется на этот угол по толщине; от 0 до 89°."
-    ],
     CornerWith = ["Corner {}", "Угол {}"],
     Inward = ["in", "внутрь"],
     Outward = ["out", "наружу"],
     Clear = ["Clear", "Очистить"],
-    NoBanding = ["No banding.", "Кромок нет."],
-    AddChamferOrRadius = [
-        "Add a chamfer or radius to band a segment.",
-        "Добавьте фаску или радиус, чтобы оклеить сегмент."
-    ],
-    AllSegmentsBanded = ["All existing segments are banded.", "Все существующие сегменты оклеены."],
     AddEdgeMaterial = [
         "Add an edge material to the catalogue first.",
         "Сначала добавьте материал кромки в каталог."
@@ -581,17 +582,12 @@ messages! {
     MachiningIssueFew = ["{} machining issues are shown with their operations.", "{} замечания по обработке показаны у операций."],
     MachiningIssueMany = ["{} machining issues are shown with their operations.", "{} замечаний по обработке показаны у операций."],
     NoIssues = ["No issues.", "Замечаний нет."],
-    ThicknessRow = ["Thickness  {}", "Толщина: {}"],
-    CoreRow = ["Core  {} × {}", "Сердцевина: {} × {}"],
-    OverallRow = ["Overall  {} × {}", "Габарит: {} × {}"],
-    MadeRow = ["Made  {} × {}", "Изготовляемый: {} × {}"],
     GeometryError = ["Geometry: {}", "Геометрия: {}"],
     EdgeBottom = ["Bottom", "Нижняя"],
     EdgeRight = ["Right", "Правая"],
     EdgeTop = ["Top", "Верхняя"],
     EdgeLeft = ["Left", "Левая"],
     EdgeGeneric = ["Edge", "Кромка"],
-    DiagNoMaterial = ["No panel material is assigned.", "Материал панели не назначен."],
     DiagPanelMaterialMissing = [
         "Panel material {} is missing from the catalogue.",
         "Материал панели {} отсутствует в каталоге."
@@ -712,7 +708,6 @@ messages! {
     PositiveAtMost = ["Positive and at most {}.", "Положительное и не больше {}."],
     SectionRenderView = ["Render view", "Вид рендера"],
     RenderFromCamera = ["Render the scene from this camera", "Рендерить сцену с этой камеры"],
-    CameraNameEmpty = ["Camera name must not be empty.", "Имя камеры не должно быть пустым."],
     FieldOfViewError = ["Field of view: {}.", "Поле зрения: {}."],
     FovMustBeBetween = ["Field of view must be between {} and {}.", "Поле зрения должно быть от {} до {}."],
     OrthoHeightError = ["Orthographic height: {}.", "Ортогональная высота: {}."],
@@ -720,7 +715,6 @@ messages! {
         "Orthographic height must be positive and at most {}.",
         "Ортогональная высота должна быть положительной и не больше {}."
     ],
-    LightNameEmpty = ["Light name must not be empty.", "Имя источника света не должно быть пустым."],
     SectionLight = ["Light", "Свет"],
     Sun = ["Sun", "Солнце"],
     Point = ["Point", "Точечный"],
@@ -818,7 +812,6 @@ messages! {
 
     // ── Properties card ─────────────────────────────────────────────────────
     PropertiesTitle = ["Properties", "Свойства"],
-    NoProperties = ["No properties.", "Нет свойств."],
     KeyHint = ["key", "ключ"],
     Add = ["Add", "Добавить"],
     Unclassified = ["unclassified", "без классификации"],
@@ -858,6 +851,8 @@ messages! {
     TreeBadgeLight = ["light", "свет"],
     /// The row of a node that places a catalogue record (ADR 0149).
     TreeBadgeInstance = ["instance", "экземпляр"],
+    /// The row of a drilling segment: a placed axis and the bores it drills (ADR 0272).
+    TreeBadgeDrilling = ["drilling", "сверловка"],
     TreeBadgeMesh = ["mesh", "сетка"],
     TreeBadgeContour = ["contour", "контур"],
     TreeBadgePath = ["path", "путь"],
@@ -877,6 +872,12 @@ messages! {
     TreeOpenProduct = ["Open the product", "Открыть изделие"],
     TreeCloseProduct = ["Close the product", "Закрыть изделие"],
     TreeActiveProduct = ["Open for parts", "Открыто для деталей"],
+    /// The tree's top-level groups: a maker looks for what an object *means*, not for the frame that
+    /// holds it (U158).
+    TreeGroupTop = ["Elements of the top", "Элементы верха"],
+    TreeGroupBottom = ["Elements of the bottom", "Элементы низа"],
+    TreeGroupLong = ["Long parts", "Длинномеры"],
+    TreeGroupOther = ["Other", "Прочее"],
 
     // ── Product card ────────────────────────────────────────────────────────
     ProductCardTitle = ["New product frame", "Новый каркас изделия"],
@@ -897,7 +898,7 @@ messages! {
     ],
     SelectNodeInTree = ["Select a node in the scene tree.", "Выберите узел в дереве сцены."],
     SectionName = ["Name", "Имя"],
-    NameMustNotBeEmpty = ["{} name must not be empty.", "Имя «{}» не должно быть пустым."],
+    NodeNameEmpty = ["A node needs a name.", "У узла должно быть имя."],
     SectionContainer = ["Container", "Контейнер"],
     RootDescription = [
         "Root; it defines the world frame and is never a furniture component.",
@@ -909,16 +910,13 @@ messages! {
 
     // ── Placement and pivot cards ───────────────────────────────────────────
     Origin = ["Origin", "Начало координат"],
-    OriginLocalTo = ["Origin (local to {})", "Начало (относительно {})"],
-    OriginLocalToParent = ["Origin (local to the parent)", "Начало (относительно родителя)"],
+    Transform = ["Transform", "Положение и поворот"],
+    Location = ["Location", "Положение"],
     OriginOutOfRange = [
         "The stored origin is outside the editable millimetre range.",
         "Сохранённое начало выходит за редактируемый диапазон миллиметров."
     ],
-    SectionTransform = ["Transform", "Преобразование"],
-    WorldOrigin = ["World origin  {}", "Мировое начало: {}"],
-    WorldOriginOutOfRange = ["World origin  outside the editable range", "Мировое начало: вне редактируемого диапазона"],
-    RotationWithOrder = ["Rotation ({})", "Поворот ({})"],
+    Rotation = ["Rotation", "Поворот"],
     Apply = ["Apply", "Применить"],
     NodeNotInScene = ["node {} is not in the scene", "узел {} отсутствует в сцене"],
     FieldWithError = ["{}: {}", "{}: {}"],
@@ -939,11 +937,6 @@ messages! {
     DegreesErrorOutOfRange = ["angle is outside the supported range", "угол выходит за поддерживаемый диапазон"],
     NumberInvalid = ["enter a number", "введите число"],
     Pivot = ["Pivot", "Пивот"],
-    PivotLocalOffset = ["Pivot (local offset)", "Пивот (локальное смещение)"],
-    PanelPivotFollowsOrigin = ["Pivot follows origin (offset 0)", "Пивот следует за началом (смещение 0)"],
-    PivotWorld = ["Pivot (world)  {}", "Пивот (мир): {}"],
-    PivotWorldOutOfRange = ["Pivot (world)  outside the editable range", "Пивот (мир): вне редактируемого диапазона"],
-    PivotInNodeFrame = ["Offset from the node's origin", "Смещение от начала узла"],
     PivotNotEditable = ["The stored pivot is not editable.", "Сохранённый пивот нельзя редактировать."],
     Center = ["Center", "Центр"],
 
@@ -1262,6 +1255,30 @@ messages! {
     ToolMeasure = ["Measure", "Измерение"],
     ToolMeasureLength = ["Length", "Длина"],
     ToolDrill = ["Drill", "Сверление"],
+    // The drill's card and its inspector list (K10, ADR 0272). The two bores are named by their role
+    // — «основное» and «ответное» — and the derivation decides which panel each one lands in (U131,
+    // ADR 0274).
+    DrillingNearBore = ["Response bore", "Ответное отверстие"],
+    DrillingFarBore = ["Main bore", "Основное отверстие"],
+    DrillingNearDiameter = ["Response bore Ø", "Ответное Ø"],
+    DrillingNearDepth = ["Response bore depth", "Глубина ответного"],
+    DrillingFarDiameter = ["Main bore Ø", "Основное Ø"],
+    DrillingFarDepth = ["Main bore depth", "Глубина основного"],
+    BoreAbsent = ["None", "Нет"],
+    BoreBlind = ["Blind", "Глухое"],
+    BoreThrough = ["Through", "Сквозное"],
+    DrillingHint = ["Click the hole's centre, then a point along its axis", "Укажите центр отверстия, затем точку на его оси"],
+    DrillingNeedsLine = ["Select a drilling line, or draw one first", "Выберите линию сверловки или нарисуйте её"],
+    DrillingNeedTwoPoints = ["A drilling needs a start and a point along its axis", "Сверловке нужны начало и точка на её оси"],
+    DrillingNoBore = ["The drilling has no bore to make", "У сверловки нет ни одного отверстия"],
+    DrillingUnusable = ["These numbers make no bore", "С этими числами отверстия не получится"],
+    DrillingHoles = ["Drills", "Сверлит"],
+    DrillingHoleThrough = ["{}: Ø{} mm, through", "{}: Ø{} мм, сквозное"],
+    DrillingHoleBlind = ["{}: Ø{} mm, {} mm deep", "{}: Ø{} мм, глубина {} мм"],
+    DrillingHoleMissed = [
+        "The axis crosses no panel any more; the segment drills nothing.",
+        "Ось больше не пересекает ни одной панели; сверловка ничего не делает."
+    ],
     ToolGroove = ["Groove", "Паз"],
     ToolEdgeband = ["Edge banding", "Кромка"],
     ToolHingeHole = ["Hinge hole", "Отверстие петли"],
@@ -1587,6 +1604,16 @@ messages! {
         "This body has more places than a snap answers in full: only the corners, edges and middles the eye can see capture, and the box it was baked with stands beside them.",
         "В этом теле больше мест, чем привязка перебирает целиком: захватываются только видимые глазу углы, рёбра и середины, а рядом с ними остаётся коробка, в которую тело было запечено."
     ],
+    MoveStep = ["Move step", "Шаг смещения"],
+    MoveStepHint = [
+        "The step a moved piece lands on, in millimetres: 1 keeps every move on whole millimetres and 0 leaves the hand exact in fractions. It holds for both move tools, and holding Alt lifts it for one gesture.",
+        "Шаг, на который ложится перемещаемая деталь, в миллиметрах: 1 держит любое перемещение на целых миллиметрах, 0 оставляет руку точной, долями. Действует на оба инструмента перемещения; удержание Alt снимает шаг на один жест."
+    ],
+    TurnStep = ["Turn step", "Шаг угла поворота"],
+    TurnStepHint = [
+        "The step a turn lands on, in degrees: 1 turns in whole degrees and 0 leaves the hand's own angle. The ring keeps the hand's travel between steps, and holding Alt lifts the step for one turn.",
+        "Шаг, на который ложится поворот, в градусах: 1 поворачивает целыми градусами, 0 оставляет угол руки как есть. Кольцо копит ход руки между шагами; удержание Alt снимает шаг на один поворот."
+    ],
     SnapTolerance = ["Tolerance", "Допуск"],
     SnapToleranceHint = [
         "How near a surface has to be to capture the drag, in millimetres; the piece lands flush on it, because the tolerance is where the snap fires.",
@@ -1795,6 +1822,33 @@ messages! {
     ShortcutZoom = ["Zoom", "Масштаб"],
 
     // ── Commands (engine) ────────────────────────────────────────
+    CmdCreateDrilling = ["Create drilling", "Создать сверловку"],
+    CmdReplaceDrilling = ["Change drilling", "Изменить сверловку"],
+    CmdApplyBlank = ["Apply blank", "Применить заготовку"],
+    DrillingLineLength = ["Line length", "Длина линии"],
+    DrillingPitch = ["Pitch", "Шаг"],
+    FastenerNone = ["The directory carries no fastener records.", "В каталоге нет записей крепежа."],
+    CmdApplyDrilling = ["Apply drilling", "Сверлить"],
+    CmdRemoveDrilling = ["Remove drilling", "Удалить сверловку"],
+    CmdSetInstanceDrill = ["Switch the model's drilling", "Переключить сверловку модели"],
+    // The instance card: the model's lines and the switch that gates them (O39).
+    SectionModelLines = ["Model lines", "Линии модели"],
+    InstanceLineThrough = ["«{}»: Ø{} mm, through", "«{}»: Ø{} мм, сквозное"],
+    InstanceLineBlind = ["«{}»: Ø{} mm, {} mm deep", "«{}»: Ø{} мм, глубина {} мм"],
+    InstanceNoLine = ["The model carries no line of drilling.", "В модели нет линий сверловки."],
+    InstanceDrillOn = ["Drill with the model's line", "Сверлить по линии модели"],
+    InstanceDrillOff = [
+        "The model's line is switched off: the fastener is placed and nothing is drilled.",
+        "Линия модели отключена: крепёж ставится, но сверловки нет."
+    ],
+    // The factory's preset on the drilling card (O38): the list, the row's name and the sentence
+    // a segment earns when the standards lost the blank it was made by.
+    DrillingBlank = ["Blank", "Заготовка"],
+    DrillingNoBlank = ["Not from a blank", "Не из заготовки"],
+    DrillingBlankLost = [
+        "The standards no longer hold «{}»; the segment still drills the numbers it stored.",
+        "В стандартах больше нет «{}»; сверловка по-прежнему сверлит сохранённые числа."
+    ],
     CmdCreateCamera = ["Create camera", "Создать камеру"],
     CmdCreateLight = ["Create light", "Создать источник света"],
     CmdSetActiveCamera = ["Set active camera", "Сделать камеру активной"],
@@ -1853,6 +1907,7 @@ messages! {
     CmdReplacePath = ["Replace path", "Заменить путь"],
     CmdCollapseToMesh = ["Collapse to mesh", "Свернуть в сетку"],
     CmdCreateMesh = ["Create mesh object", "Создать объект-сетку"],
+    CmdCreateConstructive = ["Create solid body", "Создать тело"],
     CmdSetBoolean = ["Set boolean", "Задать булеву операцию"],
     CmdSetToolMark = ["Set tool mark", "Пометить как инструмент"],
     FieldTool = ["Tool", "Инструмент"],
@@ -1882,12 +1937,9 @@ messages! {
     CmdRenamePanel = ["Rename panel", "Переименовать панель"],
     CmdResizePanel = ["Resize panel", "Изменить размер панели"],
     CmdSetPanelMaterial = ["Set panel material", "Задать материал панели"],
+    CmdSetPanelThickness = ["Set panel thickness", "Задать толщину панели"],
     CmdSetPanelTrim = ["Set an end trim", "Задать подрезку торца"],
     SectionEndTrims = ["End trims", "Подрезка торцов"],
-    EndTrimHint = [
-        "A positive number cuts the end in, a negative one lets the board out past the nominal rectangle.",
-        "Положительное число подрезает торец, отрицательное выпускает доску за номинальный габарит."
-    ],
     FillMountInset = ["Inset", "Вкладная"],
     FillMountOverlay = ["Overlay", "Накладная"],
     PanelTrimNotARectangle = [

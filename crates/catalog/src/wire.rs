@@ -492,6 +492,20 @@ pub struct PatternWire {
     pub min_corner: i64,
     /// How many positions the row has.
     pub count: PatternCountWire,
+    /// How the row places its positions: from the near edge, or one at each end.
+    #[serde(default)]
+    pub align: PatternAlignWire,
+}
+
+/// How a pattern places its positions, in written form.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum PatternAlignWire {
+    /// The row starts at the setback and walks along the span by the pitch.
+    #[default]
+    Start,
+    /// One position at each end: the setback from the near edge and the least corner from the far.
+    Ends,
 }
 
 /// How many positions a pattern yields, in written form.
@@ -684,15 +698,16 @@ impl RuleValueWire {
 impl PatternWire {
     /// The pattern, with its lengths read as micrometres.
     fn to_pattern(&self) -> Pattern {
-        Pattern::new(
-            Length::from_micrometres(self.pitch),
-            Length::from_micrometres(self.setback),
-            Length::from_micrometres(self.min_corner),
-            match self.count {
-                PatternCountWire::Fixed { count } => PatternCount::Fixed(count),
-                PatternCountWire::Fit => PatternCount::Fit,
-            },
-        )
+        let setback = Length::from_micrometres(self.setback);
+        let min_corner = Length::from_micrometres(self.min_corner);
+        let count = match self.count {
+            PatternCountWire::Fixed { count } => PatternCount::Fixed(count),
+            PatternCountWire::Fit => PatternCount::Fit,
+        };
+        match self.align {
+            PatternAlignWire::Start => Pattern::new(Length::from_micrometres(self.pitch), setback, min_corner, count),
+            PatternAlignWire::Ends => Pattern::from_ends(setback, min_corner, count),
+        }
     }
 }
 
@@ -1014,7 +1029,7 @@ impl ItemWire {
                 return Err(CatalogError::PropertyNotAccepted {
                     item: self.id,
                     kind: kind.code(),
-                    property: row.code(),
+                    property: row.slug().to_string(),
                 });
             }
         }

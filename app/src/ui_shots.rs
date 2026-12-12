@@ -1189,6 +1189,64 @@ fn the_frame_grips_are_painted_offscreen() {
     println!("the frame grips are in {}", path.display());
 }
 
+#[test]
+#[ignore = "needs a GPU adapter; writes target/ui-shots/drillings.png"]
+fn the_drillings_are_painted_offscreen() {
+    let render_state = match render_state() {
+        Ok(state) => state,
+        Err(reason) => {
+            println!("{reason}");
+            return;
+        }
+    };
+    let ctx = egui::Context::default();
+    let workspace = testkit::scratch_dir("ui-shots").join("drillings-workspace.json");
+    // A board with a post standing on it and one confirmat's line through both, built in code: an
+    // example a person opens lives in their own folder, and the tree keeps no scene of it.
+    let mut app = App::test_app(
+        &ctx,
+        Some(render_state.clone()),
+        workspace,
+        Settings::default(),
+        crate::scene_build::confirmat_session(),
+    )
+    .expect("the application builds");
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, WINDOW);
+    let _ = settle(&mut app, &ctx, &render_state, screen);
+    {
+        let document = app.tabs.active_mut();
+        let first = document.session.project().drillings().first().copied();
+        document.editor.select_node(first.map(|at| at.id()));
+        // The picture is the bore, not the board: a fitted 700 mm plate draws an 18 mm cylinder three
+        // pixels tall, and a shot nobody can read is no eye check.
+        let bore = first.map(|at| at.origin() + at.axis() * 40.0);
+        let box_ = geom::Aabb::of_points([first.map(|at| at.origin()).unwrap_or_default(), bore.unwrap_or_default()])
+            .and_then(|thin| {
+                geom::Aabb::of_points([
+                    thin.min() - geom::DVec3::new(40.0, 40.0, 40.0),
+                    thin.max() + geom::DVec3::new(40.0, 40.0, 40.0),
+                ])
+            });
+        match box_ {
+            Some(extent) => document.frame_bounds(crate::scene_build::Bounds::of_aabb(extent)),
+            None => document.frame_all(),
+        }
+    }
+    let jobs = settle(&mut app, &ctx, &render_state, screen);
+    assert_eq!(app.tabs.active().drilling_shapes.len(), 1, "the frame builds one shape per segment");
+    let pixels_per_point = ctx.pixels_per_point();
+    let size =
+        [(WINDOW.x * pixels_per_point).round().max(1.0) as u32, (WINDOW.y * pixels_per_point).round().max(1.0) as u32];
+    let rgba = paint(&render_state, &jobs, size, pixels_per_point).expect("the frame paints");
+    let directory = testkit::ui_shots_dir().expect("the shots directory is created");
+    let shot = directory.join("drillings.png");
+    testkit::write_png(&shot, size[0], size[1], &rgba).expect("the picture is written");
+    app.tabs.active_mut().release_target();
+    let picture = Picture { width: size[0], height: size[1], rgba };
+    assert!(!picture.is_flat(), "{} draws less than one colour", shot.display());
+    println!("the drillings are in {}", shot.display());
+}
+
 /// Draws one selected sample panel with its transform gizmo and returns the picture.
 ///
 /// The two sizes are drawn through the real shell, so the shot answers what the setting does to the
@@ -1509,7 +1567,7 @@ fn the_live_row_is_painted_offscreen() {
     app.tabs.active_mut().apply_tool_outcome(
         &ctx,
         ui::ToolOutcome {
-            edits: vec![ui::ToolEdit { param: ui::ToolParam::Count, value: 4.0 }],
+            edits: vec![ui::ToolEdit { param: ui::ToolParam::Count, value: 4.0, scope: None }],
             ..ui::ToolOutcome::default()
         },
     );
@@ -1727,7 +1785,7 @@ fn the_work_cursor_is_painted_offscreen_in_both_themes() {
 /// Draws the inspector card of a panel, an object and a product frame in both theme variants.
 ///
 /// The three cards are the inspector's only reading surface, and U93 rebuilt the object card as one
-/// reading order (ADR 0116). Whether the head fits the panel's 226 pt column, whether the fields read
+/// reading order (ADR 0116). Whether the head fits the panel's 300 pt column, whether the fields read
 /// as one group and whether the action row carries in the light theme cannot be decided from
 /// rectangles, so these six pictures are the eye check the task names: `card-<kind>-<variant>.png`.
 /// The scene is left out: the question is the card's own order, not how it sits over the model,
@@ -1753,46 +1811,116 @@ fn the_three_cards_are_painted_offscreen_in_both_themes() {
             let ctx = egui::Context::default();
             ui::theme::install_with(&ctx, preference, ThemePreset::GraphiteCopper, None);
             ui::set_language(&ctx, ui::Lang::En);
-            let mut jobs = Vec::new();
-            for _ in 0..SETTLE_FRAMES {
-                let mut output = ctx.run_ui(egui::RawInput { screen_rect: Some(canvas), ..Default::default() }, |ui| {
-                    draw_card_column(ui, canvas, &mut editor, &mut session);
-                });
-                let mut delta = std::mem::take(&mut output.textures_delta);
-                {
-                    let mut renderer = render_state.renderer.write();
-                    for (id, images) in &delta.set {
-                        for image in images {
-                            renderer.update_texture(&render_state.device, &render_state.queue, *id, image);
-                        }
-                    }
-                    for id in &delta.free {
-                        renderer.free_texture(id);
-                    }
-                }
-                delta.clear();
-                jobs = ctx.tessellate(output.shapes, output.pixels_per_point);
-            }
-            let pixels_per_point = ctx.pixels_per_point();
-            let size = [
-                (canvas.width() * pixels_per_point).round().max(1.0) as u32,
-                (canvas.height() * pixels_per_point).round().max(1.0) as u32,
-            ];
-            let rgba = paint(&render_state, &jobs, size, pixels_per_point).expect("the card paints");
             let path = directory.join(format!("card-{card}-{name}.png"));
-            testkit::write_png(&path, size[0], size[1], &rgba).expect("the picture is written");
-            let picture = Picture { width: size[0], height: size[1], rgba };
+            let picture = paint_card(&render_state, &ctx, canvas, &mut editor, &mut session, &path);
             assert!(!picture.is_flat(), "{} draws less than one colour", path.display());
             println!("the {card} card is in {}", path.display());
         }
     }
 }
 
+/// Draws the card column the context's editor holds for `SETTLE_FRAMES`, writes it to `path` and
+/// answers the pixels.
+fn paint_card(
+    render_state: &egui_wgpu::RenderState,
+    ctx: &egui::Context,
+    canvas: egui::Rect,
+    editor: &mut ui::Editor,
+    session: &mut engine::Session,
+    path: &Path,
+) -> Picture {
+    let mut jobs = Vec::new();
+    for _ in 0..SETTLE_FRAMES {
+        let mut output = ctx.run_ui(egui::RawInput { screen_rect: Some(canvas), ..Default::default() }, |ui| {
+            draw_card_column(ui, canvas, editor, session);
+        });
+        let mut delta = std::mem::take(&mut output.textures_delta);
+        {
+            let mut renderer = render_state.renderer.write();
+            for (id, images) in &delta.set {
+                for image in images {
+                    renderer.update_texture(&render_state.device, &render_state.queue, *id, image);
+                }
+            }
+            for id in &delta.free {
+                renderer.free_texture(id);
+            }
+        }
+        delta.clear();
+        jobs = ctx.tessellate(output.shapes, output.pixels_per_point);
+    }
+    let pixels_per_point = ctx.pixels_per_point();
+    let size = [
+        (canvas.width() * pixels_per_point).round().max(1.0) as u32,
+        (canvas.height() * pixels_per_point).round().max(1.0) as u32,
+    ];
+    let rgba = paint(render_state, &jobs, size, pixels_per_point).expect("the card paints");
+    testkit::write_png(path, size[0], size[1], &rgba).expect("the picture is written");
+    Picture { width: size[0], height: size[1], rgba }
+}
+
+/// Draws the panel card on both sides of the material section, in both themes.
+/// The record name the owner's report measured against the card's column (X153).
+const LONG_MATERIAL_NAME: &str = "White melamine chipboard 18 mm";
+
+///
+/// D8's switch must be told apart in one look: the «Материал» side reads a catalogue record, the
+/// «Толщина» side edits the board's own name and number and leaves the record row empty. That is a
+/// question about ink and layout, not about rectangles, so the four pictures are
+/// `card-panel-material-<variant>.png` and `card-panel-thickness-<variant>.png`.
+///
+/// The board is named as long as a workshop stocks one, because the fixture's «Chipboard» is exactly
+/// what hid the card growing 90 pt wide under a real name (X153).
+#[test]
+#[ignore = "needs a GPU adapter; writes target/ui-shots/card-panel-{material,thickness}-*.png"]
+fn the_panel_cards_two_material_positions_are_painted_offscreen() {
+    let render_state = match render_state() {
+        Ok(render_state) => render_state,
+        Err(reason) => {
+            println!("{reason}");
+            return;
+        }
+    };
+    let directory = testkit::ui_shots_dir().expect("the shots directory is created");
+    let canvas = egui::Rect::from_min_size(egui::Pos2::ZERO, CARD_CANVAS);
+    for (preference, variant) in [(egui::ThemePreference::Dark, "dark"), (egui::ThemePreference::Light, "light")] {
+        for side in ["thickness", "material"] {
+            let (mut session, panel) = long_named_card_session().expect("the card document builds");
+            if side == "material" {
+                let request = engine::PanelMaterialSet { panel, material: testkit::sample_material_id() };
+                session
+                    .dispatch("panel.material.set", &serde_json::to_value(request).expect("parameters"))
+                    .expect("the record lands");
+            }
+            let mut editor = ui::Editor::new();
+            editor.select_node(Some(panel));
+            let ctx = egui::Context::default();
+            ui::theme::install_with(&ctx, preference, ThemePreset::GraphiteCopper, None);
+            ui::set_language(&ctx, ui::Lang::En);
+            let path = directory.join(format!("card-panel-{side}-{variant}.png"));
+            let picture = paint_card(&render_state, &ctx, canvas, &mut editor, &mut session, &path);
+            assert!(!picture.is_flat(), "{} draws less than one colour", path.display());
+            println!("the panel card on «{side}» is in {}", path.display());
+        }
+    }
+}
+
+/// The panel card's document with the board named as long as a workshop stocks one, and that panel.
+///
+/// A shot of `Chipboard` cannot show a surface that only a long record name breaks (X153).
+fn long_named_card_session() -> Result<(engine::Session, model::Id), String> {
+    let (project, _frame) = testkit::sample_product_project();
+    let panel = project.root().children().first().map(model::Node::id).ok_or("no panel to select")?;
+    let session = engine::Session::with_directory(project, testkit::sample_catalog_named(LONG_MATERIAL_NAME));
+    Ok((session, panel))
+}
+
 /// The canvas a card picture is drawn on, in points.
 const CARD_CANVAS: egui::Vec2 = egui::vec2(420.0, 1900.0);
 
-/// The width of the inspector panel's column, in points (mirrors `side_panels::EXPANDED_WIDTH`).
-const CARD_COLUMN: f32 = 226.0;
+/// The width of the inspector panel's column, in points: the one width the workspace's two panels
+/// draw at (`ui::settings::DEFAULT_PANEL_WIDTH`), so a card shot and the window cannot drift.
+const CARD_COLUMN: f32 = ui::settings::DEFAULT_PANEL_WIDTH as f32;
 
 /// The gap between the canvas edge and the panel column, in points.
 const CARD_MARGIN: f32 = 8.0;
@@ -1807,7 +1935,7 @@ fn draw_card_column(ui: &mut egui::Ui, canvas: egui::Rect, editor: &mut ui::Edit
     );
     ui.painter().rect_filled(column, corner, ui::theme::panel(ui));
     ui.scope_builder(egui::UiBuilder::new().max_rect(column.shrink(CARD_MARGIN)), |ui| {
-        let _ = editor.show_card(ui, session, None);
+        let _ = editor.show_card(ui, session, None, None);
     });
 }
 

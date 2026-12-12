@@ -1,6 +1,5 @@
 //! Commands that author scene objects and their constructed geometry.
 
-use crate::tree::{find_container_mut, find_node_mut, remove_child};
 use crate::*;
 
 impl Project {
@@ -44,10 +43,9 @@ impl Project {
         let next_revision = self.next_revision()?;
         let id = self.allocate_id()?;
         let object = Object::new(id, name, placement, geometry);
-        let Some((_depth, children)) = find_container_mut(&mut self.root, parent, 1) else {
+        if self.attach(parent, None, Node::Object(object)).is_none() {
             return Err(ProjectError::ContainerNotFound { id: parent });
-        };
-        children.push(Node::Object(object));
+        }
         self.revision = next_revision;
         Ok(id)
     }
@@ -67,7 +65,7 @@ impl Project {
     /// placement, pivot and properties are unchanged.
     pub fn set_object_path(&mut self, id: Id, path: Path) -> Result<Revision, ProjectError> {
         let next_revision = self.next_revision()?;
-        let Some(node) = find_node_mut(&mut self.root, id) else {
+        let Some(node) = self.node_mut(id) else {
             return Err(ProjectError::NodeNotFound { id });
         };
         let Some(object) = node.as_object_mut() else {
@@ -88,7 +86,7 @@ impl Project {
     /// extrusion keeps it and no second ring is stored.
     pub fn set_object_body_path(&mut self, id: Id, path: Path) -> Result<Revision, ProjectError> {
         let next_revision = self.next_revision()?;
-        let Some(node) = find_node_mut(&mut self.root, id) else {
+        let Some(node) = self.node_mut(id) else {
             return Err(ProjectError::NodeNotFound { id });
         };
         let Some(object) = node.as_object_mut() else {
@@ -108,7 +106,7 @@ impl Project {
     /// height is refused before the document changes.
     pub fn set_object_extrusion_height(&mut self, id: Id, height: Length) -> Result<Revision, ProjectError> {
         let next_revision = self.next_revision()?;
-        let Some(node) = find_node_mut(&mut self.root, id) else {
+        let Some(node) = self.node_mut(id) else {
             return Err(ProjectError::NodeNotFound { id });
         };
         let Some(object) = node.as_object_mut() else {
@@ -136,7 +134,7 @@ impl Project {
     /// stored, because the shape is already a value.
     pub fn apply_boolean(&mut self, id: Id, boolean: Boolean, consume: Option<Id>) -> Result<Revision, ProjectError> {
         let next_revision = self.next_revision()?;
-        let Some(node) = find_node_mut(&mut self.root, id) else {
+        let Some(node) = self.node_mut(id) else {
             return Err(ProjectError::NodeNotFound { id });
         };
         let Some(object) = node.as_object_mut() else {
@@ -154,7 +152,7 @@ impl Project {
             if tool == id {
                 return Err(ProjectError::BooleanToolIsTheTarget { id });
             }
-            if !remove_child(&mut self.root, tool) {
+            if self.detach(tool).is_none() {
                 return Err(ProjectError::NodeNotFound { id: tool });
             }
             if self.active_camera.is_some_and(|camera| self.camera(camera).is_none()) {
@@ -176,7 +174,7 @@ impl Project {
     /// leaves one body: the tool is spent unless it was marked a tool ([`Object::is_tool`]).
     pub fn replace_mesh_body(&mut self, id: Id, cut: Mesh, consume: Option<Id>) -> Result<Revision, ProjectError> {
         let next_revision = self.next_revision()?;
-        let Some(node) = find_node_mut(&mut self.root, id) else {
+        let Some(node) = self.node_mut(id) else {
             return Err(ProjectError::NodeNotFound { id });
         };
         let Some(object) = node.as_object_mut() else {
@@ -190,7 +188,7 @@ impl Project {
             if tool == id {
                 return Err(ProjectError::BooleanToolIsTheTarget { id });
             }
-            if !remove_child(&mut self.root, tool) {
+            if self.detach(tool).is_none() {
                 return Err(ProjectError::NodeNotFound { id: tool });
             }
             if self.active_camera.is_some_and(|camera| self.camera(camera).is_none()) {
@@ -209,7 +207,7 @@ impl Project {
     /// frozen into the step and the node was spent when the step was applied (ADR 0197).
     pub fn remove_object_boolean(&mut self, id: Id, index: usize) -> Result<Revision, ProjectError> {
         let next_revision = self.next_revision()?;
-        let Some(node) = find_node_mut(&mut self.root, id) else {
+        let Some(node) = self.node_mut(id) else {
             return Err(ProjectError::NodeNotFound { id });
         };
         let Some(object) = node.as_object_mut() else {
@@ -239,7 +237,7 @@ impl Project {
     /// changes; a node with another payload is [`ProjectError::NotAPathObject`].
     pub fn extrude_object_path(&mut self, id: Id, height: Length) -> Result<Revision, ProjectError> {
         let next_revision = self.next_revision()?;
-        let Some(node) = find_node_mut(&mut self.root, id) else {
+        let Some(node) = self.node_mut(id) else {
             return Err(ProjectError::NodeNotFound { id });
         };
         let Some(object) = node.as_object_mut() else {
@@ -292,7 +290,7 @@ impl Project {
         // fails here rather than leaving half a set expanded.
         let count = u64::try_from(rest.len()).map_err(|_| ProjectError::IdSpaceExhausted)?;
         let ids = self.allocate_ids(count)?;
-        let Some(node) = find_node_mut(&mut self.root, id) else {
+        let Some(node) = self.node_mut(id) else {
             return Err(ProjectError::NodeNotFound { id });
         };
         let Some(object) = node.as_object_mut() else {
@@ -304,10 +302,10 @@ impl Project {
             // The name is read against the children the container holds now, so two rings of one
             // set never take one name.
             let name = self.unique_child_name(parent, &base_name);
-            let Some((_depth, children)) = find_container_mut(&mut self.root, parent, 1) else {
+            let child = Object::new(child_id, name, placement, Geometry::Constructive(body));
+            if self.attach(parent, None, Node::Object(child)).is_none() {
                 return Err(ProjectError::ContainerNotFound { id: parent });
-            };
-            children.push(Node::Object(Object::new(child_id, name, placement, Geometry::Constructive(body))));
+            }
             bodies.push(child_id);
         }
         self.revision = next_revision;
@@ -328,7 +326,7 @@ impl Project {
     /// changes nothing else about the object. A node that is not a geometry object is refused.
     pub fn set_object_tool(&mut self, id: Id, tool: bool) -> Result<Revision, ProjectError> {
         let next_revision = self.next_revision()?;
-        let Some(node) = find_node_mut(&mut self.root, id) else {
+        let Some(node) = self.node_mut(id) else {
             return Err(ProjectError::NodeNotFound { id });
         };
         let Some(object) = node.as_object_mut() else {
@@ -355,7 +353,7 @@ impl Project {
     /// payload constructors before the document changes.
     pub fn set_object_primitive(&mut self, id: Id, shape: PrimitiveShape) -> Result<Revision, ProjectError> {
         let next_revision = self.next_revision()?;
-        let Some(node) = find_node_mut(&mut self.root, id) else {
+        let Some(node) = self.node_mut(id) else {
             return Err(ProjectError::NodeNotFound { id });
         };
         let Some(object) = node.as_object_mut() else {
@@ -379,7 +377,7 @@ impl Project {
     /// [ADR 0054]: ../docs/decisions/0054-a-primitive-keeps-the-parameters-that-built-it.md
     pub fn collapse_object(&mut self, id: Id, mesh: Mesh) -> Result<Revision, ProjectError> {
         let next_revision = self.next_revision()?;
-        let Some(node) = find_node_mut(&mut self.root, id) else {
+        let Some(node) = self.node_mut(id) else {
             return Err(ProjectError::NodeNotFound { id });
         };
         let Some(object) = node.as_object_mut() else {
@@ -404,7 +402,7 @@ impl Project {
             return Err(ProjectError::NoVertexMoves);
         }
         let next_revision = self.next_revision()?;
-        let Some(node) = find_node_mut(&mut self.root, id) else {
+        let Some(node) = self.node_mut(id) else {
             return Err(ProjectError::NodeNotFound { id });
         };
         let Some(object) = node.as_object_mut() else {

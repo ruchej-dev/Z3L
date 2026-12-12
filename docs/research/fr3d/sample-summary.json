@@ -1,0 +1,111 @@
+{
+  "source": "source.fr3d",
+  "blocks": [
+    {
+      "compression": 0,
+      "names": 24
+    },
+    {
+      "compression": 1,
+      "names": 94
+    }
+  ],
+  "article": {
+    "name": "(K016.001_.101) Навесы + рейка",
+    "id": 5,
+    "furn_type": "Навесы"
+  },
+  "components": [
+    {
+      "fast_id": 412541729,
+      "name": "704 Меб. навес цельномет. под саморезы, 70 кг, П\rK016.001R.101",
+      "has_mesh": true
+    },
+    {
+      "fast_id": 1520324377,
+      "name": "704 Меб. навес цельномет. под саморезы, 70 кг, Л\rK016.001L.101",
+      "has_mesh": true
+    },
+    {
+      "fast_id": 1680444363,
+      "name": "3x1",
+      "has_mesh": false
+    },
+    {
+      "fast_id": 1391130264,
+      "name": "3x1",
+      "has_mesh": false
+    },
+    {
+      "fast_id": 2004734958,
+      "name": "801 Заглушка для меб. навеса, пласт., белая, Л\rK013.C00L.911",
+      "has_mesh": true
+    },
+    {
+      "fast_id": 1409718735,
+      "name": "801 Заглушка для меб. навеса, пласт., белая, П\rK013.C00R.911",
+      "has_mesh": true
+    }
+  ],
+  "stats": {
+    "objects": 12,
+    "meshes": 4,
+    "tris": 1584,
+    "rails": 2,
+    "cutouts": 2,
+    "drills": 4,
+    "notches": 0
+  },
+  "objects": [
+    {
+      "name": "704 Меб. навес цельномет. под саморезы, 70 кг, П\rK016.001R.101 [321]",
+      "kind": "mesh",
+      "triangles": 504,
+      "material": "Сталь"
+    },
+    {
+      "name": "704 Меб. навес цельномет. под саморезы, 70 кг, Л\rK016.001L.101 [325]",
+      "kind": "mesh",
+      "triangles": 504,
+      "material": "Сталь"
+    },
+    {
+      "name": "Многофункциональный вырез1 [259] / cutout",
+      "kind": "cutout"
+    },
+    {
+      "name": "Многофункциональный вырез1 [265] / cutout",
+      "kind": "cutout"
+    },
+    {
+      "name": "801 Заглушка для меб. навеса, пласт., белая, Л\rK013.C00L.911 [334]",
+      "kind": "mesh",
+      "triangles": 296,
+      "material": "Пластик белый"
+    },
+    {
+      "name": "801 Заглушка для меб. навеса, пласт., белая, П\rK013.C00R.911 [332]",
+      "kind": "mesh",
+      "triangles": 280,
+      "material": "Пластик белый"
+    },
+    {
+      "name": "рейка 48мм [362] / profile 1",
+      "kind": "profile",
+      "thickness": 99.99999999999997
+    },
+    {
+      "name": "рейка 48мм [364] / profile 1",
+      "kind": "profile",
+      "thickness": 99.99999999999997
+    }
+  ],
+  "skipped": [
+    {
+      "name": "просечки [363]",
+      "kind": "contour",
+      "bytes": 2258,
+      "reason": "54-segment contour variant not fully decoded"
+    }
+  ]
+}

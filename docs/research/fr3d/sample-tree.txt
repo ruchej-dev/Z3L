@@ -1,0 +1,482 @@
+block 0: compression=0, names=24
+  Header [3]
+    Version = 15 (type 0x03)
+    Thumbnail = blob 1582 B  89504e470d0a1a0a0000000d49484452 (type 0x07)
+    Article [12]
+      Name = '(K016.001_.101) Навесы + рейка' (type 0x06)
+      ID = 5 (type 0x03)
+      Params [0]
+      FurnType = 'Навесы' (type 0x06)
+      DatumMode = 6 (type 0x03)
+      LDistance = 0.0 (type 0x05)
+      LDistance.Min = 0.0 (type 0x05)
+      LDistance.Max = 0.0 (type 0x05)
+      Furniture = false (type 0x01)
+      FileType = 3 (type 0x03)
+      ExtraInfo [7]
+        AssemblyUnit = false (type 0x01)
+        UseInCutting = true (type 0x02)
+        UseInCNC = true (type 0x02)
+        UseInDocs = true (type 0x02)
+        UseInEstimate = true (type 0x02)
+        MakeAsmDrawing = false (type 0x01)
+        MakeExploidedView = false (type 0x01)
+      RotationList [0]
+
+block 1: compression=1, names=94
+  Document [10]
+    VersionMajor = 23 (type 0x03)
+    VersionMinor = 15 (type 0x03)
+    Estimate [0]
+    FurnList [6]
+      F412541729 [14]
+        Name = '704 Меб. навес цельномет. под саморезы, 70 кг, П\\rK016.001R.101' (type 0x06)
+        FastID = 412541729 (type 0x04)
+        DatumMode = 1 (type 0x03)
+        ParamOffset = 0.0 (type 0x05)
+        MinX = -20.000001907348633 (type 0x05)
+        MinY = -50.45840835571289 (type 0x05)
+        MinZ = -2.8337776569742346e-11 (type 0x05)
+        MaxX = 60.0 (type 0x05)
+        MaxY = -2.486543593249735e-08 (type 0x05)
+        MaxZ = 17.80000114440918 (type 0x05)
+        TriData = blob 56619 B  010000000f0000002104420430043b04 (type 0x07)
+        Edges = blob 18292 B  26010000010000000200000000000000 (type 0x07)
+        RotTriIndex = 1 (type 0x03)
+        RotEdgeIndex = 294 (type 0x04)
+      F1520324377 [14]
+        Name = '704 Меб. навес цельномет. под саморезы, 70 кг, Л\\rK016.001L.101' (type 0x06)
+        FastID = 1520324377 (type 0x04)
+        DatumMode = 1 (type 0x03)
+        ParamOffset = 0.0 (type 0x05)
+        MinX = -60.0 (type 0x05)
+        MinY = -50.458412170410156 (type 0x05)
+        MinZ = -2.8337776569742346e-11 (type 0x05)
+        MaxX = 20.0000057220459 (type 0x05)
+        MaxY = 0.0 (type 0x05)
+        MaxZ = 17.799999237060547 (type 0x05)
+        TriData = blob 56619 B  010000000f0000002104420430043b04 (type 0x07)
+        Edges = blob 18292 B  26010000010000000200000000000000 (type 0x07)
+        RotTriIndex = 1 (type 0x03)
+        RotEdgeIndex = 294 (type 0x04)
+      F1680444363 [15]
+        Name = '3x1' (type 0x06)
+        FastID = 1680444363 (type 0x04)
+        DatumMode = 1 (type 0x03)
+        ParamType = 6 (type 0x03)
+        ParamOffset = 16.0 (type 0x05)
+        Color = 255 (type 0x03)
+        MinX = -1.5 (type 0x05)
+        MinY = -1.5 (type 0x05)
+        MinZ = -1.0000000000000002 (type 0x05)
+        MaxX = 1.5000000000000002 (type 0x05)
+        MaxY = 1.5 (type 0x05)
+        MaxZ = 1.836909530733566e-16 (type 0x05)
+        Holes [1]
+          Hole [9]
+            X = 0.0 (type 0x05)
+            Y = 0.0 (type 0x05)
+            Z = 0.0 (type 0x05)
+            DirX = 0.0 (type 0x05)
+            DirY = 0.0 (type 0x05)
+            DirZ = -1.0 (type 0x05)
+            Radius = 1.5 (type 0x05)
+            Depth = 1.0 (type 0x05)
+            DrillMode = 2 (type 0x03)
+        RotHoleIndex = -1 (type 0x04)
+        RotEdgeIndex = -1 (type 0x04)
+      F1391130264 [15]
+        Name = '3x1' (type 0x06)
+        FastID = 1391130264 (type 0x04)
+        DatumMode = 1 (type 0x03)
+        ParamType = 6 (type 0x03)
+        ParamOffset = 16.0 (type 0x05)
+        Color = 255 (type 0x03)
+        MinX = -1.5 (type 0x05)
+        MinY = -1.5 (type 0x05)
+        MinZ = -1.0000000000000002 (type 0x05)
+        MaxX = 1.5000000000000002 (type 0x05)
+        MaxY = 1.5 (type 0x05)
+        MaxZ = 1.836909530733566e-16 (type 0x05)
+        Holes [1]
+          Hole [9]
+            X = 0.0 (type 0x05)
+            Y = 0.0 (type 0x05)
+            Z = 0.0 (type 0x05)
+            DirX = 0.0 (type 0x05)
+            DirY = 0.0 (type 0x05)
+            DirZ = -1.0 (type 0x05)
+            Radius = 1.5 (type 0x05)
+            Depth = 1.0 (type 0x05)
+            DrillMode = 2 (type 0x03)
+        RotHoleIndex = -1 (type 0x04)
+        RotEdgeIndex = -1 (type 0x04)
+      F2004734958 [14]
+        Name = '801 Заглушка для меб. навеса, пласт., белая, Л\\rK013.C00L.911' (type 0x06)
+        FastID = 2004734958 (type 0x04)
+        DatumMode = 1 (type 0x03)
+        ParamOffset = 0.0 (type 0x05)
+        MinX = -63.0 (type 0x05)
+        MinY = -52.0 (type 0x05)
+        MinZ = 3.552713678800501e-15 (type 0x05)
+        MaxX = 3.397282455352979e-14 (type 0x05)
+        MaxY = 5.844392489962047e-07 (type 0x05)
+        MaxZ = 25.0 (type 0x05)
+        TriData = blob 33337 B  01000000160000001f043b0430044104 (type 0x07)
+        Edges = blob 12052 B  9c0000000100000002000000dffeff1f (type 0x07)
+        RotTriIndex = 1 (type 0x03)
+        RotEdgeIndex = 156 (type 0x03)
+      F1409718735 [14]
+        Name = '801 Заглушка для меб. навеса, пласт., белая, П\\rK013.C00R.911' (type 0x06)
+        FastID = 1409718735 (type 0x04)
+        DatumMode = 1 (type 0x03)
+        ParamOffset = 0.0 (type 0x05)
+        MinX = -3.1716708252804704e-14 (type 0x05)
+        MinY = -52.0 (type 0x05)
+        MinZ = -2.4980018054066022e-14 (type 0x05)
+        MaxX = 63.0 (type 0x05)
+        MaxY = -3.021001759861974e-08 (type 0x05)
+        MaxZ = 25.0 (type 0x05)
+        TriData = blob 31545 B  01000000160000001f043b0430044104 (type 0x07)
+        Edges = blob 11908 B  9c000000010000000200000016ffff1f (type 0x07)
+        RotTriIndex = 1 (type 0x03)
+        RotEdgeIndex = 156 (type 0x03)
+    Model [12]
+      Obj [13]
+        Type = 1001 (type 0x04)
+        Name = 'Габаритная рамка' (type 0x06)
+        ID = 105 (type 0x03)
+        Vis = false (type 0x01)
+        Color = 65280 (type 0x04)
+        Trans [7]
+          X = -1.9001618854763702e-14 (type 0x05)
+          Y = 0.0 (type 0x05)
+          Z = 1.6081428723391245e-11 (type 0x05)
+          Rx = 0.0 (type 0x05)
+          Ry = 0.0 (type 0x05)
+          Rz = 0.0 (type 0x05)
+          Rw = 1.0 (type 0x05)
+        Params [1]
+          ObjectNotes [0]
+        Width = 300.0 (type 0x05)
+        Height = 0.0 (type 0x05)
+        Depth = 0.0 (type 0x05)
+        GridSize = 0.0 (type 0x05)
+        LDistance = 200.0 (type 0x05)
+        DatumMode = 6 (type 0x03)
+      Obj [7]
+        Type = 3001 (type 0x04)
+        Name = '704 Меб. навес цельномет. под саморезы, 70 кг, П\\rK016.001R.101' (type 0x06)
+        ID = 321 (type 0x04)
+        Trans [7]
+          X = 300.0 (type 0x05)
+          Y = 0.0 (type 0x05)
+          Z = 0.0 (type 0x05)
+          Rx = 0.0 (type 0x05)
+          Ry = -0.7071067811865475 (type 0x05)
+          Rz = 0.0 (type 0x05)
+          Rw = 0.7071067811865476 (type 0x05)
+        Params [1]
+          ObjectNotes = 'Нагрузка 70 кг' (type 0x06)
+        FastID = 412541729 (type 0x04)
+        SalonType = 0 (type 0x03)
+      Obj [7]
+        Type = 3001 (type 0x04)
+        Name = '704 Меб. навес цельномет. под саморезы, 70 кг, Л\\rK016.001L.101' (type 0x06)
+        ID = 325 (type 0x04)
+        Trans [7]
+          X = 0.0 (type 0x05)
+          Y = 0.0 (type 0x05)
+          Z = 0.0 (type 0x05)
+          Rx = 0.0 (type 0x05)
+          Ry = 0.7071067811865475 (type 0x05)
+          Rz = 0.0 (type 0x05)
+          Rw = 0.7071067811865476 (type 0x05)
+        Params [1]
+          ObjectNotes = 'Нагрузка 70 кг' (type 0x06)
+        FastID = 1520324377 (type 0x04)
+        SalonType = 0 (type 0x03)
+      Obj [9]
+        Type = 3001 (type 0x04)
+        Name = '3x1' (type 0x06)
+        ID = 158 (type 0x03)
+        Color = 255 (type 0x03)
+        BazisFlags = 2 (type 0x03)
+        Trans [7]
+          X = 300.0 (type 0x05)
+          Y = -41.9999976279491 (type 0x05)
+          Z = 19.999999999997115 (type 0x05)
+          Rx = 0.0 (type 0x05)
+          Ry = -0.7071067811865475 (type 0x05)
+          Rz = 0.0 (type 0x05)
+          Rw = 0.7071067811865476 (type 0x05)
+        Params [1]
+          ObjectNotes [0]
+        FastID = 1680444363 (type 0x04)
+        SalonType = 0 (type 0x03)
+      Obj [9]
+        Type = 3001 (type 0x04)
+        Name = '3x1' (type 0x06)
+        ID = 159 (type 0x03)
+        Color = 255 (type 0x03)
+        BazisFlags = 2 (type 0x03)
+        Trans [7]
+          X = 300.0 (type 0x05)
+          Y = -41.9999976279491 (type 0x05)
+          Z = 51.999999999997115 (type 0x05)
+          Rx = 0.0 (type 0x05)
+          Ry = -0.7071067811865475 (type 0x05)
+          Rz = 0.0 (type 0x05)
+          Rw = 0.7071067811865476 (type 0x05)
+        Params [1]
+          ObjectNotes [0]
+        FastID = 1680444363 (type 0x04)
+        SalonType = 0 (type 0x03)
+      Obj [9]
+        Type = 3001 (type 0x04)
+        Name = '3x1' (type 0x06)
+        ID = 162 (type 0x03)
+        Color = 255 (type 0x03)
+        BazisFlags = 2 (type 0x03)
+        Trans [7]
+          X = -7.488286249759946e-15 (type 0x05)
+          Y = -41.9999976279491 (type 0x05)
+          Z = 19.999999999997115 (type 0x05)
+          Rx = 0.0 (type 0x05)
+          Ry = 0.7071067811865476 (type 0x05)
+          Rz = 0.0 (type 0x05)
+          Rw = 0.7071067811865475 (type 0x05)
+        Params [1]
+          ObjectNotes [0]
+        FastID = 1391130264 (type 0x04)
+        SalonType = 0 (type 0x03)
+      Obj [9]
+        Type = 3001 (type 0x04)
+        Name = '3x1' (type 0x06)
+        ID = 163 (type 0x03)
+        Color = 255 (type 0x03)
+        BazisFlags = 2 (type 0x03)
+        Trans [7]
+          X = -3.8285889215894375e-16 (type 0x05)
+          Y = -41.9999976279491 (type 0x05)
+          Z = 51.999999999997115 (type 0x05)
+          Rx = 0.0 (type 0x05)
+          Ry = 0.7071067811865476 (type 0x05)
+          Rz = 0.0 (type 0x05)
+          Rw = 0.7071067811865475 (type 0x05)
+        Params [1]
+          ObjectNotes [0]
+        FastID = 1391130264 (type 0x04)
+        SalonType = 0 (type 0x03)
+      Obj [9]
+        Type = 4006 (type 0x04)
+        Name = 'Многофункциональный вырез1' (type 0x06)
+        ID = 259 (type 0x04)
+        Color = 255 (type 0x03)
+        BazisFlags = 30 (type 0x03)
+        Trans [7]
+          X = 0.0 (type 0x05)
+          Y = 0.0 (type 0x05)
+          Z = 0.0 (type 0x05)
+          Rx = 0.7071067811865475 (type 0x05)
+          Ry = 0.0 (type 0x05)
+          Rz = 0.0 (type 0x05)
+          Rw = 0.7071067811865476 (type 0x05)
+        Params [1]
+          ObjectNotes [0]
+        Mat = 'Вырез' (type 0x06)
+        GrooveParams [2]
+          Contour = blob 152 B  0400000010000000000080633d000000 (type 0x07)
+          Trajectory = blob 41 B  0100000010000000000028bfbd000000 (type 0x07)
+      Obj [9]
+        Type = 4006 (type 0x04)
+        Name = 'Многофункциональный вырез1' (type 0x06)
+        ID = 265 (type 0x04)
+        Color = 255 (type 0x03)
+        BazisFlags = 30 (type 0x03)
+        Trans [7]
+          X = 300.0 (type 0x05)
+          Y = 0.0 (type 0x05)
+          Z = 0.0 (type 0x05)
+          Rx = -0.7071067811865475 (type 0x05)
+          Ry = 8.659274570719355e-17 (type 0x05)
+          Rz = 8.659274570719354e-17 (type 0x05)
+          Rw = -0.7071067811865476 (type 0x05)
+        Params [2]
+          ObjectNotes [0]
+          CutSections [0]
+        Mat = 'Вырез' (type 0x06)
+        GrooveParams [2]
+          Contour = blob 152 B  040000001000000000000058bd14858b (type 0x07)
+          Trajectory = blob 41 B  0100000010000000000038bf3db05101 (type 0x07)
+      Obj [7]
+        Type = 3001 (type 0x04)
+        Name = '801 Заглушка для меб. навеса, пласт., белая, Л\\rK013.C00L.911' (type 0x06)
+        ID = 334 (type 0x04)
+        Trans [7]
+          X = -1.9001618854763702e-14 (type 0x05)
+          Y = 2.486543593249735e-08 (type 0x05)
+          Z = -2.9064285748020927e-12 (type 0x05)
+          Rx = 0.0 (type 0x05)
+          Ry = 0.7071067811865475 (type 0x05)
+          Rz = 0.0 (type 0x05)
+          Rw = 0.7071067811865476 (type 0x05)
+        Params [1]
+          ObjectNotes = empty (type 0x08)
+        FastID = 2004734958 (type 0x04)
+        SalonType = 0 (type 0x03)
+      Obj [7]
+        Type = 3001 (type 0x04)
+        Name = '801 Заглушка для меб. навеса, пласт., белая, П\\rK013.C00R.911' (type 0x06)
+        ID = 332 (type 0x04)
+        Trans [7]
+          X = 300.0 (type 0x05)
+          Y = 2.486543593249735e-08 (type 0x05)
+          Z = -2.9064285748020927e-12 (type 0x05)
+          Rx = 0.0 (type 0x05)
+          Ry = -0.7071067811865475 (type 0x05)
+          Rz = 0.0 (type 0x05)
+          Rw = 0.7071067811865476 (type 0x05)
+        Params [1]
+          ObjectNotes = empty (type 0x08)
+        FastID = 1409718735 (type 0x04)
+        SalonType = 0 (type 0x03)
+      Obj [10]
+        Type = 1005 (type 0x04)
+        Name = '(612-05 2M) рейка 48мм (2 по 100мм)' (type 0x06)
+        ID = 360 (type 0x04)
+        BazisFlags = 96 (type 0x03)
+        Trans [7]
+          X = 6.7397737838865074e-15 (type 0x05)
+          Y = -22.0 (type 0x05)
+          Z = -16.999996185318818 (type 0x05)
+          Rx = 0.0 (type 0x05)
+          Ry = 0.0 (type 0x05)
+          Rz = 0.0 (type 0x05)
+          Rw = 1.0 (type 0x05)
+        Params [2]
+          ObjectNotes [0]
+          Elastic [1]
+            Planes [1]
+              Plane [2]
+                Pos = 157.1620643357823 (type 0x05)
+                Weight = 1.0 (type 0x05)
+        FurnType = 'рейка' (type 0x06)
+        DatumMode = 6 (type 0x03)
+        JointLength = 0.0 (type 0x05)
+        Objs [4]
+          Obj [13]
+            Type = 1001 (type 0x04)
+            Name = 'Габаритная рамка' (type 0x06)
+            ID = 361 (type 0x04)
+            Vis = false (type 0x01)
+            Color = 65280 (type 0x04)
+            Trans [7]
+              X = -1.9001618854763702e-14 (type 0x05)
+              Y = 0.0 (type 0x05)
+              Z = 1.6081428723391245e-11 (type 0x05)
+              Rx = 0.0 (type 0x05)
+              Ry = 0.0 (type 0x05)
+              Rz = 0.0 (type 0x05)
+              Rw = 1.0 (type 0x05)
+            Params [1]
+              ObjectNotes [0]
+            Width = 300.0 (type 0x05)
+            Height = 0.0 (type 0x05)
+            Depth = 0.0 (type 0x05)
+            GridSize = 0.0 (type 0x05)
+            LDistance = 200.0 (type 0x05)
+            DatumMode = 6 (type 0x03)
+          Obj [11]
+            Type = 2004 (type 0x04)
+            Name = 'рейка 48мм' (type 0x06)
+            ID = 362 (type 0x04)
+            Color = 8421504 (type 0x04)
+            Trans [7]
+              X = -8.526512829121202e-14 (type 0x05)
+              Y = 0.0 (type 0x05)
+              Z = 4.440892098500627e-14 (type 0x05)
+              Rx = 0.0 (type 0x05)
+              Ry = 0.7071067811865476 (type 0x05)
+              Rz = 0.0 (type 0x05)
+              Rw = 0.7071067811865475 (type 0x05)
+            Params [2]
+              ObjectNotes [0]
+              CutSections [0]
+            Mat = 'Рейка для мебельных навесов 2 м, Ш=48 мм\\r612-05 2M' (type 0x06)
+            MtWidth = 48.0 (type 0x05)
+            Thickness = 99.99999999999997 (type 0x05)
+            Contour = blob 448 B  0c000000102c0100a0fefff73f000000 (type 0x07)
+            ClipPlanes [0]
+          Obj [7]
+            Type = 8100 (type 0x04)
+            Name = 'просечки' (type 0x06)
+            ID = 363 (type 0x04)
+            Color = 16755266 (type 0x04)
+            Trans [7]
+              X = 0.0 (type 0x05)
+              Y = 0.0 (type 0x05)
+              Z = -1.5000011388293188 (type 0x05)
+              Rx = -2.4920441523979192e-17 (type 0x05)
+              Ry = 1.1102230246251565e-16 (type 0x05)
+              Rz = 2.7667247963746524e-33 (type 0x05)
+              Rw = 1.0 (type 0x05)
+            Params [1]
+              ObjectNotes [0]
+            Contour = blob 2258 B  3600000011fbf0ffffffff48400c6994 (type 0x07)
+          Obj [11]
+            Type = 2004 (type 0x04)
+            Name = 'рейка 48мм' (type 0x06)
+            ID = 364 (type 0x04)
+            Color = 8421504 (type 0x04)
+            Trans [7]
+              X = 200.0 (type 0x05)
+              Y = 0.0 (type 0x05)
+              Z = 4.440892098500627e-14 (type 0x05)
+              Rx = 0.0 (type 0x05)
+              Ry = 0.7071067811865476 (type 0x05)
+              Rz = 0.0 (type 0x05)
+              Rw = 0.7071067811865475 (type 0x05)
+            Params [2]
+              ObjectNotes [0]
+              CutSections [0]
+            Mat = 'Рейка для мебельных навесов 2 м, Ш=48 мм\\r612-05 2M' (type 0x06)
+            MtWidth = 48.0 (type 0x05)
+            Thickness = 99.99999999999997 (type 0x05)
+            Contour = blob 448 B  0c000000102c0100a0fefff73f000000 (type 0x07)
+            ClipPlanes [0]
+    ModelParams [2]
+      Name = 'Model' (type 0x06)
+      Params [2]
+        ObjectNotes [0]
+        Elastic [1]
+          Planes [1]
+            Plane [2]
+              Pos = 150.0 (type 0x05)
+              Weight = 1.0 (type 0x05)
+    Camera [11]
+      AngleX = 0.0 (type 0x05)
+      AngleY = 90.0 (type 0x05)
+      MoveX = -131.44608043394192 (type 0x05)
+      MoveY = 60.2294870920658 (type 0x05)
+      Scale = 0.007493111354766956 (type 0x05)
+      Fixed = true (type 0x02)
+      FixedPos [3]
+        x = 0.0 (type 0x05)
+        y = 0.0 (type 0x05)
+        z = 0.0 (type 0x05)
+      PerspAspect = 5.7 (type 0x05)
+      NavPos [3]
+        x = 0.0 (type 0x05)
+        y = 0.0 (type 0x05)
+        z = 0.0 (type 0x05)
+      NavAngleOfView = 60.0 (type 0x05)
+      NavRot [4]
+        x = 0.0 (type 0x05)
+        y = 0.7071067811865475 (type 0x05)
+        z = 0.0 (type 0x05)
+        q = 0.7071067811865476 (type 0x05)
+    HardwareKey = 5627655 (type 0x04)
+    AppVersion = '2024.11.14.0' (type 0x06)
+    DateTimeLastSaved = 4676563868948124286 (type 0x09)
+

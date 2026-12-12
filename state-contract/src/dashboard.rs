@@ -79,8 +79,9 @@ pub fn dashboard_with(root: &Path, opts: &DashboardOptions, git: &dyn Git) -> Re
 
     let tasks = parse_backlog(&backlog);
     let summary = Summary {
+        closed: std::collections::BTreeMap::new(),
         state: state.clone(),
-        streams: crate::validate::stream_states(&streams, &sessions, &tasks),
+        streams: crate::validate::stream_states(&streams, &sessions, &tasks, &std::collections::BTreeMap::new()),
         tasks: tasks.clone(),
         head: head.clone(),
         branch: git.branch(),

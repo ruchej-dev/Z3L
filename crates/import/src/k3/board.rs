@@ -30,7 +30,9 @@ use crate::k3::{self, Block, body, malformed, topology};
 /// A part whose smallest side is under this is a band rather than a board, in millimetres.
 ///
 /// The file draws a banded edge as a part of its own: it is a veneer strip a few tenths of a
-/// millimetre thick, and it belongs to the board it is glued to, not beside it.
+/// millimetre thick, and it belongs to the board it is glued to, not beside it. An 8.x build states
+/// a one-millimetre band, and the strip's own box is a rounded `f64`, so the bound carries the
+/// cap's tolerance: a strip at 1.0000000000000004 mm is a one-millimetre band.
 pub(crate) const BAND_MM: f64 = 1.0;
 
 /// How far a vertex may stand off a cap's plane and still be on it, in millimetres.
@@ -44,6 +46,19 @@ const HOLE_TOLERANCE: f64 = 1.0e-3;
 
 /// How far a ring's bounds may miss the blank's box and still be the board's whole outline.
 const COVER_TOLERANCE: f64 = 1.0e-3;
+
+/// One edge band a board carries, read from the strip's own part.
+///
+/// The strip is a part of the board's solid like the blank is: a few tenths of a millimetre thick and
+/// lying against one of the blank's four ends. Which end it covers is therefore geometry, not a name
+/// or a length to match - the file states the strip's own box.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Band {
+    /// The panel edge the strip covers.
+    pub edge: model::RectEdge,
+    /// The strip's own thickness.
+    pub thickness: Length,
+}
 
 /// A board read from its blank: the panel it becomes, in the blank's own frame.
 #[derive(Clone, Debug)]
@@ -60,11 +75,67 @@ pub(crate) struct Board {
     pub(crate) corner: [f64; 3],
     /// The panel's own axes in the blank's frame: `axes[k]` is the direction of the panel's axis `k`.
     pub(crate) axes: [[f64; 3]; 3],
+    /// The blank's own box in its frame, `[low, high]` on each axis, in millimetres.
+    ///
+    /// A band strip lies just outside it on the end it covers, which is how the strip names its edge.
+    pub(crate) blank: [f64; 6],
     /// Whether the file drew the board as its box and this build had to give up the shape.
     pub(crate) boxed: bool,
     /// The bores the file drilled into the board and this build does not carry: blind holes, whose
     /// inner contours appear on one face alone.
     pub(crate) bores: usize,
+}
+
+/// The edge a band strip covers, read from the strip's own box in the blank's frame.
+///
+/// A strip is thin on one of the blank's in-plane axes and lies against the blank's box on that
+/// axis: the side it stands outside on is the end it bands. The panel's own axes are the blank's in
+/// the order [`Board::axes`] keeps, so the same side becomes one of the four panel edges. A part that
+/// is not a thin strip against the blank - a hinge, a rail, a strip standing proud - names no edge,
+/// and the caller counts it rather than guessing one.
+pub(crate) fn banded(board: &Board, strip: [f64; 6]) -> Option<Band> {
+    let extent = [strip[3] - strip[0], strip[4] - strip[1], strip[5] - strip[2]];
+    let mut thin = 0usize;
+    for axis in 1..3 {
+        if extent[axis] < extent[thin] {
+            thin = axis;
+        }
+    }
+    let thickness = extent.get(thin).copied().unwrap_or_default();
+    if !(thickness > 0.0 && thickness <= BAND_MM + CAP_TOLERANCE) {
+        return None;
+    }
+    let low = board.blank.get(thin).copied()?;
+    let high = board.blank.get(thin.saturating_add(3)).copied()?;
+    let side = if strip.get(thin).copied()? >= high - COVER_TOLERANCE {
+        1.0
+    } else if strip.get(thin.saturating_add(3)).copied()? <= low + COVER_TOLERANCE {
+        -1.0
+    } else {
+        return None;
+    };
+    let mut axis = 0usize;
+    let mut best = 0.0f64;
+    for (index, direction) in board.axes.iter().enumerate() {
+        let value = direction.get(thin).copied().unwrap_or_default().abs();
+        if value > best {
+            best = value;
+            axis = index;
+        }
+    }
+    if best < 0.5 || axis > 1 {
+        // A strip that banded a face rather than an end names no edge of a board's outline.
+        return None;
+    }
+    let direction = board.axes.get(axis)?.get(thin).copied()?;
+    let positive = direction.signum() * side > 0.0;
+    let edge = match (axis, positive) {
+        (0, true) => model::RectEdge::Right,
+        (0, false) => model::RectEdge::Left,
+        (1, true) => model::RectEdge::Top,
+        _ => model::RectEdge::Bottom,
+    };
+    Some(Band { edge, thickness: micrometres(thickness).ok()? })
 }
 
 /// The three ends of one board's blank, as they were read from the file.
@@ -117,6 +188,7 @@ pub(crate) fn of(block: &Block) -> Result<Option<Board>, ImportError> {
     let thickness = micrometres(sides[w])?;
     let mut board = Board {
         outline: PanelOutline::default(),
+        blank: [low[0], low[1], low[2], high[0], high[1], high[2]],
         size: PanelNominalSize::new(micrometres(sides[u])?, micrometres(sides[v])?)
             .map_err(|error| malformed(0, format!("a board's blank is not a panel's size: {error}")))?,
         thickness,

@@ -329,20 +329,28 @@ impl fmt::Display for Degrees {
     }
 }
 
-impl fmt::Display for Length {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+impl Length {
+    /// The number in millimetres, without the unit: `16`, `15.8`, `-0.4`.
+    ///
+    /// A sentence whose own translation carries the unit (`Плита {} мм`) needs the number alone, so
+    /// the table stays the one place a unit is spelled (ADR 0086). [`Display`] is this number and
+    /// the unit the interface writes in English.
+    pub fn millimetres_text(self) -> String {
         let sign = if self.0 < 0 { "-" } else { "" };
         let absolute = self.0.unsigned_abs();
         let millimetres = absolute / 1_000;
         let micrometres = absolute % 1_000;
-
         if micrometres == 0 {
-            return write!(formatter, "{sign}{millimetres} mm");
+            return format!("{sign}{millimetres}");
         }
-
         let fraction = format!("{micrometres:03}");
-        let fraction = fraction.trim_end_matches('0');
-        write!(formatter, "{sign}{millimetres}.{fraction} mm")
+        format!("{sign}{millimetres}.{}", fraction.trim_end_matches('0'))
+    }
+}
+
+impl fmt::Display for Length {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "{} mm", self.millimetres_text())
     }
 }
 
@@ -372,6 +380,16 @@ mod tests {
         assert_eq!(Length::from_micrometres(18_500).to_string(), "18.5 mm");
         assert_eq!(Length::from_micrometres(-1_250).to_string(), "-1.25 mm");
         assert_eq!(Length::ZERO.to_string(), "0 mm");
+    }
+
+    #[test]
+    fn the_unitless_number_is_the_display_without_its_unit() {
+        // A sentence whose translation carries the unit needs the number alone (ADR 0086).
+        assert_eq!(Length::from_micrometres(16_000).millimetres_text(), "16");
+        assert_eq!(Length::from_micrometres(15_800).millimetres_text(), "15.8");
+        assert_eq!(Length::from_micrometres(800).millimetres_text(), "0.8");
+        assert_eq!(Length::ZERO.millimetres_text(), "0");
+        assert_eq!(Length::from_micrometres(-2_250).millimetres_text(), "-2.25");
     }
 
     #[test]

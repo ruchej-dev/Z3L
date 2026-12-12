@@ -17,8 +17,6 @@ use units::Length;
 /// One issue found while resolving a panel.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PanelDiagnostic {
-    /// The panel has no material assigned.
-    NoMaterial,
     /// The panel's material id is absent from the catalogue.
     MissingMaterial {
         /// The missing material id.
@@ -104,13 +102,12 @@ pub fn diagnose_panel(project: &Project, catalog: &Catalogue, panel_id: Id) -> V
     };
 
     let mut diagnostics = Vec::new();
-    match panel.material() {
-        None => diagnostics.push(PanelDiagnostic::NoMaterial),
-        Some(material_id) => {
-            if catalog.board(material_id).is_none() {
-                diagnostics.push(PanelDiagnostic::MissingMaterial { material: material_id });
-            }
-        }
+    // A panel with no material is a board authored by its thickness, which is a legal panel and not
+    // an issue (D8). Only a record the catalogue lost is a diagnostic.
+    if let Some(material_id) = panel.material()
+        && catalog.board(material_id).is_none()
+    {
+        diagnostics.push(PanelDiagnostic::MissingMaterial { material: material_id });
     }
 
     for band in panel.edge_banding() {
@@ -282,7 +279,10 @@ mod tests {
         let (project, machining) = panel_with_milling(cutter);
         // The park carries a 6 mm bit, so a 3 mm offset sits exactly on its radius — the pass reaches
         // the outline — and 4 mm runs past it.
-        assert_eq!(diagnose_panel(&project, &park(), panel_id()), vec![PanelDiagnostic::NoMaterial]);
+        assert!(
+            diagnose_panel(&project, &park(), panel_id()).is_empty(),
+            "the pass reaches the outline and a board by thickness is no issue"
+        );
 
         let mut project = project;
         project
@@ -319,11 +319,7 @@ mod tests {
         );
 
         let carried = diagnose_panel(&project, &park(), panel_id());
-        assert_eq!(
-            carried,
-            vec![PanelDiagnostic::NoMaterial],
-            "a park that carries the bit reports nothing about the cutter: {carried:?}"
-        );
+        assert!(carried.is_empty(), "a park that carries the bit reports nothing about the cutter: {carried:?}");
     }
 
     #[test]
@@ -341,7 +337,10 @@ mod tests {
         project.set_edge_banding(panel_id(), band).expect("banding");
 
         let diagnostics = diagnose_panel(&project, &sample_catalog(), panel_id());
-        assert!(diagnostics.contains(&PanelDiagnostic::NoMaterial));
+        assert!(
+            !diagnostics.contains(&PanelDiagnostic::MissingMaterial { material: sample_material_id() }),
+            "a panel with no material is authored by thickness, not broken: {diagnostics:?}"
+        );
         assert!(diagnostics.contains(&PanelDiagnostic::MissingBandingMaterial {
             edge: EdgeId::new(1).expect("edge"),
             material: missing,
@@ -432,9 +431,25 @@ mod tests {
     #[test]
     fn material_selection_clears_the_missing_material_diagnostic() {
         let mut project = sample_project();
+        let diagnostics = diagnose_panel(&project, &sample_catalog(), panel_id());
+        assert!(diagnostics.is_empty(), "a panel with no material is authored by thickness: {diagnostics:?}");
+
         project.set_panel_material(panel_id(), sample_material_id(), sample_panel_thickness()).expect("material");
         let diagnostics = diagnose_panel(&project, &sample_catalog(), panel_id());
-        assert!(!diagnostics.contains(&PanelDiagnostic::NoMaterial));
+        assert!(diagnostics.is_empty(), "the record resolves: {diagnostics:?}");
+
+        // And the other way round: a record the catalogue lost is still the issue it was, while a
+        // board authored by thickness is not (D8).
+        project
+            .set_panel_material(panel_id(), ItemId::new(1, 999).expect("missing"), sample_panel_thickness())
+            .expect("a missing record is stored");
+        let diagnostics = diagnose_panel(&project, &sample_catalog(), panel_id());
+        assert!(
+            diagnostics.contains(&PanelDiagnostic::MissingMaterial { material: ItemId::new(1, 999).expect("missing") }),
+            "a lost record is named: {diagnostics:?}"
+        );
+        project.set_panel_thickness(panel_id(), sample_panel_thickness(), None).expect("a board by thickness");
+        assert!(diagnose_panel(&project, &sample_catalog(), panel_id()).is_empty());
     }
 
     #[test]

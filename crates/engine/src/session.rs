@@ -7,8 +7,8 @@ use catalog::Catalogue;
 use geom::Contact;
 use materials::Library;
 use model::{
-    BandingSpec, ClassCode, EdgeBanding, EdgeBevel, Geometry, Id, ItemId, PanelGeometry, PanelNominalSize,
-    PanelOutline, PanelTrims, Placement, Project, ProjectError, WorkshopProfile,
+    BandingSpec, ClassCode, DerivedHoles, EdgeBanding, EdgeBevel, Geometry, Id, ItemId, PanelGeometry,
+    PanelNominalSize, PanelOutline, PanelTrims, Placement, Project, ProjectError, WorkshopProfile,
 };
 use param::EdgeBandProfile;
 use serde::Serialize;
@@ -31,8 +31,22 @@ use crate::resolve;
 /// A field commits while the user drags it, so one command runs many times with a new value each
 /// frame. Those dispatches belong to one scope, so undo returns the value the field had before the
 /// hand touched it instead of the frame before the last one (ADR 0092).
+///
+/// A scope is one of two kinds. A **guarded** scope is the default and what every field and every
+/// drag opens: each command runs on a copy of the document, so a command that refuses costs its own
+/// sentence and nothing else, and the steps before it stand. A **planned** scope is opened by a
+/// caller that has decided every step before the first one runs — an import's plan — and then there
+/// is nothing left to protect: the commands run on the document itself and the whole edit copies it
+/// once, as the entry `undo` restores. A step that still refuses ends the edit and the document
+/// returns to where it started, because a plan that half ran is a plan that was wrong, and a quarter
+/// of a kitchen is worse than a sentence (K18).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct EditScope(u64);
+pub struct EditScope {
+    /// The number that tells one scope of a session from another.
+    token: u64,
+    /// Whether the steps are planned: no copy per command, and a refusal ends the whole edit.
+    planned: bool,
+}
 
 /// Why the product a caller named cannot be opened.
 ///
@@ -511,6 +525,25 @@ impl Session {
         resolve::panel_geometry(&self.project, &self.catalogue, panel_id)
     }
 
+    /// The holes one panel receives, from its own document's segments and from the lines its models
+    /// bring.
+    ///
+    /// The document's segments are paired with the panels exactly as [`Project::holes`] pairs them;
+    /// the lines a resolved model carries arrive already in the scene's frame, so an instance's line
+    /// and an authored segment cannot disagree about which board receives which bore (O39). A
+    /// panel's own fastener rows contribute their lines too: the record's rule places the fasteners
+    /// and its model's line drills them, so a confirmat's bore is the same derivation a hand-authored
+    /// one takes (U134). The answer is the last resolve the session ran, which is fresh before a
+    /// frame and before any command; a caller that changed the scene calls
+    /// [`Session::resolve_instances`] first.
+    pub fn panel_holes(&self, panel: Id) -> Result<DerivedHoles, ProjectError> {
+        let geometry = self.panel_geometry(panel)?;
+        let answer = self.instances.answer();
+        let mut lines = answer.lines().to_vec();
+        lines.extend_from_slice(answer.fastening());
+        self.project.holes_with(panel, &geometry, &lines)
+    }
+
     /// Resolves one panel's geometry inside `document`, which may be a part document.
     ///
     /// A part document's panel is not a node of the scene, so the scene's own `panel_geometry` cannot
@@ -604,8 +637,25 @@ impl Session {
     /// The token alone groups nothing: the history starts at the first dispatch that carries it, so
     /// a card can mint one before it borrows the document and only use it if the user edits.
     pub fn edit_scope(&mut self) -> EditScope {
+        EditScope { token: self.mint_scope(), planned: false }
+    }
+
+    /// A fresh token for an edit whose every step is decided before the first one runs.
+    ///
+    /// This is the scope of a plan rather than of a hand: an import that has already read the file
+    /// and written down what it will create, or a batch that is all or nothing. Its commands run on
+    /// the document itself instead of a copy each — the work a guarded scope pays per command is
+    /// paid here once, for the whole edit — and, because a plan that refuses a step is a plan that
+    /// was wrong, the first refusal ends the edit and takes the document back to where it started
+    /// ([`Session::cancel_edit`]). A caller that cannot name every step in advance must not use it.
+    pub fn planned_edit_scope(&mut self) -> EditScope {
+        EditScope { token: self.mint_scope(), planned: true }
+    }
+
+    /// The next scope number, so no two scopes of one session are ever equal.
+    fn mint_scope(&mut self) -> u64 {
         self.next_scope = self.next_scope.wrapping_add(1);
-        EditScope(self.next_scope)
+        self.next_scope
     }
 
     /// Closes the open edit scope, keeping its single undo entry.
@@ -662,6 +712,9 @@ impl Session {
     /// ended, another field began one, or undo ran — starts a fresh entry instead of merging into
     /// history it does not own.
     pub fn dispatch_in(&mut self, scope: EditScope, id: &str, params: &Value) -> Result<CommandOutcome, CommandError> {
+        if scope.planned {
+            return self.dispatch_planned(scope, id, params);
+        }
         let (outcome, previous) = self.run(id, params)?;
         self.retain_active_product();
         match self.edit {
@@ -673,6 +726,66 @@ impl Session {
                 self.edit = Some(OpenEdit { scope, snapshot_pushed: true });
             }
         }
+        Ok(outcome)
+    }
+
+    /// Dispatches one step of a planned edit: no copy per command, and a refusal takes the whole
+    /// edit back.
+    ///
+    /// The edit's one copy is taken at its first step and is the entry `undo` restores, so the work
+    /// a guarded scope pays for every command is paid here once. A step may still refuse — a plan
+    /// written from a file the document cannot hold in full — and then the edit ends: the step may
+    /// have written half of its own work before it refused, so the steps before it cannot stand
+    /// either, and the document goes back to where the edit found it.
+    fn dispatch_planned(&mut self, scope: EditScope, id: &str, params: &Value) -> Result<CommandOutcome, CommandError> {
+        let fresh =
+            !matches!(&self.edit, Some(open) if open.scope == scope && open.snapshot_pushed && !self.undo.is_empty());
+        if fresh {
+            let before = self.project.clone();
+            self.undo.push(before);
+            self.redo.clear();
+            self.edit = Some(OpenEdit { scope, snapshot_pushed: true });
+        }
+        match self.run_in_place(id, params) {
+            Ok(outcome) => {
+                if fresh {
+                    self.dirty = !self.project.same_content(&self.saved_project);
+                }
+                self.retain_active_product();
+                Ok(outcome)
+            }
+            Err(error) => {
+                self.cancel_edit(scope);
+                Err(error)
+            }
+        }
+    }
+
+    /// Runs one command on the document itself, with no copy taken before it.
+    ///
+    /// Only a planned edit may do this: a command that refuses can leave the document half written,
+    /// so the caller must be ready to take the whole edit back. It is [`Session::run`] with the copy
+    /// left out and nothing else changed — the same registry, the same dependencies, the same
+    /// resolve and the same follow-the-product rule — so no command can tell the two apart.
+    fn run_in_place(&mut self, id: &str, params: &Value) -> Result<CommandOutcome, CommandError> {
+        let spec = CommandRegistry::new().get(id).ok_or_else(|| CommandError::UnknownCommand { id: id.to_owned() })?;
+        // A command that declared it reads the instances finds the answer fresh from any door; the
+        // others are handed none, because the resolve walks the whole document and a command that
+        // never looks at it must not pay for it (K18, `docs/performance.md` §1.1).
+        let reads_instances = spec.reads_instances();
+        if reads_instances {
+            self.resolve_instances();
+        }
+        let Session { project, catalogue, instances, contact, mesh_boolean, profile, .. } = self;
+        let deps = crate::commands::Deps {
+            catalogue,
+            instances: reads_instances.then(|| instances.answer()),
+            contact: &**contact,
+            mesh_boolean: &**mesh_boolean,
+            profile,
+        };
+        let outcome = spec.run(project, &deps, params)?;
+        self.follow_created_product(&outcome);
         Ok(outcome)
     }
 
@@ -904,16 +1017,20 @@ impl Session {
     /// (ADR 0100, X112).
     fn run(&mut self, id: &str, params: &Value) -> Result<(CommandOutcome, Project), CommandError> {
         let spec = CommandRegistry::new().get(id).ok_or_else(|| CommandError::UnknownCommand { id: id.to_owned() })?;
-        // A command that reads what the instances resolved to must find the answer fresh from any
-        // door — the window resolves before a frame, a batch and the command line before a step —
-        // and the stamp makes this one comparison when nothing moved (O13).
-        self.resolve_instances();
+        // What the instances resolved to is resolved for the commands that declared they read it and
+        // for no others: the walk visits the whole document, and a command that never looks at the
+        // answer must not pay for it (K18, `docs/performance.md` §1.1).
+        let reads_instances = spec.reads_instances();
+        if reads_instances {
+            self.resolve_instances();
+        }
         let mut working = self.project.clone();
         let deps = crate::commands::Deps {
             catalogue: &self.catalogue,
-            instances: self.instances.answer(),
+            instances: reads_instances.then(|| self.instances.answer()),
             contact: &*self.contact,
             mesh_boolean: &*self.mesh_boolean,
+            profile: &self.profile,
         };
         let outcome = spec.run(&mut working, &deps, params)?;
         let previous = std::mem::replace(&mut self.project, working);
@@ -2384,6 +2501,119 @@ mod tests {
         session.undo().expect("undo the first edit");
         assert_eq!(session.project().panel(panel_id).expect("panel").nominal_size(), sample_panel_nominal_size());
         assert!(!session.can_undo());
+    }
+
+    #[test]
+    fn a_planned_edit_that_completes_is_one_undo_entry() {
+        // A planned edit is the shape of an import (K18): the caller has decided every step, so the
+        // document is copied once for the whole edit instead of once per command, and the plan is
+        // still one entry of the history.
+        let mut session = product_session();
+        let scope = session.planned_edit_scope();
+        let mut made = Vec::new();
+        for name in ["Side", "Shelf", "Divider"] {
+            let step = session
+                .dispatch_in(scope, "panel.create", &json_params(&panel_create(&session, name)))
+                .expect("a planned step");
+            made.push(step.created_id().expect("an id"));
+        }
+        session.end_edit();
+
+        assert!(made.iter().all(|id| session.project().panel(*id).is_some()), "every step landed");
+        assert!(session.can_undo(), "the whole plan is one entry");
+        assert!(session.is_dirty());
+        session.undo().expect("one undo takes the plan back");
+        assert!(made.iter().all(|id| session.project().panel(*id).is_none()), "and takes every step back");
+        assert!(!session.can_undo(), "there is nothing else to undo");
+    }
+
+    #[test]
+    fn a_refused_step_ends_a_planned_edit_and_puts_the_document_back() {
+        // A step that refuses means the plan was wrong, and a quarter of a kitchen is worse than a
+        // sentence (K18): the whole edit goes back, including the steps that had landed, and the
+        // history is what it was before the plan started.
+        let mut session = product_session();
+        let before = session.project().clone();
+        let scope = session.planned_edit_scope();
+        let side = session
+            .dispatch_in(scope, "panel.create", &json_params(&panel_create(&session, "Side")))
+            .expect("a planned step")
+            .created_id()
+            .expect("an id");
+        let missing = Id::new(9_999).expect("an id");
+        let refused = session.dispatch_in(
+            scope,
+            "panel.create",
+            &json_params(&PanelCreate { parent: missing, ..panel_create(&session, "Ghost") }),
+        );
+
+        let sentence = refused.expect_err("a container the document does not hold is refused").to_string();
+        assert!(sentence.contains("9999"), "the command's own sentence names the node: {sentence}");
+        assert!(session.project().panel(side).is_none(), "the step before the refusal went back too");
+        assert!(session.project().same_content(&before), "the document is exactly as it was");
+        assert!(!session.can_undo(), "a plan that refused leaves no history");
+        assert!(!session.can_redo(), "and nothing to redo");
+        assert!(!session.is_dirty(), "and leaves the saved marker alone");
+        assert!(!session.cancel_edit(scope), "the edit is closed by the refusal");
+    }
+
+    #[test]
+    fn a_planned_edit_that_refuses_leaves_an_earlier_entry_alone() {
+        // The entry a plan pushes is its own: a refusal takes that one back and not the command the
+        // person ran before it.
+        let mut session = product_session();
+        let first = session
+            .dispatch("panel.create", &json_params(&panel_create(&session, "Side")))
+            .expect("a plain create")
+            .created_id()
+            .expect("an id");
+        let scope = session.planned_edit_scope();
+        session
+            .dispatch_in(scope, "panel.create", &json_params(&panel_create(&session, "Shelf")))
+            .expect("a planned step");
+        let missing = Id::new(9_999).expect("an id");
+        assert!(
+            session
+                .dispatch_in(
+                    scope,
+                    "panel.create",
+                    &json_params(&PanelCreate { parent: missing, ..panel_create(&session, "Ghost") }),
+                )
+                .is_err()
+        );
+
+        assert!(session.project().panel(first).is_some(), "the earlier command still stands");
+        session.undo().expect("the earlier entry is the one left");
+        assert!(session.project().panel(first).is_none());
+        assert!(!session.can_undo());
+    }
+
+    #[test]
+    fn a_guarded_edit_keeps_the_steps_before_a_refusal() {
+        // The other kind of scope is the one a field and a drag open: every command runs on a copy,
+        // so a refusal costs its own sentence and the steps before it stand (ADR 0092).
+        let mut session = product_session();
+        let scope = session.begin_edit();
+        let side = session
+            .dispatch_in(scope, "panel.create", &json_params(&panel_create(&session, "Side")))
+            .expect("a step")
+            .created_id()
+            .expect("an id");
+        let missing = Id::new(9_999).expect("an id");
+        assert!(
+            session
+                .dispatch_in(
+                    scope,
+                    "panel.create",
+                    &json_params(&PanelCreate { parent: missing, ..panel_create(&session, "Ghost") }),
+                )
+                .is_err()
+        );
+
+        assert!(session.project().panel(side).is_some(), "the step before the refusal stands");
+        session.end_edit();
+        session.undo().expect("the edit is one entry");
+        assert!(session.project().panel(side).is_none());
     }
 
     #[test]
@@ -4427,6 +4657,45 @@ mod tests {
         ));
         assert!(add.enabled(&session, &params), "a worktop takes a sink cutout");
         session.dispatch("panel.machining.add", &params).expect("a cutout in a worktop");
+    }
+
+    #[test]
+    fn any_panel_takes_a_fastener_line_and_still_refuses_a_cut_it_does_not_admit() {
+        // X150, the owner's rule: a shelf pin goes into glass as into a board, so a fastener line is
+        // not the panel class's to refuse — it places a fitting whose own class says where it sits.
+        // A cut the class does not admit is still refused.
+        let registry = CommandRegistry::new();
+        let add = registry.get("panel.machining.add").expect("machining add is registered");
+        for code in ["10.11", "10.14"] {
+            let (mut session, panel) = classed_shelf(code);
+            let request = PanelMachiningAdd {
+                panel,
+                anchor: MachiningAnchor::edge(model::EdgeRef::Rect { edge: EdgeId::new(1).expect("an edge") }),
+                params: MachiningParams::Fasten(model::Fastening::new(model::ItemId::FIRST, model::FastenSpan::Whole)),
+            };
+            let params = json_params(&request);
+            assert!(add.enabled(&session, &params), "{code} may take a fastener line");
+            session
+                .dispatch("panel.machining.add", &params)
+                .unwrap_or_else(|error| panic!("{code} may take a fastener line: {error}"));
+            let shelf = session.project().panel(panel).expect("the panel");
+            assert_eq!(shelf.machining().len(), 1, "{code} keeps the line");
+            assert!(shelf.machining().iter().any(|record| record.params().kind() == model::MachiningKind::Fasten));
+        }
+
+        // The same shelf still refuses the cut its class does not admit.
+        let (mut session, shelf) = classed_shelf("10.11");
+        let cutout = json_params(&cutout_request(
+            shelf,
+            CutoutShape::Rectangle(sample_cutout_rect()),
+            CutoutDepth::Through,
+            FaceSide::A,
+        ));
+        assert!(!add.enabled(&session, &cutout), "a shelf admits no cutout");
+        assert!(matches!(
+            session.dispatch("panel.machining.add", &cutout).expect_err("no cutout in a shelf"),
+            CommandError::ClassRefused { command: "panel.machining.add", refusal: ClassRefusal::Operation(_) }
+        ));
     }
 
     #[test]

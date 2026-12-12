@@ -6,7 +6,6 @@
 //! another product. A class written later through the property path is checked by
 //! [`validate_class_change`], so the pairing survives every edit.
 
-use crate::tree::{find_container, find_container_mut, find_node_mut};
 use crate::*;
 
 impl Project {
@@ -26,7 +25,7 @@ impl Project {
         if !class.is_product_class() || !class.is_assignable() {
             return Err(ProjectError::NotAProductClass { class });
         }
-        let Some((depth, _)) = find_container(&self.root, parent, 1) else {
+        let Some((depth, _)) = self.container_with_depth(parent) else {
             return Err(ProjectError::ContainerNotFound { id: parent });
         };
         if depth >= Self::MAX_ASSEMBLY_DEPTH {
@@ -41,10 +40,9 @@ impl Project {
         // The class was checked assignable above, so the reserved-key validation below cannot fail.
         container.set_property(SYSTEM_CLASS, PropertyValue::class(class))?;
         container.set_envelope(Some(envelope));
-        let Some((_depth, children)) = find_container_mut(&mut self.root, parent, 1) else {
+        if self.attach(parent, None, Node::Container(container)).is_none() {
             return Err(ProjectError::ContainerNotFound { id: parent });
-        };
-        children.push(Node::Container(container));
+        }
         self.revision = next_revision;
         Ok(id)
     }
@@ -59,7 +57,7 @@ impl Project {
             return Err(ProjectError::NotAProduct { id });
         }
         let next_revision = self.next_revision()?;
-        let Some(node) = find_node_mut(&mut self.root, id) else {
+        let Some(node) = self.node_mut(id) else {
             return Err(ProjectError::NodeNotFound { id });
         };
         let Node::Container(container) = node else {

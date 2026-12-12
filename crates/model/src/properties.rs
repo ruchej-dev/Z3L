@@ -24,12 +24,29 @@ pub const SYSTEM_COMPONENT: &str = "component";
 /// The semantic class of a node; a non-zero value marks a container as a component (ADR 0035,
 /// renamed by 0094).
 pub const SYSTEM_CLASS: &str = "class";
+/// The board's own name, when the maker authored a panel by thickness instead of by a catalogue
+/// record (D8).
+///
+/// A panel either names a material — and its thickness is that record's — or names none and carries
+/// the number the maker typed; in that second case this text property is the name a card, a parts
+/// table and a status bar print where a record's name would stand. It is a property, not a field, so
+/// the file layout does not move (ADR 0096).
+pub const SYSTEM_MATERIAL_NAME: &str = "material.name";
 /// The prototype a component was created from, when a user script exists.
 pub const SYSTEM_PROTOTYPE_ID: &str = "prototype.id";
 /// The version of the prototype parameters.
 pub const SYSTEM_PROTOTYPE_VERSION: &str = "prototype.version";
 /// The nested prototype parameter record, as a script wrote it.
 pub const SYSTEM_PROTOTYPE_PARAMETERS: &str = "prototype.parameters";
+
+/// The element list of the K3 project a product was imported from, as the file stated it.
+///
+/// One line per element of the file's own list — `name;length;width;thickness`, in whole millimetres,
+/// with an empty field where the file states no size — in the order the file keeps them. A banded
+/// edge, a bought hinge and a shelf are all elements, and the list is what names them, so keeping it
+/// with the import is what makes a scene traceable back to the file it came from (K11, ADR 0096: a
+/// file's own words are data, and the import never rewrites them).
+pub const K3_ELEMENTS: &str = "k3.elements";
 
 /// A typed property value attached to a node.
 ///
@@ -283,6 +300,13 @@ pub(crate) fn validate_property_value(key: &str, value: &PropertyValue) -> Resul
             PropertyValue::Class { .. } => Ok(()),
             _ => Err(PropertyError::Invalid { key: key.to_owned(), message: "must be a class code".to_owned() }),
         },
+        SYSTEM_MATERIAL_NAME => match value {
+            PropertyValue::Text { .. } => Ok(()),
+            _ => Err(PropertyError::Invalid {
+                key: key.to_owned(),
+                message: "must be the board's name as text".to_owned(),
+            }),
+        },
         SYSTEM_PROTOTYPE_ID => match value {
             PropertyValue::Reference { .. } => Ok(()),
             _ => {
@@ -301,6 +325,13 @@ pub(crate) fn validate_property_value(key: &str, value: &PropertyValue) -> Resul
             _ => Err(PropertyError::Invalid {
                 key: key.to_owned(),
                 message: "must be a structured prototype parameter record".to_owned(),
+            }),
+        },
+        K3_ELEMENTS => match value {
+            PropertyValue::Text { .. } => Ok(()),
+            _ => Err(PropertyError::Invalid {
+                key: key.to_owned(),
+                message: "must be the file's element list as text".to_owned(),
             }),
         },
         _ => Ok(()),
@@ -372,6 +403,15 @@ mod tests {
         {
             assert!(Properties::new().insert(key, PropertyValue::text("wrong")).is_err(), "{key} accepted text");
         }
+        // The import's own key is the one reserved key whose value *is* text.
+        assert!(
+            Properties::new().insert(K3_ELEMENTS, PropertyValue::text("Полка;264;270;16")).is_ok(),
+            "the file's element list is kept as text"
+        );
+        assert!(
+            Properties::new().insert(K3_ELEMENTS, PropertyValue::integer(1)).is_err(),
+            "and an integer is not the list"
+        );
         let mut properties = Properties::new();
         properties.insert(SYSTEM_COMPONENT, PropertyValue::bool(false)).expect("component flag");
         properties.insert(SYSTEM_CLASS, PropertyValue::class(class("10.11"))).expect("class");

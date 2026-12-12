@@ -25,7 +25,7 @@ use std::path::{Path, PathBuf};
 
 use catalog::{
     Catalogue, CatalogueSource, Currency, FolderSource, FolderWriter, KindCode, Money, NomenclatureItem, Price,
-    Property, PropertyCode, PropertyType, PropertyValue, Slug,
+    Property, PropertyCode, PropertyType, PropertyValue, Slug, Unit,
 };
 use egui::{Align, Layout, TextEdit, Ui, vec2};
 use model::ItemId;
@@ -498,7 +498,8 @@ impl CatalogueEditor {
                     String::new()
                 };
                 let name = property_label(row.slug().as_str(), row.label(), lang);
-                ui.monospace(format!("{name}  {}{required}", type_name(row.ty(), lang)));
+                let unit = number_unit(catalogue, row.ty());
+                ui.monospace(format!("{name}  {}{required}", type_name(row.ty(), lang, unit)));
             }
         }
     }
@@ -572,7 +573,8 @@ impl CatalogueEditor {
                     // cannot hold: a row of its own gives the field the layout it expects.
                     let mut written = None;
                     let aging = self.price_aging;
-                    ui.horizontal(|ui| written = field(ui, row.ty(), value, aging, lang));
+                    let unit = number_unit(catalogue, row.ty());
+                    ui.horizontal(|ui| written = field(ui, row.ty(), value, aging, lang, unit));
                     if let Some(value) = written {
                         draft.values.insert(row.code(), value);
                     }
@@ -611,7 +613,14 @@ impl Draft {
         if let Some(row) = catalogue.kinds().get(kind) {
             for code in row.accepts() {
                 if let Some(property) = catalogue.properties().get(*code) {
-                    values.insert(*code, ValueDraft::default_for(property.ty(), catalogue.currency()));
+                    values.insert(
+                        *code,
+                        ValueDraft::default_for(
+                            property.ty(),
+                            catalogue.currency(),
+                            number_unit(catalogue, property.ty()),
+                        ),
+                    );
                 }
             }
         }
@@ -634,9 +643,10 @@ impl Draft {
         if let Some(row) = catalogue.kinds().get(kind) {
             for code in row.accepts() {
                 let Some(property) = catalogue.properties().get(*code) else { continue };
+                let unit = number_unit(catalogue, property.ty());
                 let value = match item.prop(*code) {
-                    Some(value) => ValueDraft::of(property.ty(), value),
-                    None => ValueDraft::default_for(property.ty(), catalogue.currency()),
+                    Some(value) => ValueDraft::of(property.ty(), value, unit),
+                    None => ValueDraft::default_for(property.ty(), catalogue.currency(), unit),
                 };
                 values.insert(*code, value);
             }
@@ -658,7 +668,7 @@ impl Draft {
         let mut props = BTreeMap::new();
         for (code, value) in &self.values {
             let Some(row) = catalogue.properties().get(*code) else { continue };
-            props.insert(*code, value.to_value(row.ty())?);
+            props.insert(*code, value.to_value(row.ty(), number_unit(catalogue, row.ty()))?);
         }
         let slug = Slug::new(&self.slug).map_err(|error| error.to_string())?;
         let mut item = NomenclatureItem::new(self.id, self.kind, self.name.clone(), slug, props)
@@ -672,7 +682,7 @@ impl Draft {
 
 impl ValueDraft {
     /// The value the card starts a row with when the record does not carry it.
-    fn default_for(ty: &PropertyType, currency: Option<&Currency>) -> Self {
+    fn default_for(ty: &PropertyType, currency: Option<&Currency>, unit: Option<&Unit>) -> Self {
         match ty {
             PropertyType::Length { min, .. } => Self::Number(min.millimetres_f64()),
             PropertyType::Count { .. } => Self::Number(0.0),
@@ -681,7 +691,7 @@ impl ValueDraft {
             }
             PropertyType::Text { .. } => Self::Text(String::new()),
             PropertyType::Enum(options) => Self::Choice(options.iter().next().cloned().unwrap_or_default()),
-            PropertyType::Number { min, .. } => Self::Number(*min as f64),
+            PropertyType::Number { min, .. } => Self::Number(shown(*min, unit)),
             PropertyType::Ref | PropertyType::Date | PropertyType::Color | PropertyType::Bool | PropertyType::Asset => {
                 Self::Kept(PropertyValue::Text(String::new()))
             }
@@ -689,7 +699,7 @@ impl ValueDraft {
     }
 
     /// The edit of a value the record already holds.
-    fn of(ty: &PropertyType, value: &PropertyValue) -> Self {
+    fn of(ty: &PropertyType, value: &PropertyValue, unit: Option<&Unit>) -> Self {
         match (ty, value) {
             (PropertyType::Length { .. }, PropertyValue::Length(length)) => Self::Number(length.millimetres_f64()),
             (PropertyType::Count { .. }, PropertyValue::Count(count)) => Self::Number(*count as f64),
@@ -698,13 +708,16 @@ impl ValueDraft {
             }
             (PropertyType::Text { .. }, PropertyValue::Text(text)) => Self::Text(text.clone()),
             (PropertyType::Enum(_), PropertyValue::Enum(slug)) => Self::Choice(slug.clone()),
-            (PropertyType::Number { .. }, PropertyValue::Number(number)) => Self::Number(*number as f64),
+            (PropertyType::Number { .. }, PropertyValue::Number(number)) => Self::Number(shown(*number, unit)),
             _ => Self::Kept(value.clone()),
         }
     }
 
     /// The value this edit writes, or the sentence that says why it is not one.
-    fn to_value(&self, ty: &PropertyType) -> Result<PropertyValue, String> {
+    ///
+    /// `unit` is the row a measured number is read in: a person types 118 degrees and the file holds
+    /// the 118 000 millidegrees its unit scales to (`docs/domain/nomenclature.md` §5.4).
+    fn to_value(&self, ty: &PropertyType, unit: Option<&Unit>) -> Result<PropertyValue, String> {
         match (ty, self) {
             (PropertyType::Length { .. }, Self::Number(millimetres)) => {
                 let micrometres = (millimetres * 1_000.0).round();
@@ -734,12 +747,51 @@ impl ValueDraft {
                     None => Err("the package names no currency to write a price in".to_owned()),
                 }
             }
+            (PropertyType::Number { .. }, Self::Number(typed)) => {
+                let base = match unit {
+                    Some(unit) => stored(*typed, unit),
+                    None => None,
+                };
+                base.map(PropertyValue::Number)
+                    .ok_or_else(|| "a measured number without the unit its row declares".to_owned())
+            }
             (PropertyType::Text { .. }, Self::Text(text)) => Ok(PropertyValue::Text(text.clone())),
             (PropertyType::Enum(_), Self::Choice(slug)) => Ok(PropertyValue::Enum(slug.clone())),
             (_, Self::Kept(value)) => Ok(value.clone()),
             _ => Err("this row's value is not the type its registry declares".to_owned()),
         }
     }
+}
+
+/// The unit row a measured number is read in, from the registry the catalogue already carries.
+///
+/// A row is data, so the card holds no scale of its own: a drill's point angle is 118 in a box
+/// because its package says a `degree` is a thousand millidegrees (`docs/domain/nomenclature.md` §5.4).
+fn number_unit<'a>(catalogue: &'a Catalogue, ty: &PropertyType) -> Option<&'a Unit> {
+    match ty {
+        PropertyType::Number { unit, .. } => catalogue.units().by_slug(unit.as_str()),
+        _ => None,
+    }
+}
+
+/// A stored base integer as the number the field shows, and back again.
+///
+/// A value is stored in the base of its unit and typed in the unit itself, so the two conversions
+/// live here and nowhere else; a number whose unit row is missing shows as it was stored.
+fn shown(base: i64, unit: Option<&Unit>) -> f64 {
+    match unit {
+        Some(unit) => base as f64 / f64::from(unit.scale()),
+        None => base as f64,
+    }
+}
+
+/// The base integer a typed number is stored as, or `None` when it does not fit one.
+fn stored(typed: f64, unit: &Unit) -> Option<i64> {
+    let base = (typed * f64::from(unit.scale())).round();
+    if !base.is_finite() || base.abs() > i64::MAX as f64 {
+        return None;
+    }
+    Some(base as i64)
 }
 
 /// One property's field: the one number box for a number, a line of text for a text, a list for a
@@ -750,6 +802,7 @@ fn field(
     value: Option<ValueDraft>,
     aging: PriceAging,
     lang: Lang,
+    unit: Option<&Unit>,
 ) -> Option<ValueDraft> {
     let mut written = None;
     match (ty, value) {
@@ -766,6 +819,31 @@ fn field(
                 Scrub::new(&mut count).decimals(0).range(0.0..=*max as f64).policy(CommitPolicy::Live).show(ui);
             if outcome.commit {
                 written = Some(ValueDraft::Number(count));
+            }
+        }
+        (PropertyType::Number { min, max, .. }, Some(ValueDraft::Number(mut typed))) => {
+            // The field shows what the unit says a person types, so a 118° point is 118 in the box and
+            // 118 000 in the file (`§5.4`).
+            match unit {
+                Some(unit) => {
+                    let scale = f64::from(unit.scale());
+                    let range = (*min as f64 / scale)..=(*max as f64 / scale);
+                    let outcome = Scrub::new(&mut typed)
+                        .decimals(usize::from(unit.decimals()))
+                        .unit(unit.slug().as_str())
+                        .range(range)
+                        .policy(CommitPolicy::Live)
+                        .show(ui);
+                    if outcome.commit {
+                        written = Some(ValueDraft::Number(typed));
+                    }
+                }
+                // A number whose unit row is missing cannot be scaled by the card, and the loader
+                // refuses such a row before a record reaches it: a box that wrote an unscaled number
+                // would file a value nothing can read.
+                None => {
+                    ui.small("—");
+                }
             }
         }
         (PropertyType::Money, Some(ValueDraft::Money { mut minor, price })) => {
@@ -892,7 +970,7 @@ fn property_label(slug: &str, label: &str, lang: Lang) -> String {
 }
 
 /// What a property's value is, in the interface's language, with the range it allows.
-fn type_name(ty: &PropertyType, lang: Lang) -> String {
+fn type_name(ty: &PropertyType, lang: Lang, unit: Option<&Unit>) -> String {
     match ty {
         PropertyType::Length { min, max } => {
             Message::TypeLength.with(lang, [min.millimetres_f64(), max.millimetres_f64()])
@@ -904,8 +982,10 @@ fn type_name(ty: &PropertyType, lang: Lang) -> String {
         PropertyType::Ref => Message::TypeAnotherItem.text(lang).to_owned(),
         PropertyType::Date => Message::TypeDate.text(lang).to_owned(),
         PropertyType::Color => Message::TypeColour.text(lang).to_owned(),
-        PropertyType::Number { unit, min, max } => {
-            Message::TypeNumber.with(lang, [min.to_string(), max.to_string(), unit.to_string()])
+        PropertyType::Number { unit: row, min, max } => {
+            let scale = unit.map_or(1.0, |unit| f64::from(unit.scale()));
+            Message::TypeNumber
+                .with(lang, [(*min as f64 / scale).to_string(), (*max as f64 / scale).to_string(), row.to_string()])
         }
         PropertyType::Bool => Message::TypeFlag.text(lang).to_owned(),
         PropertyType::Asset => Message::TypeFile.text(lang).to_owned(),
@@ -1134,12 +1214,44 @@ mod tests {
         let ty =
             PropertyType::Length { min: Length::from_micrometres(1_000), max: Length::from_micrometres(1_000_000) };
         let stored = PropertyValue::Length(Length::from_micrometres(18_500));
-        let Some(ValueDraft::Number(millimetres)) = Some(ValueDraft::of(&ty, &stored)) else {
+        let Some(ValueDraft::Number(millimetres)) = Some(ValueDraft::of(&ty, &stored, None)) else {
             panic!("a length is edited as a millimetre number");
         };
         assert!((millimetres - 18.5).abs() < 1e-9, "the card reads the file's micrometres as millimetres");
-        let back = ValueDraft::Number(18.5).to_value(&ty).expect("a length inside the range");
+        let back = ValueDraft::Number(18.5).to_value(&ty, None).expect("a length inside the range");
         assert_eq!(back, stored, "and writes them back as the integer the file keeps");
+    }
+
+    #[test]
+    fn a_measured_number_is_typed_in_its_unit_and_stored_in_the_base() {
+        // A drill's point angle, the starter's first measured number: a person types 118 degrees and
+        // the file holds the 118 000 millidegrees the unit scales to (`nomenclature.md` §5.4).
+        let degree = Unit::new(
+            catalog::UnitCode::new(1).expect("a unit code"),
+            Slug::new("degree").expect("a slug"),
+            "Degree",
+            catalog::Quantity::Angle,
+            1_000,
+            0,
+        )
+        .expect("a unit");
+        let ty = PropertyType::Number { unit: Slug::new("degree").expect("a slug"), min: 30_000, max: 180_000 };
+        let Some(ValueDraft::Number(typed)) = Some(ValueDraft::of(&ty, &PropertyValue::Number(118_000), Some(&degree)))
+        else {
+            panic!("a measured number is edited as a number");
+        };
+        assert!((typed - 118.0).abs() < 1e-9, "the box shows degrees, not millidegrees");
+        let back = ValueDraft::Number(118.0).to_value(&ty, Some(&degree)).expect("118° is inside the range");
+        assert_eq!(back, PropertyValue::Number(118_000), "and writes the base integer the file keeps");
+        let Some(ValueDraft::Number(start)) = Some(ValueDraft::default_for(&ty, None, Some(&degree))) else {
+            panic!("a new record starts at the row's smallest number");
+        };
+        assert!((start - 30.0).abs() < 1e-9, "the range's own end, in the unit it is typed in");
+        assert!(
+            ValueDraft::Number(118.0).to_value(&ty, None).is_err(),
+            "a number whose unit row is missing is refused rather than written unscaled"
+        );
+        assert_eq!(type_name(&ty, Lang::En, Some(&degree)), "number 30…180 degree");
     }
 
     #[test]
@@ -1257,9 +1369,9 @@ mod tests {
         assert_eq!(property_label("price", "Price", Lang::Ru), "Цена");
         let length =
             PropertyType::Length { min: Length::from_micrometres(1_000), max: Length::from_micrometres(40_000) };
-        assert_eq!(type_name(&length, Lang::Ru), "длина 1…40 мм");
-        assert_eq!(type_name(&length, Lang::En), "length 1…40 mm");
-        assert_eq!(type_name(&PropertyType::Money, Lang::Ru), "цена");
+        assert_eq!(type_name(&length, Lang::Ru, None), "длина 1…40 мм");
+        assert_eq!(type_name(&length, Lang::En, None), "length 1…40 mm");
+        assert_eq!(type_name(&PropertyType::Money, Lang::Ru, None), "цена");
     }
 
     #[test]

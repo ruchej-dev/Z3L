@@ -21,6 +21,8 @@ Phases come from the shape-base plan; `cargo xtask task phase` owns this list:
 `F` — revolution and sweep
 `G` — 2D booleans
 `H` — hardware and accessories
+`I` — importing another program's formats: the Basis-Mebelshchik hardware sets, its scenes and the
+  mounting information a fragment carries
 `J` — MCP and the assistant: the tools an agent calls and the rules it obeys
 `K` — the contract other programs read: the scene file's compatibility and the order package
 `L` — scene lighting
@@ -46,51 +48,7 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
 
-- `[ ]` **K12** a K3 project is read by the version its own title states, or refused by that name
-  Why: The owner's report, 2026-12-04: `/home/alx/Downloads/Telegram Desktop/72.k3` would not
-   import. It is not a defect in the reader but a second dialect: its own title says `Система
-   "K3-Mebel PKM" Версия 7.4.2295 30 июля 2020г.`, and every number this build was measured on
-   comes from 7.6.1289 (1 June 2021). Measured on that file: the container, the sections and
-   the geometry all read — three pools of 64 blocks each with 242, 280 and 278 mesh records —
-   but the tree does not: the root stream that satisfies "ends on the end of section six" holds
-   43 nodes, and the placed instances name prototypes 268, 322 and 359 where 192 exist. So a
-   7.4 project is refused today with the version named, which is honest and still useless to a
-   shop that is one release behind.
-  Shape: A version table read from the header's title — the only place K3 states its version,
-   and it states it as a sentence, not a number — and one reader branch per layout it names.
-   First the differential: the owner's 7.4 files (`72.k3`, `72_2.k3`, `110.k3`, `1517.k3`, all
-   in his downloads folder) against the three 7.6 fixtures, changing one thing at a time, the
-   way the format was decoded the first time: how a type-6 node's 184-byte suffix is framed in
-   7.4, what its block index field is, how the root stream is laid out when it holds 43 nodes,
-   and whether the pool's three blocks-per-pool are three pools or one split by tables. Only
-   then the code: `k3/version.rs` reads the title and picks a layout; `pool`, `scene` and
-   `plan` take the layout instead of assuming 7.6, so a second dialect is a second set of
-   constants and one `match`, never a copy of the reader. A version the table does not hold is
-   the sentence this task already produces, naming the title; a file whose title states nothing
-   is read as 7.6 and refused by the framing if that is wrong.
-  Done: `72.k3` (7.4.2295) imports into a document whose world box is the box its own section 2
-   states, its parts welded and placed like the 7.6 fixtures', and the three 7.6 fixtures read
-   byte-identically to today, so one build holds both layouts. A file of a version the table
-   does not know is refused with its own title in the sentence; a fixture per version lives in
-   `crates/import/tests/fixtures/k3/` (the owner's own files, as the three already there), and
-   each version's layout is written down in `docs/domain/k3-file.md` §Versions with the numbers
-   its tests check. `cargo xtask ci` is green.
-  `files: crates/import/src,docs/domain/k3-file.md,crates/import/tests/fixtures/k3`
-
 ## Bugs
-- `[ ]` **P29** a research note can be replaced, not only appended
-  Why: The owner's decision, 2026-12-05: a note at its budget cannot be condensed, because
-   `task note` only appends and `cargo xtask file` refuses `plan/notes/<ID>.md`; the budget is
-   250 lines now, which buys a long task room but leaves a noisy note unfixable without a hand
-   edit the rules forbid.
-  Shape: One option on the verb that owns the file: `task note <ID> --replace --body …`
-   rewrites `plan/notes/<ID>.md` through the same gate as the append, refusing a body that is
-   empty or over budget, and keeping the append as the default. The heading the append adds
-   when the file is new stays the replace's job too, so the two paths write one shape.
-  Done: A test appends two sections to a note, replaces the file with one section, and reads
-   one section back; an empty body, one over the budget and an id no task names are refused
-   with nothing written; `cargo xtask ci` is green.
-  `files: state-contract/src/cli/write.rs,state-contract/src/notes.rs`
 
 ## Next
 - `[ ]` **J12** the profile becomes skill cards, and a card becomes a recorded prototype
@@ -410,130 +368,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    whose runner record is missing is refused with both names; a new prototype is authored from
    the window and used without a code change; `cargo xtask ci` is green.
   `files: docs/domain/prototypes.md,docs/domain/classes.md,crates/model/src/class.rs,crates/catalog/src`
-- `[ ]` **K10** a drilling object is authored the way K3 authors one: a segment names the axis and its attributes name the hole
-  Why: The owner's request, 2026-12-04, taken from K3's own model: K3 has no free-standing
-   hole. The maker draws a segment whose first point is the hole's centre, and sets the
-   drilling parameters on that segment — the axis is the segment's direction, and `FixHole =
-   [h1],d1,[h2],d2,{x|y|z}` names a main bore of depth `h1` and diameter `d1` and a response
-   bore in the neighbouring part, where a zero length means that bore is not wanted
-   (`docs/domain/k3-file.md` › Drilling as K3 authors it; K3 wiki `Сверловка`, `Задание крепежа
-   комплектующих`, `Добавление ручек`). Our document already derives a hole from a drilling
-   object that crosses a panel (O10), but the only thing that can cause one is a piece of
-   hardware the catalogue holds, so a shop cannot drill «по месту», cannot place one bore by
-   hand, and the manual drilling of an imported K3 project has nothing to become (K9).
-  Shape: A drilling object in the document: one axis stored as a node placement plus a local
-   direction, a main diameter and depth, an optional response diameter and depth, and the
-   fastener record it belongs to when it has one. A zero depth means that bore is not wanted; a
-   through bore is the crossed panel's own thickness rather than a number the author types, so
-   a 16 mm shelf and an 18 mm side on one axis drill their own depths. Holes stay derived,
-   never stored: the panel the axis enters gets the main bore and the panel it leaves gets the
-   response bore, both through `Project::holes` and the same `Drilling` O10 already resolves,
-   so no panel-local coordinate enters the document. Commands, one undo entry each: create from
-   two clicks — the centre and the direction, placed with the sketch's own point plates and the
-   tool card's fields — `replace`, and `remove`. An axis that crosses no panel is refused in a
-   sentence naming the object; a depth deeper than the stack the axis crosses is refused naming
-   both numbers; a fastener record with no catalogue entry leaves the bore as numbers and never
-   invents one. The inspector lists the holes the axis produces, in the order the panels are
-   crossed. The object is not a body: nothing is cut or booleaned, so a drilling never becomes
-   a mesh and a boolean tool table never sees it. The document shape — a node kind of its own,
-   or a mounting segment of the fastener it belongs to — is the first question this task asks
-   the owner, and it is in `plan/questions.md`. The same family has a second half (a closed
-   ring with a `Depth` attribute is a pocket, depth zero through); it is not this task and is
-   named in the note.
-  Done: A test creates one drilling on a shelf's face with a main bore and a response bore and
-   asserts that each of the two panels derives exactly one hole at the stated diameter and its
-   own thickness, and that moving the axis 30 mm along the shelf moves both holes with it. A
-   zero response depth yields one hole and not two. An axis that misses every panel is refused
-   naming the object, and a depth deeper than the crossed stack is refused naming both numbers.
-   The drilling survives save/load and undo/redo as one object and one history entry, the
-   inspector lists the holes it produces, and the scene file's schema bump deletes the previous
-   loader in the same change (§4.5). `cargo xtask ci` is green.
-  `files: crates/model/src/panel/hole.rs,crates/engine/src/object_cmds.rs,crates/ui/src/inventory.rs,crates/model/src/project/query.rs,crates/engine/src/inspect.rs`
-- `[ ]` **K11** an imported board's bands and material come from the file's element list, and an unmapped material is a refusal
-  Why: The owner's request, 2026-12-04. The K3 element list is decoded: `ElemName` is the list
-   of a product's elements and `XUnit`, `YUnit`, `ZUnit` are its parallel sizes, where a panel
-   appears as its blank (`Полотно панели`), then one `Кромка` entry per banded edge carrying
-   that edge's length, then the named element (`Полка`, `Стойка`, `Дно`, `Крышка`, `Задняя
-   стенка`, `Фасад 'Глухой'`) — with the band's material id and colour id as the product's own
-   constants (7230 and 260 in the cabinet sample, `docs/domain/k3-file.md`). K9 imports the
-   board, its outline, its thickness and its name; the bands fall to debt because our panel
-   bands an outline *edge* and needs a catalogue record, while the file says only that an edge
-   of a given length is banded. A converted cabinet without its bands is not the shop's
-   cabinet: the parts table, the cost and the cutting list all read them.
-  Shape: The element list is read once per import into a table of name, size and index, and a
-   board's bands are recovered from the `Кромка` entries that follow its blank: each entry's
-   length is matched to the panel's outline edges, and a length that names one edge bands it. A
-   length that names none, or more than one, is a diagnostic naming the length and the panel —
-   never a guess, never the longest edge by default — and a band whose edge is not on the
-   outline leaves the edge unbanded with the diagnostic. The band is written through the
-   panel's own banding record (`panel.edge_banding.set`) with the width from the panel's
-   thickness, so the derived hole and the report read it like a hand-authored band. The file's
-   material id is not ours: the workspace keeps a K3-to-catalogue map beside its profile, and
-   an id with no entry leaves the edge unbanded, names the id in the diagnostic and files the
-   unmet mapping as debt; the colour id is not read at all, because our band inks are the
-   frame's. A panel whose element matched nothing in K9 stays an unbanded board whose name is
-   its path.
-  Done: A cabinet's shelf imports with the bands the file lists for it, each on the outline
-   edge whose length matches, and the parts table's band column names the same edges. An edge
-   whose length matches no outline edge is a diagnostic that names the length and the panel and
-   imports the board unbanded. A material id with no entry in the workspace map leaves the edge
-   unbanded and names the id, and the unmet mapping is written to `plan/debt.md`. The banded
-   board round-trips through the scene file with its bands and their sources, the file's own
-   element list is kept with the import so nothing of it is lost, and `cargo xtask ci` is
-   green.
-  `files: crates/import/src,docs/domain/k3-file.md,crates/engine/src/panel_cmds/banding.rs,app/src/settings_store.rs,crates/export/src/rows.rs`
-- `[ ]` **D8** a panel's thickness is authored directly as well as through its material, and the card is the mode
-  Why: The owner's decision, 2026-12-04, refining the panel's authoring: a panel must be
-   creatable **by thickness** as well as by material, because a board's thickness is the thing
-   a workshop knows first — 16 mm of chipboard is a sentence before "which decor" is one, and a
-   project converted from another program names a thickness and nothing else. Today the card
-   shows thickness as information read from the material's record and offers no way to author
-   it: `Panel::last_known_thickness` is written only by `panel.material.set`, and no command
-   sets a thickness directly. The model is already the right shape — `Panel.material` is an
-   `Option<ItemId>` and the thickness is stored beside it — so what is missing is the mode, its
-   two commands, its field and the rules between the two.
-  Shape: One truth, two ways to author it, and the two are exclusive by construction. **A panel
-   stores its thickness.** It either names a material — and then the thickness is that
-   record's, taken at the moment the material lands, exactly as today — or it names **no
-   material at all** and its own thickness is the board. The owner's decision of 2026-12-04 is
-   that the material is *not* kept when the maker authors a thickness: a panel written by
-   thickness has `material = None`, and its card shows the board as **«Плита 16 мм»** — a
-   sentence built from the thickness, not a catalogue record pretending to be one. So a
-   disagreement between a stored thickness and a material's cannot exist, and neither a
-   diagnostic nor a finding is needed for one. The commands follow that shape.
-   `panel.thickness.set { panel, thickness }` writes the thickness, validated by the same
-   bounds the constructor uses, and clears the material in the same write — one command, one
-   undo entry, no state in which a panel carries both numbers. `panel.material.set` keeps its
-   meaning: naming the board and taking its thickness. Because a panel without a material is
-   already a legal panel (`Panel.material` is an `Option<ItemId>`), no schema field changes and
-   no migration is needed; what changes is that the parts table and the panel card must say
-   «Плита 16 мм» where a record was expected, and a report that prices a board must report a
-   panel without a material as unpriced rather than as free. **The card carries the mode as a
-   two-position switch**, «Материал | Толщина», in the place the thickness row lives now. On
-   «Материал» the material row takes input and the thickness row is the read-only number its
-   record yields; on «Толщина» the thickness row is editable and the material row is disabled
-   and empty, showing «Плита 16 мм» beside it. The switch reads its position from the document:
-   a panel with a material opens on «Материал», a panel without one opens on «Толщина», so a
-   file imported by thickness opens in the state it was written in and the switch never invents
-   a mode. The label is one `text` message with the millimetres as its argument, so the
-   sentence is translated once. Both fields go through the shared scrub (ADR 0092) and the card
-   draws the switch itself, so no new overlay host appears and `cargo xtask ui-rules` stays
-   satisfied. The import half is K9's: a K3 board becomes a panel written by thickness with no
-   material, and its card reads «Плита 16 мм» from the day it lands.
-  Done: A test creates a panel with a material and reads an 18 mm thickness and a card in the
-   «Материал» position, then writes 15.8 mm through `panel.thickness.set` and asserts four
-   things: the panel is 15.8 mm, its material is `None`, its mesh and holes follow the new
-   thickness, and its parts row shows a board of 15.8 mm rather than a material — and that one
-   undo entry takes the whole change back to the 18 mm panel with its material. A thickness
-   outside the panel's bounds is refused naming the number's two ends and nothing is written.
-   Setting a material again returns the panel to the material's own thickness and puts the card
-   back on «Материал». A panel imported by thickness (K9) opens on «Толщина» with the «Плита 16
-   мм» sentence beside it, and the same sentence is the one a translated build draws in its own
-   language. The sheet and cost tables report a panel without a material as unpriced, not as
-   free, and no finding is raised about a thickness disagreeing with a material. `cargo xtask
-   ui-rules` is green (the switch is drawn by the card), the card's two positions are told
-   apart in one look (the task's note says which run was used), and `cargo xtask ci` is green.
-  `files: crates/engine/src/panel_cmds/panel.rs,crates/model/src/panel/mod.rs,crates/ui/src/panel_card.rs,crates/ui/src/scrub.rs,crates/engine/src/inspect.rs`
 - `[ ]` **K13** the connection is the document's own record: the panels a joint joins, its details and the lines it derives
   Why: O35's domain fixes the shape and stops there (docs/domain/fasteners.md §5, §8): the
    class row 50.13, the two refusals and the purchase line of a one-sided run are in the tree,
@@ -589,8 +423,1666 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    stays unclassified and the card says so; the whole import is still one undo entry; `cargo
    xtask ci` is green.
   `files: crates/import/src/k3/plan.rs,crates/import/src/k3/body.rs,app/src/document.rs,docs/domain/k3-file.md,plan/debt.md`
+- `[ ]` **O40** A bought system is one record, and its articles and prices are a variant matrix
+  Why: a drawer system is sold as one article per nominal length, box height and design and
+   priced per cell (owner, 2026-12-08), while the record holds one price (price.rs) and an
+   overlay row is keyed by an item alone (overlay.rs), so the only way to say it today is a
+   record per size — the shape the prior art's 599 assembly-unit records show the cost of
+   (docs/research/k3/NOMENCLATURE_DB.md §5)
+  Shape: an overlay row is keyed by the record and its axis values; a package declares axis
+   rows and a kind cites them; a record lists the axes it uses and carries no article and no
+   price; price, quotes and on_hand take the axes and a missing cell is a sentence naming the
+   axis; the starter ships the kind and a test builds a two-axis matrix in code
+  Done: a system with two axes resolves its part document at either value of each, a matrix
+   answers the article, the price and the stock of one cell, a cell the matrix does not hold is
+   a sentence naming the record, every axis value and the source, a record with axes that also
+   carries article or price is refused at load, and a record without axes answers the same
+   queries with the empty key
+  `files: crates/catalog/src/overlay.rs, crates/catalog/src/wire.rs, crates/catalog/src/property.rs, crates/catalog/src/view.rs, crates/catalog/src/starter.rs, crates/catalog/src/catalogue.rs, crates/catalog/src/import.rs, crates/catalog/src/select.rs, docs/domain/nomenclature.md`
+- `[ ]` **U133** every armed tool says in the status bar what to do next, and what the keys do
+  Why: The owner's request, 2026-12-08: «Не хватает подсказок, что надо делать, когда ты выбрал
+   какой-то инструмент.» A tool is armed and the interface says nothing about the next step:
+   the drill wants a mouth and then an axis, the ruler wants two places, a polyline wants a
+   point or a close, and a maker learns each from a manual or from a mistake. K3 names the step
+   in the command line of its own window; ours has a status bar that carries the selection and
+   the snap but never the armed tool's next move.
+  Shape: One sentence per step, owned by the tool's own draft: the armed tool answers «what
+   now» and the shell prints it in the status bar's hint slot, with the keys it accepts (Shift
+   for an axis, Alt to take the pointer as it is, Enter to commit, Esc to drop) and the refusal
+   of the last click when there is one. The sentence changes with the draft's state — a mouth
+   placed asks for a direction, a finished draft asks for the commit — so the hint is read from
+   the tool, never a second state machine beside it. A tool that shows a card keeps its numbers
+   on the card and its words in the bar: the hint never covers the model and never repeats a
+   label the card already prints.
+  Done: A frame test arms each tool of the ribbon that has steps, runs the clicks it needs and
+   asserts the bar's sentence after each one, in the language of the interface; a tool with a
+   refusal prints the refusal where the step was, and Escape restores the idle sentence. The
+   hint of every armed tool is a Message, so a missing one fails the gate rather than printing
+   an empty bar.
+  `files: app/src/status_bar.rs,crates/ui/src/drilling.rs,crates/text/src/messages.rs`
+- `[ ]` **O41** the catalogue card attaches a record's model: choose the file, copy it into the package and write its path and hash
+  Why: The owner's request, 2026-12-09: «редактировать: выбрать файл модели в карточке и
+   записать path + посчитать hash. Каталог же руками будет наполняться.» The record's part is
+   the only link between a catalogue record and the model it places (PartRef = a relative path
+   inside the package plus the hash of that file, ADR 0149), and it exists in the file — but
+   the catalogue card edits only the kind's property rows, so a workshop filling its catalogue
+   by hand cannot attach a model to a fastener, a hinge or a runner at all: every part today is
+   generated by a script or imported, never chosen. A record without a part is a fastener row
+   that places no line and draws no body (U134, U135).
+  Shape: The card grows a Model section: the record's current part (its path, and whether the
+   file is linked, gone or changed since the hash was written) and one request row «Choose a
+   model file…». The card opens no dialog and asks the operating system for no path (ADR 0182):
+   it only records the request, the shell runs its own picker and hands the chosen path back.
+   Then the catalogue crate does the rest in one write — it reads the file through the editor
+   (a file this build cannot open as a scene is refused with the sentence and nothing is
+   written), computes catalog::ContentHash over the bytes, copies them into the package's
+   parts/ folder under a free relative name, and writes the record's part with one manifest
+   bump: an identical file already in the package is reused by its hash, an existing different
+   file is never overwritten because another record may name it, and a path that is not a plain
+   ASCII relative name is refused as PartPath already refuses it. The box is not measured here
+   (PartRef stores None): the resolver measures the document when it reads it. A record's model
+   is one write like a price row — the card's save semantics do not change.
+  Done: A test chooses a scene from outside the package and asserts the file is copied into the
+   package's parts/, the record stores the relative path and the hash of the written bytes, the
+   candidate catalogue validates and one revision moves; choosing a file this build cannot read
+   is refused with the sentence and writes nothing; choosing the same bytes twice reuses the
+   one copy; and a fake card request reaches the shell, which owns the dialog. cargo xtask ci
+   is green.
+  `files: crates/catalog/src/write.rs,crates/catalog/src/part.rs,crates/ui/src/catalogue.rs,app/src/catalogue_app.rs,app/src/file_picker.rs`
+- `[ ]` **K17** K17 a K3 product document imports the boards it carries and names the rest
+  Why: The owner's report, 2026-12-10: 110.k3 (7.4.2295, 1 436 886 B) does not import.
+   Measured: section 6 holds 34 block-shaped records at 41 436, 45 117 and 173 449 inside and
+   after the attribute chunks, and a tree at 1 290 311 with one root and 143 leaves whose ids
+   run 0..142 — so the file is one product whose prototypes are the catalogue's records, 34 of
+   which carry a mesh and the rest state none. This build reads neither: its pool locator
+   refuses a geometry chain that no page header or parameter record announces, and a leaf whose
+   prototype has no block is a refusal rather than a counted part.
+  Shape: Read the prototype table these files carry (the ProtoInfo records, one per prototype,
+   143 of them), take the chain of blocks wherever it starts — a page header is a convenience
+   and not a promise — and map the blocks to the records they belong to. A leaf of a record
+   with no mesh is counted and reported like the machining, not refused; a leaf of a record
+   with one is a body. The numbers are written into docs/domain/k3-file.md §Versions.
+  Done: 110.k3 imports its boards as panels and the parts whose records carry a mesh as bodies,
+   with the rest counted in Skipped and named in the log; 1517.k3, the other product document,
+   is refused with a sentence that says it carries no geometry; the 7.6 fixtures, 1-74.k3 and
+   72.k3 read as they do today; cargo xtask ci is green.
+  `files: crates/import/src/k3,docs/domain/k3-file.md`
+- `[ ]` **K21** a band keeps the thickness the file states, and a missing record is made rather than guessed
+  Why: The owner's report, 2026-12-10: the project states an edge band of 0.45 or 0.5 mm and
+   the import put 2 mm on it, in a base that certainly holds a 0.5 band. Measured: the file
+   lists a band as its own element — ElemName[63] and ElemName[1131] are «Кромка» — with its
+   own numbers in the parallel XUnit, YUnit and ZUnit arrays, while Document::band_record picks
+   a catalogue record by the board it covers and takes that record's thickness (2 mm), which is
+   a guess and not the file's number.
+  Shape: Wear the band the file states: read the strip's own size out of the element list at
+   its index and set the banding from those numbers, and let the catalogue record only name the
+   material. When no record carries that thickness, make a temporary record of the file's
+   numbers rather than substituting another — a band of 0.45 is a band of 0.45, and the card
+   and the order package both read it. A band the file does not size keeps the current
+   nearest-record rule with a sentence.
+  Done: The 0.45/0.5 mm bands of 72.k3 and 3.k3 arrive as 0.45/0.5 mm and the panel's edges
+   report the file's thickness; a test asserts one band's thickness and width against the
+   file's numbers; a board whose file states no size still gets the nearest record with the
+   sentence K11 wrote; no record is invented silently and a temporary one is named as such on
+   the card; cargo xtask ci is green.
+  `files: crates/import/src/k3/board.rs,crates/import/src/k3/plan.rs,crates/catalog/src,docs/domain/nomenclature.md`
+- `[ ]` **K22** selecting and dragging one part of the imported kitchen does not stall
+  Why: The owner's report, 2026-12-10: in the imported 72 scene, selecting a стойка to move it
+   makes the program hang for a moment, and dragging the arrow stutters. Not measured yet, and
+   the three suspects are all in the way from a click to a frame: the drag opens a guarded
+   edit, so every dispatched placement copies the whole document (3 ms at 7 868 nodes), the
+   move rule and the resting guard measure obstacles against the whole scene per pointer move,
+   and a preview re-uploads every drawable's world vertices. Each of them is already a known
+   cost in docs/performance.md; what is missing is the number for this gesture.
+  Shape: Measure first, on the owner's 72.z3l: the time from the click to the gizmo appearing,
+   one frame of a drag and the dispatch inside it, and which of the three is the second. Then
+   take the biggest: a planned-style edit for a drag that is its own transaction, a move rule
+   that reads an index instead of walking the scene, or a preview that uploads one drawable.
+   The numbers go into docs/performance.md.
+  Done: Selecting a part of the imported 72.z3l and dragging its arrow holds the frame budget:
+   the click answers in under 100 ms and a drag frame costs what a still frame costs, measured
+   in docs/performance.md and asserted by a probe; cargo xtask ci is green.
+  `files: app/src/translate_gizmo.rs,app/src/document.rs,crates/model/src/project/move_query.rs,crates/model/src/project,crates/engine`
+- `[ ]` **K23** a board name is exact when two parts of its product share one band count
+  Why: Measured in K20 (`plan/notes/K20.md`): a board is now named by its product block of the
+   element list, and every board of both originals takes a part name (162 of 162 in `3.k3`, 155
+   of 155 in `72.k3`, none wearing a fixing name). What stays inexact is one tie: two parts of
+   one product with the same number of banded edges are told apart only by the shop stored
+   order, so 5 of 36 «Стойка» land on code-12 boards and 3 «Полка» on code-11. The list states
+   no per-node index and no box past element 951, and the unit header counter is ruled out (46
+   of 162 against the list order).
+  Shape: Decide the tie by the fact the file does not carry yet: K3 TElems rows (UnitPos,
+   ParentPos, CommonPos, ElemName, X/Y/Z) prove which unit an element belongs to, and then a
+   board binds by its own position instead of by its band count. Without them, look for a
+   stored field that reproduces the block order (each part prototype id is the candidate K20
+   left). Keep the band-count block as the fallback, and keep the count of boards the list
+   names nothing for in the import notice.
+  Done: Importing the owner 3.k3 and 72.k3, every «Стойка» lands on a code-11 board (36 and 32+
+   boards) and every «Полка» on code-12, a board bound from the element table is never bound by
+   a size match, the tie and its source are written in docs/domain/k3-file.md, a test proves
+   the tie rule on the rows or on a fixture, and cargo xtask ci is green.
+  `files: crates/import/src/k3/element.rs,crates/import/src/k3/plan.rs,docs/domain/k3-file.md`
+- `[ ]` **U138** a number field is a calculator
+  Why: The owner, 2026-12-11: every numeric field in every card must be a calculator — any
+   computable expression typed into it is evaluated — because a maker adds a gap to a board or
+   halves a span without leaving the field.
+  Shape: Scrub::parse is the one place a typed string becomes a number, so the evaluator lives
+   beside it: a small recursive-descent arithmetic parser (integers, decimals, + - * /,
+   parentheses, unary minus) that answers f64, and a division by zero or an overflow a readable
+   refusal in both languages. Every field passes its unit parser through the same evaluator, so
+   millimetres, degrees, counts and angles all accept an expression; the shared field, the tool
+   card and the inspector gain it without a private copy. No dependency: the grammar is a few
+   dozen lines. After Enter the field shows the evaluated number and the unit stays outside the
+   box.
+  Done: Typing 1000/2-18 into an X field writes 482 mm; (12+8)*2 into a trim field writes 40;
+   3/0 and 2+ are refused with a sentence and write nothing; the parser is tested on
+   precedence, parentheses, unary minus and a hostile 1e308*10; the shared field, a tool card
+   field and a placement field each take an expression in a headless test; cargo xtask ci is
+   green.
+  `files: crates/ui/src/scrub.rs,crates/text/src/messages.rs,app/src/frame_tests.rs`
+- `[ ]` **U139** a panel's angles are read against its type, so a post is born at zero
+  Why: The owner, 2026-12-11: a post is created with Y = -90 although every panel type should
+   read 0/0/0 at birth. The owner's second answer closes the reading: a panel is not a shelf
+   turned into a post — each type is built in its own plane, so the placement of a fresh part
+   stays identity and the angles are zero because nothing was turned. The document must say
+   which type a board is, rather than carrying the turn in a quaternion.
+  Shape: The owner's decision, 2026-12-11: a panel is built in its own plane, not a shelf
+   turned by a quaternion. The panel gains its type as document data (kind: PanelType), the
+   placement of a fresh part is identity for every type, and the type's stance is composed
+   where the panel-local frame becomes the product frame: the mesh and param evaluation, the
+   picking box, the bounds, the export and the render. Every machining coordinate, vertex and
+   edge id stays panel-local; only the frame between the part and the product comes from the
+   type. The creation paths (typed create, fill, points) stop writing the stance into the
+   placement. A schema bump follows: before 1.0 the old loader is deleted and old scene files
+   stop opening (ADR 0096), and the changelog names that line. The inspector then reads 0/0/0
+   for a fresh post because the placement is identity. The display-only alternative (angles
+   read relative to the stance, document untouched) is rejected by the owner.
+  Done: A shelf, a post and a wall created through each creation path (typed create, fill,
+   points) have an identity placement and read 0/0/0; the same board's world vertices, bounds,
+   machining and order-package rows are unchanged from the version that carried the turn in the
+   placement; a box picked in the viewport is the board; an old scene file is refused with the
+   schema sentence and the changelog carries that line; a test compares the world geometry of a
+   type built both ways; typing 90 in Y writes the placement quaternion directly and undo
+   restores it; cargo xtask ci is green.
+  `files: crates/model/src/panel_type.rs,crates/model/src/panel/mod.rs,crates/model/src/project/wire.rs,crates/model/src/project/panel_cmds.rs,crates/model/src/class.rs,crates/engine/src/panel_cmds/panel.rs,crates/param/src/lib.rs,crates/ui/src/placement_card.rs,app/src/frame_tests.rs,docs/decisions`
+- `[ ]` **U140** a panel end is named in the product's words, per panel type
+  Why: The owner, 2026-12-11: the end-trim section and the naming of the ends in general are
+   wrong — on a post the bottom trim is physically the rear and the right trim is physically
+   the top — and the same words are used by the band picker and the corner rows. The owner then
+   fixed the direction of the count: a shelf is read from above counter-clockwise from the
+   rear, a post from the left clockwise, a wall frontally counter-clockwise, and the words
+   follow the product frame and not the panel's local axes.
+  Shape: The owner, 2026-12-11, asks whether the ends should keep their numbers rather than
+   carry physical names, because a panel that is not a rectangle has more than four ends and
+   only numbers can name them. The decision is numbers for every panel, one name for the four
+   ends of a rectangle as the field's hover: edge 1 rear, 2 left, 3 front, 4 right for a shelf;
+   1 rear, 2 top, 3 front, 4 bottom for a post; 1 right, 2 top, 3 left, 4 bottom for a wall.
+   The labels are the stable ids the document already uses, so a contour segment needs nothing
+   invented; the hover carries the word a maker knows. The mapping is one table in
+   model::panel_type (RectEdge to a Message) read by the trim rows, the band picker and the
+   corner rows. U139 lands first: a panel's type is document data there, and the class code is
+   only the fallback.
+  Done: A headless test draws the four trim rows and reads the numbers 1 to 4 for a shelf, a
+   post and a wall; each row's hover carries the owner's word (a post's edge 1 rear and edge 2
+   top, which is the report); a contour panel's segment rows print their ids and no name; the
+   band picker and the corner rows print the same labels; cargo xtask ci is green.
+  `files: crates/model/src/panel_type.rs,crates/model/src/panel/geometry.rs,crates/ui/src/panel_card.rs,crates/text/src/messages.rs,crates/model/src/class.rs`
+- `[ ]` **U141** the material is chosen in a browser window, not a combo box
+  Why: The owner, 2026-12-11: the panel's material is a combo box and must be a button that
+   opens a modal picker, because a material or a fitting is later chosen by group and by
+   filter, not from one long list.
+  Shape: One module in ui owns a picker window: an area on Order::Middle over the scene,
+   declared to Chrome and to one HOST_OWNERS row, with the catalogue's families on the left, a
+   search field and a preview on the right, and the rows the directory already holds (boards,
+   items, edge bands) and nothing invented. The panel's material row becomes a button naming
+   the current record, and choosing a row dispatches the same panel.material.set as today;
+   hardware and edge banding reach the same surface later. MaterialWindow (the render library)
+   is not reused: it edits records, this one chooses one. A search and a family filter ship in
+   the first version, because the future list is the reason for the window. An ADR and an
+   inventory row for the capability land with it.
+  Done: A headless test opens the panel card, presses the material button, sees the picker,
+   filters it and picks a record; the document holds the new material and the card names it;
+   Escape closes without a write; the window is chrome, so a click on it picks nothing in the
+   scene; an offscreen shot is looked at in both themes; cargo xtask ci is green.
+  `files: app/src/main.rs,app/src/side_panels.rs,crates/ui/src,xtask/src/ui_rules.rs,crates/ui/src/inventory.rs,docs/decisions`
+- `[ ]` **U142** the interface calls the pivot what the shop calls it
+  Why: The owner, 2026-12-11: the word пивот is not understood by a Russian-speaking maker and
+   must be replaced by a plain Russian term wherever it is still a real control. The owner also
+   questioned the concept itself: for a panel it is not a pivot but the origin, and U136
+   already removed that card, so the remaining term belongs to the authored manipulation point
+   of a container, an object, a camera and a light.
+  Shape: The owner, 2026-12-11, asked whether the program has a pivot at all: a panel does not
+   — its pivot is derived from the base corner and zero, and U136 stopped drawing that card, so
+   the word must not appear beside a panel's angles. A real authored pivot exists only for a
+   container, an object, a camera and a light: a manipulation point the maker places, separate
+   from the origin. That card keeps the concept and gets one plain Russian term in every
+   message; the owner still picks it from точка вращения, центр вращения or ось вращения, and
+   the default is точка вращения. The English side keeps Pivot, the ADRs keep the internal
+   word, and the guide says what the point is for. Only the message table and the guide change.
+  Done: No user-facing Russian message carries пивот; a test over Message::ALL proves the table
+   holds the chosen term and not the old word; the pivot card, the rotate hover, the node menu
+   and the guide all read the term; cargo xtask ci is green.
+  `files: crates/text/src/messages.rs,crates/ui/src/pivot_card.rs,docs/domain`
+- `[ ]` **U143** every inspector section starts folded
+  Why: The owner, 2026-12-11: every section of the right panel starts open, so the first screen
+   is a wall of headers and text; all sections should start folded.
+  Shape: PanelCard, ObjectCard, ContainerCard, CameraCard, LightCard, InstanceCard,
+   DrillingCard and PropertiesCard pass default_open false to section(), and the pivot section
+   follows. The transform is one section of its own now (U145) and stays open by default,
+   because it is the live readout of a carried piece; every other section starts folded. Fold
+   state stays egui memory, so a section the person opens stays open for the session and per
+   card. The tests that read a section body open it by clicking its disclosure header through
+   one helper; U136, U144 and U145 land first because they settle the card's reading order and
+   which block never folds.
+  Done: A headless test draws each card fresh and asserts the section titles are drawn and
+   their bodies are not, except the Transform block, which is open; a click on one header draws
+   its body; the object, panel and container tests still read their inner rows through the
+   helper; the offscreen card shots are looked at in both themes; cargo xtask ci is green.
+  `files: crates/ui/src,crates/text/src/messages.rs,app/src/ui_shots.rs`
+- `[ ]` **U146** a corner treatment is a button and a parameter window, not a row of fields
+  Why: The owner, 2026-12-11: choosing a corner shape is a combo box that grows its radius or
+   two chamfer fields to the right, which does not fit the card; the same problem is coming for
+   every parametric treatment, because each will carry several parameters. The main card must
+   stay short: a button with the chosen operation's name, whose hover lists its parameters, and
+   a window that holds the type and the fields.
+  Shape: One window host in ui draws an operation's parameter card: an area on Order::Middle
+   over the scene, declared to Chrome and to one HOST_OWNERS row, opened by the control in the
+   card, closed by its own close or Escape, committing one command and one undo entry. The
+   corner row becomes a button labelled with the chosen treatment's name (None, Radius,
+   Chamfer) and a hover that lists the angles and lengths it holds; pressing it opens the
+   window with the treatment list and that treatment's fields, which is where the radius, the
+   incoming and the outgoing lengths live. The window is the first consumer of a shape the
+   fastener line reuses in U147, so it is built in ui and named as an operation card, not as a
+   corner dialog. The old inline combo and its fields leave the card; `panel.corner.set` and
+   its clear stay. An ADR records the parameter card as the panel card's pattern.
+  Done: A headless test presses the corner button of a rectangle panel, sees the window with
+   the three treatments, picks a radius, types it, confirms, and the document holds it as one
+   undo entry; Escape closes without a write; the button prints the chosen treatment and its
+   hover names the radius; the window is chrome, so a click on it picks nothing in the scene;
+   the card is no wider than the panel; the shot is looked at in both themes; cargo xtask ci is
+   green.
+  `files: crates/ui/src,app/src/main.rs,app/src/side_panels.rs,xtask/src/ui_rules.rs,crates/text/src/messages.rs,docs/decisions`
+- `[ ]` **U147** a fastener line is one row and a parameter card, and the section adds with a plus
+  Why: The owner, 2026-12-11: the fastener section offers a menu with one item, "add a fastener
+   line", which reads badly and cannot grow; and the inline editor (record, span mode, end,
+   inset, run) is already too wide for the card and will grow. The rule for the panel card is
+   short information plus a button that opens the parameter card, and the fastener line is the
+   second consumer of the operation window U146 builds.
+  Shape: The fastener section stops being an inline editor. In the main card a line is one row:
+   the end it runs along, a button carrying the fastener record's name, and a delete button; no
+   numbers and no combos. The name button opens the fastener's parameter card (the window host
+   U146 builds) with the record, the end, the span mode, the inset and the run or clearance;
+   confirm writes the same `machining.set` the row writes today, one undo entry, Escape
+   cancels. A `+` button in the section header opens the same card blank and appends a line on
+   confirm; the single-item "add a fastener line" menu goes. The card's fields are the ones
+   `fasten::show` draws now, moved into the window; the row keeps the diagnostics bound to the
+   line. No command and no document field changes; the row's delete stays the record removal.
+  Done: A headless test shows a bolted panel: the section draws one row per line with the end,
+   the record's name and the delete, and no inset or run fields; pressing the name opens the
+   card with the line's four values; pressing `+` opens a blank card and confirm appends a
+   line; the delete removes it; each is one undo entry; Escape closes a card without a write;
+   the card is chrome; the section no longer draws an add menu with one item; the shot is
+   looked at in both themes; cargo xtask ci is green.
+  `files: crates/ui/src,crates/ui/src/machining/fasten.rs,crates/ui/src/machining/mod.rs,crates/ui/src/panel_card.rs,app/src/main.rs,xtask/src/ui_rules.rs,crates/text/src/messages.rs`
+- `[ ]` **I6** banding and machining become panel operations
+  Why: The parametric layer of a panel is why a Basis scene is worth importing: `Butts` give
+   one band per contour segment (material, thickness, width, allowance, overhang), `Cuts` give
+   the machining with the program's own numbers (`typ` 2 is a groove: width 17.9, depth 8,
+   offset 90), and a `4006` gives a cutout with its contour and tool trajectory. Our `Panel`
+   has edge banding per segment and `Machining` with cutout, groove, milling and fastener kinds
+   (ADR 0150).
+  Shape: `Butts` to `EdgeBanding` on the `Elem` segment, the material by its code, width,
+   thickness, allowance and overhang, and a band whose width reads 0 takes the panel's
+   thickness (the measured files leave it out, as the K11 debt states); `Cuts` to `Machining`
+   (a groove with width, depth and offset; a cutout from the contour) anchored by `Elem` or the
+   face; a `4006` to a cutout from its contour; an unproven `typ` is counted and reported,
+   never guessed.
+  Done: A synthetic panel with four bands and a groove imports with the band widths,
+   thicknesses and the groove's numbers; a band with width 0 becomes the panel's thickness; a
+   cut with an unproven `typ` is counted and named in the report; the import is one undo entry;
+   `cargo xtask ci` is green.
+  `files: crates/model/src/panel/machining.rs,crates/import/src/lib.rs,docs/research/fr3d`
+- `[ ]` **I7** a downloaded hardware set becomes catalogue records joined by article
+  Why: A shop brings its own library: a folder tree of models, an XML nomenclature base and
+   sometimes a `.config` descriptor, measured in I1. The join between a record and a model is
+   the article inside the document (`Header.Article.Code`, a `Name` or `Mat` after `\r`), never
+   the file name, which carries the article in 98 of 6 811 files. `crates/catalog` already has
+   records, overlays and the package envelope; this is the import a workshop actually brings.
+  Shape: Read a folder and its XML base into records (article, name, `Group_Name` as the
+   catalogue path, unit, price, thickness, colour, `NoAvailable`), each `.fr3d` or `.f3d` as
+   the record's part document and its thumbnail as the picture, joined by the article; one
+   overlay per batch, one undo entry; a record without an article is reported; a `.config`
+   descriptor's numbers stay in the file's table until the hinge rule (O32) decides where they
+   live. No paid sample enters the tree: the test builds a small XML base and a small document
+   in memory.
+  Done: A synthetic set of two records and one document joins by article into one overlay; a
+   record with no article and a document with no matching record are each reported by name; the
+   import is one undo entry; `cargo xtask ci` is green.
+  `files: crates/catalog/src/import.rs,crates/catalog/src/catalogue.rs,crates/catalog/src/overlay.rs,docs/research/fr3d`
 
 ## Done
+
+- `[x]` **I5** a hardware document's constructive bodies become our objects: extrusion, revolution, sweep and boolean
+  Why: A `.f3d` model is a constructive tree, not a mesh: 2004 extrusions of a contour (a
+   negative thickness is the other side of the plane), 2002 revolutions, 2001 sweeps and 1004
+   union or difference, with the drill cylinders of I4. Our `model::Object` carries
+   `Feature::Extrude` and boolean steps but no revolve or sweep, so this task starts with one
+   decision: add the missing features to `model`, or bake those leaves to meshes.
+  Shape: Walk the CSG tree into one object per root — a `Path` plus `Extrude` for a 2004, a
+   boolean step per 1004 with its operand as a `ToolBody`, the leaf's material on the object,
+   the sign of the thickness, the placements. A 2002 or 2001 leaf becomes a mesh (or a new
+   feature, per the owner's answer filed in plan/questions.md) and says so in the report; an
+   unknown `CSGType` and an operand count other than two are refusals.
+  Done: A synthetic `.f3d` with a profile and a difference lands as one object with the
+   expected features, material and placement; a negative thickness extrudes the other side; a
+   2002 leaf is imported as a mesh and reported as baked; an unknown `CSGType` is a readable
+   error; `cargo xtask ci` is green.
+  `files: crates/model/src/object.rs,crates/import/src/lib.rs,docs/research/fr3d` — `65b898c`
+
+- `[x]` **U150** the panel card puts banding and fasteners above the shape, and the end trims inside it
+  Why: The owner, 2026-12-11: the panel card's sections are in the wrong order. Edge banding
+   belongs under the material, fasteners under the banding, and the end trims belong in the
+   shape beside the outline. «Изогнутые торцы» is the wrong word: a bow is a «прогиб».
+  Shape: The card's sections read Material, Surface, Banding, Fasteners, Shape (Outline, end
+   trims, «Прогибы торцов», end bevels), Machining (cuts), Diagnostics. The four end-trim rows
+   move out of Dimensions into Shape; the SectionBowedEdges message becomes «Прогибы торцов»;
+   the fasteners section leaves the machining block for its own place above Shape, so the
+   machining block keeps the cuts only. Each section keeps the rows and the commands it has
+   today, so only their order moves.
+  Done: A headless test reads the section headers in draw order and asserts the sequence; the
+   end-trim rows draw inside Shape after Outline; the Russian table reads «Прогибы торцов» (and
+   the English the matching word); the fasteners list still draws and its actions still
+   dispatch; the offscreen shot is looked at in both themes; cargo xtask ci is green.
+  `files: crates/ui/src/panel_card.rs,crates/text/src/messages.rs` — `2b3cd92`
+
+- `[x]` **U149** the X/Y/Z labels sit against their fields, and the coordinate fields are the size fields' width
+  Why: The owner, 2026-12-11: in the transform the axis letters stand in the label column far
+   from their boxes and should be right-aligned against the field, and the coordinate and
+   rotation fields are wider than the panel size fields, so the card draws two field widths.
+  Shape: form::labeled gains the axis row's layout: the label column right-aligns the letter
+   against the field, so X, Y and Z touch the box. draw_axis drops its available - 28
+   arithmetic and asks the shared scrub for the size fields' width (scrub::FIELD_WIDTH), so the
+   transform, the panel's size and the end trims draw one column of boxes. The values, the
+   ranges and the drag are unchanged.
+  Done: A headless test reads each X/Y/Z label's right edge and its field's left edge and
+   asserts the gap is the row's own spacing, not the label column; the transform fields' width
+   equals the panel size fields' width; the rotation rows do the same; a drag still writes
+   through node.placement.set as one undo entry; the offscreen shot is looked at in both
+   themes; cargo xtask ci is green.
+  `files: crates/ui/src/placement_card.rs,crates/ui/src/form.rs,crates/ui/src/scrub.rs` — `068d810`
+
+- `[x]` **U148** the material section is three rows on both sides: a record and a number, or a name and a number
+  Why: The owner, 2026-12-11: the material section must read as one grid. «Материал» shows only
+   the material row and the thickness row; «Толщина» only the name row and the thickness row,
+   so the section's height does not jump. The material row and the name row drop their labels
+   (the switch above already names the side), and an unnamed board's name defaults to «Плита
+   <thickness>».
+  Shape: «Материал»: the switch, one full-width record control without a «Материал» label, and
+   the read-only thickness. «Толщина»: the switch, one full-width name field without a «Name»
+   label, and the thickness scrub. The name field's placeholder is the one message «Плита {}
+   мм» built from the board's number, so an empty name reads as the board; the property stays
+   empty until the maker types, and the package's own fallback stays. The record control keeps
+   its truncation. This drops the read-only name row that widens the card and equalises the two
+   sides' row count.
+  Done: A headless test with a record named «White melamine chipboard 18 mm» draws both sides
+   in the inspector's 300 pt column and asserts neither draws wider than 300.5 pt and that the
+   record-or-name row and the thickness row stand at the same y on both sides; the material
+   side draws no name row and no «Материал» label, the thickness side no record row and no
+   «Name» label; an unnamed board's field shows «Плита 18 мм» and its property is still empty;
+   one undo still takes a typed name and number back; the offscreen shot is re-taken with that
+   record name and looked at; cargo xtask ci is green.
+  `files: crates/ui/src/panel_card.rs,crates/text/src/messages.rs` — `327a8fb`
+
+- `[x]` **X153** a long record name widens the panel card, and the section's height moves when the side flips
+  Why: The owner's report, 2026-12-11: the material section's width still jumps when switching
+   «Материал» for «Толщина». Measured headlessly on the sample shelf at the inspector's 300 pt
+   column: a board named «White melamine chipboard 18 mm» makes the card draw 390 pt on
+   «Материал» and 300 pt on «Толщина»; with the fixture's «Chipboard» both are 300, which is
+   why the offscreen shot did not show it. The widest drawn text is the read-only name row (the
+   record's name, right edge 356), which the card repeats and does not truncate.
+  Shape: The Material side draws the record's name a second time as a read-only row
+   (show_material's MaterialName row) and that row is unbounded, while the combo itself
+   truncates; the two sides also draw a different number of rows, so the section's height moves
+   with the width.
+  Done: Measured with the record named «White melamine chipboard 18 mm»: a test draws the card
+   at the inspector's 300 pt column on both sides and asserts neither side draws wider than the
+   column and the section's height is the same on both; the offscreen shot is re-taken with
+   that name and looked at; flipping the switch moves neither an edge nor a row.
+  `files: crates/ui/src/panel_card.rs` — `9846cbe`
+
+- `[x]` **K27** an 8.0 kitchen's scene tree reads, and a panel's trailing block is decoded
+  Why: The owner's 81_1.k3 (8.0.1093.25324, 28 395 796 B, a kitchen; in local/k3) still refuses
+   at its scene tree after K26: its pool frames exactly as the wardrobe's does — 743 blocks,
+   774 prototypes, the page count it declares — and its records are the same grammar, but a
+   type-14 panel container's children end 389 bytes before its node, where the 8.0 wardrobe
+   writes 8. Accepting any trailer after a panel's children frames six false root streams
+   inside the parameter area and makes the wardrobe's own tree read a wrong root, so the block
+   has to be understood rather than skipped. Measured 2026-12-11: the trailer's first four
+   bytes are u32 2, the panel is 720 × 554 × 16 mm, and the block carries the panel's own
+   dimensions and a run of records that look like (u8 17, u16, u16) keys — not proved.
+  Shape: One rule replaces the constant: a type-14 container's trailing block is decoded from
+   both 8.0 files — the wardrobe's 8 zero bytes and the kitchen's 389 — and the panel's end is
+   proved by it, the way a counted tail is proved by the corners it names. The 7.x samples keep
+   ending exactly on their node. 81_1.k3 is 28 MB and gitignored, so the gate's numbers need a
+   sample that can be carried or a measurement the docs state and a test re-reads from the
+   local copy when it is present. The pool scan costs 31 s on that file today; if it stays a
+   gate path, it is worth narrowing to the announced blocks.
+  Done: 81_1.k3 imports its products, panels, names and sizes, and the numbers are recorded in
+   docs/domain/k3-file.md and checked by the gate; a panel trailer this build does not know is
+   a sentence naming the byte, never an empty tree; the wardrobe and the 7.x fixtures reproduce
+   their recorded numbers unchanged, and one test reads a 7.4, a 7.6 and an 8.0 project through
+   the same path.
+  `files: crates/import/src/k3/scene.rs,crates/import/src/k3/pool.rs,docs/domain/k3-file.md,plan/notes` — `a96b007`
+
+- `[x]` **K28** a face with a grid of holes refuses the K3 kitchen, and the clipper stalls on the rings a bridge leaves
+  Why: The 8.0 kitchen's conversion stops on a face whose outer ring is 880 × 2090 mm with
+   eight holes in a 2 × 4 grid 30 mm apart: the bridge's one-mouth search finds no clear
+   channel and refuses the file at 25 520 820 («a hole has no visible vertex on its face's
+   outer contour», measured 2026-12-12, K27). A mouth search over every hole vertex splices
+   that face, but the ear clipper then stalls on the ring it leaves, and a face with two 12 mm
+   circular holes at 25 511 534 stalls too — the bridge, not the holes, is what refuses.
+  Shape: Decide how a face's holes reach its ring and how the clipper copes with the zero-width
+   cuts: the standard hole elimination (a hole sorted by its leftmost point, linked into the
+   ring or the hole before it by a ray in −x, never checking the other holes) replaces the
+   visibility search, and the clip is proved on the kitchen's grid face and its two-hole face.
+   plan/notes/K27.md holds the four variants already tried and the fixtures' numbers that must
+   not move.
+  Done: 81_1.k3 converts its boards — 127 panels with names and sizes — and the wardrobe, room,
+   cabinet and 7.4 fixtures reproduce their recorded counts; a face the bridge still cannot cut
+   is a sentence naming the byte, never an empty body.
+  `files: crates/import/src/k3/face.rs` — `a96b007`
+
+- `[x]` **U158** the tree drops the Scene row and gathers a product's parts by role
+  Why: The owner, 2026-12-11: the tree's top row says *Scene* and holds everything, which tells
+   a maker nothing while there is only one root; what a maker looks for is the meaning of an
+   object — standing on the floor, hung on a wall, cut from linear stock, the rest — so the
+   tree should read by role and not by container. The roles are in the document already: a
+   product's class carries its `Mount` (floor or wall, ADR 0097) and a long part is a class
+   measured by length from linear stock (`20.01` worktop, `20.02` plinth, `20.04` wall panel,
+   `Supply::MadeFromLinear`).
+  Shape: The root row goes and the meaning groups take its place: **elements of the top**
+   (products whose class mounts on a wall), **elements of the bottom** (products that stand on
+   the floor), **long parts** (a class supplied from linear stock and measured by length — a
+   worktop, a wall panel), **the room** (the objects that belong to the room rather than to a
+   piece of furniture — walls, windows, doors, skirting — which has no class family of its own
+   yet, so the group waits for it) and **other** (objects, groups, cameras, lights and any
+   class this build does not carry). Each group is a row with a count that opens and closes as
+   the tree's containers already do, and a product's own parts stay inside the product; a group
+   with nothing in it draws no row, so the room appears the day the document holds a room
+   object (plan/questions.md). The grouping is **presentation only** (the owner, 2026-12-11):
+   the document keeps its flat tree and its commands, no revision moves when a group opens, and
+   nothing about it is an undo entry. Every role is read from the class traits the registry
+   already answers — `TraitSet::mount`, `Measure`/`Supply`, and later the room's own family —
+   never from a name match, so a title typed by a maker cannot move a part from one group to
+   another.
+  Done: The tree draws no Scene row; the top level is the four meaning groups with a count
+   each, a floor product under the bottom group and a wall one under the top, a worktop and a
+   wall panel under the long parts, and everything else under *Other*; opening and closing a
+   group writes no revision; a frame test builds a floor product, a wall product and a worktop
+   and asserts the three rows, their counts and that pressing a part inside a group still
+   selects it; the decision is recorded and cargo xtask ci is green.
+  `files: crates/ui/src/scene_tree.rs,crates/model/src/class.rs,app/src/frame_tests.rs,docs/decisions,crates/text/src/messages.rs` — `ead68c6`
+
+- `[x]` **I4** a Basis drilling is imported as a line, and a drill cylinder never becomes a body
+  Why: The owner's ruling of 2026-12-12: a drilling is imported as a drilling line, and a
+   cylinder that denotes a drilling is never imported as a body. Measured in I1: a component's
+   `Hole` is a point, an axis, a radius and a depth, with `DrillMode` 1 or 2; eight holes also
+   carry a `Contour` of circles (drill points) and closed chains (slots); and a `3000` object
+   is a cylinder repeating the same numbers, subtracted from the body by a `1004` step. Our
+   document has `DrillingSegment` with a main and a response bore (ADR 0272), so the file's
+   numbers map onto it directly.
+  Shape: Compose the instance's placement with each `Hole`'s frame (origin the point, local +Z
+   the axis) into a `DrillingSegment`; a `3000` object contributes the same line through its
+   `Trans` and local direction and no geometry; a `1004` difference whose tool is a drill
+   cylinder keeps its other operand and drops the step. `Depth` becomes a blind bore;
+   `DrillMode` is kept as a property and not interpreted, because I1 could not prove it. Two
+   records are one when point, axis, radius and depth are equal. For a `Hole` pattern each
+   circle becomes a segment on the same axis and depth, and a closed chain is left to the
+   panel-machining task and reported.
+  Done: A synthetic document with one instance and two component holes lands two
+   `DrillingSegment`s with the right world point and axis; a `3000` body produces the same line
+   and no mesh object; a difference whose tool is a drill cylinder keeps its operand and no
+   boolean step; two identical records dedupe to one; the import is one undo entry; `cargo
+   xtask ci` is green.
+  `files: crates/model/src/drilling.rs,crates/import/src/lib.rs,app/src/document.rs,docs/research/fr3d` — `a57555b`
+
+- `[x]` **P34** a stream starts and closes its own task in the files it owns
+  Why: The owner, 2026-12-12: the I4 session kept its note true for a day and could do nothing
+   else — the tool refused `start`, `close` and `unstart` in a stream checkout, so the plan
+   read `idle` while a task was being built and the state of the work lived in the session's
+   memory until the primary closed the entry. `plan/` has one writer for its shared files, and
+   that is right; the two halves of the plan — the order and the session's own note — had one
+   writer but not one owner.
+  Shape: The stream's own checkout writes the two files it owns and nothing else: `task start`
+   writes `plan/SESSION.<key>.md`, `task close` appends `<!-- z3l-closed <hash> <date> -->` to
+   `plan/notes/<ID>.md` and deletes the session, `task unstart` deletes it. The gate reads both
+   — a stream's live task is its note's `task:` line, and a note's marker closes the task for
+   the tree that holds it. The primary folds: `task close <ID>` without `--commit` takes the
+   hash the marker names, marks the entry, moves it to `## Done` and takes the marker out, so
+   at rest the backlog is the one home of the state. The tool's root is the checkout the
+   command runs in, resolved at run time as the nearest directory above the working one holding
+   both `plan/STATUS.md` and `Cargo.toml`, so a worktree and the primary may share a build
+   directory.
+  Done: A stream checkout's `start`, `close` and `unstart` write only its own two files and
+   leave the shared plan byte-identical; the gate passes with a live note and no marker, and
+   again with a marker and no note; the primary's `task close` takes the marker's hash into the
+   backlog and leaves the note without it; a `[~]` marker beside a closed note is a violation
+   the gate names; `cargo xtask ci` is green.
+  `files: state-contract/src/cli/write.rs,state-contract/src/notes.rs,state-contract/src/validate.rs,state-contract/src/lib.rs,xtask/src/main.rs,AGENTS.md,docs/decisions` — `a57555b`
+
+- `[x]` **U157** the scene tree's panel is as wide as the inspector's, and it scrolls sideways
+  Why: The owner, 2026-12-11: the scene tree's panel is wider than the inspector, so the model
+   starts off-centre and the tree still cuts long names. Two panels of one window should be one
+   width, and a name that does not fit is read by scrolling sideways rather than by widening
+   the card.
+  Shape: The left panel takes the right panel's width: one width value in the workspace
+   settings, the fold and the animation unchanged, and the two panels named by it so neither
+   can drift. A row wider than the panel scrolls horizontally in its own area — the tree keeps
+   one horizontal offset for the whole list, so the levels stay in the column a maker reads,
+   and the offset returns to zero when the tree is re-rooted or reopened.
+  Done: Both panels draw at one width, the tree's rows scroll sideways inside it, and no card
+   widens the panel; the narrowest window still fits the pair and the scene rectangle between
+   them; a frame test measures the two panel rectangles equal and scrolls the tree by a drag,
+   asserting the offset moved and that no row grew the panel; cargo xtask ci is green.
+  `files: app/src/side_panels.rs,crates/ui/src/scene_tree.rs,crates/ui/src/settings.rs,app/src/frame_tests.rs` — `6c2ef0a`
+
+- `[x]` **U156** the step fields are in the bottom bar's settings menu too
+  Why: The owner, 2026-12-11: the two steps that decide what a hand lands on (U151) are three
+   pages deep in the workspace settings, while the hand that needs them is at the model. The
+   bottom bar's settings menu is the surface a maker already opens next to the scene.
+  Shape: The bottom cluster's settings popover gains the two rows — «Шаг смещения» in
+   millimetres and «Шаг угла поворота» in degrees, the same scrubbing field, the same ranges,
+   the same hint — writing the same `Settings.snaps` values the Settings page does, so the two
+   surfaces cannot disagree and neither is a copy. The rows stand at the top of the popover,
+   before the display strengths, because they change what a drag lands on rather than how the
+   picture is painted.
+  Done: The cluster's popover draws both step rows; editing one writes the workspace value the
+   Settings page shows and the gesture reads, and the change reaches the next drag without a
+   restart; a zero still means no step; a frame test opens the popover, types a step into each
+   row and reads the value the settings hold, and the same value is what a frame's `Target`
+   carries; cargo xtask ci is green.
+  `files: app/src/view_cluster.rs,crates/ui/src/settings.rs,crates/ui/src/scrub.rs,crates/text/src/messages.rs,app/src/frame_tests.rs` — `378b430`
+
+- `[x]` **T19** the pan, the turn and the band are drawings and no letters
+  Why: The owner, 2026-12-12: our hand is an ugly drawing and he wants the sample's; the free
+   turn's ring with a head reads as nothing in particular and he wants the two-arc arrow of
+   every 3D editor; and the band's cells must not print letters beside their glyphs.
+  Shape: hand.svg takes the sample's open hand, solid in the view ink at 38 % coverage;
+   rotate.svg becomes two arcs with a head at each end and a pivoted diamond at the centre, and
+   object-rotate.svg the same ring around the body; TransformMode::cell draws the glyph alone,
+   the key moving into the hover and the accessible name.
+  Done: The three files pass the icon tests on footprint, coverage and ink; the band draws five
+   glyphs and no letter, and a cell still answers to the name that carries its key; the
+   interface shots are looked at; cargo xtask ci is green.
+  `files: assets/icons/view/hand.svg,assets/icons/transform/rotate.svg,assets/icons/transform/object-rotate.svg,crates/ui/src/transform.rs,app/src/frame_tests.rs,docs/decisions` — `2b4b168`
+
+- `[x]` **T18** the two measured object tools wear the sample's marks
+  Why: The owner, 2026-12-12: two icon samples to follow. The band's measured pair drew the
+   body beside a single arrow and a small ring; the sample draws the body with the four-way
+   cross for the move and inside the ring for the turn, so the two tools read as the family
+   they are.
+  Shape: object.svg: the body with the four-way cross of transform/move broken 1.5 units clear
+   of its silhouette; object-rotate.svg: the same body inside the ring of transform/rotate, at
+   radius 8. Same body, same inks, same stroke weights in both, so a cell is told by the mark
+   alone.
+  Done: The two files draw the sample's composition in the guide's grammar; cargo test -p ui
+   --lib icons passes on the footprint, the coverage and the ink; the interface shots are
+   looked at; cargo xtask ci is green.
+  `files: assets/icons/transform/object.svg,assets/icons/transform/object-rotate.svg,crates/ui/src/icons.rs` — `020ae15`
+
+- `[x]` **I3** a Basis scene becomes our document: panels, meshes and placements
+  Why: A `.b3d` is the closest thing to our document: a tree of blocks, 4002 panels with a
+   contour, a thickness, a material and edge banding, and 3001 instances of components whose
+   multi-material meshes sit in `TriData`. The owner's first stage is exactly this conversion —
+   3D bodies and parametric data into our own panels and primitives — and none of it is built.
+  Shape: The tree (Obj/Objs, Trans composed parent ∘ local); a 4002 into `model::Panel` (the
+   rings of lines, arcs and circles into the outline with its holes, the solid 0..Thick, the
+   origin moved to the outline's minimum corner with the translation compensated, Mat as
+   name\rcode); a 3001 into one mesh object per `TriData` part, each part's material carried; a
+   1005 into a container; 1001, 9000, 8001, 8002 and 8100 skipped and counted; the whole scene
+   one undo entry, the way import_project does it for `.k3`. A `Bent` panel is refused with a
+   sentence, never flattened. Materials are matched by name, the record's thickness coming from
+   the panel.
+  Done: A synthetic scene with a block, a panel with a round hole and a banded edge, and an
+   instance of a two-material mesh lands as one container with the panel, the hole ring, the
+   band and both mesh parts, in one undo entry; a bent panel is refused naming its object; the
+   skipped kinds are counted and reported; `cargo xtask ci` is green. (The owner's `шкаф.b3d` —
+   11 panels, 32 instances — is measured by the research script and checked by hand.)
+  `files: crates/import/src/lib.rs,app/src/document.rs,crates/model/src/panel/mod.rs,docs/research/fr3d` — `5d8127f`
+
+- `[x]` **U155** the scene's shading is one cell with a menu instead of five cells
+  Why: The owner, 2026-12-11: the scene's shading is five touching cells in the bottom bar —
+   Shaded, Shaded with edges, Wireframe, Hidden edges, and the rest of the set — and that band
+   is the widest thing in a toolbar which now has to hold the transform tools and the axis
+   picker too (U153). A fill is one setting with a chosen value, not five tools standing beside
+   each other.
+  Shape: The five cells become one cell: the style in force drawn as its own icon and caption,
+   and a chevron that opens the list of every `ShadingStyle` as a menu of rows with a tick on
+   the one in force, in the same grammar the method lists and the node menus already use. The
+   band is no longer a state band, so pressing the cell never changes the style by accident;
+   the menu closes on a choice, on Escape and on a press outside, and the cluster keeps its own
+   width.
+  Done: The bottom bar draws one shading cell whose face is the style in force; its chevron
+   opens a menu with every style, the current one ticked; choosing a row changes the active
+   leaf's style and closes the menu, Escape closes it and changes nothing; a frame test opens
+   the menu, reads the rows, chooses one and asserts the leaf's style, and asserts the cluster
+   is narrower than before at the same window width; cargo xtask ci is green.
+  `files: app/src/view_cluster.rs,crates/ui/src/display.rs,crates/text/src/messages.rs,app/src/frame_tests.rs,crates/ui/src/icons.rs` — `777e7d6`
+
+- `[x]` **P33** a development build carries line tables and no local variables, and the daily loop is three times shorter
+  Why: Measured on this 16-core machine, 2026-12-12, in a target directory of its own so no
+   other session held the lock: a cold `cargo build -p app` is 3 min 25 s (429 units, 2469 s of
+   unit time on 12 cores of parallelism), of which codegen is 1451 s and type checking 607 s;
+   our own crates are 14% of it and the rest is the dependency graph. The everyday loop is what
+   a session feels: one edited file of `app` plus the link is 12.2 s, and a touch of `units`
+   that fans out to 16 crates is 25.8 s. Nearly all of that is DWARF: the debug binary is 890
+   MB, because the dev profile carries the default `debug = 2` and nothing in the tree ever
+   asked for local variables.
+  Shape: One line: `debug = "line-tables-only"` in `[profile.dev]`, with a comment that carries
+   the numbers and the way back — `CARGO_PROFILE_DEV_DEBUG=2 cargo build` restores the full
+   DWARF for the session that wants a debugger, and a panic backtrace keeps its file and line
+   without it, which is what this project reads one for. `[profile.dev.package."*"] opt-level =
+   2` is not touched: 86% of a cold build is the dependency graph, and every number in
+   `docs/performance.md` was taken with that setting, so changing it is a separate decision
+   with its own measurement.
+  Done: A cold `cargo build -p app` in a fresh target directory is under 2 min 30 s and the
+   binary is under 300 MB; touching one file of `app` and rebuilding is under 4 s and a touch
+   of `units` under 10 s; `cargo xtask ci` is green, and `plan/notes/P33.md` carries the
+   before/after table and the reason the dependency profile was left alone.
+  `files: Cargo.toml` — `64e2dc8`
+
+- `[x]` **U154** the pan takes a hand, and the crosshair becomes the move tool's icon
+  Why: The owner, 2026-12-11: the pan gesture wears a four-way crosshair, which every editor
+   uses for move, while a hand is what a maker knows as *pan*; and the transform tools that
+   arrive in the bottom bar (U153) have no faces of their own — the object move is the only one
+   with artwork. One icon means one thing, so the crosshair goes to the tool it names.
+  Shape: The pan gesture takes a hand: a new `assets/icons/view/hand.svg` drawn on the 24 grid
+   in the one-ink rule (ADR 0047, 0090), and `view/pan` keeps its crosshair for the move tool —
+   moved to `assets/icons/transform/move.svg` so the theme table says which family it belongs
+   to, since a renamed or moved icon is an API change and is updated in `crates/ui` in the same
+   commit. `transform/select` (an arrow), `transform/rotate` (a ring with an arrow head) and
+   `transform/object-rotate` are drawn beside the existing `transform/object`; each is one ink,
+   symmetric on the grid and readable at the point size the bar draws. The README theme table
+   and the audit's measured set move with them.
+  Done: The pan button draws a hand and the move cell draws the crosshair that pan used to
+   wear; select, rotate and the object turn draw their own icons in the transform family; every
+   new or moved file has its README row, the audit's coverage numbers are re-measured, and the
+   empty-file fallback test still holds for each; a frame test presses the move cell by its
+   icon's published label and reads the mode; cargo xtask ci is green.
+  `files: assets/icons/view/hand.svg,assets/icons/transform/object.svg,assets/icons/transform/move.svg,assets/icons/transform/select.svg,assets/icons/transform/rotate.svg,assets/icons/transform/object-rotate.svg,assets/README.md,assets/icons/AUDIT.md,crates/ui/src/icons.rs,crates/ui/src/transform.rs,app/src/view_cluster.rs` — `03ff653`
+
+- `[x]` **I2** a Basis document is framed: container, dictionary, typed tree, header and document
+  Why: The owner, 2026-12-12: the Basis import starts with the file itself. All 57 samples
+   frame with one container — BZ85, a block marker, a name dictionary and a typed field tree —
+   and no crate reads it today: `crates/import` knows STL, glTF and the `.k3` project. Task I1
+   wrote the grammar in `docs/domain/basis-file.md`; this is the reader everything else
+   composes, and it must refuse an unframed type instead of guessing, the way K26 forced for
+   `.k3`.
+  Shape: A `crates/import/src/basis` module with the container (magic, raw and zlib blocks, the
+   trailing-byte note), the dictionary, the nine field types with a bound on every count and
+   length, the header (Version, Thumbnail, Article Name/Code/FurnType/FileType) and the
+   document skeleton (VersionMajor/Minor, FurnList, Model, ModelParams, Camera, with Undo
+   skipped). The file type is read from `FileType`, never the extension: one `Format::Basis`
+   carrying the kind, or three formats — decided in the first commit. Tests build their own
+   small blocks in memory, because a paid sample is not checked in, and a corrupt block, an
+   unknown field type, a bad zlib stream and a trailing tail each get a test.
+  Done: A synthetic model, hardware and fragment each frame to a typed tree with their header
+   and document names; a truncated block, an unknown field type, a bad zlib stream and a file
+   with no BZ85 are readable errors naming the offset; a FileType of 3 in a file named `.b3d`
+   is read as a fragment; the tail after a zlib stream is reported and kept; `cargo test -p
+   import` and clippy are green.
+  `files: crates/import/src/lib.rs,crates/import/src,crates/import/src/k3/mod.rs,docs/research/fr3d` — `a6d4494`
+
+- `[x]` **P32** a test run stops paying for two wall-clock probes and twenty-one empty doctest targets
+  Why: Measured on this 16-core machine, 2026-12-12: a warm `cargo test --workspace` is 33 s,
+   and the time is two probes and a build step rather than the thousand tests.
+   `a_click_costs_the_objects_and_not_their_triangles` and
+   `an_edit_costs_the_walk_of_the_tree_and_not_the_vertices` cost 13.6 s of CPU (7.3 s and 6.3
+   s of it), because each evaluates a field of 500 / 2 000 / 5 000 spheres through the real
+   kernel and then compares wall-clock thresholds; every other test of the app binary together
+   is under 1 s. Their neighbour `an_edit_uploads_one_drawable_and_not_the_scene` is already
+   `#[ignore]`d for exactly this reason. Separately the same command builds and links a doctest
+   binary for each of 22 crates, of which 21 run no test at all and `state-contract` runs the
+   one example in `lib.rs`: after a change that reaches the graph that linking is 98 s of gate
+   time, measured while filing this entry.
+  Shape: The two probes leave `cargo test` and keep their numbers: both take an `#[ignore]`
+   like their uploader sibling, so `cargo test -p z3l --bin z3l -- --ignored` runs them, and
+   `docs/performance.md` says so beside the table that cites them. The guard X56 actually needs
+   is machine-independent — the test-only `VERTICES_TRANSFORMED` counter — so a cheap test over
+   200 objects moves one ball and still asserts that the walk reads boxes and never vertices,
+   that every ball stays drawn and that the box followed; nothing else about the probes
+   changes. The gate test step takes `--lib --tests`, and a second step runs `cargo test -p
+   state-contract --doc` for the only Rust doctest in the workspace, with a comment above
+   `CI_STEPS` saying that a crate which gains one names itself there.
+  Done: `cargo test -p app --bin z3l` (the app binary) runs in 4.3 s instead of 8.4 s and the
+   gate test step in 15 s instead of 33 s on a warm tree; the two probes still run under
+   `--ignored` and print their numbers, and the app binary still fails when an edit transforms
+   a vertex; the gate links one doctest target instead of 22 and still runs the one real
+   example — 98 s of linking for a changed graph became 0.13 s; `docs/performance.md` and
+   `AGENTS.md` section 6 say how both run now; `cargo xtask ci` is green.
+  `files: app/src/scene_build.rs,xtask/src/main.rs,docs/performance.md,AGENTS.md` — `5d9f90a`
+
+- `[x]` **U153** the five transform modes move into the bottom toolbar, and the axis picker stands beside them
+  Why: The owner, 2026-12-11: the five transform modes are words in the header's right cluster,
+   where the band already fills the narrowest window, and the tools a maker reaches for with
+   the hand are at the top of the screen while the scene and the view controls are at the
+   bottom. The bottom toolbar is where a 3D editor keeps its transform tools, and the axis
+   picker belongs beside them rather than in a corner of its own.
+  Shape: The five mode cells — Select, Move, Object move, Rotate, Object turn — leave the
+   header and become cells of the floating view cluster at the bottom: one icon each, the word
+   in the hover and the key on the cell, the armed one lit as the navigation buttons already
+   are (the icons are the second task, this one only moves the band and gives each cell a
+   face). The header keeps its tabs and its right-hand actions. The orientation picker of U152
+   stands to the left of the cluster, one small floating surface in the same row, and it exists
+   only while the free move or the free turn is armed: the object move's axes are the document
+   rule's and it draws no picker. The cluster's own buttons and popovers keep their places, and
+   the switch that hides the parked tools is the existing one.
+  Done: The header draws no mode cells; the bottom cluster draws the five with an icon, a hover
+   word and its key, and pressing one arms that mode; the picker stands to the left of the
+   cluster and appears only for the free move and the free turn, in one band with them at every
+   window width; a frame test presses each cell in the new place and reads the shell's mode,
+   and the narrowest window still fits the cluster and the picker without clipping; cargo xtask
+   ci is green.
+  `files: app/src/header.rs,app/src/view_cluster.rs,crates/ui/src/transform.rs,crates/ui/src/inventory.rs,crates/ui/src/icons.rs,crates/text/src/messages.rs,app/src/frame_tests.rs` — `f06a006`
+
+- `[x]` **U152** the gizmo answers in the object's own axes, and one switch chooses global or local
+  Why: The owner, 2026-12-11: as in Blender, the transform gizmo must answer in the object's
+   own axes. A cube turned by N degrees keeps world-aligned handles today, so a maker who wants
+   to slide it along its own face has no handle for that direction and no way to say which
+   frame they mean. ADR 0027 fixed the turn's rings to the world on purpose, and
+   model::MoveAxis is a world axis, so this is a decision to make rather than a bug.
+  Shape: The document already stores each node's own frame: a `Placement` is a translation and
+   a unit quaternion relative to the parent, and `Project::world_placement` composes the chain,
+   so the body's axes are derived and nothing new is written to the document (Blender's *Local*
+   orientation is the same object space, and its «reset / move the local axis» delta transforms
+   are the part we do not need). Local means the world rotation of the selection's anchor — the
+   node the gizmo stands on, the primary of a multi-selection — so a turned body's handles lean
+   with it and the turn's rings become its own axes (amending ADR 0027). The travel, the
+   preview, the exact-distance fields and the one release read the same frame: a drag along a
+   local axis proposes a world delta along that axis, which commit_translation already converts
+   per target. The switch is one value of the window beside the five transform modes, and it is
+   drawn by the first task that moves those modes into the bottom toolbar (U153): the picker
+   stands to the left of that bar, and it is offered for the free move and the free turn only —
+   the object move's axes are the document's rule's. What has to be decided before the first
+   edit is how far the frame reaches into those rules: the move rule answers a world MoveAxis
+   (planes, faces, the floor), so either it learns to resolve along a rotated direction or the
+   object move keeps its world axes; plan/questions.md holds the case.
+  Done: With the switch on local, a cube turned 30° about Z draws its handles on its own axes
+   and a drag along one moves it along that axis while the document stays rigid; the rings turn
+   about the body's own axes; the switch is one value the window holds, drawn beside the mode
+   cells, reachable by a key and by the node menu, and remembered per workspace; a frame test
+   turns a cube, switches the orientation, drags one handle and asserts the world placement,
+   and the same with the global frame; the ADR records what the object move's rule does in the
+   local frame and ADR 0027 is amended; cargo xtask ci is green.
+  `files: app/src/gizmo_math.rs,app/src/translate_gizmo.rs,app/src/rotate_gizmo.rs,app/src/document.rs,app/src/header.rs,crates/model/src/project/move_query.rs,crates/ui/src/inventory.rs,crates/ui/src/transform.rs,app/src/frame_tests.rs,docs/decisions` — `6c66a30`
+
+- `[x]` **I1** the Basis-Mebelshchik formats are measured to the end, the mounting information inside a hardware fragment included
+  Why: The owner, 2026-12-12: the Basis-Mebelshchik import must be a full one, like the K3
+   import, over every format the program writes. A downloaded hardware set is a fragment — a
+   mesh that carries the meta-information saying how the fitting is mounted (the planes it is
+   screwed to, the contours it is cut by, the axes it is drilled by) — and a scene is a whole
+   furniture document. H2 measured one fragment's container, its field tree and its four meshes
+   and stopped there: the mounting information, the layout of a set as it is downloaded and the
+   scene format are unmeasured, so crates/import can read a mesh and nothing else of it, and
+   the catalogue cannot hold what a set states.
+  Shape: Three families measured, one document. The samples are the owner's own, in the
+   gitignored local/basis — 32 fragments (.fr3d), the .f3d family and the .b3d family, whose
+   roles the research names instead of assuming; a script beside the document prints a file's
+   field tree, its meshes, its planes and its contours. Inside a fragment: the fields H2 left
+   as Type, BazisFlags, Params and GrooveParams read as what they are — the mounting planes,
+   the cutout contours and the drilling axes — in the words a catalogue record (ADR 0149) and a
+   panel's machining (ADR 0150) use. The layout of a library set as it is downloaded: its
+   files, its index and its thumbnails. The scene format: the tree, the panels, the materials
+   and the hardware placements it holds. The Russian account and the evidence go to
+   docs/research/basis/, the English source of truth to docs/domain/basis-file.md, and
+   docs/domain/fr3d-file.md folds into it. No code in crates/import and no sample in the tree:
+   a fragment from a paid library is not ours to check in. The importer's tasks are filed from
+   this note.
+  Done: Every format the program writes has its grammar written in docs/domain/basis-file.md
+   and checked against at least one sample by the script, which reproduces one fragment's
+   meshes, its mounting planes and its cutout contours, and one scene's tree and panels; the
+   layout of a downloaded set is named file by file, its index and its thumbnails included; the
+   mounting information is described in the words the catalogue and a panel's machining need,
+   with each unproven field refused rather than guessed; every open question has an owner
+   answer in the note or in plan/questions.md, and the importer's tasks with their files: hints
+   are filed; cargo xtask ci is green.
+  `files: docs/research/basis,docs/domain/basis-file.md,docs/research/fr3d,plan/notes` — `bcba199`
+
+- `[x]` **H2** the Basis-Mebelshchik furniture file is measured and documented, so a workshop's own hardware can be read
+  Why: A workshop that built its furniture in Basis-Mebelshchik owns .fr3d files, and neither
+   the program nor its library is available to re-export one; the grammar was measured from one
+   file and would be lost in a scratch folder.
+  Shape: A Russian research document under docs/research/fr3d with the container, field tree,
+   TriData, Contour and the sample's tree; the Python reader/exporter beside it; and
+   docs/domain/fr3d-file.md in English as the source of truth. No code in crates/import and no
+   .fr3d fixture in the tree: the source is a commercial library item, not ours to check in.
+  Done: The measured grammar, the decoded sample and the open questions are written down; the
+   reader reproduces the four meshes, two rail profiles, two cutouts and four drills; cargo
+   xtask plan is green.
+  `files: docs/research,docs/domain` — `e2b26db`
+
+- `[x]` **K26** a K3 8.0 project reads, and no rule is keyed to a version
+  Why: The owner, 2026-12-11: 81_1.k3 (8.0.1093.25324, 28 395 796 B, a kitchen) and 80_7.k3
+   (the same build, 1 883 576 B, one wardrobe) are refused with "section 6 holds no run of mesh
+   records that frames from any offset", while 7.4 and 7.6 projects read. Measured on both 8.0
+   files: every string in the file is UTF-16LE and its length byte counts characters, not
+   bytes, so no chunk name is found (chunk names, descriptions, element names and text records
+   alike); the chunk list is the same names plus a material and colour family; and a mesh
+   record still opens with u16 nv/ne/nf/nc, a code with its high bit set and a zero reserved
+   word, still stores f64 vertices, u16 edges, i16 sides and f32 angles, but its tail is a
+   different, self-describing structure, so the 7.4/7.6 tail table cannot frame a single
+   record. The owner requires every K3 version to import, with no rule keyed to a sample or to
+   a version number.
+  Shape: Two rules replace two assumptions. First, a string is read by its bytes: a run whose
+   odd bytes are zero is UTF-16LE and one whose bytes are ASCII or Cyrillic is CP1251, with the
+   same length rule for both, and chunk names, descriptions and text records all go through it.
+   Second, a mesh record is framed from what it states rather than from a table of known tails:
+   a 7.x record types its tail and an 8.x one states its two arrays by count (and writes a
+   two-byte lead before its side array), the pool is located by walking records whose length
+   follows from their own counts and their tail, and the grammar that frames the whole block is
+   the one the file chose; a tail this build cannot frame is a refusal naming the byte, never a
+   guess. The version sentence stays in refusal text only. Fixtures: 80_7.k3 joins the
+   checked-in set, 81_1.k3 sits in the gitignored local/k3 beside 72.k3, and the five existing
+   fixtures keep every number docs/domain/k3-file.md records. The kitchen's scene tree is K27,
+   where the panel container's trailing block is decoded.
+  Done: 80_7.k3 imports its product, its 35 panels, its names and its sizes, and the numbers it
+   produces are recorded in docs/domain/k3-file.md and checked by the gate; a chunk name, a
+   description and a text record are read in CP1251 and in UTF-16LE through one rule proved by
+   tests on the 7.6 fixtures and on the 8.0 pair; the geometry pool is located and framed for
+   an 8.0 file, and a tail the build does not know is a sentence naming the byte rather than an
+   empty pool; no rule selects a layout by version — one test reads a 7.4, a 7.6 and an 8.0
+   project through the same path — and the five existing fixtures reproduce their recorded
+   numbers unchanged. The kitchen sample's scene tree is K27: its panel containers write a
+   trailing block the wardrobe's do not.
+  `files: crates/import/src/k3` — `813fbcf`
+
+- `[x]` **U151** a move and a turn land on the workspace's step, and Alt gives the exact hand
+  Why: The owner, 2026-12-11: a turn writes a fractional angle and a move lands on coordinates
+   nobody asked for, while the workspace should say what a hand lands on; both steps act on
+   every move and every turn, zero means no step, and a key has to give the exact hand back for
+   a precise place.
+  Shape: Settings › Snapping gains two rows, both beside the move grid and the tolerance: «Шаг
+   смещения» in millimetres and «Шаг угла поворота» in degrees, 0 meaning no step; they are the
+   workspace's, so they cost no undo entry. model::MoveSettings carries the step and the move
+   rule rounds the drag's delta to it, which is what the hard-wired 1 mm grid is today
+   (GRID_MM); the free move stops being unsnapped, because a step is what a hand lands on and
+   not a property of one tool. The turn keeps the hand's raw angle and quantises it for the
+   preview, the rule and the write, so the ring clicks in steps while a contact may still stop
+   it short; a panel's thickness is its own axis, so a stepped board still moves along it.
+   Holding Alt turns both steps off for the gesture — the modifier the drawing tools already
+   read to ignore the pointer's snaps — and the status bar says so while it is held. A number
+   typed or dragged in the inspector stays exact: the maker's own number is never snapped (ADR
+   0103, ADR 0146).
+  Done: With 1 mm and 1° set, a carried board lands on whole millimetres and a ring turn on
+   whole degrees; Alt held gives the same gesture in fractions, and the document stores what
+   the hand made; 0 in either row gives today's hand back for both tools; a frame test drives
+   each gesture with the steps on, with Alt held and with 0, and reads the document rather than
+   the field; a settings.json without the two keys loads with the defaults and a value outside
+   the range is clamped; the ADR (01xx amended, the step's own record with the 0-means-none
+   rule and Alt) is written and docs/decisions/README.md lists it; cargo xtask ci is green.
+  `files: crates/ui/src/settings.rs,crates/text/src/messages.rs,crates/model/src/project/move_query.rs,app/src/settings_store.rs,app/src/translate_gizmo.rs,app/src/rotate_gizmo.rs,app/src/document.rs,app/src/frame_tests.rs,docs/decisions` — `4456341`
+
+- `[x]` **U137** a carried piece keeps its numbers live and loses the two gap rows
+  Why: The owner, 2026-12-11: moving a furniture panel puts two fields, lower gap and upper
+   gap, into the right card, which is useless, while the coordinates and the angles are what
+   should change; and the default step of a move is a fraction of a millimetre, not the one
+   millimetre asked for before.
+  Shape: The inspector mirrors the armed tool's rows (ADR 0119), so a translate drag copies
+   Distances::rows there as two gap fields while the scene already draws the same two numbers
+   on their arrows. The carry keeps the card at the pointer and drops its inspector mirror:
+   Document::tool_view answers no view for move_distances, and the placement card already
+   re-reads the placement every frame, so a carried piece shows its own X, Y, Z and angles. The
+   placement card's scrub gets a whole-millimetre step (speed 1.0, decimals 0), so one point of
+   the drag is one millimetre, while a typed fraction is still read. ADR 0119 is amended: the
+   mirror serves a tool that types a number, not a hand carrying a piece.
+  Done: A frame test carries a panel along an axis and reads the card: no Low gap or High gap
+   row is drawn in the inspector, and the X, Y and Z fields hold the piece's live coordinates
+   on every frame; a one-point drag of an X field moves it 1 mm and the field prints whole
+   millimetres; the ADR amendment is written and docs/decisions/README.md lists it; cargo xtask
+   ci is green.
+  `files: app/src/document.rs,crates/ui/src/placement_card.rs,crates/ui/src/tool_card.rs,app/src/frame_tests.rs,docs/decisions` — `89ecc6e`
+
+- `[x]` **P31** the interface skills learn the state row inventory and the worst-case content check
+  Why: The owner, 2026-12-11: the session applied the interface skills badly. It verified the
+   panel card with the fixture's short word («Chipboard») and never with the real vocabulary,
+   so a 90 pt overflow from a long material name reached the owner; it treated a mode as two
+   independent lists of rows and added a read-only row that broke both the width and the
+   height; and it invented a caption the section did not need. The skills named verification
+   and the eyes-only checks but not the worst-case content, not the row inventory of a mode,
+   and not the rule that a state switch changes controls in place.
+  Shape: The ui-design skill gains three rules where the failure happened: the brief carries a
+   row inventory for every state of the surface (which rows, which fact each edits, which are
+   the same on both sides); an invariant says a mode switch changes controls in place, one row
+   per fact, so neither the width nor the height moves, and no user string widens a row;
+   verification names the worst-case content — the longest real material or node string, the
+   narrowest panel, every state — because a picture of «Chipboard» proves nothing about «White
+   melamine chipboard 18 mm». The review form gains a layout section (rows in place, no row
+   over the column, no row that repeats a fact or is empty) and the eyes-only list asks for
+   both states of a mode with the longest real value. The line budgets stay: the skill under
+   200 lines, the reference under 150.
+  Done: The skill and its checklist carry the three rules and the layout section; cargo xtask
+   skills and cargo xtask ci are green; the owner's next UI task can cite them by line.
+  `files: .pi/skills/ui-design/SKILL.md,.pi/skills/ui-design/references/checklist.md` — `c2f1a29`
+
+- `[x]` **D8** a panel's thickness is authored directly as well as through its material, and the card is the mode
+  Why: The owner's decision, 2026-12-04, refining the panel's authoring: a panel must be
+   creatable **by thickness** as well as by material, because a board's thickness is the thing
+   a workshop knows first — 16 mm of chipboard is a sentence before "which decor" is one, and a
+   project converted from another program names a thickness and nothing else. Today the card
+   shows thickness as information read from the material's record and offers no way to author
+   it: `Panel::last_known_thickness` is written only by `panel.material.set`, and no command
+   sets a thickness directly. The model is already the right shape — `Panel.material` is an
+   `Option<ItemId>` and the thickness is stored beside it — so what is missing is the mode, its
+   two commands, its field and the rules between the two.
+  Shape: One truth, two ways to author it, and the two are exclusive by construction. A panel
+   stores its thickness. It either names a material — and then the thickness is that record's,
+   taken at the moment the material lands, exactly as today — or it names no material at all
+   and its own thickness is the board. The owner's decision of 2026-12-04 is that the material
+   is not kept when the maker authors a thickness: a panel written by thickness has `material =
+   None`, and its card shows the board as «Плита 16 мм» — a sentence built from the thickness,
+   not a catalogue record pretending to be one. So a disagreement between a stored thickness
+   and a material's cannot exist, and neither a diagnostic nor a finding is needed for one. The
+   commands follow that shape. `panel.thickness.set { panel, thickness, name }` writes the
+   thickness, validated by the same bounds the constructor uses, and clears the material in the
+   same write — one command, one undo entry, no state in which a panel carries both numbers.
+   `panel.material.set` keeps its meaning: naming the board and taking its thickness. Because a
+   panel without a material is already a legal panel (`Panel.material` is an `Option<ItemId>`),
+   no schema field changes and no migration is needed; what changes is that the parts table and
+   the panel card must say «Плита 16 мм» where a record was expected, and a report that prices
+   a board must report a panel without a material as unpriced rather than as free. The owner's
+   addition of 2026-12-11: the board by thickness also carries a material name the maker types.
+   It is one text field, stored as the panel's `material.name` property — a text property in
+   the existing bag, so the file layout does not move and no schema version changes — and
+   `panel.thickness.set` writes it in the same command (`SYSTEM_MATERIAL_NAME` in the model),
+   trimmed, empty meaning none. `panel.material.set` clears the property when a catalogue
+   record lands. The card draws the name only on the «Толщина» position; the parts table and
+   the order package print it where they print the material, falling back to «Плита 16 мм» when
+   it is empty. The generic Properties section filters the system key out, exactly as it
+   already filters the class. The card carries the mode as a two-position switch, «Материал |
+   Толщина», in the place the thickness row lives now. On «Материал» the material row takes
+   input and the name and thickness rows are the read-only values its record yields; on
+   «Толщина» the name and thickness rows are editable and the record row is not drawn at all —
+   there is no record to name — so both sides draw the same width and switching moves no edge
+   (owner, 2026-12-11). The switch reads its position from the document: a panel with a
+   material opens on «Материал», a panel without one opens on «Толщина», so a file imported by
+   thickness opens in the state it was written in and the switch never invents a mode. The
+   label is one `text` message with the millimetres as its argument, so the sentence is
+   translated once. Both fields go through the shared scrub and the name through a text field,
+   and the card draws the switch itself, so no new overlay host appears and `cargo xtask
+   ui-rules` stays satisfied. The import half is K9's: a K3 board becomes a panel written by
+   thickness with no material, and its card reads «Плита 16 мм» from the day it lands.
+  Done: A test creates a panel with a material and reads an 18 mm thickness and a card in the
+   «Материал» position, then writes 15.8 mm through `panel.thickness.set` and asserts five
+   things: the panel is 15.8 mm, its material is `None`, its mesh and holes follow the new
+   thickness, its `material.name` property holds the typed name, and its parts row shows that
+   name or a board of 15.8 mm rather than a material — and that one undo entry takes the whole
+   change back to the 18 mm panel with its material. A thickness outside the panel's bounds is
+   refused naming the number's two ends and nothing is written; a name that is empty after
+   trimming stores no property. Setting a material again returns the panel to the material's
+   own thickness, clears the manual name and puts the card back on «Материал». A panel imported
+   by thickness (K9) opens on «Толщина» with its name field and its number, and draws no record
+   row and no board caption. The sheet and cost tables report a panel without a material as
+   unpriced, not as free, and no finding is raised about a thickness disagreeing with a
+   material. The Properties section does not list `material.name`. No schema version moves and
+   every golden still loads. `cargo xtask ui-rules` is green, the card's two positions are told
+   apart in one look and draw the same width, so switching moves no edge (the task's note says
+   which run was used), and `cargo xtask ci` is green.
+  `files: crates/engine/src/panel_cmds/panel.rs,crates/engine/src/diagnostics.rs,crates/model/src/panel/mod.rs,crates/model/src/project/panel_cmds.rs,crates/model/src/properties.rs,crates/ui/src/panel_card.rs,crates/ui/src/properties_card.rs,crates/ui/src/inventory.rs,crates/export/src,crates/text/src/messages.rs,crates/units/src/lib.rs,app/src/document.rs,app/src/status_bar.rs` — `390fc7d`
+
+- `[x]` **U145** the panel card's frame: a folded transform, one left edge for labels, no sideways scroll and no filler
+  Why: The owner, 2026-12-11: the Location/Rotation block must fold; the panel body needs air
+   on its left edge; the field labels stand centred in their column instead of on its left
+   edge; the body still scrolls sideways although Blender's properties never do; the Made and
+   Resolved lines and the 'no machining/banding/fasteners/properties' sentences are filler; and
+   the same kind of end is called a кромка in one section and a торец in another.
+  Shape: The body scrolls vertically only (ScrollArea::vertical, a clipped row instead of a
+   sideways bar), and the panel's inner margin gains four points on the left. form::labeled
+   reserves the 96 pt column and draws the label into that rectangle with a left-to-right
+   layout, so every word starts on the column's left edge. The placement card's two captions
+   and their rows go inside one section('placement.transform', Transform, true), which folds
+   like Blender's. The dimensions block loses MadeRow and the Resolved block (the thickness
+   arrives as a field in D8), SectionBowedEdges becomes 'Изогнутые торцы' and NoBevelledEnds
+   speaks of a straight end, not an edge. The empty-state sentences NoMachining, NoFastening,
+   NoBanding, NoBevelledEnds and NoProperties are deleted: an empty list draws its add control
+   and nothing else. No command, no document field, no new surface.
+  Done: A headless test drags a long fake row into scroll_body and finds no horizontal bar and
+   no sideways offset; form::tests asserts two labels' left edges equal the column's left; the
+   placement section folds and hides both captions, and opens by default; the panel card draws
+   no Made, Resolved, 'No machining', 'No banding', 'No fasteners', 'No properties' or 'no
+   straight edge' sentence in either language; the card shots are looked at in both themes;
+   cargo xtask ci is green.
+  `files: app/src/side_panels.rs,crates/ui/src/form.rs,crates/ui/src/placement_card.rs,crates/ui/src/panel_card.rs,crates/ui/src/machining/mod.rs,crates/ui/src/machining/fasten.rs,crates/text/src/messages.rs,app/src/ui_shots.rs` — `dffd3c2`
+
+- `[x]` **U144** the inspector reads like Blender's object tab: the name first, then Location and Rotation
+  Why: The owner, 2026-12-11, with Blender's Object tab as the bar: the name belongs at the
+   very top of the card, the coordinates must not carry a sentence saying what they are
+   relative to, and the Place at world zero button is not wanted. U136 already gave the card
+   one label column, a live name and no pivot caption; this is the reading order around it.
+  Shape: One ui::name_field::NameField owns the name of the selected node: a full-width text
+   box with no label, drawn by Editor::show_card before the placement card, written as it is
+   typed inside one edit scope (U136's rule), and an empty name refused when the field is left
+   with the document's name restored. The panel, container, object, camera and light cards stop
+   drawing their own name and drop the draft fields and rename plumbing; node.rename already
+   covers every kind, so no command is added. The placement card loses the parent sentence and
+   the world-zero button: two short group captions, Location and Rotation, each over its X/Y/Z
+   rows on the shared column. Place at world zero stays in the command registry and the node
+   menus; only the card's button goes. Blender is the quality bar, not a specification: the
+   group captions, the full-width field and the field-beside-label row are decomposed into our
+   own choice, and the card keeps our theme, units and one number column.
+  Done: A headless test selects a panel, an object, a container, a camera and a light and finds
+   the name field above the first Location row on each; typing writes node.rename before the
+   field is left and the run is one undo entry; an empty name is refused and the field shows
+   the document's name; the card draws Location and Rotation and neither the parent sentence
+   nor Place at world zero; the offscreen card matrix is looked at in both themes; cargo xtask
+   ci is green.
+  `files: crates/ui/src,app/src/ui_shots.rs,crates/text/src/messages.rs,app/src/frame_tests.rs` — `4002f00`
+
+- `[x]` **U136** the inspector fits a furniture panel: one column of numbers, a live name and no filler
+  Why: The owner, 2026-12-11: the right panel is 226 pt and a furniture panel's card does not
+   fit it — plan/debt.md measures the widest rows at about 355 pt — the number boxes start at a
+   different x on every row because each label is as wide as its word, the Name field has a
+   Rename button beside it although the object card already commits a name when the field is
+   left, and three sentences say nothing a maker can act on: the world-origin row under Place
+   at world zero, the pivot caption and the pivot world row under the rotation fields, and the
+   end-trim hint. A panel's read-only pivot card is a fourth.
+  Shape: The floating panel keeps its geometry and grows to 300 pt, and the card stops being
+   wider than it: every number row goes through one shared label column (a new
+   ui::form::labeled, 96 pt, the scrub field beside it), the name becomes the card's head with
+   no button and commits as it is typed inside one edit scope (losing focus ends the entry, an
+   empty name is refused when the field is left), the world-zero button stays and the read-only
+   world-origin row goes, the pivot card draws nothing for a panel and becomes one folded
+   section for an authored pivot with no caption and no world row, and Message::EndTrimHint is
+   deleted from both languages. Removing the Rename button is the owner's instruction; folding
+   every section is a separate entry because the transform block must stay visible while a
+   piece is carried. No command, no document field, no new dependency.
+  Done: A headless test draws a panel card at 300 pt and finds the X, Y, Z, Length and Width
+   boxes on one left edge through ui::form::labeled; typing into the name field writes
+   panel.rename before the field loses focus and the typing run is one undo entry; the card
+   draws no world-origin, pivot-caption or end-trim-hint text in either language, and a panel
+   draws no pivot card; both languages read correctly and the offscreen inspector shot at 300
+   pt is looked at; cargo xtask ci is green.
+  `files: app/src/side_panels.rs,app/src/ui_shots.rs,crates/ui/src,crates/text/src/messages.rs,plan/map.md` — `75fe7cc`
+
+- `[x]` **K25** a catalogue part is drawn at the size its matrix states
+  Why: The owner's report, 2026-12-11: in 110.k3 the screws are gigantic. Measured: a K3 leaf's
+   matrix is not always rigid — its columns carry the factor that fits a catalogue model into
+   the shop's world. 110.k3 states 0.08201 on eight screws and 2.13828 on sixteen catalogue
+   parts; 72.k3 and 3.k3 state 1000 on thirty-two fittings and 2.13828 on thirty-eight. The
+   reader built its turn from the columns and normalized it, dropping the factor: a screw whose
+   model is 90.31 x 90.31 x 387.96 mm was drawn at that size instead of 7.41 x 7.41 x 31.82 mm,
+   and the 1000-scaled fittings were drawn 1000 times too small. The scaled group above a screw
+   also exposed a second error: placement_of used the parent's scaled matrix transposed as its
+   inverse, so the screw's world offset was multiplied by 0.082 squared.
+  Shape: Split a leaf matrix into translation, proper turn and the length of each column in
+   world_of; keep the scale out of the placement and bake it into the instance's vertices
+   beside the mirror, in one pass (placed_mesh) for both a block and a parameter solid; make
+   placement_of use the parent's unit turn, because every matrix is world and a child's offset
+   is the rotation of the two world points' difference; refuse a matrix with no length on an
+   axis. Unit tests: the scale and turn of a scaled matrix, a child under a scaled parent
+   keeping its world distance, a triangle scaled per axis and mirrored with its winding.
+   docs/domain/k3-file.md §From a matrix to a placement states the rule and the measured
+   factors.
+  Done: 110.k3's screws draw at 7.41 x 7.41 x 31.82 mm and 2.69 x 2.69 x 25.81 mm at their four
+   corners instead of 90.31 x 387.96 and 32.74 x 314.66 mm, the 16 catalogue hinges at 16.98 x
+   6.52 x 1.77 mm; 72.k3's and 3.k3's 1000-scaled fittings draw at 15 mm and 52 mm instead of
+   0.015 and 0.052 mm; a scaled parent moves its children by their true world offset, not by
+   the square of its scale; the three new tests fail without the change; the fixtures' plans do
+   not move; cargo xtask ci is green.
+  `files: crates/import/src/k3/plan.rs,docs/domain/k3-file.md,plan/notes` — `8c0d868`
+
+- `[x]` **K24** a K3 7.4 project reads the tree its shop saved, and 110.k3 opens
+  Why: The owner's report, 2026-12-11: 72.k3 (7.4.2295) imports with errors and not every part
+   is in place, while 3.k3 (7.6.1289) — the same shop's re-save — imports; 110.k3 (7.4.2295) is
+   refused outright. Measured: 72.k3's pool was begun at the first parameter record that
+   announces a block, which left the three blocks the file writes before that record out of the
+   prototype list. Every leaf then named a prototype three entries away: the reader accepted
+   113 ambiguous leaves whose neighbouring block was contained in the board's box, four boards
+   became containers because their blank read as a 1 mm strip, and the 43-root false tree it
+   framed hid the file's real 22 roots. 110.k3 failed the same way and stopped the tree scan at
+   a leaf whose id named prototype 9 instead of the block with code 0x800a.
+  Shape: Begin the pool at the earliest announced block: keep the page candidate and prefer it
+   when its own chain reaches a later descriptor-announced block, discard it when its chain
+   stops before that block. Prove it with a pool test that inserts a parameter record between
+   the first and second block of the cabinet fixture, and re-measure the owner's files: 72.k3
+   and 3.k3 must hold the same 22 roots, 354 blocks, 369 prototypes, 1 963 mesh records, 2 011
+   block leaves, 981 solids and 2 218 guides; 110.k3 must open as 34 blocks and one 7-child
+   root.
+  Done: 72.k3 and 3.k3 import the same tree (22 roots, 354 blocks, 369 prototypes, 1 963
+   meshes, 2 011 block leaves, 981 solids, 2 218 guides); 72.k3 makes 160 panels with no
+   unconverted container and no panel outside its blank's box, against 162 in the re-save whose
+   two extra boards are the shop's own edit; 110.k3 imports 317 nodes (8 panels, 119 bodies, 64
+   guides, one product) instead of a malformed-byte refusal; the pool test fails without the
+   fix and passes with it; cargo xtask ci is green.
+  `files: crates/import/src/k3/pool.rs,crates/import/src/k3/scene.rs,docs/domain/k3-file.md,plan/notes` — `dbf3579`
+
+- `[x]` **K18** K18 a K3 import creates a kitchen in the time the file deserves
+  Why: Measured 2026-12-10 on the owner's 72.k3 (6.9 MB, 7 868 objects): the reader takes 171
+   ms and the conversion 433 ms, and creating the nodes takes 13.1 s in a release build — about
+   1.7 ms per node, which is a JSON round trip and a command dispatch each. The import now runs
+   a batch a frame so the window keeps drawing, but thirteen seconds of a person's time for one
+   file is the number to fix.
+  Shape: Measure one command first (mesh create, assembly create, panel create) and find what
+   dominates: the plan's mesh copied into JSON, the command's own write, the undo entry, or the
+   session's bookkeeping. Then take the biggest one: likely the mesh payload travels as JSON
+   arrays instead of bytes, and a batch of creates could reach the document through one command
+   rather than N. The number lands in docs/performance.md and in the plan's [perf] debt, with
+   the import's own timing kept in a test.
+  Done: Importing 72.k3 in a release build takes under a second of read, plan and node creation
+   — measured in a release build and written in docs/performance.md §1.1, with the meshing the
+   frame pays named apart from it (the owner's reading, 2026-12-11, plan/notes/K18.md); the
+   commands the import uses are the same ones a person runs (no second path into the document);
+   the cabinet import test and the app's test suite pass.
+  `files: app/src/document.rs,crates/engine,docs/performance.md` — `338eda7`
+
+- `[x]` **K19** a selection of thousands costs a frame, and the document is walked to find one node
+  Why: The owner's report, 2026-12-10: after importing 72.k3 the window runs at one frame a
+   second. Measured headless on the scene they saved (72.z3l, 7 868 nodes): a frame costs 5 ms
+   with nothing selected and 745 ms with all of them selected, and the curve is quadratic in
+   the selection (1 000 → 13 ms, 3 000 → 82 ms). The import selected every node it made; it now
+   selects the top of what it made (K18), which answers the reported case, but a rubber-band
+   over a kitchen still selects thousands, and every consumer of the selection asks the
+   document per member while a project lookup is a walk of the tree: the card, the gizmo, the
+   ribbon and the tree pay the whole document for every selected node.
+  Shape: Make a document lookup cost a lookup and not a walk: Project keeps an id → parent
+   index, kept by every insert, remove and move, so node(), container(), panel() and
+   world_placement() answer in a hash and a short walk down the branch. Then go through what
+   reads a selection on every frame and ask once where the answer is the same for everybody:
+   the gizmo's groomed set, the ribbon's activity, the status bar's summary and the tree's
+   rows. The measured curve goes into docs/performance.md beside the probe, which stays in the
+   tree.
+  Done: A frame of the imported 72.z3l with all 7 868 nodes selected costs under 50 ms in
+   release where it costs 745 ms today, the probe that measures it lives in the tree, and
+   docs/performance.md carries both numbers; cargo xtask ci is green.
+  `files: crates/model/src/project,crates/ui/src,crates/ui/src/editor,app/src/document.rs,app/src/status_bar.rs` — `f0be403`
+
+- `[x]` **K20** a K3 node is named by the index the file states, not by a size match
+  Why: The owner's report, 2026-12-10: importing 72.k3 names the parts wrong. A side panel
+   arrives as «Группа крепежа Саморез 4.0х16», the carcass as «Саморез 4,0х16», and a node the
+   file names arrives as «Group 5156». Measured on both originals: the file states the name of
+   every node as an index into the ElemName list — the group of the owner's screenshot carries
+   CommonPos 755 and ElemName[755] is «Группа крепежа Саморез 4.0х16», the very name K3 draws
+   for it — and 72.k3 and 3.k3 carry the same 73 chunks, so this is not a version difference.
+   Our reader ignores CommonPos and pairs a name with a node by matching the two sizes
+   (plan.rs, name_for/agrees), consuming each name once, which is the guess that swaps a screw
+   line with a board and leaves the rest as Group N.
+  Shape: Name a node by the index it carries: read CommonPos (and the index the leaf states)
+   with the ElemName, XUnit, YUnit and ZUnit arrays, so a leaf's name is ElemName[CommonPos]
+   and its size is that entry's three numbers, and keep the size matching only as the fallback
+   the reader prints a sentence about. A node whose CommonPos names nothing keeps the shell's
+   own name and says so in the log. Record the mapping in docs/domain/k3-file.md and prove it
+   against both 7.4 and 7.6 fixtures.
+  Done: Importing 72.k3 and 3.k3, every node the file names is named as K3 names it (the
+   owner's «Группа крепежа Саморез 4.0х16» stays a fastening group and no board wears it), no
+   node falls back to «Group N» unless its CommonPos names nothing, the sizes come from the
+   same entry, and a test asserts the names of a named group, a board and a fastening line from
+   each fixture; cargo xtask ci is green.
+  `files: crates/import/src/k3/plan.rs,crates/import/src/k3/element.rs,docs/domain/k3-file.md` — `7b71685`
+
+- `[x]` **X152** a K3 7.4 board is its blank and its strips are bands on it
+  Why: The owner's report, 2026-12-10: 72.k3 opens but many panels stand in the wrong place and
+   some edge strips arrive as bodies of their own. Measured: the board's blank was taken as the
+   first part of its solid that read as a plank, so on 24 boards a strip (1 to 4 mm) became the
+   panel, and the room sample writes the blank's part byte as 14 where the cabinet writes 1. A
+   leaf's prototype was also resolved by its code alone, which two prototypes can share, so 591
+   leaves named the neighbour of the block they meant.
+  Shape: Choose the blank by the file's own word when it states one and by volume otherwise (a
+   strip is a sliver of the blank), treat every other part of the board's solid as a band and
+   count the strip that names no edge, and prove a block leaf by the box it states as well as
+   by its code — the box must hold the block's own surface.
+  Done: 72.k3 imports 155 panels carrying 320 bands with no panel outside its blank's box, the
+   room sample keeps its 86 panels and 116 strips, the cabinet keeps its 7 and 12, and a leaf
+   whose box is not its block's is refused by a sentence.
+  `files: crates/import/src/k3/plan.rs,crates/import/src/k3/scene.rs,docs/domain/k3-file.md` — `8ab1602`
+
+- `[x]` **K12** a K3 project is read by the version its own title states, or refused by that name
+  Why: The owner's report, 2026-12-04: `/home/alx/Downloads/Telegram Desktop/72.k3` would not
+   import. It is not a defect in the reader but a second dialect: its own title says `Система
+   "K3-Mebel PKM" Версия 7.4.2295 30 июля 2020г.`, and every number this build was measured on
+   comes from 7.6.1289 (1 June 2021). Measured on that file: the container, the sections and
+   the geometry all read — three pools of 64 blocks each with 242, 280 and 278 mesh records —
+   but the tree does not: the root stream that satisfies "ends on the end of section six" holds
+   43 nodes, and the placed instances name prototypes 268, 322 and 359 where 192 exist. So a
+   7.4 project is refused today with the version named, which is honest and still useless to a
+   shop that is one release behind.
+  Shape: A version table read from the header's title — the only place K3 states its version,
+   and it states it as a sentence, not a number — and one reader branch per layout it names.
+   First the differential: the owner's 7.4 files (`72.k3`, `72_2.k3`, `110.k3`, `1517.k3`, all
+   in his downloads folder) against the three 7.6 fixtures, changing one thing at a time, the
+   way the format was decoded the first time: how a type-6 node's 184-byte suffix is framed in
+   7.4, what its block index field is, how the root stream is laid out when it holds 43 nodes,
+   and whether the pool's three blocks-per-pool are three pools or one split by tables. Only
+   then the code: `k3/version.rs` reads the title and picks a layout; `pool`, `scene` and
+   `plan` take the layout instead of assuming 7.6, so a second dialect is a second set of
+   constants and one `match`, never a copy of the reader. A version the table does not hold is
+   the sentence this task already produces, naming the title; a file whose title states nothing
+   is read as 7.6 and refused by the framing if that is wrong.
+  Done: `72.k3` (7.4.2295, 6.9 MB) imports as the kitchen its file draws: 43 roots, 3 024
+   containers, 137 panels, 2 546 bodies — 579 of them built from the file's parameter records —
+   and 2 218 guides, with every leaf proved by the code beside its prototype id or by the box a
+   solid states. The three 7.6 fixtures and `1-74.k3` read unchanged, and a file whose geometry
+   or tree cannot be framed is refused with the title it carries. What the conversion could not
+   carry (22 board containers, 3 boards laid as boxes, 30 milling records) is counted in
+   `Skipped`, logged one line per kind and added to the import sentence in the status bar;
+   `docs/domain/k3-file.md` §Versions and §The geometry pool carry the measured numbers, and
+   the open gaps are in `plan/debt.md`.
+  `files: crates/import/src,docs/domain/k3-file.md,crates/import/tests/fixtures/k3` — `7b74a4a`
+
+- `[x]` **K11** an imported board's bands and material come from the file's element list, and an unmapped material is a refusal
+  Why: The owner's request, 2026-12-04. The K3 element list is decoded: `ElemName` is the list
+   of a product's elements and `XUnit`, `YUnit`, `ZUnit` are its parallel sizes, where a panel
+   appears as its blank (`Полотно панели`), then one `Кромка` entry per banded edge carrying
+   that edge's length, then the named element (`Полка`, `Стойка`, `Дно`, `Крышка`, `Задняя
+   стенка`, `Фасад 'Глухой'`) — with the band's material id and colour id as the product's own
+   constants (7230 and 260 in the cabinet sample, `docs/domain/k3-file.md`). K9 imports the
+   board, its outline, its thickness and its name; the bands fall to debt because our panel
+   bands an outline *edge* and needs a catalogue record, while the file says only that an edge
+   of a given length is banded. A converted cabinet without its bands is not the shop's
+   cabinet: the parts table, the cost and the cutting list all read them.
+  Shape: The element list is read once per import into a table of name, size and index, and a
+   board's bands are recovered from the `Кромка` entries that follow its blank: each entry's
+   length is matched to the panel's outline edges, and a length that names one edge bands it. A
+   length that names none, or more than one, is a diagnostic naming the length and the panel —
+   never a guess, never the longest edge by default — and a band whose edge is not on the
+   outline leaves the edge unbanded with the diagnostic. The band is written through the
+   panel's own banding record (`panel.edge_banding.set`) with the width from the panel's
+   thickness, so the derived hole and the report read it like a hand-authored band. The file's
+   material id is not ours: the workspace keeps a K3-to-catalogue map beside its profile, and
+   an id with no entry leaves the edge unbanded, names the id in the diagnostic and files the
+   unmet mapping as debt; the colour id is not read at all, because our band inks are the
+   frame's. A panel whose element matched nothing in K9 stays an unbanded board whose name is
+   its path.
+  Done: A cabinet's shelf imports with the bands the file lists for it, each on the outline
+   edge whose length matches, and the parts table's band column names the same edges. An edge
+   whose length matches no outline edge is a diagnostic that names the length and the panel and
+   imports the board unbanded. A material id with no entry in the workspace map leaves the edge
+   unbanded and names the id, and the unmet mapping is written to `plan/debt.md`. The banded
+   board round-trips through the scene file with its bands and their sources, the file's own
+   element list is kept with the import so nothing of it is lost, and `cargo xtask ci` is
+   green.
+  `files: crates/import/src,docs/domain/k3-file.md,crates/engine/src/panel_cmds/banding.rs,app/src/settings_store.rs,crates/export/src/rows.rs` — `f7ef865`
+
+- `[x]` **U132** a drilling line is built three ways: a free segment, a face's phantom with edge offsets, and a copy
+  Why: The owner's three ways, 2026-12-08: (1) as an ordinary segment; (2) choose the plane — a
+   face or an end — and a phantom perpendicular into the panel is built, then a move mode along
+   that plane with the offsets from the edges, the segment's length equal to the main bore's
+   depth; (3) copy a line, the copy following the hand. K3's own gesture is three points — the
+   start of the ruler, a point on the axis and the end of the line — and its free fastener line
+   is placed the same way; our tool takes two clicks and has no phantom, no offsets and no
+   copy.
+  Shape: One click on a surface names the plane and needs no question: the face under the
+   pointer is a face or an end, the model knows which, and the phantom is that face's normal
+   pointing into the material with the length of the main bore's depth. The move mode then
+   carries the offsets from the two edges of that face on the plates, the arrows step them by
+   one millimetre and Shift by thirty-two, and the response bore is drawn greyed on the panel
+   behind so the joint is seen before the commit. The free segment stays for an angled hole,
+   with a key that flips the direction, and a copy is a drag with Alt held: the copy follows
+   the hand, Shift keeps it on the face's axes, and the plate carries the pitch from the
+   original so a row of holes is a few clicks.
+  Done: A frame test clicks a panel's end and asserts the phantom runs into the material along
+   that end's normal with the main bore's depth, then moves it and asserts the offsets the card
+   reports; a second click commits one undo entry. A test copies a line and asserts the copy is
+   the same attributes at a new place, and that Shift keeps the copy's offset on the face's own
+   axes.
+  `files: app/src/drilling_gizmo.rs,crates/ui/src/drilling.rs,app/src/document.rs` — `45c4f7e`
+
+- `[x]` **U135** a fastener row draws the record's model, not only the bores it names
+  Why: The owner's question, 2026-12-09, after U134: «почему тело конфирмата не рисуется?» A
+   fastener row derives its lines and the overlay drew their bores, but the record's model —
+   the head, the neck and the threaded shank the catalogue carries — was never drawn: a part
+   model is pictured by the scene only when it is placed as an Instance node, and a row is a
+   treatment of the panel, not a node.
+  Shape: The resolve hands the scene one model copy per fastener a row places: FasteningPart {
+   host, item, world }, where world is the line's placed frame composed with the line's own
+   frame in the part document, so the model's twist around the fastener is the file's. The
+   scene builder draws each copy with the same collect_part walk an instance uses, under the
+   host panel's id, so a hidden panel hides its fasteners and a click selects the board. The
+   body is drawn like any bought part: the material hides the shank inside the panel and shows
+   the head that stands proud of the end; a person who wants the whole screw uses the
+   translucent or xray display. The bores stay in the derivation (the holes the shop drills)
+   and no longer need the overlay's cylinders where the body is drawn.
+  Done: A test places a fastener row and asserts the resolve carries one model copy per
+   position, its frame putting the model's line where the bore is; the owner's own scene
+   resolves two copies at 37 and 683 mm of the end; cargo xtask ci is green and plan/debt.md
+   says what the picture still misses.
+  `files: crates/engine/src/parts.rs,app/src/scene_build.rs,plan/debt.md` — `71022b1`
+
+- `[x]` **U134** a fastener line places its fasteners: the positions, the bores and the picture
+  Why: The owner's report, 2026-12-09: after adding «Конфирмат 7.0x50» to the end of an upright
+   (scene.z3l, record 1-303, rect edge 1, whole span) nothing appeared. The row is stored and
+   the inspector checks its fit, but MachiningKind::Fasten compiles to no effect, no code
+   derives the run's positions from the record's layout rule, and the panel's holes come only
+   from Drilling objects — so neither the fasteners nor their bores exist in the scene. The
+   data is there: the record names edge-offset (two positions 37 mm from each end for an 18 mm
+   board), Catalogue::fastener_positions answers them, and the record's part holds the line
+   whose main bore is Ø5x30 and response Ø7x14.
+  Shape: A panel's fastener row places its lines: the record's rule answers the positions along
+   the anchored end from the host's thickness and the stretch, the record's part document read
+   through the session's PartSource answers the line, and each position puts that line with its
+   start on the end's face at mid-thickness and its main bore along the end's inward normal, so
+   the response bore goes backwards into the panel behind. The lines join the resolve
+   (Resolve::fastening) and Session::panel_holes, so the holes are the same derivation a
+   hand-authored line takes; the viewport draws them in the drilling overlay as the cylinders
+   the model's bores make. A row with no rule, no part, a changed hash or a contour end places
+   nothing rather than guessing.
+  Done: A test places a fastener line on a rect end and asserts its start on the face at
+   mid-thickness, the main bore into the host and the response into the panel behind, and that
+   the picture carries both cylinders; cargo xtask ci is green. What it does not do is stated
+   in plan/debt.md: the card does not print the count and pitch, a contour end places nothing,
+   and the fastener's own body is not drawn.
+  `files: crates/engine/src/parts.rs,crates/engine/src/session.rs,crates/engine/src/drilling_cmds.rs,app/src/drilling_paint.rs,plan/debt.md` — `d89dcf7`
+
+- `[x]` **X151** the fastener picker lists the whole directory instead of the fasteners
+  Why: The owner's report, 2026-12-09: «Почему список выбора крепежа не фильтрует по типам? там
+   всё в куче.» The fastener row's picker lists Catalogue::items(), the whole directory —
+   boards, edges, tools and fasteners together — because its comment still says a fastener has
+   no class to filter by. The directory has carried a fastener kind since the catalogue work
+   (the starter's records are kind fastener, and the recipe package's confirmat and dowel are),
+   so the picker can offer the fasteners and nothing of another kind.
+  Shape: The picker offers the records of the kind the row already names, and while the row
+   still holds its placeholder it offers the directory kind whose slug is fastener. A record
+   the directory no longer carries keeps its id as the current choice and the sentence that
+   says so, as a milling's cutter does. A directory that declares no fastener kind offers
+   nothing and the row says why.
+  Done: A test asserts the picker's choices are all of the fastener kind and that the starter's
+   dowel is among them while no board, edge or tool is; cargo xtask ci is green.
+  `files: crates/ui/src/machining/fasten.rs,crates/text/src/messages.rs` — `f69277f`
+
+- `[x]` **X150** a fastener line is refused by the panel's class, though any panel may take one
+  Why: The owner's report, 2026-12-09: «на панель не могу крепёж поставить? пишет Класс не
+   допускает линию крепёжа... на стекло тоже можно поставить крепёж, тот же полкодержатель.
+   Крепежей много разного вида. На любую панель можно поставить крепёж.» MachiningKind::Fasten
+   is gated as Operation::Holes (crates/engine/src/class_rules.rs), and the board rows carry no
+   H (10.10 and 10.11 C E, 10.12 C, 10.14 C), so the panel card's fasteners section says the
+   class refuses it and panel.machining.add refuses the command. A fastener line is a fitting
+   placed on the panel, not a cut the panel's own class admits: the fitting it names has a
+   class of its own, and a shelf pin goes into glass as into a board.
+  Shape: The panel's class gates the machining it does to itself — contour, banding, grooves,
+   cup bores, mounting patterns, cutouts, holes — and does not gate a fastener line.
+   operation_of answers Option<Operation>, Fasten is None, and the class gate of
+   panel.machining.add/update/move and the card's add menu skip a kind with no operation. A
+   class still refuses every cut it does not admit, and the fitting's own class and the
+   inspector's findings still say what the line may hold.
+  Done: A test adds a fastener line to the shelf classed 10.11 and to a glass shelf classed
+   10.14 and both commands succeed; a cutout on the same shelf is still refused by its class;
+   the card's add menu lists the fastener line for those classes; cargo xtask ci is green.
+  `files: crates/engine/src/class_rules.rs,crates/engine/src/panel_cmds/machining.rs,crates/ui/src/machining/mod.rs,docs/domain/classes.md` — `af05ee1`
+
+- `[x]` **X148** an axis that lies in a panel's surface is accepted and drills along it
+  Why: Observed 2026-12-08 while reproducing X147: a mouth on a 700 x 500 x 18 board's top face
+   and a second click elsewhere in that same face stores a segment and reports no error. The
+   box test counts a ray that lies in a slab's own boundary plane as a crossing (box_span
+   answers an entry of 0 with a zero step in that slab), and AxisPanel::material answers the
+   distance along the axis inside that plane — 600 mm on the 700 mm shelf, not the 18 mm of
+   material — so the command's checks cannot tell a crossing from a graze and the derived hole
+   runs along the surface. The expectation is a refusal naming the panel, or that gesture
+   reading as the face's normal; which of the two is the owner's decision.
+  Done: A test places a segment whose axis lies in a board's top face and asserts the command
+   refuses it with the panel named and writes nothing, and that the same axis one degree into
+   the material still stores and drills the board.
+  `files: crates/model/src/project/drilling_cmds.rs,crates/engine/src/drilling_cmds.rs` — `17276bc`
+
+- `[x]` **U131** a drilling line is a segment with main and response bores, it draws and picks, and its machining is applied or removed
+  Why: The owner's correction, 2026-12-08, after K10's drilling landed: «Отверстие не может
+   начинаться внутри панели. Невозможно выделить/выбрать линию сверловки, чтобы переместить или
+   изменить. Линию крепежа делаем как в К3: есть отрезок с началом и направлением, есть
+   основное отверстие и ответное.» K3's own pages say the same: a drilling is a segment whose
+   start and direction fix the axis and whose card names the main bore («как правило, в торце
+   прикрепляемой панели») and the response one («в пласти смежной панели»); the holes are
+   applied afterwards («Сверловку можно проставить только после установки крепежа»), «Сверловка
+   изделия» applies them and «Удалить всю сверловку» removes them while the fastening stays;
+   and an ordinary segment becomes a drilling line through «Назначить параметры сверловки». Our
+   node is a placement with two positional bores, drawn only as cylinders, with no length, no
+   body to pick and no applied state.
+  Shape: The line becomes a segment: its placement, a length, a main bore and a response bore,
+   and a drilled switch. It draws as a line with its mouth dot whenever it exists — pickable in
+   screen space at the polyline radius and moved by the ordinary placement commands — and the
+   cylinders draw only while the switch is on. drilling.apply and drilling.remove are the two
+   buttons of the common panel: with a selection they act on it, with none on the whole open
+   product, and removing leaves every line. The bores are named by role and the derivation
+   decides the panel each one lands in — the main bore in the panel the axis enters through an
+   end, the response in the panel it enters through a face — with a diagnostic when both
+   crossings are of one kind. This reopens ADR 0272's "position, not role" and needs the
+   owner's word before the schema moves.
+  Done: A test authors a line with a main and a response bore and asserts the Ø5 lands in the
+   end panel and the Ø7 in the face panel whichever way the axis is drawn; a line whose switch
+   is off derives no hole and draws no cylinder, and drilling.apply then drilling.remove is one
+   undo entry each with the lines left standing; a frame test picks a line by clicking its
+   projection and moves it with the placement command.
+  `files: crates/model/src/drilling.rs,crates/engine/src/drilling_cmds.rs,crates/ui/src/drilling.rs,app/src/drilling_paint.rs` — `e440f29`
+
+- `[x]` **X149** a drilling draws nothing in the viewport: no axis, no bore
+  Why: The owner's report, 2026-12-08: after a segment was authored, the viewport showed
+   nothing of it — «я не вижу саму сверловку, ни линий нет, ни цилиндров, как в к3». Measured:
+   Node::Drilling contributed empty bounds in app/src/scene_build.rs and a panel was evaluated
+   with an empty drilling list, so the only traces of a hole were the tree row and the
+   inspector's card. The shapes were already derivable: engine::drilled_holes answers the
+   panel, the diameter and the depth of each bore, and only the distance from the mouth to the
+   material was missing.
+  Shape: app::drilling_paint builds one shape per segment with the frame — the position point,
+   the unit axis and, per bore, its start, its length and its diameter — and strokes it in
+   every view over the model: a filled strip between the two rings, a disc at each end and the
+   four walls, so a bore reads as the cylinder the prior art draws. A segment the tree hides
+   draws nothing. The ring and outline math moved out of the drill's pointer into that module,
+   so the draft and the stored segment are one drawing.
+  Done: A frame test opens the drilled scene and asserts one shape per segment with the bores
+   the derivation answers — diameter, start from the mouth and depth, a through bore as long as
+   its board. A painter test counts the axis, the four walls, the two discs and the strip's
+   quads, and asserts the accent ink. An offscreen shot fitted to one bore writes
+   target/ui-shots/drillings.png, which was looked at.
+  `files: app/src/drilling_paint.rs,crates/engine/src/drilling_cmds.rs` — `f5f11aa`
+
+- `[x]` **X147** the drill's axis cannot be locked, and a refused commit leaves the tool spent
+  Why: The owner's report, 2026-12-08: the drill's line has no ortho and the tool card stays
+   after a refusal. Measured: with the mouth on the board's top face, Shift over the same face
+   answered the face point unchanged (two of the three coordinates differ from the mouth's),
+   because Project::snap returns the measured face before the anchor lock runs, and the lock
+   the resolver applies is the work plane's own two axes, which cannot name the Z a drill
+   needs. Measured: a click that repeats the mouth is refused by the draft, and a refused
+   drilling.create kept both points, so the next click reached DrillingDraft::push with a
+   finished draft and changed nothing — the card sat there with no way on but Escape.
+  Shape: The drill reads the hand's screen direction as a world direction through the camera's
+   right and up, takes the nearest of X, Y and Z with the hand's sign, and lands the second
+   click where the pointer's ray comes closest to that axis through the mouth. A refused commit
+   drops the axis point and keeps the mouth and the card's numbers.
+  Done: A frame test holds Shift over the board's top face and asserts the answered point keeps
+   two of the mouth's coordinates, and that the stored axis is exactly the world axis the hand
+   named and drills the board through. A frame test refuses a far bore with no panel behind the
+   first and asserts the tool keeps its mouth, re-opens the axis and commits on the next click.
+  `files: app/src/drilling_gizmo.rs,crates/ui/src/drilling.rs` — `002b03f`
+
+- `[x]` **O39** a fastener drills through the line in its model, and its own switch gates it
+  Why: The owner's decision, 2026-12-07: a fastener does not drill by itself. The line of
+   drilling lives in the fastener's model (the part document, ADR 0149), that line drills, and
+   the fastener's own switch — K3's «устанавливать крепеж без сверловки» — turns it off without
+   deleting it, exactly as K3 does. ADR 0269 keeps its decision, the bore is the kernel's
+   operation and the directory carries no drilling, but its consequence — a record with no
+   model drills as well as one with a model, its diameters taken from the article numbers — is
+   what this task replaces: today no model's line can drill, and the switch has nothing to
+   gate.
+  Shape: The part document's drilling line: a segment inside a model carries its drilling
+   attributes the way the document's own segment does (K10) — a diameter and a depth per bore,
+   a blank and a through flag — and the instance resolver turns it into a `Drilling` in the
+   host's frame, one per placed instance, so `derive_holes` keeps clipping what it already
+   clips. The fastener's placed node gets the switch — `drill: bool`, default true, stored on
+   the node and not on the record, because it is a placement's decision and not a package's —
+   with one command and one undo entry; off means the model's line yields no `Drilling` at all,
+   and the inspector says the line is there and switched off rather than showing no line. A
+   model whose line is malformed — a zero axis, a depth past the stack the axis crosses — is
+   refused when the instance is placed, naming the model and the segment. ADR 0272 (written by
+   K10) records the refinement this entry implements: the line is a document's, never a
+   record's, so the seam of ADR 0269 holds — a kind, a property and a set hold no bore.
+  Done: A test places one fastener whose model holds a line with a main bore and asserts the
+   host panel derives one hole at the model's diameter, that toggling the switch off derives
+   none and toggling it back derives one again, and that the same record placed twice drills
+   two hosts at their own placements; a model with a zero axis is refused naming both.
+   `docs/domain/technology.md` §1 and §4 say the line drills and the record does not, and
+   `cargo xtask ci` is green.
+  `files: crates/model/src/instance.rs,crates/mesh/src/lib.rs,crates/engine/src/object_cmds.rs,docs/domain/technology.md` — `f31a483`
+
+- `[x]` **O38** a factory's blanks are its own numbers, and a drilling line names one
+  Why: The owner's request, 2026-12-07: the same operation is drilled differently by different
+   factories — one makes «наколка» with a Ø7 through-drilling bit 1 mm deep, another with Ø5;
+   one puts the confirmat hole on a face at 7 mm, another at 8 — so a line of drilling had its
+   properties retyped for every factory. A blank is a factory's name for one drilling: the tool
+   it mounts and the numbers it drills by, chosen in one click. It belongs to the factory's own
+   settings and not to the document: a scene file knows nothing about the shop that made it
+   (ADR 0191), and the workshop's numbers already live in `standards.json`
+   (`crates/model/src/profile.rs`, O2).
+  Shape: A `blanks` section of the workshop standards: a list of named records, each a label
+   the factory uses («Наколка», «Конфирмат 7×50»), the drill it mounts (a catalogue `ItemId`,
+   with its diameter kept beside it so the blank reads without the park), a main diameter and
+   depth, an optional response diameter and depth, and a through flag per bore — the blank is
+   what spares the author the depth on a through hole, so a factory's through blank carries the
+   flag and no number. Read with the profile and validated field by field with the sentence
+   naming the field, the way `WorkshopProfile::validate` already refuses a number
+   (`Standards::read_json`, O2). The drilling segment (K10) stores the reference and the
+   numbers it resolved, so a blank the profile no longer holds is a diagnostic naming it and
+   the segment still drills what it last resolved. `WorkshopProfile` is `Copy` and eight
+   numbers today, so a blank list either joins `Standards` beside `profile` or the profile
+   loses `Copy` — the task's first measurement, taken against its callers
+   (`app/src/settings_store.rs`, `crates/engine/src/session.rs`). The card offers the list
+   above its attributes, and choosing one writes the segment's numbers, its flags and its
+   reference as one command with one undo entry.
+  Done: A test reads a standards file holding two blanks and asserts each label, its drill and
+   its numbers; a blank whose diameter is zero, whose label is empty or whose depth exceeds the
+   board is refused naming the blank and the field, and nothing is written. The card offers the
+   list, choosing one writes one undo entry, and the segment carries the reference. A segment
+   whose blank the profile lost still drills its numbers and the report names the blank. `cargo
+   xtask ci` is green.
+  `files: crates/model/src/profile.rs,app/src/settings_store.rs,crates/ui/src/editor/cards.rs` — `f31a483`
+
+- `[x]` **P29** a research note can be replaced, not only appended
+  Why: The owner's decision, 2026-12-05: a note at its budget cannot be condensed, because
+   `task note` only appends and `cargo xtask file` refuses `plan/notes/<ID>.md`; the budget is
+   250 lines now, which buys a long task room but leaves a noisy note unfixable without a hand
+   edit the rules forbid.
+  Shape: One option on the verb that owns the file: `task note <ID> --replace --body …`
+   rewrites `plan/notes/<ID>.md` through the same gate as the append, refusing a body that is
+   empty or over budget, and keeping the append as the default. The heading the append adds
+   when the file is new stays the replace's job too, so the two paths write one shape.
+  Done: A test appends two sections to a note, replaces the file with one section, and reads
+   one section back; an empty body, one over the budget and an id no task names are refused
+   with nothing written; `cargo xtask ci` is green.
+  `files: state-contract/src/cli/write.rs,state-contract/src/notes.rs` — `5a113ab`
+
+- `[x]` **K10** a drilling object is authored the way K3 authors one: a segment names the axis and its attributes name the hole
+  Why: The owner's request, 2026-12-04, and the answers that shaped it on 2026-12-07, taken
+   from K3's own model: K3 has no free-standing hole. The maker draws a segment whose first
+   point is the hole's centre and sets the drilling parameters on it — the axis is the
+   segment's direction, and `FixHole = [h1],d1,[h2],d2,{x|y|z}` names a main bore of depth `h1`
+   and diameter `d1` and a response bore in the neighbouring part, a zero length meaning that
+   bore is not wanted (`docs/domain/k3-file.md` › Drilling as K3 authors it; K3 wiki
+   `Сверловка`, `Расстановка крепежа и сверловки`). The owner settled what this task was open
+   on: the segment stores the drilling's attributes the way K3 stores them — a diameter and a
+   depth — and the two things we add to that are a factory's **blank** (O38) and the word for a
+   bore whose depth is the panel's own thickness; the hole itself is never stored (ADR 0150
+   stands), and a fastener does not drill by itself, since the line inside its model drills and
+   the fastener's switch gates it. Neither half reopens ADR 0269: a bore is still the kernel's
+   operation and the directory still carries no drilling — what is refined is where the line
+   comes from, a segment in a document rather than a record's article numbers, and that
+   refinement is ADR 0272, written here. Our document derives a hole from a drilling object
+   that crosses a panel (O10), but the only thing that can cause one is a piece of hardware the
+   catalogue holds, so a shop cannot drill «по месту», cannot place one bore by hand, and the
+   manual drilling of an imported K3 project has nothing to become (K9).
+  Shape: One node kind of its own — a drilling segment: a start point, an axis stored as a
+   local direction, and the attributes K3 writes on a segment — a main bore's diameter and
+   depth, and an optional response bore's diameter and depth, a zero depth meaning that bore is
+   not wanted. The two additions are what a factory's line needs. First the blank: a `BlankId`
+   (O38) stored beside the numbers it resolved, so a profile that lost the blank is a
+   diagnostic and the segment still drills what it last resolved (the precedent a milling's
+   lost cutter sets, `docs/domain/technology.md` §4). Second the word for a bore that has no
+   depth: a through flag per bore, whose depth is the crossed panel's own thickness rather than
+   a number the author types, so a 16 mm shelf and an 18 mm side on one axis drill their own
+   depths, and a response bore through while the main one is blind is one card. The drill
+   itself is never stored: it reaches the geometry through the blank or through the part
+   document's line (O39), and when one is known the blind bore's cone is made with its point
+   angle (`crates/catalog/src/view.rs`, O37); with none known the bore is the plain cylinder it
+   is today. Holes stay derived, never stored: the panel the axis enters gets the main bore and
+   the panel it leaves gets the response bore, both through `Project::holes` and the same
+   `Drilling` O10 already resolves, so no panel-local coordinate enters the document. Commands,
+   one undo entry each: create from two clicks — the segment's start and its end, drawn with
+   the sketch's own point plates and the tool card's fields — `replace` and `remove`; the blank
+   picker is O38's. A segment whose axis crosses no panel is refused in a sentence naming it; a
+   depth deeper than the stack the axis crosses is refused naming both numbers; a fastener
+   record with no catalogue entry leaves the bore as numbers and never invents one. The
+   inspector lists the holes the segment produces, in the order the panels are crossed. The
+   object is not a body: nothing is cut or booleaned, so a drilling never becomes a mesh and a
+   boolean tool table never sees it. The drawn hole stays `plan/debt.md` `[mesh]`, which
+   already accepts that a derived hole is not painted. The same family has a second half — a
+   closed ring with a `Depth` attribute is a pocket, depth zero through — which is not this
+   task and is named in the note.
+  Done: A test creates one segment on a shelf's face with a main bore and a response bore and
+   asserts that each of the two panels derives exactly one hole at the stated diameter and its
+   own thickness, and that moving the segment 30 mm along the shelf moves both holes with it. A
+   zero response depth yields one hole and not two, and a bore flagged through takes the
+   crossed panel's thickness on a 16 mm and on an 18 mm board without a number being typed. An
+   axis that misses every panel is refused naming the segment, and a depth deeper than the
+   crossed stack is refused naming both numbers. A segment carrying a blank id its profile no
+   longer holds still drills the numbers it stored and the report names the blank. The segment
+   survives save/load and undo/redo as one object and one history entry, the inspector lists
+   the holes it produces, and the scene file's schema bump deletes the previous loader in the
+   same change (§4.5). ADR 0272 is written, `docs/decisions/README.md` lists it, and it says
+   which consequence of 0269 it replaces and which decision it keeps;
+   `docs/domain/technology.md` §4 says where a drilling's tool comes from, and `cargo xtask ci`
+   is green.
+  `files: crates/model/src/node.rs,crates/model/src/panel/hole.rs,crates/engine/src/object_cmds.rs,crates/engine/src/inspect.rs,crates/ui/src/inventory.rs,crates/model/src/project/query.rs` — `370b164`
+
+- `[x]` **K16** a K3 carcass is the product's box, its skeleton of segments and dimensions is not objects, and a unit is proved by its block
+  Why: The owner's report, 2026-12-08, on a 7.4 project (1.k3, build 7.4.1659): its boards
+   arrive as meshes rather than panels, its carcass object arrives as a container holding 14
+   guides and 7 opaque nodes, and the product above it is 1558 x 948.4 x 2856 mm where the file
+   states 1200 x 600 x 2200. Three causes, measured: the reader proves a unit by the four-byte
+   tag ff f2 ff 00 and this build writes 00 01 00 00 (72.k3 holds three spellings in one file);
+   a group is never read as the product even when K3's own carcass object states the box, the
+   matrix and the name; and the product's envelope then falls back to the top group's union
+   box, which the dimension lines stretch. The owner's rule: the carcass's skeleton of segments
+   and hidden dimensions is ignored, and only its box, its coordinate, its name and its
+   attributes are taken.
+  Shape: Prove a unit by its block: the u16 at +23 fits inside the prefix the framing already
+   proved, the matrix at 25 + block ends in [0,0,0,1], and the children fill the node; the
+   four-byte tag stays raw and untested. A group whose direct child is a unit of kind 66 is the
+   product: the child states the envelope (its own box), the placement (its matrix) and the
+   name (the element list's entry of that size, never a blank or a band); its children are
+   counted as skipped and never created; the group's other children (boards, fixings) are
+   planned under the product. A project with no carcass object - the cabinet - keeps the recipe
+   path, and a project whose top node is not a group keeps the file's own box. The 7.4 sample
+   joins the fixtures under a name of its own.
+  Done: 1.k3 of 7.4.1659 imports as one product named by its element, 1200 x 600 x 2200 mm,
+   holding two panels - the upright 2200 x 599.9 x 16.5 and the shelf 1183.5 x 599.9 x 16.5 -
+   and no guide from the carcass's 14 segments; the 7.6 room's seven carcasses each become a
+   product and its 86 boards stay panels; the cabinet's recipe product and the hinge and cube
+   records do not move; a unit tagged 00 01 00 00 and one tagged ff f2 ff 00 read alike; cargo
+   xtask ci is green.
+  `files: crates/import/src/k3/scene.rs,crates/import/src/k3/plan.rs,crates/import/tests/fixtures/k3,docs/domain/k3-file.md` — `8fa4d4a`
+
+- `[x]` **O37** the tools are their own section, and a drill is a class of tool
+  Why: The owner's request, 2026-12-07: a factory drills its own way, and a drill is a tool a
+   shop owns as surely as a blade or a bit. The park holds two classes only — `Saw` and
+   `Router`, a closed trait list (ADR 0094) — and the starter package files the blade and the
+   two bits in the folder «Profiles and cutters» (`crates/catalog/src/starter.rs`,
+   `folders()`), so a drill can be neither named by a record nor filed where a shop looks for
+   it. Without a `drill` kind the drilling segment (K10) cannot name the tool whose point angle
+   turns a blind bore into a cylinder with a cone at its end, and a factory's blanks (O38) have
+   no article to name.
+  Shape: `Trait::Drill` joins the closed list and `ToolClass::Drill` joins
+   `crates/catalog/src/view.rs`, answering a diameter and a point angle; the kind `drill`
+   arrives with `diameter`, `cutting-length` and `point-angle` properties (the registry has no
+   angle type: a `Number` row in a `degree` unit is the cheap shape and a `PropertyType::Angle`
+   the clean one, decided by the first measurement); the folder row «Инструменты» (`tools`)
+   replaces «Profiles and cutters» and files the blade, the bits and the drills under it; the
+   starter package carries drills Ø3, Ø5, Ø7 and Ø8 at the common 118° point, one of them a
+   through-drilling bit. A drill answers its diameter and `None` for `cut_width` and `radius`,
+   because a bore's width is the operation's number and a drill follows no outline.
+   `Catalogue::drill(id)` returns the class, the diameter, the cutting length and the point
+   angle, and a diameter no drill in the park has is a sentence naming the diameter, never the
+   nearest one. The park's `groove_cut` answer does not move.
+  Done: A test loads the starter package and asserts three classes of tool, one drill's
+   diameter and point angle read back, the blade, the bits and the drills filed in one `tools`
+   folder, `drill(id)` naming each number, and a drill answering no `cut_width`; a drill whose
+   point angle is outside its property's range is refused at load with the field named.
+   `docs/domain/technology.md` §4 and `docs/domain/nomenclature.md` §4.2 name the section.
+   `cargo xtask ci` is green.
+  `files: crates/catalog/src/kind.rs,crates/catalog/src/view.rs,crates/catalog/src/starter.rs,docs/domain/technology.md,docs/domain/nomenclature.md` — `83f573b`
 
 - `[x]` **P30** the K3-Mebel wiki corpus is checked in, read by one command and shipped by nothing
   Why: The owner's decision, 2026-12-05: the K3-Mebel wiki corpus is his own collection of
@@ -7344,7 +8836,7 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    preserves world vertices and pivot_world, set_pivot/center_pivot change only pivot_local,
    placement.world_zero changes only translation, a panel's pivot is read-only zero, old
    goldens load unchanged through the alias, ADR 0088 exists, cargo xtask ci is green.
-  `files: crates/model/src/frame.rs, crates/model/src/placement.rs, crates/model/src/contour.rs, crates/model/src/project/object_cmds.rs, crates/model/src/project/node_cmds.rs, crates/model/src/project/panel_cmds.rs, crates/model/src/project/query.rs, crates/model/src/project/wire.rs, crates/model/src/project/frame_contract.rs, crates/engine/src/node_cmds.rs, crates/engine/src/session.rs, crates/ui/src/pivot_card.rs, crates/ui/src/placement_card.rs, crates/ui/src/coords.rs, crates/text/src/messages.rs, docs/decisions/0088-origin-and-pivot-are-different-points.md, docs/decisions/0026-the-manipulation-pivot-is-stored-node-data.md, docs/decisions/0082-the-local-zero-is-the-creation-anchor.md, docs/decisions/0083-a-panel-is-anchored-at-its-base-corner.md, docs/domain/document.md, docs/domain/geometry.md, docs/domain/panels.md, docs/domain/scene-file.md, crates/project/tests/golden/scene.z3l, PROJECT.md, AGENTS.md, plan/map.md` — `c250d09`
+  `files: crates/model/src/frame.rs, crates/model/src/placement.rs, crates/model/src/contour.rs, crates/model/src/project/object_cmds.rs, crates/model/src/project/node_cmds.rs, crates/model/src/project/panel_cmds.rs, crates/model/src/project/query.rs, crates/model/src/project/wire.rs, crates/model/src/project/frame_contract.rs, crates/engine/src/node_cmds.rs, crates/engine/src/session.rs, crates/ui/src/pivot_card.rs, crates/ui/src/placement_card.rs, crates/text/src/messages.rs, docs/decisions/0088-origin-and-pivot-are-different-points.md, docs/decisions/0026-the-manipulation-pivot-is-stored-node-data.md, docs/decisions/0082-the-local-zero-is-the-creation-anchor.md, docs/decisions/0083-a-panel-is-anchored-at-its-base-corner.md, docs/domain/document.md, docs/domain/geometry.md, docs/domain/panels.md, docs/domain/scene-file.md, crates/project/tests/golden/scene.z3l, PROJECT.md, AGENTS.md, plan/map.md` — `c250d09`
 
 - `[x]` **X8** the scene stays dark in the light theme: with the workspace on *Light*, the viewport
   still clears to the dark chrome, the floor grid keeps its light-on-dark lines, and the rendered

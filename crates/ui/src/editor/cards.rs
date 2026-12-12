@@ -16,7 +16,7 @@ use engine::node_cmds::{
     NODE_COMPONENT_CONVERT_TO_GROUP_ID, NODE_DELETE_ID, NODE_DUPLICATE_ID, NODE_GROUP_ID, NODE_UNGROUP_ID,
 };
 use engine::{NodeComponentConvertToGroup, NodeDelete, NodeDuplicate, NodeGroup, NodeUngroup, Session};
-use model::Id;
+use model::{Id, Placement};
 use text::Message;
 
 use super::Editor;
@@ -31,10 +31,11 @@ use crate::panel_card::PanelAction;
 use crate::scene_tree;
 use crate::theme;
 use crate::tool_card::{ToolOutcome, ToolView};
+use crate::transform::Orientation;
 
 impl Editor {
     /// Draws the scene tree and dispatches the tree actions.
-    pub fn show_scene_tree(&mut self, ui: &mut Ui, session: &mut Session) {
+    pub fn show_scene_tree(&mut self, ui: &mut Ui, session: &mut Session, orientation: Orientation) {
         self.selection.retain_existing(session.project());
         self.retain_open(session.project());
         self.retain_flags(session.project());
@@ -48,7 +49,7 @@ impl Editor {
             ui.separator();
         }
         let base = self.boolean.as_ref().map(BooleanArm::base);
-        let actions = scene_tree::show(ui, session, &mut self.selection, &mut self.flags, base);
+        let actions = scene_tree::show(ui, session, &mut self.selection, &mut self.flags, base, orientation);
         if actions.is_empty() {
             return;
         }
@@ -67,12 +68,22 @@ impl Editor {
     /// A running tool that asks for a number draws the same rows as its card at the pointer (ADR
     /// 0119), from the draft the shell built; the outcome goes back to the shell, which takes the
     /// numbers through the tool's own path. Nothing here writes a document.
-    pub fn show_card(&mut self, ui: &mut Ui, session: &mut Session, tool: Option<&mut ToolView>) -> ToolOutcome {
+    ///
+    /// `live` is the placement a drag in flight would write for its node, which the shell reads from
+    /// its own gizmo: a drag previews and never writes, so without it the card would print the
+    /// coordinates the piece was taken at (U137, ADR 0278).
+    pub fn show_card(
+        &mut self,
+        ui: &mut Ui,
+        session: &mut Session,
+        tool: Option<&mut ToolView>,
+        live: Option<(Id, Placement)>,
+    ) -> ToolOutcome {
         let mut outcome = ToolOutcome::default();
         if let Some(view) = tool
             && !view.rows.is_empty()
         {
-            outcome = crate::tool_card::section(ui, view, None);
+            outcome = crate::tool_card::section(ui, view, None, None);
         }
         self.retain_mesh_edit(session.project());
         self.retain_contour_edit(session.project());
@@ -80,8 +91,12 @@ impl Editor {
             ui.label(Message::SelectNodeInTree.text(crate::language(ui.ctx())));
             return outcome;
         };
+        // The name is the card's first row for every kind, above the transform (U144).
+        self.name_field.show(ui, session, primary);
+        ui.separator();
         if session.project().parent_of(primary).is_some() {
-            self.placement_card.show(ui, session, primary);
+            let carried = live.filter(|(node, _)| *node == primary).map(|(_, at)| at);
+            self.placement_card.show(ui, session, primary, carried);
             self.pivot_card.show(ui, session, primary);
         }
         if session.project().panel(primary).is_some() {
@@ -121,6 +136,14 @@ impl Editor {
                     self.start_contour_edit(session.project(), target);
                 }
             }
+        } else if session.project().drilling(primary).is_some() {
+            // A drilling segment is its two bores and the holes they make: the card edits the numbers
+            // through one command and lists what the axis crosses (K10, ADR 0272).
+            self.drilling_card.show(ui, session, primary);
+        } else if session.project().instance(primary).is_some() {
+            // An instance owns nothing its record owns: its card shows the model's lines and the
+            // placement's own switch, and edits neither the record nor the model (O39).
+            self.instance_card.show(ui, session, primary);
         } else if session.project().camera(primary).is_some() {
             self.camera_card.show(ui, session, primary);
         } else if session.project().light(primary).is_some() {
@@ -250,6 +273,8 @@ impl Editor {
             // View state with no document behind it, so it leaves no revision and no undo entry:
             // the shell writes the mode after the menus have drawn.
             NodeAction::Mode(mode) => self.mode_request = Some(mode),
+            // The frame is the window's for the same reason, and the shell writes it next frame (U152).
+            NodeAction::Orientation(orientation) => self.orientation_request = Some(orientation),
         }
         Ok(())
     }
@@ -326,7 +351,7 @@ mod tests {
         theme::install(&ctx);
         crate::set_language(&ctx, crate::Lang::En);
         let output = ctx.run_ui(Default::default(), |ui| {
-            let _ = editor.show_card(ui, session, None);
+            let _ = editor.show_card(ui, session, None, None);
         });
         let texts = drawn_text(&output.shapes);
         output.drop_without_applying_deltas();
@@ -355,6 +380,158 @@ mod tests {
             walk(&clipped.shape, &mut out);
         }
         out
+    }
+
+    #[test]
+    fn every_number_in_the_panel_card_starts_on_one_x() {
+        // U136: the owner reported the fields standing like a ladder. Every 76 pt scrub field of the
+        // panel card — the transform's six, the size's two, the four trims, the bows and the bevels —
+        // is drawn at one left edge, so a column of numbers reads down one line.
+        let (mut session, panel, _, _) = three_kinds();
+        let mut editor = Editor::new();
+        editor.selection.replace(panel);
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        crate::set_language(&ctx, crate::Lang::En);
+        let mut edges = std::collections::BTreeSet::new();
+        for _ in 0..2 {
+            let output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(300.0, 1600.0))),
+                    ..Default::default()
+                },
+                |ui| {
+                    ui.set_width(300.0);
+                    let _ = editor.show_card(ui, &mut session, None, None);
+                },
+            );
+            use egui::epaint::Shape;
+            fn walk(shape: &Shape, out: &mut Vec<(f32, f32, f32)>) {
+                match shape {
+                    Shape::Rect(rect) => out.push((rect.rect.left(), rect.rect.width(), rect.rect.height())),
+                    Shape::Vec(shapes) => {
+                        for shape in shapes {
+                            walk(shape, out);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            let mut rects = Vec::new();
+            for clipped in &output.shapes {
+                walk(&clipped.shape, &mut rects);
+            }
+            for (left, width, height) in rects {
+                if (width - crate::scrub::FIELD_WIDTH).abs() < 0.6 && (height - crate::scrub::FIELD_HEIGHT).abs() < 0.6
+                {
+                    edges.insert((left * 10.0) as i64);
+                }
+            }
+            output.drop_without_applying_deltas();
+        }
+        assert_eq!(edges.len(), 1, "the number fields draw on one column, not a ladder: {edges:?}");
+    }
+
+    #[test]
+    fn the_inspector_card_fits_the_widened_panel() {
+        // U136: the owner reported that the card did not fit the 226 pt panel and scrolled sideways.
+        // The panel is 300 pt; a card that draws wider still is the defect this test names.
+        let (mut session, panel, cube, product) = three_kinds();
+        let mut editor = Editor::new();
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        crate::set_language(&ctx, crate::Lang::En);
+        for id in [panel, cube, product] {
+            editor.selection.replace(id);
+            let mut width = 0.0;
+            for _ in 0..2 {
+                let output = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(300.0, 1600.0))),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        ui.set_width(300.0);
+                        let _ = editor.show_card(ui, &mut session, None, None);
+                        width = ui.min_rect().width();
+                    },
+                );
+                output.drop_without_applying_deltas();
+            }
+            assert!(width <= 300.5, "the card of {id:?} draws {width} pt wide");
+        }
+    }
+
+    #[test]
+    fn the_name_is_the_first_row_above_location_on_every_card() {
+        // U144, after Blender's object tab: the name field is the first row of the card for every
+        // kind, the coordinates follow under Location and Rotation, and the frame sentence and the
+        // world-zero button are gone.
+        use engine::scene_cmds::{CAMERA_CREATE_ID, LIGHT_CREATE_ID};
+        use engine::{CameraCreate, LightCreate};
+        use model::{CameraProjection, LightKind, LightSize};
+
+        let (mut session, panel, cube, product) = three_kinds();
+        let root = session.project().root().id();
+        let camera = session
+            .dispatch(
+                CAMERA_CREATE_ID,
+                &json(&CameraCreate {
+                    parent: root,
+                    name: "Lens".to_owned(),
+                    placement: Placement::IDENTITY,
+                    projection: CameraProjection::DEFAULT,
+                })
+                .expect("camera parameters"),
+            )
+            .expect("a camera")
+            .created_id()
+            .expect("the camera's id");
+        let light = session
+            .dispatch(
+                LIGHT_CREATE_ID,
+                &json(&LightCreate {
+                    parent: root,
+                    name: "Key".to_owned(),
+                    placement: Placement::IDENTITY,
+                    kind: LightKind::Sun,
+                    color: [1.0, 1.0, 1.0],
+                    intensity: 1.0,
+                    size: LightSize::DEFAULT,
+                })
+                .expect("light parameters"),
+            )
+            .expect("a light")
+            .created_id()
+            .expect("the light's id");
+
+        let mut editor = Editor::new();
+        for id in [panel, cube, product, camera, light] {
+            let name = session.project().node(id).expect("node").name().to_owned();
+            let texts = inspector_texts(&mut editor, &mut session, id);
+            let name_at =
+                texts.iter().position(|text| *text == name).unwrap_or_else(|| panic!("{id:?}: no name row: {texts:?}"));
+            let location_at = texts
+                .iter()
+                .position(|text| text == "Location")
+                .unwrap_or_else(|| panic!("{id:?}: no Location row: {texts:?}"));
+            assert!(name_at < location_at, "{id:?}: the name comes before Location: {texts:?}");
+            assert!(drew(&texts, "Rotation"), "{id:?}: and before Rotation: {texts:?}");
+            assert!(!drew(&texts, "Place at world zero"), "{id:?}: the button is gone: {texts:?}");
+            assert!(!drew(&texts, "Origin (local"), "{id:?}: no frame sentence: {texts:?}");
+        }
+    }
+
+    #[test]
+    fn a_panel_card_keeps_no_read_only_world_row_and_no_pivot_card() {
+        // U136: the world-origin row, the pivot caption and the pivot's world row are filler the
+        // owner removed, and a panel's derived pivot draws nothing at all.
+        let (mut session, panel, _, _) = three_kinds();
+        let mut editor = Editor::new();
+        let texts = inspector_texts(&mut editor, &mut session, panel);
+        for gone in ["World origin", "Pivot follows origin", "Pivot (world)", "Offset from the node"] {
+            assert!(!drew(&texts, gone), "the panel card still says {gone:?}: {texts:?}");
+        }
     }
 
     #[test]

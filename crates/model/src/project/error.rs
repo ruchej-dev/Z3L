@@ -76,11 +76,46 @@ pub enum ProjectError {
         /// The missing panel id.
         id: Id,
     },
+    /// A thickness a maker typed is outside the two ends a board can have.
+    ///
+    /// The sentence names both ends, because a number the person cannot use is a boundary they have
+    /// to be told, not a rule they have to guess.
+    #[error("panel {panel} thickness {thickness} is outside the board's {min}..={max}")]
+    PanelThicknessOutOfRange {
+        /// The panel whose thickness was refused.
+        panel: Id,
+        /// The number the caller asked for.
+        thickness: Length,
+        /// The smallest thickness a board may have.
+        min: Length,
+        /// The largest thickness a board may have.
+        max: Length,
+    },
     /// Detaching was asked of a node that is not an instance of a catalogue item.
     #[error("node {id} is not an instance of a catalogue item, so it has no record to detach")]
     NotAnInstance {
         /// The node that carries no catalogue link.
         id: Id,
+    },
+    /// An edit was asked of a node that is not a drilling segment.
+    #[error("node {id} is not a drilling segment")]
+    NotADrilling {
+        /// The node that carries no drilling.
+        id: Id,
+    },
+    /// A drilling segment's bores are not usable.
+    #[error(transparent)]
+    Drilling(#[from] DrillingError),
+    /// A drilling's crossing with a panel cannot be derived.
+    ///
+    /// The reason travels as its sentence: a hole error carries a length rather than an id, and the
+    /// project error is comparable, so the value it compares is the document's node and the text.
+    #[error("node {node} cannot derive its drilling: {reason}")]
+    DrillingDerivation {
+        /// The panel or the segment the derivation failed on.
+        node: Id,
+        /// The reason, as the derivation phrased it.
+        reason: String,
     },
     /// The requested node is not in the tree, or it is the root container.
     #[error("node {id} not found below the root")]

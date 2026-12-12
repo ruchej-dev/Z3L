@@ -77,6 +77,10 @@ fix the document in the same change (AGENTS §1, "if the hint is wrong, fix the 
   states are mixed from the palette, never hand-picked.
 - Numbers are typed through the one scrubbing field (`crates/ui/src/scrub.rs`, ADR 0092), with the
   unit outside the box; a bespoke drag arithmetic is a second field, and we have one.
+- **A state switch changes controls in place**: one row per fact, the same rows in the same order on
+  both sides of a mode, so neither the width nor the height of the surface moves when it flips. No
+  row exceeds its column, and a user string is truncated or wrapped, never allowed to widen the
+  layout: a record named `White melamine chipboard 18 mm` is the case, not `Chipboard`.
 - Every user-facing string is a message with a stable id (`crates/text`), not a literal: a missing
   translation must be a compile error, not an English word in a Russian screen.
 - A floating surface is an `egui::Area` on `Order::Middle` over the scene, declared to `Chrome::covers`,
@@ -107,7 +111,10 @@ fix the document in the same change (AGENTS §1, "if the hint is wrong, fix the 
 
 1. **Brief in five lines** before any code: the screen and its owner, the person's goal, the one
    primary action, the density (toolbar / inspector / transient), and what is removed. A surface
-   with two primary actions has not been briefed.
+   with two primary actions has not been briefed. A surface with states or modes adds their **row
+   inventory** before the first edit: which rows each state draws, which fact each row edits, and
+   which rows are the same on both sides — a mode is not two independent lists that happen to
+   look alike.
 2. **Options**: two or three, each with its cost in code and in learned conventions. One option is
    not a design, three is a debate; write the trade-off in a line each.
 3. **Choose against the rubric** (`references/checklist.md`), not against taste. Name the criteria
@@ -134,6 +141,10 @@ Silent by default, so a session never takes the user's screen:
 - pixels (colour, contrast, translucency, the 55 % panel over the model, the light theme) are not
   covered headlessly: they need an offscreen render to PNG or a live run, and the task says which
   one was used.
+- **The content is the worst case, not the fixture's.** The longest string a person can store (a
+  material's full name, a node name, a translated sentence), the narrowest panel, the largest scale,
+  in every state of the surface: a picture of `Chipboard` proves nothing about
+  `White melamine chipboard 18 mm`, and a row that grows the surface shows only with the long one.
 
 A UI change is not done when it compiles. It is done when the result was looked at (AGENTS §4.7).
 
@@ -150,6 +161,8 @@ skill, or it will be wrong within a release and quietly outvote the code.
 - A new default the user will meet on first launch.
 - A second way to do one thing, a new mode, or a gesture that collides with an existing one.
 - Removing an affordance that exists today.
+- The rows a state shows, and what each edits: a mode that draws one fact twice (a record and its
+  name), keeps an empty row, or repeats the section's caption is a decision, not a layout detail.
 
 ## References
 

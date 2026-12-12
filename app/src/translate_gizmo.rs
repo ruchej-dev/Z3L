@@ -42,12 +42,13 @@
 use eframe::egui;
 use egui::{Response, Ui};
 use geom::DVec3;
-use model::{Capture, Id, MoveRule};
+use model::{Capture, Id, MoveRule, Placement};
 use scene::{Camera, MAX_DISTANCE_MM};
+use units::Length;
 
 use crate::gizmo_math::{
-    Axis, CarryPlane, HandleSpec, MoveKind, MoveTarget, PlacementCommit, Preview, PreviewKey, Target,
-    commit_translation, dominant_axis, hit_axis, named_axis, paint_axis_handles, planar, ray_to, screen_point,
+    Axis, AxisFrame, CarryPlane, HandleSpec, MoveKind, MoveTarget, PlacementCommit, Preview, PreviewKey, Target,
+    commit_translation, dominant_axis, hit_axis, named_axis, on_step, paint_axis_handles, planar, ray_to, screen_point,
     stop_text, travel_frame,
 };
 
@@ -158,6 +159,11 @@ impl Hold {
 struct Drag {
     node: Id,
     hold: Hold,
+    /// The frame the drag was taken in: a local frame is the anchor's rotation at the press.
+    ///
+    /// It is captured rather than read every frame, so pressing the axes switch under a hand that is
+    /// carrying a piece cannot bend the drag it is already in (U152).
+    frame: AxisFrame,
     /// The furniture rule this drag was measured against when it started, if any.
     rule: Option<MoveRule>,
     /// Whether the document's bodies measured this drag.
@@ -304,9 +310,34 @@ impl TranslateGizmo {
         self.drag.as_ref().and_then(|drag| drag.hold.axis())
     }
 
+    /// The frame the drag in progress travels in, when it has an axis at all.
+    ///
+    /// It is the frame the drag was taken in, which is what the exact-distance fields measure and
+    /// where a captured surface's line is drawn (U152): a turned piece's gap is measured along its
+    /// own face and not along the world axis of the same name.
+    pub(crate) fn axis_frame(&self) -> Option<AxisFrame> {
+        let drag = self.drag.as_ref()?;
+        drag.hold.axis().map(|_| drag.frame)
+    }
+
     /// The node whose pivot anchors the drag.
     pub(crate) fn anchor(&self) -> Option<Id> {
         self.drag.as_ref().map(|drag| drag.node)
+    }
+
+    /// The placement this frame's drag would write for `node`, so the inspector shows live numbers.
+    ///
+    /// A drag never mutates the document: the piece moves as a preview and the release dispatches
+    /// one command. The placement card reads the document, so without this answer it would print
+    /// the coordinates the piece was taken at while the hand carries it somewhere else. The number
+    /// the card shows is exactly the one `commit_translation` would dispatch this frame (U137).
+    pub(crate) fn live_placement(&self, node: Id) -> Option<Placement> {
+        let drag = self.drag.as_ref()?;
+        if drag.delta == DVec3::ZERO {
+            return None;
+        }
+        let commit = commit_translation(&drag.targets, drag.delta, drag.measured).ok()??;
+        commit.changes.iter().find(|change| change.node == node).map(|change| change.placement)
     }
 
     /// The world distance the drag has travelled so far.
@@ -397,16 +428,16 @@ impl TranslateGizmo {
             None => pointer
                 .and_then(|pointer| {
                     ray_to(pointer, viewport, target.camera)
-                        .closest_parameter_on_line(drag.start_origin, axis.direction())
+                        .closest_parameter_on_line(drag.start_origin, drag.frame.axis(axis))
                 })
                 .map(|parameter| {
                     let scalar = (parameter - drag.start_parameter).clamp(-MAX_DISTANCE_MM, MAX_DISTANCE_MM);
-                    constrained_distance(drag.rule.as_ref(), axis, scalar)
+                    constrained_distance(drag.rule.as_ref(), axis, scalar, target.step)
                 })
                 .map_or((None, None), |(distance, capture)| (Some(distance), capture)),
         };
         if let Some(distance) = distance.filter(|distance| distance.is_finite()) {
-            drag.delta = axis.direction() * distance;
+            drag.delta = drag.frame.axis(axis) * distance;
             drag.capture = capture;
             // The held drag's one-axis line: the piece, the cursor, the distance the rule allowed
             // and the surface a snap landed it on (ADR 0168).
@@ -546,7 +577,11 @@ impl TranslateGizmo {
             if let (false, Some(offset)) = (held_now, offset)
                 && let Some(hit) = plane.point(hand.at + offset, viewport, target.camera, drag.start_origin)
             {
-                let asked = bounded(hit - drag.start_origin);
+                // The hand's whole delta lands on the step axis by axis, so a carry on the plane
+                // moves in whole steps both ways; a rule that captures still answers the place.
+                let free = bounded(hit - drag.start_origin);
+                let step = target.step.millimetres_f64();
+                let asked = DVec3::new(on_step(free.x, step), on_step(free.y, step), on_step(free.z, step));
                 proposed = asked;
                 hand_world = Some(hit);
                 // The cut is measured from where the piece stands, not from the start of the drag: a
@@ -702,9 +737,10 @@ impl TranslateGizmo {
                 viewport,
                 target.camera,
                 drag.start_origin,
+                drag.frame,
                 axis,
                 hand.at + offset,
-                drag.delta.dot(axis.direction()),
+                drag.frame.component(axis, drag.delta),
             ),
             _ => None,
         };
@@ -715,11 +751,11 @@ impl TranslateGizmo {
             Some(typed) => (Some(typed), None),
             None => carried
                 .map(|scalar| scalar.clamp(-MAX_DISTANCE_MM, MAX_DISTANCE_MM))
-                .map(|scalar| constrained_distance(drag.rule.as_ref(), axis, scalar))
+                .map(|scalar| constrained_distance(drag.rule.as_ref(), axis, scalar, target.step))
                 .map_or((None, None), |(distance, capture)| (Some(distance), capture)),
         };
         if let Some(distance) = distance.filter(|distance| distance.is_finite()) {
-            drag.delta = axis.direction() * distance;
+            drag.delta = drag.frame.axis(axis) * distance;
             drag.capture = capture;
         }
         // The gesture is over and the camera moved under the piece: put the *hand* back on the middle
@@ -757,23 +793,25 @@ impl TranslateGizmo {
     ///
     /// `guess` is where the piece stands, which the first step corrects: a frame that only moved the
     /// hand is a step of a few points, and a frame that moved the camera may be a step of hundreds.
+    #[allow(clippy::too_many_arguments)]
     fn hangs_from(
         &self,
         viewport: egui::Rect,
         camera: Camera,
         origin: DVec3,
+        frame: AxisFrame,
         axis: Axis,
         want: egui::Pos2,
         guess: f64,
     ) -> Option<f64> {
         let mut distance = guess;
         for _ in 0..8 {
-            let at = screen_point(camera, viewport, origin + axis.direction() * distance)?;
+            let at = screen_point(camera, viewport, origin + frame.axis(axis) * distance)?;
             let error = want - at;
             if error.length() < 0.25 {
                 break;
             }
-            let (direction, per_point) = travel_frame(camera, viewport, origin + axis.direction() * distance, axis)?;
+            let (direction, per_point) = travel_frame(camera, viewport, origin + frame.axis(axis) * distance, axis)?;
             let step = f64::from(error.dot(direction)) * per_point;
             if !step.is_finite() {
                 return None;
@@ -804,7 +842,7 @@ impl TranslateGizmo {
         if pointer_over_widget {
             return Ok(None);
         }
-        let targets = target.move_targets();
+        let targets = target.targets();
         let Some(anchor) = targets.last() else {
             return Ok(None);
         };
@@ -844,6 +882,7 @@ impl TranslateGizmo {
                         model::Node::Camera(_) => "camera",
                         model::Node::Light(_) => "light",
                         model::Node::Instance(_) => "instance",
+                        model::Node::Drilling(_) => "drilling",
                     };
                     format!("kind={kind} name={:?}", node.name())
                 },
@@ -863,11 +902,13 @@ impl TranslateGizmo {
             self.drag = Some(Drag {
                 node: anchor.node,
                 hold: Hold::Following { axis: None, follow, hand },
+                // The object move keeps the world's axes: its rule answers world slots (U152, ADR 0280).
+                frame: AxisFrame::WORLD,
                 rule,
                 measured: true,
                 capture: None,
                 drawables: target.drawables(),
-                targets,
+                targets: targets.to_vec(),
                 start_origin: origin_world,
                 start_parameter: 0.0,
                 delta: DVec3::ZERO,
@@ -881,7 +922,9 @@ impl TranslateGizmo {
         let Some(pointer) = response.hover_pos() else {
             return Ok(None);
         };
-        let spec = HandleSpec { axes: target.move_kind.axes(target.project, target.selection), length: handle_length };
+        let frame = target.move_frame();
+        let spec =
+            HandleSpec { axes: target.move_kind.axes(target.project, target.selection), length: handle_length, frame };
         let Some(axis) = hit_axis(target.camera, viewport, origin_world, pointer, spec) else {
             return Ok(None);
         };
@@ -891,7 +934,7 @@ impl TranslateGizmo {
         }
 
         let Some(parameter) =
-            ray_to(pointer, viewport, target.camera).closest_parameter_on_line(origin_world, axis.direction())
+            ray_to(pointer, viewport, target.camera).closest_parameter_on_line(origin_world, frame.axis(axis))
         else {
             return Ok(None);
         };
@@ -908,11 +951,12 @@ impl TranslateGizmo {
         self.drag = Some(Drag {
             node: anchor.node,
             hold: Hold::Handle(axis),
+            frame,
             rule,
             measured,
             capture: None,
             drawables: target.drawables(),
-            targets,
+            targets: targets.to_vec(),
             start_origin: origin_world,
             start_parameter: parameter,
             delta: DVec3::ZERO,
@@ -943,6 +987,9 @@ impl TranslateGizmo {
             };
             origin
         };
+        // A drag keeps the frame it was taken in, so the arrow under the hand does not jump when the
+        // window's switch is pressed mid-gesture.
+        let frame = self.drag.as_ref().map_or_else(|| target.move_frame(), |drag| drag.frame);
         paint_axis_handles(
             ui,
             viewport,
@@ -950,7 +997,7 @@ impl TranslateGizmo {
             origin_world,
             self.hover,
             self.drag.as_ref().and_then(|drag| drag.hold.axis()),
-            HandleSpec { axes: target.move_kind.axes(target.project, target.selection), length: handle_length },
+            HandleSpec { axes: target.move_kind.axes(target.project, target.selection), length: handle_length, frame },
         );
     }
 }
@@ -1012,9 +1059,12 @@ fn settled_carry(
 /// drag started and the document still holds those placements, so the preview and the release read
 /// the same answer. The free move's rule snaps to nothing, so its distance is the pointer's own
 /// micrometre travel up to the first surface in the way.
-fn constrained_distance(rule: Option<&MoveRule>, axis: Axis, distance: f64) -> (f64, Option<Capture>) {
-    rule.map_or((distance, None), |rule| {
-        let limit = rule.limit(axis.move_axis(), distance);
+fn constrained_distance(rule: Option<&MoveRule>, axis: Axis, distance: f64, step: Length) -> (f64, Option<Capture>) {
+    // The step is taken first and the document is asked about the place it landed on, so a surface
+    // that captures the drag still wins over the grid (U151, ADR 0279).
+    let landed = on_step(distance, step.millimetres_f64());
+    rule.map_or((landed, None), |rule| {
+        let limit = rule.limit(axis.move_axis(), landed);
         (limit.distance_mm, limit.capture)
     })
 }
@@ -1186,7 +1236,7 @@ mod tests {
         let neighbour = add_cabinet(&mut project, 1000);
         // The pointer pulls 1000 mm, the neighbour's wall is at 1000: the drag keeps 400.
         let rule = project.move_rule(&[cabinet], MoveSettings::default(), None).expect("an object drag");
-        let (distance, capture) = constrained_distance(Some(&rule), Axis::X, 1000.0);
+        let (distance, capture) = constrained_distance(Some(&rule), Axis::X, 1000.0, Length::ZERO);
         assert_eq!(distance, 400.0);
         assert_eq!(capture, None, "a stop is the contact's, not a snap's");
 
@@ -1208,10 +1258,18 @@ mod tests {
         // document measure the object tool, not the hand that asks for nothing (ADR 0180).
         let mut project = sample_project();
         let loose = Id::new(2).expect("id");
-        assert_eq!(constrained_distance(None, Axis::X, 97.4), (97.4, None), "no rule is the pointer's own travel");
+        assert_eq!(
+            constrained_distance(None, Axis::X, 97.4, Length::ZERO),
+            (97.4, None),
+            "no rule is the pointer's own travel"
+        );
         let free =
             project.move_rule(&[loose], MoveSettings::default().free(), None).expect("a loose board is still measured");
-        assert_eq!(constrained_distance(Some(&free), Axis::Y, 97.4), (97.4, None), "and it snaps to nothing");
+        assert_eq!(
+            constrained_distance(Some(&free), Axis::Y, 97.4, Length::ZERO),
+            (97.4, None),
+            "and it snaps to nothing"
+        );
         // A third board beside the sample shelf is carried straight through it: nothing stands in a
         // free move's way.
         let root = project.root().id();
@@ -1228,7 +1286,7 @@ mod tests {
         let free =
             project.move_rule(&[beside], MoveSettings::default().free(), None).expect("the board has a contact rule");
         assert_eq!(
-            constrained_distance(Some(&free), Axis::X, -500.0),
+            constrained_distance(Some(&free), Axis::X, -500.0, Length::ZERO),
             (-500.0, None),
             "it passes the shelf instead of stopping at it"
         );
@@ -1263,7 +1321,7 @@ mod tests {
         let cabinet = add_cabinet(&mut project, 0);
         let neighbour = add_cabinet(&mut project, 1000);
         let rule = project.move_rule(&[cabinet], MoveSettings::default(), None).expect("an object drag");
-        let (distance, capture) = constrained_distance(Some(&rule), Axis::X, 398.0);
+        let (distance, capture) = constrained_distance(Some(&rule), Axis::X, 398.0, Length::ZERO);
         assert_eq!(distance, 400.0, "the drag jumps the 2 mm gap");
         let capture = capture.expect("a frame face captured it");
         assert_eq!(capture.at_mm, 1000.0);

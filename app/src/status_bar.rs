@@ -43,6 +43,10 @@ struct StatusInfo {
     fitted: Option<Message>,
     /// How many nodes the last import made, while the bar still owes that sentence.
     imported: Option<text::Counted>,
+    /// What the last import stated and did not carry, when it stated anything.
+    not_carried: Option<text::Counted>,
+    /// The import in flight: the parts it has made and the parts the file asks for.
+    importing: Option<(usize, usize)>,
     /// The live contour edit: its segment count, whether it differs from the document and whether
     /// a corner drag follows the contour.
     contour: Option<(usize, bool, bool)>,
@@ -180,6 +184,7 @@ impl StatusSummary {
             // An instance is a bought record: the row says what it is and the catalogue window is
             // where its own numbers live (ADR 0149).
             Node::Instance(_) => summary.kind = Some(Message::TreeBadgeInstance.text(lang).to_owned()),
+            Node::Drilling(_) => summary.kind = Some(Message::TreeBadgeDrilling.text(lang).to_owned()),
         }
         summary
     }
@@ -221,7 +226,8 @@ fn warning_of(directory: &Catalogue, node: &Node, locked: Option<Id>, lang: Lang
         return None;
     };
     match panel.material() {
-        None => Some(StatusWarning { text: Message::DiagNoMaterial.text(lang).to_owned(), hint: None }),
+        // A panel with no material is a board authored by its thickness, which is a legal panel (D8).
+        None => None,
         Some(material) if directory.board(material).is_none() => {
             Some(StatusWarning { text: Message::DiagPanelMaterialMissing.with(lang, [material]), hint: None })
         }
@@ -267,10 +273,25 @@ fn status_command_ui(ui: &mut egui::Ui, info: &StatusInfo, center: f32) {
         // text colour and keeps the rest of the bar usable.
         hint(ui, &notice.text(lang), center);
         theme::divider(ui);
+    } else if let Some((made, total)) = info.importing {
+        // An import runs a batch a frame, so the bar counts the parts as they land and a turning dot
+        // says the window is working even between two batches (K12).
+        let turns = ["·  ", "·· ", "···"];
+        let phase = (ui.input(|input| input.time) * 3.0) as usize % turns.len();
+        let sentence = Message::StatusImportRunning.with(lang, [made, total]);
+        hint(ui, &format!("{sentence} {}", turns.get(phase).copied().unwrap_or_default()), center);
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(120));
+        theme::divider(ui);
     } else if let Some(landed) = info.imported {
         // What a file made is a fact about the last few seconds, said once and then gone: the count
-        // agrees with the number, and what the import left behind is in the log (K9).
-        hint(ui, &landed.text(lang), center);
+        // agrees with the number, what the import left behind is in the log, and a partial import
+        // says how much in the same sentence (K9, K12).
+        let mut sentence = landed.text(lang);
+        if let Some(not_carried) = info.not_carried {
+            sentence.push_str(SUMMARY_SEPARATOR);
+            sentence.push_str(&not_carried.text(lang));
+        }
+        hint(ui, &sentence, center);
         theme::divider(ui);
     } else if let Some(sentence) = info.fitted {
         // A camera that moved with no hand on it says why (X119, X120). The fit is a fact of the last
@@ -393,8 +414,9 @@ impl App {
     /// how the window is set.
     ///
     /// It writes nothing. The transform mode, the snap and the armed navigation gesture are the
-    /// window's and each is drawn by the surface that owns it — the header's band, the View tab's
-    /// Snaps group and the floating cluster — so the row reads them and never changes them (U115).
+    /// window's and each is drawn by the surface that owns it — the floating cluster's tool band, the
+    /// View tab's Snaps group and the cluster's own row — so it reads them and never changes them
+    /// (U115, U153).
     pub(crate) fn status_bar(&mut self, ui: &mut egui::Ui) {
         let notice = self.settings_notice.clone();
         let lang = ui::language(ui.ctx());
@@ -664,6 +686,8 @@ impl Document {
             notice: notice.cloned(),
             fitted: self.fit_sentence(),
             imported: self.import_sentence(),
+            not_carried: self.import_not_carried(),
+            importing: self.import_progress(),
             contour: self
                 .editor
                 .contour_edit()
@@ -696,8 +720,11 @@ impl Document {
                 .draw_gizmo
                 .snap_kind()
                 .or_else(|| self.measure_gizmo.snap_kind())
-                .or_else(|| self.points_gizmo.snap_kind()),
-            snap_coarse: self.measure_gizmo.snap_coarse() || self.points_gizmo.snap_coarse(),
+                .or_else(|| self.points_gizmo.snap_kind())
+                .or_else(|| self.drilling_gizmo.snap_kind()),
+            snap_coarse: self.measure_gizmo.snap_coarse()
+                || self.points_gizmo.snap_coarse()
+                || self.drilling_gizmo.snap_coarse(),
             mesh: self.editor.mesh_edit().map(|edit| {
                 let count = match edit.element() {
                     MeshElement::Vertex => edit.vertices().len(),
@@ -730,6 +757,8 @@ mod tests {
             notice: None,
             fitted: None,
             imported: None,
+            not_carried: None,
+            importing: None,
             contour: None,
             drawing: None,
             preview_error: None,
@@ -964,7 +993,7 @@ mod tests {
     }
 
     #[test]
-    fn the_summary_warns_about_a_lock_before_a_missing_material() {
+    fn the_summary_warns_about_a_lock_before_a_missing_record() {
         let session = banded_session();
         let front = Id::new(2).expect("id");
         let locked = StatusSummary::of(session.project(), session.catalogue(), &[front], Some(front), Lang::En);
@@ -972,15 +1001,20 @@ mod tests {
         assert_eq!(warning.text, "Locked · Front");
         assert!(warning.hint.is_some(), "the chip says what unlocks it");
 
+        // D8: a panel with no material is a board authored by its thickness, and it is no warning.
         let shelf = Id::new(4).expect("id");
         let plain = StatusSummary::of(session.project(), session.catalogue(), &[shelf], None, Lang::En);
-        assert_eq!(plain.warning.expect("a panel without a material warns").text, "No panel material is assigned.");
+        assert!(plain.warning.is_none(), "a board by thickness warns about nothing: {:?}", plain.warning);
 
-        // The sample project's panels carry no catalogue material either, and an unlocked node with
-        // no material is still only one warning, never a list.
-        let project = sample_project();
+        // A record the catalogue lost is still the warning, and the lock still comes first.
+        let mut project = sample_project();
+        let missing = model::ItemId::new(9, 9).expect("a record");
+        project
+            .set_panel_material(Id::new(2).expect("id"), missing, Length::from_millimetres(18).expect("a thickness"))
+            .expect("a missing record is still stored");
         let summary = StatusSummary::of(&project, &sample_catalog(), &[Id::new(2).expect("id")], None, Lang::En);
-        assert!(summary.warning.is_some());
+        let warning = summary.warning.expect("a lost record warns");
+        assert!(warning.text.contains("9-9"), "and names the record: {}", warning.text);
     }
 
     /// The text, elision flag and width of every drawn galley, for the elision test.

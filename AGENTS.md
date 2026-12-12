@@ -44,6 +44,13 @@ a folder elsewhere (`K3_WIKI_PATH` and `--path` still point the command at anoth
 still rules: study the behaviour and the look, cite the page in `plan/notes/<ID>.md`, and copy none
 of it into the program, its data files, its tests or its interface text.
 
+**The nomenclature base is the second corpus.** Where the wiki answers "what is a groove", the
+workshop's SQL library answers "what facts does a workshop keep about what it buys", and its 54
+tables are a checklist prose does not give — a size, a grade, a supplier's article, a price that
+varies by length. It is attached from a **copy** in a throwaway container and read read-only;
+`docs/research/k3/NOMENCLATURE_DB.md` is the runbook and its §3 is the rule for when the base is worth
+opening, which is never for our own schema (§4.9). §4.6 rules over what may leave it.
+
 **Writing the plan is a command too.** The agent changes `plan/BACKLOG.md`, `plan/STATUS.md`,
 `plan/SESSION.md` and `plan/notes/<ID>.md` with `cargo xtask task add|start|set|step|note|close|
 reopen|take|defer|unstart|drop|phase` and `cargo xtask state set`, never with a text edit. The commands splice only the lines
@@ -313,8 +320,11 @@ cargo xtask ci
 ```
 
 `cargo xtask ci` runs `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`,
-`cargo test --workspace`, `cargo xtask layers`, `cargo xtask ui-rules`, `cargo xtask plan`,
-`cargo xtask docs` and `cargo xtask skills`, in that order, stopping at the first failure. Run the steps individually while
+`cargo test --workspace --lib --tests`, `cargo test -p state-contract --doc`, `cargo xtask layers`,
+`cargo xtask ui-rules`, `cargo xtask plan`, `cargo xtask docs` and `cargo xtask skills`, in that order,
+stopping at the first failure. The test step builds no doctest target — a doctest target links a
+crate's dependency graph to run one example, and 21 crates have none — so a crate that gains a Rust
+doctest is added to the `doc` step in the same change. Run the steps individually while
 iterating (see below); run `cargo fmt --all` to fix formatting, the gate only checks it.
 
 `cargo xtask skills` reads `AGENTS.md`, `.pi/skills/**/*.md` and `.pi/prompts/*.md` and fails with a
@@ -406,7 +416,8 @@ The commit closes the operation; the plan files close it too, in the same change
    new, add a row. A stale row is a defect the reader fixes.
 
 Starting a task is the mirror image: `cargo xtask task start <ID>` sets `[~]`, `state=doing` and
-writes `plan/SESSION.md` from the entry in one validated step — a declared stream's task writes
+writes `plan/SESSION.md` from the entry in one validated step (a declared stream's own checkout writes
+only its session note and leaves the shared plan alone, ADR 0285) — a declared stream's task writes
 `plan/SESSION.<key>.md` and leaves `plan/STATUS.md` untouched, because one line has one writer; while `## Now` is empty it also takes
 the head of `## Next` into the order, which is where the old `take` then `start` pair came from. A
 task that arrives out of the work
@@ -446,10 +457,12 @@ checkout — which is how a plan line and a source file were lost once.
 - A stream branches from `dev` and merges back into `dev` when its task is finished and `cargo xtask ci` is green there. It merges `dev` in often and never merges into another stream. A hot-fix follows the same path: fix, gate, merge.
 - **The primary checkout collects.** A stream pulls `dev` in from its own worktree; the primary pulls a stream back, because git will not move a branch another worktree has checked out and only this checkout writes `plan/`. The integration session merges every finished stream before it takes the next task, and closes the entry with the merged hash. The `base` freshness rule is therefore judged here alone: a stream worktree's own commits leave its copy of `plan/` stale by design, so `cargo xtask status` and `cargo xtask plan` say which checkout the rule belongs to instead of refusing to print the state.
 - The stream's letter is the phase of its tasks: `J`, `O`, `Q` and `Y` are declared by `cargo xtask task phase`, and the application stream keeps the area letters because the order may not be renumbered. A stream is declared in one place, the `STREAMS:` line of `plan/STATUS.md`, with the line's only writer: `cargo xtask state streams agent=J catalog=O prototypes=Q render=Y,L` (an undeclared checkout cannot mark its own task, because its letters still belong to `app`). A task runs in the checkout of its letter's stream.
-- **`plan/` has one writer: the primary checkout on `dev`.** Filing, `task start`, `task close` and a `state` or `file` write happen there and nowhere else. A stream commits code and never the shared plan files, so five branches do not fight over the backlog; a stream works its entry without changing its marker, and the integration session closes it after the merge with the hash of the merged commit. The two files a stream does own are its own: `plan/SESSION.<key>.md` through `cargo xtask task step` and `plan/notes/<ID>.md` through `cargo xtask task note`, each of them named by the task's stream and written by no other checkout.
-- A worktree builds its own copy of the plan tool: the binary records its workspace root when it is compiled, so one build directory shared by two checkouts makes the tool write the other checkout's plan. Run the tool from the worktree whose plan it edits.
-- The lock file lives inside a checkout; what holds the one-writer rule across worktrees is the tool: in a checkout whose branch is a declared `stream/<key>` it refuses every plan write except the stream's own two files, and says which checkout to run the verb in (P26).
-- A stream's live task is written down even though only this checkout writes `plan/`: the primary runs `cargo xtask task start J1`, which marks the `[~]` entry and writes `plan/SESSION.<key>.md`, so three checkouts do not hide behind an idle state line (P17, ADR 0176); the stream keeps that note true from its own worktree with `task step`, which writes the note from the entry when the primary's start left it out of this branch, and records what it measured with `task note`.
+- **`plan/` has one writer for its shared files: the primary checkout on `dev`.** Filing, `take`, `defer`, `state`, `phase` and the reference files (`map`, `debt`, `questions`, `CHANGELOG`) happen there and nowhere else, so five branches do not fight over one order. A stream commits code and never those files.
+- **A stream's task's state lives in the two files it owns** (ADR 0285): `plan/SESSION.<key>.md` and `plan/notes/<ID>.md`. In its own checkout it runs `cargo xtask task start <ID>` (writes the session note and nothing else), `task step` and `task note` (keep the note true and record what was measured), and `cargo xtask task close <ID> --commit <hash>` (appends `<!-- z3l-closed <hash> <date> -->` to the note and deletes the session). None of them touches the shared plan, so a session begins and ends its task without waiting for the primary; the gate reads a declared stream's live task from its note and a closed one from the marker.
+- **The primary folds a close in after the merge:** `cargo xtask task close <ID>` without `--commit` takes the hash the marker names, marks the entry `[x]`, moves it to `## Done` and takes the marker out of the note, so at rest the backlog is the one home of the state. A close the integration session annotates with the merged commit passes `--commit` and that hash wins.
+- **A tool's root is the checkout the command runs in**, resolved at run time as the nearest directory above the working one that holds both `plan/STATUS.md` and `Cargo.toml`. A worktree and the primary may share a build directory; neither writes the other's plan.
+- The lock file lives inside a checkout; what holds the one-writer rule across worktrees is the tool: in a checkout whose branch is a declared `stream/<key>` it refuses every plan write except the stream's own files, its own task's `start`/`close`/`unstart`, and the two notes it keeps (`task step`, `task note`), and says which checkout to run the verb in (P26, ADR 0285).
+- A stream's live task is written down even before the primary knows about it: the stream's own `task start J1` writes its `plan/SESSION.<key>.md`, so three checkouts do not hide behind an idle state line (P17, ADR 0176), and the primary may still run `task start J1` itself, which writes the `[~]` marker beside the note it does not own. The note, not the marker, is what a declared stream's tree reads.
 
 ### 6.3 The changelog is written with the change
 
@@ -524,6 +537,12 @@ line in the commit that closes the task after the merge.
   GPU boundary), and the ordered list of what to speed up next. Read it before optimising anything,
   and put a new number in it (and in `plan/debt.md` `[perf]`) when one lands.
 - `docs/domain/classes.md` — the semantic class registry: encoding, traits and lifecycle; `docs/domain/products.md` — the product, its authored envelope and the workspace rules; `docs/domain/order-export.md` — the published order-package contract other programs read.
+- `docs/domain/basis-file.md` — the Basis-Mebelshchik files: the container, the document types, the object kinds, the contours, panels, banding, machining and the mounting information, and what is still unknown. The evidence and the Russian account are in `docs/research/basis/` and `docs/research/fr3d/`.
+- `docs/research/k3/` — the prior art kept as evidence: the project file's measured grammar and the
+  nomenclature base's runbook, with the scripts that measured them. Never built, never shipped; the
+  document says what may be taken from each.
+- `docs/research/fr3d/` — the `.fr3d` research done under H2: «Импорт из Базис-Мебельщик», the
+  reader/exporter and the sample's field tree; its grammar is folded into `docs/domain/basis-file.md`.
 - `plan/STATUS.md` — the `STATE` line, where the project stands and what comes next; rewritten at the end of every task, never appended to.
 - `plan/BACKLOG.md` — one entry per task with a stable id, its order, its labelled fields and a `files:` hint; the single list of what is done, in progress and next.
 - `plan/notes/<ID>.md` — the research note of one task: what a session measured, decided and ruled out. Printed by `cargo xtask task <ID>`, read by nothing else, and kept after the task lands.

@@ -16,6 +16,15 @@ The source of truth for what we read is `docs/domain/k3-file.md`; the reader is
 | `k3_import_blender.py` | a Blender importer over `k3_core.py`: hierarchy, parametric panels, panel names |
 | `parse214.py` | the attribute layer for the cabinet sample: named chunks, element names and sizes, section 2/3/5 readers |
 | `k3_scene_export.py`, `test_k3_export.py` | the first package's converter and its regression test |
+| `NOMENCLATURE_DB.md` | how to attach the workshop's **SQL nomenclature base**, what its 54 tables are, what we took and what we refused, and when it is worth opening |
+| `k3db.py` | the read-only probe that drives it: `info`, `tables`, `columns`, `find`, `keys`, `ddl`, `sample`, `sql` |
+
+A second corpus lives here now, and it is a different kind of thing: the project file is a format we
+read, and the nomenclature base is a **library of the domain's vocabulary** — what a workshop keeps
+about what it buys. It is attached from a copy, in a throwaway container, and read with `k3db.py`;
+`NOMENCLATURE_DB.md` §3 is the rule for when to open it and when not to. Its findings are cited in
+`docs/domain/nomenclature.md` (§11.1) and
+[ADR 0273](../../decisions/0273-a-bought-system-is-one-record-and-a-variant-matrix.md).
 | `notes/` | the measurements each document was written from, including one superseded hypothesis |
 
 Two warnings for whoever reads them:

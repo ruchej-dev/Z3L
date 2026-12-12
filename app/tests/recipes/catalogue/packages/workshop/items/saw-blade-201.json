@@ -1,0 +1,20 @@
+{
+  "id": "1-201",
+  "kind": "saw-blade",
+  "name": "4 mm kerf blade",
+  "slug": "blade-201",
+  "folder": "tools",
+  "unit": "piece",
+  "archived": false,
+  "props": {
+    "cutting-length": {
+      "type": "length",
+      "value": 30000
+    },
+    "kerf": {
+      "type": "length",
+      "value": 4000
+    }
+  },
+  "external": []
+}

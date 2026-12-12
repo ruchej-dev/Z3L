@@ -1,17 +1,679 @@
-{ "version": 2,
-  "properties": [
-    { "code": 1, "slug": "thickness", "label": "Thickness", "type": "length", "min_um": 1000, "max_um": 1000000 },
-    { "code": 2, "slug": "width", "label": "Width", "type": "length", "min_um": 1000, "max_um": 1000000 },
-    { "code": 3, "slug": "color", "label": "Decor", "type": "text", "max_chars": 48 },
-    { "code": 4, "slug": "length", "label": "Length", "type": "length", "min_um": 1000, "max_um": 6000000 },
-    { "code": 5, "slug": "diameter", "label": "Diameter", "type": "length", "min_um": 1000, "max_um": 1000000 },
-    { "code": 6, "slug": "layout-rule", "label": "Layout rule", "type": "text", "max_chars": 64 },
-    { "code": 7, "slug": "min-wall", "label": "Least wall", "type": "length", "min_um": 1000, "max_um": 1000000 },
-    { "code": 8, "slug": "engagement", "label": "Engagement", "type": "length", "min_um": 1000, "max_um": 1000000 }
+{
+  "folders": [
+    {
+      "code": 1,
+      "label": "Materials",
+      "slug": "materials"
+    },
+    {
+      "code": 2,
+      "label": "Profiles",
+      "slug": "profiles"
+    },
+    {
+      "code": 3,
+      "label": "Banding",
+      "slug": "banding"
+    },
+    {
+      "code": 4,
+      "label": "Components",
+      "slug": "components"
+    },
+    {
+      "code": 5,
+      "label": "Assemblies",
+      "slug": "assemblies"
+    },
+    {
+      "code": 6,
+      "label": "Tools",
+      "slug": "tools"
+    }
   ],
   "kinds": [
-    { "code": 1, "slug": "sheet-material", "label": "Sheet material", "accepts": [1,2,3], "required": [1], "traits": ["sheet","nestable"] },
-    { "code": 2, "slug": "edge-banding", "label": "Edge banding", "accepts": [1,2,3], "required": [1,2], "traits": ["banded","bought"] },
-    { "code": 3, "slug": "fastener", "label": "Fastener", "accepts": [4,5,6,1,3], "required": [4,6], "traits": ["piece","bought"] }
+    {
+      "code": 1,
+      "label": "Chipboard",
+      "sets": [
+        "sheet-material",
+        "sheet",
+        "price",
+        "purchase"
+      ],
+      "slug": "chipboard",
+      "traits": [
+        "sheet",
+        "nestable",
+        "bought",
+        "price-sheet"
+      ]
+    },
+    {
+      "code": 2,
+      "label": "MDF",
+      "sets": [
+        "sheet-material",
+        "sheet",
+        "price",
+        "purchase"
+      ],
+      "slug": "mdf",
+      "traits": [
+        "sheet",
+        "nestable",
+        "bought",
+        "price-sheet"
+      ]
+    },
+    {
+      "code": 3,
+      "label": "HDF",
+      "sets": [
+        "sheet-material",
+        "sheet",
+        "price",
+        "purchase"
+      ],
+      "slug": "hdf",
+      "traits": [
+        "sheet",
+        "nestable",
+        "bought",
+        "price-sheet"
+      ]
+    },
+    {
+      "code": 13,
+      "label": "Fibreboard",
+      "sets": [
+        "sheet-material",
+        "sheet",
+        "price",
+        "purchase"
+      ],
+      "slug": "fibreboard",
+      "traits": [
+        "sheet",
+        "nestable",
+        "bought",
+        "price-sheet"
+      ]
+    },
+    {
+      "code": 5,
+      "label": "Edge banding",
+      "sets": [
+        "banding",
+        "price",
+        "purchase"
+      ],
+      "slug": "edge-banding",
+      "traits": [
+        "banded",
+        "bought",
+        "price-metre"
+      ]
+    },
+    {
+      "code": 6,
+      "label": "Profile",
+      "sets": [
+        "linear",
+        "price",
+        "purchase"
+      ],
+      "slug": "profile",
+      "traits": [
+        "linear",
+        "bought",
+        "price-metre"
+      ]
+    },
+    {
+      "code": 7,
+      "label": "Component",
+      "sets": [
+        "solid",
+        "price",
+        "purchase"
+      ],
+      "slug": "component",
+      "traits": [
+        "piece",
+        "bought",
+        "price-piece"
+      ]
+    },
+    {
+      "code": 8,
+      "label": "Assembly",
+      "sets": [
+        "price",
+        "purchase"
+      ],
+      "slug": "assembly",
+      "traits": [
+        "piece",
+        "shop",
+        "price-piece"
+      ]
+    },
+    {
+      "code": 9,
+      "label": "Saw blade",
+      "sets": [
+        "blade",
+        "price",
+        "purchase"
+      ],
+      "slug": "saw-blade",
+      "traits": [
+        "saw",
+        "piece",
+        "bought",
+        "price-piece"
+      ]
+    },
+    {
+      "code": 10,
+      "label": "Router bit",
+      "sets": [
+        "bit",
+        "price",
+        "purchase"
+      ],
+      "slug": "router-bit",
+      "traits": [
+        "router",
+        "piece",
+        "bought",
+        "price-piece"
+      ]
+    },
+    {
+      "code": 11,
+      "label": "Bar",
+      "sets": [
+        "bar",
+        "price",
+        "purchase"
+      ],
+      "slug": "bar",
+      "traits": [
+        "linear",
+        "bought",
+        "price-metre"
+      ]
+    },
+    {
+      "code": 12,
+      "label": "Fastener",
+      "sets": [
+        "fastener",
+        "price",
+        "purchase"
+      ],
+      "slug": "fastener",
+      "traits": [
+        "piece",
+        "bought",
+        "price-piece"
+      ]
+    },
+    {
+      "code": 15,
+      "label": "Drill",
+      "sets": [
+        "drill",
+        "price",
+        "purchase"
+      ],
+      "slug": "drill",
+      "traits": [
+        "drill",
+        "piece",
+        "bought",
+        "price-piece"
+      ]
+    }
   ],
-  "families": [] }
+  "properties": [
+    {
+      "code": 1,
+      "label": "Thickness",
+      "max_um": 1000000,
+      "min_um": 1000,
+      "slug": "thickness",
+      "type": "length"
+    },
+    {
+      "code": 2,
+      "label": "Width",
+      "max_um": 1000000,
+      "min_um": 1000,
+      "slug": "width",
+      "type": "length"
+    },
+    {
+      "code": 3,
+      "label": "Decor",
+      "max_chars": 48,
+      "slug": "color",
+      "type": "text"
+    },
+    {
+      "code": 4,
+      "label": "Sheet length",
+      "max_um": 6000000,
+      "min_um": 1000,
+      "slug": "sheet-length",
+      "type": "length"
+    },
+    {
+      "code": 5,
+      "label": "Sheet width",
+      "max_um": 6000000,
+      "min_um": 1000,
+      "slug": "sheet-width",
+      "type": "length"
+    },
+    {
+      "code": 6,
+      "label": "Made of",
+      "max_chars": 48,
+      "slug": "material",
+      "type": "text"
+    },
+    {
+      "code": 7,
+      "label": "Stock group",
+      "max_chars": 64,
+      "slug": "group",
+      "type": "text"
+    },
+    {
+      "code": 8,
+      "label": "Price",
+      "slug": "price",
+      "type": "money"
+    },
+    {
+      "code": 9,
+      "label": "Length",
+      "max_um": 6000000,
+      "min_um": 1000,
+      "slug": "length",
+      "type": "length"
+    },
+    {
+      "code": 10,
+      "label": "Kerf",
+      "max_um": 1000000,
+      "min_um": 1000,
+      "slug": "kerf",
+      "type": "length"
+    },
+    {
+      "code": 11,
+      "label": "Diameter",
+      "max_um": 1000000,
+      "min_um": 1000,
+      "slug": "diameter",
+      "type": "length"
+    },
+    {
+      "code": 12,
+      "label": "Cutting length",
+      "max_um": 1000000,
+      "min_um": 1000,
+      "slug": "cutting-length",
+      "type": "length"
+    },
+    {
+      "code": 13,
+      "label": "Depth",
+      "max_um": 1000000,
+      "min_um": 1000,
+      "slug": "depth",
+      "type": "length"
+    },
+    {
+      "code": 14,
+      "label": "Cut multiple",
+      "max_um": 6000000,
+      "min_um": 1000,
+      "slug": "cut-multiple",
+      "type": "length"
+    },
+    {
+      "code": 15,
+      "label": "Layout rule",
+      "max_chars": 64,
+      "slug": "layout-rule",
+      "type": "text"
+    },
+    {
+      "code": 16,
+      "label": "Point angle",
+      "max": 180000,
+      "min": 30000,
+      "slug": "point-angle",
+      "type": "number",
+      "unit": "degree"
+    }
+  ],
+  "sets": [
+    {
+      "code": 1,
+      "entries": [
+        {
+          "default": {
+            "type": "length",
+            "value": 2800000
+          },
+          "property": 4,
+          "required": false
+        },
+        {
+          "default": {
+            "type": "length",
+            "value": 2070000
+          },
+          "property": 5,
+          "required": false
+        }
+      ],
+      "label": "Sheet",
+      "slug": "sheet"
+    },
+    {
+      "code": 2,
+      "entries": [
+        {
+          "property": 1,
+          "required": true
+        },
+        {
+          "property": 6,
+          "required": false
+        },
+        {
+          "property": 3,
+          "required": false
+        }
+      ],
+      "label": "Sheet material",
+      "slug": "sheet-material"
+    },
+    {
+      "code": 3,
+      "entries": [
+        {
+          "default": {
+            "type": "length",
+            "value": 2000
+          },
+          "property": 1,
+          "required": true
+        },
+        {
+          "default": {
+            "type": "length",
+            "value": 22000
+          },
+          "property": 2,
+          "required": true
+        },
+        {
+          "property": 6,
+          "required": false
+        },
+        {
+          "property": 3,
+          "required": false
+        }
+      ],
+      "label": "Banding",
+      "slug": "banding"
+    },
+    {
+      "code": 4,
+      "entries": [
+        {
+          "default": {
+            "type": "length",
+            "value": 2780000
+          },
+          "property": 9,
+          "required": true
+        },
+        {
+          "property": 2,
+          "required": true
+        },
+        {
+          "property": 1,
+          "required": false
+        },
+        {
+          "property": 6,
+          "required": false
+        },
+        {
+          "property": 3,
+          "required": false
+        }
+      ],
+      "label": "Linear",
+      "slug": "linear"
+    },
+    {
+      "code": 5,
+      "entries": [
+        {
+          "property": 8,
+          "required": false
+        }
+      ],
+      "label": "Price",
+      "slug": "price"
+    },
+    {
+      "code": 6,
+      "entries": [
+        {
+          "property": 7,
+          "required": false
+        }
+      ],
+      "label": "Purchase",
+      "slug": "purchase"
+    },
+    {
+      "code": 7,
+      "entries": [
+        {
+          "property": 10,
+          "required": true
+        },
+        {
+          "property": 12,
+          "required": false
+        }
+      ],
+      "label": "Blade",
+      "slug": "blade"
+    },
+    {
+      "code": 8,
+      "entries": [
+        {
+          "property": 11,
+          "required": true
+        },
+        {
+          "property": 12,
+          "required": false
+        }
+      ],
+      "label": "Bit",
+      "slug": "bit"
+    },
+    {
+      "code": 9,
+      "entries": [
+        {
+          "property": 9,
+          "required": true
+        },
+        {
+          "property": 2,
+          "required": true
+        },
+        {
+          "property": 13,
+          "required": true
+        },
+        {
+          "property": 6,
+          "required": false
+        },
+        {
+          "property": 3,
+          "required": false
+        }
+      ],
+      "label": "Solid",
+      "slug": "solid"
+    },
+    {
+      "code": 10,
+      "entries": [
+        {
+          "default": {
+            "type": "length",
+            "value": 2000000
+          },
+          "property": 9,
+          "required": true
+        },
+        {
+          "property": 11,
+          "required": true
+        },
+        {
+          "property": 14,
+          "required": false
+        },
+        {
+          "property": 6,
+          "required": false
+        },
+        {
+          "property": 3,
+          "required": false
+        }
+      ],
+      "label": "Bar",
+      "slug": "bar"
+    },
+    {
+      "code": 11,
+      "entries": [
+        {
+          "property": 9,
+          "required": true
+        },
+        {
+          "property": 11,
+          "required": false
+        },
+        {
+          "property": 15,
+          "required": true
+        },
+        {
+          "property": 6,
+          "required": false
+        },
+        {
+          "property": 3,
+          "required": false
+        }
+      ],
+      "label": "Fastener",
+      "slug": "fastener"
+    },
+    {
+      "code": 12,
+      "entries": [
+        {
+          "property": 11,
+          "required": true
+        },
+        {
+          "property": 12,
+          "required": false
+        },
+        {
+          "property": 16,
+          "required": true
+        }
+      ],
+      "label": "Drill",
+      "slug": "drill"
+    }
+  ],
+  "units": [
+    {
+      "code": 1,
+      "decimals": 1,
+      "label": "Millimetre",
+      "quantity": "length",
+      "scale": 1000,
+      "slug": "mm"
+    },
+    {
+      "code": 2,
+      "decimals": 2,
+      "label": "Metre",
+      "quantity": "length",
+      "scale": 1000000,
+      "slug": "m"
+    },
+    {
+      "code": 3,
+      "decimals": 0,
+      "label": "Sheet",
+      "quantity": "count",
+      "scale": 1,
+      "slug": "sheet"
+    },
+    {
+      "code": 4,
+      "decimals": 0,
+      "label": "Piece",
+      "quantity": "count",
+      "scale": 1,
+      "slug": "piece"
+    },
+    {
+      "code": 5,
+      "decimals": 0,
+      "label": "Set",
+      "quantity": "count",
+      "scale": 1,
+      "slug": "set"
+    },
+    {
+      "code": 6,
+      "decimals": 0,
+      "label": "Degree",
+      "quantity": "angle",
+      "scale": 1000,
+      "slug": "degree"
+    }
+  ],
+  "version": 2
+}

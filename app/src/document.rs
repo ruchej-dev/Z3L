@@ -42,7 +42,8 @@ use text::Lang;
 use ui::settings::{Settings, ViewportSettings};
 use ui::{
     ContourGrip, DistanceFields, Distances, DrawDraft, Editor, FieldPlacement, GripValue, MeshElement, Message,
-    PaletteContext, Pick, Side, ToolAction, ToolOutcome, ToolParam, ToolView, TransformMode, ViewFlags, tool_card,
+    Orientation, PaletteContext, Pick, Side, ToolAction, ToolOutcome, ToolParam, ToolView, TransformMode, ViewFlags,
+    tool_card,
 };
 use units::Length;
 
@@ -52,6 +53,8 @@ use crate::chat::Chat;
 use crate::contour_gizmo;
 use crate::contour_gizmo::ContourGizmo;
 use crate::draw_gizmo::{DrawAction, DrawGizmo, DrawInput, DrawModifiers};
+use crate::drill_copy::DrillCopy;
+use crate::drilling_gizmo::{DrillingAction, DrillingGizmo, DrillingInput};
 use crate::extrude_gizmo::{ExtrudeEvent, ExtrudeGizmo};
 use crate::file_menu::{FileAction, FileMenu, PreservedSections};
 use crate::fill_gizmo::{self, FillAsk, FillGhost, FillGizmo};
@@ -307,6 +310,26 @@ struct FitNotice {
     message: Message,
 }
 
+/// An import in flight: the plan it is creating and how far it has got.
+///
+/// The file is read and planned once, in `start_import`; the nodes are then created a batch a frame
+/// in one edit scope, so a kitchen of thousands of parts is one undo entry and the window keeps
+/// drawing while it lands (K12).
+struct ImportRun {
+    path: std::path::PathBuf,
+    plan: import::plan::Plan,
+    /// The file's own element list, formatted once.
+    elements: String,
+    banding: Option<u32>,
+    fallback: String,
+    scope: engine::EditScope,
+    root: model::Id,
+    ids: Vec<Option<model::Id>>,
+    created: Vec<model::Id>,
+    /// How many nodes of the plan are created.
+    next: usize,
+}
+
 /// What the last import made, and when the bar started saying so.
 #[derive(Clone, Copy, Debug)]
 struct ImportNotice {
@@ -314,7 +337,24 @@ struct ImportNotice {
     since: Instant,
     /// How many nodes the project made, counted so the sentence agrees with the number.
     landed: text::Counted,
+    /// How many things the file stated and this build did not carry, when it stated any.
+    not_carried: Option<text::Counted>,
 }
+
+/// How many nodes one frame of an import creates.
+///
+/// A whole kitchen is thousands of nodes and each is a command, so a file of 7 MB takes seconds;
+/// the import therefore runs a batch a frame, and the status bar counts the parts while it does
+/// (K12). The batch is small enough that the window keeps drawing and large enough that the file
+/// lands in a few dozen frames.
+const IMPORT_BATCH: usize = 128;
+
+/// The node property a blocked file's `DrillMode` is kept under.
+///
+/// The program states `1` or `2` on a drilling and I1 could not prove what either means (mode 1 holds
+/// 16 and 18 mm depths, mode 2 holds 1 mm), so the number is stored as the file's own fact and read by
+/// nobody: a guess here would change what a shop drills (I4).
+const DRILLING_MODE_KEY: &str = "basis.drill_mode";
 
 /// What the last rebuild cost, and whether the pending one has announced itself yet.
 #[derive(Clone, Copy, Debug, Default)]
@@ -328,7 +368,7 @@ pub(crate) struct Rebuild {
 impl Rebuild {
     /// Whether the last rebuild overran [`SLOW_REBUILD`].
     pub(crate) fn slow(&self) -> bool {
-        self.last.is_some_and(|last| last >= SLOW_REBUILD)
+        self.last().is_some_and(|last| last >= SLOW_REBUILD)
     }
 
     /// Whether the status bar says «Перестроение…» while a rebuild is pending.
@@ -350,6 +390,11 @@ impl Rebuild {
             return true;
         }
         false
+    }
+
+    /// How long the last evaluation took, if this scene has been evaluated since it opened.
+    pub(crate) fn last(&self) -> Option<Duration> {
+        self.last
     }
 
     /// Records how long a rebuild took.
@@ -417,6 +462,22 @@ impl Target {
     }
 }
 
+/// What a planned board carries beyond its node: its box, its holes, its bands and the file's own
+/// banding material.
+struct PanelPlan<'a> {
+    size: model::PanelNominalSize,
+    thickness: Length,
+    outline: &'a model::PanelOutline,
+    holes: &'a [model::Contour],
+    /// The bands K3 glues to a rectangular board's ends by its own geometry.
+    bands: &'a [import::k3::Band],
+    /// The bands a file glues to a contour panel's own segments, each by the segment it names.
+    ring_bands: &'a [import::plan::RingBand],
+    /// The board's material as the file names it, which only a Basis document states.
+    material: Option<&'a import::plan::Material>,
+    banding: Option<u32>,
+}
+
 /// One open scene and everything derived from it.
 pub(crate) struct Document {
     pub(crate) session: Session,
@@ -440,6 +501,8 @@ pub(crate) struct Document {
     fit_notice: Option<FitNotice>,
     /// What the last import made, while the bar still owes the sentence.
     import_notice: Option<ImportNotice>,
+    /// The import in flight, if one is creating its nodes a batch a frame.
+    import_run: Option<ImportRun>,
     scene_revision: Revision,
     /// The editor's visibility revision the frame was built from. A hidden subtree changes the
     /// frame without touching the document revision, so the rebuild watches both (ADR 0065).
@@ -476,6 +539,12 @@ pub(crate) struct Document {
     osd: osd::Meter,
     /// The rectangle the tool card drew last frame, so a press on it is chrome and never a pick.
     tool_card_rect: Option<egui::Rect>,
+    /// Every authored drilling as the viewport draws it, rebuilt with the frame.
+    ///
+    /// A drilling draws no body (ADR 0272), so the overlay is the only thing that says where a bore
+    /// is: the shapes are the derivation's own answer and are built here, once per rebuild, because
+    /// painting them reads no document and a frame pays no derivation.
+    pub(crate) drilling_shapes: Vec<crate::drilling_paint::DrillingShape>,
     /// Where the two gap plates drew last frame, by side, for the frame that reads them.
     ///
     /// A plate is a number in the middle of the run it measures and takes no pointer (X66): the click
@@ -545,6 +614,10 @@ pub(crate) struct Document {
     pub(crate) measure_gizmo: MeasureGizmo,
     /// The by-points tool's snapped place; the points themselves live in the editor (U126).
     pub(crate) points_gizmo: PointsGizmo,
+    /// The drill's snapped place; the mouth, the axis and the bores live in the editor (K10).
+    pub(crate) drilling_gizmo: DrillingGizmo,
+    /// The drilling line copied by Alt+drag, until the release writes it (U132).
+    pub(crate) drill_copy: DrillCopy,
     /// The niche tool's overlay; the cell itself lives in the editor (ADR 0118).
     pub(crate) void_gizmo: VoidGizmo,
     /// The base node whose overlay holds a contour boolean's preview, while one is armed.
@@ -609,12 +682,17 @@ pub(crate) struct Document {
     /// How a snap reads a corner above the drawing plane: the workspace's mode, live here for the
     /// same reason the kinds are (U119).
     snap_mode: model::SnapMode,
+    /// The step and the turn the last frame's drag was handed, for a headless test to read (U156).
+    #[cfg(test)]
+    target_steps: (units::Length, Option<units::Degrees>),
     /// How far apart two corners of an imported model may be and still be one corner.
     ///
     /// The workshop's number, not the document's: the reader is handed it when a file is imported and
     /// the scene carries none of it, so two shops read one supplier's file by their own tolerance
     /// (W2, ADR 0264).
     weld: units::Length,
+    /// The workshop's map from a K3 banding material number to a catalogue band record (K11).
+    k3_banding: std::collections::BTreeMap<u32, model::ItemId>,
     /// Whether the kinds or the mode changed since the shell last wrote the workspace settings.
     snaps_changed: bool,
     /// This tab's assistant: the conversation, the backend that answers it and the turn in flight.
@@ -700,6 +778,9 @@ impl Document {
         if let Some(target) = target.as_mut() {
             target.upload(&scene)?;
         }
+        // The drillings the file already holds are drawn from the first frame, exactly as a rebuild
+        // draws them: a hole the document keeps must not wait for the first edit to appear (ADR 0272).
+        let drilling_shapes = crate::drilling_paint::shapes_of(&session, editor.flags());
 
         Ok(Self {
             scene_revision: session.project().revision(),
@@ -713,6 +794,7 @@ impl Document {
             rebuild: Rebuild::default(),
             osd: osd::Meter::default(),
             tool_card_rect: None,
+            drilling_shapes,
             distance_plates: [None; 2],
             dimensions: Vec::new(),
             pitch_dimension: None,
@@ -730,6 +812,7 @@ impl Document {
             scene_bounds,
             fit_notice: None,
             import_notice: None,
+            import_run: None,
             target,
             file: FileMenu::new(),
             extra,
@@ -745,6 +828,8 @@ impl Document {
             insert_gizmo: InsertGizmo::default(),
             measure_gizmo: MeasureGizmo::default(),
             points_gizmo: PointsGizmo::new(),
+            drilling_gizmo: DrillingGizmo::new(),
+            drill_copy: DrillCopy::new(),
             void_gizmo: VoidGizmo,
             boolean_preview: None,
             box_grips: BoxGrips::default(),
@@ -767,8 +852,16 @@ impl Document {
             display,
             snaps: settings.snaps.kinds(),
             snap_mode: settings.snaps.mode,
+            #[cfg(test)]
+            target_steps: (settings.snaps.move_step(), settings.snaps.turn_step()),
             snaps_changed: false,
             weld: settings.files.weld(),
+            k3_banding: settings
+                .files
+                .k3_banding
+                .iter()
+                .filter_map(|(number, text)| Some((*number, text.parse::<model::ItemId>().ok()?)))
+                .collect(),
             chat: Chat::new(),
         })
     }
@@ -806,7 +899,7 @@ impl Document {
     /// window builds — the first, a new tab, a scene opened from disk — is measured by the shop
     /// that opened it, and a scene written in another shop is measured by this one.
     pub(crate) fn use_standards(&mut self, standards: &model::Standards) {
-        self.session.set_profile(standards.profile);
+        self.session.set_profile(standards.profile.clone());
     }
 
     /// Writes the scene and marks the document as saved.
@@ -890,6 +983,46 @@ impl Document {
         Ok(created.len())
     }
 
+    /// What a Basis reader kept out of the tree, so a shop is told what the file carried and the
+    /// document did not take: the program's undo history and the bytes after the last stream.
+    fn log_basis(document: &import::basis::Document, path: &Path) {
+        if let Some(kind) = document.kind() {
+            log::info!("{}: a Basis {} document, version {}", path.display(), kind.extension(), document.version());
+        } else {
+            log::info!(
+                "{}: a Basis document of type {:?}, which this build imports by its content alone",
+                path.display(),
+                document.file_type()
+            );
+        }
+        for part in document.stripped() {
+            log::info!("{}: the file's {part} history is not document data and was left out", path.display());
+        }
+        if !document.tail().is_empty() {
+            log::info!("{}: {} bytes follow the last stream and are not framed", path.display(), document.tail().len());
+        }
+    }
+
+    /// The file's element list as one line per element: `name;length;width;thickness` in millimetres.
+    ///
+    /// The order is the file's own, a size the file does not state is an empty field, and the name is
+    /// the decoded CP1251 word the part goes by. Nothing is dropped: a banded edge, a bought hinge and
+    /// a shelf are all elements, and the list is what named the parts of the scene (K11).
+    fn element_list(elements: &[import::k3::Element]) -> String {
+        let mut text = String::new();
+        for element in elements {
+            let field = |index: usize| {
+                element
+                    .size
+                    .and_then(|size| size.get(index).copied())
+                    .map(|value| format!("{value}"))
+                    .unwrap_or_default()
+            };
+            text.push_str(&format!("{};{};{};{}\n", element.name, field(0), field(1), field(2)));
+        }
+        text
+    }
+
     /// Imports a K3-Mebel project into this scene, in one undo entry.
     ///
     /// The file's own reader answers what it proved — one welded body per prototype, one placement
@@ -902,65 +1035,231 @@ impl Document {
     ///
     /// A part the document's model cannot hold yet — the machining, the material, the UV — is not
     /// invented: the reader counts it and the shell says how many things it placed.
+    #[cfg(test)]
     pub(crate) fn import_project(&mut self, path: &Path) -> Result<usize, String> {
-        let bytes = std::fs::read(path).map_err(|error| format!("{}: {error}", path.display()))?;
-        if !import::k3::starts(&bytes) {
-            return Err(format!("{}: the file is not a K3 project", path.display()));
+        self.start_import(path)?;
+        let mut made = 0;
+        while self.import_running() {
+            made = self.import_step()?;
         }
-        let project = import::k3::read(&bytes).map_err(|error| error.to_string())?;
-        let plan = project.plan().map_err(|error| error.to_string())?;
-        // The file's own name is what a product it did not name is called in the tree.
+        Ok(made)
+    }
+
+    /// Whether an import is still creating its nodes.
+    pub(crate) fn import_running(&self) -> bool {
+        self.import_run.is_some()
+    }
+
+    /// How far the import in flight has got: the nodes made and the nodes the file asks for.
+    pub(crate) fn import_progress(&self) -> Option<(usize, usize)> {
+        self.import_run.as_ref().map(|run| (run.next, run.plan.nodes().len()))
+    }
+
+    /// Reads a K3 project and opens one edit scope for it, without creating a node yet.
+    ///
+    /// The reading and the conversion are the file's whole answer — what a document would hold — and
+    /// they happen here, once. The nodes themselves are created by [`Self::import_step`], a batch a
+    /// frame, so the shell can count them and the window keeps drawing. A file the reader refuses
+    /// leaves the scene and the undo history exactly as they were.
+    pub(crate) fn start_import(&mut self, path: &Path) -> Result<(), String> {
+        let bytes = std::fs::read(path).map_err(|error| format!("{}: {error}", path.display()))?;
+        self.start_import_bytes(path, bytes)
+    }
+
+    /// Starts an import from bytes the caller already has, which is what a test hands over.
+    ///
+    /// The path is only a name here: it is what the bar and the log say the objects came from, and
+    /// nothing is read from it.
+    pub(crate) fn start_import_bytes(&mut self, path: &Path, bytes: Vec<u8>) -> Result<(), String> {
+        if self.import_run.is_some() {
+            return Err("an import is already running".to_owned());
+        }
+        // Two containers a workshop's other programs write, read by two readers that answer the same
+        // plan: which container it is comes from its own magic, never from the name on disk.
+        let (plan, elements) = if import::k3::starts(&bytes) {
+            let project = import::k3::read(&bytes).map_err(|error| error.to_string())?;
+            let plan = project.plan().map_err(|error| error.to_string())?;
+            (plan, Self::element_list(project.elements()))
+        } else if import::basis::starts(&bytes) {
+            let document = import::basis::read(&bytes).map_err(|error| error.to_string())?;
+            Self::log_basis(&document, path);
+            (document.plan().map_err(|error| error.to_string())?, String::new())
+        } else {
+            return Err(format!("{}: the file is neither a K3 project nor a Basis document", path.display()));
+        };
         let fallback = path
             .file_stem()
             .map(|stem| stem.to_string_lossy().into_owned())
             .filter(|stem| !stem.trim().is_empty())
             .unwrap_or_else(|| "K3 project".to_owned());
         let root = self.editor.creation_target(self.session.project());
-        let scope = self.session.edit_scope();
-        let mut ids: Vec<Option<model::Id>> = vec![None; plan.nodes().len()];
-        let mut created = Vec::new();
-        for (index, node) in plan.nodes().iter().enumerate() {
-            let parent = node.parent.and_then(|parent| ids.get(parent).copied().flatten()).unwrap_or(root);
+        // The plan is the whole file's answer, decided before the first node is created, so the
+        // import is one planned edit: the document is copied once instead of once per command, and a
+        // step that refuses ends the import instead of leaving a quarter of a kitchen in the scene
+        // (K18).
+        let scope = self.session.planned_edit_scope();
+        let ids: Vec<Option<model::Id>> = vec![None; plan.nodes().len()];
+        self.import_run = Some(ImportRun {
+            path: path.to_path_buf(),
+            banding: plan.banding(),
+            plan,
+            elements,
+            fallback,
+            scope,
+            root,
+            ids,
+            created: Vec::new(),
+            next: 0,
+        });
+        Ok(())
+    }
+
+    /// Creates the next batch of the import in flight, and closes it when the plan is spent.
+    ///
+    /// Answers how many objects the whole import has made so far. A command the document refuses,
+    /// half way through a kitchen, takes the whole scope back — a quarter of a cabinet in the scene
+    /// would be worse than a sentence — and the job ends with the error.
+    pub(crate) fn import_step(&mut self) -> Result<usize, String> {
+        let Some(mut run) = self.import_run.take() else { return Ok(0) };
+        let scope = run.scope;
+        let root = run.root;
+        let banding = run.banding;
+        let fallback = run.fallback.clone();
+        let budget = run.next.saturating_add(IMPORT_BATCH).min(run.plan.nodes().len());
+        while run.next < budget {
+            let index = run.next;
+            let Some(node) = run.plan.nodes().get(index) else { break };
+            let parent = node.parent.and_then(|parent| run.ids.get(parent).copied().flatten()).unwrap_or(root);
             let name = node.name.clone().unwrap_or_else(|| match node.kind {
-                import::k3::PlannedKind::Product { .. } => fallback.clone(),
-                import::k3::PlannedKind::Component => format!("Group {}", index.saturating_add(1)),
+                // A file that states a body but no name for it is named by the file: a `.f3d` calls
+                // its solid «Вычитание тел1», which is the operation that built it and not a part
+                // (I5), and a root's own frame is the product's.
+                _ if node.parent.is_none() => fallback.clone(),
+                import::plan::PlannedKind::Product { .. } => fallback.clone(),
+                import::plan::PlannedKind::Component => format!("Group {}", index.saturating_add(1)),
                 _ => format!("Part {}", index.saturating_add(1)),
             });
-            let created_node = self.create_planned(scope, parent, name, node).and_then(|id| match (id, node) {
+            let created = self.create_planned(scope, parent, name, node, banding).and_then(|id| match (id, node) {
                 // A board's class is written by the command that creates its panel, so the file's
                 // own pair of writes is one create and not a create followed by a property.
-                (Some(id), import::k3::Planned { kind: import::k3::PlannedKind::Panel { .. }, .. }) => Ok(Some(id)),
-                (Some(id), import::k3::Planned { class: Some(class), .. }) => {
+                (Some(id), import::plan::Planned { kind: import::plan::PlannedKind::Panel { .. }, .. }) => Ok(Some(id)),
+                (Some(id), import::plan::Planned { class: Some(class), .. }) => {
                     self.import_class(scope, id, *class).map(|()| Some(id))
                 }
                 (id, _) => Ok(id),
             });
-            let id = match created_node {
+            let id = match created {
                 Ok(id) => id,
-                // A refusal half way through would leave a quarter of a cabinet in the scene, so the
-                // whole import is taken back and the person reads the one sentence that says why.
                 Err(error) => {
                     self.session.cancel_edit(scope);
                     return Err(error);
                 }
             };
-            if let Some(slot) = ids.get_mut(index) {
+            if let Some(slot) = run.ids.get_mut(index) {
                 *slot = id;
             }
             if let Some(id) = id {
-                created.push(id);
+                run.created.push(id);
             }
+            run.next = index.saturating_add(1);
         }
-        // The parts the document cannot hold are counted rather than invented, and the count goes to
-        // the log: the status bar owes one sentence and a shop can read the rest when it asks.
+        let finished = run.next >= run.plan.nodes().len();
+        let made = run.created.len();
+        if !finished {
+            self.import_run = Some(run);
+            return Ok(made);
+        }
+        self.import_run = Some(run);
+        self.finish_import()?;
+        Ok(made)
+    }
+
+    /// Closes an import whose nodes are all created: the file's element list, the edit scope, the
+    /// sentence the bar owes and the selection the person sees.
+    fn finish_import(&mut self) -> Result<(), String> {
+        let Some(run) = self.import_run.take() else { return Ok(()) };
+        let ImportRun { path, plan, scope, created, ids, elements, .. } = run;
+        let made = created.len();
+        // The file's own element list goes with the import: the scene keeps the names and sizes the
+        // product was built from, so a part traces back to the file that named it (K11).
+        if let Some(product) = ids.first().copied().flatten()
+            && !elements.is_empty()
+        {
+            let params = engine::NodePropertySet {
+                node: product,
+                key: model::K3_ELEMENTS.to_owned(),
+                value: model::PropertyValue::text(&elements),
+            };
+            let parsed = serde_json::to_value(params).map_err(|error| error.to_string())?;
+            self.session
+                .dispatch_in(scope, engine::node_cmds::NODE_PROPERTY_SET_ID, &parsed)
+                .map_err(|error| error.to_string())?;
+        }
+        self.log_import(&path, &plan);
+        // The scope closes with the whole import in it and the top of what it put in the scene is
+        // selected: a selected object is what the card, the gizmos and the next gesture act on, and
+        // the top is one node of a kitchen — the product — where every part of it is thousands.
+        //
+        // Selecting all of them is what the shell did until 2026-12-10, and a selection of seven
+        // thousand made every frame cost the whole document: the card, the gizmo, the ribbon and the
+        // tree each read the selection per member, so the window ran at one frame a second after a
+        // kitchen landed (measured: 745 ms against 5 ms with nothing selected, K18).
+        self.session.end_edit();
+        let top: Vec<model::Id> = plan
+            .nodes()
+            .iter()
+            .zip(ids.iter())
+            .filter(|(node, _)| node.parent.is_none())
+            .filter_map(|(_, id)| *id)
+            .collect();
+        self.editor.select_nodes(top);
+        self.refresh()?;
+        let not_carried = (plan.not_carried() > 0).then(|| {
+            Message::counted(
+                plan.not_carried(),
+                Message::StatusImportNotCarriedOne,
+                Message::StatusImportNotCarriedFew,
+                Message::StatusImportNotCarriedMany,
+            )
+        });
+        self.import_notice = Some(ImportNotice {
+            since: Instant::now(),
+            landed: Message::counted(
+                made,
+                Message::StatusImportedOne,
+                Message::StatusImportedFew,
+                Message::StatusImportedMany,
+            ),
+            not_carried,
+        });
+        Ok(())
+    }
+
+    /// Says what a finished import replaced instead of creating, one line per kind.
+    fn log_import(&self, path: &Path, plan: &import::plan::Plan) {
         let skipped = plan.skipped();
         if skipped.panels > 0 {
             log::info!(
-                "{}: {} boards became panels, with {} banded edges and {} bores left behind",
+                "{}: {} boards became panels, {} band strips named no edge and {} bores were left behind",
                 path.display(),
                 skipped.panels,
                 skipped.bands,
                 skipped.bores
+            );
+        }
+        // One sentence about the workshop map, so a shop that has not written its K3 numbers down
+        // reads why its boards arrive bare instead of finding seven warnings with the same cause.
+        if skipped.panels > 0 && plan.banding().is_none() {
+            log::info!(
+                "{}: the file states no banding material (or more than one) this build can name, so the boards' edges stay bare",
+                path.display()
+            );
+        }
+        if skipped.unnamed > 0 {
+            log::warn!(
+                "{}: {} boards kept the shell's own name: the element list states no part for them",
+                path.display(),
+                skipped.unnamed
             );
         }
         if skipped.boxed > 0 {
@@ -970,21 +1269,42 @@ impl Document {
                 skipped.boxed
             );
         }
-        // The scope closes with the whole import in it, and the objects it made are what the person
-        // is looking at: a selected object is what the card, the gizmos and the next gesture act on.
-        self.session.end_edit();
-        self.editor.select_nodes(created.clone());
-        self.refresh()?;
-        self.import_notice = Some(ImportNotice {
-            since: Instant::now(),
-            landed: Message::counted(
-                created.len(),
-                Message::StatusImportedOne,
-                Message::StatusImportedFew,
-                Message::StatusImportedMany,
-            ),
-        });
-        Ok(created.len())
+        if skipped.machining > 0 {
+            log::warn!(
+                "{}: {} machining records (grooves, milling passes) are not carried: a panel has no field for them yet",
+                path.display(),
+                skipped.machining
+            );
+        }
+        if skipped.milling > 0 {
+            log::warn!(
+                "{}: the file states {} milling records; a board becomes a panel with its outline and its holes, and a toolpath is not carried",
+                path.display(),
+                skipped.milling
+            );
+        }
+        if skipped.unconverted > 0 {
+            log::warn!(
+                "{}: {} panel containers were kept as containers: their blank did not state an outline this build reads",
+                path.display(),
+                skipped.unconverted
+            );
+        }
+        if skipped.solids > 0 {
+            log::info!(
+                "{}: {} parts are drawn from the solid their prototype states (a cylinder or a box) and not from a block of meshes",
+                path.display(),
+                skipped.solids
+            );
+        }
+        // What a reader could not make an object of, named kind by kind: a scene states a dozen
+        // kinds this build frames and a dozen it does not, and one number would not say which (I3).
+        for (kind, count) in plan.kinds() {
+            log::info!("{}: {count} × {kind} are not made into objects yet", path.display());
+        }
+        for refused in plan.refused() {
+            log::warn!("{}: the import made no object of {refused}", path.display());
+        }
     }
 
     /// Creates one planned node with the command its kind calls for.
@@ -993,9 +1313,10 @@ impl Document {
         scope: engine::EditScope,
         parent: model::Id,
         name: String,
-        node: &import::k3::Planned,
+        node: &import::plan::Planned,
+        banding: Option<u32>,
     ) -> Result<Option<model::Id>, String> {
-        use import::k3::PlannedKind;
+        use import::plan::PlannedKind;
         let outcome = match &node.kind {
             PlannedKind::Product { envelope } => {
                 let params = engine::ProductCreate {
@@ -1013,7 +1334,7 @@ impl Document {
                 let params = serde_json::to_value(params).map_err(|error| error.to_string())?;
                 self.session.dispatch_in(scope, engine::node_cmds::ASSEMBLY_CREATE_ID, &params)
             }
-            PlannedKind::Body { mesh, .. } => {
+            PlannedKind::Body { mesh, material, .. } => {
                 let params = engine::ObjectMeshCreate {
                     parent,
                     name,
@@ -1022,7 +1343,55 @@ impl Document {
                     placement: node.placement,
                 };
                 let params = serde_json::to_value(params).map_err(|error| error.to_string())?;
-                self.session.dispatch_in(scope, engine::OBJECT_MESH_CREATE_ID, &params)
+                let outcome = self
+                    .session
+                    .dispatch_in(scope, engine::OBJECT_MESH_CREATE_ID, &params)
+                    .map_err(|error| error.to_string())?;
+                // A part of a fitting wears the material the file states for it, matched by name:
+                // the reader hands over the file's own words and never a record (I3).
+                if let Some(id) = outcome.created_id()
+                    && let Some(material) = material.as_ref()
+                {
+                    self.import_material(scope, id, material)?;
+                }
+                Ok(outcome)
+            }
+            // A drilling line is the file's own statement: the frame it stands at, one bore and the
+            // line's length. It is not measured against the document being built — a hardware
+            // document holds no board at all and a board may land after the line — so the command is
+            // told that here, and the panels derive whatever the line crosses (I4).
+            PlannedKind::Drilling { spec, drill_mode } => {
+                let params = engine::DrillingCreate {
+                    parent,
+                    name,
+                    placement: node.placement,
+                    near: spec.near,
+                    far: spec.far,
+                    length: spec.length,
+                    drilled: spec.drilled,
+                    measure: false,
+                };
+                let params = serde_json::to_value(params).map_err(|error| error.to_string())?;
+                let outcome = self
+                    .session
+                    .dispatch_in(scope, engine::DRILLING_CREATE_ID, &params)
+                    .map_err(|error| error.to_string())?;
+                if let Some(id) = outcome.created_id()
+                    && let Some(mode) = drill_mode
+                {
+                    // The program's own `DrillMode` is kept as a typed property and never
+                    // interpreted: nothing in the corpus proves what 1 and 2 mean (I1).
+                    let request = engine::NodePropertySet {
+                        node: id,
+                        key: DRILLING_MODE_KEY.to_owned(),
+                        value: model::PropertyValue::Integer { value: *mode },
+                    };
+                    let request = serde_json::to_value(request).map_err(|error| error.to_string())?;
+                    self.session
+                        .dispatch_in(scope, engine::node_cmds::NODE_PROPERTY_SET_ID, &request)
+                        .map_err(|error| error.to_string())?;
+                }
+                Ok(outcome)
             }
             PlannedKind::Guide { from, to } => {
                 let Some((path_of_guide, placement)) = guide_path(*from, *to) else {
@@ -1032,41 +1401,105 @@ impl Document {
                 let params = serde_json::to_value(params).map_err(|error| error.to_string())?;
                 self.session.dispatch_in(scope, engine::OBJECT_PATH_CREATE_ID, &params)
             }
+            // A solid the file states as a history is one command: its profile, its holes and the
+            // steps it already froze, so a fitting arrives as the body the file drew rather than as
+            // a node per operation with a cutter spent on the way (I5).
+            PlannedKind::Constructive { profile, steps, material, .. } => {
+                let steps = steps
+                    .iter()
+                    .map(|step| engine::ConstructiveStep {
+                        op: step.op,
+                        tool: step.name.clone(),
+                        placement: step.placement,
+                        body: match &step.shape {
+                            import::plan::StepShape::Swept(swept) => engine::ConstructiveTool::Extrude {
+                                path: swept.path.clone(),
+                                holes: swept.holes.clone(),
+                                height: swept.height,
+                            },
+                            import::plan::StepShape::Mesh(mesh) => engine::ConstructiveTool::Mesh {
+                                positions: mesh.positions().to_vec(),
+                                faces: mesh.faces().to_vec(),
+                            },
+                        },
+                    })
+                    .collect();
+                let params = engine::ObjectConstructiveCreate {
+                    parent,
+                    name,
+                    placement: node.placement,
+                    path: profile.path.clone(),
+                    holes: profile.holes.clone(),
+                    height: profile.height,
+                    steps,
+                };
+                let params = serde_json::to_value(params).map_err(|error| error.to_string())?;
+                let outcome = self
+                    .session
+                    .dispatch_in(scope, engine::OBJECT_CONSTRUCTIVE_CREATE_ID, &params)
+                    .map_err(|error| error.to_string())?;
+                // The file's own words on the body's material, matched by name like a part's (I3).
+                if let Some(id) = outcome.created_id()
+                    && let Some(material) = material.as_ref()
+                {
+                    self.import_material(scope, id, material)?;
+                }
+                Ok(outcome)
+            }
             // A panel is one command and the holes it carries are its own machining, in the same
             // scope: a click on a file is still one undo entry.
-            PlannedKind::Panel { outline, size, thickness, holes } => {
-                return self.create_panel(scope, parent, name, node, *size, *thickness, outline, holes);
+            PlannedKind::Panel { outline, size, thickness, holes, bands, ring_bands, material } => {
+                let plan = PanelPlan {
+                    size: *size,
+                    thickness: *thickness,
+                    outline,
+                    holes,
+                    bands,
+                    ring_bands,
+                    material: material.as_ref(),
+                    banding,
+                };
+                return self.create_panel(scope, parent, name, node, plan);
             }
         };
         let outcome = outcome.map_err(|error| error.to_string())?;
         Ok(outcome.created_id())
     }
 
-    /// Creates one board as a panel, cut from the plain board of its own thickness, and drills the
-    /// holes that go through it.
+    /// Creates one board as a panel authored by the file's own thickness, and drills the holes that
+    /// go through it.
     ///
-    /// The material is the program's own plain board of that thickness (O36), because a panel's
-    /// thickness is its material's and no command can set it otherwise. A thickness the set does not
-    /// carry takes the nearest row and says so in the log, naming the number the file asked for: a
-    /// board is never assumed thicker than the file measured.
-    #[allow(clippy::too_many_arguments)]
+    /// The panel is created through the program's own plain board of that thickness (O36), because
+    /// `panel.create` names a record, and then `panel.thickness.set` writes the file's exact number
+    /// and clears that record in the same edit scope: a board imported from a shop's file is authored
+    /// by its thickness and names no catalogue material (D8). A thickness the set does not carry
+    /// still lands as the panel's own number, which is what the two commands are for.
     fn create_panel(
         &mut self,
         scope: engine::EditScope,
         parent: model::Id,
         name: String,
-        node: &import::k3::Planned,
-        size: model::PanelNominalSize,
-        thickness: Length,
-        outline: &model::PanelOutline,
-        holes: &[model::Contour],
+        node: &import::plan::Planned,
+        plan: PanelPlan<'_>,
     ) -> Result<Option<model::Id>, String> {
-        let Some(board) = self.board_for(thickness, &name) else {
+        let PanelPlan { size, thickness, outline, holes, bands, ring_bands, material, banding } = plan;
+        // A Basis document names its board, so a catalogue row of that name is the record the panel
+        // is built from when it states the same thickness; K3 states none, and there the door is the
+        // plain board of the file's thickness (O36, D8).
+        let named = material.and_then(|material| self.board_by_name(material));
+        let mut board = named.clone();
+        if named.as_ref().is_none_or(|board| board.thickness != thickness) {
+            board = board.or_else(|| self.board_for(thickness));
+        }
+        let Some(board) = board else {
             return Err(format!("{name}: the program carries no plain board to cut it from"));
         };
+        // The file's own thickness wins over the record's: a board is cut to the number the shop's
+        // file measured, and the record names the material rather than the number.
+        let written = board.thickness != thickness;
         let params = engine::PanelCreate {
             parent,
-            name,
+            name: name.clone(),
             nominal_size: size,
             material: board.id,
             placement: node.placement,
@@ -1081,6 +1514,25 @@ impl Document {
             .dispatch_in(scope, engine::panel_cmds::CREATE_ID, &params)
             .map_err(|error| error.to_string())?;
         let Some(panel) = outcome.created_id() else { return Ok(None) };
+        // The file states the board's thickness, not a catalogue record: the panel is authored by
+        // that number and names no material (D8). One command writes it and drops the record the
+        // create had to name, still inside the import's one edit scope.
+        let words = material.map(|material| material.name().to_owned()).unwrap_or_default();
+        let request = engine::PanelThicknessSet { panel, thickness, name: if written { words } else { String::new() } };
+        let request = serde_json::to_value(request).map_err(|error| error.to_string())?;
+        let takes = engine::CommandRegistry::new()
+            .get(engine::panel_cmds::THICKNESS_SET_ID)
+            .is_some_and(|spec| spec.enabled(&self.session, &request));
+        if takes {
+            self.session
+                .dispatch_in(scope, engine::panel_cmds::THICKNESS_SET_ID, &request)
+                .map_err(|error| error.to_string())?;
+        } else if written {
+            log::warn!(
+                "{name}: the file states a {} mm board that no panel may have, so the panel keeps the catalogue board's number",
+                thickness.millimetres_f64()
+            );
+        }
         for hole in holes {
             let params = engine::PanelMachiningAdd {
                 panel,
@@ -1095,23 +1547,194 @@ impl Document {
                 .dispatch_in(scope, engine::panel_cmds::MACHINING_ADD_ID, &params)
                 .map_err(|error| error.to_string())?;
         }
+        // The bands the file glued to the board, each on the end its own strip lay against (K11).
+        // They are written with their thickness outside the panel's size, because the panel is the
+        // blank the file draws and the band is what brings it to the part's finished size.
+        for band in bands {
+            let Some(material) = self.band_record(banding, thickness, &name) else { continue };
+            let params = engine::PanelEdgeBandingSet { panel, edge: band.edge.id(), material, included_in_size: false };
+            let params = serde_json::to_value(params).map_err(|error| error.to_string())?;
+            // A class that admits no edge banding keeps its edge bare with a sentence: the board is
+            // the file's, and its own class is what refuses the band, so the import does not die for
+            // it and no other board loses its bands (K11). The import is one planned edit (K18), and
+            // a refused step ends it, so the band is asked whether it will be taken *before* it is
+            // written — the command's own `enabled`, not a copy of its rule.
+            let takes = engine::CommandRegistry::new()
+                .get(engine::panel_cmds::EDGE_BANDING_SET_ID)
+                .is_some_and(|spec| spec.enabled(&self.session, &params));
+            if !takes {
+                log::warn!("{name}: the board takes no edge banding here, so its edge stays bare");
+                continue;
+            }
+            self.session
+                .dispatch_in(scope, engine::panel_cmds::EDGE_BANDING_SET_ID, &params)
+                .map_err(|error| error.to_string())?;
+        }
+        // A contour panel's bands sit on the ring's own segments, each on the one the file's `Elem`
+        // named, and the reader mapped that index through the ring for them (I3).
+        for band in ring_bands {
+            let Some(seat) = u32::try_from(band.segment).ok().and_then(|index| index.checked_add(1)) else {
+                continue;
+            };
+            let Some(segment) = model::ContourSegmentId::new(seat) else {
+                log::warn!("{name}: a band names contour segment {}", band.segment);
+                continue;
+            };
+            let Some(material) = self.band_named(band, thickness, &name) else { continue };
+            let params = engine::PanelRingBandingSet { panel, segment, material, included_in_size: false };
+            let params = serde_json::to_value(params).map_err(|error| error.to_string())?;
+            let takes = engine::CommandRegistry::new()
+                .get(engine::panel_cmds::RING_BANDING_SET_ID)
+                .is_some_and(|spec| spec.enabled(&self.session, &params));
+            if !takes {
+                log::warn!("{name}: the board takes no band on that segment, so its edge stays bare");
+                continue;
+            }
+            self.session
+                .dispatch_in(scope, engine::panel_cmds::RING_BANDING_SET_ID, &params)
+                .map_err(|error| error.to_string())?;
+        }
+        // The panel wears the file's material on its surfaces as well as in its words, so a scene
+        // imported from Basis draws the board it was built from.
+        if let Some(material) = material
+            && let Some(found) = self.material_ref(material)
+        {
+            self.set_node_material(scope, panel, found)?;
+        }
         Ok(Some(panel))
     }
 
-    /// The plain board a panel of `thickness` is cut from: the exact row, or the nearest one with a
-    /// sentence in the log naming the number the file asked for.
-    fn board_for(&self, thickness: Length, name: &str) -> Option<catalog::BoardView> {
-        let catalogue = self.session.catalogue();
-        if let Some(board) = catalogue.plain_board(thickness) {
-            return Some(board);
+    /// The catalogue band a Basis band wears: the record of its own name, or the narrowest one wide
+    /// enough for the board it covers (the same rule K3's own bands fall back to, K11).
+    fn band_named(&self, band: &import::plan::RingBand, thickness: Length, name: &str) -> Option<model::ItemId> {
+        let records: Vec<catalog::BandingView> = self.session.catalogue().bandings().collect();
+        if let Some(found) = records.iter().find(|record| record.name.trim() == band.material.name()) {
+            return Some(found.id);
         }
-        let nearest = catalogue.nearest_plain_board(thickness)?;
-        log::warn!(
-            "{name}: the file states a {} mm board, the program carries no row of that thickness, and the panel takes {} mm",
-            thickness.millimetres_f64(),
-            nearest.thickness.millimetres_f64()
-        );
-        Some(nearest)
+        let width = if band.width > Length::ZERO { band.width } else { thickness };
+        let fallback = records.iter().filter(|record| record.width >= width).min_by_key(|record| record.width);
+        match fallback {
+            Some(found) => {
+                log::info!(
+                    "{name}: the catalogue carries no band named {}, so the {} mm band {} covers its edge",
+                    band.material.name(),
+                    found.width.millimetres_f64(),
+                    found.name
+                );
+                Some(found.id)
+            }
+            None => {
+                log::warn!(
+                    "{name}: the catalogue carries no band wide enough for a {} mm board, so its edge stays bare",
+                    thickness.millimetres_f64()
+                );
+                None
+            }
+        }
+    }
+
+    /// The catalogue board a file's material names, when the directory carries one of that name.
+    fn board_by_name(&self, material: &import::plan::Material) -> Option<catalog::BoardView> {
+        let wanted = material.name();
+        self.session.catalogue().boards().find(|board| board.name.trim() == wanted)
+    }
+
+    /// The render material a file's own words name, if the workshop's library carries one.
+    ///
+    /// The record of the directory answers first — a board states the material it is made of — and
+    /// the library's own names answer after it, because a part of a fitting names a finish and not a
+    /// catalogue row. A name neither holds is a part drawn in the placeholder tone, and the import
+    /// says how many did so rather than inventing a colour (§4.9).
+    fn material_ref(&self, material: &import::plan::Material) -> Option<model::MaterialRef> {
+        let wanted = material.name();
+        if let Some(board) = self.board_by_name(material)
+            && let Some(found) = self.session.catalogue().material(board.id)
+        {
+            return Some(found);
+        }
+        let library = self.session.materials();
+        library
+            .records()
+            .find(|record| record.name().trim() == wanted)
+            .and_then(|record| model::MaterialRef::new(record.id().get()))
+    }
+
+    /// Gives one imported node the render material the file's words name.
+    fn import_material(
+        &mut self,
+        scope: engine::EditScope,
+        node: model::Id,
+        material: &import::plan::Material,
+    ) -> Result<(), String> {
+        match self.material_ref(material) {
+            Some(found) => self.set_node_material(scope, node, found),
+            None => {
+                log::info!(
+                    "the file names the material {} and neither the directory nor the library carries it, so the part keeps the placeholder tone",
+                    material.name()
+                );
+                Ok(())
+            }
+        }
+    }
+
+    /// Writes one node's render material inside an open edit scope.
+    fn set_node_material(
+        &mut self,
+        scope: engine::EditScope,
+        node: model::Id,
+        material: model::MaterialRef,
+    ) -> Result<(), String> {
+        let params = engine::NodeMaterialSet { node, material: Some(material) };
+        let params = serde_json::to_value(params).map_err(|error| error.to_string())?;
+        self.session
+            .dispatch_in(scope, engine::node_cmds::NODE_MATERIAL_SET_ID, &params)
+            .map(|_| ())
+            .map_err(|error| error.to_string())
+    }
+
+    /// The catalogue band an imported edge wears, or a sentence why it wears none.
+    ///
+    /// The file states its own material numbers, and the workshop's map is where the two are meant to
+    /// be written down; that table is not built yet (K11), so until it is a band is picked by the
+    /// board it covers: the narrowest catalogue record whose width is at least the panel's thickness,
+    /// which is the rule a shop uses when it trims a stock band to the end. A map entry, when a
+    /// workshop has written one, always wins. A board no record is wide enough for stays bare with a
+    /// sentence naming its thickness.
+    fn band_record(&self, number: Option<u32>, thickness: Length, name: &str) -> Option<model::ItemId> {
+        if let Some(item) = number.and_then(|number| self.k3_banding.get(&number)) {
+            return Some(*item);
+        }
+        let band =
+            self.session.catalogue().bandings().filter(|band| band.width >= thickness).min_by_key(|band| band.width);
+        match band {
+            Some(band) => {
+                log::info!(
+                    "{name}: the file's banding material {} is not in the workshop's K3 map, so the {} mm band {} covers its edge",
+                    number.map_or_else(|| "unknown".to_owned(), |number| number.to_string()),
+                    band.width.millimetres_f64(),
+                    band.name
+                );
+                Some(band.id)
+            }
+            None => {
+                log::warn!(
+                    "{name}: the catalogue carries no band wide enough for a {} mm board, so its edge stays bare",
+                    thickness.millimetres_f64()
+                );
+                None
+            }
+        }
+    }
+
+    /// The plain board a panel of `thickness` is created through: the exact row, or the nearest one.
+    ///
+    /// The record is only the door `panel.create` needs; the board the import lands names no
+    /// material and carries the file's own number (D8), so a thickness no row carries is a starting
+    /// point and not a substitution, and nothing is lost to report.
+    fn board_for(&self, thickness: Length) -> Option<catalog::BoardView> {
+        let catalogue = self.session.catalogue();
+        catalogue.plain_board(thickness).or_else(|| catalogue.nearest_plain_board(thickness))
     }
 
     /// Stores the class the file states about a node it just created.
@@ -1213,8 +1836,8 @@ impl Document {
     /// The tree writes the session's hidden and locked flags directly, so the frame it just changed
     /// is rebuilt here instead of waiting a frame: `refresh` returns at once when neither the
     /// document nor the visible set moved.
-    pub(crate) fn show_scene_tree(&mut self, ui: &mut egui::Ui) {
-        self.editor.show_scene_tree(ui, &mut self.session);
+    pub(crate) fn show_scene_tree(&mut self, ui: &mut egui::Ui, orientation: Orientation) {
+        self.editor.show_scene_tree(ui, &mut self.session, orientation);
         if let Err(error) = self.refresh() {
             self.last_error = Some(error);
         }
@@ -1223,10 +1846,19 @@ impl Document {
     /// Draws the inspector's body: the armed tool's parameters first, then the selection's card.
     ///
     /// The tool section draws the same rows the card at the pointer draws, from the same draft, and
-    /// the numbers it commits take the same path as the card's (ADR 0119).
+    /// the numbers it commits take the same path as the card's (ADR 0119). A carried piece has no
+    /// rows there (ADR 0278), so the card under them is read with the placement the drag would write:
+    /// the piece's coordinates and angles follow the hand, not the document the carry leaves alone
+    /// (U137).
     pub(crate) fn show_card(&mut self, ui: &mut egui::Ui) {
         let mut tool = self.tool_view(ui::language(ui.ctx()));
-        let reported = self.editor.show_card(ui, &mut self.session, tool.as_mut());
+        // A drag previews and writes nothing, so the card is handed the placement the release would
+        // dispatch — from whichever gizmo is in flight (U137, ADR 0278).
+        let live = self.editor.selected_node().and_then(|node| {
+            let at = self.translate_gizmo.live_placement(node).or_else(|| self.rotate_gizmo.live_placement(node))?;
+            Some((node, at))
+        });
+        let reported = self.editor.show_card(ui, &mut self.session, tool.as_mut(), live);
         self.apply_tool_outcome(ui.ctx(), reported);
     }
 
@@ -1242,6 +1874,11 @@ impl Document {
     /// once per frame after the tree and the viewport have drawn (U113).
     pub(crate) fn take_mode_request(&mut self) -> Option<TransformMode> {
         self.editor.take_mode_request()
+    }
+
+    /// Takes the axes frame a node menu asked for, for the shell to write (U152).
+    pub(crate) fn take_orientation_request(&mut self) -> Option<Orientation> {
+        self.editor.take_orientation_request()
     }
 
     /// The rectangle of the armed tool's card, which the shell hands to `Chrome`.
@@ -1555,6 +2192,11 @@ impl Document {
         self.import_notice.map(|notice| notice.landed)
     }
 
+    /// What the last import stated and did not carry, when it stated anything.
+    pub(crate) fn import_not_carried(&self) -> Option<text::Counted> {
+        self.import_notice.and_then(|notice| notice.not_carried)
+    }
+
     /// The world bounds of the latest evaluation, for a test that checks what a fit framed.
     #[cfg(test)]
     pub(crate) fn scene_bounds(&self) -> Bounds {
@@ -1768,6 +2410,10 @@ impl Document {
         self.display.apply(&mut scene);
         scene.camera = crate::scene_build::scene_camera(self.session.project(), self.layout.active_camera());
         self.scene = scene;
+        // The drillings are not a body and the frame carries none of them, so their picture is built
+        // here with everything else a rebuild derives: a bore's cylinder is the answer the panels'
+        // own holes are derived from (ADR 0272).
+        self.drilling_shapes = crate::drilling_paint::shapes_of(&self.session, self.editor.flags());
         self.scene_revision = revision;
         self.scene_visibility = visibility;
         self.scene_preview = preview;
@@ -1969,6 +2615,32 @@ impl Document {
     pub(crate) fn commit_points(&mut self, lang: Lang) -> Result<(), String> {
         self.editor.commit_points(&mut self.session, lang)?;
         self.points_gizmo.reset();
+        self.highlighted.clear();
+        self.highlighted_base = None;
+        self.refresh()
+    }
+
+    /// Leaves the drill and throws its two points and its bores away.
+    ///
+    /// The draft never reached the document, so Escape costs no undo entry and leaves no node and no
+    /// revision behind (K10, ADR 0272).
+    pub(crate) fn cancel_drilling(&mut self) {
+        self.editor.cancel_drilling();
+        self.drilling_gizmo.reset();
+    }
+
+    /// Commits the two clicks as one segment and ends the tool.
+    ///
+    /// One `drilling.create` carries the mouth, the axis and both bores, so the click pair is one undo
+    /// entry; a refusal — an axis in the air, a bore deeper than the material — keeps the mouth and the
+    /// card's numbers and re-opens the axis, so the maker's next click names the direction again
+    /// instead of finding a finished draft no click can change (K10).
+    pub(crate) fn commit_drilling(&mut self, lang: Lang) -> Result<(), String> {
+        if let Err(error) = self.editor.commit_drilling(&mut self.session, lang) {
+            self.editor.drilling_reopen();
+            return Err(error);
+        }
+        self.drilling_gizmo.reset();
         self.highlighted.clear();
         self.highlighted_base = None;
         self.refresh()
@@ -2255,13 +2927,21 @@ impl Document {
         hit
     }
 
+    /// The node an overlay glyph under `pointer` names: a camera, a light or a drilling's line.
+    ///
+    /// The three have no body to ray-pick, so their picture is the target: a glyph within its own
+    /// radius and a drilling's line within the polyline's, whichever is nearer the hand (U131).
+    fn pick_overlay(&self, rect: egui::Rect, pointer: egui::Pos2, previewed: &[(Id, Placement)]) -> Option<Id> {
+        scene_gizmo::pick(self.scene.camera, rect, self.session.project(), pointer, previewed, self.editor.flags())
+            .or_else(|| crate::drilling_paint::pick(&self.drilling_shapes, self.scene.camera, rect, pointer))
+    }
+
     /// Whether `pointer` rests on empty space: no scene glyph, no shape and no product envelope.
     ///
     /// A rubber band starts only there, and the two picks it asks are the expensive ones, so this
     /// is the one question the press pays for and the block measures.
     fn over_empty_space(&mut self, rect: egui::Rect, pointer: egui::Pos2, previewed: &[(Id, Placement)]) -> bool {
-        let glyph =
-            scene_gizmo::pick(self.scene.camera, rect, self.session.project(), pointer, previewed, self.editor.flags());
+        let glyph = self.pick_overlay(rect, pointer, previewed);
         glyph.is_none() && self.pick_surface(rect, pointer).is_none()
     }
 
@@ -3255,16 +3935,16 @@ impl Document {
     }
 
     /// Measures the moving box and the two surfaces along the drag axis, once per drag.
-    fn measure_move(&self, node: Id, axis: gizmo_math::Axis) -> Option<MoveDistances> {
-        measure_move(self.session.project(), node, axis, Some(self.session.contact()))
+    fn measure_move(&self, node: Id, axis: gizmo_math::Axis, frame: gizmo_math::AxisFrame) -> Option<MoveDistances> {
+        measure_move(self.session.project(), node, axis, frame, Some(self.session.contact()))
     }
 
     /// Draws the exact-distance fields of the translate drag and reads their numbers.
     ///
-    /// One measurement, two layouts: a held handle keeps the card beside the pointer (ADR 0119) and a
-    /// carried piece dimensions its gaps in the scene, one field in the middle of each arrow
-    /// (N26, ADR 0161). Both read the same [`Distances`], so the inspector and the scene cannot show
-    /// two numbers for one face.
+    /// One measurement, one layout: the field sits in the middle of the arrow that measures its gap,
+    /// carried or held (ADR 0161, ADR 0242). The inspector draws no second copy of these two numbers
+    /// (ADR 0278): while a drag runs, the placement card shows the piece's live coordinates, which
+    /// is what a hand moving a piece wants to read, and the gaps stay where they are measured (U137).
     fn show_move_distances(&mut self, ui: &mut egui::Ui, rect: egui::Rect, opacity: u32) {
         let (Some(axis), Some(node)) = (self.translate_gizmo.axis(), self.translate_gizmo.anchor()) else {
             self.clear_move_distances(ui.ctx());
@@ -3274,17 +3954,27 @@ impl Document {
             self.clear_move_distances(ui.ctx());
             return;
         }
+        // The drag's own frame, which is the piece's when the window asks for its axes (U152): the
+        // fields measure the gap the hand travels and the capture's line lies in that frame's plane.
+        let Some(frame) = self.translate_gizmo.axis_frame() else {
+            self.clear_move_distances(ui.ctx());
+            return;
+        };
         // The carry's own hand is read before the measurement is borrowed: the card hangs from it.
         let hand = self.carry_hand();
-        if self.move_distances.as_ref().is_none_or(|measured| measured.node != node || measured.axis != axis) {
+        if self
+            .move_distances
+            .as_ref()
+            .is_none_or(|measured| measured.node != node || measured.axis != axis || measured.frame != frame)
+        {
             self.distance_fields.dismiss(ui.ctx());
-            self.move_distances = self.measure_move(node, axis);
+            self.move_distances = self.measure_move(node, axis, frame);
         }
         let Some(measure) = self.move_distances.as_mut() else {
             self.tool_card_rect = None;
             return;
         };
-        let direction = axis.direction();
+        let direction = frame.axis(axis);
         let delta = self.translate_gizmo.drag_delta().dot(direction);
         let low = measure.start_low + delta;
         let high = low + measure.extent;
@@ -3324,8 +4014,9 @@ impl Document {
                 continue;
             };
             // An axis that points at the eye has no run on screen: the arrow would be a dot, so the
-            // scene draws neither the gap nor its field and the inspector keeps the two numbers
-            // (N26). The probe answered both faces of one box, so both sides take this answer.
+            // scene draws neither the gap nor its field (N26) and the piece's own placement is the
+            // number left — the card in the inspector follows the hand (U137). The probe answered
+            // both faces of one box, so both sides take this answer.
             if gizmo_math::travel_frame(self.scene.camera, rect, face, axis).is_none() {
                 continue;
             }
@@ -3484,6 +4175,11 @@ impl Document {
             // alone, and a refused click leaves its sentence under the row (U126, ADR 0239).
             return Some(Self::points_view(draft, lang));
         }
+        if let Some(draft) = self.editor.drilling() {
+            // The drill's card is its two bores: the chips say whether each one is wanted and how far
+            // it travels, and the numbers are the ones the second click stores (K10, ADR 0272).
+            return Some(draft.view(Message::ToolDrill, lang));
+        }
         if let Some(arm) = self.editor.insert_arm() {
             // The insertion's card is the record it places: chosen once, the click places it, and the
             // arm keeps it for the next one (O14). A record whose box the directory never measured is
@@ -3591,6 +4287,7 @@ impl Document {
             .and_then(|class| ui::FILL_CLASSES.iter().position(|other| *other == class))
             .map_or(0, |index| index + 1);
         ui::ToolChoice {
+            label: None,
             options: vec![Message::PanelPointsFromPlane, Message::ToolPost, Message::ToolShelf, Message::ToolWall],
             chosen,
         }
@@ -3605,15 +4302,20 @@ impl Document {
     ///
     /// The same rows the card draws, built from the same draft: a box's height, a pull's height, or
     /// the two gaps of a niche. Two surfaces read one draft, so they cannot show two numbers for one
-    /// face. A move's two gaps are the third instance: a carried piece draws its fields in the scene
-    /// (N26) and the inspector is where the same rows keep the words and the refusal, because the
-    /// plates there are one number in the middle of an arrow and cannot say which gap they measure.
+    /// face. A move's two gaps are deliberately absent: its numbers stand on the arrows that measure
+    /// them, one field in the middle of each run (ADR 0161, ADR 0278), so the inspector mirrors a
+    /// tool that types a number and not a hand carrying a piece — while a piece is in hand the
+    /// inspector shows the piece's own placement, live (U137).
     pub(crate) fn tool_view(&self, lang: ui::Lang) -> Option<ToolView> {
         if let Some(height) = self.height_view() {
             return Some(height);
         }
         if let Some(draft) = self.editor.points() {
             return Some(Self::points_view(draft, lang));
+        }
+        if let Some(draft) = self.editor.drilling() {
+            // The same rows the card at the pointer draws, from the same draft (ADR 0119).
+            return Some(draft.view(Message::ToolDrill, lang));
         }
         if let Some(arm) = self.editor.insert_arm() {
             // The record in hand is the card's own question: the catalogue is the list, and the
@@ -3654,16 +4356,42 @@ impl Document {
                 note: None,
             });
         }
-        let measured = self.move_distances.as_ref()?;
-        Some(ToolView {
-            title: None,
-            choices: Vec::new(),
-            records: None,
-            rows: measured.distances.rows(),
-            toggle: None,
-            commit: ui::ToolCommit::Gesture,
-            note: None,
-        })
+        None
+    }
+
+    /// The phantom's own keys: `R` turns the line round and the arrows step its mouth along the
+    /// face's two edges, one millimetre or thirty-two with Shift held (U132).
+    ///
+    /// A free segment has no plane, so it takes none of them: its axis is the second click's.
+    fn drill_phantom_keys(&mut self, ui: &egui::Ui) {
+        let Some(draft) = self.editor.drilling_mut() else {
+            return;
+        };
+        if draft.plane().is_none() {
+            return;
+        }
+        let (flip, steps, large) = ui.input(|input| {
+            (
+                input.key_pressed(egui::Key::R),
+                [
+                    input.key_pressed(egui::Key::ArrowRight),
+                    input.key_pressed(egui::Key::ArrowLeft),
+                    input.key_pressed(egui::Key::ArrowUp),
+                    input.key_pressed(egui::Key::ArrowDown),
+                ],
+                input.modifiers.shift,
+            )
+        });
+        let step = if large { ui::EDGE_STEP_LARGE } else { ui::EDGE_STEP };
+        let mut moved = flip && draft.flip();
+        let [right, left, up, down] = steps;
+        moved |= right && draft.step(0, step);
+        moved |= left && draft.step(0, Length::from_micrometres(step.micrometres().saturating_neg()));
+        moved |= up && draft.step(1, step);
+        moved |= down && draft.step(1, Length::from_micrometres(step.micrometres().saturating_neg()));
+        if moved {
+            ui.ctx().request_repaint();
+        }
     }
 
     /// Takes what a tool's fields committed into the document's armed state.
@@ -3691,6 +4419,15 @@ impl Document {
             self.editor.set_points_class(Self::points_class(pick));
             ctx.request_repaint();
         }
+        // The drill's chip rows are its two bores, in the order the card draws them — the main one
+        // first — and the option is the state the maker chose (K10, U131).
+        if let Some(pick) = reported.pick
+            && let Some(draft) = self.editor.drilling_mut()
+            && let Some(kind) = ui::BoreKind::from_index(pick.option)
+            && draft.set_kind_by_row(pick.row, kind)
+        {
+            ctx.request_repaint();
+        }
         // The contour edit's one method is a switch, not a number: its press flips the motion the
         // next drag takes and writes nothing (U115).
         if reported.toggle && self.editor.contour_edit().is_some() {
@@ -3711,6 +4448,59 @@ impl Document {
                     .as_ref()
                     .map_or((None, None), |measured| (measured.pinned_start(), measured.pinned_gap()));
                 self.fill_gizmo.plan_row(model::free_axis(arm.fill), start, gap, count, self.fill_gizmo.auto());
+                ctx.request_repaint();
+                continue;
+            }
+            // The line's own length is a number of the card too: it is how long the segment a maker
+            // sees is, and it is born as long as the main bore is deep (U131).
+            if edit.param == ToolParam::LineLength
+                && let Some(draft) = self.editor.drilling_mut()
+            {
+                let Some(next) = Length::from_millimetres(edit.value.round() as i64) else {
+                    continue;
+                };
+                if let Err(error) = draft.set_length(next) {
+                    self.last_error = Some(error.message().text(ui::language(ctx)).to_owned());
+                }
+                ctx.request_repaint();
+                continue;
+            }
+            // Where the phantom's mouth stands on the face is a number of the card too: a typed
+            // offset moves the mouth by the difference, so the hand and the field name one place
+            // (U132).
+            if matches!(edit.param, ToolParam::FirstOffset | ToolParam::SecondOffset)
+                && let Some(draft) = self.editor.drilling_mut()
+            {
+                let Some(next) = Length::from_millimetres(edit.value.round() as i64) else {
+                    continue;
+                };
+                let axis = usize::from(edit.param == ToolParam::SecondOffset);
+                draft.set_offset(axis, next);
+                ctx.request_repaint();
+                continue;
+            }
+            // The drill's numbers are its two bores: a diameter and, for a blind bore, its depth.
+            // A number the document cannot hold is a sentence and not a stored field (K10).
+            if matches!(
+                edit.param,
+                ToolParam::NearDiameter | ToolParam::NearDepth | ToolParam::FarDiameter | ToolParam::FarDepth
+            ) && let Some(draft) = self.editor.drilling_mut()
+            {
+                let Some(next) = Length::from_millimetres(edit.value.round() as i64) else {
+                    continue;
+                };
+                let diameter = matches!(edit.param, ToolParam::NearDiameter | ToolParam::FarDiameter);
+                let bore = match edit.param {
+                    ToolParam::NearDiameter | ToolParam::NearDepth => draft.near_mut(),
+                    _ => draft.far_mut(),
+                };
+                let stored = if diameter { bore.set_diameter(next) } else { bore.set_depth(next) };
+                if let Err(error) = stored {
+                    self.last_error = Some(error.message().text(ui::language(ctx)).to_owned());
+                }
+                // The main bore's depth is the phantom's line when it is blind, so a typed number
+                // moves the line the maker sees with it (U132).
+                draft.refresh_axis();
                 ctx.request_repaint();
                 continue;
             }
@@ -3745,24 +4535,18 @@ impl Document {
         {
             self.last_error = Some(error);
         }
-        // A gap belongs to whichever gesture measured it: the niche's void, or the move's own drag,
-        // whose rows the inspector draws while a piece is in hand or on a handle (N26). The two
-        // fields are told apart at the borrow, so one number still has one refusal and one pin.
+        // A gap belongs to whichever gesture measured it: the niche's void. The move's own gaps are
+        // dimensioned in the scene and never mirrored, so the two fields here are the fill's, and
+        // one number still has one refusal and one pin (ADR 0278).
         let gaps = reported.edits.iter().any(|edit| matches!(edit.param, ToolParam::LowGap | ToolParam::HighGap))
             || reported.lock.is_some()
             || reported.centre.is_some();
-        if gaps {
-            let measured = match self.distances.as_mut() {
-                Some(distances) => Some(distances),
-                None => self.move_distances.as_mut().map(|measure| &mut measure.distances),
-            };
-            if let Some(distances) = measured {
-                if self.distance_fields.apply(distances, &reported) {
-                    ctx.request_repaint();
-                }
-                if let Some(message) = self.distance_fields.error() {
-                    self.last_error = Some(message.text(ui::language(ctx)).to_owned());
-                }
+        if gaps && let Some(distances) = self.distances.as_mut() {
+            if self.distance_fields.apply(distances, &reported) {
+                ctx.request_repaint();
+            }
+            if let Some(message) = self.distance_fields.error() {
+                self.last_error = Some(message.text(ui::language(ctx)).to_owned());
             }
         }
         match reported.action {
@@ -3875,15 +4659,22 @@ impl Document {
     /// under the strip (U51). The side panels float over that rectangle without narrowing it, so a
     /// fit is unchanged by folding or hiding one (U72).
     pub(crate) fn frame_all(&mut self) {
-        let fit = match home_camera(self.scene_bounds) {
+        self.frame_bounds(self.scene_bounds);
+    }
+
+    /// Fits the active view to `bounds` — the whole scene for *Frame all*, one node for a caller that
+    /// holds its box.
+    ///
+    /// The view rectangle already starts below the ribbon band and the panels never narrow it, so the
+    /// fit needs no further narrowing: what is framed lands below the strip (U72).
+    pub(crate) fn frame_bounds(&mut self, bounds: Bounds) {
+        let fit = match home_camera(bounds) {
             Ok(fit) => fit,
             Err(error) => {
                 self.last_error = Some(error);
                 return;
             }
         };
-        // The view rectangle already starts below the ribbon band and the panels never narrow it,
-        // so the fit needs no further narrowing: the whole scene lands below the strip (U72).
         self.layout.active_leaf_mut().frame(fit);
         self.scene.camera = crate::scene_build::scene_camera(self.session.project(), self.layout.active_camera());
     }
@@ -3975,7 +4766,7 @@ impl Document {
         &mut self,
         ui: &mut egui::Ui,
         shell: &mut Shell,
-        settings: &Settings,
+        settings: &mut Settings,
         chrome: &Chrome,
         opacity: u32,
     ) {
@@ -4020,10 +4811,20 @@ impl Document {
         let dismiss_press = [self.context_menu.rect(), self.draft_menu.rect()].into_iter().flatten().any(|menu| {
             ui.input(|input| input.pointer.primary_pressed()) && pointer.is_some_and(|pointer| !menu.contains(pointer))
         });
-        if dismiss_press {
+        // A list the cluster opened answers the same way: a press outside it dismisses it and picks
+        // nothing, so a person who clicks away from the five shading styles does not also select the
+        // cabinet behind them. A press on the cluster itself is the cluster's own cell — it is what
+        // closes the list it opened — so it is no dismissal (U155).
+        let cluster_popup = shell.cluster.popup_rect().is_some_and(|popup| {
+            ui.input(|input| input.pointer.primary_pressed())
+                && pointer.is_some_and(|pointer| !popup.contains(pointer) && !shell.cluster.rect.contains(pointer))
+        });
+        if dismiss_press || cluster_popup {
             self.context_menu.close();
             self.draft_menu.close();
+            shell.cluster.close_popup();
         }
+        let dismiss_press = dismiss_press || cluster_popup;
         // A press on the tool card is chrome too: the card floats over the scene, so a click on its
         // field or its buttons is never a pick. The rectangle is the one the card drew last frame,
         // which is the one on screen while the card stays open. The plates of the point being placed
@@ -4146,6 +4947,8 @@ impl Document {
         // The by-points tool owns the pointer the same way a draft does: a click names a place in
         // space, never a selection (U126).
         let pointing = interactive && !pointer_on_chrome && self.editor.points().is_some();
+        // The drill owns the pointer the same way: two clicks name a hole and never a selection (K10).
+        let drilling = interactive && !pointer_on_chrome && self.editor.drilling().is_some();
         let boxing = interactive && !pointer_on_chrome && self.editor.box_draft().is_some();
         // The pull arrow is the live gesture after an extrusion. A contour edit, a draft, a
         // placement or a sub-object mode takes the pointer from it, so the arrow never competes
@@ -4154,6 +4957,7 @@ impl Document {
             && (contour_editing
                 || drawing
                 || pointing
+                || drilling
                 || boxing
                 || self.editor.mesh_edit().is_some()
                 || self.editor.fill_arm().is_some()
@@ -4196,6 +5000,7 @@ impl Document {
             && !contour_editing
             && !drawing
             && !pointing
+            && !drilling
             && !boxing
             && !pulling
             && !filling
@@ -4207,6 +5012,7 @@ impl Document {
             || contour_editing
             || drawing
             || pointing
+            || drilling
             || pulling
             || filling
             || measuring
@@ -4356,6 +5162,39 @@ impl Document {
             self.points_gizmo.reset();
         }
 
+        if drilling {
+            // A click on a panel names the face and the axis; Ctrl keeps the free two-click segment,
+            // Shift keeps the axis on one line through the mouth and Alt takes the pointer as it is
+            // (K10, U132).
+            let modifiers = PointsModifiers {
+                axis_lock: ui.input(|input| input.modifiers.shift),
+                ignore_snaps: ui.input(|input| input.modifiers.alt),
+            };
+            let input = DrillingInput {
+                camera: self.scene.camera,
+                rect,
+                kinds: self.snaps,
+                contact: self.session.contact(),
+                pointer_over_widget,
+                free_segment: ui.input(|input| input.modifiers.ctrl),
+                modifiers,
+            };
+            let lang = ui::language(ui.ctx());
+            match self.drilling_gizmo.update(&response, self.session.project(), &mut self.editor, input) {
+                Ok(DrillingAction::Nothing) => {}
+                Ok(DrillingAction::Point) => ui.ctx().request_repaint(),
+                Ok(DrillingAction::Complete) => {
+                    if let Err(error) = self.commit_drilling(lang) {
+                        self.last_error = Some(error);
+                    }
+                }
+                Err(error) => self.last_error = Some(error.message().text(lang).to_owned()),
+            }
+        } else if self.editor.drilling().is_none() {
+            // The tool ended: the hover goes with it, so the next arming starts from the hand again.
+            self.drilling_gizmo.reset();
+        }
+
         if measuring {
             // Shift locks the second point to the plane axis through the first; Alt measures on the
             // work plane and takes the pointer as it is, without a surface and without the grid.
@@ -4466,15 +5305,37 @@ impl Document {
             self.insert_gizmo.reset();
         }
 
+        // The selection is groomed once per frame: the interaction, the overlay and the gizmos all
+        // act on the same movable nodes, so a selection of thousands is walked once instead of once
+        // per surface (K19).
+        let targets = gizmo_math::move_targets(self.session.project(), self.editor.selected_nodes());
+        // Alt is the exact hand: the drawing tools already read it to ignore the pointer's snaps, and
+        // a step is the same question asked of a drag, so one modifier lifts both (U151, ADR 0279).
+        let (step, turn) = if ui.input(|input| input.modifiers.alt) {
+            (units::Length::ZERO, None)
+        } else {
+            (settings.snaps.move_step(), settings.snaps.turn_step())
+        };
         let target = gizmo_math::Target {
             camera: self.scene.camera,
             project: self.session.project(),
             contact: self.session.contact(),
             selection: self.editor.selected_nodes(),
+            targets: &targets,
             moves: settings.snaps.move_settings(),
             move_kind: MoveKind::of(shell.mode),
             rotate_kind: RotateKind::of(shell.mode),
+            step,
+            turn,
+            orientation: shell.orientation,
         };
+        // The two steps the drag reads are the workspace's, and the cluster's popover edits them; a
+        // headless test reads here what this frame handed the gesture, so the row it typed into is
+        // the number the hand lands on (U156).
+        #[cfg(test)]
+        {
+            self.target_steps = (step, turn);
+        }
         // A locked node keeps its transform: the guard is checked before the gizmo is updated, so a
         // drag never starts and no command is ever dispatched (ADR 0065). The status bar names the
         // node, so the missing handles read as a refusal instead of a bug.
@@ -4696,8 +5557,13 @@ impl Document {
         // Whether the click opened a container instead of picking a node, so the object move
         // does not take a piece on the way into a level.
         let mut entered_level = false;
+        // A tool that owns the pointer owns the click too: the by-points tool's click names a place
+        // and the drill's names a hole, so neither may also select the node under the hand (U126,
+        // K10). A fill and an insertion consume their own press in the same way (U128, O14).
         let clicked = interactive
             && !pointer_on_chrome
+            && !pointing
+            && !drilling
             && if mesh_object.is_some() {
                 // A double-click would otherwise toggle the same vertex twice; the first click of
                 // the pair already selected it.
@@ -4716,20 +5582,15 @@ impl Document {
             && !measuring
             && !voiding
             && !area_pulling
+            && !pointing
+            && !drilling
             // The armed fill consumes the left press, which is the click that makes a part; the
             // right press is the way to its own menu, so it is never the consumed one (U128).
             && (!consumed_click || filling)
             && response.clicked_by(egui::PointerButton::Secondary)
             && let Some(pointer) = response.interact_pointer_pos()
         {
-            let hit = scene_gizmo::pick(
-                self.scene.camera,
-                rect,
-                self.session.project(),
-                pointer,
-                &previewed,
-                self.editor.flags(),
-            );
+            let hit = self.pick_overlay(rect, pointer, &previewed);
             let hit = match hit {
                 Some(id) => Some(id),
                 None => self.pick_scene(rect, pointer),
@@ -4786,16 +5647,9 @@ impl Document {
                     }
                 }
                 ui.ctx().request_repaint();
-            } else if let Some(id) = scene_gizmo::pick(
-                self.scene.camera,
-                rect,
-                self.session.project(),
-                pointer,
-                &previewed,
-                self.editor.flags(),
-            ) {
-                // A camera or light icon has no mesh to ray-pick; it selects the node itself, not the
-                // container above it.
+            } else if let Some(id) = self.pick_overlay(rect, pointer, &previewed) {
+                // A camera, a light or a drilling's line has no mesh to ray-pick; it selects the node
+                // itself, not the container above it.
                 self.editor.pick_node(id, pick);
                 if let Err(error) = self.upload_scene() {
                     self.last_error = Some(error);
@@ -4822,9 +5676,90 @@ impl Document {
             }
             // The object move takes the piece the click named, by any part of its body: the click
             // has selected it, and the pointer carries it until the next click puts it down (N24). A
-            // click that opened a container is navigation, not a hand on a piece.
-            if Transform::of(shell.mode) == Some(Transform::Object) && !entered_level {
+            // click that opened a container is navigation, not a hand on a piece, and an Alt press
+            // belongs to the copy, which must not also put the piece in hand (U132).
+            let copying = ui.input(|input| input.modifiers.alt);
+            if Transform::of(shell.mode) == Some(Transform::Object) && !entered_level && !copying {
                 self.take_body(pointer);
+            }
+        }
+
+        // Alt+drag on a drilling line carries a copy of it: nothing is written while the hand moves,
+        // the ghost follows the pointer, Shift keeps it on the face's plane, and the release writes
+        // the copy and its place inside one edit — one operation, one undo entry (U132).
+        // A tool that takes the pointer ends the copy: a line in hand may not hold a click back from
+        // a running draft, exactly as a carried piece may not (N25).
+        if self.drill_copy.is_active()
+            && (contour_editing || drawing || boxing || pulling || filling || measuring || voiding || area_pulling)
+        {
+            self.drill_copy.cancel();
+        }
+        if self.drill_copy.is_active() {
+            if let Some(pointer) = response.interact_pointer_pos() {
+                let aim = gizmo_math::Aim { camera: self.scene.camera, rect, pointer };
+                let snap = crate::scene_snap::SceneSnap {
+                    kinds: self.snaps,
+                    contact: Some(self.session.contact()),
+                    first: None,
+                    axis_lock: false,
+                    ignore_snaps: false,
+                    sight: self.editor.flags().sight(),
+                };
+                if let Some(named) = crate::scene_snap::resolve(self.session.project(), aim, snap) {
+                    self.drill_copy.follow(named.point, ui.input(|input| input.modifiers.shift));
+                }
+            }
+            if let Some(pitch) = self.drill_copy.paint(ui, rect, self.scene.camera, self.session.project()) {
+                self.drill_copy.set_pitch(pitch);
+            }
+            ui.ctx().request_repaint();
+            if response.drag_stopped_by(egui::PointerButton::Primary) || !ui.input(|input| input.pointer.primary_down())
+            {
+                match self.drill_copy.finish(&mut self.session) {
+                    Ok(Some(copy)) => {
+                        self.editor.select_node(Some(copy));
+                        if let Err(error) = self.refresh() {
+                            self.last_error = Some(error);
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(error) => self.last_error = Some(error),
+                }
+            }
+        } else if interactive
+            && !contour_editing
+            && !drawing
+            && !boxing
+            && !pulling
+            && !filling
+            && !measuring
+            && !voiding
+            && !area_pulling
+            && !pointer_over_gizmo
+            && response.drag_started_by(egui::PointerButton::Primary)
+            && ui.input(|input| input.modifiers.alt)
+        {
+            // A drag reports the place the pointer is now; the line is the one the press named, so
+            // the pick and the copy's own origin read where the button went down (U132).
+            let press = ui.input(|input| input.pointer.press_origin()).or_else(|| response.interact_pointer_pos());
+            if let Some(pointer) = press
+                && let Some(id) = self.pick_overlay(rect, pointer, &previewed)
+                && self.session.project().drilling(id).is_some()
+            {
+                let aim = gizmo_math::Aim { camera: self.scene.camera, rect, pointer };
+                let snap = crate::scene_snap::SceneSnap {
+                    kinds: self.snaps,
+                    contact: Some(self.session.contact()),
+                    first: None,
+                    axis_lock: false,
+                    ignore_snaps: false,
+                    sight: self.editor.flags().sight(),
+                };
+                if let Some(named) = crate::scene_snap::resolve(self.session.project(), aim, snap)
+                    && self.drill_copy.start(self.session.project(), id, named.point)
+                {
+                    ui.ctx().request_repaint();
+                }
             }
         }
 
@@ -4903,6 +5838,10 @@ impl Document {
                 &previewed,
                 self.editor.flags(),
             );
+            // A drilling's picture is the frame's own: its axis and its bores are chains of the
+            // depth-tested line pass, built with the scene and drawn in one call, so the shell paints
+            // none of it (I4). The line a maker is dragging follows the same preview the drawables do,
+            // because its id travels with theirs (`gizmo_math::Target::drawables`).
             if active {
                 self.paint_mesh_selection(ui, *view_rect);
                 self.paint_selection_outline(ui, *view_rect);
@@ -4917,9 +5856,16 @@ impl Document {
             project: self.session.project(),
             contact: self.session.contact(),
             selection: self.editor.selected_nodes(),
+            targets: &targets,
             moves: settings.snaps.move_settings(),
             move_kind: MoveKind::of(shell.mode),
             rotate_kind: RotateKind::of(shell.mode),
+            // Paint reads neither: the handles are drawn where the gizmo put them, and the step
+            // belongs to the hand that drags them (U151).
+            step: units::Length::ZERO,
+            turn: None,
+            // The handles lean with the frame the window chose, which is what the drawing shows (U152).
+            orientation: shell.orientation,
         };
         // The object gizmo is hidden in mesh mode: it acts on the whole selection, not on vertices.
         if let Some(edit) = self.editor.contour_edit() {
@@ -4945,6 +5891,10 @@ impl Document {
             // The by-points tool draws its own preview: the rectangle with its ghost corner, or the
             // ring projected onto the plane the first three points span (U126).
             self.points_gizmo.paint(ui, rect, self.scene.camera, draft);
+        } else if let Some(draft) = self.editor.drilling() {
+            // The drill draws the mouth it has and the bore the hand is aiming, set square on the
+            // axis the two clicks would name (K10).
+            self.drilling_gizmo.paint(ui, rect, self.scene.camera, draft);
         } else if let Some(draft) = self.editor.box_draft().cloned() {
             let plane = WorkPlane::from_camera(self.scene.camera);
             box_gizmo::paint_box(ui, rect, self.scene.camera, plane, response.hover_pos(), &draft);
@@ -5048,14 +5998,21 @@ impl Document {
         // it (ADR 0119).
         let view = ClusterView {
             owns_view: viewport_owns_view(self.session.project()),
+            // The gesture the band in that row arms: window view state, so the shell holds it and
+            // the cluster only reads it back (ADR 0113, U153).
+            mode: shell.mode,
             projection: self.scene.camera.projection(),
             work_plane: WorkPlane::from_camera(target_camera).label(),
             layout: self.layout.kind(),
             maximized: self.layout.maximized(),
             preset: self.layout.preset(target_leaf),
             style: self.layout.active_style(),
+            // The picker reaches the two free gestures only: the object tools keep the world's axes
+            // their rule answers in (U152, ADR 0280).
+            orientation: view_cluster::picker_offered(shell.mode).then_some(shell.orientation),
         };
-        match view_cluster::show(ui, content, &mut shell.cluster, view, opacity, 0.0) {
+        match view_cluster::show(ui, content, &mut shell.cluster, view, &mut settings.snaps, opacity, 0.0) {
+            Some(ClusterAction::SetMode(mode)) => shell.mode = mode,
             Some(ClusterAction::FrameAll) => self.frame_all(),
             Some(ClusterAction::Home) => self.home_view(),
             Some(ClusterAction::ToggleProjection) => self.toggle_view_projection(),
@@ -5067,13 +6024,14 @@ impl Document {
                 // The style is frame data the renderer reads per view at draw time, so no upload.
                 self.layout.apply_frame_display(&mut self.scene);
             }
+            Some(ClusterAction::SetOrientation(orientation)) => shell.orientation = orientation,
             Some(ClusterAction::OpenSettings) => shell.open_settings = true,
             None => {}
         }
         self.show_tool_card(ui, content, pointer, opacity);
         self.show_draft_menu(ui, content, opacity);
         self.paint_view_frames(ui, content, &regions);
-        self.show_context_menu(ui, content, opacity);
+        self.show_context_menu(ui, content, opacity, shell.orientation);
     }
 
     /// Draws the right-click menu of a running polyline and runs the kind it chose.
@@ -5119,7 +6077,7 @@ impl Document {
     /// cannot reach one surface and miss the other (U92). The chosen entry goes to the editor: a
     /// document edit is dispatched as its command and is one undo entry, while a view entry writes
     /// session state and leaves no revision behind.
-    fn show_context_menu(&mut self, ui: &mut egui::Ui, viewport: egui::Rect, opacity: u32) {
+    fn show_context_menu(&mut self, ui: &mut egui::Ui, viewport: egui::Rect, opacity: u32, orientation: Orientation) {
         let source = ui::MenuSource {
             project: self.session.project(),
             flags: self.editor.flags(),
@@ -5128,6 +6086,8 @@ impl Document {
             // A tool in hand is what the next click is about, so its popup is the operation's menu
             // and not the node's (U128).
             fill: self.editor.fill_arm().map(|_| self.editor.panel_build()),
+            // The two axes rows are window view state, and they tick the frame the window holds.
+            orientation,
         };
         let Some(action) = self.context_menu.show(ui, viewport, &source, opacity) else {
             return;
@@ -5205,6 +6165,13 @@ impl Document {
     #[cfg(test)]
     pub(crate) fn carried_delta(&self) -> geom::DVec3 {
         self.translate_gizmo.drag_delta()
+    }
+
+    /// The step and the turn the last frame handed the drag, for a test that reads what a gesture
+    /// lands on without performing it (U156).
+    #[cfg(test)]
+    pub(crate) fn target_steps(&self) -> (units::Length, Option<units::Degrees>) {
+        self.target_steps
     }
 
     /// The rectangle the open context menu drew last frame, which the shell hands to `Chrome`.
@@ -5432,6 +6399,10 @@ impl Document {
             // kind, and both are read per view when the frame is drawn (Y16).
             shadows: self.layout.active_shadows(),
             decor_grid: self.layout.active_decor_grid(),
+            // The shapes the frame holds are the lines a person can see, so they are the one cheap
+            // answer to "is there a line to drill": the picture is built on a rebuild, never on the
+            // ribbon's frame (U131).
+            lines_drawn: !self.drilling_shapes.is_empty(),
         };
         let mut outcome = None;
         // Whether the ruler or the niche owned the pointer before this frame, so a cell that armed
@@ -5655,6 +6626,22 @@ impl Document {
                 && let Err(error) = self.commit_points(ui::language(ui.ctx()))
             {
                 self.last_error = Some(error);
+            }
+        } else if self.drill_copy.is_active() {
+            // Escape lets the copy go: nothing reached the document, so undo has nothing to take
+            // back and the original never left its place (U132).
+            if escape {
+                self.drill_copy.cancel();
+            }
+        } else if self.editor.drilling().is_some() {
+            // Escape drops the drill and its two points; the second click is the commit, so the tool
+            // asks Enter for nothing. The draft never reached the document (K10). A phantom adds two
+            // keys of its own: `R` turns it round and the arrows step the mouth along the face's
+            // edges, one millimetre or thirty-two with Shift (U132).
+            if escape {
+                self.cancel_drilling();
+            } else if !ui.ctx().text_edit_focused() {
+                self.drill_phantom_keys(ui);
             }
         } else if self.editor.box_draft().is_some() || self.box_grips.is_dragging() {
             // Escape drops the base, the pull or the grip drag; the grip's edit scope is rolled
@@ -5888,8 +6875,10 @@ fn widget_placement(cluster: &ViewCluster, view: egui::Rect, chrome: &Chrome) ->
 struct MoveDistances {
     /// The anchor node the measurement was taken on.
     node: Id,
-    /// The world axis the drag runs along.
+    /// The axis the drag runs along, as its handle names it.
     axis: gizmo_math::Axis,
+    /// The frame that axis is measured in: the piece's own, or the world's (U152).
+    frame: gizmo_math::AxisFrame,
     /// The low face's world coordinate along the axis at the drag start.
     start_low: f64,
     /// The moved box's extent along the axis.
@@ -5914,10 +6903,11 @@ fn measure_move(
     project: &Project,
     node: Id,
     axis: gizmo_math::Axis,
+    frame: gizmo_math::AxisFrame,
     contact: Option<&dyn geom::Contact>,
 ) -> Option<MoveDistances> {
     let (min, max) = project.world_box(node)?;
-    let direction = axis.direction();
+    let direction = frame.axis(axis);
     let (low, high) = (min.dot(direction), max.dot(direction));
     if !(low.is_finite() && high.is_finite()) || high <= low {
         return None;
@@ -5941,6 +6931,7 @@ fn measure_move(
     Some(MoveDistances {
         node,
         axis,
+        frame,
         start_low: low,
         extent: high - low,
         low_face,
@@ -5981,11 +6972,9 @@ fn paint_capture(
     axis: gizmo_math::Axis,
     ink: egui::Color32,
 ) {
-    let (first, second) = match axis {
-        gizmo_math::Axis::X => (geom::DVec3::Y, geom::DVec3::Z),
-        gizmo_math::Axis::Y => (geom::DVec3::X, geom::DVec3::Z),
-        gizmo_math::Axis::Z => (geom::DVec3::X, geom::DVec3::Y),
-    };
+    // The line lies across the moved body in the frame the drag runs in, so a turned piece's
+    // captured surface is drawn along its own face and not along a world axis (U152).
+    let (first, second) = measure.frame.beside(axis);
     let half = measure.size * 0.5;
     let stroke = egui::Stroke::new(1.0, ink);
     for (unit, reach) in [(first, half.dot(first)), (second, half.dot(second))] {
@@ -6304,7 +7293,8 @@ mod tests {
         project
             .add_product(root_id, "Beside", ClassCode::GENERAL_PRODUCT, envelope(), beside)
             .expect("a second product");
-        let measure = measure_move(&project, moved, gizmo_math::Axis::X, None).expect("two faces");
+        let measure =
+            measure_move(&project, moved, gizmo_math::Axis::X, gizmo_math::AxisFrame::WORLD, None).expect("two faces");
         assert_eq!(measure.start_low, 0.0);
         assert_eq!(measure.extent, 600.0);
         assert_eq!(measure.wall_low, None, "nothing stands to the left");
@@ -6329,7 +7319,8 @@ mod tests {
         let envelope = Envelope::new(millimetres(600), millimetres(560), millimetres(720)).expect("a box");
         let at = Placement::new(DVec3::new(0.0, 1500.0, 0.0), DQuat::IDENTITY).expect("a placement");
         let piece = project.add_product(root_id, "Piece", ClassCode::GENERAL_PRODUCT, envelope, at).expect("a product");
-        let measure = measure_move(&project, piece, gizmo_math::Axis::Y, None).expect("two faces");
+        let measure =
+            measure_move(&project, piece, gizmo_math::Axis::Y, gizmo_math::AxisFrame::WORLD, None).expect("two faces");
         assert_eq!(measure.wall_low, None, "nothing stands below the piece");
 
         let rule = project.move_rule(&[piece], model::MoveSettings::default(), None).expect("an object drag");
@@ -7032,6 +8023,151 @@ mod import_tests {
     }
 
     #[test]
+    fn an_import_runs_a_batch_a_frame_and_the_bar_counts_it() {
+        // A whole kitchen is thousands of commands, so the import is stepped: the file is read and
+        // planned once, the nodes land a batch a frame in one edit scope, and the bar counts them
+        // while the window keeps drawing (K12).
+        let mut document = document();
+        document.start_import(std::path::Path::new(CABINET)).expect("the cabinet starts");
+        let (made, total) = document.import_progress().expect("a job in flight");
+        assert_eq!(made, 0, "no node before the first batch");
+        assert!(total > super::IMPORT_BATCH, "the cabinet takes more than one batch");
+        document.import_step().expect("the first batch");
+        let (made, seen) = document.import_progress().expect("still running");
+        assert_eq!(made, super::IMPORT_BATCH.min(total), "one batch of nodes");
+        assert_eq!(seen, total);
+        while document.import_running() {
+            document.import_step().expect("the rest");
+        }
+        assert_eq!(document.import_progress(), None, "the job is spent");
+        let landed = document.import_sentence().map(|landed| landed.text(Lang::En)).unwrap_or_default();
+        assert!(landed.contains("131"), "the bar says what the import made: {landed}");
+    }
+
+    #[test]
+    fn an_import_selects_the_top_of_what_it_made_and_not_every_part() {
+        // K18: a kitchen is thousands of nodes, and a selection of thousands makes every frame read
+        // the whole document — the card, the gizmos, the ribbon and the tree each ask per member —
+        // which put the window at one frame a second after `72.k3` landed (745 ms a frame against
+        // 5 ms with nothing selected). The person is looking at the product the import made, so the
+        // product is what is selected.
+        let mut document = document();
+        document.import_project(std::path::Path::new(CABINET)).expect("the cabinet imports");
+        let selected = document.editor.selected_nodes().to_vec();
+        assert_eq!(selected.len(), 1, "the product alone, not the 131 nodes the import made: {selected:?}");
+        let project = document.session.project();
+        let node = project.node(selected[0]).expect("the selected node is in the document");
+        assert!(node.name().ends_with("214"), "the file names the product: {}", node.name());
+        assert!(
+            project.container(selected[0]).is_some_and(|container| container.is_product()),
+            "and it is the product, not a part of it"
+        );
+    }
+
+    #[test]
+    fn the_cabinet_boards_arrive_with_the_bands_the_file_glued_to_them() {
+        // K11: the file places each band as a part of the board's own solid, and the strip's own box
+        // names the end it covers - the shelf carries four, an upright three, the top and bottom one,
+        // and the door and back none. The file's banding material goes through the workshop's map to
+        // a catalogue record, and the band stands outside the panel's own size because the panel is
+        // the blank the file draws.
+        let mut document = document();
+        let before: Vec<model::Id> = panels(document.session.project()).iter().map(|panel| panel.id()).collect();
+        document.k3_banding.insert(7230, testkit::sample_edge_material_id());
+        document.import_project(std::path::Path::new(CABINET)).expect("the cabinet imports");
+        let project = document.session.project();
+        let all: Vec<&model::Panel> =
+            panels(project).into_iter().filter(|panel| !before.contains(&panel.id())).collect();
+        let mut bands: Vec<Vec<u32>> = all
+            .iter()
+            .map(|panel| {
+                let mut edges: Vec<u32> = panel.edge_banding().iter().map(|band| band.edge().get()).collect();
+                edges.sort_unstable();
+                edges
+            })
+            .collect();
+        bands.sort();
+        assert_eq!(
+            bands,
+            vec![vec![], vec![], vec![1, 2, 3, 4], vec![2, 3, 4], vec![2, 3, 4], vec![3], vec![3]],
+            "the shelf's four ends, the uprights' three, the top and bottom one, the door and back none"
+        );
+        let shelf = all.iter().find(|panel| panel.edge_banding().len() == 4).expect("the shelf");
+        let thickness = shelf.last_known_thickness();
+        let geometry = shelf.geometry(thickness).expect("the shelf's geometry");
+        assert_eq!(geometry.core_length(), length(263_200), "the blank the file drew");
+        // A band's own thickness in the document is the catalogue record's, exactly as a hand-authored
+        // band's is; the file's 0.4 mm strip is what it measured, not what the shop glues on (K11).
+        let record =
+            document.session.catalogue().banding(testkit::sample_edge_material_id()).expect("the catalogue's band");
+        let both = length(record.thickness.micrometres().saturating_mul(2));
+        assert_eq!(
+            geometry.overall_length(),
+            length(263_200).checked_add(both).expect("the banded size"),
+            "and the part the two long bands bring it to"
+        );
+        assert_eq!(
+            shelf.edge_banding().first().map(|band| band.material()),
+            Some(testkit::sample_edge_material_id()),
+            "the map's record, not the file's number"
+        );
+    }
+
+    #[test]
+    fn the_file_own_element_list_is_kept_with_the_imported_product() {
+        // K11: the scene keeps the names and sizes it was built from, so a part traces back to the
+        // file that named it. The order is the file's, a size it does not state is an empty field.
+        let mut document = document();
+        document.import_project(std::path::Path::new(CABINET)).expect("the cabinet imports");
+        let project = document.session.project();
+        let product = project.root().children().iter().find(|node| node.name().ends_with("214")).expect("the product");
+        let Some(model::PropertyValue::Text { value }) =
+            project.properties(product.id()).and_then(|properties| properties.get(model::K3_ELEMENTS))
+        else {
+            panic!("the element list is text on the product");
+        };
+        let lines: Vec<&str> = value.lines().collect();
+        assert_eq!(lines.len(), 74, "every element of the file's list, in its own order");
+        assert_eq!(lines.first().copied(), Some("Полотно панели;263.2;269.2;16"), "the first blank");
+        assert!(lines.contains(&"Полка;264;270;16"), "the part the bands bring it to");
+        assert!(
+            lines.last().is_some_and(|line| line.ends_with(";;;")),
+            "an element the file never sized keeps its name and three empty fields"
+        );
+    }
+
+    #[test]
+    fn an_element_list_line_names_the_element_and_its_three_sizes() {
+        let named = import::k3::Element { name: "Полка".to_owned(), size: Some([264.0, 270.0, 16.0]) };
+        let bare = import::k3::Element { name: "Петля".to_owned(), size: None };
+        let text = Document::element_list(&[named, bare]);
+        assert_eq!(text, "Полка;264;270;16\nПетля;;;\n");
+    }
+
+    #[test]
+    fn an_unmapped_band_is_picked_by_the_board_it_covers() {
+        // The workshop's K3-to-catalogue table is not built yet, so until it is a band is picked by
+        // the board it covers: the narrowest catalogue record wide enough for the panel's thickness.
+        // Every banded end still lands, and the file's own number is what the log names (K11).
+        let mut document = document();
+        let before: Vec<model::Id> = panels(document.session.project()).iter().map(|panel| panel.id()).collect();
+        document.import_project(std::path::Path::new(CABINET)).expect("the cabinet imports");
+        let mut landed: Vec<&model::Panel> =
+            panels(document.session.project()).into_iter().filter(|panel| !before.contains(&panel.id())).collect();
+        assert_eq!(landed.len(), 7, "every board is there");
+        landed.retain(|panel| !panel.edge_banding().is_empty());
+        assert_eq!(landed.len(), 5, "the five banded boards kept their bands");
+        let catalogue = document.session.catalogue();
+        let sample = catalogue.banding(testkit::sample_edge_material_id()).expect("the sample band");
+        for panel in &landed {
+            for band in panel.edge_banding() {
+                assert_eq!(band.material(), testkit::sample_edge_material_id(), "the catalogue's own band");
+                assert!(sample.width >= panel.last_known_thickness(), "the record covers the board it is picked for");
+            }
+        }
+    }
+
+    #[test]
     fn a_k3_project_lands_as_one_product_whose_boards_are_panels() {
         // K9: the whole project is one product whose frame is its carcass, the groups the file nests
         // are components under it, its seven boards are panels cut from the program's own plain
@@ -7079,13 +8215,14 @@ mod import_tests {
             vec!["Дно", "Задняя стенка", "Крышка", "Полка", "Стойка", "Стойка", "фсГл"],
             "the element list names every part, the door by its own short word"
         );
-        let catalogue = document.session.catalogue();
-        let sixteen = catalogue.plain_board(length(16_000)).expect("the program carries a 16 mm board");
-        let three = catalogue.plain_board(length(3_000)).expect("and a 3 mm back");
         for panel in boards {
             let thickness = panel.last_known_thickness().micrometres();
-            let want = if thickness == 3_000 { three.id } else { sixteen.id };
-            assert_eq!(panel.material(), Some(want), "{} is a plain board of its own thickness", panel.name());
+            assert!(
+                thickness == 3_000 || thickness == 16_000,
+                "{} is a board of the thickness its blank states: {thickness}",
+                panel.name()
+            );
+            assert_eq!(panel.material(), None, "{} is authored by its thickness, not by a record", panel.name());
             let size = panel.nominal_size();
             let (low, high) = project.bounds_local(panel.id()).expect("a panel has a box");
             assert_eq!((low.x, low.y, low.z), (0.0, 0.0, 0.0), "a panel's own zero is its base corner");
@@ -7124,13 +8261,9 @@ mod import_tests {
         for name in &names {
             assert!(reopened_names.contains(name), "{name} reads back as a panel");
         }
-        for panel in &again {
-            let Some(material) = panel.material() else { panic!("{} names a board", panel.name()) };
-            assert!(
-                document.session.catalogue().item(material).is_some(),
-                "{} resolves its plain board without the directory",
-                panel.name()
-            );
+        for panel in &again[before_panels..] {
+            assert_eq!(panel.material(), None, "{} stays authored by its thickness", panel.name());
+            assert!(panel.last_known_thickness().is_positive(), "{} keeps its own number", panel.name());
         }
 
         // One undo entry takes the whole cabinet back out.
@@ -7148,17 +8281,281 @@ mod import_tests {
     }
 
     #[test]
+    fn a_basis_scene_lands_as_a_block_of_a_board_and_a_fitting_in_one_undo_entry() {
+        // A Basis document is the closest thing to this scene: a tree of blocks, a board whose outline
+        // is a ring with a hole, and an instance of a two-material fitting (I3). The fixture is the
+        // synthetic scene `testkit::basis` writes, because a paid library sample is not checked in.
+        let mut document = document();
+        let before = document.session.project().root().children().len();
+        document
+            .start_import_bytes(std::path::Path::new("Шкаф.b3d"), testkit::basis::scene())
+            .expect("the scene starts");
+        while document.import_running() {
+            document.import_step().expect("a batch of the scene");
+        }
+        let project = document.session.project();
+
+        let blocks: Vec<&model::Container> = project
+            .root()
+            .children()
+            .iter()
+            .filter_map(|node| match node {
+                model::Node::Container(container) => Some(container),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(blocks.len(), before + 1, "the block of the scene is one container");
+        let block = blocks.last().expect("the block the import made");
+        assert_eq!(block.name(), testkit::basis::BLOCK_NAME);
+
+        let boards: Vec<&model::Panel> = panels(project);
+        let board =
+            boards.iter().find(|panel| panel.name() == testkit::basis::BOARD_NAME).expect("the board lands as a panel");
+        assert_eq!(
+            board.last_known_thickness(),
+            Length::from_millimetres_f64(testkit::basis::BOARD_THICKNESS).expect("18 mm"),
+            "the file's own thickness wins over the record's"
+        );
+        let size = board.nominal_size();
+        assert_eq!(size.length(), Length::from_millimetres_f64(testkit::basis::BOARD_SIZE[0]).expect("528 mm"));
+        assert_eq!(size.width(), Length::from_millimetres_f64(testkit::basis::BOARD_SIZE[1]).expect("546 mm"));
+        assert_eq!(
+            board
+                .machining()
+                .iter()
+                .filter(|entry| matches!(entry.params(), model::MachiningParams::Cutout(_)))
+                .count(),
+            1,
+            "the ring the file drew inside the outline is a hole through the board"
+        );
+        assert_eq!(board.ring_banding().len(), 1, "the band lands on the segment its `Elem` names");
+        // The outline owns the panel's zero corner and the placement moved onto it, so the board's
+        // own corner is where the file drew it: the block's place plus the corner of the ring, which
+        // in the file's own Y-up frame is `(28, 14, 30)` and becomes `(-28, 30, 14)` here — the
+        // maker's left stays their left, up stays up and the front stays the front (ADR 0283).
+        let placed = project.world_placement(board.id()).expect("the board is placed");
+        let corner = testkit::basis::BOARD_CORNER;
+        let file_frame = (
+            testkit::basis::BLOCK_AT[0] + corner[0],
+            testkit::basis::BLOCK_AT[1] + corner[1],
+            testkit::basis::BLOCK_AT[2],
+        );
+        let at = placed.translation();
+        let want = (-file_frame.0, file_frame.2, file_frame.1);
+        let tolerance = 1.0e-6;
+        assert!(
+            (at.x - want.0).abs() < tolerance && (at.y - want.1).abs() < tolerance && (at.z - want.2).abs() < tolerance,
+            "the board is turned once: it stands at ({}, {}, {}) and not at {want:?}",
+            at.x,
+            at.y,
+            at.z
+        );
+
+        let objects: Vec<&model::Object> = project
+            .container(block.id())
+            .into_iter()
+            .flat_map(|container| container.children().iter())
+            .filter_map(|node| match node {
+                model::Node::Object(object) => Some(object),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(objects.len(), 2, "the fitting's two materials are two bodies");
+        for (object, material) in objects.iter().zip(testkit::basis::PART_MATERIALS) {
+            assert!(object.name().starts_with(testkit::basis::FITTING_NAME), "{}", object.name());
+            assert!(object.name().contains(material.split('\r').next().unwrap_or_default()));
+            assert_eq!(object.geometry().as_mesh().map(|mesh| mesh.faces().len()), Some(1), "one triangle per part");
+        }
+
+        // The fitting's two holes and the scene's drill body are three drilling lines and never a
+        // body: a hole is a ray, and the board it drills derives its own hole from it (I4).
+        let lines: Vec<&model::DrillingSegment> = project
+            .container(block.id())
+            .into_iter()
+            .flat_map(|container| container.children().iter())
+            .filter_map(|node| match node {
+                model::Node::Drilling(segment) => Some(segment),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(lines.len(), 3, "two component holes and one drill body");
+        assert!(lines.iter().all(|line| line.drilled()), "the file states a drilling, so the panels derive it");
+        let body = lines
+            .iter()
+            .find(|line| line.name() == testkit::basis::DRILL_BODY_NAME)
+            .expect("the drill body keeps its own name");
+        let far = body.far().expect("a drill body is the main bore");
+        assert_eq!(far.diameter(), Length::from_millimetres_f64(testkit::basis::DRILL_BODY.0 * 2.0).expect("15 mm"));
+        // The line's own frame is the body's `Trans` placed in the block, turned once with the scene's
+        // root: the file's `(40, 50, 60)` over the block's `(10, 20, 30)` becomes `(-50, 90, 70)` and
+        // the local `+Z` points up.
+        let placed = project.world_placement(body.id()).expect("the line is placed");
+        let at = placed.translation();
+        let axis = placed.transform_vector(geom::DVec3::Z);
+        let want = (
+            -(testkit::basis::BLOCK_AT[0] + testkit::basis::DRILL_BODY_AT[0]),
+            testkit::basis::BLOCK_AT[2] + testkit::basis::DRILL_BODY_AT[2],
+            testkit::basis::BLOCK_AT[1] + testkit::basis::DRILL_BODY_AT[1],
+        );
+        assert!(
+            (at.x - want.0).abs() < 1.0e-6 && (at.y - want.1).abs() < 1.0e-6 && (at.z - want.2).abs() < 1.0e-6,
+            "the drill body stands at ({}, {}, {}) and not at {want:?}",
+            at.x,
+            at.y,
+            at.z
+        );
+        assert!((axis.y - 1.0).abs() < 1.0e-9, "the file's `+Z` is the document's up: {axis:?}");
+        // A hole of the fitting carries the diameter the file states, halved into a radius there.
+        let hole = lines
+            .iter()
+            .find(|line| line.far().is_some_and(|bore| bore.diameter().micrometres() == 7_000))
+            .expect("the 3.5 mm hole is a 7 mm bore");
+        assert_eq!(hole.name(), testkit::basis::FITTING_NAME, "a hole keeps the component's name");
+
+        // One undo entry takes the whole scene back out, and the document it landed in stays.
+        assert!(document.session.can_undo(), "the import is one step");
+        document.session.undo().expect("undo the import");
+        assert_eq!(
+            document.session.project().root().children().len(),
+            before,
+            "one undo takes the block, its board and its fitting back out"
+        );
+    }
+
+    #[test]
+    fn a_basis_hardware_body_lands_as_one_solid_with_the_step_the_file_froze() {
+        // A `.f3d` states its fitting as a constructive tree — an extrusion per profile and a boolean
+        // step per operation — and the import makes one body of it: the profile, its holes, and the
+        // cutter the file already froze (I5). The fixture is `testkit::basis::hardware`.
+        let mut document = document();
+        let before = document.session.project().root().children().len();
+        document
+            .start_import_bytes(std::path::Path::new("Держатель.f3d"), testkit::basis::hardware())
+            .expect("the hardware document starts");
+        while document.import_running() {
+            document.import_step().expect("a batch of the document");
+        }
+        let project = document.session.project();
+        let children = project.root().children();
+        assert_eq!(children.len(), before + 1, "one tree is one object");
+        let node = children.last().and_then(model::Node::as_object).expect("the body is the last object");
+        assert_eq!(node.name(), "Держатель", "a root body is named after the file it came from");
+        let body = node.geometry().as_constructive().expect("the file's tree is a constructive body");
+        assert_eq!(body.holes().len(), 0, "the fixture's profile has no hole");
+        let height = body.extrude_feature().map(model::Extrude::height).expect("its first feature is an extrusion");
+        assert_eq!(height, Length::from_millimetres_f64(testkit::basis::BODY_THICKNESS).expect("12 mm"));
+        let steps: Vec<&model::Feature> = body.features().iter().skip(1).collect();
+        assert_eq!(steps.len(), 1, "one boolean step, and no cutter node left behind");
+        let Some(model::Feature::Boolean(step)) = steps.first().copied() else { panic!("the step is a boolean") };
+        assert_eq!(step.op(), model::BooleanOp::Difference);
+        assert!(matches!(step.tool().body(), model::ToolBody::Constructive(_)), "the cutter is the profile");
+        let at = step.tool().placement().translation();
+        assert!(
+            (at.x - testkit::basis::BODY_TOOL_AT[0]).abs() < 1.0e-6
+                && (at.z - testkit::basis::BODY_TOOL_AT[2]).abs() < 1.0e-6,
+            "the cutter stands where the file puts it, in the body's own frame: {at:?}"
+        );
+        // The file's `+Z` is the document's `+Y` at a root, so the body stands at the file's own point
+        // turned once: no invented shift and no re-anchored origin.
+        let placed = node.placement().translation();
+        let [x, y, z] = testkit::basis::BODY_AT;
+        assert!(
+            (placed.x + x).abs() < 1.0e-6 && (placed.y - z).abs() < 1.0e-6 && (placed.z - y).abs() < 1.0e-6,
+            "the body stands where the file drew it: {placed:?}"
+        );
+
+        // One undo entry takes the whole document back out.
+        assert!(document.session.can_undo(), "the import is one step");
+        document.session.undo().expect("undo the import");
+        assert_eq!(document.session.project().root().children().len(), before);
+    }
+
+    /// An import costs its nodes, and the document it lands in is copied once for the whole file.
+    ///
+    /// The probe imports the room fixture five times into one document, so each import lands in a
+    /// scene that holds every node the imports before it made. A guarded edit copies the document
+    /// once per command, and the cost of a node then follows the size of that document — five
+    /// imports of 287 nodes then cost about ten times what the first one did and a kitchen of seven
+    /// thousand takes thirteen seconds (measured: `plan/notes/K18.md`). The import is one planned
+    /// edit (K18), so the cost of a node follows the plan and not the scene, and the fifth import
+    /// costs about what the first did. The ceiling is the shape of that curve, not the machine: the
+    /// slowest import may cost at most twice the fastest, which no per-command copy can satisfy.
+    #[test]
+    fn an_import_costs_the_nodes_and_not_the_document() {
+        use std::time::Instant;
+        const ROOM: &str = "../crates/import/tests/fixtures/k3/1.k3";
+        const KITCHEN: &str = "../local/k3/72.k3";
+        let mut room = document();
+        let mut took = Vec::new();
+        for _ in 0..5 {
+            let started = Instant::now();
+            room.import_project(std::path::Path::new(ROOM)).expect("the room imports");
+            took.push(started.elapsed());
+        }
+        println!("one import of 287 nodes, five times into one document: {took:?}");
+        let first = took.first().copied().unwrap_or_default().as_secs_f64();
+        let last = took.last().copied().unwrap_or_default().as_secs_f64();
+        assert!(
+            last <= first * 2.0,
+            "the last import cost {last:.3} s against the first import's {first:.3} s: the cost of a \
+             node is following the scene and not the plan"
+        );
+        // The same for the file itself: 72.k3 is the owner's kitchen, too large to be a fixture, so
+        // the probe runs it only when `Z3L_K3` names a path or the gitignored copy is checked out
+        // (K18, K20).
+        let path = match std::env::var("Z3L_K3") {
+            Ok(path) => path,
+            Err(_) if std::path::Path::new(KITCHEN).is_file() => KITCHEN.to_owned(),
+            Err(_) => return,
+        };
+        let mut kitchen = self::document();
+        let started = Instant::now();
+        kitchen.start_import(std::path::Path::new(&path)).expect("the kitchen starts");
+        let read = started.elapsed();
+        let total = kitchen.import_progress().map(|(_, total)| total).unwrap_or(0);
+        let built = Instant::now();
+        while kitchen.import_running() {
+            kitchen.import_step().expect("the kitchen's steps");
+        }
+        let create = built.elapsed();
+        // The last step of an import closes it, and closing it meshes every node it made, so the
+        // number is printed in two: what the commands cost and what the one rebuild after them cost.
+        // The frame pays the second one for every edit, and the import's own phase is the first
+        // (K18, `docs/performance.md` §1.1).
+        let meshed = kitchen.rebuild.last().unwrap_or_default();
+        let commands = create.saturating_sub(meshed);
+        println!(
+            "{path}: {total} nodes, read+plan {read:?}, the commands {commands:?}, the closing rebuild {meshed:?}, together {create:?}"
+        );
+        // The commands and the reader are both CPU-bound on one machine, so their ratio is what the
+        // code says rather than what the machine was doing: it was 1.2–1.4 while every command
+        // cloned its parameter payload before deserializing it (`parse`, `node_cmds.rs`), and 0.9
+        // with the borrow. A kitchen of meshes makes that difference in the one place it shows (K18).
+        assert!(
+            commands <= read + read / 10,
+            "the commands cost {commands:?} against the reader's {read:?}: a command is paying for \
+             the size of its own parameters rather than for the work it does"
+        );
+    }
+
+    #[test]
     fn a_room_of_products_imports_with_every_board_a_panel() {
         // K14: 1.k3 is a room and seven products in it, and each product's own children are its
         // boards — 86 in all. The room is one node of a type this build does not model, and reading
         // it as opaque is what lets the stream frame; the trees that were read instead gave one
-        // panel per product because the products' own children were mis-framed.
+        // panel per product because the products' own children were mis-framed. K16 adds the carcass
+        // rule: each product is the object its carcass states, so the carcasses' fourteen segments
+        // apiece and the seven carcass groups are counted instead of created.
         const ROOM: &str = "../crates/import/tests/fixtures/k3/1.k3";
         let mut document = document();
         let before = document.session.project().root().children().len();
         let before_panels = panels(document.session.project()).len();
         let created = document.import_project(std::path::Path::new(ROOM)).expect("the room imports");
-        assert_eq!(created, 392, "the room, seven products with their groups, 86 boards and their guides");
+        assert_eq!(
+            created, 287,
+            "the room, seven products with their groups, 86 boards and the fixings' guides, without the \
+             carcasses' segments"
+        );
         let project = document.session.project();
         let all = panels(project);
         let boards = &all[before_panels..];
@@ -7177,28 +8574,81 @@ mod import_tests {
         assert_eq!(document.session.project().root().children().len(), before, "one undo takes it back out");
     }
 
+    #[test]
+    fn a_74_carcass_imports_as_the_product_and_its_boards_as_panels() {
+        // K16: 1-74.k3 is a 7.4.1659 project — a carcass object holding the segments, the text and
+        // the linear dimensions that draw it, an upright and a shelf joined by two confirmats. The
+        // carcass is the product: its own box, its own name and its coordinate. Its skeleton is not
+        // imported, and the two boards beside it are panels with the classes their positions state.
+        const SMALL_74: &str = "../crates/import/tests/fixtures/k3/1-74.k3";
+        let mut document = document();
+        let before = document.session.project().root().children().len();
+        let before_panels = panels(document.session.project()).len();
+        let created = document.import_project(std::path::Path::new(SMALL_74)).expect("the 7.4 project imports");
+        assert_eq!(
+            created, 14,
+            "the product, two panels, three groups, the confirmats' two lines and their six bodies — \
+             and none of the carcass's fourteen segments"
+        );
+        let project = document.session.project();
+        let product = project
+            .root()
+            .children()
+            .iter()
+            .find(|node| node.name() == "Изделие № 1")
+            .expect("the carcass names the product");
+        let model::Node::Container(product_node) = product else { panic!("the product is a container") };
+        assert!(product_node.is_product(), "the carcass is the product and not a group");
+        assert_eq!(product_node.class(), ClassCode::GENERAL_PRODUCT, "the file states no class for it");
+        let envelope = product_node.envelope().expect("a product reserves a frame");
+        assert_eq!(
+            (envelope.x().micrometres(), envelope.y().micrometres(), envelope.z().micrometres()),
+            (1_200_000, 600_000, 2_200_000),
+            "the frame is the carcass's own box, not the union the dimensions stretch"
+        );
+        assert_eq!(product_node.children().len(), 3, "two boards and the four confirmats' group");
+
+        let all = panels(project);
+        let boards = &all[before_panels..];
+        let mut names: Vec<&str> = boards.iter().map(|panel| panel.name()).collect();
+        names.sort_unstable();
+        assert_eq!(names, vec!["Полка", "Стойка"], "the element list names both boards");
+        let class = |code: u32| ClassCode::from_code(code).expect("a class code");
+        assert_eq!(
+            count_classes(project),
+            vec![ClassCode::GENERAL_PRODUCT, class(101_000), class(101_100)],
+            "the product, the upright and the shelf"
+        );
+        document.session.undo().expect("undo the 7.4 project");
+        assert_eq!(document.session.project().root().children().len(), before, "one undo takes it back out");
+    }
+
     /// One board as the reader would plan it, for a figure the fixtures do not carry.
-    fn board(size: (i64, i64), thickness: i64, holes: Vec<model::Contour>) -> import::k3::Planned {
-        import::k3::Planned {
+    fn board(size: (i64, i64), thickness: i64, holes: Vec<model::Contour>) -> import::plan::Planned {
+        import::plan::Planned {
+            offset: 0,
             parent: None,
             name: Some("Board".to_owned()),
             class: None,
             placement: Placement::IDENTITY,
-            kind: import::k3::PlannedKind::Panel {
+            kind: import::plan::PlannedKind::Panel {
                 outline: model::PanelOutline::default(),
                 size: model::PanelNominalSize::new(length(size.0), length(size.1)).expect("a panel's size"),
                 thickness: length(thickness),
                 holes,
+                bands: Vec::new(),
+                ring_bands: Vec::new(),
+                material: None,
             },
         }
     }
 
     /// Creates one planned board through the same door the import uses, and answers its id.
-    fn create(document: &mut Document, board: &import::k3::Planned) -> model::Id {
+    fn create(document: &mut Document, board: &import::plan::Planned) -> model::Id {
         let root = document.editor.creation_target(document.session.project());
         let scope = document.session.edit_scope();
         let id = document
-            .create_planned(scope, root, "Board".to_owned(), board)
+            .create_planned(scope, root, "Board".to_owned(), board, None)
             .expect("the board is created")
             .expect("the command names what it made");
         document.session.end_edit();
@@ -7206,17 +8656,17 @@ mod import_tests {
     }
 
     #[test]
-    fn a_board_the_set_does_not_carry_takes_the_nearest_plain_board() {
-        // O36's other half: a file that states 15.5 mm is a board nobody sells at that thickness, and
-        // the panel takes the nearest row the program carries rather than losing its board.
+    fn a_board_the_set_does_not_carry_still_lands_at_the_files_thickness() {
+        // D8: a file that states 15.5 mm is a board no record carries, and the panel is authored by
+        // that number rather than taking the nearest row's (O36's fallback existed because no command
+        // could set a thickness; there is one now).
         let mut document = document();
         let id = create(&mut document, &board((300_000, 200_000), 15_500, Vec::new()));
         let project = document.session.project();
         let panel = project.panel(id).expect("the board is a panel");
-        let sixteen =
-            document.session.catalogue().plain_board(length(16_000)).expect("the program carries a 16 mm board");
-        assert_eq!(panel.material(), Some(sixteen.id), "the nearest plain board, and not the file's number");
-        assert_eq!(panel.last_known_thickness(), length(16_000), "the panel is the board it was cut from");
+        assert_eq!(panel.material(), None, "the board names no catalogue record");
+        assert_eq!(panel.last_known_thickness(), length(15_500), "and is the number the file states");
+        assert_eq!(panel.material_name(), None, "an imported board has no name of its own yet");
     }
 
     #[test]
@@ -7237,5 +8687,60 @@ mod import_tests {
         assert_eq!(panel.machining().len(), 1, "the hole is one machining record");
         let cutout = panel.machining().first().and_then(model::Machining::cutout).expect("a cutout");
         assert_eq!(cutout.depth(), model::CutoutDepth::Through, "a hole through the board goes all the way");
+    }
+    #[test]
+    #[ignore = "reads the owner's kitchen from local/basis when it exists"]
+    fn a_kitchens_drilling_picture_costs_the_lines_and_not_a_frame() {
+        // I4's defect, measured: the picture of 788 imported lines was 31 444 `egui` shapes a frame
+        // and a 4.4 s rebuild, and it was painted over the boards because it ignored depth. It is the
+        // frame's ink now — one chain per line and one wire cylinder per bore, one draw call — so the
+        // probe's claim is that the picture costs the lines' own coordinates and not a frame
+        // (`docs/performance.md` §1.3, ADR 0290).
+        use std::time::Instant;
+        const KITCHEN: &str = "../local/basis/b3d/Моя кухня v3.b3d";
+        let Ok(bytes) = std::fs::read(KITCHEN) else {
+            println!("{KITCHEN} is not checked out");
+            return;
+        };
+        let mut document = self::document();
+        document.start_import_bytes(std::path::Path::new("kitchen.b3d"), bytes).expect("the kitchen starts");
+        while document.import_running() {
+            document.import_step().expect("a batch");
+        }
+        let lines = document.session.project().drillings();
+        let bores: usize = lines
+            .iter()
+            .filter(|at| document.session.project().drilling(at.id()).is_some_and(|line| line.drilled()))
+            .map(|at| [at.near(), at.far()].into_iter().flatten().count())
+            .sum();
+        let frame = document.frame();
+        let chains: usize = frame.polylines().iter().filter(|chain| lines.iter().any(|at| at.id() == chain.id)).count();
+        let points: usize = frame
+            .polylines()
+            .iter()
+            .filter(|chain| lines.iter().any(|at| at.id() == chain.id))
+            .map(|chain| chain.points.len())
+            .sum();
+        assert_eq!(
+            chains,
+            lines.len() + 6 * bores,
+            "the frame draws one axis per line and a wire cylinder of two rings and four walls per bore"
+        );
+        let mut best = f64::INFINITY;
+        let mut shapes = 0;
+        for _ in 0..5 {
+            let started = Instant::now();
+            let picked = crate::drilling_paint::shapes_of(&document.session, document.editor.flags());
+            let elapsed = started.elapsed().as_secs_f64();
+            shapes = picked.len();
+            best = best.min(elapsed);
+        }
+        println!(
+            "{KITCHEN}: {} lines and {bores} bores draw {chains} chains and {points} points in one call; \
+             the shell's own list is {shapes} lines in {:.3} ms",
+            lines.len(),
+            best * 1000.0
+        );
+        assert_eq!(shapes, lines.len(), "the shell keeps one line per drilling and no bores");
     }
 }

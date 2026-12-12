@@ -1,0 +1,24 @@
+{
+  "id": "1-3",
+  "kind": "fibreboard",
+  "name": "HDF back sheet 4 mm",
+  "slug": "board-3",
+  "folder": "materials",
+  "unit": "sheet",
+  "archived": false,
+  "props": {
+    "color": {
+      "type": "text",
+      "value": "raw"
+    },
+    "material": {
+      "type": "text",
+      "value": "hdf"
+    },
+    "thickness": {
+      "type": "length",
+      "value": 4000
+    }
+  },
+  "external": []
+}

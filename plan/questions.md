@@ -110,3 +110,94 @@ this file only when a task touches the question.
   in the file manager); if it is a scene the owner works in, the cheapest decode is a small 7.4 scene
   — one board, or this cabinet saved from the 7.4 build — to differentiate against the 7.6 fixtures
   (K12).
+
+- O39's Done asks that a model's line with a zero axis be refused, and a segment cannot store one: K10 made the axis the placement's local `+Z` (ADR 0024) and `Placement` refuses a non-unit rotation, so the state is reachable only through a frame that cannot be composed into the scene. The guard and its sentence exist in `line_at`, and the test drives the refusal through an uncomposable frame. Confirm that the guard is what was meant, or name the malformed line this build should refuse.
+- The drill's axis in the common case (X147). Shift now keeps the second click on the world axis the
+  hand points along, so a perpendicular hole is a mouth click, Shift, a move "up" or "down" on screen
+  and a second click — three gestures and a direction to remember. The shortest useful hole is one
+  click on a face and the axis that face's own normal pointing into the material, with the second click
+  spent only on saying "not perpendicular". The shape was left as the owner reported it — ortho on a
+  drawn line — because the report names the lock and not the normal; confirm whether the face's normal
+  should be the default axis, with the drawn line for everything else.
+
+- How a bore is painted (`plan/debt.md` `[mesh]`, K10). A drilled hole is derived and never drawn, and
+  the viewport evaluates a panel with no drillings, so a scene with holes shows none of them in 3D —
+  which is what a person asked to look at a hole runs into first. The three shapes the debt names are a
+  marker on the mouth, a decal on the face, or a real boolean per hole in the panel's body; the last is
+  exact and costs one kernel step for each of a door's dozen holes, and the first two say where the
+  hole is without cutting it. Name which one a maker should see, and whether a through hole must show
+  on the far face.
+
+- "Any segment can become a drilling by its attributes" (K10, O13). The owner's domain statement,
+  2026-12-08: a segment of the scene becomes a drilling when the drilling's attributes are set on it,
+  which is how K3 authors one. `plan/debt.md` `[panel]` already names the class row as the owner's
+  decision; the two shapes are (a) a class row (`docs/domain/classes.md`) that turns an `Object` with a
+  path payload into a drilling while the tree keeps one node kind, and (b) drilling attributes on any
+  segment node, the node's kind following from them, which makes the segment's own frame the axis and
+  lets one node be a guide before it is a hole. Confirm which one carries the attributes a report
+  reads.
+
+- Naming a K3 node as K3 names it (K20). The measurement is in `plan/notes/K20.md`: `ElemName` is the
+  element tree written out in the shop's own stored order (post-order, a board as blank, its bands,
+  then the part), and **no node states its position in that list** — `UnitPos`, `ParentPos` and
+  `CommonPos` do not appear anywhere in the tree, in either the 7.4 original or the 7.6 re-save, and
+  the chunk arrays named for them are sorted value sets, not columns. So the name cannot be derived
+  from the file as it stands, and the size match that stands in for it is the reported defect (a side
+  panel wears «Группа крепежа Саморез 4.0х16»). What unblocks it: the element table of this kitchen as
+  K3 exports it — TElems rows with `UnitPos`, `ParentPos`, `CommonPos`, `ElemName`, `X/Y/Z` — or at
+  least the rows around `UnitPos` 2212…2265 of one product. With those a session can say whether the
+  list is in `UnitPos` order, and then look for the stored field that reproduces it (the header
+  counter at `+14` and each part's prototype id are the two candidates left). Measured in a second
+  pass (`plan/notes/K20.md` > *The block binding*): the list really is one block per product (20
+  blocks in `3.k3`, paired with the scene's roots by board-count sequence), but a block's records
+  carry no position code and no box past element 951, so a same-band part can only be bound by the
+  record's order — 31 of 36 «Стойка» land right and 5 on code-12 boards. The unit header counter is
+  per unit (162 distinct values on 162 boards) but does not order them as the list does, so it is
+  ruled out. The `TElems` rows remain the fact that makes this exact.
+- The local orientation (U152): how far the frame reaches into the document's rules. The object move's
+  rule answers a world `MoveAxis` — the coordinate planes, virtual faces, the floor and the step — so
+  either it learns to resolve along a rotated direction (a change in `model`), or the local frame
+  governs the handles, the travel and the readout while the object move keeps its world axes. The
+  owner's answer decides whether U152 is one gesture or a rule change as well.
+- The local orientation (U152): confirm that the turn's rings follow the same switch, which amends
+  ADR 0027's world-aligned rings, and that a multi-selection's local frame is the anchor node's own
+  (the primary, as Blender's active object).
+- The local orientation (U152): where the switch lives and how it is reached. A header cell beside the
+  five mode cells has a width budget (the band already fills the narrowest window), and the free
+  letters of the key table beside `Q`/`W`/`E` are few — name the key, or accept a menu row alone.
+- The bottom bar (U153–U156): the cluster grows from navigation and display to the transform tools, the
+  axis picker and the two step rows. The order of the work is the plan's (U153, then U154, then U155
+  and U156); what is still open is whether the redesign goes before K26 in the order, since the
+  integration session takes the head of `## Now`.
+- The room's objects (U158, later): the owner puts walls, windows, doors and skirting in the tree's room
+  group, and no class family describes them yet — the registry starts at furniture (`10` cabinets, `20`
+  boards and trim). A room is a domain of its own: before one is drawn, decide whether it is a family
+  of classes (`30`?), a document node of its own, or the maker's group named as a room.
+- A Basis scene: does `File > Import` add a `.b3d` (or a `.fr3d`/`.f3d`) to the open document as a model does — one undo entry, the document keeps what was there — or open it as a new document and ask to save first? The import path is cheaper and stays undoable; the open path is what a maker holding a product file reaches for, and it would have to answer for the file's own materials and settings. The K3 question above is the same question, and one answer should cover both. Default: the import path, one undo entry.
+- A Basis fragment's base point: no field proves one. `DatumMode` (1, 2 or 6 in the samples) and `LDistance` (`0` or `90`) are the only candidates, and neither value measures anything we could name. Confirm that the import keeps the document's own frame — the fragment's objects keep their numbers and the model is placed by its instances — rather than searching for a stored shift. Default: keep the numbers and report the frame as the file's own.
+- A hardware document (`.f3d`) states its body twice: a constructive tree of profiles, revolutions and boolean steps, and a baked `TriData` mesh on each `FurnList` component. Which one does the import take? The tree is parametric and keeps the history; the mesh is exact and cheap and loses the parameters. Default: the tree when every leaf is a kind the import frames, the mesh otherwise, with the choice named per document.
+- A bent panel (`Bent`, `BentContour`, `BentDirection`; 18 in one hardware document) has no flat equivalent in our document: import it as a mesh, refuse it with a sentence naming the object, or wait for the deferred bend? Default: refuse with the sentence until the bend exists.
+- A revolution (`2002`) or a sweep (`2001`) has no feature in `model` — it carries `Extrude` and boolean steps only. Add a Revolve/Sweep feature (phase F) or bake those leaves to meshes on import? Default: bake to a mesh now and add the feature when a maker edits one.
+- Is a Basis project file — the composition of an order and the paths to its products — in the import's scope? The program's own list of document types names no extension for it, so a reader would have to be told what to look for. Default: not imported; the order package is ours.
+- The bottom bar's display popover now carries the two transform steps (U156) while the cell that opens it
+  is still called «Настройки отображения» and the popover's first heading is «Отображение»: the two rows
+  name themselves, so the surface keeps its name — or does it need a heading that covers both, and a new
+  label on the sliders cell? The default taken: no heading of its own, because «Шаг» above «Шаг смещения»
+  repeats the rows (the defect U155 recorded for «Заливка»), and the cell keeps its name until the owner
+  says otherwise.
+
+- A Basis `1004` step whose tool is a drill cylinder is a rule this build implements and no sample it
+  measured holds: the twelve `.b3d` scenes carry no `1004` at all, and none of the steps in the
+  documents subtracts a `3000`. The import reads the shape from `docs/domain/basis-file.md`, keeps the
+  step's other operand and drops the step, because a drill cylinder is a line and never a body.
+  Confirm that reading, or say what a difference over a cylinder should leave behind when a sample
+  finally arrives. Default: the rule stands as it is (I4).
+
+- A Basis `2001` sweep states a section and a trajectory and no station frame: is the section swept
+  along the trajectory in its own plane, or in the plane perpendicular to the trajectory's tangent?
+  The door fragments' frames read one way and the corpus proves neither, so the 8 sweeps awaited a
+  decision before being baked (I5).
+
+- A fitting whose body is a revolution needs `Feature::Revolve` in `model` (phase F) rather than a
+  bake, because a maker has to edit that profile; the filed default baked it for a step's cutter and
+  refused it as a body's first shape. Say which lands first (I5).

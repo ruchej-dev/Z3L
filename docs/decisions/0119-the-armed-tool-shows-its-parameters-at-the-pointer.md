@@ -1,6 +1,7 @@
 # 0119. The armed tool shows its parameters at the pointer, and the inspector shows the same fields
 
-- Status: Accepted; its gap placement and its choice rows superseded by 0242
+- Status: Accepted; its gap placement and its choice rows superseded by 0242, and its mirror for a
+  hand carrying a piece dropped by 0278
 - Date: 2026-11-14
 
 ## Context

@@ -21,7 +21,7 @@ use model::{ClassCode, ContourSegment, Envelope, Id};
 use scene::Camera;
 use text::{Lang, Message};
 use ui::settings::{MAX_HANDLE_POINTS, MAX_RING_PERCENT, MIN_HANDLE_POINTS, MIN_RING_PERCENT};
-use ui::{DrawIntent, DrawTool, FieldParam, MeasureStage, TransformMode};
+use ui::{DrawIntent, DrawTool, FieldParam, MeasureStage, Orientation, TransformMode};
 use units::Length;
 
 use super::*;
@@ -280,6 +280,18 @@ impl Harness {
         self.drawn.iter().any(|line| line.contains(text))
     }
 
+    /// The rectangle the last frame drew exactly `text` in, wherever it landed.
+    ///
+    /// A row the list has scrolled is still a shape with a position even where the panel clips it,
+    /// so a test reads the row's place by the name on it rather than by what lies inside the panel.
+    fn text_rect(&self, text: &str) -> egui::Rect {
+        self.drawn_rects
+            .iter()
+            .find(|(_, drawn)| drawn == text)
+            .map(|(rect, _)| *rect)
+            .unwrap_or_else(|| panic!("the last frame drew no {text}"))
+    }
+
     /// The screen point at the middle of `node`'s own frame, so a test right-clicks that node.
     ///
     /// A panel is measured from its base corner — its nominal size and thickness — and any other
@@ -325,21 +337,13 @@ impl Harness {
             .unwrap_or_else(|| panic!("the tree drew no row named {name}"))
     }
 
-    /// The middle of the status bar's cell whose caption the last frame drew.
+    /// The middle of the bottom bar's cell for `mode`.
     ///
-    /// The status bar is the one strip under the scene rectangle, so the caption a test reads there
-    /// is the control it presses instead of a coordinate the bar's layout would have to repeat.
-    /// The middle of the header's mode cell that prints `caption`.
-    ///
-    /// The five gestures are one band in the header's right cluster (U115), so a cell is found above
-    /// the scene: below it is the status bar, which now reports and draws no control.
-    fn mode_cell(&self, caption: &str) -> egui::Pos2 {
-        let above_scene = self.scene().top();
-        self.drawn_rects
-            .iter()
-            .find(|(rect, text)| text == caption && rect.center().y < above_scene)
-            .map(|(rect, _)| rect.center())
-            .unwrap_or_else(|| panic!("the header drew no mode cell named {caption}"))
+    /// The five gestures are one band in the viewport cluster (U153), and a cell's face is its key,
+    /// which is short enough to read as more than itself — so a test presses the control the frame
+    /// published by the name it gave it: the gesture's own sentence and its key.
+    fn mode_cell(&self, mode: TransformMode) -> egui::Pos2 {
+        self.face(&mode_hint(mode, Lang::En)).unwrap_or_else(|| panic!("the bottom bar draws no cell for {mode:?}"))
     }
 
     /// Runs frames until `done` holds, the way a window left open does while something outside it
@@ -362,6 +366,57 @@ impl Harness {
     /// The thickness the session resolves for `panel`: what the last rebuild cut the panel from.
     fn thickness(&self, panel: Id) -> Length {
         self.app.tabs.active().session.panel_geometry(panel).expect("a panel resolves").thickness()
+    }
+
+    /// Whether the last frame painted `value` as a whole number inside `panel`.
+    ///
+    /// An inspector field paints its number as text at the field's own decimals, so a test reads what
+    /// the person sees instead of asking the card what it holds (U137).
+    fn prints_whole(&self, panel: egui::Rect, value: f64) -> bool {
+        let text = format!("{}", value.round() as i64);
+        self.drawn_rects.iter().any(|(at, painted)| panel.contains_rect(*at) && *painted == text)
+    }
+
+    /// The number the last frame painted inside `panel` that falls in `range`, read back from its text.
+    ///
+    /// A field paints its number at its own decimals, so reading the text says what the person sees
+    /// and not what the card holds (U137).
+    fn shown_in(&self, panel: egui::Rect, range: std::ops::RangeInclusive<f64>) -> Option<f64> {
+        self.drawn_rects.iter().filter(|(at, _)| panel.contains_rect(*at)).find_map(|(_, text)| {
+            text.trim().replace(',', ".").parse::<f64>().ok().filter(|value| range.contains(value))
+        })
+    }
+
+    /// The middle of the field inside `panel` that the last frame painted as `text`.
+    ///
+    /// A field is a box with its number painted right-aligned inside it, so the number's own
+    /// rectangle is a place the press lands on the field (U137).
+    fn field_at(&self, panel: egui::Rect, text: &str) -> Option<egui::Pos2> {
+        self.drawn_rects
+            .iter()
+            .find(|(at, painted)| panel.contains_rect(*at) && painted == text)
+            .map(|(at, _)| at.center())
+    }
+
+    /// The middle of the number a settings row drew beside the label `label`, inside `panel`.
+    ///
+    /// A numeric field publishes its number and not its name, so a test finds a row the way a person
+    /// reads it: the label on the left and the box on the same line (U156).
+    fn field_beside(&self, panel: egui::Rect, label: &str) -> egui::Pos2 {
+        let line = self
+            .drawn_rects
+            .iter()
+            .find(|(at, text)| panel.contains_rect(*at) && text == label)
+            .map(|(at, _)| at.center().y)
+            .unwrap_or_else(|| panic!("the surface draws no row named {label}"));
+        self.drawn_rects
+            .iter()
+            .filter(|(at, text)| {
+                panel.contains_rect(*at) && (at.center().y - line).abs() < 2.0 && text.trim().parse::<f64>().is_ok()
+            })
+            .map(|(at, _)| at.center())
+            .next()
+            .unwrap_or_else(|| panic!("the row named {label} drew no number beside it"))
     }
 
     /// The middle of the control the last frame published as `label`.
@@ -392,6 +447,14 @@ fn accessible_faces(output: &egui::FullOutput) -> Vec<(String, egui::Rect)> {
             Some((label.to_owned(), rect))
         })
         .collect()
+}
+
+/// The name a mode cell publishes: the gesture's sentence and the key that arms it (U153).
+///
+/// The face is the key alone, so the words a person needs to tell `Move` from `Object` are the
+/// accessible name and the hover, and a test reads the same pair the frame handed to a screen reader.
+fn mode_hint(mode: TransformMode, lang: Lang) -> String {
+    ui::icons::tool_hint(mode.hint(lang), mode.key())
 }
 
 /// The aspect ratio the renderer derives from a rectangle: each view's own, not the target's.
@@ -500,6 +563,89 @@ fn the_scene_rectangle_and_its_camera_hold_in_every_panel_and_ribbon_state() {
     let (open, folded) = (scenes[0], scenes[1]);
     assert!(folded.height() > open.height(), "a folded ribbon gives the scene its band");
     assert!((folded.width() - open.width()).abs() < f32::EPSILON, "and never a column of it");
+}
+
+#[test]
+fn the_two_panels_draw_one_width_and_the_tree_reads_a_long_name_by_scrolling() {
+    // U157: the owner found the scene tree's panel a different width from the inspector's and a long
+    // name still cut. The pair draws at the workspace's one width, and a name wider than the panel
+    // is read by dragging the list sideways — never by growing the panel, which would repaint the
+    // scene the chrome told picking is free.
+    const LONG: &str = "Back panel, cut to the wall's slope and scribed to the skirting board";
+    let mut session = crate::scene_build::demo_session().expect("the sample session builds");
+    let back = {
+        let project = session.project();
+        let mut panels = Vec::new();
+        collect_panels(project.root().children(), &mut panels);
+        panels
+            .iter()
+            .find(|panel| panel.name() == "Back panel")
+            .map(|panel| panel.id())
+            .expect("the sample draws a back panel")
+    };
+    let params = serde_json::json!({ "panel": back.get(), "name": LONG });
+    session.dispatch("panel.rename", &params).expect("the maker's own name");
+    let mut harness = Harness::with_session("frame-tree-scroll", session);
+
+    let chrome = harness.settle();
+    let left = chrome.panels.left.expect("the scene tree is up");
+    let right = chrome.panels.right.expect("the inspector is up");
+    assert!(
+        (left.width() - right.width()).abs() < f32::EPSILON,
+        "the two panels draw at one width: {left:?}, {right:?}"
+    );
+    assert!(
+        (left.width() - harness.app.settings.panels.width as f32).abs() < f32::EPSILON,
+        "and the width is the workspace's one value: {left:?}"
+    );
+
+    // The workspace names the width for both, so neither follows a value of its own. A panel's width
+    // is animated, and the scene rectangle does not move with it, so the test waits the animation out
+    // rather than reading the middle of it: [`settle`] watches the scene, not the chrome.
+    harness.app.settings.panels.width = 240;
+    let mut narrowed = harness.frame();
+    for _ in 0..20 {
+        narrowed = harness.frame();
+    }
+    let left = narrowed.panels.left.expect("the scene tree is up");
+    let right = narrowed.panels.right.expect("the inspector is up");
+    assert!((left.width() - 240.0).abs() < f32::EPSILON, "the tree takes the width the workspace names: {left:?}");
+    assert!((right.width() - left.width()).abs() < f32::EPSILON, "and so does the inspector: {right:?}");
+
+    // The row is wider than the panel, so the list is what moves: a drag takes it sideways and no
+    // edge of the panel moves with it.
+    let before = harness.text_rect(LONG);
+    let dragged = harness.drag(before.center(), egui::vec2(-80.0, 0.0), egui::PointerButton::Primary);
+    let after = harness
+        .drawn_rects
+        .iter()
+        .find(|(rect, drawn)| drawn == LONG && (rect.center().y - before.center().y).abs() < 1.0)
+        .map(|(rect, _)| *rect)
+        .expect("the tree still draws the row it scrolled");
+    assert!(after.left() < before.left() - 40.0, "the drag scrolled the list: {} → {}", before.left(), after.left());
+    let tree = dragged.panels.left.expect("the scene tree is up");
+    assert!(tree.width() <= left.width(), "no row grew the panel: {tree:?} against {left:?}");
+    assert!(tree.left() >= left.left(), "and the panel kept its edge, so the scene beside it is chrome-free: {tree:?}");
+
+    // A tree that comes back opens at its leftmost level, not where it was left: the list is named by
+    // the tab, the root and the unfolding, so the next unfolding is another offset (U157).
+    harness.press(egui::Key::Num0, ctrl_shift());
+    harness.press(egui::Key::Num0, ctrl_shift());
+    for _ in 0..20 {
+        harness.frame();
+    }
+    let reopened = harness
+        .drawn_rects
+        .iter()
+        .find(|(rect, drawn)| drawn == LONG && (rect.center().y - before.center().y).abs() < 1.0)
+        .map(|(rect, _)| *rect)
+        .expect("the tree draws the row again once its panel is back");
+    assert!(
+        (reopened.left() - before.left()).abs() < 1.0,
+        "a reopened tree starts at its left again: {} against {}",
+        reopened.left(),
+        before.left()
+    );
 }
 
 #[test]
@@ -860,6 +1006,86 @@ fn a_modifier_click_in_the_viewport_builds_the_selection_order() {
 }
 
 #[test]
+fn the_tree_reads_by_meaning_and_a_part_inside_a_group_still_picks() {
+    // U158: the root row said *Scene* and held everything, which tells a maker nothing while there
+    // is one root. The top level now reads by the meaning of an object — what stands on the floor,
+    // what hangs on a wall, what is cut from linear stock — and the grouping is presentation only:
+    // opening one writes no revision and leaves no undo entry (ADR 0287).
+    let size =
+        model::PanelNominalSize::new(testkit::millimetres(600), testkit::millimetres(560)).expect("a panel size");
+    let thickness = testkit::millimetres(18);
+    let envelope = |height| {
+        model::Envelope::new(testkit::millimetres(600), testkit::millimetres(560), height).expect("a valid box")
+    };
+    let root = model::Container::new(Id::new(1).expect("an id"), "Root", model::Placement::IDENTITY, Vec::new());
+    let mut project = model::Project::new(root).expect("an empty document");
+    let root_id = project.root().id();
+    let floor = project
+        .add_product(
+            root_id,
+            "Base cabinet",
+            "10.01.01".parse().expect("a base cabinet"),
+            envelope(testkit::millimetres(720)),
+            model::Placement::IDENTITY,
+        )
+        .expect("a product on the floor");
+    let wall = project
+        .add_product(
+            root_id,
+            "Wall cabinet",
+            "10.01.02".parse().expect("a wall cabinet"),
+            envelope(testkit::millimetres(600)),
+            model::Placement::IDENTITY,
+        )
+        .expect("a product on a wall");
+    let worktop = project
+        .add_panel(root_id, "Worktop", size, None, thickness, model::Placement::IDENTITY)
+        .expect("a length of stock at the root");
+    project
+        .set_property(worktop, model::SYSTEM_CLASS, model::PropertyValue::class("20.01".parse().expect("a worktop")))
+        .expect("the worktop's class");
+    let shelf = project
+        .add_panel(floor, "Shelf", size, None, thickness, model::Placement::IDENTITY)
+        .expect("a part inside the product");
+    let mut harness =
+        Harness::with_session("frame-tree-groups", engine::Session::with_directory(project, testkit::sample_catalog()));
+    let chrome = harness.settle();
+
+    // The three rows the document earns, each with its count, and no row for the root or for a
+    // group nothing landed in.
+    assert!(!harness.drew("Root"), "the document's root draws no row: {:?}", harness.drawn);
+    assert!(harness.drew("Elements of the bottom  (1)"), "the floor product is under the bottom: {:?}", harness.drawn);
+    assert!(harness.drew("Elements of the top  (1)"), "the wall product is under the top: {:?}", harness.drawn);
+    assert!(harness.drew("Long parts  (1)"), "the worktop is a long part: {:?}", harness.drawn);
+    assert!(!harness.drew("Other"), "an empty group draws no row: {:?}", harness.drawn);
+
+    // A group opens and closes by its own row, and the document does not hear about it.
+    let before = harness.revision();
+    harness.click(harness.tree_row(&chrome, "Long parts"), egui::PointerButton::Primary);
+    // The collapse animates, so the frames after the click are what settles it.
+    for _ in 0..10 {
+        harness.frame();
+    }
+    assert!(!harness.drew("Worktop"), "a closed group hides its members: {:?}", harness.drawn);
+    assert_eq!(harness.revision(), before, "opening or closing a group writes no revision");
+    assert!(!harness.app.tabs.active().can_undo(), "and leaves no undo entry");
+    let closed = harness.settle();
+    harness.click(harness.tree_row(&closed, "Long parts"), egui::PointerButton::Primary);
+    for _ in 0..10 {
+        harness.frame();
+    }
+    assert!(harness.drew("Worktop"), "and opens them again: {:?}", harness.drawn);
+
+    // A part inside a group is still a document node: the row selects it.
+    let opened = harness.settle();
+    harness.click(harness.tree_row(&opened, "Shelf"), egui::PointerButton::Primary);
+    assert_eq!(harness.selected(), vec![shelf], "a part inside a group still selects");
+    assert_eq!(harness.revision(), before, "and picking it writes no revision either");
+    assert!(harness.drew("Wall cabinet"), "the wall product keeps its own row under the top: {:?}", harness.drawn);
+    assert!(wall != floor, "the two products are two nodes");
+}
+
+#[test]
 fn the_delete_key_asks_before_it_removes_a_multi_selection() {
     // U85: Shift-click builds a multi-selection but nothing removed it, and looping `node.delete`
     // left one undo entry per node. The key takes the whole set in one command and asks first,
@@ -1109,17 +1335,118 @@ fn handle_point_on(
     axes: [bool; 3],
     only: Option<gizmo_math::Axis>,
 ) -> Option<(egui::Pos2, egui::Vec2)> {
+    handle_point_in(harness, node, axes, only, gizmo_math::AxisFrame::WORLD)
+}
+
+/// The same point in the frame a drag would draw its handles in (U152).
+fn handle_point_in(
+    harness: &Harness,
+    node: Id,
+    axes: [bool; 3],
+    only: Option<gizmo_math::Axis>,
+    frame: gizmo_math::AxisFrame,
+) -> Option<(egui::Pos2, egui::Vec2)> {
     let pivot = harness.app.tabs.active().session.project().pivot_world(node)?;
     let rect = harness.scene();
     let camera = harness.camera();
     let length = harness.app.settings.gizmo.handle_length();
     let origin = gizmo_math::screen_point(camera, rect, pivot)?;
-    let spec = gizmo_math::HandleSpec { axes, length };
+    let spec = gizmo_math::HandleSpec { axes, length, frame };
     gizmo_math::axis_handles(camera, rect, pivot, origin, spec)
         .into_iter()
         .filter(|handle| only.is_none_or(|axis| handle.axis == axis))
         .map(|handle| (origin + handle.direction * (length * 0.6), handle.direction))
         .find(|(at, _)| rect.contains(*at))
+}
+
+/// A cube 300 mm on a side at the origin, turned about Z and X, in an empty scene.
+///
+/// The turn is what makes the piece's axes differ from the world's: none of its three coincides
+/// with a world axis, so a handle or a ring that leans with the piece cannot be mistaken for a world
+/// one (U152).
+fn a_turned_cube(turn: f64) -> (engine::Session, Id) {
+    let mm = testkit::millimetres;
+    let root = model::Container::new(Id::new(1).expect("an id"), "Root", model::Placement::IDENTITY, Vec::new());
+    let mut project = model::Project::new(root).expect("an empty project");
+    let half = [150_i64, 150, 150];
+    let block = model::Mesh::cuboid(half.map(|value| mm(-value)), half.map(mm)).expect("a box");
+    let rotation = geom::DQuat::from_rotation_z(turn) * geom::DQuat::from_rotation_x(turn * 0.6);
+    let place = model::Placement::new(geom::DVec3::ZERO, rotation).expect("a placement");
+    let cube = project.add_object(project.root().id(), "Cube", place, model::Geometry::mesh(block)).expect("a cube");
+    (engine::Session::with_directory(project, testkit::sample_catalog()), cube)
+}
+
+/// The frame a piece's own axes are, for a test that has to draw them (U152).
+fn piece_frame(harness: &Harness, node: Id) -> gizmo_math::AxisFrame {
+    let world = harness.app.tabs.active().session.project().world_placement(node).expect("a frame");
+    gizmo_math::AxisFrame::from_rotation(world.rotation())
+}
+
+#[test]
+fn a_turned_cube_drags_along_its_own_axes_and_shift_q_gives_the_world_back() {
+    // U152: with the switch on `Local`, a cube turned 30° about Z draws its handles along its own
+    // faces, a drag along one travels along that face, and the rings turn about the piece's own
+    // axes; `Shift+Q` hands the world's axes back and the same handle drags along world X. The
+    // object tools never follow the switch, because their rule answers world slots (ADR 0280).
+    let turn = 30.0_f64.to_radians();
+    let (session, cube) = a_turned_cube(turn);
+    let mut harness = Harness::with_session("frame-local-axes", session);
+    harness.settle();
+    harness.app.tabs.active_mut().frame_all();
+    harness.settle();
+    harness.app.tabs.active_mut().editor.select_node(Some(cube));
+    harness.settle();
+    harness.press(egui::Key::W, egui::Modifiers::NONE);
+    assert_eq!(harness.app.shell.mode, TransformMode::Move, "`W` arms the free move");
+    assert_eq!(harness.app.shell.orientation, Orientation::Global, "a fresh window keeps the world's axes");
+    assert!(harness.drew(Message::Axes.text(Lang::En)), "the picker names the axes it switches");
+    assert!(harness.drew(Message::AxesGlobal.text(Lang::En)), "and prints the frame in force");
+
+    harness.press(egui::Key::Q, egui::Modifiers::SHIFT);
+    assert_eq!(harness.app.shell.orientation, Orientation::Local, "`Shift+Q` leans the handles with the piece");
+    assert_eq!(harness.app.settings.gizmo.orientation, Orientation::Local, "and the workspace remembers it");
+    assert!(harness.drew(Message::AxesLocal.text(Lang::En)), "the cell prints the frame it follows");
+
+    let frame = piece_frame(&harness, cube);
+    let project =
+        |harness: &Harness| harness.app.tabs.active().session.project().object(cube).expect("the cube").placement();
+    let before = project(&harness);
+    let (at, direction) = handle_point_in(&harness, cube, gizmo_math::ALL_AXES, Some(gizmo_math::Axis::X), frame)
+        .expect("the piece's X draws a handle");
+    let revision = harness.revision();
+    harness.drag(at, direction * 40.0, egui::PointerButton::Primary);
+    assert_eq!(harness.revision().get(), revision.get() + 1, "the release is one placement");
+    let landed = project(&harness);
+    let delta = landed.translation() - before.translation();
+    assert!(delta.length() > 10.0, "the drag moved the piece: {delta:?}");
+    assert!(frame.component(gizmo_math::Axis::Y, delta).abs() < 0.5, "along the piece's X only: {delta:?}");
+    assert!(frame.component(gizmo_math::Axis::Z, delta).abs() < 0.5, "and never off its face: {delta:?}");
+    assert_eq!(landed.rotation(), before.rotation(), "a move keeps the turn");
+
+    // The ring's own frame is the same value, and it is the free turn's: the picker stays while the
+    // turn is armed, and it is gone for the two tools the document measures.
+    harness.app.tabs.active_mut().session.undo().expect("one undo step");
+    harness.press(egui::Key::E, egui::Modifiers::NONE);
+    assert_eq!(harness.app.shell.mode, TransformMode::Rotate, "`E` arms the free turn");
+    assert!(harness.drew(Message::Axes.text(Lang::En)), "the free turn draws the picker too");
+
+    // The world's frame is one key away and the same handle then travels along world X.
+    harness.press(egui::Key::Q, egui::Modifiers::SHIFT);
+    assert_eq!(harness.app.shell.orientation, Orientation::Global, "the key toggles back");
+    assert_eq!(harness.app.settings.gizmo.orientation, Orientation::Global, "and the workspace follows");
+    harness.press(egui::Key::W, egui::Modifiers::NONE);
+    let (at, direction) = handle_point_on(&harness, cube, gizmo_math::ALL_AXES, Some(gizmo_math::Axis::X))
+        .expect("world X draws a handle");
+    harness.drag(at, direction * 40.0, egui::PointerButton::Primary);
+    let delta = project(&harness).translation() - before.translation();
+    assert!(delta.length() > 10.0, "the world drag moved the piece: {delta:?}");
+    assert!(delta.y.abs() < 0.5 && delta.z.abs() < 0.5, "along world X alone: {delta:?}");
+
+    // The object move keeps the world's axes, so its cell draws no picker: a switch that changed
+    // nothing would be a switch that lies.
+    harness.press(egui::Key::W, egui::Modifiers::SHIFT);
+    assert_eq!(harness.app.shell.mode, TransformMode::Object, "`Shift+W` arms the object move");
+    assert!(!harness.drew(Message::Axes.text(Lang::En)), "the object move draws no axes picker");
 }
 
 #[test]
@@ -1135,11 +1462,8 @@ fn a_window_opens_in_select_and_the_same_press_moves_only_where_a_handle_is_draw
     harness.settle();
     assert_eq!(harness.app.shell.mode, TransformMode::Select, "a fresh window opens in Select");
     assert!(
-        harness.drew(Message::Select.text(Lang::En))
-            && harness.drew(Message::Move.text(Lang::En))
-            && harness.drew(Message::Object.text(Lang::En))
-            && harness.drew(Message::Rotate.text(Lang::En)),
-        "the header's band offers Select beside the four gestures"
+        TransformMode::ALL.iter().all(|mode| harness.face(&mode_hint(*mode, Lang::En)).is_some()),
+        "the bottom bar offers all five gestures"
     );
 
     harness.app.tabs.active_mut().editor.select_node(Some(panel));
@@ -1156,10 +1480,10 @@ fn a_window_opens_in_select_and_the_same_press_moves_only_where_a_handle_is_draw
     harness.drag(at, direction * 40.0, egui::PointerButton::Primary);
     assert_eq!(harness.revision(), revision, "and a drag there moves nothing: no gizmo is armed");
 
-    // The header's own cell changes the mode, and the same drag now moves the part.
-    let cell = harness.mode_cell(&TransformMode::Move.caption(Lang::En));
+    // The bottom bar's own cell changes the mode, and the same drag now moves the part.
+    let cell = harness.mode_cell(TransformMode::Move);
     harness.click(cell, egui::PointerButton::Primary);
-    assert_eq!(harness.app.shell.mode, TransformMode::Move, "the header's cell changes the mode");
+    assert_eq!(harness.app.shell.mode, TransformMode::Move, "the bottom bar's cell changes the mode");
     let revision = harness.revision();
     harness.drag(at, direction * 40.0, egui::PointerButton::Primary);
     assert_eq!(harness.revision().get(), revision.get() + 1, "Move draws the handle, so the press starts one drag");
@@ -1256,10 +1580,206 @@ fn the_object_turn_stops_on_the_face_where_the_free_turn_passes_through() {
 }
 
 #[test]
-fn each_of_the_five_gestures_answers_its_key_and_the_bar_prints_the_pair() {
+fn a_move_lands_on_the_workspaces_step_and_alt_hands_it_back() {
+    // U151, ADR 0279: a step is what a hand lands on, so it is the workspace's and it holds for both
+    // move tools. The ramp is five millimetres; Alt is the exact hand, the modifier the drawing tools
+    // already read to ignore the pointer's snaps.
+    let (session, shelf) = a_shelf_at(0, 0, 1200);
+    let mut harness = Harness::with_session("frame-move-step", session);
+    harness.settle();
+    harness.app.tabs.active_mut().frame_all();
+    harness.settle();
+    harness.app.shell.mode = TransformMode::Object;
+    harness.app.settings.snaps.move_step_mm = 5;
+    harness.settle();
+    let axes = harness.app.tabs.active().session.project().move_axes(&[shelf]);
+    let (_, up) = handle_point_on(&harness, shelf, axes, Some(gizmo_math::Axis::Z))
+        .expect("the direction Z runs in is on screen");
+    let body = harness.node_point(shelf);
+    let travel = -up * 33.0;
+    // Takes the piece, carries it by the same travel and answers the distance the drag resolved.
+    let carry = |harness: &mut Harness, modifiers: egui::Modifiers| {
+        harness.click(body, egui::PointerButton::Primary);
+        assert!(harness.app.tabs.active().holding_piece(), "the shelf is in hand");
+        harness.run_with(modifiers, vec![egui::Event::PointerMoved(body + travel)]);
+        let carried = harness.app.tabs.active().carried_delta();
+        harness.press(egui::Key::Escape, egui::Modifiers::NONE);
+        assert!(!harness.app.tabs.active().holding_piece(), "Escape puts the piece back");
+        carried
+    };
+
+    let stepped = carry(&mut harness, egui::Modifiers::NONE).z;
+    assert!(stepped.abs() > 0.0, "the hand carried the shelf down: {stepped}");
+    assert_eq!(stepped % 5.0, 0.0, "the ramp of 5 mm is what the drag landed on: {stepped}");
+    let exact = carry(&mut harness, egui::Modifiers::ALT).z;
+    assert!(exact.abs() > 0.0, "Alt still carries the shelf: {exact}");
+    assert_ne!(exact, stepped, "Alt hands the pointer's own distance back: {exact} against {stepped}");
+
+    // A zero in the row is no step at all: the same travel is the hand's own distance again.
+    harness.app.settings.snaps.move_step_mm = 0;
+    harness.settle();
+    let free = carry(&mut harness, egui::Modifiers::NONE).z;
+    assert_eq!(free, exact, "with no step the gesture is the exact hand: {free} against {exact}");
+}
+
+#[test]
+fn a_turn_lands_on_the_workspaces_step() {
+    // U151, ADR 0279: the ring asks for the angle in whole steps while the workspace sets one, and the
+    // hand's own angle still accumulates between them, so a slow hand carries its travel to the next
+    // step instead of losing it.
+    let (project, board) = board_beside_a_wall();
+    let session = engine::Session::with_directory(project, testkit::sample_catalog());
+    let mut harness = Harness::with_session("frame-turn-step", session);
+    harness.settle();
+    harness.app.tabs.active_mut().frame_all();
+    harness.settle();
+    harness.app.tabs.active_mut().editor.select_node(Some(board));
+    harness.settle();
+    harness.press(egui::Key::E, egui::Modifiers::NONE);
+    assert_eq!(harness.app.shell.mode, TransformMode::Rotate, "`E` arms the free turn");
+    let turn = std::f64::consts::FRAC_PI_3;
+    let turned = |harness: &Harness| {
+        harness
+            .app
+            .tabs
+            .active()
+            .session
+            .project()
+            .object(board)
+            .expect("the board")
+            .placement()
+            .rotation_euler()
+            .z
+            .degrees_f64()
+    };
+    // One ring drag under this workspace's step, released the way a hand releases it.
+    let turn_by = |harness: &mut Harness, modifiers: egui::Modifiers| {
+        let (from, delta) = ring_drag(harness, board, turn);
+        harness.press_at(from, egui::PointerButton::Primary);
+        harness.run_with(modifiers, vec![egui::Event::PointerMoved(from + delta)]);
+        harness.run_with(modifiers, vec![Harness::button(from + delta, egui::PointerButton::Primary, false)]);
+        harness.settle();
+        turned(harness)
+    };
+
+    let whole = turn_by(&mut harness, egui::Modifiers::NONE);
+    assert_eq!(whole, 60.0, "a whole degree is what the ring lands on");
+
+    harness.app.tabs.active_mut().session.undo().expect("one undo step");
+    harness.app.settings.snaps.turn_step_degrees = 7;
+    harness.settle();
+    let ramp = turn_by(&mut harness, egui::Modifiers::NONE);
+    assert_eq!(ramp, 63.0, "the ramp of 7 degrees rounds the hand's 60 up to 63: {ramp}");
+
+    harness.app.tabs.active_mut().session.undo().expect("one undo step");
+    let exact = turn_by(&mut harness, egui::Modifiers::ALT);
+    assert!((exact - 60.0).abs() < 0.05, "Alt turns the ring by the hand's own angle: {exact}");
+    assert_ne!(exact, ramp, "and not by the step: {exact} against {ramp}");
+}
+
+#[test]
+fn the_display_popovers_two_steps_are_the_workspaces_and_reach_the_next_drag() {
+    // U156: the two numbers a drag lands on are three pages deep in the workspace settings, while the
+    // hand that needs them is at the model, so the bottom bar's display popover draws the same two
+    // rows the Settings page draws — one field, one range, one hint, one stored value. Typing here is
+    // typing there, and the number reaches the next frame's `Target` without a restart.
+    let (session, _shelf) = a_shelf_at(0, 0, 1200);
+    let mut harness = Harness::with_session("frame-popover-steps", session);
+    harness.settle();
+    harness.app.tabs.active_mut().frame_all();
+    harness.settle();
+    harness.app.shell.cluster.settings_open = true;
+    harness.settle();
+    let popover = harness.app.shell.cluster.popup_rect().expect("the display popover is open");
+    assert!(harness.drew(Message::MoveStep.text(Lang::En)), "the popover draws the move step");
+    assert!(harness.drew(Message::TurnStep.text(Lang::En)), "and the turn step beside it");
+
+    let typed = |harness: &mut Harness, label: &str, text: &str| {
+        let at = harness.field_beside(popover, label);
+        assert!(popover.contains(at), "the field of {label} is inside the popover: {at:?} in {popover:?}");
+        harness.click(at, egui::PointerButton::Primary);
+        type_into_field(harness, text);
+    };
+
+    typed(&mut harness, Message::MoveStep.text(Lang::En), "7");
+    assert_eq!(harness.app.settings.snaps.move_step_mm, 7, "typing the row writes the workspace's move step");
+    assert_eq!(
+        harness.app.tabs.active().target_steps().0,
+        Length::from_millimetres(7).expect("a length"),
+        "and the next frame hands the drag the number the row holds"
+    );
+
+    typed(&mut harness, Message::TurnStep.text(Lang::En), "15");
+    assert_eq!(harness.app.settings.snaps.turn_step_degrees, 15, "typing the second row writes the turn step");
+    assert_eq!(
+        harness.app.tabs.active().target_steps().1,
+        Some(units::Degrees::from_millidegrees(15_000)),
+        "and the turn reads the same number"
+    );
+
+    // A zero in either row is the maker's answer "do not step me": the field keeps the zero and the
+    // gesture gets the exact hand back (ADR 0279).
+    typed(&mut harness, Message::MoveStep.text(Lang::En), "0");
+    typed(&mut harness, Message::TurnStep.text(Lang::En), "0");
+    assert_eq!(harness.app.settings.snaps.move_step_mm, 0, "zero is a step the row offers");
+    let (step, turn) = harness.app.tabs.active().target_steps();
+    assert_eq!(step, Length::ZERO, "and no step is what the drag is handed");
+    assert_eq!(turn, None, "the turn hands the hand's own angle back");
+}
+
+#[test]
+fn a_turn_under_the_hand_prints_the_angle_the_release_writes() {
+    // U137, ADR 0278: the card shows the placement a drag would write, and the turn is the second
+    // gizmo that previews one. The angle a maker reads mid-turn is the angle the release stores, and
+    // the document has not moved while the ring is under the hand.
+    let (project, board) = board_beside_a_wall();
+    let session = engine::Session::with_directory(project, testkit::sample_catalog());
+    let mut harness = Harness::with_session("frame-turn-live", session);
+    harness.settle();
+    harness.app.tabs.active_mut().frame_all();
+    harness.settle();
+    harness.app.tabs.active_mut().editor.select_node(Some(board));
+    harness.settle();
+    harness.press(egui::Key::E, egui::Modifiers::NONE);
+    assert_eq!(harness.app.shell.mode, TransformMode::Rotate, "`E` arms the free turn");
+
+    let turn = std::f64::consts::FRAC_PI_3;
+    let (from, delta) = ring_drag(&harness, board, turn);
+    harness.press_at(from, egui::PointerButton::Primary);
+    harness.run(vec![egui::Event::PointerMoved(from + delta)]);
+    let chrome = harness.settle();
+    let inspector = chrome.panels.right.expect("the inspector is up");
+    // The ring turns the board about world Z, and this board starts square, so the Z field is the one
+    // number of the card inside the hand's turn.
+    let printed = harness.shown_in(inspector, 40.0..=75.0).expect("the card prints the turn it shows");
+    assert_eq!(turned_by(&harness, board), 0.0, "the document has not moved while the hand turns");
+
+    harness.release_at(from + delta, egui::PointerButton::Primary);
+    harness.settle();
+    let landed = harness
+        .app
+        .tabs
+        .active()
+        .session
+        .project()
+        .object(board)
+        .expect("the board")
+        .placement()
+        .rotation_euler()
+        .z
+        .degrees_f64();
+    assert!(
+        (landed - printed).abs() < 0.002,
+        "the release writes the angle the card showed: {printed} against {landed}"
+    );
+}
+
+#[test]
+fn each_of_the_five_gestures_answers_its_key_and_the_bar_shows_only_the_gesture() {
     // U113: the mode is the window's view state, so a key arms it for the whole window and writes no
-    // document; the band then prints the key beside the gesture it arms, which is what makes the
-    // five discoverable without the manual (X88 adds the shifted pair of the turn).
+    // document (X88 adds the shifted pair of the turn). U157: the cell is the gesture's drawing and
+    // nothing else — the key is what the hover and the accessible name carry, because a letter in the
+    // cell competes with the glyph beside it (ADR 0284).
     let mut harness = Harness::new("frame-mode-keys");
     harness.settle();
     assert_eq!(harness.app.shell.mode, TransformMode::Select, "a window opens in Select");
@@ -1275,10 +1795,148 @@ fn each_of_the_five_gestures_answers_its_key_and_the_bar_prints_the_pair() {
         assert_eq!(harness.app.shell.mode, mode, "`{key:?}` with {modifiers:?} arms {mode:?}");
         assert_eq!(harness.revision(), revision, "a mode key writes no document");
     }
+    // The band's cell is the gesture's own drawing: no key is printed in it, and the cell still
+    // answers to the name that carries the key, so a screen reader keeps the keymap (U157).
     for mode in TransformMode::ALL {
-        let caption = mode.caption(Lang::En);
-        assert!(harness.drew(&caption), "the header's band prints `{caption}`: {:?}", harness.drawn);
+        let hint = mode_hint(mode, Lang::En);
+        let cell = harness
+            .faces
+            .iter()
+            .find(|(name, _)| *name == hint)
+            .map(|(_, rect)| *rect)
+            .unwrap_or_else(|| panic!("the bar draws no cell for {mode:?}"));
+        let key = mode.key().expect("every mode is bound to a key");
+        assert!(
+            !harness.drawn_rects.iter().any(|(at, text)| text == key && cell.contains_rect(*at)),
+            "the cell of {mode:?} prints no `{key}`: {:?}",
+            harness.drawn
+        );
     }
+}
+
+#[test]
+fn each_cell_of_the_bottom_bar_arms_its_gesture() {
+    // U153: the five gestures are the bottom bar's, in the row beside the axes picker, so the hand
+    // that transforms reaches them without leaving the model. Every cell arms its own mode and
+    // writes no document; the picker comes and goes with the two free gestures it reaches.
+    let mut harness = Harness::new("frame-mode-cells");
+    harness.settle();
+    let revision = harness.revision();
+    for mode in TransformMode::ALL {
+        let cell = harness.mode_cell(mode);
+        assert!(
+            harness.scene().contains(cell),
+            "the cell of {mode:?} stands in the bottom cluster over the scene: {cell:?}"
+        );
+        harness.click(cell, egui::PointerButton::Primary);
+        assert_eq!(harness.app.shell.mode, mode, "the cell arms the gesture it names");
+        assert_eq!(harness.revision(), revision, "a mode is view state: no revision, no undo entry");
+        assert_eq!(
+            harness.drew(Message::Axes.text(Lang::En)),
+            matches!(mode, TransformMode::Move | TransformMode::Rotate),
+            "the axes picker stands beside the band only for the two free gestures: {:?}",
+            harness.drawn
+        );
+    }
+}
+
+#[test]
+fn the_shading_cell_opens_the_list_and_a_row_changes_the_views_style() {
+    // U155: a fill is one setting with a chosen value, so the bottom bar draws one cell that names
+    // the style in force and the five styles wait behind it. A press on the cell opens the list and
+    // changes nothing; a press on a row changes the active leaf's style, closes the list and is no
+    // pick — a style is frame data, so the document's revision never moves.
+    let mut harness = Harness::new("frame-shading-cell");
+    harness.settle();
+    let lang = Lang::En;
+    let revision = harness.revision();
+    let selected = harness.selected();
+    let style = harness.app.tabs.active().layout().active_style();
+    let cell = harness
+        .face(ui::display::shading_label(style, lang))
+        .unwrap_or_else(|| panic!("the cluster draws no cell for {style:?}: {:?}", harness.faces));
+    assert!(harness.scene().contains(cell), "the shading cell stands in the cluster over the scene: {cell:?}");
+    assert!(
+        !harness.drew(ui::display::shading_label(ui::display::ShadingStyle::Shaded, lang)),
+        "the styles that are not in force are nowhere in the row before the list opens: {:?}",
+        harness.drawn
+    );
+
+    harness.click(cell, egui::PointerButton::Primary);
+    assert_eq!(
+        harness.app.tabs.active().layout().active_style(),
+        style,
+        "the press opens the list and changes nothing"
+    );
+    assert_eq!(harness.revision(), revision, "opening a list is view state");
+    // The rows are read the way a person reads them: top to bottom, in the table's order.
+    let mut rows: Vec<(egui::Pos2, &str)> = Vec::new();
+    for entry in ui::display::ShadingStyle::ALL {
+        let label = ui::display::shading_label(entry, lang);
+        let at = harness
+            .drawn_rects
+            .iter()
+            .filter(|(_, text)| text == label)
+            .min_by(|left, right| left.0.top().total_cmp(&right.0.top()))
+            .map(|(rect, _)| rect.center())
+            .unwrap_or_else(|| panic!("the list draws no row for {entry:?}: {:?}", harness.drawn));
+        rows.push((at, label));
+    }
+    let mut top_down = rows.clone();
+    top_down.sort_by(|left, right| left.0.y.total_cmp(&right.0.y));
+    assert_eq!(
+        top_down.iter().map(|(_, label)| *label).collect::<Vec<_>>(),
+        ui::display::ShadingStyle::ALL.iter().map(|entry| ui::display::shading_label(*entry, lang)).collect::<Vec<_>>(),
+        "the list runs in the style table's order"
+    );
+
+    let chosen = ui::display::ShadingStyle::ALL
+        .iter()
+        .copied()
+        .find(|entry| *entry != style)
+        .expect("the table holds more than one style");
+    let row = rows
+        .iter()
+        .find(|(_, label)| *label == ui::display::shading_label(chosen, lang))
+        .map(|(at, _)| *at)
+        .expect("the row of the style the test chooses");
+    harness.click(row, egui::PointerButton::Primary);
+    assert_eq!(harness.app.tabs.active().layout().active_style(), chosen, "the row changes the active leaf's style");
+    assert_eq!(harness.revision(), revision, "and writes no document: the style is frame data");
+    assert_eq!(
+        harness.selected(),
+        selected,
+        "a press on a row is the list's, never a pick through it: {:?}",
+        harness.selected()
+    );
+    assert!(
+        !harness.drew(ui::display::shading_label(
+            ui::display::ShadingStyle::ALL[ui::display::ShadingStyle::ALL.len() - 1],
+            lang
+        )) || chosen == ui::display::ShadingStyle::ALL[ui::display::ShadingStyle::ALL.len() - 1],
+        "the choice closes the list: {:?}",
+        harness.drawn
+    );
+    let cell = harness
+        .face(ui::display::shading_label(chosen, lang))
+        .unwrap_or_else(|| panic!("the cell names the style in force after the choice: {:?}", harness.faces));
+    assert!(harness.scene().contains(cell), "and it is still the cluster's own cell: {cell:?}");
+    assert!(
+        harness.drew(ui::display::shading_caption(chosen, lang)),
+        "the cell prints the chosen style's short word: {:?}",
+        harness.drawn
+    );
+
+    // Clicking away dismisses the list and picks nothing: the press that closes a list is the
+    // list's, exactly as the node menu answers one (U92, U155).
+    let selected = harness.selected();
+    harness.click(cell, egui::PointerButton::Primary);
+    assert!(harness.app.shell.cluster.style_open, "the cell opens the list again");
+    let away = harness.scene().right_top() + egui::vec2(-40.0, 120.0);
+    harness.click(away, egui::PointerButton::Primary);
+    assert!(!harness.app.shell.cluster.style_open, "a press on the model closes the list");
+    assert_eq!(harness.selected(), selected, "and picks nothing: the dismissal owns the press");
+    assert_eq!(harness.app.tabs.active().layout().active_style(), chosen, "no style changed on the way out");
 }
 
 #[test]
@@ -1413,9 +2071,9 @@ fn the_furniture_move_takes_a_panel_by_its_body_and_slides_it_its_own_way() {
     harness.app.tabs.active_mut().editor.select_node(None);
     harness.settle();
 
-    let cell = harness.mode_cell(&TransformMode::Object.caption(Lang::En));
+    let cell = harness.mode_cell(TransformMode::Object);
     harness.click(cell, egui::PointerButton::Primary);
-    assert_eq!(harness.app.shell.mode, TransformMode::Object, "the header's cell arms the object move");
+    assert_eq!(harness.app.shell.mode, TransformMode::Object, "the bottom bar's cell arms the object move");
     harness.settle();
 
     let axes = harness.app.tabs.active().session.project().move_axes(&[panel]);
@@ -1767,8 +2425,11 @@ fn a_carried_piece_measures_its_gaps_in_the_scene_and_a_press_over_one_puts_it_d
     let _chrome = harness.settle();
     let fields: Vec<egui::Rect> = harness.app.tabs.active().distance_plate_rects().into_iter().flatten().collect();
     assert_eq!(fields.len(), 2, "one field per gap, drawn in the scene: {fields:?}");
-    assert!(harness.drew(Message::ToolGapLow.text(Lang::En)), "the inspector names the low gap");
-    assert!(harness.drew(Message::ToolGapHigh.text(Lang::En)), "and the high one");
+    // The two rows the inspector used to mirror are gone with the card they belonged to (ADR 0278):
+    // the words stayed on the plates that measure the gaps, and the inspector now shows the piece's
+    // own live placement instead (U137).
+    assert!(!harness.drew(Message::ToolGapLow.text(Lang::En)), "the inspector draws no low-gap row");
+    assert!(!harness.drew(Message::ToolGapHigh.text(Lang::En)), "and no high-gap row");
 
     // The press over a field is the scene's, not the plate's: the piece is put down where the hand
     // holds it, as one undo entry, rather than the number under it being scrubbed.
@@ -1848,6 +2509,138 @@ fn a_raised_shelf() -> (engine::Session, Id) {
     let mut session = engine::Session::with_directory(project, testkit::sample_catalog());
     assert!(session.open_product(frame), "the fixture product opens");
     (session, shelf)
+}
+
+/// The same cabinet, with the shelf at a placement nothing else on the card prints.
+///
+/// A test reads a field by the number it paints, so the coordinates are the one thing on the panel
+/// that says them (U137).
+fn a_shelf_at(x: i64, y: i64, z: i64) -> (engine::Session, Id) {
+    let mm = testkit::millimetres;
+    let root = model::Container::new(Id::new(1).expect("an id"), "Root", model::Placement::IDENTITY, Vec::new());
+    let mut project = model::Project::new(root).expect("an empty project");
+    let envelope = Envelope::new(mm(3000), mm(2000), mm(1500)).expect("a frame");
+    let frame = project
+        .add_product(project.root().id(), "Cabinet", ClassCode::GENERAL_PRODUCT, envelope, model::Placement::IDENTITY)
+        .expect("a product");
+    let size = model::PanelNominalSize::new(mm(500), mm(400)).expect("a panel size");
+    let placed = model::Placement::IDENTITY.with_translation(mm(x), mm(y), mm(z)).expect("a placement");
+    let shelf = project.add_panel(frame, "Shelf", size, None, mm(18), placed).expect("a shelf");
+    let mut session = engine::Session::with_directory(project, testkit::sample_catalog());
+    assert!(session.open_product(frame), "the fixture product opens");
+    (session, shelf)
+}
+
+#[test]
+fn a_carried_piece_shows_its_live_placement_and_the_inspector_keeps_no_gaps() {
+    // U137, after the owner's report: moving a board put two gap fields into the inspector, which is
+    // useless while the same two numbers are drawn on their own arrows in the scene (ADR 0161), and
+    // the coordinates and the angles are what a maker wants to read there. What replaces them is the
+    // piece's own placement — and it follows the hand, although the document does not move until the
+    // drop, which is why the shell hands the card the placement the drag would write (ADR 0278).
+    let (session, shelf) = a_shelf_at(1234, 456, 789);
+    let mut harness = Harness::with_session("frame-carry-live", session);
+    harness.settle();
+    harness.app.tabs.active_mut().frame_all();
+    harness.settle();
+    harness.app.shell.mode = TransformMode::Object;
+    harness.settle();
+    let axes = harness.app.tabs.active().session.project().move_axes(&[shelf]);
+    assert_eq!(axes, [false, false, true], "a board moves in its own thickness direction");
+    let (_, up) = handle_point_on(&harness, shelf, axes, Some(gizmo_math::Axis::Z))
+        .expect("the direction Z runs in is on screen");
+    let body = harness.node_point(shelf);
+    // The card draws the placement local to the parent, and this fixture's parents are the identity,
+    // so the numbers it prints are the stored translation plus the distance the hand has carried.
+    let stored = harness.app.tabs.active().session.project().panel(shelf).expect("the shelf").placement().translation();
+
+    harness.click(body, egui::PointerButton::Primary);
+    assert!(harness.app.tabs.active().holding_piece(), "the shelf is in hand");
+    let chrome = harness.settle();
+    let inspector = chrome.panels.right.expect("the inspector is up");
+    assert!(harness.prints_whole(inspector, stored.x), "the X field holds the piece's own coordinate");
+    assert!(harness.prints_whole(inspector, stored.y), "and so does Y");
+    assert!(harness.prints_whole(inspector, stored.z), "and Z");
+    assert!(!harness.drew(Message::ToolGapLow.text(Lang::En)), "no low-gap row is mirrored");
+    assert!(!harness.drew(Message::ToolGapHigh.text(Lang::En)), "and no high-gap row");
+
+    // Four frames of the carry: the three numbers are the ones the release will write, every frame.
+    // The object move lands on the millimetre grid, so the fraction the field rounds away is shown by
+    // the last assertion of this test instead of here.
+    let mut zs = Vec::new();
+    for step in 1..=4 {
+        harness.run(vec![egui::Event::PointerMoved(body - up * (10.0 * step as f32))]);
+        let live = stored + harness.app.tabs.active().carried_delta();
+        assert!(
+            harness.prints_whole(inspector, live.z),
+            "frame {step}: the Z field says {} while the piece is at {:.3}",
+            live.z.round(),
+            live.z
+        );
+        assert!(harness.prints_whole(inspector, stored.x), "frame {step}: X did not move, and the field says so");
+        assert!(harness.prints_whole(inspector, stored.y), "frame {step}: nor did Y");
+        zs.push(live.z.round());
+    }
+    assert!(zs.windows(2).any(|pair| pair[0] != pair[1]), "the numbers follow the hand: {zs:?}");
+
+    // The drop writes what the card showed, and the card then reads the document again.
+    harness.click(body - up * 40.0, egui::PointerButton::Primary);
+    assert!(!harness.app.tabs.active().holding_piece(), "the press puts the piece down");
+    let chrome = harness.settle();
+    let inspector = chrome.panels.right.expect("the inspector is up");
+    let landed = harness.app.tabs.active().session.project().panel(shelf).expect("the shelf").placement().translation();
+    assert!(
+        (landed.z - *zs.last().expect("four frames")).abs() < 1.0,
+        "the document holds the number the card showed: {landed:?} after {zs:?}"
+    );
+
+    // One point of a scrub is one millimetre, and the field prints whole millimetres (U137): the
+    // shortest drag a window registers is seven points, and the point after it adds exactly one.
+    let x_text = format!("{}", landed.x.round() as i64);
+    let field = harness.field_at(inspector, &x_text).expect("the X field prints the piece's X");
+    harness.press_at(field, egui::PointerButton::Primary);
+    harness.run(vec![egui::Event::PointerMoved(field + egui::vec2(7.0, 0.0))]);
+    harness.run(vec![egui::Event::PointerMoved(field + egui::vec2(8.0, 0.0))]);
+    harness.release_at(field + egui::vec2(8.0, 0.0), egui::PointerButton::Primary);
+    let chrome = harness.settle();
+    let inspector = chrome.panels.right.expect("the inspector is up");
+    let scrubbed =
+        harness.app.tabs.active().session.project().panel(shelf).expect("the shelf").placement().translation();
+    assert!(
+        (scrubbed.x - (landed.x + 8.0)).abs() < 0.001,
+        "eight points of the drag are eight millimetres: {:.3} from {:.3}",
+        scrubbed.x,
+        landed.x
+    );
+    assert_eq!(scrubbed.y, landed.y, "and the other fields are untouched");
+    assert!(harness.prints_whole(inspector, scrubbed.x), "the field prints whole millimetres: {scrubbed:?}");
+
+    // Whole millimetres is what the field reads, and the document keeps what it measured: a place the
+    // document holds as a fraction — a typed 12.5, an imported board — prints as the millimetre it
+    // rounds to, and no field shows a thousandth (U137, ADR 0278).
+    let fraction = model::Placement::new(
+        geom::DVec3::new(scrubbed.x + 0.4, scrubbed.y, scrubbed.z),
+        model::Placement::IDENTITY.rotation(),
+    )
+    .expect("a placement");
+    harness
+        .app
+        .tabs
+        .active_mut()
+        .session
+        .dispatch(
+            engine::node_cmds::NODE_PLACEMENT_SET_ID,
+            &serde_json::json!({ "node": shelf, "placement": fraction, "unmeasured": false }),
+        )
+        .expect("the placement writes");
+    let chrome = harness.settle();
+    let inspector = chrome.panels.right.expect("the inspector is up");
+    assert!(
+        harness.prints_whole(inspector, fraction.translation().x),
+        "the field prints the millimetre a fractional place rounds to: {}",
+        fraction.translation().x
+    );
+    assert!(!harness.drew(&format!("{:.1}", fraction.translation().x)), "and never the fraction beside it");
 }
 
 #[test]
@@ -2241,7 +3034,11 @@ fn collect_panels<'a>(children: &'a [model::Node], panels: &mut Vec<&'a model::P
         match child {
             model::Node::Panel(panel) => panels.push(panel),
             model::Node::Container(container) => collect_panels(container.children(), panels),
-            model::Node::Object(_) | model::Node::Camera(_) | model::Node::Light(_) | model::Node::Instance(_) => {}
+            model::Node::Object(_)
+            | model::Node::Camera(_)
+            | model::Node::Light(_)
+            | model::Node::Instance(_)
+            | model::Node::Drilling(_) => {}
         }
     }
 }
@@ -3214,24 +4011,34 @@ fn a_drag_on_a_frame_corner_resizes_the_envelope_in_one_undo_step() {
     // scene rectangle.
     harness.app.tabs.active_mut().frame_all();
     harness.settle();
-    let (frame, grip, reached, before) = {
+    // The view controls float over the scene's bottom centre, so the fit is wound two notches back:
+    // the bar now covers more of the bottom edge than a one-line cluster did, and the press this
+    // test asserts is a corner grip's rather than a mode cell's (U153).
+    let centre = harness.scene().center();
+    harness.hover(centre);
+    harness.run(vec![wheel(-(WHEEL_NOTCH_POINTS as f32) * 2.0)]);
+    let chrome = harness.settle();
+    let rect = harness.app.tabs.active().scene_rect().expect("a scene rectangle");
+    let (frame, grip, reached, start, before) = {
         let document = harness.app.tabs.active_mut();
         let frame = document.session.active_product().expect("the card opened a frame");
         let project = document.session.project();
         let envelope = project.container(frame).and_then(|frame| frame.envelope()).expect("an envelope");
-        let [width, depth, _height] = envelope.components().map(|side| side.millimetres_f64());
+        let start = envelope.components().map(|side| side.millimetres_f64());
+        let [width, depth, _height] = start;
         let world = project.world_placement(frame).expect("the frame's world placement");
-        let rect = document.scene_rect().expect("a drawn frame gives the scene a rectangle");
         let camera = document.camera();
         let at = |x: f64, y: f64| {
             gizmo_math::screen_point(camera, rect, world.transform_point(geom::DVec3::new(x, y, 0.0)))
                 .expect("the frame's base is on screen")
         };
-        (frame, at(width, depth), at(width - 100.0, depth - 100.0), harness.revision())
+        // The far corner is the one whose drag writes the envelope and no placement, so the whole
+        // gesture is one command.
+        (frame, at(width, depth), at(width - 100.0, depth - 100.0), start, harness.revision())
     };
     assert!(harness.app.tabs.active().editor.selected_node() == Some(frame), "the new frame is selected");
-    let rect = harness.app.tabs.active().scene_rect().expect("a scene rectangle");
     assert!(rect.contains(grip) && rect.contains(reached), "the drag stays on the scene: {grip:?} {reached:?}");
+    assert!(!chrome.covers(grip), "the corner grip is clear of the floating bar: {grip:?}");
 
     harness.press_at(grip, egui::PointerButton::Primary);
     harness.run(vec![egui::Event::PointerMoved(reached)]);
@@ -3252,12 +4059,16 @@ fn a_drag_on_a_frame_corner_resizes_the_envelope_in_one_undo_step() {
             .map(|side| side.millimetres_f64())
     };
     let sides = envelope_sides(&harness);
-    assert!((sides[0] - 500.0).abs() <= 5.0, "the width followed the corner: {sides:?}");
-    assert!((sides[1] - 460.0).abs() <= 5.0, "the depth followed the corner: {sides:?}");
+    for side in 0..2 {
+        let moved = (sides[side] - start[side]).abs();
+        assert!((moved - 100.0).abs() <= 5.0, "side {side} followed the corner by the drag: {sides:?} from {start:?}");
+    }
     assert_eq!(harness.revision().get(), before.get() + 1, "the whole drag is one command");
     harness.app.tabs.active_mut().session.undo().expect("one undo takes the drag back");
     let sides = envelope_sides(&harness);
-    assert!((sides[0] - 600.0).abs() < 1.0e-9 && (sides[1] - 560.0).abs() < 1.0e-9, "the frame is back: {sides:?}");
+    for side in 0..2 {
+        assert!((sides[side] - start[side]).abs() < 1.0e-9, "the frame is back: {sides:?}");
+    }
 }
 
 #[test]
@@ -3847,7 +4658,7 @@ fn both_ends_of_a_row_stay_alive_whichever_was_typed_first() {
     let type_gap = |harness: &mut Harness, param: ui::ToolParam, value: f64| {
         harness.app.tabs.active_mut().apply_tool_outcome(
             &ctx,
-            ui::ToolOutcome { edits: vec![ui::ToolEdit { param, value }], ..ui::ToolOutcome::default() },
+            ui::ToolOutcome { edits: vec![ui::ToolEdit { param, value, scope: None }], ..ui::ToolOutcome::default() },
         );
         harness.settle();
         harness.app.tabs.active().gap_rows().filter(|rows| rows.len() == 2).map(|rows| [rows[0].value, rows[1].value])
@@ -3953,7 +4764,7 @@ fn a_typed_count_spreads_the_live_row() {
         document.apply_tool_outcome(
             &ctx,
             ui::ToolOutcome {
-                edits: vec![ui::ToolEdit { param: ui::ToolParam::Count, value: 4.0 }],
+                edits: vec![ui::ToolEdit { param: ui::ToolParam::Count, value: 4.0, scope: None }],
                 ..ui::ToolOutcome::default()
             },
         );
@@ -4018,7 +4829,7 @@ fn the_hand_names_the_count_and_a_zero_gives_it_back() {
         harness.app.tabs.active_mut().apply_tool_outcome(
             &ctx,
             ui::ToolOutcome {
-                edits: vec![ui::ToolEdit { param: ui::ToolParam::Count, value }],
+                edits: vec![ui::ToolEdit { param: ui::ToolParam::Count, value, scope: None }],
                 ..ui::ToolOutcome::default()
             },
         );
@@ -6549,13 +7360,21 @@ fn a_carried_piece_gives_its_hand_back_when_the_mouse_leaves_the_work_area() {
 
     let body = harness.node_point(panel);
     harness.click(body, egui::PointerButton::Primary);
-    let at = body + egui::vec2(40.0, -60.0);
+    // The pointer under the carry must stay in the work area: the wheel is read where the system
+    // pointer is, and a panel that floats over that point owns it (U136 widened the inspector).
+    let scene = harness.scene();
+    let at = egui::pos2(
+        (body.x + 40.0).clamp(scene.left() + 20.0, scene.right() - 20.0),
+        (body.y - 60.0).clamp(scene.top() + 20.0, scene.bottom() - 20.0),
+    );
     harness.hover(at);
     assert!(harness.app.tabs.active().holding_piece(), "the panel is in hand");
     let carried = harness.app.tabs.active().carried_delta();
 
-    // A pan puts the hand on the piece; it is not where the system pointer is any more.
-    let pan = egui::vec2(300.0, 20.0);
+    // A pan puts the hand on the piece; it is not where the system pointer is any more. The pan is
+    // kept short enough that the pointer it leaves behind stays in the work area: the wheel is read
+    // where the system pointer is, and the widened inspector owns the right edge (U136).
+    let pan = egui::vec2(200.0, 20.0);
     harness.drag(at, pan, egui::PointerButton::Secondary);
     harness.run(Vec::new());
     assert!(harness.app.tabs.active().carry_hand().is_some(), "the hand came back to the piece");
@@ -6662,7 +7481,13 @@ fn a_pan_under_a_carried_piece_leaves_the_piece_where_it_was() {
     };
     let body = harness.node_point(panel);
     harness.click(body, egui::PointerButton::Primary);
-    let at = body + egui::vec2(40.0, -60.0);
+    // The pointer under the carry must stay in the work area: the wheel is read where the system
+    // pointer is, and a panel that floats over that point owns it (U136 widened the inspector).
+    let scene = harness.scene();
+    let at = egui::pos2(
+        (body.x + 40.0).clamp(scene.left() + 20.0, scene.right() - 20.0),
+        (body.y - 60.0).clamp(scene.top() + 20.0, scene.bottom() - 20.0),
+    );
     harness.hover(at);
     assert!(harness.app.tabs.active().holding_piece(), "the panel is in hand");
     let carried = harness.app.tabs.active().carried_delta();
@@ -8551,9 +9376,9 @@ fn a_carried_piece_leaves_the_panel_offering_send() {
     harness.app.tabs.active_mut().editor.select_node(None);
     harness.settle();
 
-    let cell = harness.mode_cell(&TransformMode::Object.caption(Lang::En));
+    let cell = harness.mode_cell(TransformMode::Object);
     harness.click(cell, egui::PointerButton::Primary);
-    assert_eq!(harness.app.shell.mode, TransformMode::Object, "the header's cell arms the object move");
+    assert_eq!(harness.app.shell.mode, TransformMode::Object, "the bottom bar's cell arms the object move");
     harness.settle();
     let body = harness.node_point(panel);
     harness.click(body, egui::PointerButton::Primary);
@@ -9137,6 +9962,475 @@ fn the_by_points_cell_takes_its_clicks_from_the_face_under_the_pointer() {
     );
 }
 
+/// One 700 x 500 x 18 board at the scene origin, with a catalogue: the drill's own scene.
+///
+/// A drilling needs a panel to cross before the engine will store it, so the sample scene — a shelf and
+/// a front stacked on one box — is replaced by one board whose faces a test can aim at (K10).
+fn drilled_board_session() -> engine::Session {
+    let size = model::PanelNominalSize::new(testkit::millimetres(700), testkit::millimetres(500)).expect("a size");
+    let board = model::Panel::new(
+        Id::new(2).expect("id"),
+        "Board",
+        size,
+        None,
+        testkit::millimetres(18),
+        model::Placement::IDENTITY,
+    )
+    .expect("a board");
+    let root = model::Container::new(Id::new(1).expect("id"), "Root", model::Placement::IDENTITY, vec![board.into()]);
+    let project = model::Project::new(root).expect("a project");
+    engine::Session::with_directory(project, testkit::sample_catalog())
+}
+
+#[test]
+fn the_drill_cell_takes_two_clicks_from_the_faces_under_the_pointer() {
+    // K10: the first click names the hole's centre on a face and the second a point along its axis,
+    // and the pair becomes one segment in one command. The mouth is the segment's origin and the
+    // vector between the two clicked places is its axis, so neither is typed on a work plane. Ctrl
+    // holds the free segment: a plain click on a panel names the face's phantom instead (U132).
+    let mut harness = Harness::with_session("drill-face", drilled_board_session());
+    harness.settle();
+    let draft = ui::product_card::ProductDraft {
+        envelope: Envelope::new(testkit::millimetres(900), testkit::millimetres(600), testkit::millimetres(720))
+            .expect("a valid box"),
+        class: ClassCode::GENERAL_PRODUCT,
+    };
+    harness.app.tabs.active_mut().create_product(draft, Lang::En).expect("create the frame");
+    let before = harness.revision();
+    if let Some(tab) = ui::toolbars::spec::tab("furniture") {
+        harness.app.tabs.active_mut().editor.set_ribbon_tab(tab);
+    }
+    harness.settle();
+    // The points are the scene's own: 2.5D would put them on the drawing plane, and the second click
+    // names a place on a side face that lies below it (ADR 0103, U119).
+    {
+        let document = harness.app.tabs.active_mut();
+        // The side face of an 18 mm board is never far from one of its edges, and an edge capture
+        // would answer a place on that edge instead of the face the hand means; the test turns it off
+        // so the two clicks name the two faces it aimed at.
+        let kinds = model::SnapKinds { edge: false, ..document.snaps() };
+        document.set_snaps(crate::document::SnapChoice { kinds, mode: model::SnapMode::Space });
+    }
+    harness.settle();
+    let cell = harness.face(Message::DrillingHint.text(Lang::En)).expect("the drill cell is on the strip");
+    harness.click(cell, egui::PointerButton::Primary);
+    {
+        let document = harness.app.tabs.active();
+        assert!(document.editor.drilling().is_some(), "the cell arms the drill");
+        assert_eq!(document.session.project().revision(), before, "arming writes nothing");
+    }
+    // The mouth on the board's top face and a second place on its own end: one two-click gesture.
+    let mouth = geom::DVec3::new(350.0, 250.0, 18.0);
+    // Off the face's own midpoints and corners, so the snap names the face and not a place on its edge.
+    let along = geom::DVec3::new(700.0, 120.0, 9.0);
+    for (index, spot) in [mouth, along].into_iter().enumerate() {
+        let at = gizmo_math::screen_point(harness.camera(), harness.scene(), spot).expect("the spot is on screen");
+        harness.run_with(egui::Modifiers::CTRL, vec![egui::Event::PointerMoved(at)]);
+        let hovered = harness
+            .app
+            .tabs
+            .active()
+            .drilling_gizmo
+            .hover_point()
+            .unwrap_or_else(|| panic!("click {index}: the pointer names a place"));
+        let kind = harness.app.tabs.active().drilling_gizmo.snap_kind();
+        assert!(
+            (crate::scene_snap::world_point(hovered) - spot).length() < 0.5,
+            "click {index}: the face under the pointer, not the view plane: {hovered:?} kind {kind:?}"
+        );
+        harness.click_with(at, egui::Modifiers::CTRL);
+        harness.settle();
+    }
+    let document = harness.app.tabs.active();
+    assert!(document.editor.drilling().is_none(), "the second click commits and ends the tool");
+    assert_eq!(harness.revision().get(), before.get() + 1, "the segment is one command");
+    let segment = document.session.project().drillings().first().map(|at| at.id()).expect("a segment");
+    assert_eq!(document.editor.selected_nodes().first().copied(), Some(segment), "the new segment is selected");
+    let stored = document.session.project().drilling(segment).expect("a drilling segment");
+    assert_eq!(stored.placement().translation(), geom::DVec3::new(350.0, 250.0, 18.0), "the mouth is the origin");
+    assert_eq!(
+        stored.far().map(model::Bore::diameter),
+        Some(testkit::millimetres(5)),
+        "the card's default bore is the main one"
+    );
+    let axis = stored.placement().transform_vector(geom::DVec3::Z);
+    assert!(
+        geom::DVec3::new(350.0, -130.0, -9.0).normalize().abs_diff_eq(axis, 1.0e-6),
+        "the axis is the vector between the two clicked places: {axis:?}"
+    );
+    let holes = engine::drilled_holes(document.session.project(), document.session.catalogue(), segment);
+    assert_eq!(holes.len(), 1, "the axis crosses the board once");
+    assert!(holes[0].is_through(), "the default card drills through, and the board's material is its reach");
+}
+
+#[test]
+fn the_drills_shift_locks_the_axis_to_the_world_axis_the_hand_points_along() {
+    // The drill's axis is a world direction, so Shift is not the work plane's lock: the second click
+    // lands on the world axis through the mouth the hand points along, and the surface under the
+    // pointer never overrides it (K10). Before this, the face candidate answered unchanged and a held
+    // Shift did nothing at all — the axis stayed in the face's own plane.
+    let mut harness = Harness::with_session("drill-lock", drilled_board_session());
+    harness.settle();
+    let mm = testkit::millimetres;
+    let mouth = geom::DVec3::new(350.0, 250.0, 18.0);
+    let mouth_at = gizmo_math::screen_point(harness.camera(), harness.scene(), mouth).expect("on screen");
+    harness.app.tabs.active_mut().editor.start_drilling();
+    harness.settle();
+    // Ctrl keeps the free segment, whose axis is the second click's; without it the face's normal
+    // would name the axis and there would be nothing to lock (U132).
+    harness.click_with(mouth_at, egui::Modifiers::CTRL);
+    harness.settle();
+    assert_eq!(
+        harness.app.tabs.active().editor.drilling().map(|draft| draft.points().len()),
+        Some(1),
+        "the first click names the mouth"
+    );
+
+    // The hand points down into the board, so the lock names the world axis the hole must take: the
+    // mouth sits on the top face and the bore runs into the material below it.
+    let over = mouth - geom::DVec3::new(0.0, 0.0, 120.0);
+    let at = gizmo_math::screen_point(harness.camera(), harness.scene(), over).expect("on screen");
+    harness.run_with(egui::Modifiers::SHIFT, vec![egui::Event::PointerMoved(at)]);
+    let hovered = harness.app.tabs.active().drilling_gizmo.hover_point().expect("a locked place");
+    let world = crate::scene_snap::world_point(hovered);
+    let held = [world.x == mouth.x, world.y == mouth.y, world.z == mouth.z];
+    assert_eq!(
+        held.iter().filter(|same| **same).count(),
+        2,
+        "the lock keeps two of the mouth's coordinates: {world:?}"
+    );
+    assert!((world - mouth).length() > 1.0, "and the hand's own distance along the third: {world:?}");
+
+    harness.click_with(at, egui::Modifiers::SHIFT);
+    harness.settle();
+    let document = harness.app.tabs.active();
+    assert!(document.editor.drilling().is_none(), "the second click commits the segment");
+    let segment = document.session.project().drillings().first().map(|at| at.id()).expect("a segment");
+    let stored = document.session.project().drilling(segment).expect("a drilling segment");
+    assert_eq!(stored.placement().translation(), mouth, "the mouth is the origin");
+    let axis = stored.placement().transform_vector(geom::DVec3::Z);
+    assert!(
+        axis.abs_diff_eq(geom::DVec3::NEG_Z, 1.0e-9),
+        "the locked axis is the world axis the hand named, exactly: {axis:?}"
+    );
+    assert_eq!(
+        stored.far().map(model::Bore::diameter),
+        Some(mm(5)),
+        "the card's default bore is the main one and still drills"
+    );
+    let holes = engine::drilled_holes(document.session.project(), document.session.catalogue(), segment);
+    assert_eq!(holes.len(), 1, "the perpendicular hole crosses the board once");
+    assert!(holes[0].is_through(), "and leaves it, because the card's default bore is through");
+}
+
+#[test]
+fn a_click_on_an_end_names_the_plane_and_the_phantom_runs_into_the_board() {
+    // U132: the maker is asked nothing about the plane. The face under the click is a plate or an
+    // end, the model knows which, and the line runs into the material along that face's normal for
+    // the main bore's depth; the hand then slides the mouth on the face, the card prints the
+    // offsets from its two edges, and the second click is the one undo entry.
+    let mut harness = Harness::with_session("drill-phantom", drilled_board_session());
+    harness.settle();
+    let draft = ui::product_card::ProductDraft {
+        envelope: Envelope::new(testkit::millimetres(900), testkit::millimetres(600), testkit::millimetres(720))
+            .expect("a valid box"),
+        class: ClassCode::GENERAL_PRODUCT,
+    };
+    harness.app.tabs.active_mut().create_product(draft, Lang::En).expect("create the frame");
+    let before = harness.revision();
+    {
+        let document = harness.app.tabs.active_mut();
+        // The end is 18 mm wide, so an edge capture would answer a place on its border instead of
+        // the face the hand means; the test turns it off and aims at the middle of the end.
+        let kinds = model::SnapKinds { edge: false, ..document.snaps() };
+        document.set_snaps(crate::document::SnapChoice { kinds, mode: model::SnapMode::Space });
+    }
+    harness.settle();
+    harness.app.tabs.active_mut().editor.start_drilling();
+    {
+        let draft = harness.app.tabs.active_mut().editor.drilling_mut().expect("the drill is armed");
+        // The main bore's own depth is the phantom's length when the bore is blind (U132).
+        draft.far_mut().set_kind(ui::BoreKind::Blind);
+        draft.far_mut().set_depth(testkit::millimetres(30)).expect("a depth");
+        draft.refresh_axis();
+    }
+    harness.settle();
+    let end = geom::DVec3::new(700.0, 120.0, 9.0);
+    let at = gizmo_math::screen_point(harness.camera(), harness.scene(), end).expect("the end is on screen");
+    harness.click(at, egui::PointerButton::Primary);
+    harness.settle();
+    {
+        let document = harness.app.tabs.active();
+        let phantom = document.editor.drilling().expect("the click named the plane");
+        assert!(phantom.plane().is_some(), "a click on a panel names its face");
+        assert_eq!(phantom.points().len(), 2, "the line is drawn from the face's own normal");
+        assert!(!phantom.is_finished(), "the next click is the commit, not a second point");
+        let mouth = crate::scene_snap::world_point(phantom.points()[0]);
+        let tip = crate::scene_snap::world_point(phantom.points()[1]);
+        assert!((mouth - end).length() < 0.5, "the mouth is the clicked place: {mouth:?}");
+        assert!(
+            (tip - geom::DVec3::new(670.0, 120.0, 9.0)).length() < 0.5,
+            "the line runs into the board along the end's inward normal for the main bore's depth: {tip:?}"
+        );
+    }
+
+    // The hand slides the mouth on the face; the card prints where it stands from the two edges.
+    let moved = geom::DVec3::new(700.0, 200.0, 9.0);
+    let elsewhere = gizmo_math::screen_point(harness.camera(), harness.scene(), moved).expect("on screen");
+    harness.hover(elsewhere);
+    {
+        let document = harness.app.tabs.active();
+        let phantom = document.editor.drilling().expect("the phantom is still live");
+        let offsets = phantom.offsets().expect("the mouth stands on a face");
+        assert_eq!(offsets[0], testkit::millimetres(200), "the mouth's distance from the width's edge");
+        assert_eq!(offsets[1], testkit::millimetres(9), "and from the face B it was clicked on");
+        let view = document.tool_view(Lang::En).expect("the drill's card");
+        let printed = |param: ui::ToolParam| view.rows.iter().find(|row| row.param == param).map(|row| row.value);
+        assert_eq!(printed(ui::ToolParam::FirstOffset), Some(200.0), "the card reports the same place");
+        assert_eq!(printed(ui::ToolParam::SecondOffset), Some(9.0));
+    }
+
+    harness.click(elsewhere, egui::PointerButton::Primary);
+    harness.settle();
+    let document = harness.app.tabs.active();
+    assert!(document.editor.drilling().is_none(), "the second click commits and ends the tool");
+    assert_eq!(harness.revision().get(), before.get() + 1, "the phantom is one command");
+    let segment = document.session.project().drillings().first().map(|at| at.id()).expect("a segment");
+    let stored = document.session.project().drilling(segment).expect("a drilling segment");
+    assert_eq!(stored.placement().translation(), moved, "the mouth is where the hand left it");
+    let axis = stored.placement().transform_vector(geom::DVec3::Z);
+    assert!(axis.abs_diff_eq(geom::DVec3::NEG_X, 1.0e-9), "the axis is the end's own inward normal: {axis:?}");
+    let holes = engine::drilled_holes(document.session.project(), document.session.catalogue(), segment);
+    assert_eq!(holes.len(), 1, "the line crosses the board it starts on");
+}
+
+/// One board with one drilling line through it: the copy gesture's own scene (U132).
+fn drilled_line_session() -> engine::Session {
+    let size = model::PanelNominalSize::new(testkit::millimetres(700), testkit::millimetres(500)).expect("a size");
+    let board = model::Panel::new(
+        Id::new(2).expect("id"),
+        "Board",
+        size,
+        None,
+        testkit::millimetres(18),
+        model::Placement::IDENTITY,
+    )
+    .expect("a board");
+    let spec = model::DrillingSpec::new(
+        None,
+        Some(model::Bore::through(testkit::millimetres(5)).expect("a bore")),
+        testkit::millimetres(10),
+        true,
+    )
+    .expect("a line's numbers");
+    let down = geom::DQuat::from_rotation_arc(geom::DVec3::Z, geom::DVec3::NEG_Z);
+    let line = model::DrillingSegment::new(
+        Id::new(3).expect("id"),
+        "Drill",
+        model::Placement::new(geom::DVec3::new(350.0, 250.0, 18.0), down).expect("a line"),
+        spec,
+    )
+    .expect("a line");
+    let root = model::Container::new(
+        Id::new(1).expect("id"),
+        "Root",
+        model::Placement::IDENTITY,
+        vec![board.into(), line.into()],
+    );
+    let project = model::Project::new(root).expect("a project");
+    engine::Session::with_directory(project, testkit::sample_catalog())
+}
+
+#[test]
+fn alt_drag_copies_a_drilling_line_as_one_edit() {
+    // U132: Alt+drag on a line carries a copy of it, the copy follows the hand, and the release
+    // writes the duplicate and its place together — one operation, one undo entry. The copy keeps
+    // every attribute of the original, because it is the original duplicated.
+    let mut harness = Harness::with_session("drill-copy", drilled_line_session());
+    harness.settle();
+    let before = harness.revision();
+    let mouth = geom::DVec3::new(350.0, 250.0, 18.0);
+    let target = geom::DVec3::new(400.0, 300.0, 18.0);
+    let from = gizmo_math::screen_point(harness.camera(), harness.scene(), mouth).expect("the line is on screen");
+    let to = gizmo_math::screen_point(harness.camera(), harness.scene(), target).expect("the place is on screen");
+    let alt = egui::Modifiers::ALT;
+    harness.run_with(alt, vec![egui::Event::PointerMoved(from)]);
+    harness.run_with(
+        alt,
+        vec![egui::Event::PointerButton {
+            pos: from,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: alt,
+        }],
+    );
+    harness.run_with(alt, vec![egui::Event::PointerMoved(to)]);
+    // A frame or two of travel so the drag is the gesture and not a click on the line.
+    harness.run_with(alt, vec![egui::Event::PointerMoved(to + egui::vec2(6.0, 0.0))]);
+    harness.run_with(alt, vec![egui::Event::PointerMoved(to)]);
+    assert!(harness.app.tabs.active().drill_copy.is_active(), "the drag carries a copy");
+    assert_eq!(harness.revision(), before, "nothing is written while the hand moves");
+    harness.run(vec![egui::Event::PointerButton {
+        pos: to,
+        button: egui::PointerButton::Primary,
+        pressed: false,
+        modifiers: egui::Modifiers::NONE,
+    }]);
+    harness.settle();
+    let document = harness.app.tabs.active();
+    assert!(!document.drill_copy.is_active(), "the release ends the copy");
+    let lines: Vec<_> = document.session.project().drillings().into_iter().map(|at| at.id()).collect();
+    assert_eq!(lines.len(), 2, "the original stands and its copy joins it");
+    let copy = *lines.iter().find(|id| **id != Id::new(3).expect("id")).expect("the copy");
+    let stored = document.session.project().drilling(copy).expect("a drilling segment");
+    assert_eq!(stored.placement().translation(), target, "the copy stands where the hand left it");
+    assert_eq!(stored.far().map(model::Bore::diameter), Some(testkit::millimetres(5)), "the same main bore");
+    assert_eq!(stored.length(), testkit::millimetres(10), "and the same line length");
+    assert_eq!(document.editor.selected_nodes().first().copied(), Some(copy), "the copy is what is selected");
+
+    // One operation, one undo entry: the duplicate and its place were written inside one edit.
+    let original = document.session.project().drilling(Id::new(3).expect("id")).expect("the original");
+    let at = original.placement().translation();
+    let document = harness.app.tabs.active_mut();
+    document.session.undo().expect("undo the copy");
+    let left: Vec<_> = document.session.project().drillings().into_iter().map(|at| at.id()).collect();
+    assert_eq!(left, [Id::new(3).expect("id")], "the copy went and the original stands");
+    let original = document.session.project().drilling(Id::new(3).expect("id")).expect("the original");
+    assert_eq!(original.placement().translation(), at, "and the original never left its place");
+    assert!(!document.session.can_undo(), "the whole copy was one entry");
+}
+
+#[test]
+fn a_refused_drilling_commit_keeps_the_mouth_and_re_opens_the_axis() {
+    // A refusal is the axis' own — it crossed no panel, or left no panel behind the first — so the
+    // tool keeps the mouth and the card's numbers and asks for the direction again. Before this the
+    // draft stayed finished, no further click changed it and the tool card sat there spent (K10).
+    let mut harness = Harness::with_session("drill-refused", drilled_board_session());
+    harness.settle();
+    let before = harness.revision();
+    let selected_before = harness.selected();
+    let mouth = [testkit::millimetres(100), testkit::millimetres(100), testkit::millimetres(-5)];
+    let axis = [testkit::millimetres(100), testkit::millimetres(100), testkit::millimetres(40)];
+    let refusal = {
+        let document = harness.app.tabs.active_mut();
+        document.editor.start_drilling();
+        document.editor.drilling_push(mouth).expect("the mouth under the board");
+        document.editor.drilling_push(axis).expect("a point up the axis");
+        // A response bore behind a start under the board: nothing stands there to drill.
+        let draft = document.editor.drilling_mut().expect("an armed drill");
+        draft.far_mut().set_kind(ui::BoreKind::Absent);
+        draft.near_mut().set_kind(ui::BoreKind::Through);
+        document.commit_drilling(Lang::En).expect_err("a response bore with nothing behind is refused")
+    };
+    assert!(refusal.contains("response bore"), "the sentence names the bore that points at nothing: {refusal}");
+    assert!(refusal.contains("crosses no panel"), "{refusal}");
+    assert_eq!(harness.revision(), before, "the refusal wrote nothing");
+    {
+        let document = harness.app.tabs.active();
+        let draft = document.editor.drilling().expect("the tool is still armed");
+        assert_eq!(draft.points(), [mouth], "the mouth is kept and the axis is re-opened");
+        assert_eq!(document.editor.selected_nodes(), selected_before, "and a refusal selects nothing");
+    }
+
+    // The next click names the direction again, and the same board can be drilled through.
+    {
+        let document = harness.app.tabs.active_mut();
+        document.editor.drilling_mut().expect("an armed drill").near_mut().set_kind(ui::BoreKind::Absent);
+        document.editor.drilling_mut().expect("an armed drill").far_mut().set_kind(ui::BoreKind::Through);
+        document.editor.drilling_push(axis).expect("a point up the axis");
+    }
+    harness.app.tabs.active_mut().commit_drilling(Lang::En).expect("the corrected segment commits");
+    assert!(harness.revision() > before, "one command stores it");
+    let document = harness.app.tabs.active();
+    assert!(document.editor.drilling().is_none(), "the commit ends the tool");
+    let segment = document.session.project().drillings().first().map(|at| at.id()).expect("a segment");
+    assert_eq!(document.editor.selected_nodes(), [segment], "the new segment is selected");
+}
+
+#[test]
+fn a_drilling_is_drawn_as_one_depth_tested_axis_and_a_wire_cylinder_per_bore() {
+    // A drilling draws no body (ADR 0272), so the frame draws its picture: the segment's axis and, per
+    // bore, a wire cylinder of two rings and four walls. They are chains of the frame's batched line
+    // pass, which the GPU depth-tests, so a bore inside a board is hidden by the board and a kitchen
+    // of hundreds of lines costs one draw call. Screen-space polygons built per frame were 31 444
+    // shapes and a scribble of half-transparent hoops over the boards (I4, measured 2026-12-12).
+    let session = crate::scene_build::confirmat_session();
+    let mut harness = Harness::with_session("drilled-scene", session);
+    harness.settle();
+    let project = harness.app.tabs.active().session.project();
+    let line = project.drillings().first().map(|at| at.id()).expect("a segment");
+    let length = project.drilling(line).expect("the line").length().millimetres_f64();
+    let frame = harness.app.tabs.active().frame();
+    let chains: Vec<&scene::Polyline> = frame.polylines().iter().filter(|polyline| polyline.id == line).collect();
+    // The axis, then two bores of two rings and four walls each.
+    assert_eq!(chains.len(), 1 + 2 * 6, "the axis and one wire cylinder per bore");
+    let axis = chains.first().expect("the axis chain");
+    assert_eq!(axis.points.len(), 2, "the axis is the segment's own ends");
+    let mm = testkit::millimetres;
+    let start = project.world_placement(line).expect("a world frame").translation();
+    let end = axis.world_transform.transform_point3(axis.points[1]);
+    let drawn = (end - start).length();
+    assert!(
+        (drawn - length).abs() < 1.0e-9,
+        "the axis is the line the document stores and not stretched to a board it reaches: {drawn}"
+    );
+    let ring = chains.get(1).expect("the main bore's mouth ring");
+    assert_eq!(ring.points.len(), crate::scene_build::BORE_RING_STEPS, "a bore ring is drawn as a circle");
+    for point in ring.points.iter() {
+        let radius = ring.world_transform.transform_point3(*point).distance(start);
+        assert!((radius - mm(5).millimetres_f64() / 2.0).abs() < 1.0e-6, "the ring is the bore's radius: {radius}");
+    }
+}
+
+#[test]
+fn a_click_on_the_line_picks_it_and_the_placement_command_moves_it() {
+    // U131: a drilling draws no body, so the line's own projection is what a click picks. Once it is
+    // selected it is a node like any other: the ordinary placement command moves the line, and the
+    // picture and the derived holes follow it.
+    let mut harness = Harness::with_session("drill-pick", crate::scene_build::confirmat_session());
+    harness.settle();
+    // The tree selects a node when the tab opens; the click below is what must select the line.
+    harness.app.tabs.active_mut().editor.select_node(None);
+    harness.settle();
+    let line = {
+        let document = harness.app.tabs.active();
+        assert!(document.editor.selected_nodes().is_empty(), "nothing is selected to begin with");
+        let shape = document.drilling_shapes.first().expect("the scene draws its line");
+        let start = shape.placement.translation() + shape.placement.rotation() * geom::DVec3::Z * 15.0;
+        let at = gizmo_math::screen_point(harness.camera(), harness.scene(), start).expect("the line is on screen");
+        let line = shape.id;
+        harness.click(at, egui::PointerButton::Primary);
+        line
+    };
+    harness.settle();
+    assert_eq!(harness.selected(), vec![line], "a click on the line selects the line, not the post behind it");
+
+    let before = harness.revision();
+    let placement = harness.app.tabs.active().session.project().world_placement(line).expect("a world frame");
+    let moved = model::Placement::new(placement.translation() + geom::DVec3::new(40.0, 0.0, 0.0), placement.rotation())
+        .expect("a rigid frame");
+    let params = engine::NodePlacementSetMany {
+        placements: vec![engine::NodePlacement { node: line, placement: moved }],
+        unmeasured: true,
+    };
+    harness
+        .app
+        .tabs
+        .active_mut()
+        .session
+        .dispatch(engine::node_cmds::NODE_PLACEMENT_SET_MANY_ID, &serde_json::to_value(params).expect("params"))
+        .expect("the placement command moves the line");
+    assert_eq!(harness.revision(), before.checked_next().expect("a revision"), "one undo entry");
+    harness.settle();
+    let document = harness.app.tabs.active();
+    assert_eq!(document.session.project().world_placement(line), Some(moved), "the line moved");
+    let shape = document.drilling_shapes.first().expect("the picture follows the line");
+    assert!(
+        shape.placement.translation().abs_diff_eq(moved.translation(), 1.0e-9),
+        "the overlay is drawn where the document puts the line"
+    );
+}
+
 #[test]
 fn the_by_points_card_offers_the_class_and_the_rings_finish_and_commits_one_board() {
     // U126: the class is chosen on the card before the first click, the ring's finish appears once
@@ -9420,7 +10714,7 @@ fn the_standards_file_seeds_the_profile_of_the_session_the_window_opens() {
         "the session measures by the shop's file, not by the record"
     );
     assert_eq!(profile.rail_drop, Length::from_millimetres(45).expect("a drop"));
-    assert_eq!(harness.app.standards.profile, *profile, "and the shell keeps the same value for the next tab");
+    assert_eq!(&harness.app.standards.profile, profile, "and the shell keeps the same value for the next tab");
 }
 
 #[test]
@@ -9635,4 +10929,104 @@ fn a_click_with_no_record_chosen_says_so_and_writes_nothing() {
         Some(Message::InsertNothingToPlace.text(Lang::En)),
         "the click says what it waits for instead of refusing quietly"
     );
+}
+
+/// The worst frame the shell can be asked for: a kitchen with every node selected.
+///
+/// The owner's report (K19) is one frame a second after an import, and the measurement names the
+/// scene: `72.z3l`, 7 868 nodes, 10 ms with a whole kitchen selected against a 745 ms frame before
+/// the document kept an id → parent index. The file is nineteen megabytes and belongs to the owner,
+/// so the probe runs only when `Z3L_SCENE` names a scene or the gitignored copy is checked out, and
+/// asserts the budget only in release: a debug build is ten times slower and no invariant is about
+/// a machine's absolute speed.
+#[test]
+#[ignore = "the owner's scene: run with Z3L_SCENE or local/scenes/72.z3l, in release"]
+fn a_frame_of_a_selected_kitchen_costs_the_selection_and_not_the_document() {
+    use std::time::Instant;
+    const SCENE: &str = "../local/scenes/72.z3l";
+    let path = match std::env::var("Z3L_SCENE") {
+        Ok(path) => path,
+        Err(_) if std::path::Path::new(SCENE).is_file() => SCENE.to_owned(),
+        Err(_) => return,
+    };
+    let scene = project::SceneFile::read(std::path::Path::new(&path)).expect("the owner's scene reads");
+    let session = engine::Session::with_directory(scene.into_document(), testkit::sample_catalog())
+        .with_contact(crate::scene_build::contact_engine())
+        .with_mesh_boolean(crate::mesh_boolean::mesh_boolean_engine());
+    let mut harness = Harness::in_folder("frame-selected-kitchen", session, |_| {});
+    harness.settle();
+    let ctx = harness.ctx.clone();
+    // The best of five, as every probe here reads a machine: a busy one then reports its best case
+    // instead of nothing.
+    let best = |app: &mut App| {
+        let mut fastest = f64::MAX;
+        for _ in 0..5 {
+            let started = Instant::now();
+            let mut output = ctx.run_ui(
+                egui::RawInput { screen_rect: Some(screen()), events: Vec::new(), ..Default::default() },
+                |ui| {
+                    app.frame(ui);
+                },
+            );
+            output.textures_delta.clear();
+            fastest = fastest.min(started.elapsed().as_secs_f64());
+        }
+        fastest * 1000.0
+    };
+    let empty = best(&mut harness.app);
+    let nodes = {
+        let document = harness.app.tabs.active();
+        document.session.project().query(&model::NodeQuery::any())
+    };
+    // A rubber band takes a band of parts, not the whole document, and none of them contains
+    // another: the deepest level of the tree is that selection at its worst, because every member
+    // then needs its whole branch for a world placement and none is covered by an ancestor (K19).
+    let deepest = {
+        fn level(children: &[model::Node], depth: usize, found: &mut Vec<(usize, Id)>) {
+            for child in children {
+                found.push((depth, child.id()));
+                if let Some(children) = child.children() {
+                    level(children, depth.saturating_add(1), found);
+                }
+            }
+        }
+        let document = harness.app.tabs.active();
+        let mut found = Vec::new();
+        level(document.session.project().root().children(), 1, &mut found);
+        let deepest = found.iter().map(|(depth, _)| *depth).max().unwrap_or(0);
+        found.into_iter().filter(|(depth, _)| *depth == deepest).map(|(_, id)| id).collect::<Vec<Id>>()
+    };
+    let mut curve = |picks: &[Vec<Id>]| {
+        let mut measured = Vec::new();
+        for chosen in picks {
+            let count = chosen.len();
+            harness.app.tabs.active_mut().editor.select_nodes(chosen.clone());
+            measured.push((count, best(&mut harness.app)));
+        }
+        measured
+    };
+    let total = nodes.len();
+    let every = curve(
+        &[1_000, 3_000, total]
+            .iter()
+            .map(|count| nodes.get(..(*count).min(total)).map(<[Id]>::to_vec).unwrap_or_default())
+            .collect::<Vec<_>>(),
+    );
+    let deepest_only = curve(std::slice::from_ref(&deepest));
+    println!(
+        "{path}: {total} nodes, a frame is {empty:.1} ms with nothing selected, {every:?} with a \
+         selection taken from the top of the tree and {deepest_only:?} with every node at the deepest \
+         level selected"
+    );
+    let all = every.last().map(|(_, ms)| *ms).unwrap_or(f64::MAX);
+    let deep = deepest_only.first().map(|(_, ms)| *ms).unwrap_or(f64::MAX);
+    if !cfg!(debug_assertions) {
+        for (cost, what) in [(all, "every node"), (deep, "every deepest node")] {
+            assert!(
+                cost < 50.0,
+                "a frame with {what} of {total} nodes selected cost {cost:.1} ms: the selection is \
+                 paying the document again (K19)"
+            );
+        }
+    }
 }

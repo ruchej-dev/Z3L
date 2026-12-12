@@ -1,2 +1,4 @@
 /target
 plan/.lock
+/local
+__pycache__/

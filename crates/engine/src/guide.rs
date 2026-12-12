@@ -114,6 +114,7 @@ fn walk_brief(node: &Node, depth: usize, listed: &mut usize, rest: &mut usize, t
         Node::Camera(_) => "camera",
         Node::Light(_) => "light",
         Node::Instance(_) => "instance",
+        Node::Drilling(_) => "drilling",
     };
     let name: String = node.name().chars().map(|ch| if ch == '\n' || ch == '\r' { ' ' } else { ch }).take(80).collect();
     let _ = writeln!(text, "  {} {kind} \"{}\"", node.id().get(), name.trim());

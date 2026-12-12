@@ -23,8 +23,10 @@ use crate::camera_card::CameraCard;
 use crate::container_card::ContainerCard;
 use crate::contour_edit::ContourEdit;
 use crate::draw::{DrawDraft, DrawIntent};
+use crate::instance_card::InstanceCard;
 use crate::light_card::LightCard;
 use crate::mesh_edit::MeshEdit;
+use crate::name_field::NameField;
 use crate::object_card::ObjectCard;
 use crate::panel_card::PanelCard;
 use crate::panel_points::PointsDraft;
@@ -46,6 +48,7 @@ mod cards;
 mod contour;
 mod creation;
 mod drawing;
+mod drilling;
 mod fill;
 mod insert;
 mod measure;
@@ -91,6 +94,8 @@ pub struct Editor {
     measure: Option<crate::measure::Measure>,
     /// The by-points tool: the clicks of the board being drawn, its method and its class (U126).
     points: Option<PointsDraft>,
+    /// The drill tool: the mouth, the point on the axis and the two bores the card holds (K10).
+    drilling: Option<crate::drilling::DrillingDraft>,
     /// The niche under the pointer: one measurement every tool that names a void reads (ADR 0118).
     void: crate::void::Void,
     /// Whether the niche tool itself owns the pointer, rather than a fill that consumes its value.
@@ -113,11 +118,19 @@ pub struct Editor {
     /// The mode is the window's view state and this editor belongs to one tab, so a menu entry
     /// records the wish here and the shell writes it once per frame (U113).
     mode_request: Option<crate::transform::TransformMode>,
+    /// The axes frame a menu entry asked for, until the window takes it (U152).
+    ///
+    /// The same reasoning as the mode beside it: the frame is the window's, and the menu that names
+    /// it belongs to a tab.
+    orientation_request: Option<crate::transform::Orientation>,
     toolbars: toolbars::Toolbars,
+    name_field: NameField,
     card: PanelCard,
     container_card: ContainerCard,
     object_card: ObjectCard,
     camera_card: CameraCard,
+    instance_card: InstanceCard,
+    drilling_card: crate::drilling_card::DrillingCard,
     light_card: LightCard,
     placement_card: PlacementCard,
     pivot_card: PivotCard,
@@ -145,5 +158,13 @@ impl Editor {
     /// counts.
     pub fn take_mode_request(&mut self) -> Option<crate::transform::TransformMode> {
         self.mode_request.take()
+    }
+
+    /// Takes the axes frame a menu entry asked for, leaving none behind.
+    ///
+    /// The window owns the frame for the same reason it owns the mode, so it drains this once per
+    /// frame after the menus have drawn (U152).
+    pub fn take_orientation_request(&mut self) -> Option<crate::transform::Orientation> {
+        self.orientation_request.take()
     }
 }

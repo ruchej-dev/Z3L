@@ -1,61 +1,60 @@
 # Status
 
-STATE: milestone=M7 phase=T task=K12 state=idle base=3167e25 updated=2026-12-05
-STREAMS: agent=J catalog=O prototypes=Q render=Y,L
+STATE: milestone=M7 phase=T task=- state=idle base=090ed2c updated=2026-12-12
+STREAMS: agent=J catalog=O prototypes=Q render=Y,L import=I
 
 Read this file first; the two commands print the state and one task, `AGENTS.md` §1.1 orders a broken plan.
 
 ## Where we are
 
 The numbers a workshop builds by — a shelf's clearance, the gap between fronts, a rail's drop and
-the sheet — are `standards.json` beside the settings, written once with the commonest numbers and
-seeding every session's `WorkshopProfile`; a bad one is a sentence in the status bar and the
-record's numbers stay (O2, ADR 0259). A material is authored in the window the Render place opens:
-the workshop's library is listed with the colour each record draws and the nodes that name it, one
-record's base and coat are edited in the crate's own ranges, a decor's scan is chosen in the file
-manager and copied beside the file, and a swatch tiles it at its own coverage and turn (Y14, ADR
-0251). A node places its picture its own way — a scale, an offset and a quarter turn the frame
-composes with the decor — so the door's grain runs along its height and the shelf's along its width
-(Y15, ADR 0252), and the viewport draws that tiling as a display switch beside the ground shadow's:
-a line falls where the coordinate is a whole number, its ink is the theme's, an axis whose cell is
-narrower than its lines fades, and a fresh view starts with the guide off (Y16, ADR 0253). A record
-may be deleted while objects name it — they keep the reference, the window lists that id in the
-danger ink, and the frame draws them with the default material. A catalogue plate shows the board's
-own grain: the denoiser stops at a woodgrain's step rather than a paint line, and the guide is one
-unjittered ray from the pixel's centre (Y13). A glass front is frosted by the roughness a pane
-already had (Y10, ADR 0243), a varnished board shows its sheen as a fourth lobe — a weight, a GGX
-width and its own index, one Fresnel for the whole event (Y9), and the Render place shows the
-picture it traces: one sample over every band at a time, the accumulators held for the run, a
-checkpoint averaged down on the device and carried by a mailbox of one to the shell, which tones it
-into an egui texture (Y6, ADR 0250). A run draws a picture and the file is a later act: the place
-keeps the image, the rail's Save row writes it where the file manager says, and its Materials row
-opens the records it is drawn from (Y12, Y14, ADR 0250, ADR 0251). The final render has a camera
-with a lens that is the document's `model::CameraLens` (Y11, ADR 0249), a light can be a window (L2,
-ADR 0247), the denoiser measures the noise it spends and the materials are one portable library (Y4,
-Y8, Y7), and the assistant reaches a real model over its own wire (J14, J11). A board's ends are cut
-in or let out by four signed trims the outline generator reads, so the size a saw takes, the ring a
-cutter follows, the mesh, the bounds, the card's row and the order package are one derivation, and a
-resize keeps the numbers (N31, ADR 0240). A node is given a material on its own card by a picker
-over the library, one undo entry per assignment, with an empty library and a lost number said in
-words (U129, ADR 0254), and a nomenclature record names the render material by the number the
-library hands out: a board, an edge band and a handle speak alike, the `Appearance` block the
-specification promised is gone, and a record whose material the library lost still resolves, its gap
-reported beside it rather than as a refusal to load (O16, ADR 0244). The catalogue is called that in
-code too (O19); its shape (O20, ADR 0255), registries (O21), placement rules (O11, ADR 0260) and
-starter package (O22) are built, a table checked when the directory loads and the chain answering
-from a record's own table to the workshop's. The program also carries its own plain boards by
-thickness, outside every package, so a thickness no workshop bought is still a board a scene can
-name (O36). A frame is one part (G5). Machining names the tool where the tool's shape is the shape:
-a milling cuts the part out of the board with the cutter a record names, leaving that radius at
-every corner, and a record whose tool left the park — or whose pass would stop short of the outline
-— says so on the panel instead of guessing, while a groove stores its width and the park answers
-which blade or bit cuts it (O12). A panel's card reads what is cut out of the board apart from what
-is screwed into it: a line of fasteners is a row of its own that names the end it runs on, and a
-catalogue record — a hinge, a leg, a rail — is inserted by pointing at the face it hangs on (O14).
+the sheet — are `standards.json` beside the settings, seeding every session's `WorkshopProfile`; a
+bad one is a sentence in the status bar and the record's numbers stay (O2, ADR 0259). A factory's
+blanks are there too: a named drilling with its drill and the numbers it drills by, one click on the
+drilling card, a through flag that spares the depth, and a segment that keeps its drill label after
+the standards lose the blank (O38). A material is authored in the Render place: the library's nodes
+name each record, a record's base and coat in the crate's ranges, a decor scan copied beside the
+file and tiled at its coverage and turn (Y14, ADR 0251); a node places its picture by a scale, two
+offsets and a quarter turn, so the door's grain runs along its height (Y15, ADR 0252), and the
+viewport draws the tiling as a display switch whose lines fall on whole coordinates (Y16, ADR 0253).
+A deleted record keeps its references in danger ink and the default material; a catalogue plate
+shows the board's own grain, the denoiser stopping at a woodgrain's step (Y13). A glass front is
+frosted by its roughness (Y10, ADR 0243), a varnished board shows a fourth lobe — a weight, a GGX
+width and its index (Y9) — and the Render place shows what it traces (Y6, ADR 0250) while the rail's
+Save row writes the image (Y12, Y14, ADR 0251). The final render has a camera whose lens is the
+document's (Y11, ADR 0249), a light can be a window (L2, ADR 0247), the materials are one portable
+library (Y4, Y8, Y7), and the assistant reaches a real model over its own wire (J14, J11). A board's
+four signed trims cut its ends in or let them out, so the saw's size, the cutter's ring, the mesh,
+the bounds, the card and the order package are one derivation, and a resize keeps the numbers (N31,
+ADR 0240). A node is given a material on its own card in one undo entry (U129, ADR 0254), and a
+record names the render material by the number the library hands out, a lost one still resolving
+with its gap reported (O16, ADR 0244). The catalogue is called that in code (O19); its shape (O20,
+ADR 0255), registries (O21), placement rules (O11, ADR 0260) and starter package (O22) are built,
+its tables checked when the directory loads, and the program carries its own plain boards by
+thickness outside every package (O36). A frame is one part (G5). A milling cuts the part out under
+the cutter a record names, leaving that radius at every corner, and a record whose tool left the
+park says so on the panel (O12). A panel's card reads what is cut out apart from what is screwed in:
+a line of fasteners names the end it runs on, and a catalogue record is inserted by pointing at the
+face it hangs on (O14). The tools have a section of their own and a drill answers its diameter,
+cutting length and point angle (O37); a hole is drilled by two clicks and the segment's card names
+both bores and the panels the axis crosses (K10, ADR 0272). A fastener drills through the line in
+its own model: the placed instance composes the part document's segment into the scene, and the
+placement's switch turns the drilling off without deleting the line (O39, ADR 0272). A selection of
+thousands costs the frame its own size and not the document's: 7 868 selected nodes cost 10 ms where
+they cost 745 (K19, `docs/performance.md` §1.2). A turned body transforms in its own frame: the axes
+picker, `Shift+Q` and the node menu's two rows switch the free move and the free turn between the
+world's axes and the piece's own, the workspace remembers the choice, and the object move and turn
+keep the world's axes their rule answers in (U152, ADR 0280). The Basis-Mebelshchik import frames
+all 6 883 of the owner's models and imports a document by its content rather than the type it states
+(I2); a drilling arrives as a line, never a body (I4), and a hardware document's constructive bodies
+arrive as objects — an extrusion on the side its sign names, each step with its cutter frozen, a
+revolution as the surface its profile turns (I5, ADR 0291). A stream's checkout starts and closes
+its own task in the two files it owns, and the primary folds its marker into the backlog after the
+merge (P34, ADR 0285).
 
 ## Next
 
-K12 is next: a K3 project is read by the version its own title states, or refused by that name
+Nothing is scheduled: U146 is next, a corner treatment is one button and a parameter window
 
 ## Index
 

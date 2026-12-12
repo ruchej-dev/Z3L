@@ -21,6 +21,7 @@ mod class_rules;
 mod commands;
 mod contour_cmds;
 mod diagnostics;
+mod drilling_cmds;
 mod family;
 mod guide;
 pub mod inspect;
@@ -43,7 +44,7 @@ pub use area_cmds::{
 pub use batch::{BatchEffect, BatchOptions, BatchReport, BatchStep, StepOutcome, StepReport};
 pub use catalogue_cmds::{
     CATALOGUE_DETACH_ID, CATALOGUE_DETACH_LABEL, CATALOGUE_INSERT_ID, CATALOGUE_INSERT_LABEL, CatalogueDetach,
-    CatalogueInsert, OnMissingModel,
+    CatalogueInsert, INSTANCE_DRILL_SET_ID, INSTANCE_DRILL_SET_LABEL, InstanceDrillSet, OnMissingModel,
 };
 pub use class_rules::{
     ClassRefusal, CreationRefusal, Dimension, NodeRules, allow_creation, is_furniture, operation_of,
@@ -55,6 +56,11 @@ pub use contour_cmds::{
     is_contour_operand,
 };
 pub use diagnostics::{PanelDiagnostic, RecordMaterialGap, diagnose_panel, record_material_gaps};
+pub use drilling_cmds::{
+    DRILLING_APPLY_ID, DRILLING_APPLY_LABEL, DRILLING_BLANK_APPLY_ID, DRILLING_BLANK_APPLY_LABEL, DRILLING_CREATE_ID,
+    DRILLING_CREATE_LABEL, DRILLING_REMOVE_ID, DRILLING_REMOVE_LABEL, DRILLING_REPLACE_ID, DRILLING_REPLACE_LABEL,
+    DrilledHole, DrillingBlankApply, DrillingCreate, DrillingDrill, DrillingReplace, drilled_holes, drilled_holes_of,
+};
 pub use family::Family;
 pub use guide::{EXAMPLE_CORNER_RADIUS, SCENE_BRIEF_NODES, Stance, example_frame, guide, scene_brief};
 pub use inspect::{Code, Finding, Severity, SuggestedCommand, inspect};
@@ -66,17 +72,18 @@ pub use node_cmds::{
     NodeProperty, NodePropertyClear, NodePropertySet, NodePropertySetMany, NodeRename, NodeUngroup,
 };
 pub use object_cmds::{
-    OBJECT_BOOLEAN_REMOVE_ID, OBJECT_BOOLEAN_SET_ID, OBJECT_MESH_CREATE_ID, OBJECT_PATH_CREATE_ID, OBJECT_TOOL_SET_ID,
-    ObjectBooleanRemove, ObjectBooleanSet, ObjectCollapse, ObjectContourReplace, ObjectExtrudeCreate,
-    ObjectExtrudeHeightSet, ObjectMeshCreate, ObjectPathCreate, ObjectPathExtrude, ObjectPathReplace,
-    ObjectPrimitiveCreate, ObjectPrimitiveReplace, ObjectToolSet, PrimitiveKind,
+    ConstructiveStep, ConstructiveTool, OBJECT_BOOLEAN_REMOVE_ID, OBJECT_BOOLEAN_SET_ID, OBJECT_CONSTRUCTIVE_CREATE_ID,
+    OBJECT_MESH_CREATE_ID, OBJECT_PATH_CREATE_ID, OBJECT_TOOL_SET_ID, ObjectBooleanRemove, ObjectBooleanSet,
+    ObjectCollapse, ObjectConstructiveCreate, ObjectContourReplace, ObjectExtrudeCreate, ObjectExtrudeHeightSet,
+    ObjectMeshCreate, ObjectPathCreate, ObjectPathExtrude, ObjectPathReplace, ObjectPrimitiveCreate,
+    ObjectPrimitiveReplace, ObjectToolSet, PrimitiveKind,
 };
 pub use panel_cmds::{
     PanelBevelClear, PanelBevelSet, PanelBowClear, PanelBowSet, PanelCornerBandingClear, PanelCornerBandingSet,
     PanelCornerClear, PanelCornerSet, PanelCreate, PanelEdgeBandingClear, PanelEdgeBandingSet, PanelFill,
     PanelMachiningAdd, PanelMachiningMove, PanelMachiningRemove, PanelMachiningUpdate, PanelMaterialSet,
     PanelOutlineSet, PanelOutlineToContour, PanelRename, PanelResize, PanelRingBandingClear, PanelRingBandingSet,
-    PanelTrimSet,
+    PanelThicknessSet, PanelTrimSet,
 };
 pub use panel_cmds::{TRIM_SET_ID, TRIM_SET_LABEL};
 pub use parts::{

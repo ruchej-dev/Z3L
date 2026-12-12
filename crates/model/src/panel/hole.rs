@@ -6,7 +6,7 @@
 //! a drilling object with its own body. That is what this module computes.
 //!
 //! A [`Drilling`] is a drilling object resolved into world millimetres — a start point, a travel
-//! direction, a diameter and a depth. Resolving one out of a part document is the instance
+//! direction, a diameter and a depth, which is either a number or the material the bore crosses. Resolving one out of a part document is the instance
 //! resolver's job; this module sees only the resolved value, so a test can hand it a hinge without a
 //! directory. [`derive_holes`] clips every drilling against the panel's *material* — the core with
 //! its through cutouts removed, not the nominal rectangle — and answers one [`DerivedHoles`]: holes
@@ -21,7 +21,7 @@ use geom::{DVec2, DVec3, Region, subtract_regions};
 use thiserror::Error;
 use units::Length;
 
-use crate::{CutoutDepth, Id, Panel, PanelGeometry, Placement, PlacementError, ProjectError};
+use crate::{BoreDepth, CutoutDepth, Id, Panel, PanelGeometry, Placement, PlacementError, ProjectError};
 
 /// The shortest crossing a drilling object may have, in millimetres.
 ///
@@ -41,16 +41,24 @@ pub struct Drilling {
     entry: DVec3,
     direction: DVec3,
     diameter: Length,
-    depth: Length,
+    depth: BoreDepth,
 }
 
 impl Drilling {
     /// Builds a drilling object from its resolved geometry.
     ///
     /// The direction is normalized, so a caller may hand over any non-zero vector. A non-finite
-    /// point, a zero direction, a non-positive diameter or depth is a typed error, never a silent
-    /// fallback: a hole in the wrong place is worse than a rule that says why.
-    pub fn new(source: Id, entry: DVec3, direction: DVec3, diameter: Length, depth: Length) -> Result<Self, HoleError> {
+    /// point, a zero direction, a non-positive diameter or a blind depth that is not positive is a
+    /// typed error, never a silent fallback: a hole in the wrong place is worse than a rule that
+    /// says why. A [`BoreDepth::Through`] bore states no number: its reach is the material it
+    /// crosses, which is the crossed panel's own thickness (`BoreDepth`, ADR 0272).
+    pub fn new(
+        source: Id,
+        entry: DVec3,
+        direction: DVec3,
+        diameter: Length,
+        depth: BoreDepth,
+    ) -> Result<Self, HoleError> {
         if !entry.is_finite() {
             return Err(HoleError::NonFiniteEntry);
         }
@@ -60,10 +68,28 @@ impl Drilling {
         if !diameter.is_positive() {
             return Err(HoleError::NonPositiveDiameter { diameter });
         }
-        if !depth.is_positive() {
-            return Err(HoleError::NonPositiveDepth { depth });
+        if let Some(blind) = depth.blind()
+            && !blind.is_positive()
+        {
+            return Err(HoleError::NonPositiveDepth { depth: blind });
         }
         Ok(Self { source, entry, direction: direction.normalize(), diameter, depth })
+    }
+
+    /// Builds a blind drilling object: a bore that travels the given number from its entry.
+    pub fn blind(
+        source: Id,
+        entry: DVec3,
+        direction: DVec3,
+        diameter: Length,
+        depth: Length,
+    ) -> Result<Self, HoleError> {
+        Self::new(source, entry, direction, diameter, BoreDepth::Blind(depth))
+    }
+
+    /// Builds a through drilling object: a bore whose reach is the material it crosses.
+    pub fn through(source: Id, entry: DVec3, direction: DVec3, diameter: Length) -> Result<Self, HoleError> {
+        Self::new(source, entry, direction, diameter, BoreDepth::Through)
     }
 
     /// The node that causes the hole.
@@ -86,9 +112,17 @@ impl Drilling {
         self.diameter
     }
 
-    /// How far the drill travels from [`Drilling::entry`].
-    pub const fn depth(self) -> Length {
+    /// How far the drill travels from [`Drilling::entry`]: a number, or the material it crosses.
+    pub const fn depth(self) -> BoreDepth {
         self.depth
+    }
+
+    /// The reach in millimetres from [`Drilling::entry`], unbounded for a through bore.
+    fn reach_mm(self) -> f64 {
+        match self.depth {
+            BoreDepth::Blind(depth) => depth.millimetres_f64(),
+            BoreDepth::Through => f64::INFINITY,
+        }
     }
 }
 
@@ -217,8 +251,11 @@ pub enum HoleError {
     #[error("the panel's world placement cannot be inverted: {0}")]
     Frame(#[from] PlacementError),
     /// A stored cutout cannot become a region.
-    #[error(transparent)]
-    Machining(#[from] ProjectError),
+    ///
+    /// The box keeps this value finite: a project error holds a hole error, and holding it directly
+    /// would make the two enums infinitely large.
+    #[error("{0}")]
+    Machining(Box<ProjectError>),
     /// The panel's remaining material cannot be computed.
     #[error("the panel's material cannot be computed: {0}")]
     Material(#[from] geom::RegionError),
@@ -302,7 +339,7 @@ fn crossing(
     if !origin.is_finite() || !direction.is_finite() {
         return Ok(Crossing::Missing);
     }
-    let reach = drilling.depth().millimetres_f64();
+    let reach = drilling.reach_mm();
     let radius = drilling.diameter().millimetres_f64() * 0.5;
 
     // The slab across the thickness: the same parameter as the in-plane spans, so the two clips
@@ -403,7 +440,7 @@ fn material_region(panel: &Panel, geometry: &PanelGeometry) -> Result<Region, Ho
             continue;
         };
         if matches!(cutout.depth(), CutoutDepth::Through) {
-            cuts.push(cutout.shape().region()?);
+            cuts.push(cutout.shape().region().map_err(|error| HoleError::Machining(Box::new(error)))?);
         }
     }
     if cuts.is_empty() {
@@ -489,7 +526,7 @@ mod tests {
         diameter: i64,
         depth: i64,
     ) -> Drilling {
-        Drilling::new(
+        Drilling::blind(
             Id::new(source).expect("id"),
             placement.transform_point(local),
             placement.transform_vector(direction),
@@ -647,19 +684,19 @@ mod tests {
     fn a_drilling_object_refuses_a_degenerate_value() {
         let source = Id::new(1).expect("id");
         assert!(matches!(
-            Drilling::new(source, DVec3::new(f64::NAN, 0.0, 0.0), DVec3::Z, millimetres(5), millimetres(5)),
+            Drilling::blind(source, DVec3::new(f64::NAN, 0.0, 0.0), DVec3::Z, millimetres(5), millimetres(5)),
             Err(HoleError::NonFiniteEntry)
         ));
         assert!(matches!(
-            Drilling::new(source, DVec3::ZERO, DVec3::ZERO, millimetres(5), millimetres(5)),
+            Drilling::blind(source, DVec3::ZERO, DVec3::ZERO, millimetres(5), millimetres(5)),
             Err(HoleError::DegenerateDirection)
         ));
         assert!(matches!(
-            Drilling::new(source, DVec3::ZERO, DVec3::Z, Length::ZERO, millimetres(5)),
+            Drilling::blind(source, DVec3::ZERO, DVec3::Z, Length::ZERO, millimetres(5)),
             Err(HoleError::NonPositiveDiameter { .. })
         ));
         assert!(matches!(
-            Drilling::new(source, DVec3::ZERO, DVec3::Z, millimetres(5), Length::ZERO),
+            Drilling::blind(source, DVec3::ZERO, DVec3::Z, millimetres(5), Length::ZERO),
             Err(HoleError::NonPositiveDepth { .. })
         ));
     }

@@ -7,14 +7,16 @@
 //!
 //! A carried piece has no card at all (N26, ADR 0161): its two gaps are dimensioned in the scene, and
 //! each field is a [plate](plate) of its own sitting in the middle of the arrow that measures it. The
-//! plate is the one row that takes the keyboard and never the pointer.
+//! plate is the one row that takes the keyboard and never the pointer, and no surface mirrors those
+//! two numbers: the inspector shows the piece's placement, which follows the hand (ADR 0278).
 //!
-//! The inspector draws the same rows from the same draft: the shell builds one [`ToolView`] and both
-//! surfaces read it, so the number at the hand and the number in the panel cannot drift apart. How
-//! the operation's one commit is offered is the tool's choice ([`ToolCommit`]): the ✓ and ✕ pair, the
-//! gesture's own Enter and Escape with a lettered plate that draws no button, or neither, for a tool
-//! that commits on its own click. A fresh card's field takes the keyboard so its number can be typed
-//! without a click; the shell owns the count of frames it asks for it.
+//! Every other armed tool draws the same rows in the inspector from the same draft: the shell builds
+//! one [`ToolView`] and both surfaces read it, so the number at the hand and the number in the panel
+//! cannot drift apart. How the operation's one commit is offered is the tool's choice
+//! ([`ToolCommit`]): the ✓ and ✕ pair, the gesture's own Enter and Escape with a lettered plate that
+//! draws no button, or neither, for a tool that commits on its own click. A fresh card's field takes
+//! the keyboard so its number can be typed without a click; the shell owns the count of frames it
+//! asks for it.
 //!
 //! A tool that asks for no number draws one row — its name, its one switch and its pair — so a
 //! running draft or contour edit keeps its accept and its drop at the hand and the row that names
@@ -33,6 +35,7 @@
 use core::ops::RangeInclusive;
 
 use egui::{Align2, ComboBox, CornerRadius, Id, Margin, Order, Pos2, Rect, RichText, Sense, Stroke, Ui};
+use engine::EditScope;
 
 use crate::icons;
 use crate::scrub::Scrub;
@@ -55,6 +58,22 @@ pub enum ToolParam {
     HighGap,
     /// How many parts a row holds, when the tool lays a row rather than one board (U125).
     Count,
+    /// The diameter of the response bore, which the panel behind the line's start receives (K10).
+    NearDiameter,
+    /// The blind depth of that bore; a through bore stores no number.
+    NearDepth,
+    /// The diameter of the main bore, which the panel ahead of the line receives (K10).
+    FarDiameter,
+    /// The blind depth of the far bore.
+    FarDepth,
+    /// How long the drilling line is drawn, in millimetres from the position point (U131).
+    LineLength,
+    /// Where the phantom's mouth stands on the face: its distance from the first edge (U132).
+    FirstOffset,
+    /// Its distance from the second edge of that face.
+    SecondOffset,
+    /// How far a copied drilling line stands from the one it was copied from (U132).
+    Pitch,
 }
 
 /// One row of the card: a name, a number and the range the shared field keeps it inside.
@@ -126,6 +145,9 @@ impl ToolRow {
 /// what the next click will make without a second surface.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ToolChoice {
+    /// What the row asks, when the card holds more than one choice: the drill asks about two bores,
+    /// and a row of chips without a name would read as the same question twice (K10).
+    pub label: Option<Message>,
     /// The options, in the order a maker reads them.
     pub options: Vec<Message>,
     /// Which option is in force.
@@ -311,6 +333,9 @@ pub struct ToolEdit {
     pub param: ToolParam,
     /// The number the field committed.
     pub value: f64,
+    /// The edit scope the number belongs to, when a dragged field wrote one frame of a gesture: the
+    /// caller dispatches inside it, so a drag is one undo entry and not one per frame (ADR 0092).
+    pub scope: Option<EditScope>,
 }
 
 /// The button the card's pair reported this frame.
@@ -383,7 +408,7 @@ pub fn show(
                 // The card floats over the viewport, so it may never grow wider than the surface it
                 // covers: a narrow window folds the rows instead of clipping them.
                 ui.set_max_width((viewport.width() - 2.0 * CARD_GAP).max(0.0));
-                outcome = body(ui, view, focus);
+                outcome = body(ui, view, focus, None);
             });
         })
         .response
@@ -443,15 +468,15 @@ pub fn plate(
 ///
 /// It draws no plate: the floating panel is the surface, and a second frame inside it would read as
 /// a card within a card.
-pub fn section(ui: &mut Ui, view: &mut ToolView, focus: Option<ToolParam>) -> ToolOutcome {
-    let outcome = body(ui, view, focus);
+pub fn section(ui: &mut Ui, view: &mut ToolView, focus: Option<ToolParam>, edit: Option<EditScope>) -> ToolOutcome {
+    let outcome = body(ui, view, focus, edit);
     theme::divider(ui);
     ui.add_space(2.0);
     outcome
 }
 
 /// Draws the title, the rows, the switch and the button pair, and reports what they asked for.
-fn body(ui: &mut Ui, view: &mut ToolView, focus: Option<ToolParam>) -> ToolOutcome {
+fn body(ui: &mut Ui, view: &mut ToolView, focus: Option<ToolParam>, edit: Option<EditScope>) -> ToolOutcome {
     let lang = language(ui.ctx());
     let mut outcome = ToolOutcome::default();
     // The record the tool places stands above everything: it says what the click will put in the
@@ -476,6 +501,9 @@ fn body(ui: &mut Ui, view: &mut ToolView, focus: Option<ToolParam>) -> ToolOutco
     // where. A card of choices alone draws them and nothing else.
     for (row, choice) in view.choices.iter().enumerate() {
         ui.horizontal(|ui| {
+            if let Some(label) = choice.label {
+                ui.label(label.text(lang));
+            }
             for (option, label) in choice.options.iter().enumerate() {
                 if ui.selectable_label(choice.chosen == option, label.text(lang)).clicked() {
                     outcome.pick = Some(ToolPick { row, option });
@@ -531,7 +559,7 @@ fn body(ui: &mut Ui, view: &mut ToolView, focus: Option<ToolParam>) -> ToolOutco
     let labels = view.rows.len() > 1 || view.rows.iter().any(|row| row.label.is_some());
     let mut entered = false;
     for row in &mut view.rows {
-        entered |= row_ui(ui, row, labels, crate::scrub::FIELD_WIDTH, focus == Some(row.param), &mut outcome);
+        entered |= row_ui(ui, row, labels, crate::scrub::FIELD_WIDTH, focus == Some(row.param), edit, &mut outcome);
     }
     // Enter in a focused field is the tool's commit as much as the ✓ is, and it is read after the
     // field drew: the number it just committed is the number the tool applies (M71, U104).
@@ -594,7 +622,7 @@ fn one_row(ui: &mut Ui, row: &mut ToolRow, focus: bool) -> ToolOutcome {
         ui.label(RichText::new(Message::DistanceNoNeighbour.text(lang)).small().color(theme::text_dim(ui)));
         return outcome;
     }
-    row_ui(ui, row, false, crate::scrub::PLATE_FIELD_WIDTH, focus, &mut outcome);
+    row_ui(ui, row, false, crate::scrub::PLATE_FIELD_WIDTH, focus, None, &mut outcome);
     if let Some(message) = outcome.error {
         ui.colored_label(theme::danger(ui), message.text(lang));
     }
@@ -605,7 +633,15 @@ fn one_row(ui: &mut Ui, row: &mut ToolRow, focus: bool) -> ToolOutcome {
 ///
 /// The answer is whether the row's field took Enter, which is the card's commit and not only a
 /// number: a field reports both from one frame (M71, U104).
-fn row_ui(ui: &mut Ui, row: &mut ToolRow, labels: bool, width: f32, focus: bool, outcome: &mut ToolOutcome) -> bool {
+fn row_ui(
+    ui: &mut Ui,
+    row: &mut ToolRow,
+    labels: bool,
+    width: f32,
+    focus: bool,
+    edit: Option<EditScope>,
+    outcome: &mut ToolOutcome,
+) -> bool {
     let lang = language(ui.ctx());
     let mut submitted = false;
     ui.horizontal(|ui| {
@@ -633,14 +669,17 @@ fn row_ui(ui: &mut Ui, row: &mut ToolRow, labels: bool, width: f32, focus: bool,
             }
         }
         let mut value = row.value;
-        let field = Scrub::new(&mut value)
+        let mut scrub = Scrub::new(&mut value)
             .speed(0.5)
             .range(row.range.clone())
             .decimals(row.decimals)
             .unit(row.unit)
             .width(width)
-            .focus(focus)
-            .show(ui);
+            .focus(focus);
+        if let Some(scope) = edit {
+            scrub = scrub.edit(scope);
+        }
+        let field = scrub.show(ui);
         if field.response.has_focus() {
             outcome.focused = Some(row.param);
         }
@@ -648,7 +687,7 @@ fn row_ui(ui: &mut Ui, row: &mut ToolRow, labels: bool, width: f32, focus: bool,
             // A number equal to the one on screen still commits: typing it pins the face the pointer
             // was driving, which is not the same as leaving the pointer in charge.
             row.value = value;
-            outcome.edits.push(ToolEdit { param: row.param, value });
+            outcome.edits.push(ToolEdit { param: row.param, value, scope: field.scope });
         }
         if let Some(message) = field.error {
             outcome.error = Some(message);
@@ -836,8 +875,12 @@ mod tests {
         // before it happens. A press answers the row and the option, and nothing else on the card is
         // touched by it.
         let mut tool = view().with_choices(vec![
-            ToolChoice { options: vec![Message::ToolPost, Message::ToolShelf, Message::ToolWall], chosen: 0 },
-            ToolChoice { options: vec![Message::FillMethodFit, Message::FillMethodShape], chosen: 0 },
+            ToolChoice {
+                label: None,
+                options: vec![Message::ToolPost, Message::ToolShelf, Message::ToolWall],
+                chosen: 0,
+            },
+            ToolChoice { label: None, options: vec![Message::FillMethodFit, Message::FillMethodShape], chosen: 0 },
         ]);
         let ctx = egui::Context::default();
         crate::set_language(&ctx, crate::Lang::En);
@@ -875,8 +918,11 @@ mod tests {
 
     #[test]
     fn a_card_of_choices_alone_draws_them_and_no_field() {
-        let context = ToolView::actions(None, ToolCommit::Gesture)
-            .with_choices(vec![ToolChoice { options: vec![Message::ToolPost, Message::ToolShelf], chosen: 1 }]);
+        let context = ToolView::actions(None, ToolCommit::Gesture).with_choices(vec![ToolChoice {
+            label: None,
+            options: vec![Message::ToolPost, Message::ToolShelf],
+            chosen: 1,
+        }]);
         let (outcome, _, texts) = run_view(context, Vec::new(), Pos2::new(200.0, 200.0), 1.0);
         assert_eq!(outcome.pick, None, "drawing presses nothing");
         assert!(texts.iter().any(|text| text == "Post") && texts.iter().any(|text| text == "Shelf"), "{texts:?}");
@@ -1089,7 +1135,7 @@ mod tests {
         let mut outcome = ToolOutcome::default();
         for _ in 0..2 {
             let output = ctx.run_ui(egui::RawInput { screen_rect: Some(viewport()), ..Default::default() }, |ui| {
-                outcome = section(ui, &mut tool, None);
+                outcome = section(ui, &mut tool, None, None);
             });
             texts = texts_of(&output);
             output.drop_without_applying_deltas();

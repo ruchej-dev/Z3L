@@ -6,18 +6,25 @@
 //! record, which end the row is measured from, how far it starts inside that end, and whether it runs
 //! a length or up to a clearance before the far end.
 //!
-//! The record list is the whole directory today. It narrows when the catalogue answers a query by
-//! class (O17, O26): a fastener is a record whose class makes it a fitting, and that class does not
-//! exist yet. A record the directory no longer carries keeps its id in the row and says so, exactly
-//! as a milling's cutter does, so the number never disappears from the document.
+//! The record list is the directory's **fastener kind**: a screw, a dowel and a connector are
+//! records of that kind, and a board, an edge or a cutter is not (X151). A directory that declares no
+//! such kind offers nothing and says so, because a board is not a fastener. A record the directory no
+//! longer carries keeps its id in the row and says so, exactly as a milling's cutter does, so the
+//! number never disappears from the document.
 
-use catalog::Catalogue;
+use catalog::{Catalogue, Kind, NomenclatureItem};
 use egui::{ComboBox, Ui};
 use model::{FastenEnd, FastenSpan, Fastening, Id, ItemId, MachiningId};
 use text::Message;
 use units::Length;
 
 use crate::panel_card::{millimetre_field, positive_length};
+
+/// The kind a workshop files its fasteners under.
+///
+/// The kind is a package's own row and is named by its slug, so the picker reads the directory
+/// rather than a code written here; the starter and the recipe package both call it this (X151).
+const FASTENER_KIND: &str = "fastener";
 
 /// What the fastener section wants after one frame.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -145,12 +152,25 @@ pub(crate) fn show(
     FastenEdit { params: (params != *fastening).then_some(params) }
 }
 
-/// Every record the directory carries, and the row's own record when the directory lost it.
+/// The directory's fasteners, in id order.
 ///
-/// A fastener is not a tool: it has no class trait of its own yet, so the list is the directory's
-/// whole table and the workshop's own naming is the filter. A record that is gone keeps its id as the
-/// current choice and the sentence that says so, so the picker can replace it without the number
-/// vanishing from the panel.
+/// The kind is the filter and the class is not: a package's records need not be classed, while the
+/// kind is what its manifest declares and what its rows name. So a board, an edge and a cutter stay
+/// out of a fastener line's picker whatever their class says (X151).
+fn fastener_choices(catalogue: &Catalogue) -> Vec<&NomenclatureItem> {
+    catalogue
+        .kinds()
+        .by_slug(FASTENER_KIND)
+        .map(Kind::code)
+        .map(|kind| catalogue.items_of_kind(kind).collect())
+        .unwrap_or_default()
+}
+
+/// The fasteners the directory carries, and the row's own record when it lost it.
+///
+/// A record that is gone keeps its id as the current choice and the sentence that says so, so the
+/// picker can replace it without the number vanishing from the panel. A directory with no fastener
+/// kind offers no record and says so in words rather than drawing an empty list.
 fn fastener_picker(
     ui: &mut Ui,
     panel_id: Id,
@@ -159,6 +179,11 @@ fn fastener_picker(
     catalogue: &Catalogue,
 ) -> Option<ItemId> {
     let lang = crate::language(ui.ctx());
+    let choices = fastener_choices(catalogue);
+    if choices.is_empty() {
+        ui.label(Message::FastenerNone.text(lang));
+        return None;
+    }
     let selected = match catalogue.item(current) {
         Some(item) => item.name().to_owned(),
         None => Message::FastenerMissing.with(lang, [current.to_string()]),
@@ -167,7 +192,7 @@ fn fastener_picker(
     ComboBox::from_id_salt(("fasten_record", panel_id.get(), machining.get())).selected_text(selected).show_ui(
         ui,
         |ui| {
-            for item in catalogue.items() {
+            for item in choices {
                 let label = format!("{} · {}", item.name(), item.id());
                 if ui.selectable_label(item.id() == current, label).clicked() && item.id() != current {
                     chosen = Some(item.id());
@@ -198,6 +223,32 @@ mod tests {
 
         let span = FastenSpan::Cleared { from: FastenEnd::Start, inset: millimetres(100), clearance: millimetres(30) };
         assert_eq!(parts(span), (FastenEnd::Start, millimetres(100), Some((SpanMode::Cleared, millimetres(30)))));
+    }
+
+    #[test]
+    fn the_picker_offers_the_fasteners_and_nothing_of_another_kind() {
+        // X151: the row's list was the whole directory — boards, edges, tools and fasteners in one
+        // heap. The kind is what a package declares, so it is the filter.
+        let directory = catalog::default_catalogue().expect("the starter directory");
+        let choices = fastener_choices(&directory);
+        let kind = directory.kinds().by_slug(FASTENER_KIND).expect("the fastener kind").code();
+        assert!(!choices.is_empty(), "the starter ships a fastener");
+        assert_eq!(choices.len(), directory.items_of_kind(kind).count(), "every fastener is offered");
+        for item in &choices {
+            assert_eq!(item.kind(), kind, "{} is not a fastener", item.name());
+        }
+        assert!(
+            choices.iter().any(|item| item.name().contains("Dowel")),
+            "the starter's dowel is there: {:?}",
+            choices.iter().map(|item| item.name()).collect::<Vec<_>>()
+        );
+        // A board and a cutter are in the same directory and are not fasteners.
+        for name in ["chipboard", "edge", "bit", "blade"] {
+            assert!(
+                !choices.iter().any(|item| item.name().to_lowercase().contains(name)),
+                "a {name} is not a fastener"
+            );
+        }
     }
 
     #[test]

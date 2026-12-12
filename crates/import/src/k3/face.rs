@@ -22,10 +22,11 @@ pub(crate) fn face(record: &MeshRecord, loops: &[Loop]) -> Result<Vec<[u32; 3]>,
     let Some(outer) = loops.first() else {
         return Err(malformed(record.start, "a face holds no contour"));
     };
-    let plane = Plane::of(record, outer)?;
+    let plane = Plane::of(&record.vertices, &outer.vertices)
+        .ok_or_else(|| malformed(record.start, "a face's outer contour covers no area"))?;
     let glue = Glue { points: &record.vertices, plane };
-    let mut ring: Vec<u32> = outer.vertices.iter().map(|vertex| u32::from(*vertex)).collect();
-    let winding = area(&ring, &glue);
+    let outer_ring: Vec<u32> = outer.vertices.iter().map(|vertex| u32::from(*vertex)).collect();
+    let winding = area(&outer_ring, &glue);
     let mut holes: Vec<Vec<u32>> = Vec::with_capacity(loops.len().saturating_sub(1));
     for hole in loops.iter().skip(1) {
         let mut ring_hole: Vec<u32> = hole.vertices.iter().map(|vertex| u32::from(*vertex)).collect();
@@ -39,9 +40,7 @@ pub(crate) fn face(record: &MeshRecord, loops: &[Loop]) -> Result<Vec<[u32; 3]>,
         }
         holes.push(ring_hole);
     }
-    while let Some(hole) = holes.pop() {
-        glue.bridge(&mut ring, &hole, &holes).map_err(|reason| malformed(record.start, reason))?;
-    }
+    let ring = glue.splice(&outer_ring, &holes).map_err(|reason| malformed(record.start, reason))?;
     let points: Vec<DVec3> = ring.iter().map(|vertex| point(record.vertices[*vertex as usize])).collect();
     let triangles = triangulate_face(&points)
         .map_err(|error| malformed(record.start, format!("a face is not a surface: {error}")))?;
@@ -111,22 +110,27 @@ struct Plane {
 
 impl Plane {
     /// The plane of one face, from the Newell normal of its outer contour.
-    fn of(record: &MeshRecord, outer: &Loop) -> Result<Self, ImportError> {
-        let origin = point(record.vertices[outer.vertices[0] as usize]);
+    ///
+    /// `None` when the contour covers no area, which the caller turns into the sentence naming the
+    /// record's byte. The points and the walk are passed rather than the record so the bridge can be
+    /// proved on a face built by hand.
+    fn of(points: &[[f64; 3]], outer: &[u16]) -> Option<Self> {
+        let first = *outer.first()?;
+        let origin = point(*points.get(first as usize)?);
         let mut normal = DVec3::ZERO;
-        for index in 0..outer.vertices.len() {
-            let a = point(record.vertices[outer.vertices[index] as usize]) - origin;
-            let next = outer.vertices[(index + 1) % outer.vertices.len()];
-            let b = point(record.vertices[next as usize]) - origin;
+        for index in 0..outer.len() {
+            let a = point(*points.get(outer[index] as usize)?) - origin;
+            let next = *outer.get((index + 1) % outer.len())?;
+            let b = point(*points.get(next as usize)?) - origin;
             normal += a.cross(b);
         }
         if !normal.is_finite() || normal.length() <= TOUCH {
-            return Err(malformed(record.start, "a face's outer contour covers no area"));
+            return None;
         }
         let normal = normal.normalize();
         let across = if normal.x.abs() < 0.9 { DVec3::X } else { DVec3::Y };
         let across = (across - normal * across.dot(normal)).normalize();
-        Ok(Self { origin, across, along: normal.cross(across) })
+        Some(Self { origin, across, along: normal.cross(across) })
     }
 
     /// One point of the record, flat in the face's plane.
@@ -153,43 +157,132 @@ impl Glue<'_> {
         self.plane.flat(self.points[vertex as usize])
     }
 
-    /// Splices one hole into the ring through a channel, or says why it cannot.
-    fn bridge(&self, ring: &mut Vec<u32>, hole: &[u32], others: &[Vec<u32>]) -> Result<(), String> {
-        let (mouth_at, mouth) = hole
-            .iter()
-            .enumerate()
-            .map(|(index, vertex)| (index, *vertex))
-            .max_by(|left, right| {
-                let a = self.at(left.1);
-                let b = self.at(right.1);
-                a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y))
-            })
-            .ok_or("a hole holds no vertex")?;
-        let from = self.at(mouth);
-        let mut order: Vec<usize> = (0..ring.len()).collect();
-        order.sort_by(|left, right| {
-            let a = self.at(ring[*left]).distance_squared(from);
-            let b = self.at(ring[*right]).distance_squared(from);
-            a.total_cmp(&b)
-        });
-        for index in order {
-            if self.clear(from, self.at(ring[index]), ring, index, hole, others) {
-                // The channel is `ring[index] -> mouth -> the hole and back -> ring[index]`, so the
-                // ring gains the hole's walk and two coincident edges across the cut.
-                let mut channel: Vec<u32> = Vec::with_capacity(hole.len().saturating_add(3));
-                channel.push(mouth);
-                channel.extend(hole.iter().cycle().skip(mouth_at.saturating_add(1)).take(hole.len().saturating_sub(1)));
-                channel.push(mouth);
-                channel.push(ring[index]);
-                // The channel is inserted *after* the ring vertex it leaves, so the ring reads
-                // `v, mouth, the hole and back, mouth, v`: the two bridge edges coincide, which is
-                // what makes the hole a cut in the ring and not a hole in the middle of an edge.
-                let after = index.saturating_add(1);
-                ring.splice(after..after, channel);
-                return Ok(());
+    /// The ring with every hole cut into it, by the first of two bridges that succeeds.
+    ///
+    /// **Nearest** is the rule that reads the file's ordinary faces: a hole's rightmost-upper vertex
+    /// reaches the nearest ring vertex it can see, checked against the ring and the holes still to
+    /// come. It is the first strategy because it is the measured one — every 7.x, 8.0 wardrobe, room
+    /// and cabinet face is cut by it — and a face it cannot cut is one whose holes block each other.
+    ///
+    /// **Leftmost** is the rule drawings use for those: holes are taken left to right, each from its
+    /// leftmost vertex to the nearest ring vertex left of it, and the remaining holes are not looked
+    /// at, because nothing left of the channel can still be un-cut. That is what a grid of holes
+    /// needs — the 8.0 kitchen's 880 x 2090 back with eight of them (K28).
+    fn splice(&self, outer: &[u32], holes: &[Vec<u32>]) -> Result<Vec<u32>, String> {
+        let mut ring = outer.to_vec();
+        let first = self.splice_nearest(&mut ring, holes);
+        if first.is_ok() {
+            return Ok(ring);
+        }
+        let mut ring = outer.to_vec();
+        self.splice_leftmost(&mut ring, holes)?;
+        Ok(ring)
+    }
+
+    /// The nearest-visible rule, over the holes in storage order.
+    fn splice_nearest(&self, ring: &mut Vec<u32>, holes: &[Vec<u32>]) -> Result<(), String> {
+        let mut remaining = holes.to_vec();
+        while let Some(hole) = remaining.pop() {
+            let (mouth_at, mouth) = hole
+                .iter()
+                .enumerate()
+                .map(|(index, vertex)| (index, *vertex))
+                .max_by(|left, right| {
+                    let a = self.at(left.1);
+                    let b = self.at(right.1);
+                    a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y))
+                })
+                .ok_or("a hole holds no vertex")?;
+            let from = self.at(mouth);
+            let mut order: Vec<usize> = (0..ring.len()).collect();
+            order.sort_by(|left, right| {
+                let a = self.at(ring[*left]).distance_squared(from);
+                let b = self.at(ring[*right]).distance_squared(from);
+                a.total_cmp(&b)
+            });
+            let mut cut = false;
+            for index in order {
+                if self.clear(from, self.at(ring[index]), &ring[..], index, &hole, &remaining) {
+                    self.cut(ring, index, &hole, mouth_at);
+                    cut = true;
+                    break;
+                }
+            }
+            if !cut {
+                return Err("a hole has no visible vertex on its face's outer contour".to_owned());
             }
         }
-        Err("a hole has no visible vertex on its face's outer contour".to_owned())
+        Ok(())
+    }
+
+    /// The left-to-right rule, from each hole's leftmost vertex.
+    fn splice_leftmost(&self, ring: &mut Vec<u32>, holes: &[Vec<u32>]) -> Result<(), String> {
+        let mut holes = holes.to_vec();
+        let leftmost = |hole: &[u32]| {
+            hole.iter().map(|vertex| self.at(*vertex)).fold((f64::INFINITY, f64::INFINITY), |best, at| {
+                if (at.x, at.y) < (best.0, best.1) { (at.x, at.y) } else { best }
+            })
+        };
+        holes.sort_by(|left, right| {
+            let a = leftmost(left);
+            let b = leftmost(right);
+            a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1))
+        });
+        for hole in &holes {
+            let (mouth_at, mouth) = hole
+                .iter()
+                .enumerate()
+                .map(|(index, vertex)| (index, *vertex))
+                .min_by(|left, right| {
+                    let a = self.at(left.1);
+                    let b = self.at(right.1);
+                    a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y))
+                })
+                .ok_or("a hole holds no vertex")?;
+            let from = self.at(mouth);
+            let mut cut = false;
+            for left_of_mouth in [true, false] {
+                let mut order: Vec<usize> =
+                    (0..ring.len()).filter(|index| !left_of_mouth || self.at(ring[*index]).x <= from.x).collect();
+                order.sort_by(|left, right| {
+                    let a = self.at(ring[*left]).distance_squared(from);
+                    let b = self.at(ring[*right]).distance_squared(from);
+                    a.total_cmp(&b)
+                });
+                for index in order {
+                    if self.clear(from, self.at(ring[index]), &ring[..], index, hole, &[]) {
+                        self.cut(ring, index, hole, mouth_at);
+                        cut = true;
+                        break;
+                    }
+                }
+                if cut {
+                    break;
+                }
+            }
+            if !cut {
+                return Err("a hole has no visible vertex on its face's outer contour".to_owned());
+            }
+        }
+        Ok(())
+    }
+
+    /// Cuts the hole into the ring through the channel that ends at `index`.
+    ///
+    /// The channel is `ring[index] -> mouth -> the hole and back -> ring[index]`, so the ring gains
+    /// the hole's walk and two coincident edges across the cut. It is inserted *after* the ring
+    /// vertex it leaves, so the ring reads `v, mouth, the hole and back, mouth, v`: the two bridge
+    /// edges coincide, which is what makes the hole a cut in the ring and not a hole in the middle
+    /// of an edge.
+    fn cut(&self, ring: &mut Vec<u32>, index: usize, hole: &[u32], mouth_at: usize) {
+        let mouth = hole[mouth_at];
+        let mut channel: Vec<u32> = Vec::with_capacity(hole.len().saturating_add(3));
+        channel.push(mouth);
+        channel.extend(hole.iter().cycle().skip(mouth_at.saturating_add(1)).take(hole.len().saturating_sub(1)));
+        channel.push(mouth);
+        channel.push(ring[index]);
+        let after = index.saturating_add(1);
+        ring.splice(after..after, channel);
     }
 
     /// Whether the channel from `from` to `to` crosses nothing but the edges it starts and ends on.
@@ -259,4 +352,83 @@ fn area(ring: &[u32], glue: &Glue<'_>) -> f64 {
         sum += a.x * b.y - b.x * a.y;
     }
     sum
+}
+
+/// A face with a grid of holes, the way a kitchen back's drilling is laid out.
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::expect_used)]
+
+    use super::*;
+
+    /// An 880 x 2090 face with `columns` x `rows` holes, 30 mm apart, like the 8.0 kitchen's back.
+    fn grid(columns: usize, rows: usize) -> (Vec<[f64; 3]>, Vec<u16>, Vec<Vec<u16>>) {
+        let mut points: Vec<[f64; 3]> =
+            vec![[0.0, 0.0, 0.0], [880.0, 0.0, 0.0], [880.0, 2090.0, 0.0], [0.0, 2090.0, 0.0]];
+        let outer: Vec<u16> = vec![0, 1, 2, 3];
+        let mut holes = Vec::new();
+        for row in 0..rows {
+            for column in 0..columns {
+                let x = 60.0 + column as f64 * 395.0;
+                let y = 60.0 + row as f64 * 500.0;
+                let mut hole = Vec::new();
+                // Clockwise, so the cut runs against the outer ring's walk.
+                for (dx, dy) in [(0.0, 0.0), (0.0, 470.0), (365.0, 470.0), (365.0, 0.0)] {
+                    hole.push(u16::try_from(points.len()).expect("few points"));
+                    points.push([x + dx, y + dy, 0.0]);
+                }
+                holes.push(hole);
+            }
+        }
+        (points, outer, holes)
+    }
+
+    #[test]
+    fn a_face_with_a_grid_of_holes_is_bridged_and_cut() {
+        // K28: the nearest-visible bridge has no channel through a grid — every hole's corner sees
+        // only other holes — so the left-to-right rule cuts them, and the clipper takes the ring it
+        // leaves. The area proves the holes are cut out rather than covered over.
+        let (points, outer, holes) = grid(2, 4);
+        let plane = Plane::of(&points, &outer).expect("a plane");
+        let glue = Glue { points: &points, plane };
+        let cut = |hole: &Vec<u16>| hole.iter().map(|vertex| u32::from(*vertex)).collect::<Vec<u32>>();
+        let ring: Vec<u32> =
+            glue.splice(&cut(&outer), &holes.iter().map(cut).collect::<Vec<_>>()).expect("a grid of holes bridges");
+        assert!(ring.len() > outer.len(), "the ring holds every hole's walk");
+        let corners: Vec<DVec3> = ring.iter().map(|vertex| point(points[*vertex as usize])).collect();
+        let triangles = triangulate_face(&corners).expect("the ring is a surface");
+        let mut covered = 0.0;
+        for triangle in &triangles {
+            let [a, b, c] = triangle.map(|index| corners[index as usize]);
+            covered += (b - a).cross(c - a).length() * 0.5;
+        }
+        let expected = 880.0 * 2090.0 - 8.0 * 365.0 * 470.0;
+        assert!((covered - expected).abs() < 1.0, "the triangles cover the face, area was {covered}");
+    }
+
+    #[test]
+    fn the_nearest_bridge_is_the_one_the_other_faces_take() {
+        // The wardrobe's face of two contours: the nearest-visible rule cuts it, and the left-to-right
+        // rule would not, which is why the two are tried in that order.
+        let points = vec![
+            [0.0, 0.0, 0.0],
+            [40.0, 0.0, 0.0],
+            [40.0, 71.0, 0.0],
+            [0.0, 71.0, 0.0],
+            [10.0, 10.0, 0.0],
+            [10.0, 20.0, 0.0],
+            [30.0, 20.0, 0.0],
+            [30.0, 10.0, 0.0],
+        ];
+        let outer: Vec<u16> = vec![0, 1, 2, 3];
+        let holes: Vec<Vec<u16>> = vec![vec![4, 7, 6, 5]];
+        let plane = Plane::of(&points, &outer).expect("a plane");
+        let glue = Glue { points: &points, plane };
+        let cut = |hole: &Vec<u16>| hole.iter().map(|vertex| u32::from(*vertex)).collect::<Vec<u32>>();
+        let holes: Vec<Vec<u32>> = holes.iter().map(cut).collect();
+        let mut ring: Vec<u32> = outer.iter().map(|vertex| u32::from(*vertex)).collect();
+        glue.splice_nearest(&mut ring, &holes).expect("one hole in a plain face is nearest-visible");
+        let mut leftmost: Vec<u32> = outer.iter().map(|vertex| u32::from(*vertex)).collect();
+        assert!(glue.splice_leftmost(&mut leftmost, &holes).is_ok(), "and the other rule cuts it too");
+    }
 }

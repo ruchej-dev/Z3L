@@ -235,6 +235,7 @@ const fn kind(node: &Node) -> &'static str {
         Node::Camera(_) => "camera",
         Node::Light(_) => "light",
         Node::Instance(_) => "instance",
+        Node::Drilling(_) => "drilling",
     }
 }
 
@@ -347,8 +348,7 @@ fn diagnostics(session: &Session) -> Value {
 fn issue(diagnostic: &PanelDiagnostic) -> Value {
     let mut value = json!({"code": diagnostic_code(diagnostic)});
     let named = match diagnostic {
-        PanelDiagnostic::NoMaterial
-        | PanelDiagnostic::NonPositiveCore
+        PanelDiagnostic::NonPositiveCore
         | PanelDiagnostic::InvalidOutline
         | PanelDiagnostic::CoreRemoved
         | PanelDiagnostic::CoreDisconnected => None,
@@ -386,7 +386,6 @@ fn issue(diagnostic: &PanelDiagnostic) -> Value {
 /// match into a compile error instead of printing a silent word.
 const fn diagnostic_code(diagnostic: &PanelDiagnostic) -> &'static str {
     match diagnostic {
-        PanelDiagnostic::NoMaterial => "no_material",
         PanelDiagnostic::MissingMaterial { .. } => "missing_material",
         PanelDiagnostic::MissingBandingMaterial { .. } => "missing_banding_material",
         PanelDiagnostic::MissingCornerBandingMaterial { .. } => "missing_corner_banding_material",
@@ -660,14 +659,19 @@ mod tests {
     }
 
     #[test]
-    fn the_diagnostics_answer_names_a_panel_without_material() {
+    fn the_diagnostics_answer_holds_no_issue_for_a_board_by_thickness() {
+        // D8: a panel with no material is authored by its thickness, and the published code list no
+        // longer carries `no_material`.
         let session = session();
         let answer = session.read(Query::Diagnostics).expect("the issues are answered");
         let rows = answer.as_array().expect("one row per panel");
         assert_eq!(rows.len(), 3, "one row per panel in the fixture");
         let issues: Vec<&Value> = rows.iter().flat_map(|row| row["issues"].as_array().into_iter().flatten()).collect();
-        assert!(issues.iter().any(|issue| issue["code"] == "no_material"), "a panel with no material is reported");
-        assert!(issues.iter().all(|issue| issue["code"].as_str().is_some()), "every issue carries a code");
+        assert!(issues.is_empty(), "a board by thickness is no issue: {issues:?}");
+        assert!(
+            rows.iter().all(|row| row.get("node_id").is_some() && row.get("name").is_some()),
+            "every panel is still named and numbered"
+        );
     }
 
     #[test]

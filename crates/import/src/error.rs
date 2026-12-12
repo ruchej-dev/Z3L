@@ -85,6 +85,21 @@ pub enum ImportError {
     /// The payload the reader built is not a mesh the document accepts.
     #[error("{0}")]
     Mesh(#[from] MeshError),
+    /// A Basis-Mebelshchik document is not shaped the way its own container says.
+    ///
+    /// The offset is the byte inside the block's body the reader stopped at — or, when the block
+    /// itself could not be framed, the byte inside the file; a compressed block's body is not the
+    /// file as written, so its offsets count the decompressed bytes. The reason is a sentence,
+    /// because a bare number tells a person nothing.
+    #[error("the Basis document is malformed in block {block} at byte {offset}: {reason}")]
+    Basis {
+        /// The block the reader stopped in; a container-level refusal is block 0.
+        block: usize,
+        /// Where the reader stopped.
+        offset: usize,
+        /// What it found there.
+        reason: String,
+    },
     /// A K3 project is not shaped the way its own grammar says.
     ///
     /// The offset is the byte the reader stopped at, so the refusal can be looked at rather than

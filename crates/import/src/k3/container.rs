@@ -13,6 +13,7 @@
 use std::ops::Range;
 
 use crate::error::ImportError;
+use crate::k3::text;
 use crate::k3::{bytes, malformed};
 
 /// The seven bytes every K3 project opens with: `0xCA` and the word `3Scene`.
@@ -32,7 +33,10 @@ const TABLE_SECTIONS: usize = 16;
 const WORLD_SECTION: usize = 2;
 const SCENE_SECTION: usize = 6;
 
-/// The most bytes a chunk name, or a chunk description, may take.
+/// The most characters a chunk name, or a chunk description, may take.
+///
+/// A length counts characters, so a build that writes two bytes per character spends twice the bytes
+/// for the same name (`plan/notes/K26.md`).
 const MAX_NAME: usize = 60;
 const MAX_DESCRIPTION: usize = 200;
 
@@ -104,7 +108,7 @@ fn container_title(data: &[u8], length: u8) -> String {
     let end = start.saturating_add(usize::from(length)).min(data.len());
     let raw = data.get(start..end).unwrap_or_default();
     let text = raw.split(|byte| *byte == 0).next().unwrap_or_default();
-    crate::k3::element::decode_cp1251(text)
+    text::decode_cp1251(text)
 }
 
 /// Walks the header's TLV records and answers the section table's value.
@@ -176,14 +180,14 @@ fn read_world_box(data: &[u8], at: usize) -> Result<[f64; 6], ImportError> {
 }
 
 /// One named chunk of section six.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Chunk<'a> {
     /// The byte the chunk's name starts at, relative to the section.
     pub(crate) start: usize,
     /// The byte the chunk's records start at, relative to the section.
     pub(crate) payload: usize,
     /// The chunk's name, ASCII, without its terminator.
-    pub(crate) name: &'a str,
+    pub(crate) name: std::borrow::Cow<'a, str>,
 }
 
 /// Every chunk section six opens with, in storage order.
@@ -195,10 +199,8 @@ pub(crate) struct Chunk<'a> {
 pub(crate) fn chunks(section: &[u8]) -> Vec<Chunk<'_>> {
     let mut found = Vec::new();
     for at in 0..section.len() {
-        let Some((name_length, name)) = name_at(section, at) else { continue };
-        let description = at.saturating_add(1).saturating_add(name_length);
-        let Some(description_length) = description_at(section, description) else { continue };
-        let payload = description.saturating_add(1).saturating_add(description_length);
+        let Some((name, end)) = name_at(section, at) else { continue };
+        let Some(payload) = description_end(section, end) else { continue };
         if payload <= section.len() {
             found.push(Chunk { start: at, payload, name });
         }
@@ -206,43 +208,30 @@ pub(crate) fn chunks(section: &[u8]) -> Vec<Chunk<'_>> {
     found
 }
 
-/// The length and the text of a chunk name at `at`, when the bytes there are a name.
-fn name_at(section: &[u8], at: usize) -> Option<(usize, &str)> {
+/// The name of a chunk at `at`, and the byte its field ends at, when the bytes there are a name.
+///
+/// The length is characters, so the field is one byte or two per character depending on how the build
+/// writes its text; the caller is told where it ends and never adds the length to a byte offset.
+fn name_at(section: &[u8], at: usize) -> Option<(std::borrow::Cow<'_, str>, usize)> {
     let length = usize::from(bytes::u8_at(section, at)?);
     if !(3..=MAX_NAME).contains(&length) {
         return None;
     }
-    let end = at.checked_add(1)?.checked_add(length)?;
-    let (terminator, text) = section.get(at.saturating_add(1)..end)?.split_last()?;
-    if *terminator != 0 || !text.iter().all(|byte| byte.is_ascii_graphic()) {
+    let field = text::field(section, at.checked_add(1)?, length)?;
+    if !text::is_name(&field) {
         return None;
     }
-    Some((length, std::str::from_utf8(text).ok()?))
+    Some((field.text(), field.end))
 }
 
-/// The length of the description at `at`, when the bytes there are one.
-fn description_at(section: &[u8], at: usize) -> Option<usize> {
+/// Where the description at `at` ends, when the characters there are prose.
+fn description_end(section: &[u8], at: usize) -> Option<usize> {
     let length = usize::from(bytes::u8_at(section, at)?);
     if !(1..=MAX_DESCRIPTION).contains(&length) {
         return None;
     }
-    let end = at.checked_add(1)?.checked_add(length)?;
-    let (terminator, text) = section.get(at.saturating_add(1)..end)?.split_last()?;
-    if *terminator != 0 {
-        return None;
-    }
-    // The text is CP1251, so it is judged by what it cannot be: bytes that are neither ASCII nor in
-    // the Cyrillic range are not this program's text.
-    let readable = text.iter().filter(|byte| is_cp1251_text(**byte)).count();
-    if readable.saturating_mul(100) < text.len().saturating_mul(85) {
-        return None;
-    }
-    Some(length)
-}
-
-/// Whether one byte of a CP1251 string is text: ASCII, a Cyrillic letter, the two marks or a space.
-const fn is_cp1251_text(byte: u8) -> bool {
-    matches!(byte, 0x20..=0x7e | 0xa8 | 0xb8 | 0xc0..=0xff)
+    let field = text::field(section, at.checked_add(1)?, length)?;
+    text::is_description(&field).then_some(field.end)
 }
 
 /// One value of a chunk's record list.
@@ -250,7 +239,7 @@ const fn is_cp1251_text(byte: u8) -> bool {
 pub(crate) enum Value<'a> {
     /// A `type 1` record of eight bytes: a real number.
     Real(f64),
-    /// A `type 1` record of another length: text, up to its terminator.
+    /// A `type 1` record of another length: text, whole, its `\0`-separated fields included.
     Text(&'a [u8]),
     /// A `type 2` record of eight bytes: a service integer, kept rather than read.
     Integer(i64),
@@ -280,9 +269,9 @@ pub(crate) fn values(payload: &[u8]) -> Vec<Value<'_>> {
 
 /// The records of a chunk payload, whole: their type byte and every byte the length declares.
 ///
-/// [`values`] reads a record as one value and a text record stops at its first terminator, which is
-/// right for a name and wrong for a record whose fields are terminated strings — a recipe states its
-/// code and then its parameters, and each is a field of the same record.
+/// [`values`] reads a record as one value and keeps a text record whole, because a record may hold
+/// several terminated fields — a recipe states its code and then its parameters, and each is a field
+/// of the same record — and the length the file states is in bytes in either encoding.
 pub(crate) fn records(payload: &[u8]) -> Vec<(u8, &[u8])> {
     let mut records = Vec::new();
     let mut at = CHUNK_HEADER;
@@ -301,19 +290,11 @@ pub(crate) fn records(payload: &[u8]) -> Vec<(u8, &[u8])> {
 fn decode(kind: u8, record: &[u8]) -> Value<'_> {
     match (kind, record.len()) {
         (1, 8) => bytes::f64_at(record, 0).map_or(Value::Raw(record), Value::Real),
-        (1, _) => Value::Text(trim_nul(record)),
+        (1, _) => Value::Text(record),
         (2, 8) => match (bytes::u32_at(record, 0), bytes::u32_at(record, 4)) {
             (Some(low), Some(high)) => Value::Integer(i64::from(low) | (i64::from(high) << 32)),
             _ => Value::Raw(record),
         },
         _ => Value::Raw(record),
-    }
-}
-
-/// A string field without its terminator or anything after it.
-fn trim_nul(bytes: &[u8]) -> &[u8] {
-    match bytes.iter().position(|byte| *byte == 0) {
-        Some(end) => &bytes[..end],
-        None => bytes,
     }
 }

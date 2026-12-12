@@ -1,0 +1,24 @@
+{
+  "id": "1-4",
+  "kind": "chipboard",
+  "name": "White melamine chipboard 16 mm",
+  "slug": "board-4",
+  "folder": "materials",
+  "unit": "sheet",
+  "archived": false,
+  "props": {
+    "color": {
+      "type": "text",
+      "value": "white"
+    },
+    "material": {
+      "type": "text",
+      "value": "chipboard"
+    },
+    "thickness": {
+      "type": "length",
+      "value": 16000
+    }
+  },
+  "external": []
+}

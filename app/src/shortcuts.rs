@@ -11,8 +11,8 @@
 
 use eframe::egui;
 use ui::Editor;
-use ui::TransformMode;
 use ui::inventory::Chord;
+use ui::{Orientation, TransformMode};
 
 /// The global shortcuts, read in one pass and consumed so one key does one thing.
 ///
@@ -53,6 +53,11 @@ pub(crate) struct Shortcuts {
     /// One slot rather than four flags: the four gestures are one value, and a frame that somehow
     /// carried two keys must leave the viewport in one mode (U113).
     pub(crate) mode: Option<TransformMode>,
+    /// Whether a key asked for the other axes frame (U152).
+    ///
+    /// It is the toggle and not the value: the key's table row names the switch, and the window
+    /// holds the value it switches.
+    pub(crate) orientation: bool,
 }
 
 #[cfg(test)]
@@ -79,6 +84,7 @@ impl Shortcuts {
             "view.layout.maximize" => self.maximize,
             "sketch.measure.length" => self.measure,
             "probe.void" => self.niche,
+            _ if id == Orientation::Global.id() => self.orientation,
             _ => ui::TransformMode::ALL.into_iter().any(|mode| mode.id() == id && self.mode == Some(mode)),
         }
     }
@@ -104,6 +110,7 @@ impl Shortcuts {
             self.hide_panels,
             self.collapse_panels,
             self.mode.is_some(),
+            self.orientation,
         ]
         .iter()
         .filter(|pressed| **pressed)
@@ -135,28 +142,35 @@ pub(crate) const fn drawing_key(escape: bool, enter: bool) -> Option<DraftKey> {
 }
 
 pub(crate) fn take_shortcuts(ctx: &egui::Context) -> Shortcuts {
-    ctx.input_mut(|input| Shortcuts {
-        // The two panel pairs are read with the more specific one first: a pattern without `Shift`
-        // matches a press that carries it, so reading the plain pair first would swallow
-        // `Ctrl+Shift+0` and the fold would never run (U78).
-        collapse_panels: consume(input, ui::inventory::PANELS_COLLAPSE),
-        hide_panels: consume(input, ui::inventory::PANELS_HIDE),
-        save: consume(input, ui::inventory::FILE_SAVE),
-        new_tab: consume(input, ui::inventory::FILE_NEW),
-        close_tab: consume(input, ui::inventory::FILE_CLOSE),
-        undo: consume(input, ui::inventory::EDIT_UNDO),
-        redo: consume(input, ui::inventory::EDIT_REDO),
-        delete: consume(input, "node.delete"),
-        frame: consume(input, "view.projection.frame-all"),
-        projection: consume(input, "view.projection.toggle"),
-        grid_snap: consume(input, "view.snaps.grid"),
-        shadows: consume(input, "view.display.shadows"),
-        measure: consume(input, "sketch.measure.length"),
-        niche: consume(input, "probe.void"),
-        maximize: consume(input, "view.layout.maximize"),
-        palette: consume(input, ui::inventory::PALETTE_OPEN),
-        assistant: consume(input, ui::inventory::ASSISTANT_OPEN),
-        mode: take_mode(input),
+    ctx.input_mut(|input| {
+        // The axes switch is read before the band's keys: its `Shift+Q` carries the letter of a plain
+        // mode key, and a pattern without `Shift` matches a press that carries it, so `Q` read first
+        // would swallow the switch (U78, U152).
+        let orientation = consume(input, Orientation::Global.id());
+        Shortcuts {
+            // The two panel pairs are read with the more specific one first: a pattern without `Shift`
+            // matches a press that carries it, so reading the plain pair first would swallow
+            // `Ctrl+Shift+0` and the fold would never run (U78).
+            collapse_panels: consume(input, ui::inventory::PANELS_COLLAPSE),
+            hide_panels: consume(input, ui::inventory::PANELS_HIDE),
+            save: consume(input, ui::inventory::FILE_SAVE),
+            new_tab: consume(input, ui::inventory::FILE_NEW),
+            close_tab: consume(input, ui::inventory::FILE_CLOSE),
+            undo: consume(input, ui::inventory::EDIT_UNDO),
+            redo: consume(input, ui::inventory::EDIT_REDO),
+            delete: consume(input, "node.delete"),
+            frame: consume(input, "view.projection.frame-all"),
+            projection: consume(input, "view.projection.toggle"),
+            grid_snap: consume(input, "view.snaps.grid"),
+            shadows: consume(input, "view.display.shadows"),
+            measure: consume(input, "sketch.measure.length"),
+            niche: consume(input, "probe.void"),
+            maximize: consume(input, "view.layout.maximize"),
+            palette: consume(input, ui::inventory::PALETTE_OPEN),
+            assistant: consume(input, ui::inventory::ASSISTANT_OPEN),
+            mode: take_mode(input),
+            orientation,
+        }
     })
 }
 

@@ -24,23 +24,28 @@ mod command;
 mod container_card;
 mod contour_edit;
 mod contour_grips;
-mod coords;
 pub mod display;
 mod distance;
 mod draw;
 mod draw_fields;
 mod draw_menu;
+mod drilling;
+mod drilling_card;
 mod editor;
+mod form;
 pub mod guides;
 pub mod home;
 pub mod icons;
+mod instance_card;
 pub mod inventory;
 mod light_card;
 mod machining;
 mod material_slot;
 pub mod material_window;
 mod measure;
+pub mod menu;
 mod mesh_edit;
+mod name_field;
 mod node_actions;
 mod object_card;
 mod palette;
@@ -75,6 +80,7 @@ pub use distance::{DistanceFields, DistanceOutcome, DistanceRefusal, Distances, 
 pub use draw::{DrawDraft, DrawDraftError, DrawIntent, DrawTool, DrawnNode};
 pub use draw_fields::{PointRow, PointState, Reference, SketchAngle, XEnd, field_row, sketch_angle};
 pub use draw_menu::{DraftMenu, DraftMenuChoice};
+pub use drilling::{BoreDraft, BoreKind, DrillPlane, DrillingDraft, DrillingDraftError, EDGE_STEP, EDGE_STEP_LARGE};
 pub use editor::{
     BandRule, BandView, BooleanArm, Editor, FILL_CLASSES, FillArm, FillSpread, PanelBuild, PanelShape, SelectionBand,
 };
@@ -92,7 +98,7 @@ pub use tool_card::{
     ToolView,
 };
 pub use toolbars::{RibbonView, RibbonViewAction};
-pub use transform::TransformMode;
+pub use transform::{Orientation, TransformMode};
 pub use view_flags::ViewFlags;
 pub use void::{FreePlace, PointerPoint, Void, VoidRefusal, free_place, pointer_face, pointer_point};
 

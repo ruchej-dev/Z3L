@@ -21,7 +21,8 @@ use crate::CommandRegistry;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Family {
     /// The product frame, the assemblies and the parts born inside it: `product.*`, `assembly.*`,
-    /// `panel.*` and `catalogue.*` — a hinge placed in a carcass belongs to the piece.
+    /// `panel.*`, `drilling.*` and `catalogue.*` — a hinge placed in a carcass belongs to the piece,
+    /// and so does the drilling a shop adds to one of its boards.
     Furniture,
     /// Free solid bodies: `object.*` (primitives, extrusions, paths, booleans), `contour.*`, `area.*`
     /// and `mesh.*`.
@@ -70,7 +71,7 @@ impl Family {
     /// The family an area name belongs to.
     fn of_area(area: &str) -> Option<Self> {
         match area {
-            "panel" | "product" | "assembly" | "catalogue" => Some(Self::Furniture),
+            "panel" | "product" | "assembly" | "catalogue" | "drilling" | "instance" => Some(Self::Furniture),
             "object" | "contour" | "area" | "mesh" => Some(Self::Geometry),
             "node" => Some(Self::Tree),
             "scene" | "camera" | "light" => Some(Self::Scene),

@@ -6,13 +6,31 @@
 use geom::{DQuat, DVec3};
 
 use crate::project::Project;
-use crate::tree::{find_container, find_node, find_panel_with_depth, find_parent, object_bounds_mm, panel_bounds};
+use crate::tree::{chain, container_at, container_path, node_at, object_bounds_mm, panel_bounds};
 use crate::*;
 
 impl Project {
     /// Finds a container anywhere in the tree, including the root.
     pub fn container(&self, id: Id) -> Option<&Container> {
-        find_container(&self.root, id, 1).map(|(_, container)| container)
+        container_at(&self.root, &self.parents, id)
+    }
+
+    /// Finds a container anywhere in the tree, including the root, with its depth.
+    ///
+    /// The root is depth one; `None` for an id that names a leaf, an id the tree does not hold and
+    /// a chain deeper than [`Project::MAX_ASSEMBLY_DEPTH`].
+    pub(crate) fn container_with_depth(&self, id: Id) -> Option<(u32, &Container)> {
+        let path = chain(&self.parents, self.root.id(), id)?;
+        Some((path.depth(), container_path(&self.root, path.as_slice())?))
+    }
+
+    /// The depth of a node: the number of containers from the root down to it, the root being one.
+    ///
+    /// `None` for an unknown id. The number is the one [`Project::MAX_ASSEMBLY_DEPTH`] bounds, so a
+    /// command that plans to nest one level deeper asks here instead of counting a walk.
+    pub(crate) fn depth_of(&self, id: Id) -> Option<u32> {
+        let path = chain(&self.parents, self.root.id(), id)?;
+        Some(path.depth())
     }
 
     /// The name a new child of `container` takes when it would be called `base`.
@@ -54,7 +72,14 @@ impl Project {
 
     /// Finds a panel anywhere in the tree.
     pub fn panel(&self, id: Id) -> Option<&Panel> {
-        find_panel_with_depth(&self.root, id, 1).map(|(_, panel)| panel)
+        self.node(id)?.as_panel()
+    }
+
+    /// Finds a panel for mutation, with its depth.
+    pub(crate) fn panel_mut(&mut self, id: Id) -> Option<(u32, &mut Panel)> {
+        let depth = self.depth_of(id)?;
+        let panel = self.node_mut(id)?.as_panel_mut()?;
+        Some((depth, panel))
     }
 
     /// Finds a geometry object anywhere in the tree.
@@ -92,12 +117,12 @@ impl Project {
     /// The root container is not a [`Node`]; use [`Project::container`] with the root id to reach
     /// it.
     pub fn node(&self, id: Id) -> Option<&Node> {
-        find_node(&self.root, id)
+        node_at(&self.root, &self.parents, id)
     }
 
     /// The id of the container that directly owns `id`, or `None` for the root and unknown ids.
     pub fn parent_of(&self, id: Id) -> Option<Id> {
-        find_parent(&self.root, id)
+        self.parents.get(&id).copied()
     }
 
     /// The given nodes that have no ancestor in the same list, in their original order.
@@ -154,37 +179,9 @@ impl Project {
     /// its children is measured as the tree would hold them afterwards. An override naming the root is
     /// ignored: the root's placement is the world frame, and no command writes it.
     pub fn world_placement_with(&self, id: Id, overrides: &[(Id, Placement)]) -> Option<Placement> {
-        fn walk(
-            node: &Node,
-            id: Id,
-            parent: Placement,
-            overrides: &[(Id, Placement)],
-            depth: u32,
-        ) -> Option<Placement> {
-            if depth > Project::MAX_ASSEMBLY_DEPTH {
-                return None;
-            }
-            let own = overrides
-                .iter()
-                .find(|(node_id, _)| *node_id == node.id())
-                .map_or_else(|| node.placement(), |(_, placement)| *placement);
-            let world = Placement::compose(parent, own).ok()?;
-            if node.id() == id {
-                return Some(world);
-            }
-            let children = node.children()?;
-            for child in children {
-                if let Some(found) = walk(child, id, world, overrides, depth.saturating_add(1)) {
-                    return Some(found);
-                }
-            }
-            None
-        }
-
+        // The world frame is the root's own placement, and no command writes it: an override that
+        // names the root is a contradiction, not a placement.
         let root_world = self.root.placement();
-        if self.root.id() == id {
-            return Some(root_world);
-        }
         let root_own = overrides
             .iter()
             .find(|(node_id, _)| *node_id == self.root.id())
@@ -192,12 +189,20 @@ impl Project {
         if root_own != root_world {
             return None;
         }
-        for child in self.root.children() {
-            if let Some(found) = walk(child, id, root_world, overrides, 1) {
-                return Some(found);
-            }
+        let path = chain(&self.parents, self.root.id(), id)?;
+        let mut world = root_world;
+        let mut level: Option<&Container> = None;
+        for step in path.as_slice().iter().skip(1) {
+            let children = level.map_or_else(|| self.root.children(), Container::children);
+            let node = children.iter().find(|child| child.id() == *step)?;
+            let own = overrides
+                .iter()
+                .find(|(node_id, _)| node_id == step)
+                .map_or_else(|| node.placement(), |(_, placement)| *placement);
+            world = Placement::compose(world, own).ok()?;
+            level = node.as_container();
         }
-        None
+        Some(world)
     }
 
     /// The same world placement expressed in `parent`'s frame.
@@ -232,13 +237,42 @@ impl Project {
                     Node::Object(object) => ids.push(object.id()),
                     Node::Container(container) => collect(container.children(), ids, depth.saturating_add(1)),
                     Node::Instance(instance) => ids.push(instance.id()),
-                    Node::Camera(_) | Node::Light(_) => {}
+                    Node::Camera(_) | Node::Light(_) | Node::Drilling(_) => {}
                 }
             }
         }
 
         if self.panel(id).is_some() || self.object(id).is_some() || self.instance(id).is_some() {
             return Some(vec![id]);
+        }
+        let container = self.container(id)?;
+        let mut ids = Vec::new();
+        collect(container.children(), &mut ids, 0);
+        Some(ids)
+    }
+
+    /// The ids of the drilling segments at or below `id`, in tree order.
+    ///
+    /// A line is not geometry — it draws no solid — but it *is* drawn: the viewport carries its axis
+    /// as a line chain, so a drag preview moves it with the drawables of the same node. This is the
+    /// list a preview hands the frame for that reason. Returns `None` for an unknown id; the list is
+    /// empty for a container with no line.
+    pub fn drilling_ids_under(&self, id: Id) -> Option<Vec<Id>> {
+        fn collect(children: &[Node], ids: &mut Vec<Id>, depth: u32) {
+            if depth > Project::MAX_ASSEMBLY_DEPTH {
+                return;
+            }
+            for child in children {
+                match child {
+                    Node::Drilling(segment) => ids.push(segment.id()),
+                    Node::Container(container) => collect(container.children(), ids, depth.saturating_add(1)),
+                    Node::Panel(_) | Node::Object(_) | Node::Instance(_) | Node::Camera(_) | Node::Light(_) => {}
+                }
+            }
+        }
+
+        if let Some(segment) = self.drilling(id) {
+            return Some(vec![segment.id()]);
         }
         let container = self.container(id)?;
         let mut ids = Vec::new();
@@ -283,6 +317,7 @@ impl Project {
             Node::Camera(camera) => Some(camera.pivot_local()),
             Node::Light(light) => Some(light.pivot_local()),
             Node::Instance(instance) => Some(instance.pivot_local()),
+            Node::Drilling(drilling) => Some(drilling.pivot_local()),
         }
     }
 
@@ -324,7 +359,7 @@ impl Project {
             let point = |values: [f64; 3]| DVec3::new(values[0], values[1], values[2]);
             return Some((point(bounds.min_mm()), point(bounds.max_mm())));
         }
-        let (_, container) = find_container(&self.root, id, 0)?;
+        let (_, container) = self.container_with_depth(id)?;
         panel_bounds(container.children(), Placement::IDENTITY, 0)
     }
 
@@ -348,6 +383,7 @@ impl Project {
             Node::Camera(camera) => Some(camera.properties()),
             Node::Light(light) => Some(light.properties()),
             Node::Instance(instance) => Some(instance.properties()),
+            Node::Drilling(drilling) => Some(drilling.properties()),
         }
     }
 
@@ -478,7 +514,7 @@ impl Project {
                         collect(container.children(), found, depth.saturating_add(1));
                         None
                     }
-                    Node::Camera(_) | Node::Light(_) | Node::Instance(_) => None,
+                    Node::Camera(_) | Node::Light(_) | Node::Instance(_) | Node::Drilling(_) => None,
                 };
                 if let Some((id, Some(material), name)) = named {
                     found.entry(material).or_default().push((id, name));
@@ -550,6 +586,11 @@ impl Project {
                     Node::Instance(instance) => {
                         if matches(instance.properties(), StructuralKind::Instance, query) {
                             ids.push(instance.id());
+                        }
+                    }
+                    Node::Drilling(drilling) => {
+                        if matches(drilling.properties(), StructuralKind::Drilling, query) {
+                            ids.push(drilling.id());
                         }
                     }
                 }
@@ -629,6 +670,29 @@ mod tests {
 
     use crate::fixtures::*;
     use crate::*;
+
+    #[test]
+    fn a_line_is_listed_under_the_container_it_belongs_to() {
+        // A drilling is not geometry, but a drag preview moves its drawn chain with the drawables of
+        // the same node, so the walk that answers "what moves" has a list of lines too (ADR 0290).
+        let group = Container::new(Id::new(3).expect("id"), "Group", Placement::IDENTITY, Vec::new());
+        let root = Container::new(Id::new(1).expect("id"), "Root", Placement::IDENTITY, vec![group.into()]);
+        let mut project = Project::new(root).expect("a project");
+        let spec = DrillingSpec::new(
+            None,
+            Some(Bore::new(millimetres(5), BoreDepth::Blind(millimetres(10))).expect("a bore")),
+            millimetres(10),
+            true,
+        )
+        .expect("a line spec");
+        let line = project
+            .add_drilling(Id::new(3).expect("id"), "Confirmat", Placement::IDENTITY, spec)
+            .expect("the line joins the group");
+        assert_eq!(project.drilling_ids_under(Id::new(3).expect("id")), Some(vec![line]), "the group holds the line");
+        assert_eq!(project.drilling_ids_under(Id::new(1).expect("id")), Some(vec![line]), "and so does the root");
+        assert_eq!(project.drilling_ids_under(line), Some(vec![line]), "the line answers itself");
+        assert_eq!(project.drilling_ids_under(Id::new(9_999).expect("an unknown id")), None, "an unknown id has none");
+    }
 
     #[test]
     fn a_new_child_takes_the_first_name_no_sibling_carries() {

@@ -5,7 +5,7 @@
 
 use crate::contour::{MAX_SELF_INTERSECTION_PAIRS, SELF_INTERSECTION_TOLERANCE_MICROMETRES, SegBounds, segments_touch};
 use crate::panel::{core_violation_of, rects_overlap, validate_ring_banding};
-use crate::tree::{find_container_mut, find_panel_mut};
+use crate::tree::Parents;
 use geom::Region;
 
 use super::scan_tree;
@@ -31,7 +31,7 @@ impl Project {
     pub fn set_panel_nominal_size(&mut self, id: Id, nominal_size: PanelNominalSize) -> Result<Revision, ProjectError> {
         self.validate_panel_resize(id, nominal_size)?;
         let next_revision = self.revision.checked_next().ok_or(ProjectError::RevisionExhausted)?;
-        let Some((_depth, panel)) = find_panel_mut(&mut self.root, id, 1) else {
+        let Some((_depth, panel)) = self.panel_mut(id) else {
             return Err(ProjectError::PanelNotFound { id });
         };
         panel.set_nominal_size(nominal_size);
@@ -93,7 +93,7 @@ impl Project {
     pub fn set_panel_trims(&mut self, id: Id, trims: PanelTrims) -> Result<Revision, ProjectError> {
         self.validate_panel_trims(id, trims)?;
         let next_revision = self.next_revision()?;
-        let Some((_depth, panel)) = find_panel_mut(&mut self.root, id, 1) else {
+        let Some((_depth, panel)) = self.panel_mut(id) else {
             return Err(ProjectError::PanelNotFound { id });
         };
         panel.set_trims(trims);
@@ -134,7 +134,7 @@ impl Project {
         let anchored = Panel::anchored_contour(&contour)?;
         let nominal_size = Panel::contour_size(&anchored)?;
         let next_revision = self.next_revision()?;
-        let Some((_depth, panel)) = find_panel_mut(&mut self.root, id, 1) else {
+        let Some((_depth, panel)) = self.panel_mut(id) else {
             return Err(ProjectError::PanelNotFound { id });
         };
         panel.move_frame_to(min)?;
@@ -181,7 +181,7 @@ impl Project {
             return Err(ProjectError::BevelRemovesBody { panel: id });
         }
         let next_revision = self.next_revision()?;
-        let Some((_depth, slot)) = find_panel_mut(&mut self.root, id, 1) else {
+        let Some((_depth, slot)) = self.panel_mut(id) else {
             return Err(ProjectError::PanelNotFound { id });
         };
         *slot = candidate;
@@ -209,7 +209,7 @@ impl Project {
     pub fn convert_panel_to_contour(&mut self, id: Id) -> Result<Revision, ProjectError> {
         let candidate = self.converted_panel(id)?;
         let next_revision = self.next_revision()?;
-        let Some((_depth, panel)) = find_panel_mut(&mut self.root, id, 1) else {
+        let Some((_depth, panel)) = self.panel_mut(id) else {
             return Err(ProjectError::PanelNotFound { id });
         };
         *panel = candidate;
@@ -247,7 +247,7 @@ impl Project {
             return Err(ProjectError::PanelNotFound { id });
         }
         let next_revision = self.revision.checked_next().ok_or(ProjectError::RevisionExhausted)?;
-        let Some((_depth, panel)) = find_panel_mut(&mut self.root, id, 1) else {
+        let Some((_depth, panel)) = self.panel_mut(id) else {
             return Err(ProjectError::PanelNotFound { id });
         };
         panel.set_name(name);
@@ -258,7 +258,8 @@ impl Project {
     /// Sets the panel material and refreshes its fallback thickness.
     ///
     /// A material or catalogue change may invalidate machining; that is a diagnostic, not a
-    /// command error. Only a non-positive resulting core rejects the change.
+    /// command error. Only a non-positive resulting core rejects the change. A board's own typed
+    /// name belongs to the thickness it was authored with, so naming a record clears it (D8).
     pub fn set_panel_material(
         &mut self,
         id: Id,
@@ -268,11 +269,59 @@ impl Project {
         let panel = self.panel(id).ok_or(ProjectError::PanelNotFound { id })?;
         panel.geometry_for(panel.nominal_size(), thickness)?;
         let next_revision = self.revision.checked_next().ok_or(ProjectError::RevisionExhausted)?;
-        let Some((_depth, panel)) = find_panel_mut(&mut self.root, id, 1) else {
+        let Some((_depth, panel)) = self.panel_mut(id) else {
             return Err(ProjectError::PanelNotFound { id });
         };
         panel.set_material(Some(material));
         panel.set_thickness(thickness);
+        panel.clear_property(crate::SYSTEM_MATERIAL_NAME);
+        self.revision = next_revision;
+        Ok(next_revision)
+    }
+
+    /// Checks whether a panel can take a thickness the maker typed.
+    ///
+    /// The number has two ends — the smallest positive length and the panel's ceiling — and the
+    /// refusal names both. The machining is not re-validated here: a thinner board may hide a blind
+    /// cutout, which is the diagnostics' finding, the same rule a material change follows.
+    pub fn validate_panel_thickness(&self, id: Id, thickness: Length) -> Result<(), ProjectError> {
+        let panel = self.panel(id).ok_or(ProjectError::PanelNotFound { id })?;
+        if thickness < Panel::MIN_THICKNESS || thickness > Panel::MAX_THICKNESS {
+            return Err(ProjectError::PanelThicknessOutOfRange {
+                panel: id,
+                thickness,
+                min: Panel::MIN_THICKNESS,
+                max: Panel::MAX_THICKNESS,
+            });
+        }
+        panel.geometry_for(panel.nominal_size(), thickness)?;
+        Ok(())
+    }
+
+    /// Writes a thickness the maker typed and clears the catalogue material in the same revision.
+    ///
+    /// A panel carries one truth about its third side: either a record's thickness or its own. The
+    /// name is stored as the `material.name` text property — trimmed, an empty one removing it — so
+    /// the board's name travels with the document and no schema field moves (D8, ADR 0096).
+    pub fn set_panel_thickness(
+        &mut self,
+        id: Id,
+        thickness: Length,
+        name: Option<&str>,
+    ) -> Result<Revision, ProjectError> {
+        self.validate_panel_thickness(id, thickness)?;
+        let next_revision = self.revision.checked_next().ok_or(ProjectError::RevisionExhausted)?;
+        let Some((_depth, panel)) = self.panel_mut(id) else {
+            return Err(ProjectError::PanelNotFound { id });
+        };
+        panel.set_material(None);
+        panel.set_thickness(thickness);
+        match name.map(str::trim).filter(|name| !name.is_empty()) {
+            Some(name) => panel.set_property(crate::SYSTEM_MATERIAL_NAME, PropertyValue::text(name))?,
+            None => {
+                panel.clear_property(crate::SYSTEM_MATERIAL_NAME);
+            }
+        }
         self.revision = next_revision;
         Ok(next_revision)
     }
@@ -294,7 +343,7 @@ impl Project {
     pub fn set_edge_banding(&mut self, id: Id, band: EdgeBanding) -> Result<Revision, ProjectError> {
         self.validate_edge_banding(id, band.clone())?;
         let next_revision = self.revision.checked_next().ok_or(ProjectError::RevisionExhausted)?;
-        let Some((_depth, panel)) = find_panel_mut(&mut self.root, id, 1) else {
+        let Some((_depth, panel)) = self.panel_mut(id) else {
             return Err(ProjectError::PanelNotFound { id });
         };
         let edge = band.edge();
@@ -311,7 +360,7 @@ impl Project {
             return Err(ProjectError::EdgeBandingNotFound { panel: id, edge });
         }
         let next_revision = self.revision.checked_next().ok_or(ProjectError::RevisionExhausted)?;
-        let Some((_depth, panel)) = find_panel_mut(&mut self.root, id, 1) else {
+        let Some((_depth, panel)) = self.panel_mut(id) else {
             return Err(ProjectError::PanelNotFound { id });
         };
         panel.clear_edge_banding_path(edge)?;
@@ -342,7 +391,7 @@ impl Project {
     pub fn set_corner_banding(&mut self, id: Id, band: CornerBanding) -> Result<Revision, ProjectError> {
         self.validate_corner_banding(id, band.clone())?;
         let next_revision = self.revision.checked_next().ok_or(ProjectError::RevisionExhausted)?;
-        let Some((_depth, panel)) = find_panel_mut(&mut self.root, id, 1) else {
+        let Some((_depth, panel)) = self.panel_mut(id) else {
             return Err(ProjectError::PanelNotFound { id });
         };
         let corner = band.corner();
@@ -359,7 +408,7 @@ impl Project {
             return Err(ProjectError::CornerBandingNotFound { panel: id, corner });
         }
         let next_revision = self.revision.checked_next().ok_or(ProjectError::RevisionExhausted)?;
-        let Some((_depth, panel)) = find_panel_mut(&mut self.root, id, 1) else {
+        let Some((_depth, panel)) = self.panel_mut(id) else {
             return Err(ProjectError::PanelNotFound { id });
         };
         panel.remove_corner_banding(corner);
@@ -384,7 +433,7 @@ impl Project {
     pub fn set_corner_feature(&mut self, id: Id, feature: CornerFeature) -> Result<Revision, ProjectError> {
         self.validate_corner_feature(id, feature)?;
         let next_revision = self.revision.checked_next().ok_or(ProjectError::RevisionExhausted)?;
-        let Some((_depth, panel)) = find_panel_mut(&mut self.root, id, 1) else {
+        let Some((_depth, panel)) = self.panel_mut(id) else {
             return Err(ProjectError::PanelNotFound { id });
         };
         panel.upsert_corner_feature(feature);
@@ -402,7 +451,7 @@ impl Project {
             return Err(ProjectError::CornerFeatureNotFound { panel: id, corner });
         }
         let next_revision = self.revision.checked_next().ok_or(ProjectError::RevisionExhausted)?;
-        let Some((_depth, panel)) = find_panel_mut(&mut self.root, id, 1) else {
+        let Some((_depth, panel)) = self.panel_mut(id) else {
             return Err(ProjectError::PanelNotFound { id });
         };
         panel.remove_corner_banding(corner);
@@ -427,7 +476,7 @@ impl Project {
     pub fn set_edge_bow(&mut self, id: Id, bow: EdgeBow) -> Result<Revision, ProjectError> {
         self.validate_edge_bow(id, bow)?;
         let next_revision = self.revision.checked_next().ok_or(ProjectError::RevisionExhausted)?;
-        let Some((_depth, panel)) = find_panel_mut(&mut self.root, id, 1) else {
+        let Some((_depth, panel)) = self.panel_mut(id) else {
             return Err(ProjectError::PanelNotFound { id });
         };
         panel.upsert_edge_bow(bow);
@@ -442,7 +491,7 @@ impl Project {
             return Err(ProjectError::EdgeBowNotFound { panel: id, edge });
         }
         let next_revision = self.revision.checked_next().ok_or(ProjectError::RevisionExhausted)?;
-        let Some((_depth, panel)) = find_panel_mut(&mut self.root, id, 1) else {
+        let Some((_depth, panel)) = self.panel_mut(id) else {
             return Err(ProjectError::PanelNotFound { id });
         };
         panel.remove_edge_bow(edge);
@@ -475,7 +524,7 @@ impl Project {
     pub fn set_panel_bevel(&mut self, id: Id, bevel: EdgeBevel) -> Result<Revision, ProjectError> {
         self.validate_panel_bevel(id, bevel)?;
         let next_revision = self.revision.checked_next().ok_or(ProjectError::RevisionExhausted)?;
-        let Some((_depth, panel)) = find_panel_mut(&mut self.root, id, 1) else {
+        let Some((_depth, panel)) = self.panel_mut(id) else {
             return Err(ProjectError::PanelNotFound { id });
         };
         panel.upsert_bevel(bevel);
@@ -490,7 +539,7 @@ impl Project {
             return Err(ProjectError::BevelNotFound { panel: id, on });
         }
         let next_revision = self.revision.checked_next().ok_or(ProjectError::RevisionExhausted)?;
-        let Some((_depth, panel)) = find_panel_mut(&mut self.root, id, 1) else {
+        let Some((_depth, panel)) = self.panel_mut(id) else {
             return Err(ProjectError::PanelNotFound { id });
         };
         panel.remove_bevel(on);
@@ -515,7 +564,7 @@ impl Project {
     pub fn set_ring_banding(&mut self, id: Id, band: RingBanding) -> Result<Revision, ProjectError> {
         self.validate_ring_banding(id, band.clone())?;
         let next_revision = self.revision.checked_next().ok_or(ProjectError::RevisionExhausted)?;
-        let Some((_depth, panel)) = find_panel_mut(&mut self.root, id, 1) else {
+        let Some((_depth, panel)) = self.panel_mut(id) else {
             return Err(ProjectError::PanelNotFound { id });
         };
         let segment = band.segment();
@@ -532,7 +581,7 @@ impl Project {
             return Err(ProjectError::RingBandingNotFound { panel: id, segment });
         }
         let next_revision = self.revision.checked_next().ok_or(ProjectError::RevisionExhausted)?;
-        let Some((_depth, panel)) = find_panel_mut(&mut self.root, id, 1) else {
+        let Some((_depth, panel)) = self.panel_mut(id) else {
             return Err(ProjectError::PanelNotFound { id });
         };
         panel.remove_ring_banding(segment);
@@ -581,7 +630,7 @@ impl Project {
         self.validate_machining(panel, anchor, &params)?;
         let next_revision = self.revision.checked_next().ok_or(ProjectError::RevisionExhausted)?;
         let id = self.allocate_id()?;
-        let Some((_depth, panel_node)) = find_panel_mut(&mut self.root, panel, 1) else {
+        let Some((_depth, panel_node)) = self.panel_mut(panel) else {
             return Err(ProjectError::PanelNotFound { id: panel });
         };
         let machining = MachiningId::from_id(id);
@@ -618,7 +667,7 @@ impl Project {
     ) -> Result<Revision, ProjectError> {
         self.validate_machining_update(panel, machining, anchor, &params)?;
         let next_revision = self.revision.checked_next().ok_or(ProjectError::RevisionExhausted)?;
-        let Some((_depth, panel_node)) = find_panel_mut(&mut self.root, panel, 1) else {
+        let Some((_depth, panel_node)) = self.panel_mut(panel) else {
             return Err(ProjectError::PanelNotFound { id: panel });
         };
         let Some((index, _existing)) = panel_node.machining_at(machining) else {
@@ -639,7 +688,7 @@ impl Project {
             return Err(ProjectError::MachiningNotFound { panel, machining });
         };
         let next_revision = self.revision.checked_next().ok_or(ProjectError::RevisionExhausted)?;
-        let Some((_depth, panel_node)) = find_panel_mut(&mut self.root, panel, 1) else {
+        let Some((_depth, panel_node)) = self.panel_mut(panel) else {
             return Err(ProjectError::PanelNotFound { id: panel });
         };
         panel_node.remove_machining_at(index);
@@ -666,7 +715,7 @@ impl Project {
             return Err(ProjectError::MachiningIndexOutOfRange { panel, machining, index, len });
         }
         let next_revision = self.revision.checked_next().ok_or(ProjectError::RevisionExhausted)?;
-        let Some((_depth, panel_node)) = find_panel_mut(&mut self.root, panel, 1) else {
+        let Some((_depth, panel_node)) = self.panel_mut(panel) else {
             return Err(ProjectError::PanelNotFound { id: panel });
         };
         panel_node.move_machining_to(from, index);
@@ -683,7 +732,12 @@ impl Project {
             });
         }
 
-        let max_id = scan_tree(&self.root)?;
+        // The tree is validated on a fresh index and the document's own is compared with it: a
+        // command that moved a node without saying so would make every lookup answer about a tree
+        // that no longer exists, and that has to fail a test rather than a person (K19).
+        let mut parents = Parents::default();
+        let max_id = scan_tree(&self.root, &mut parents)?;
+        debug_assert!(parents == self.parents, "the document's node index does not match its tree");
         if self.next_id.get() <= max_id {
             return Err(ProjectError::NextIdNotAfterMax { next: self.next_id, max: max_id });
         }
@@ -710,10 +764,9 @@ impl Project {
         let next_revision = self.next_revision()?;
         let id = self.allocate_id()?;
         let panel = Panel::new(id, name, nominal_size, material, last_known_thickness, placement)?;
-        let Some((_depth, children)) = find_container_mut(&mut self.root, parent, 1) else {
+        if self.attach(parent, None, Node::Panel(panel)).is_none() {
             return Err(ProjectError::ContainerNotFound { id: parent });
-        };
-        children.push(Node::Panel(panel));
+        }
         self.revision = next_revision;
         Ok(id)
     }
@@ -769,10 +822,9 @@ impl Project {
                 return Err(ProjectError::BevelRemovesBody { panel: id });
             }
         }
-        let Some((_depth, children)) = find_container_mut(&mut self.root, parent, 1) else {
+        if self.attach(parent, None, Node::Panel(panel)).is_none() {
             return Err(ProjectError::ContainerNotFound { id: parent });
-        };
-        children.push(Node::Panel(panel));
+        }
         self.revision = next_revision;
         Ok(id)
     }
@@ -829,10 +881,9 @@ impl Project {
                 return Err(ProjectError::BevelRemovesBody { panel: id });
             }
         }
-        let Some((_depth, children)) = find_container_mut(&mut self.root, parent, 1) else {
+        if self.attach(parent, None, Node::Panel(panel)).is_none() {
             return Err(ProjectError::ContainerNotFound { id: parent });
-        };
-        children.push(Node::Panel(panel));
+        }
         self.revision = next_revision;
         Ok(id)
     }
@@ -2226,6 +2277,72 @@ mod tests {
         let root = project.root().id();
         let nominal = PanelNominalSize::new(millimetres(100), millimetres(50)).expect("size");
         project.add_panel(root, "End", nominal, None, sample_thickness(), Placement::IDENTITY).expect("panel")
+    }
+
+    /// A panel cut from a catalogue record, so a thickness has something to displace.
+    fn panelled_by_material(project: &mut Project) -> Id {
+        let root = project.root().id();
+        project
+            .add_panel(root, "Side", sample_nominal(), Some(sample_material()), sample_thickness(), Placement::IDENTITY)
+            .expect("a panel")
+    }
+
+    #[test]
+    fn a_typed_thickness_replaces_the_record_and_keeps_the_name() {
+        // D8: the material is never kept beside a thickness the maker typed, the number is the
+        // board's, and its name is the `material.name` property, so no schema field moves.
+        let mut project = sample_project();
+        let id = panelled_by_material(&mut project);
+        let revision = project.revision();
+
+        let next = project.set_panel_thickness(id, millimetres(15), Some("  Birch  ")).expect("the thickness lands");
+        assert_eq!(next.get(), revision.get() + 1, "one revision for the whole change");
+        let panel = project.panel(id).expect("the panel");
+        assert_eq!(panel.material(), None, "the record is not kept beside the typed number");
+        assert_eq!(panel.last_known_thickness(), millimetres(15));
+        assert_eq!(panel.material_name(), Some("Birch"), "the name is stored trimmed");
+        assert_eq!(
+            panel.geometry_with_fallbacks().expect("geometry").thickness(),
+            millimetres(15),
+            "the resolved board is the number the maker typed"
+        );
+
+        project.set_panel_thickness(id, millimetres(15), Some("   ")).expect("an empty name is allowed");
+        assert_eq!(project.panel(id).expect("the panel").material_name(), None, "nothing is stored for blank text");
+    }
+
+    #[test]
+    fn a_thickness_outside_the_boards_two_ends_is_refused_with_both() {
+        let mut project = sample_project();
+        let id = panelled_by_material(&mut project);
+        let revision = project.revision();
+        for thickness in [Length::ZERO, millimetres(2_000)] {
+            let error = project.set_panel_thickness(id, thickness, None).expect_err("not a board");
+            assert!(
+                matches!(error, ProjectError::PanelThicknessOutOfRange { thickness: asked, min, max, .. }
+                    if asked == thickness && min == Panel::MIN_THICKNESS && max == Panel::MAX_THICKNESS),
+                "{error:?}"
+            );
+            let sentence = error.to_string();
+            assert!(sentence.contains(&Panel::MIN_THICKNESS.to_string()), "{sentence}");
+            assert!(sentence.contains(&Panel::MAX_THICKNESS.to_string()), "{sentence}");
+        }
+        assert_eq!(project.revision(), revision, "a refusal writes nothing");
+        let panel = project.panel(id).expect("the panel");
+        assert_eq!(panel.material(), Some(sample_material()), "and the record stays");
+        assert_eq!(panel.last_known_thickness(), sample_thickness());
+    }
+
+    #[test]
+    fn naming_a_record_again_clears_the_typed_name() {
+        let mut project = sample_project();
+        let id = panelled_by_material(&mut project);
+        project.set_panel_thickness(id, millimetres(15), Some("Birch")).expect("the thickness lands");
+        project.set_panel_material(id, sample_material(), sample_thickness()).expect("the record lands");
+        let panel = project.panel(id).expect("the panel");
+        assert_eq!(panel.material(), Some(sample_material()));
+        assert_eq!(panel.last_known_thickness(), sample_thickness(), "the record's own thickness returns");
+        assert_eq!(panel.material_name(), None, "the typed name belongs to the thickness it was typed for");
     }
 
     /// A ring whose second segment is a quarter arc at the bottom-right corner.

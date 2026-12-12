@@ -1,7 +1,8 @@
 //! The viewport rotate gizmo.
 //!
-//! Three rings are aligned with the world X, Y and Z axes and are projected over the selection's
-//! manipulation pivot, the stored pivot of its primary node. A drag never mutates the document: it
+//! Three rings are projected over the selection's manipulation pivot, the stored pivot of its primary
+//! node, in the world's axes or in the piece's own: the free turn follows the window's axes switch
+//! (U152, ADR 0280) and the object turn keeps the world's, whose slots its rule answers. A drag never mutates the document: it
 //! turns a preview of every selected panel about that pivot, and the release dispatches one
 //! `node.placement.set_many`. Because the rings are world-aligned, the preview turn is applied on
 //! the left of each node's world rotation; the commit converts it into that node's parent frame and
@@ -20,12 +21,13 @@
 use eframe::egui;
 use egui::{Align2, Color32, FontId, Pos2, Response, Stroke, Ui};
 use geom::{DQuat, DVec3};
-use model::Id;
+use model::{Id, Placement};
 use scene::Camera;
+use units::Degrees;
 
 use crate::gizmo_math::{
-    ACTIVE_COLOR, Axis, MoveTarget, PlacementCommit, Preview, PreviewKey, Target, commit_rotation, distance_to_segment,
-    ray_plane, ray_to, screen_point, stop_text,
+    ACTIVE_COLOR, Axis, AxisFrame, MoveTarget, PlacementCommit, Preview, PreviewKey, Target, commit_rotation,
+    distance_to_segment, on_step, ray_plane, ray_to, screen_point, stop_text,
 };
 
 /// Number of line segments in a ring.
@@ -42,6 +44,11 @@ const EDGE_ON_LIMIT: f64 = 0.2;
 struct Drag {
     node: Id,
     axis: Axis,
+    /// The frame the rings drew in at the press: the piece's own for the free turn (U152).
+    ///
+    /// It is captured rather than read every frame, so a switch pressed under the hand cannot turn
+    /// the ring already under the pointer about another axis.
+    frame: AxisFrame,
     drawables: Vec<Id>,
     targets: Vec<MoveTarget>,
     pivot: DVec3,
@@ -66,13 +73,17 @@ impl Drag {
     ///
     /// The bisection runs on the rule's own boxes and bodies, never on the document: the drag still
     /// writes nothing until the release, and every frame asks the same question of the same snapshot.
-    fn measure(&mut self) {
+    fn measure(&mut self, step: Option<Degrees>) {
+        // The hand asks in whole steps while the workspace sets one, and the raw angle keeps
+        // accumulating, so a pointer that moves by half a step carries its travel to the next one
+        // instead of losing it (U151, ADR 0279).
+        let asked = on_step(self.angle.to_degrees(), step.map_or(0.0, Degrees::degrees_f64)).to_radians();
         let (granted, stop) = match &self.rule {
             Some(rule) => {
-                let limit = rule.limit(self.axis.direction(), self.angle);
+                let limit = rule.limit(self.frame.axis(self.axis), asked);
                 (limit.angle, limit.contact)
             }
-            None => (self.angle, None),
+            None => (asked, None),
         };
         self.granted = if granted.is_finite() { granted } else { 0.0 };
         self.stop = stop;
@@ -107,7 +118,7 @@ impl RotateGizmo {
         Some(Preview::Rotation {
             drawables: &drag.drawables,
             pivot: drag.pivot,
-            rotation: DQuat::from_axis_angle(drag.axis.direction(), drag.granted),
+            rotation: DQuat::from_axis_angle(drag.frame.axis(drag.axis), drag.granted),
         })
     }
 
@@ -121,6 +132,21 @@ impl RotateGizmo {
             return None;
         }
         Some(PreviewKey::Rotation { node: drag.node, angle: drag.granted.to_bits() })
+    }
+
+    /// The placement this frame's turn would write for `node`, so the inspector shows live angles.
+    ///
+    /// The turn follows the same rule the translate drag does: nothing is written until the release,
+    /// so the placement card would otherwise print the angles the turn started from while the ring is
+    /// under the hand (U137, ADR 0278).
+    pub(crate) fn live_placement(&self, node: Id) -> Option<Placement> {
+        let drag = self.drag.as_ref()?;
+        if drag.granted == 0.0 || !drag.granted.is_finite() {
+            return None;
+        }
+        let turn = DQuat::from_axis_angle(drag.frame.axis(drag.axis), drag.granted);
+        let commit = commit_rotation(&drag.targets, drag.pivot, turn, drag.measured).ok()??;
+        commit.changes.iter().find(|change| change.node == node).map(|change| change.placement)
     }
 
     /// Starts, continues or finishes a drag and returns a placement to dispatch on release.
@@ -150,7 +176,8 @@ impl RotateGizmo {
                 return Ok(None);
             }
             if let Some(pointer) = pointer
-                && let Some(angle) = pointer_angle(pointer, viewport, target.camera, drag.pivot, drag.axis.direction())
+                && let Some(angle) =
+                    pointer_angle(pointer, viewport, target.camera, drag.pivot, drag.frame.axis(drag.axis))
             {
                 let step = wrap_angle(angle - drag.previous_angle);
                 if step.is_finite() {
@@ -158,7 +185,7 @@ impl RotateGizmo {
                     drag.previous_angle = angle;
                 }
             }
-            drag.measure();
+            drag.measure(target.turn);
             log::debug!(
                 target: "z3l::rotate",
                 "turn node={:?} axis={} pivot=({:.1},{:.1},{:.1}) asked={:.4} granted={:.4} contact={:?} blocked={}",
@@ -174,7 +201,7 @@ impl RotateGizmo {
             );
             if !down {
                 self.consumed_click = true;
-                let turn = DQuat::from_axis_angle(drag.axis.direction(), drag.granted);
+                let turn = DQuat::from_axis_angle(drag.frame.axis(drag.axis), drag.granted);
                 let commit = commit_rotation(&drag.targets, drag.pivot, turn, drag.measured)?;
                 return Ok(commit);
             }
@@ -192,7 +219,8 @@ impl RotateGizmo {
         let Some(pointer) = response.hover_pos() else {
             return Ok(None);
         };
-        let Some(axis) = hit_ring(target.camera, viewport, pivot, pointer, radius_factor) else {
+        let frame = target.rotate_frame();
+        let Some(axis) = hit_ring(target.camera, viewport, pivot, pointer, radius_factor, frame) else {
             return Ok(None);
         };
         self.hover = Some(axis);
@@ -200,11 +228,11 @@ impl RotateGizmo {
             return Ok(None);
         }
 
-        let axis_world = axis.direction();
+        let axis_world = frame.axis(axis);
         let Some(start_angle) = pointer_angle(pointer, viewport, target.camera, pivot, axis_world) else {
             return Ok(None);
         };
-        let targets = target.move_targets();
+        let targets = target.targets().to_vec();
         let Some(anchor) = targets.last() else {
             return Ok(None);
         };
@@ -212,6 +240,7 @@ impl RotateGizmo {
         self.drag = Some(Drag {
             node: anchor.node,
             axis,
+            frame,
             drawables: target.drawables(),
             targets,
             pivot,
@@ -245,8 +274,9 @@ impl RotateGizmo {
         let center_tone = if self.drag.is_some() { Color32::from_gray(140) } else { Color32::from_gray(220) };
         painter.circle_filled(origin, 3.0, center_tone);
 
+        let frame = self.drag.as_ref().map_or_else(|| target.rotate_frame(), |drag| drag.frame);
         for axis in Axis::ALL {
-            let axis_world = axis.direction();
+            let axis_world = frame.axis(axis);
             if axis_world.dot(target.camera.forward()).abs() < EDGE_ON_LIMIT {
                 continue;
             }
@@ -310,11 +340,18 @@ fn ring_screen_points(
 }
 
 /// The ring whose projected outline is nearest to `pointer`.
-fn hit_ring(camera: Camera, viewport: egui::Rect, pivot: DVec3, pointer: Pos2, radius_factor: f64) -> Option<Axis> {
+fn hit_ring(
+    camera: Camera,
+    viewport: egui::Rect,
+    pivot: DVec3,
+    pointer: Pos2,
+    radius_factor: f64,
+    frame: AxisFrame,
+) -> Option<Axis> {
     let radius = world_radius(camera, radius_factor);
     let mut best: Option<(f32, Axis)> = None;
     for axis in Axis::ALL {
-        let axis_world = axis.direction();
+        let axis_world = frame.axis(axis);
         if axis_world.dot(camera.forward()).abs() < EDGE_ON_LIMIT {
             continue;
         }
@@ -379,6 +416,8 @@ mod tests {
         Drag {
             node: Id::new(2).expect("id"),
             axis,
+            // The tests drive the world's rings; a local one has its own frame test (U152).
+            frame: AxisFrame::WORLD,
             drawables: Vec::new(),
             targets: Vec::new(),
             pivot: DVec3::ZERO,
@@ -566,6 +605,40 @@ mod tests {
     }
 
     #[test]
+    fn a_local_frame_puts_the_rings_on_the_pieces_own_axes() {
+        // U152: the free turn draws its rings in the piece's frame, so a ring that leaned with the
+        // body is hit where the body's axis points and not where the world's does. The turn itself
+        // reuses the one commit with another `Δ_world` (ADR 0027).
+        let camera = Camera::default();
+        let pivot = camera.target();
+        let frame = AxisFrame::from_rotation(DQuat::from_rotation_z(30.0_f64.to_radians()));
+        let radius = world_radius(camera, TEST_RING_FACTOR);
+        for axis in Axis::ALL {
+            let axis_world = frame.axis(axis);
+            if axis_world.dot(camera.forward()).abs() < EDGE_ON_LIMIT {
+                continue;
+            }
+            let points =
+                ring_screen_points(camera, viewport(), pivot, axis_world, radius).expect("a drawn ring has points");
+            let pointer = points[10];
+            assert_eq!(
+                hit_ring(camera, viewport(), pivot, pointer, TEST_RING_FACTOR, frame),
+                Some(axis),
+                "the ring drawn on the piece's {axis:?} is hit as that axis"
+            );
+            let angle = pointer_angle(pointer, viewport(), camera, pivot, axis_world).expect("an angle");
+            assert!((-std::f64::consts::PI..=std::f64::consts::PI).contains(&angle), "a finite angle: {angle}");
+        }
+        // The same point on the world's frame is the world's ring, not the piece's: the two frames
+        // draw different circles, which is what the switch is for.
+        let local_x = frame.axis(Axis::X);
+        let points = ring_screen_points(camera, viewport(), pivot, local_x, radius).expect("ring");
+        let pointer = points[10];
+        let world = hit_ring(camera, viewport(), pivot, pointer, TEST_RING_FACTOR, AxisFrame::WORLD);
+        assert_ne!(world.map(|axis| AxisFrame::WORLD.axis(axis)), Some(local_x), "a world ring is not the piece's");
+    }
+
+    #[test]
     fn a_pointer_on_a_projected_ring_hits_that_world_axis() {
         let camera = Camera::default();
         let pivot = camera.target();
@@ -573,8 +646,11 @@ mod tests {
         let axis_world = Axis::Z.direction();
         let points = ring_screen_points(camera, viewport(), pivot, axis_world, radius).expect("ring");
         let pointer = points[1];
-        assert_eq!(hit_ring(camera, viewport(), pivot, pointer, TEST_RING_FACTOR), Some(Axis::Z));
-        assert_eq!(hit_ring(camera, viewport(), pivot, Pos2::new(790.0, 590.0), TEST_RING_FACTOR), None);
+        assert_eq!(hit_ring(camera, viewport(), pivot, pointer, TEST_RING_FACTOR, AxisFrame::WORLD), Some(Axis::Z));
+        assert_eq!(
+            hit_ring(camera, viewport(), pivot, Pos2::new(790.0, 590.0), TEST_RING_FACTOR, AxisFrame::WORLD),
+            None
+        );
     }
 
     #[test]
@@ -637,13 +713,13 @@ mod tests {
         measured.pivot = rule.pivot();
         measured.rule = Some(rule);
         measured.measured = true;
-        measured.measure();
+        measured.measure(None);
         assert!(measured.granted > 0.0 && measured.granted < FRAC_PI_2, "the turn is cut: {measured:?}");
         assert_eq!(measured.stop.and_then(model::Stop::node), Some(wall), "and the wall is what stopped it");
         assert!(measured.measured, "the object turn's release is measured");
 
         let mut free = drag(Axis::Z, FRAC_PI_2);
-        free.measure();
+        free.measure(None);
         assert_eq!(free.granted, FRAC_PI_2, "the free turn keeps the hand's own angle");
         assert_eq!(free.stop, None);
         assert!(!free.measured, "and its release writes what it showed");

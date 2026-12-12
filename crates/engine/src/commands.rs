@@ -12,6 +12,7 @@ use crate::area_cmds;
 use crate::catalogue_cmds;
 use crate::class_rules::ClassRefusal;
 use crate::contour_cmds;
+use crate::drilling_cmds;
 use crate::mesh_cmds;
 use crate::node_cmds;
 use crate::object_cmds;
@@ -93,8 +94,13 @@ type ParamsSchema = fn() -> Value;
 pub struct Deps<'a> {
     /// The catalogue snapshot the session holds.
     pub catalogue: &'a Catalogue,
-    /// What the session resolved its instances to, empty until a resolve ran.
-    pub instances: &'a crate::parts::Resolve,
+    /// What the session resolved its instances to, and `None` for a command that declares nothing.
+    ///
+    /// The resolve walks the whole document, so the session runs it for the commands that read the
+    /// answer and for no others: a command that reads this field declares
+    /// [`CommandSpec::reading_instances`], and one that does not is handed `None` rather than an
+    /// answer that may be older than the document it is about (K18).
+    pub instances: Option<&'a crate::parts::Resolve>,
     /// The session's contact adapter.
     pub contact: &'a dyn Contact,
     /// The session's geometry kernel service: what a body no parameter describes is cut with.
@@ -103,6 +109,11 @@ pub struct Deps<'a> {
     /// the result becomes the body; that work needs the kernel, and the kernel is the service the
     /// shell installs beside the contact adapter (ADR 0266, W2).
     pub mesh_boolean: &'a dyn param::MeshBoolean,
+    /// The workshop's numbers, as the workspace settings seed them.
+    ///
+    /// A factory's blank is a preset a command reads rather than a value it stores (O38): the numbers
+    /// copied out of it enter the document, the profile does not.
+    pub profile: &'a model::WorkshopProfile,
 }
 
 /// Metadata and implementation of one document command.
@@ -119,6 +130,7 @@ pub struct CommandSpec {
     enabled_fn: fn(&Session, &Value) -> bool,
     run_fn: fn(&mut Project, &Deps<'_>, &Value) -> Result<CommandOutcome, CommandError>,
     creation: Option<Creation>,
+    reads_instances: bool,
 }
 
 impl CommandSpec {
@@ -133,7 +145,25 @@ impl CommandSpec {
         enabled_fn: fn(&Session, &Value) -> bool,
         run_fn: fn(&mut Project, &Deps<'_>, &Value) -> Result<CommandOutcome, CommandError>,
     ) -> Self {
-        Self { id, label, schema: params_schema::<P>, enabled_fn, run_fn, creation: None }
+        Self { id, label, schema: params_schema::<P>, enabled_fn, run_fn, creation: None, reads_instances: false }
+    }
+
+    /// Declares that this command reads [`Deps::instances`], so the session resolves them first.
+    ///
+    /// A command that reads the field must say so here: the session resolves the instances for the
+    /// commands that declared it and hands every other one `None`, because the resolve walks the
+    /// whole document and a command that never looks at the answer must not pay for it (K18,
+    /// `docs/performance.md` §1.1). The declaration is per command and not per dispatch, so a
+    /// command cannot be handed a stale answer by a caller that forgot to ask.
+    #[must_use]
+    pub const fn reading_instances(mut self) -> Self {
+        self.reads_instances = true;
+        self
+    }
+
+    /// Whether this command declared that it reads [`Deps::instances`].
+    pub const fn reads_instances(self) -> bool {
+        self.reads_instances
     }
 
     /// The JSON Schema of the parameters this command takes.
@@ -282,6 +312,7 @@ static COMMANDS: &[CommandSpec] = &[
     panel_cmds::RESIZE,
     panel_cmds::TRIM_SET,
     panel_cmds::MATERIAL_SET,
+    panel_cmds::THICKNESS_SET,
     panel_cmds::EDGE_BANDING_SET,
     panel_cmds::EDGE_BANDING_CLEAR,
     panel_cmds::CORNER_BANDING_SET,
@@ -329,11 +360,17 @@ static COMMANDS: &[CommandSpec] = &[
     object_cmds::OBJECT_BOOLEAN_REMOVE,
     object_cmds::OBJECT_COLLAPSE,
     object_cmds::OBJECT_MESH_CREATE,
+    object_cmds::OBJECT_CONSTRUCTIVE_CREATE,
     area_cmds::OBJECT_AREA_EXTRUDE,
     contour_cmds::CONTOUR_UNION,
     contour_cmds::CONTOUR_SUBTRACT,
     contour_cmds::CONTOUR_INTERSECT,
     mesh_cmds::MESH_VERTICES_MOVE,
+    drilling_cmds::DRILLING_CREATE,
+    drilling_cmds::DRILLING_REPLACE,
+    drilling_cmds::DRILLING_BLANK_APPLY,
+    drilling_cmds::DRILLING_APPLY,
+    drilling_cmds::DRILLING_REMOVE,
     scene_cmds::CAMERA_CREATE,
     scene_cmds::LIGHT_CREATE,
     scene_cmds::SCENE_ACTIVE_CAMERA_SET,
@@ -342,6 +379,7 @@ static COMMANDS: &[CommandSpec] = &[
     scene_cmds::LIGHT_PARAMS_SET,
     catalogue_cmds::INSERT,
     catalogue_cmds::DETACH,
+    catalogue_cmds::INSTANCE_DRILL_SET,
 ];
 
 /// A lookup table for the compiled command specs.
@@ -381,6 +419,15 @@ pub enum CommandError {
         command: &'static str,
         /// A human-readable parse or validation message.
         message: String,
+    },
+    /// The command reads the resolved instances without declaring it, so the session handed none.
+    #[error(
+        "`{command}` reads the instances the session resolved and does not declare it: a command \
+         says `CommandSpec::reading_instances` when it reads `Deps::instances`"
+    )]
+    UndeclaredResolve {
+        /// The stable command id.
+        command: &'static str,
     },
     /// The instance's part document is not resolved, so there is nothing to copy.
     #[error("`{command}` cannot detach node {node}: its record or its part document is not there")]
@@ -462,6 +509,49 @@ pub enum CommandError {
         /// The part that stays behind and is in the way.
         standing: String,
     },
+    /// One of a drilling's bores points at no panel, so it would drill nothing.
+    #[error("`{command}`: the {bore} bore of the drilling \"{name}\" crosses no panel, so it would drill nothing")]
+    AxisMissesEveryPanel {
+        /// The stable command id.
+        command: &'static str,
+        /// The segment's name, as the person gave it.
+        name: String,
+        /// Which of the two bores: the main one runs forward and the response backwards.
+        bore: &'static str,
+    },
+    /// A drilling's axis lies in the plane of a panel's face, so its bore would run along the surface.
+    #[error(
+        "`{command}`: the drilling \"{name}\" runs along the face of \"{panel}\", so its bore would cut the \
+         surface and not the material"
+    )]
+    AxisLiesInAFace {
+        /// The stable command id.
+        command: &'static str,
+        /// The segment's name, as the person gave it.
+        name: String,
+        /// The panel whose face the axis lies in, which is the one the person must move away from.
+        panel: String,
+    },
+    /// The workshop's standards hold no blank under the label a command was handed.
+    #[error("`{command}`: this workshop's standards hold no blank called \"{blank}\"")]
+    UnknownBlank {
+        /// The stable command id.
+        command: &'static str,
+        /// The label the command was handed.
+        blank: String,
+    },
+    /// A blind bore is deeper than the material the panel holds where the axis meets it.
+    #[error("`{command}`: a blind bore of {depth} is deeper than the {stack} the axis crosses in \"{panel}\"")]
+    DepthBeyondStack {
+        /// The stable command id.
+        command: &'static str,
+        /// The depth the author typed.
+        depth: units::Length,
+        /// The material the axis crosses there.
+        stack: units::Length,
+        /// The panel's name.
+        panel: String,
+    },
     /// There is no earlier document state to restore.
     #[error("nothing to undo")]
     NothingToUndo,
@@ -495,6 +585,17 @@ fn part_name(project: &Project, id: Id) -> String {
 mod tests {
     use super::*;
     use text::Lang;
+
+    #[test]
+    fn only_a_command_that_reads_the_instances_declares_it() {
+        // The session resolves the instances, and walks the whole document to do it, for the
+        // commands whose spec says they read `Deps::instances` — and for no others (K18). A command
+        // that reads the field without declaring it is handed `None` and refuses with
+        // `UndeclaredResolve`, so this list is the inventory the compiler cannot check.
+        let declared: Vec<&str> =
+            CommandRegistry::new().specs().iter().filter(|spec| spec.reads_instances()).map(|spec| spec.id()).collect();
+        assert_eq!(declared, ["catalogue.detach"], "the commands that read `Deps::instances`");
+    }
 
     #[test]
     fn every_schema_that_takes_a_length_says_which_unit_it_is_in() {
@@ -747,7 +848,11 @@ mod tests {
         // node stores the reference rather than a copy (O14, ADR 0149).
         let insert = registry.get("catalogue.insert").expect("catalogue.insert is registered");
         assert_eq!(insert.label().text(Lang::En), "Insert from the catalogue");
-        assert_eq!(registry.specs().len(), 75);
+        // A file states a whole solid history — a profile, its holes and the steps already cut — and
+        // one command stores it as one body, the way the mesh beside it is stored (I5).
+        let solid = registry.get("object.constructive.create").expect("object.constructive.create is registered");
+        assert_eq!(solid.label().text(Lang::En), "Create solid body");
+        assert_eq!(registry.specs().len(), 83);
     }
 
     #[test]
