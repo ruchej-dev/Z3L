@@ -169,27 +169,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    their recorded numbers unchanged, and one test reads a 7.4, a 7.6 and an 8.0 project through
    the same path.
   `files: crates/import/src/k3/scene.rs,crates/import/src/k3/pool.rs,docs/domain/k3-file.md,plan/notes`
-- `[~]` **I2** a Basis document is framed: container, dictionary, typed tree, header and document
-  Why: The owner, 2026-12-12: the Basis import starts with the file itself. All 57 samples
-   frame with one container — BZ85, a block marker, a name dictionary and a typed field tree —
-   and no crate reads it today: `crates/import` knows STL, glTF and the `.k3` project. Task I1
-   wrote the grammar in `docs/domain/basis-file.md`; this is the reader everything else
-   composes, and it must refuse an unframed type instead of guessing, the way K26 forced for
-   `.k3`.
-  Shape: A `crates/import/src/basis` module with the container (magic, raw and zlib blocks, the
-   trailing-byte note), the dictionary, the nine field types with a bound on every count and
-   length, the header (Version, Thumbnail, Article Name/Code/FurnType/FileType) and the
-   document skeleton (VersionMajor/Minor, FurnList, Model, ModelParams, Camera, with Undo
-   skipped). The file type is read from `FileType`, never the extension: one `Format::Basis`
-   carrying the kind, or three formats — decided in the first commit. Tests build their own
-   small blocks in memory, because a paid sample is not checked in, and a corrupt block, an
-   unknown field type, a bad zlib stream and a trailing tail each get a test.
-  Done: A synthetic model, hardware and fragment each frame to a typed tree with their header
-   and document names; a truncated block, an unknown field type, a bad zlib stream and a file
-   with no BZ85 are readable errors naming the offset; a FileType of 3 in a file named `.b3d`
-   is read as a fragment; the tail after a zlib stream is reported and kept; `cargo test -p
-   import` and clippy are green.
-  `files: crates/import/src/lib.rs,crates/import/src,crates/import/src/k3/mod.rs,docs/research/fr3d`
 
 ## Bugs
 - `[ ]` **X153** a long record name widens the panel card, and the section's height moves when the side flips
@@ -1028,6 +1007,28 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/catalog/src/import.rs,crates/catalog/src/catalogue.rs,crates/catalog/src/overlay.rs,docs/research/fr3d`
 
 ## Done
+
+- `[x]` **I2** a Basis document is framed: container, dictionary, typed tree, header and document
+  Why: The owner, 2026-12-12: the Basis import starts with the file itself. All 57 samples
+   frame with one container — BZ85, a block marker, a name dictionary and a typed field tree —
+   and no crate reads it today: `crates/import` knows STL, glTF and the `.k3` project. Task I1
+   wrote the grammar in `docs/domain/basis-file.md`; this is the reader everything else
+   composes, and it must refuse an unframed type instead of guessing, the way K26 forced for
+   `.k3`.
+  Shape: A `crates/import/src/basis` module with the container (magic, raw and zlib blocks, the
+   trailing-byte note), the dictionary, the nine field types with a bound on every count and
+   length, the header (Version, Thumbnail, Article Name/Code/FurnType/FileType) and the
+   document skeleton (VersionMajor/Minor, FurnList, Model, ModelParams, Camera, with Undo
+   skipped). The file type is read from `FileType`, never the extension: one `Format::Basis`
+   carrying the kind, or three formats — decided in the first commit. Tests build their own
+   small blocks in memory, because a paid sample is not checked in, and a corrupt block, an
+   unknown field type, a bad zlib stream and a trailing tail each get a test.
+  Done: A synthetic model, hardware and fragment each frame to a typed tree with their header
+   and document names; a truncated block, an unknown field type, a bad zlib stream and a file
+   with no BZ85 are readable errors naming the offset; a FileType of 3 in a file named `.b3d`
+   is read as a fragment; the tail after a zlib stream is reported and kept; `cargo test -p
+   import` and clippy are green.
+  `files: crates/import/src/lib.rs,crates/import/src,crates/import/src/k3/mod.rs,docs/research/fr3d` — `a6d4494`
 
 - `[x]` **P32** a test run stops paying for two wall-clock probes and twenty-one empty doctest targets
   Why: Measured on this 16-core machine, 2026-12-12: a warm `cargo test --workspace` is 33 s,

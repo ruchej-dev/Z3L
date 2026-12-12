@@ -1,6 +1,6 @@
 # Status
 
-STATE: milestone=M7 phase=T task=U154 state=idle base=5d9f90a updated=2026-12-12
+STATE: milestone=M7 phase=T task=U154 state=idle base=a6d4494 updated=2026-12-12
 STREAMS: agent=J catalog=O prototypes=Q render=Y,L import=I
 
 Read this file first; the two commands print the state and one task, `AGENTS.md` §1.1 orders a broken plan.
@@ -44,13 +44,14 @@ bores and the panels the axis crosses (K10, ADR 0272). A fastener drills through
 model: the placed instance composes the part document's segment into the scene, and the placement's
 own switch turns the drilling off without deleting the line, which the instance card lists either
 way (O39, ADR 0272).
-A document lookup is a hash and a short walk down the branch instead of a scan of the tree, so a
-selection of thousands costs the frame its own size and not the document's: 7 868 selected
-nodes cost 10 ms where they cost 745 (K19, `docs/performance.md` §1.2).
+A selection of thousands costs the frame its own size and not the document's: 7 868 selected nodes
+cost 10 ms where they cost 745 (K19, `docs/performance.md` §1.2).
 A turned body now transforms in its own frame: the viewport's axes picker, `Shift+Q` and the
 node menu's two rows switch the free move and the free turn between the world's axes and the
 selected piece's own, the workspace remembers the choice, and the object move and the object
 turn keep the world's axes their rule answers in (U152, ADR 0280).
+The Basis-Mebelshchik import's first reader frames all 6 883 of the owner's models, and a document
+is imported by the content it holds rather than the type it states (I2).
 
 ## Next
 
