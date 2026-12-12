@@ -952,6 +952,20 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Done
 
+- `[x]` **T18** the two measured object tools wear the sample's marks
+  Why: The owner, 2026-12-12: two icon samples to follow. The band's measured pair drew the
+   body beside a single arrow and a small ring; the sample draws the body with the four-way
+   cross for the move and inside the ring for the turn, so the two tools read as the family
+   they are.
+  Shape: object.svg: the body with the four-way cross of transform/move broken 1.5 units clear
+   of its silhouette; object-rotate.svg: the same body inside the ring of transform/rotate, at
+   radius 8. Same body, same inks, same stroke weights in both, so a cell is told by the mark
+   alone.
+  Done: The two files draw the sample's composition in the guide's grammar; cargo test -p ui
+   --lib icons passes on the footprint, the coverage and the ink; the interface shots are
+   looked at; cargo xtask ci is green.
+  `files: assets/icons/transform/object.svg,assets/icons/transform/object-rotate.svg,crates/ui/src/icons.rs` — `020ae15`
+
 - `[x]` **I3** a Basis scene becomes our document: panels, meshes and placements
   Why: A `.b3d` is the closest thing to our document: a tree of blocks, 4002 panels with a
    contour, a thickness, a material and edge banding, and 3001 instances of components whose
