@@ -24,6 +24,8 @@
 
 use std::collections::HashMap;
 
+use std::f64::consts::FRAC_1_SQRT_2;
+
 use geom::{DQuat, DVec3};
 use model::{PanelNominalSize, PanelOutline, Placement};
 use units::Length;
@@ -69,6 +71,20 @@ const MAX_CHILDREN: usize = 65_536;
 
 /// How far a ring's bounds may miss the outline's and still be a hole in it, in millimetres.
 const JOINT: f64 = 1.0e-3;
+
+/// The half turn that puts a Basis document into the document's own frame.
+///
+/// The program is **Y-up with `+Z` towards its viewer** — measured on the owner's cabinet: its
+/// shelves' thickness lies along `Y`, its depth along `Z`, its back sheet at the low `Z` and its
+/// height, 2 310 mm, along `Y`. The document is `+Z` up with its front towards `+Y` and a viewer's
+/// left at `+X` (`docs/domain/products.md`), and the program draws its origin at the left, bottom and
+/// far corner of the box, so its viewer's left is `-X`.
+///
+/// One half turn about the axis through `+Y` and `+Z` does both: `X` becomes `-X` — the maker's left
+/// stays their left — `Y` becomes `Z` — up stays up — and `Z` becomes `Y` — the front stays the
+/// front. It is a rotation and not a mirror, so a piece keeps its handedness (ADR 0264 is the same
+/// decision for a glTF, taken at the same door).
+const FRAME: DQuat = DQuat::from_xyzw(0.0, FRAC_1_SQRT_2, FRAC_1_SQRT_2, 0.0);
 
 impl Document {
     /// The nodes a document would create from this document's model.
@@ -142,6 +158,12 @@ impl<'a> Builder<'a> {
         }
         let kind = node.int("Type").unwrap_or_default();
         let placement = self.placement(node)?;
+        // The file's up axis becomes the document's here and only here: a root's placement is the
+        // world, and everything under it is stated in its parent's axes already.
+        let placement = match parent {
+            None => turn(placement),
+            Some(_) => placement,
+        };
         let name = node.text("Name").map(|name| name.trim().to_owned()).filter(|name| !name.is_empty());
         if K_CONTAINERS.contains(&kind) {
             let index = self.push(Planned {
@@ -225,7 +247,11 @@ impl<'a> Builder<'a> {
         }
     }
 
-    /// The placement a node states, or the identity when it states none or states a broken one.
+    /// The placement a node states, in the file's own frame.
+    ///
+    /// A node's placement is relative to its parent, so the file's frame reaches the document at the
+    /// roots alone ([`turn`]): a child's numbers are its parent's axes, which the parent already
+    /// carries, and turning them twice would rotate a cabinet's own parts against each other.
     fn placement(&self, node: &Node) -> Result<Placement, ImportError> {
         let Some(trans) = node.child("Trans") else { return Ok(Placement::IDENTITY) };
         let value = |name: &str| trans.number(name).unwrap_or_default();
@@ -234,10 +260,12 @@ impl<'a> Builder<'a> {
             return Err(malformed(self.block, node.at(), "a placement stands at a point that is not a number"));
         }
         let rotation = DQuat::from_xyzw(value("Rx"), value("Ry"), value("Rz"), value("Rw"));
-        if !rotation.is_finite() || rotation.length() <= f64::EPSILON {
-            return Ok(Placement::IDENTITY);
-        }
-        Placement::new(translation, rotation.normalize())
+        let rotation = if !rotation.is_finite() || rotation.length() <= f64::EPSILON {
+            DQuat::IDENTITY
+        } else {
+            rotation.normalize()
+        };
+        Placement::new(translation, rotation)
             .map_err(|error| malformed(self.block, node.at(), format!("a placement is not rigid: {error}")))
     }
 
@@ -454,6 +482,11 @@ struct RingShape {
     shift: [f64; 2],
 }
 
+/// One placement carried from the file's frame into the document's.
+fn turn(placement: Placement) -> Placement {
+    Placement::new(FRAME * placement.translation(), (FRAME * placement.rotation()).normalize()).unwrap_or(placement)
+}
+
 /// The placement a panel stands at once its outline owns the panel's zero corner.
 ///
 /// A placement is rigid, so the corner the outline no longer sits at is put into the translation: the
@@ -603,6 +636,14 @@ mod tests {
         crate::basis::read(&bytes).expect("a frameable document")
     }
 
+    /// Whether a point is `want`, a quaternion turn away from rounding out of the last bit.
+    fn turned(point: DVec3, want: (f64, f64, f64)) -> bool {
+        let tolerance = 1.0e-9;
+        (point.x - want.0).abs() < tolerance
+            && (point.y - want.1).abs() < tolerance
+            && (point.z - want.2).abs() < tolerance
+    }
+
     /// A ring of four lines, the rectangle `(x0, y0)` to `(x1, y1)`.
     fn rectangle(x0: f64, y0: f64, x1: f64, y1: f64) -> Vec<ContourRecord> {
         vec![
@@ -653,7 +694,10 @@ mod tests {
         assert_eq!(block.name.as_deref(), Some("Блок4"));
         assert!(matches!(block.kind, PlannedKind::Component));
         assert!(block.parent.is_none(), "the file's root is the document's root");
-        assert_eq!(block.placement.translation().x, 10.0);
+        // The block stands at `(10, 20, 30)` in the file's own frame, which is Y-up: the frame turn
+        // puts the maker's left at `-X`, up at `Z` and the front at `Y`.
+        let at = block.placement.translation();
+        assert!(turned(at, (-10.0, 30.0, 20.0)), "the block stands at ({}, {}, {})", at.x, at.y, at.z);
 
         let PlannedKind::Panel { outline, ring_bands, size, thickness, holes, material, .. } = &nodes[1].kind else {
             panic!("the board is a panel, not a {:?}", nodes[1].kind);
@@ -677,10 +721,22 @@ mod tests {
         assert_eq!(low, [0, 0]);
         assert_eq!(high, [528_000, 546_000]);
         let placed = nodes[1].placement.translation();
-        assert_eq!((placed.x, placed.y, placed.z), (18.0, -6.0, 0.0));
+        assert!(
+            turned(placed, (18.0, -6.0, 0.0)),
+            "the corner, in the parent's own axes: ({}, {}, {})",
+            placed.x,
+            placed.y,
+            placed.z
+        );
         let world = Placement::compose(block.placement, nodes[1].placement).expect("a rigid pair");
         let world = world.translation();
-        assert_eq!((world.x, world.y, world.z), (28.0, 14.0, 30.0));
+        assert!(
+            turned(world, (-28.0, 30.0, 14.0)),
+            "the board stands where the file drew it: ({}, {}, {})",
+            world.x,
+            world.y,
+            world.z
+        );
 
         for (index, part) in [("сталь", "S-6012"), ("пластик", "")].iter().enumerate() {
             let node = nodes.get(2 + index).expect("a part of the fitting");
@@ -692,6 +748,36 @@ mod tests {
             assert_eq!(node.parent, Some(0), "the parts stand where the instance does");
         }
         assert_eq!(plan.not_carried(), 0);
+    }
+
+    #[test]
+    fn a_scene_comes_into_the_documents_frame_once_at_its_root() {
+        // The owner, 2026-12-14: the program is Y-up with its depth along Z. The document is Z-up
+        // with its front at +Y, so a root's placement takes one half turn while its children keep
+        // their own numbers — a part of a cabinet is stated in its parent's axes, which the parent
+        // already carries.
+        let board = panel("Полка", 16.0, "ЛДСП", &rectangle(0.0, 0.0, 100.0, 50.0), &[]);
+        // The block stands a metre up along the file's Y, which is up.
+        let block = container("Блок", Some([0.0, 1000.0, 0.0, 0.0, 0.0, 0.0, 1.0]), &[board]);
+        let document = document(1, &[block], &[]);
+        let plan = document.plan().expect("the document plans");
+        let first = plan.nodes().first().expect("the block");
+        let at = first.placement.translation();
+        assert!(
+            turned(at, (0.0, 0.0, 1000.0)),
+            "the file's up becomes the document's up: ({}, {}, {})",
+            at.x,
+            at.y,
+            at.z
+        );
+        assert!(
+            turned(first.placement.rotation() * DVec3::Y, (0.0, 0.0, 1.0)),
+            "the file's Y axis became the document's Z axis"
+        );
+        assert!(
+            turned(first.placement.rotation() * DVec3::X, (-1.0, 0.0, 0.0)),
+            "and the file's X axis points the other way, so the maker's left stays their left"
+        );
     }
 
     #[test]
@@ -829,10 +915,32 @@ mod owner_tests {
             plan.nodes().iter().filter(|node| matches!(node.kind, PlannedKind::Panel { .. })).collect();
         let bodies = plan.nodes().iter().filter(|node| matches!(node.kind, PlannedKind::Body { .. })).count();
         let groups = plan.nodes().iter().filter(|node| matches!(node.kind, PlannedKind::Component)).count();
+        // The roots alone: a child's placement is its parent's axes, so only a root stands in the
+        // document's world.
+        let mut low = [f64::MAX; 3];
+        let mut high = [f64::MIN; 3];
+        for node in plan.nodes().iter().filter(|node| node.parent.is_none()) {
+            let at = node.placement.translation();
+            for (axis, value) in [at.x, at.y, at.z].into_iter().enumerate() {
+                if let Some(slot) = low.get_mut(axis) {
+                    *slot = slot.min(value);
+                }
+                if let Some(slot) = high.get_mut(axis) {
+                    *slot = slot.max(value);
+                }
+            }
+        }
         println!(
-            "the owner's scene: {} nodes, {} panels, {bodies} bodies, {groups} blocks",
+            "the owner's scene: {} nodes, {} panels, {bodies} bodies, {groups} blocks, \
+             x {}..{}, y {}..{}, z {}..{}",
             plan.nodes().len(),
-            panels.len()
+            panels.len(),
+            low[0],
+            high[0],
+            low[1],
+            high[1],
+            low[2],
+            high[2]
         );
         assert_eq!(panels.len(), 11, "the cabinet's boards");
         assert_eq!(groups, 17, "the blocks the file draws its fittings in");
@@ -857,5 +965,15 @@ mod owner_tests {
         assert!(kinds.contains(&("1001 dimension frame", 16)), "{kinds:?}");
         assert!(kinds.contains(&("body with no mesh", 16)), "{kinds:?}");
         assert!(plan.refused().is_empty(), "nothing in the cabinet is a shape this build refuses");
+        // The piece stands: the file's height runs along its own Y and lands on the document's Z,
+        // where it is the largest of the three, and its depth lands on Y (the board origins alone, so
+        // these are the spread of the parts and not the outermost millimetre).
+        let height = high[2] - low[2];
+        let depth = high[1] - low[1];
+        let width = high[0] - low[0];
+        assert!(height > depth && height > width, "the cabinet stands: {width} × {depth} × {height}");
+        // Its own datum hangs the piece below the file's origin (`Y` runs −2 328…−18), so the whole
+        // cabinet arrives under `z = 0`; that is the file's LSK, not the turn (UNITS.ru.md §3).
+        assert!(high[2] < 0.0, "the file's own origin sits above the piece: {high:?}");
     }
 }

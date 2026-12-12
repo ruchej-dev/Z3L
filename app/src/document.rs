@@ -8220,12 +8220,26 @@ mod import_tests {
         );
         assert_eq!(board.ring_banding().len(), 1, "the band lands on the segment its `Elem` names");
         // The outline owns the panel's zero corner and the placement moved onto it, so the board's
-        // own corner is where the file drew it: the block's place plus the corner of the ring.
+        // own corner is where the file drew it: the block's place plus the corner of the ring, which
+        // in the file's own Y-up frame is `(28, 14, 30)` and becomes `(-28, 30, 14)` here — the
+        // maker's left stays their left, up stays up and the front stays the front (ADR 0282).
         let placed = project.world_placement(board.id()).expect("the board is placed");
         let corner = testkit::basis::BOARD_CORNER;
-        assert_eq!(placed.translation().x, testkit::basis::BLOCK_AT[0] + corner[0]);
-        assert_eq!(placed.translation().y, testkit::basis::BLOCK_AT[1] + corner[1]);
-        assert_eq!(placed.translation().z, testkit::basis::BLOCK_AT[2]);
+        let file_frame = (
+            testkit::basis::BLOCK_AT[0] + corner[0],
+            testkit::basis::BLOCK_AT[1] + corner[1],
+            testkit::basis::BLOCK_AT[2],
+        );
+        let at = placed.translation();
+        let want = (-file_frame.0, file_frame.2, file_frame.1);
+        let tolerance = 1.0e-6;
+        assert!(
+            (at.x - want.0).abs() < tolerance && (at.y - want.1).abs() < tolerance && (at.z - want.2).abs() < tolerance,
+            "the board is turned once: it stands at ({}, {}, {}) and not at {want:?}",
+            at.x,
+            at.y,
+            at.z
+        );
 
         let objects: Vec<&model::Object> = project
             .container(block.id())

@@ -203,6 +203,11 @@ of one fragment against it, and the corpus holds 280 593 triangles in 52 distinc
   `BazisFlags` — presentation flags whose meaning is unproven;
 - `Trans` — the local placement: `X`, `Y`, `Z` in millimetres and a unit quaternion
   `(Rx, Ry, Rz, Rw)`. The world placement is `parent ∘ local`, the root is the identity;
+- **the frame is `+Y` up with `+Z` towards the program's viewer.** The reference names no axis, so
+  this is measured: in the owner's cabinet the shelves' thickness lies along `Y`, the piece is
+  2 310 mm tall along `Y`, its depth runs along `Z`, and its back sheet stands at the low `Z` with the
+  fronts at the high one. The document is `+Z` up with its front at `+Y`, so the import turns a root
+  once — `(x, y, z) → (-x, z, y)` — and leaves a child in its parent's axes (ADR 0282);
 - `Params` — notes and, for some kinds, `Elastic.Planes.Plane { Pos, Weight }` and `CutSections`;
 - `Objs` — children of a container, a block or a boolean step.
 
