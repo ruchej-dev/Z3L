@@ -29,6 +29,12 @@ Dev profile, headless, 2026-11-17, root spheres of 32 × 16 facets at 500 / 2 00
 | One drawable's upload after an edit | 0.26 ms | 0.92 ms | — | `an_edit_uploads_one_drawable_and_not_the_scene` |
 | Cold evaluation of the scene | 0.58 s | 2.2 s | 5.5 s | `an_edit_costs_the_walk_of_the_tree_and_not_the_vertices` |
 
+The probes that assert a wall clock are `#[ignore]`d, because setting up a field of five thousand
+spheres costs more than the rest of `cargo test` together, and a busy machine would fail a threshold
+the machine is the cause of: `cargo test -p z3l --bin z3l -- --ignored` runs them and prints their
+numbers, and `cargo xtask ci` does not (P32). The claim they guard is asserted without a clock beside
+them, by the counter that makes a vertex-transforming walk fail on any machine.
+
 The three numbers that matter for the interaction bar: a rebuild costs **3.7 µs per node**, a chrome
 frame costs **1.9 µs per tree row**, and a click costs **the objects, not their triangles** (X59
 turned 16 / 64 / 161 ms into 0.06 / 0.25 / 0.62 ms). Before X56 and X57 the same edit cost
