@@ -49,22 +49,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 ## Now
 
 ## Bugs
-- `[ ]` **X153** a long record name widens the panel card, and the section's height moves when the side flips
-  Why: The owner's report, 2026-12-11: the material section's width still jumps when switching
-   «Материал» for «Толщина». Measured headlessly on the sample shelf at the inspector's 300 pt
-   column: a board named «White melamine chipboard 18 mm» makes the card draw 390 pt on
-   «Материал» and 300 pt on «Толщина»; with the fixture's «Chipboard» both are 300, which is
-   why the offscreen shot did not show it. The widest drawn text is the read-only name row (the
-   record's name, right edge 356), which the card repeats and does not truncate.
-  Shape: The Material side draws the record's name a second time as a read-only row
-   (show_material's MaterialName row) and that row is unbounded, while the combo itself
-   truncates; the two sides also draw a different number of rows, so the section's height moves
-   with the width.
-  Done: Measured with the record named «White melamine chipboard 18 mm»: a test draws the card
-   at the inspector's 300 pt column on both sides and asserts neither side draws wider than the
-   column and the section's height is the same on both; the offscreen shot is re-taken with
-   that name and looked at; flipping the switch moves neither an edge nor a row.
-  `files: crates/ui/src/panel_card.rs`
 
 ## Next
 - `[ ]` **J12** the profile becomes skill cards, and a card becomes a recorded prototype
@@ -844,6 +828,23 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/catalog/src/import.rs,crates/catalog/src/catalogue.rs,crates/catalog/src/overlay.rs,docs/research/fr3d`
 
 ## Done
+
+- `[x]` **X153** a long record name widens the panel card, and the section's height moves when the side flips
+  Why: The owner's report, 2026-12-11: the material section's width still jumps when switching
+   «Материал» for «Толщина». Measured headlessly on the sample shelf at the inspector's 300 pt
+   column: a board named «White melamine chipboard 18 mm» makes the card draw 390 pt on
+   «Материал» and 300 pt on «Толщина»; with the fixture's «Chipboard» both are 300, which is
+   why the offscreen shot did not show it. The widest drawn text is the read-only name row (the
+   record's name, right edge 356), which the card repeats and does not truncate.
+  Shape: The Material side draws the record's name a second time as a read-only row
+   (show_material's MaterialName row) and that row is unbounded, while the combo itself
+   truncates; the two sides also draw a different number of rows, so the section's height moves
+   with the width.
+  Done: Measured with the record named «White melamine chipboard 18 mm»: a test draws the card
+   at the inspector's 300 pt column on both sides and asserts neither side draws wider than the
+   column and the section's height is the same on both; the offscreen shot is re-taken with
+   that name and looked at; flipping the switch moves neither an edge nor a row.
+  `files: crates/ui/src/panel_card.rs` — `9846cbe`
 
 - `[x]` **K27** an 8.0 kitchen's scene tree reads, and a panel's trailing block is decoded
   Why: The owner's 81_1.k3 (8.0.1093.25324, 28 395 796 B, a kitchen; in local/k3) still refuses
