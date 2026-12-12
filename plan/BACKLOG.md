@@ -663,22 +663,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    holds the chosen term and not the old word; the pivot card, the rotate hover, the node menu
    and the guide all read the term; cargo xtask ci is green.
   `files: crates/text/src/messages.rs,crates/ui/src/pivot_card.rs,docs/domain`
-- `[ ]` **U143** every inspector section starts folded
-  Why: The owner, 2026-12-11: every section of the right panel starts open, so the first screen
-   is a wall of headers and text; all sections should start folded.
-  Shape: PanelCard, ObjectCard, ContainerCard, CameraCard, LightCard, InstanceCard,
-   DrillingCard and PropertiesCard pass default_open false to section(), and the pivot section
-   follows. The transform is one section of its own now (U145) and stays open by default,
-   because it is the live readout of a carried piece; every other section starts folded. Fold
-   state stays egui memory, so a section the person opens stays open for the session and per
-   card. The tests that read a section body open it by clicking its disclosure header through
-   one helper; U136, U144 and U145 land first because they settle the card's reading order and
-   which block never folds.
-  Done: A headless test draws each card fresh and asserts the section titles are drawn and
-   their bodies are not, except the Transform block, which is open; a click on one header draws
-   its body; the object, panel and container tests still read their inner rows through the
-   helper; the offscreen card shots are looked at in both themes; cargo xtask ci is green.
-  `files: crates/ui/src,crates/text/src/messages.rs,app/src/ui_shots.rs`
 - `[ ]` **U146** a corner treatment is a button and a parameter window, not a row of fields
   Why: The owner, 2026-12-11: choosing a corner shape is a combo box that grows its radius or
    two chamfer fields to the right, which does not fit the card; the same problem is coming for
@@ -761,6 +745,23 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/catalog/src/import.rs,crates/catalog/src/catalogue.rs,crates/catalog/src/overlay.rs,docs/research/fr3d`
 
 ## Done
+
+- `[x]` **U143** every inspector section starts folded
+  Why: The owner, 2026-12-11: every section of the right panel starts open, so the first screen
+   is a wall of headers and text; all sections should start folded.
+  Shape: PanelCard, ObjectCard, ContainerCard, CameraCard, LightCard, InstanceCard,
+   DrillingCard and PropertiesCard pass default_open false to section(), and the pivot section
+   follows. The transform is one section of its own now (U145) and stays open by default,
+   because it is the live readout of a carried piece; every other section starts folded. Fold
+   state stays egui memory, so a section the person opens stays open for the session and per
+   card. The tests that read a section body open it by clicking its disclosure header through
+   one helper; U136, U144 and U145 land first because they settle the card's reading order and
+   which block never folds.
+  Done: A headless test draws each card fresh and asserts the section titles are drawn and
+   their bodies are not, except the Transform block, which is open; a click on one header draws
+   its body; the object, panel and container tests still read their inner rows through the
+   helper; the offscreen card shots are looked at in both themes; cargo xtask ci is green.
+  `files: crates/ui/src,crates/text/src/messages.rs,app/src/ui_shots.rs` — `c4888b3`
 
 - `[x]` **I5** a hardware document's constructive bodies become our objects: extrusion, revolution, sweep and boolean
   Why: A `.f3d` model is a constructive tree, not a mesh: 2004 extrusions of a contour (a
