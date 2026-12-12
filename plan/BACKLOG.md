@@ -663,29 +663,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    holds the chosen term and not the old word; the pivot card, the rotate hover, the node menu
    and the guide all read the term; cargo xtask ci is green.
   `files: crates/text/src/messages.rs,crates/ui/src/pivot_card.rs,docs/domain`
-- `[ ]` **U146** a corner treatment is a button and a parameter window, not a row of fields
-  Why: The owner, 2026-12-11: choosing a corner shape is a combo box that grows its radius or
-   two chamfer fields to the right, which does not fit the card; the same problem is coming for
-   every parametric treatment, because each will carry several parameters. The main card must
-   stay short: a button with the chosen operation's name, whose hover lists its parameters, and
-   a window that holds the type and the fields.
-  Shape: One window host in ui draws an operation's parameter card: an area on Order::Middle
-   over the scene, declared to Chrome and to one HOST_OWNERS row, opened by the control in the
-   card, closed by its own close or Escape, committing one command and one undo entry. The
-   corner row becomes a button labelled with the chosen treatment's name (None, Radius,
-   Chamfer) and a hover that lists the angles and lengths it holds; pressing it opens the
-   window with the treatment list and that treatment's fields, which is where the radius, the
-   incoming and the outgoing lengths live. The window is the first consumer of a shape the
-   fastener line reuses in U147, so it is built in ui and named as an operation card, not as a
-   corner dialog. The old inline combo and its fields leave the card; `panel.corner.set` and
-   its clear stay. An ADR records the parameter card as the panel card's pattern.
-  Done: A headless test presses the corner button of a rectangle panel, sees the window with
-   the three treatments, picks a radius, types it, confirms, and the document holds it as one
-   undo entry; Escape closes without a write; the button prints the chosen treatment and its
-   hover names the radius; the window is chrome, so a click on it picks nothing in the scene;
-   the card is no wider than the panel; the shot is looked at in both themes; cargo xtask ci is
-   green.
-  `files: crates/ui/src,app/src/main.rs,app/src/side_panels.rs,xtask/src/ui_rules.rs,crates/text/src/messages.rs,docs/decisions`
 - `[ ]` **U147** a fastener line is one row and a parameter card, and the section adds with a plus
   Why: The owner, 2026-12-11: the fastener section offers a menu with one item, "add a fastener
    line", which reads badly and cannot grow; and the inline editor (record, span mode, end,
@@ -743,8 +720,41 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    record with no article and a document with no matching record are each reported by name; the
    import is one undo entry; `cargo xtask ci` is green.
   `files: crates/catalog/src/import.rs,crates/catalog/src/catalogue.rs,crates/catalog/src/overlay.rs,docs/research/fr3d`
+- `[ ]` **P35** the developer wiki is a checked, ordered book built into HTML
+  Why: the owner reads the program's internals as a book, a newcomer needs it in Russian, and
+   the tree has only domain prose and ADRs
+  Shape: docs/wiki/<book>/ holds one Markdown file per chapter with frontmatter (order, part,
+   title, status, files, requires); cargo xtask wiki checks it and builds a static HTML book
+   into target/wiki, no JavaScript
+  Done: cargo xtask wiki check passes over both books and the developer book builds; the niche
+   chapters read end to end
+  `files: docs/wiki,xtask/src/wiki.rs`
 
 ## Done
+
+- `[x]` **U146** a corner treatment is a button and a parameter window, not a row of fields
+  Why: The owner, 2026-12-11: choosing a corner shape is a combo box that grows its radius or
+   two chamfer fields to the right, which does not fit the card; the same problem is coming for
+   every parametric treatment, because each will carry several parameters. The main card must
+   stay short: a button with the chosen operation's name, whose hover lists its parameters, and
+   a window that holds the type and the fields.
+  Shape: One window host in ui draws an operation's parameter card: an area on Order::Middle
+   over the scene, declared to Chrome and to one HOST_OWNERS row, opened by the control in the
+   card, closed by its own close or Escape, committing one command and one undo entry. The
+   corner row becomes a button labelled with the chosen treatment's name (None, Radius,
+   Chamfer) and a hover that lists the angles and lengths it holds; pressing it opens the
+   window with the treatment list and that treatment's fields, which is where the radius, the
+   incoming and the outgoing lengths live. The window is the first consumer of a shape the
+   fastener line reuses in U147, so it is built in ui and named as an operation card, not as a
+   corner dialog. The old inline combo and its fields leave the card; `panel.corner.set` and
+   its clear stay. An ADR records the parameter card as the panel card's pattern.
+  Done: A headless test presses the corner button of a rectangle panel, sees the window with
+   the three treatments, picks a radius, types it, confirms, and the document holds it as one
+   undo entry; Escape closes without a write; the button prints the chosen treatment and its
+   hover names the radius; the window is chrome, so a click on it picks nothing in the scene;
+   the card is no wider than the panel; the shot is looked at in both themes; cargo xtask ci is
+   green.
+  `files: crates/ui/src,app/src/main.rs,app/src/side_panels.rs,xtask/src/ui_rules.rs,crates/text/src/messages.rs,docs/decisions` — `d226d8d`
 
 - `[x]` **U143** every inspector section starts folded
   Why: The owner, 2026-12-11: every section of the right panel starts open, so the first screen
