@@ -824,13 +824,15 @@ struct MaterialView<'a> {
     effective: Length,
 }
 
-/// Draws the material section: the side the panel is on, the record, and the board's name and
+/// Draws the material section: the side the panel is on, the board's name or record, and the
 /// thickness.
 ///
 /// The two positions are the two ways a board's third side is authored, and the document is the
 /// truth: a panel with a record opens on «Материал», a board written by thickness opens on
-/// «Толщина». Flipping the switch writes nothing — the first committed thickness clears the record in
-/// the same command, and picking a record on the other side sets it again (D8).
+/// «Толщина». Both sides draw one row per fact — the board it is, then how thick — so flipping the
+/// switch moves neither an edge nor a row (D8, X153). Flipping writes nothing: the first committed
+/// thickness clears the record in the same command, and picking a record on the other side sets it
+/// again (D8).
 fn show_material(
     ui: &mut Ui,
     board: MaterialView<'_>,
@@ -861,18 +863,19 @@ fn show_material(
         state.thickness = effective.millimetres_f64();
     }
 
-    // The record is one side's row: a board by thickness has no record to name, so the row is not
-    // drawn at all rather than left empty, and nothing shifts down when the side changes (D8).
+    // The board's own row: the record picker here on «Материал», the name field below on «Толщина».
+    // A board by thickness has no record to name, so this side draws the picker and not the field.
     if state.mode == BoardMode::Material {
         let selected_text = match material {
             Some(id) => record_name.clone().unwrap_or_else(|| Message::MissingMaterial.with(lang, [id])),
             None => Message::NoMaterial.text(lang).to_owned(),
         };
         labeled(ui, Message::SectionMaterial.text(lang), |ui| {
-            // The row fills the column, exactly as the name field below does, so switching sides
-            // moves no edge in the section.
+            // The row fills the column and truncates the selected text, so a record named as long as
+            // a workshop stocks one neither widens the card nor wraps onto a second line.
             ComboBox::from_id_salt(("panel_material", panel.id().get()))
                 .width(ui.available_width())
+                .truncate()
                 .selected_text(selected_text)
                 .show_ui(ui, |ui| {
                     for board in session.catalogue().boards().collect::<Vec<_>>() {
@@ -885,8 +888,12 @@ fn show_material(
         });
     }
 
-    labeled(ui, Message::MaterialName.text(lang), |ui| {
-        if state.mode == BoardMode::Thickness {
+    // The record's name is the picker's own text, so the Material side draws no second copy of it:
+    // the section's name row is the board a person is naming, and only a board written by thickness
+    // carries one (D8). Both sides draw the same two rows in the same order, so flipping the switch
+    // moves neither an edge nor a row (X153).
+    if state.mode == BoardMode::Thickness {
+        labeled(ui, Message::MaterialName.text(lang), |ui| {
             let response = ui.add(
                 TextEdit::singleline(&mut state.name)
                     .hint_text(Message::PanelBoardNameHint.text(lang))
@@ -905,14 +912,8 @@ fn show_material(
                     None => errors.push(Message::LengthErrorOutOfRange.text(lang).to_owned()),
                 }
             }
-            return;
-        }
-        let text = match material {
-            Some(id) => record_name.clone().unwrap_or_else(|| Message::MissingMaterial.with(lang, [id])),
-            None => Message::NoMaterial.text(lang).to_owned(),
-        };
-        ui.label(text);
-    });
+        });
+    }
 
     labeled(ui, Message::PropertyThickness.text(lang), |ui| {
         if state.mode != BoardMode::Thickness {
@@ -2298,17 +2299,23 @@ mod tests {
         assert!(hinge.iter().any(|text| text.contains("fixes the size")), "a hinge's fixed size is named: {hinge:?}");
     }
 
+    /// The record name the owner's report measured, and the longest a card must survive (X153).
+    const LONG_MATERIAL_NAME: &str = "White melamine chipboard 18 mm";
+
     #[test]
     fn the_material_section_does_not_widen_the_card_on_either_side() {
-        // D8, the owner's report: switching «Материал» for «Толщина» must not move the section's
-        // edges. A row wider than the inspector's 300 pt column grows the card, so both sides are
-        // drawn in that column and must stay inside it.
+        // D8, the owner's report (X153): switching «Материал» for «Толщина» must move neither an edge
+        // nor a row, and a record's own name must not widen the card. Both are measured with the
+        // long record name the fixture's «Chipboard» hid, and at the inspector's 300 pt column.
         let context = egui::Context::default();
         crate::theme::install(&context);
         crate::set_language(&context, crate::Lang::En);
-        let mut session = Session::with_directory(testkit::sample_project(), testkit::sample_catalog());
+        let mut session =
+            Session::with_directory(testkit::sample_project(), testkit::sample_catalog_named(LONG_MATERIAL_NAME));
         let panel = Id::new(2).expect("panel id");
-        let mut widths = Vec::new();
+        let mut card_widths = Vec::new();
+        let mut section_widths = Vec::new();
+        let mut section_heights = Vec::new();
         for with_material in [false, true] {
             if with_material {
                 let request = PanelMaterialSet { panel, material: testkit::sample_material_id() };
@@ -2330,10 +2337,71 @@ mod tests {
                 },
             );
             output.drop_without_applying_deltas();
-            widths.push(width);
+            card_widths.push(width);
+
+            // The section's own body at the same column: its width and height are what a flip of
+            // the switch must leave where they were.
+            let fresh = session.edit_scope();
+            let current = session.project().panel(panel).expect("the panel is in the document");
+            let effective = session
+                .panel_geometry(panel)
+                .map_or_else(|_| current.last_known_thickness(), |geometry| geometry.thickness());
+            let mut state = MaterialDraft::read(current);
+            let mut errors = Vec::new();
+            let mut actions = Vec::new();
+            let mut rect = egui::Rect::NOTHING;
+            let output = context.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(340.0, 1600.0))),
+                    ..Default::default()
+                },
+                |ui| {
+                    ui.set_max_width(300.0);
+                    let board = MaterialView { session: &session, panel: current, effective };
+                    show_material(ui, board, &mut state, fresh, &mut errors, &mut actions);
+                    rect = ui.min_rect();
+                },
+            );
+            output.drop_without_applying_deltas();
+            assert!(actions.is_empty(), "drawing the section dispatches nothing: {actions:?}");
+            section_widths.push(rect.width());
+            section_heights.push(rect.height());
         }
-        assert!(widths.iter().all(|width| *width <= 300.5), "no row grows the card past the column: {widths:?}");
-        assert_eq!(widths[0], widths[1], "the two sides draw the same width: {widths:?}");
+        assert!(
+            card_widths.iter().all(|width| *width <= 300.5),
+            "no row grows the card past the column: {card_widths:?}"
+        );
+        assert_eq!(card_widths[0], card_widths[1], "the two sides draw the same width: {card_widths:?}");
+        assert!(
+            section_widths.iter().all(|width| *width <= 300.5),
+            "the section stays inside the column on both sides: {section_widths:?}"
+        );
+        assert_eq!(section_widths[0], section_widths[1], "the two sides draw the same width: {section_widths:?}");
+        // The record picker is a combo box, whose button is 0.4 pt taller than a text field at this
+        // style, so the two sides land inside a point of each other; a row lost or gained costs 22.
+        assert!(
+            (section_heights[0] - section_heights[1]).abs() < 1.0,
+            "flipping the switch moves no row: {section_heights:?}"
+        );
+    }
+
+    #[test]
+    fn the_material_section_draws_the_record_name_once() {
+        // The picker already shows the record, so the section no longer prints its name a second time
+        // under it: one fact, one row (X153, the owner's report).
+        let context = egui::Context::default();
+        crate::theme::install(&context);
+        crate::set_language(&context, crate::Lang::En);
+        let mut session =
+            Session::with_directory(testkit::sample_project(), testkit::sample_catalog_named(LONG_MATERIAL_NAME));
+        let panel = Id::new(2).expect("panel id");
+        let request = PanelMaterialSet { panel, material: testkit::sample_material_id() };
+        session
+            .dispatch(MATERIAL_SET_ID, &crate::command::json(&request).expect("parameters"))
+            .expect("the record lands");
+        let texts = drawn_texts(&context, &mut session, panel);
+        let drawn = texts.iter().filter(|text| *text == LONG_MATERIAL_NAME).count();
+        assert_eq!(drawn, 1, "the record's name is the picker's, drawn once: {texts:?}");
     }
 
     #[test]

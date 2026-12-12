@@ -341,6 +341,21 @@ pub fn sample_catalog_with_thickness(thickness: Length) -> Catalogue {
         .expect("the fixture package is valid")
 }
 
+/// The starter package with one board called `name`, and nothing else.
+///
+/// A surface must hold the longest name a workshop stocks — X153 measured
+/// «White melamine chipboard 18 mm» — so a test that measures a row asks for that name here
+/// instead of the fixture's «Chipboard», which fits and proves nothing.
+#[allow(clippy::expect_used)]
+pub fn sample_catalog_named(name: &str) -> Catalogue {
+    Starter::new()
+        .board("chipboard", 1, name, "chipboard", sample_panel_thickness())
+        .decor("white")
+        .currency(Currency::new("RUB", 100).ok())
+        .catalogue()
+        .expect("the named board package is valid")
+}
+
 /// The starter package with one edge band of `thickness` and `width`, and no board.
 #[allow(clippy::expect_used)]
 pub fn sample_catalog_with_band(thickness: Length, width: Length) -> Catalogue {

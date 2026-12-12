@@ -377,6 +377,12 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Fixed
 
+- The inspector's material section holds a record with a long name: the board's name stood a second
+  time under the picker that already showed it, and that row grew the column by 90 pt, so
+  «White melamine chipboard 18 mm» pushed the panel card past its own width. The picker truncates its
+  text now, and each side draws one row per fact, so switching «Материал» for «Толщина» moves neither
+  an edge nor a row (X153).
+
 - A K3-Mebel 8.0 kitchen imports. Its boards' faces are cut by the nearest visible bridge first and,
   where that cannot see past a grid of holes — an 880 × 2090 back with eight of them — by taking the
   holes left to right along the ring, so the kitchen arrives as 7 931 nodes and 127 boards with the

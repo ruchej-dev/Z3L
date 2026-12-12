@@ -1860,11 +1860,17 @@ fn paint_card(
 }
 
 /// Draws the panel card on both sides of the material section, in both themes.
+/// The record name the owner's report measured against the card's column (X153).
+const LONG_MATERIAL_NAME: &str = "White melamine chipboard 18 mm";
+
 ///
 /// D8's switch must be told apart in one look: the «Материал» side reads a catalogue record, the
 /// «Толщина» side edits the board's own name and number and leaves the record row empty. That is a
 /// question about ink and layout, not about rectangles, so the four pictures are
 /// `card-panel-material-<variant>.png` and `card-panel-thickness-<variant>.png`.
+///
+/// The board is named as long as a workshop stocks one, because the fixture's «Chipboard» is exactly
+/// what hid the card growing 90 pt wide under a real name (X153).
 #[test]
 #[ignore = "needs a GPU adapter; writes target/ui-shots/card-panel-{material,thickness}-*.png"]
 fn the_panel_cards_two_material_positions_are_painted_offscreen() {
@@ -1879,8 +1885,7 @@ fn the_panel_cards_two_material_positions_are_painted_offscreen() {
     let canvas = egui::Rect::from_min_size(egui::Pos2::ZERO, CARD_CANVAS);
     for (preference, variant) in [(egui::ThemePreference::Dark, "dark"), (egui::ThemePreference::Light, "light")] {
         for side in ["thickness", "material"] {
-            let (mut session, selections) = card_session().expect("the card document builds");
-            let panel = selections[0];
+            let (mut session, panel) = long_named_card_session().expect("the card document builds");
             if side == "material" {
                 let request = engine::PanelMaterialSet { panel, material: testkit::sample_material_id() };
                 session
@@ -1898,6 +1903,16 @@ fn the_panel_cards_two_material_positions_are_painted_offscreen() {
             println!("the panel card on «{side}» is in {}", path.display());
         }
     }
+}
+
+/// The panel card's document with the board named as long as a workshop stocks one, and that panel.
+///
+/// A shot of `Chipboard` cannot show a surface that only a long record name breaks (X153).
+fn long_named_card_session() -> Result<(engine::Session, model::Id), String> {
+    let (project, _frame) = testkit::sample_product_project();
+    let panel = project.root().children().first().map(model::Node::id).ok_or("no panel to select")?;
+    let session = engine::Session::with_directory(project, testkit::sample_catalog_named(LONG_MATERIAL_NAME));
+    Ok((session, panel))
 }
 
 /// The canvas a card picture is drawn on, in points.
