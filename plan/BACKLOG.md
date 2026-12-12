@@ -724,21 +724,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    the card is chrome; the section no longer draws an add menu with one item; the shot is
    looked at in both themes; cargo xtask ci is green.
   `files: crates/ui/src,crates/ui/src/machining/fasten.rs,crates/ui/src/machining/mod.rs,crates/ui/src/panel_card.rs,app/src/main.rs,xtask/src/ui_rules.rs,crates/text/src/messages.rs`
-- `[ ]` **U149** the X/Y/Z labels sit against their fields, and the coordinate fields are the size fields' width
-  Why: The owner, 2026-12-11: in the transform the axis letters stand in the label column far
-   from their boxes and should be right-aligned against the field, and the coordinate and
-   rotation fields are wider than the panel size fields, so the card draws two field widths.
-  Shape: form::labeled gains the axis row's layout: the label column right-aligns the letter
-   against the field, so X, Y and Z touch the box. draw_axis drops its available - 28
-   arithmetic and asks the shared scrub for the size fields' width (scrub::FIELD_WIDTH), so the
-   transform, the panel's size and the end trims draw one column of boxes. The values, the
-   ranges and the drag are unchanged.
-  Done: A headless test reads each X/Y/Z label's right edge and its field's left edge and
-   asserts the gap is the row's own spacing, not the label column; the transform fields' width
-   equals the panel size fields' width; the rotation rows do the same; a drag still writes
-   through node.placement.set as one undo entry; the offscreen shot is looked at in both
-   themes; cargo xtask ci is green.
-  `files: crates/ui/src/placement_card.rs,crates/ui/src/form.rs,crates/ui/src/scrub.rs`
 - `[ ]` **U150** the panel card puts banding and fasteners above the shape, and the end trims inside it
   Why: The owner, 2026-12-11: the panel card's sections are in the wrong order. Edge banding
    belongs under the material, fasteners under the banding, and the end trims belong in the
@@ -807,6 +792,22 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/catalog/src/import.rs,crates/catalog/src/catalogue.rs,crates/catalog/src/overlay.rs,docs/research/fr3d`
 
 ## Done
+
+- `[x]` **U149** the X/Y/Z labels sit against their fields, and the coordinate fields are the size fields' width
+  Why: The owner, 2026-12-11: in the transform the axis letters stand in the label column far
+   from their boxes and should be right-aligned against the field, and the coordinate and
+   rotation fields are wider than the panel size fields, so the card draws two field widths.
+  Shape: form::labeled gains the axis row's layout: the label column right-aligns the letter
+   against the field, so X, Y and Z touch the box. draw_axis drops its available - 28
+   arithmetic and asks the shared scrub for the size fields' width (scrub::FIELD_WIDTH), so the
+   transform, the panel's size and the end trims draw one column of boxes. The values, the
+   ranges and the drag are unchanged.
+  Done: A headless test reads each X/Y/Z label's right edge and its field's left edge and
+   asserts the gap is the row's own spacing, not the label column; the transform fields' width
+   equals the panel size fields' width; the rotation rows do the same; a drag still writes
+   through node.placement.set as one undo entry; the offscreen shot is looked at in both
+   themes; cargo xtask ci is green.
+  `files: crates/ui/src/placement_card.rs,crates/ui/src/form.rs,crates/ui/src/scrub.rs` — `068d810`
 
 - `[x]` **U148** the material section is three rows on both sides: a record and a number, or a name and a number
   Why: The owner, 2026-12-11: the material section must read as one grid. «Материал» shows only
