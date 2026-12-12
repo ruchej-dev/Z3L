@@ -48,24 +48,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
 
-- `[ ]` **U155** the scene's shading is one cell with a menu instead of five cells
-  Why: The owner, 2026-12-11: the scene's shading is five touching cells in the bottom bar —
-   Shaded, Shaded with edges, Wireframe, Hidden edges, and the rest of the set — and that band
-   is the widest thing in a toolbar which now has to hold the transform tools and the axis
-   picker too (U153). A fill is one setting with a chosen value, not five tools standing beside
-   each other.
-  Shape: The five cells become one cell: the style in force drawn as its own icon and caption,
-   and a chevron that opens the list of every `ShadingStyle` as a menu of rows with a tick on
-   the one in force, in the same grammar the method lists and the node menus already use. The
-   band is no longer a state band, so pressing the cell never changes the style by accident;
-   the menu closes on a choice, on Escape and on a press outside, and the cluster keeps its own
-   width.
-  Done: The bottom bar draws one shading cell whose face is the style in force; its chevron
-   opens a menu with every style, the current one ticked; choosing a row changes the active
-   leaf's style and closes the menu, Escape closes it and changes nothing; a frame test opens
-   the menu, reads the rows, chooses one and asserts the leaf's style, and asserts the cluster
-   is narrower than before at the same window width; cargo xtask ci is green.
-  `files: app/src/view_cluster.rs,crates/ui/src/display.rs,crates/text/src/messages.rs,app/src/frame_tests.rs,crates/ui/src/icons.rs`
 - `[ ]` **U156** the step fields are in the bottom bar's settings menu too
   Why: The owner, 2026-12-11: the two steps that decide what a hand lands on (U151) are three
    pages deep in the workspace settings, while the hand that needs them is at the model. The
@@ -988,6 +970,25 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/catalog/src/import.rs,crates/catalog/src/catalogue.rs,crates/catalog/src/overlay.rs,docs/research/fr3d`
 
 ## Done
+
+- `[x]` **U155** the scene's shading is one cell with a menu instead of five cells
+  Why: The owner, 2026-12-11: the scene's shading is five touching cells in the bottom bar —
+   Shaded, Shaded with edges, Wireframe, Hidden edges, and the rest of the set — and that band
+   is the widest thing in a toolbar which now has to hold the transform tools and the axis
+   picker too (U153). A fill is one setting with a chosen value, not five tools standing beside
+   each other.
+  Shape: The five cells become one cell: the style in force drawn as its own icon and caption,
+   and a chevron that opens the list of every `ShadingStyle` as a menu of rows with a tick on
+   the one in force, in the same grammar the method lists and the node menus already use. The
+   band is no longer a state band, so pressing the cell never changes the style by accident;
+   the menu closes on a choice, on Escape and on a press outside, and the cluster keeps its own
+   width.
+  Done: The bottom bar draws one shading cell whose face is the style in force; its chevron
+   opens a menu with every style, the current one ticked; choosing a row changes the active
+   leaf's style and closes the menu, Escape closes it and changes nothing; a frame test opens
+   the menu, reads the rows, chooses one and asserts the leaf's style, and asserts the cluster
+   is narrower than before at the same window width; cargo xtask ci is green.
+  `files: app/src/view_cluster.rs,crates/ui/src/display.rs,crates/text/src/messages.rs,app/src/frame_tests.rs,crates/ui/src/icons.rs` — `777e7d6`
 
 - `[x]` **P33** a development build carries line tables and no local variables, and the daily loop is three times shorter
   Why: Measured on this 16-core machine, 2026-12-12, in a target directory of its own so no

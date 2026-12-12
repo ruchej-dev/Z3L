@@ -1,6 +1,6 @@
 # Status
 
-STATE: milestone=M7 phase=T task=U155 state=idle base=64e2dc8 updated=2026-12-12
+STATE: milestone=M7 phase=T task=U156 state=idle base=777e7d6 updated=2026-12-12
 STREAMS: agent=J catalog=O prototypes=Q render=Y,L import=I
 
 Read this file first; the two commands print the state and one task, `AGENTS.md` §1.1 orders a broken plan.
@@ -55,7 +55,7 @@ is imported by the content it holds rather than the type it states (I2).
 
 ## Next
 
-U155 is next: the scene's shading is one cell with a menu instead of five cells
+U156 is next: the step fields are in the bottom bar's settings menu too
 
 ## Index
 
