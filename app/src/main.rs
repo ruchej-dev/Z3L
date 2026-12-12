@@ -889,6 +889,10 @@ impl App {
             // A K3 project is an import too: it lands as an edit of this document in one undo entry,
             // so the person can take it back, and saving as a scene is what keeps it.
             PickMode::Project => FileAction::ImportProject(path),
+            // A Basis document is the third container of the same kind: a product, a fitting or a
+            // fragment, imported as an edit of this document in one undo entry. Which of the three
+            // it is comes from what the file holds, so one row and one path serve them all.
+            PickMode::Basis => FileAction::ImportBasis(path),
             // The dialog filters by the scene extension but does not append it, so a name typed
             // without one becomes a file the next *Open* can see.
             PickMode::Save => FileAction::Save(scene_file(path)),
@@ -963,6 +967,7 @@ impl App {
             | FileAction::Pick(_)
             | FileAction::Import(_)
             | FileAction::ImportProject(_)
+            | FileAction::ImportBasis(_)
             | FileAction::Close
             | FileAction::Quit => None,
         };
@@ -975,7 +980,9 @@ impl App {
             FileAction::Import(path) => self.tabs.active_mut().import_model(&path).map(|_| ()),
             // The reading and the plan happen now; the nodes land a batch a frame, so the window
             // keeps drawing and the status bar counts them (K12).
-            FileAction::ImportProject(path) => self.tabs.active_mut().start_import(&path),
+            FileAction::ImportProject(path) | FileAction::ImportBasis(path) => {
+                self.tabs.active_mut().start_import(&path)
+            }
             // The file manager is asked, not waited for: the window keeps drawing and the answer
             // lands at the next frame boundary (ADR 0182).
             FileAction::Pick(order) => match self.picker.start(ctx, order) {
