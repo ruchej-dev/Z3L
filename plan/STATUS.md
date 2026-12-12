@@ -1,6 +1,6 @@
 # Status
 
-STATE: milestone=M7 phase=T task=U157 state=idle base=378b430 updated=2026-12-12
+STATE: milestone=M7 phase=T task=U158 state=idle base=6c2ef0a updated=2026-12-12
 STREAMS: agent=J catalog=O prototypes=Q render=Y,L import=I
 
 Read this file first; the two commands print the state and one task, `AGENTS.md` §1.1 orders a broken plan.
@@ -55,7 +55,7 @@ is imported by the content it holds rather than the type it states (I2).
 
 ## Next
 
-U157 is next: the scene tree's panel is as wide as the inspector's, and it scrolls sideways
+U158 is next: the tree drops the Scene row and gathers a product's parts by role
 
 ## Index
 

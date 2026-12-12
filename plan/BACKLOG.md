@@ -48,21 +48,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
 
-- `[ ]` **U157** the scene tree's panel is as wide as the inspector's, and it scrolls sideways
-  Why: The owner, 2026-12-11: the scene tree's panel is wider than the inspector, so the model
-   starts off-centre and the tree still cuts long names. Two panels of one window should be one
-   width, and a name that does not fit is read by scrolling sideways rather than by widening
-   the card.
-  Shape: The left panel takes the right panel's width: one width value in the workspace
-   settings, the fold and the animation unchanged, and the two panels named by it so neither
-   can drift. A row wider than the panel scrolls horizontally in its own area — the tree keeps
-   one horizontal offset for the whole list, so the levels stay in the column a maker reads,
-   and the offset returns to zero when the tree is re-rooted or reopened.
-  Done: Both panels draw at one width, the tree's rows scroll sideways inside it, and no card
-   widens the panel; the narrowest window still fits the pair and the scene rectangle between
-   them; a frame test measures the two panel rectangles equal and scrolls the tree by a drag,
-   asserting the offset moved and that no row grew the panel; cargo xtask ci is green.
-  `files: app/src/side_panels.rs,crates/ui/src/scene_tree.rs,crates/ui/src/settings.rs,app/src/frame_tests.rs`
 - `[ ]` **U158** the tree drops the Scene row and gathers a product's parts by role
   Why: The owner, 2026-12-11: the tree's top row says *Scene* and holds everything, which tells
    a maker nothing while there is only one root; what a maker looks for is the meaning of an
@@ -935,6 +920,22 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/catalog/src/import.rs,crates/catalog/src/catalogue.rs,crates/catalog/src/overlay.rs,docs/research/fr3d`
 
 ## Done
+
+- `[x]` **U157** the scene tree's panel is as wide as the inspector's, and it scrolls sideways
+  Why: The owner, 2026-12-11: the scene tree's panel is wider than the inspector, so the model
+   starts off-centre and the tree still cuts long names. Two panels of one window should be one
+   width, and a name that does not fit is read by scrolling sideways rather than by widening
+   the card.
+  Shape: The left panel takes the right panel's width: one width value in the workspace
+   settings, the fold and the animation unchanged, and the two panels named by it so neither
+   can drift. A row wider than the panel scrolls horizontally in its own area — the tree keeps
+   one horizontal offset for the whole list, so the levels stay in the column a maker reads,
+   and the offset returns to zero when the tree is re-rooted or reopened.
+  Done: Both panels draw at one width, the tree's rows scroll sideways inside it, and no card
+   widens the panel; the narrowest window still fits the pair and the scene rectangle between
+   them; a frame test measures the two panel rectangles equal and scrolls the tree by a drag,
+   asserting the offset moved and that no row grew the panel; cargo xtask ci is green.
+  `files: app/src/side_panels.rs,crates/ui/src/scene_tree.rs,crates/ui/src/settings.rs,app/src/frame_tests.rs` — `6c2ef0a`
 
 - `[x]` **U156** the step fields are in the bottom bar's settings menu too
   Why: The owner, 2026-12-11: the two steps that decide what a hand lands on (U151) are three
