@@ -370,7 +370,9 @@ impl<'a> Target<'a> {
     /// Every scene item that moves with the selection, in target order.
     ///
     /// A panel, an object and a path carry their own id. A product's dashed envelope does too, so
-    /// the frame follows an object drag instead of staying behind until the release.
+    /// the frame follows an object drag instead of staying behind until the release. A drilling is
+    /// not geometry but it is drawn — its axis is a line chain of the frame — so its id travels with
+    /// the drawables and the chain follows the drag like a solid does (U131).
     pub(crate) fn drawables(&self) -> Vec<Id> {
         let mut drawables = Vec::new();
         for target in self.targets {
@@ -378,6 +380,7 @@ impl<'a> Target<'a> {
                 drawables.push(target.node);
             }
             drawables.extend(self.project.geometry_ids_under(target.node).unwrap_or_default());
+            drawables.extend(self.project.drilling_ids_under(target.node).unwrap_or_default());
         }
         drawables
     }
@@ -1851,6 +1854,23 @@ mod tests {
         let leaf_target = target(&project, &inner_only, &leaf_groomed);
         assert_eq!(leaf_target.anchor(), Some(inner), "a selected leaf is its own anchor");
         assert_eq!(leaf_target.drawables(), vec![inner]);
+    }
+
+    #[test]
+    fn a_selected_drilling_travels_with_the_drawables_a_drag_moves() {
+        // A line draws no solid but the frame draws its picture, so a drag preview must move its chain
+        // as it moves a panel's mesh; the id list is the one the frame is handed (ADR 0286).
+        let session = crate::scene_build::confirmat_session();
+        let project = session.project();
+        let line = project.drillings().first().map(|at| at.id()).expect("the fixture drills one line");
+        let selection = [line];
+        let groomed = move_targets(project, &selection);
+        let gizmo_target = target(project, &selection, &groomed);
+        assert!(
+            gizmo_target.drawables().contains(&line),
+            "the line's chain moves with the drag: {:?}",
+            gizmo_target.drawables()
+        );
     }
 
     #[test]

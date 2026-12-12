@@ -5763,9 +5763,6 @@ impl Document {
         // camera glyph or a selection outline lands where its own pass drew the model. A piece in
         // hand takes its brackets with it: the overlay reads the drag's preview, as the renderer
         // does, and not the placements the document still holds (X75).
-        // The nodes a live drag carries: the gizmo moves the top-most selected one and everything below
-        // it, and a line under it takes its cylinders along (U131).
-        let moved_targets: Vec<Id> = targets.iter().map(|target| target.node).collect();
         let open_boxes = open_frame::OpenBoxes::collect(
             &self.level_bounds,
             self.editor.open_containers(),
@@ -5792,19 +5789,10 @@ impl Document {
                 &previewed,
                 self.editor.flags(),
             );
-            // A drilling draws no body, so its axis and its bores are drawn over the model in every
-            // view: a bore lies inside the material by definition, and a picture the board could hide
-            // would show a person nothing (ADR 0272).
-            // A line under the hand takes its cylinders with it: the drag writes nothing, so the
-            // picture is the document's own put through the preview's rigid transform (U131).
-            let moving: Vec<Id> = self
-                .drilling_shapes
-                .iter()
-                .map(|shape| shape.id)
-                .filter(|id| moved_targets.iter().any(|moved| is_under_any(self.session.project(), *id, &[*moved])))
-                .collect();
-            let dragged = crate::drilling_paint::previewed(&self.drilling_shapes, self.preview(), &moving);
-            crate::drilling_paint::paint(ui, *view_rect, camera, &dragged);
+            // A drilling's picture is the frame's own: its axis and its bores are chains of the
+            // depth-tested line pass, built with the scene and drawn in one call, so the shell paints
+            // none of it (I4). The line a maker is dragging follows the same preview the drawables do,
+            // because its id travels with theirs (`gizmo_math::Target::drawables`).
             if active {
                 self.paint_mesh_selection(ui, *view_rect);
                 self.paint_selection_outline(ui, *view_rect);
@@ -8602,5 +8590,60 @@ mod import_tests {
         assert_eq!(panel.machining().len(), 1, "the hole is one machining record");
         let cutout = panel.machining().first().and_then(model::Machining::cutout).expect("a cutout");
         assert_eq!(cutout.depth(), model::CutoutDepth::Through, "a hole through the board goes all the way");
+    }
+    #[test]
+    #[ignore = "reads the owner's kitchen from local/basis when it exists"]
+    fn a_kitchens_drilling_picture_costs_the_lines_and_not_a_frame() {
+        // I4's defect, measured: the picture of 788 imported lines was 31 444 `egui` shapes a frame
+        // and a 4.4 s rebuild, and it was painted over the boards because it ignored depth. It is the
+        // frame's ink now — one chain per line and one wire cylinder per bore, one draw call — so the
+        // probe's claim is that the picture costs the lines' own coordinates and not a frame
+        // (`docs/performance.md` §1.3, ADR 0286).
+        use std::time::Instant;
+        const KITCHEN: &str = "../local/basis/b3d/Моя кухня v3.b3d";
+        let Ok(bytes) = std::fs::read(KITCHEN) else {
+            println!("{KITCHEN} is not checked out");
+            return;
+        };
+        let mut document = self::document();
+        document.start_import_bytes(std::path::Path::new("kitchen.b3d"), bytes).expect("the kitchen starts");
+        while document.import_running() {
+            document.import_step().expect("a batch");
+        }
+        let lines = document.session.project().drillings();
+        let bores: usize = lines
+            .iter()
+            .filter(|at| document.session.project().drilling(at.id()).is_some_and(|line| line.drilled()))
+            .map(|at| [at.near(), at.far()].into_iter().flatten().count())
+            .sum();
+        let frame = document.frame();
+        let chains: usize = frame.polylines().iter().filter(|chain| lines.iter().any(|at| at.id() == chain.id)).count();
+        let points: usize = frame
+            .polylines()
+            .iter()
+            .filter(|chain| lines.iter().any(|at| at.id() == chain.id))
+            .map(|chain| chain.points.len())
+            .sum();
+        assert_eq!(
+            chains,
+            lines.len() + 6 * bores,
+            "the frame draws one axis per line and a wire cylinder of two rings and four walls per bore"
+        );
+        let mut best = f64::INFINITY;
+        let mut shapes = 0;
+        for _ in 0..5 {
+            let started = Instant::now();
+            let picked = crate::drilling_paint::shapes_of(&document.session, document.editor.flags());
+            let elapsed = started.elapsed().as_secs_f64();
+            shapes = picked.len();
+            best = best.min(elapsed);
+        }
+        println!(
+            "{KITCHEN}: {} lines and {bores} bores draw {chains} chains and {points} points in one call; \
+             the shell's own list is {shapes} lines in {:.3} ms",
+            lines.len(),
+            best * 1000.0
+        );
+        assert_eq!(shapes, lines.len(), "the shell keeps one line per drilling and no bores");
     }
 }

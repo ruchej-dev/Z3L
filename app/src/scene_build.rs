@@ -760,6 +760,39 @@ fn include_body(bounds: &mut Bounds, local: Option<Aabb>, transform: DMat4) {
     }
 }
 
+/// How many points a bore's drawn ring takes.
+///
+/// Twelve is enough for a hole a few points across to read as a circle, and a ring is a chain of the
+/// frame's line pass, so the count costs the batched buffer and nothing per frame. The prior art's
+/// viewer draws the same cylinder with the same twelve (I4).
+pub(crate) const BORE_RING_STEPS: usize = 12;
+
+/// The chains that draw one bore as a wire cylinder: its two rings and four walls.
+///
+/// The points are local to the line's own frame — the ring is set square on its `+Z`, which is the
+/// axis — so the frame places them once with the line's transform and a moved line carries its
+/// picture with it. `start` and `end` are the two ends along that axis, in millimetres.
+fn bore_wire(start: f64, end: f64, radius: f64) -> Vec<Vec<DVec3>> {
+    let ring = |z: f64| -> Vec<DVec3> {
+        (0..BORE_RING_STEPS)
+            .map(|step| {
+                let turn = std::f64::consts::TAU * (step as f64) / (BORE_RING_STEPS as f64);
+                DVec3::new(radius * turn.cos(), radius * turn.sin(), z)
+            })
+            .collect()
+    };
+    let (near, far) = (ring(start), ring(end));
+    let mut chains = vec![near.clone(), far.clone()];
+    let walls = 4usize;
+    for index in 0..walls {
+        let step = index * BORE_RING_STEPS / walls;
+        let Some(from) = near.get(step).copied() else { continue };
+        let Some(to) = far.get(step).copied() else { continue };
+        chains.push(vec![from, to]);
+    }
+    chains
+}
+
 /// Mutable state shared by one scene evaluation.
 struct Evaluation<'a> {
     cache: &'a mut EvaluationCache,
@@ -848,10 +881,51 @@ impl<'a> Evaluation<'a> {
             Node::Panel(panel) => self.collect_panel(panel, parent)?,
             Node::Object(object) => self.collect_object(object, parent)?,
             Node::Instance(instance) => self.collect_instance(instance, parent)?,
-            // A drilling draws no body and no line of its own here: its picture is the shell's overlay,
-            // drawn over the model because a bore lies inside the material by definition (U131).
-            Node::Camera(_) | Node::Light(_) | Node::Drilling(_) => Bounds::empty(),
+            Node::Drilling(segment) => self.collect_drilling(segment, parent)?,
+            Node::Camera(_) | Node::Light(_) => Bounds::empty(),
         })
+    }
+
+    /// The picture of one drilling line: its axis and, when the machining is applied, a wire
+    /// cylinder per bore.
+    ///
+    /// A line draws no solid (ADR 0272), and the frame is where its picture belongs. It is one chain
+    /// of the frame's own line pass, so every line of a scene costs one draw call and no shape of its
+    /// own, and the pass is depth-tested like every other edge: a bore inside a board is hidden by the
+    /// board, and only the ring at a mouth that lies on a visible face is drawn. Painting the same
+    /// picture as screen-space polygons was what made a kitchen of 788 imported lines 31 444 shapes a
+    /// frame and a scribble of half-transparent hoops over the boards (I4's defect, measured
+    /// 2026-12-12).
+    ///
+    /// The axis is the segment the document stores — as long as the maker drew it — and never
+    /// stretched to a board a hole happens to reach.
+    fn collect_drilling(&mut self, segment: &model::DrillingSegment, parent: Placement) -> Result<Bounds, String> {
+        let world = Placement::compose(parent, segment.placement()).map_err(describe)?;
+        let transform = DMat4::from_rotation_translation(world.rotation(), world.translation());
+        let id = segment.id();
+        let length = segment.length().millimetres_f64();
+        self.frame.push_polyline(Polyline::in_ink(id, Arc::from([DVec3::ZERO, DVec3::Z * length]), transform));
+        if !segment.drilled() {
+            return Ok(Bounds::empty());
+        }
+        for (bore, forward) in [(segment.far(), true), (segment.near(), false)] {
+            let Some(bore) = bore else { continue };
+            let radius = bore.diameter().millimetres_f64() / 2.0;
+            let depth = match bore.depth() {
+                model::BoreDepth::Blind(depth) => depth.millimetres_f64(),
+                // A through bore is as deep as the material it crosses, and the line's own length is
+                // the document's statement of how far the bore travels.
+                model::BoreDepth::Through => length,
+            };
+            if !(radius.is_finite() && radius > 0.0 && depth.is_finite() && depth > 0.0) {
+                continue;
+            }
+            let (near, far) = if forward { (0.0, depth) } else { (-depth, 0.0) };
+            for points in bore_wire(near, far, radius) {
+                self.frame.push_polyline(Polyline::in_ink(id, Arc::from(points), transform));
+            }
+        }
+        Ok(Bounds::empty())
     }
 
     /// Draws an instance's contents, or the box it was last measured at.

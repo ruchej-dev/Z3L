@@ -251,6 +251,35 @@ impl Project {
         Some(ids)
     }
 
+    /// The ids of the drilling segments at or below `id`, in tree order.
+    ///
+    /// A line is not geometry — it draws no solid — but it *is* drawn: the viewport carries its axis
+    /// as a line chain, so a drag preview moves it with the drawables of the same node. This is the
+    /// list a preview hands the frame for that reason. Returns `None` for an unknown id; the list is
+    /// empty for a container with no line.
+    pub fn drilling_ids_under(&self, id: Id) -> Option<Vec<Id>> {
+        fn collect(children: &[Node], ids: &mut Vec<Id>, depth: u32) {
+            if depth > Project::MAX_ASSEMBLY_DEPTH {
+                return;
+            }
+            for child in children {
+                match child {
+                    Node::Drilling(segment) => ids.push(segment.id()),
+                    Node::Container(container) => collect(container.children(), ids, depth.saturating_add(1)),
+                    Node::Panel(_) | Node::Object(_) | Node::Instance(_) | Node::Camera(_) | Node::Light(_) => {}
+                }
+            }
+        }
+
+        if let Some(segment) = self.drilling(id) {
+            return Some(vec![segment.id()]);
+        }
+        let container = self.container(id)?;
+        let mut ids = Vec::new();
+        collect(container.children(), &mut ids, 0);
+        Some(ids)
+    }
+
     /// The parent-frame position of the node's local zero, the point its content is written around.
     ///
     /// The origin is implicit in [`Placement::translation`]: it is not a separately stored field.
@@ -641,6 +670,29 @@ mod tests {
 
     use crate::fixtures::*;
     use crate::*;
+
+    #[test]
+    fn a_line_is_listed_under_the_container_it_belongs_to() {
+        // A drilling is not geometry, but a drag preview moves its drawn chain with the drawables of
+        // the same node, so the walk that answers "what moves" has a list of lines too (ADR 0286).
+        let group = Container::new(Id::new(3).expect("id"), "Group", Placement::IDENTITY, Vec::new());
+        let root = Container::new(Id::new(1).expect("id"), "Root", Placement::IDENTITY, vec![group.into()]);
+        let mut project = Project::new(root).expect("a project");
+        let spec = DrillingSpec::new(
+            None,
+            Some(Bore::new(millimetres(5), BoreDepth::Blind(millimetres(10))).expect("a bore")),
+            millimetres(10),
+            true,
+        )
+        .expect("a line spec");
+        let line = project
+            .add_drilling(Id::new(3).expect("id"), "Confirmat", Placement::IDENTITY, spec)
+            .expect("the line joins the group");
+        assert_eq!(project.drilling_ids_under(Id::new(3).expect("id")), Some(vec![line]), "the group holds the line");
+        assert_eq!(project.drilling_ids_under(Id::new(1).expect("id")), Some(vec![line]), "and so does the root");
+        assert_eq!(project.drilling_ids_under(line), Some(vec![line]), "the line answers itself");
+        assert_eq!(project.drilling_ids_under(Id::new(9_999).expect("an unknown id")), None, "an unknown id has none");
+    }
 
     #[test]
     fn a_new_child_takes_the_first_name_no_sibling_carries() {
