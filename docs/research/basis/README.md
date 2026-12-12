@@ -14,7 +14,8 @@ file's bytes and sha256). A script here takes any sample as an argument.
 
 | File | What it is |
 |---|---|
-| `DOCUMENT_TYPES.ru.md` | the document types and extensions the program lists, and what they change in the work order |
+| `DOCUMENT_TYPES.ru.md` | the document types and extensions the program lists, and which of them an import reads |
+| `UNITS.ru.md` | millimetres, four decimal places and the movable origin: the two numbers finer than our units, and why the frame is state |
 | `../fr3d/` | the `.fr3d` research done under H2: the reader script, the sample's tree and summary |
 
 Two warnings for whoever reads them:

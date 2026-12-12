@@ -1,4 +1,4 @@
-# The Basis-Mebelshchik document types
+# The Basis-Mebelshchik files: types, units and the frame
 
 What the program itself says its documents are, and what a reader of them may rely on. The grammar
 of one of those documents — the hardware fragment `.fr3d` — is measured and written in
@@ -36,24 +36,59 @@ Three readings of that table decide the work order of I1:
 
 - **A fragment is not a scene.** `.fr3d` describes an object or a group with a base point — the
   anchor the fitting is placed by — so the file states where it goes as well as what it looks like.
-- **A library is a set of documents, not a file.** The thing a workshop downloads and imports is a
-  `.bln` group, so the reader has to name its layout before it can name a single document inside it.
+- **A hardware document carries its own mounting.** `.f3d` is a fitting plus the holes it is
+  installed through, which is the parametric layer a bare mesh loses.
 - **A project names an order and points at files.** It holds no geometry of its own; a reader that
   opens one has to resolve the paths it states, which is a different refusal from a missing mesh.
+
+### What an import reads, and what it does not
+
+The owner's decision of 2026-12-12 settles the scope: the import reads the **model**, the
+**hardware** and the **fragment**. A drawing and a 2D fragment are not part of an import — a
+workshop's drawings are ours to produce, and a `.frw` is a drawing object — and a document library
+is probably not needed either: a set arrives as the documents themselves, and the grouping a
+workshop wants is our catalogue package (ADR 0148), which already holds records, their models and
+their files. Whether a **project** file is in scope is still open: it carries no geometry, only the
+composition of an order and the paths to its products.
+
+## Units, precision and the frame
+
+The program measures lengths in millimetres by default and angles in degrees with fractions, and it
+presents at most four decimal places, a number the workshop's own settings can change. Its
+coordinate system is a right-handed Cartesian one, whose origin sits by default at the left, bottom,
+far corner of the model's bounding box; the **ЛСК** button moves that origin, and object coordinates
+are read from wherever the origin currently is.
+
+Two consequences for a reader, both of which have to be decided once rather than per file:
+
+- **The fourth decimal is finer than our unit.** One ten-thousandth of a millimetre is 0.1 µm and
+  one ten-thousandth of a degree is 0.1 millidegree, while `units::Length` and `units::Degrees` are
+  whole micrometres and whole millidegrees. A file value finer than that is either rounded under a
+  stated rule or refused — never dropped silently.
+- **The origin is state, not a constant.** Because the numbers count from a movable origin, a
+  reader has to know whether the file stores the shift; if it does not, an imported product has a
+  size and no place, and saying so is the honest outcome. The bounding-box corner is how the origin
+  is *drawn*, not how it is stored, so it cannot stand in for the shift.
 
 ## What a reader may rely on today
 
 Only the container, the field tree, the triangle meshes, the contour and the placements of one
-`.fr3d` sample, as recorded in `../fr3d-file.md`. The document-type list above is the program's
-statement, not a measurement: no sample of `.b3d`, `.f3d`, `.ldw`, `.frw`, `.bln` or a project file
-has been read yet.
+`.fr3d` sample, as recorded in `../fr3d-file.md`. Everything above the table — the types, the units,
+the four decimal places and the movable origin — is the program's statement, not a measurement: no
+sample of `.b3d` or `.f3d` has been read yet, and neither has a project file.
 
 ## What is not known
 
-- The extension of a project file: the program's own list of types does not name one.
-- How a `.bln` library indexes the documents it groups: a list of names, a tree, or one container.
+- The extension of a project file: the program's own list of types does not name one, so whether a
+  project is imported at all is a question for the owner.
+- Where the origin shift is stored, if at all: the reference says coordinates count from the current
+  origin and that the origin moves, so the file either keeps the shift or keeps numbers in a frame
+  nothing names.
+- Which axis is up. The reference says a right-handed Cartesian frame and nothing about the axes;
+  the one measured sample fits a Z-up reading, which is one file, not the program's statement.
 - Whether `f3d` states its holes in the container, the tree and the payload the `.fr3d` sample
   showed, or in a structure of its own.
 - Where a fragment's base point is stored: no separate field was found in the measured sample, and
   the root of its object tree is an object, not a point.
-- Whether a drawing `.ldw` belongs to an import at all, or to a drawing task of its own.
+- How a set of library documents is laid out on disk when a workshop downloads one, if a document
+  library is not read: which files a set holds and what orders them.
