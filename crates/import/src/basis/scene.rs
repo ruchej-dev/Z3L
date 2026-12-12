@@ -12,22 +12,28 @@
 //!   writes;
 //! - **a `3001` is one body per part of the component it names**, placed where the instance stands,
 //!   each part carrying its own material;
-//! - **a `10000` is a body too**, because its blob is the same multi-material mesh a component's is.
+//! - **a `10000` is a body too**, because its blob is the same multi-material mesh a component's is;
+//! - **a drilling is a line and never a body.** A component's `Hole` is a point, an axis, a diameter
+//!   and a depth in the component's own frame, and the instance that places the component places the
+//!   line; a `3000` states the same numbers through its own `Trans`, and a `1004` that subtracts one
+//!   keeps its other operand and drops the step. Two records that name the same point, axis,
+//!   diameter and depth are one line (the owner's ruling of 2026-12-12, I4).
 //!
 //! What this build cannot reproduce is counted and named, never used to refuse the file: the owner's
 //! ruling of 2026-12-13 makes the content the rule (`plan/notes/I2.md`). A constructive body is I5's
-//! work, a drill cylinder I4's, a cut I6's; a bent panel and a panel with no board are named because
-//! no later task will invent them, and neither is flattened into a shape it is not.
+//! work, a cut I6's; a hole's pattern is counted because the file names no plane for it; a bent panel
+//! and a panel with no board are named because no later task will invent them, and neither is
+//! flattened into a shape it is not.
 //!
 //! The file's stated type (`FileType`) is never consulted: the same program writes scenes, hardware
 //! documents and fragments in one container, and the import follows what a document holds.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use std::f64::consts::FRAC_1_SQRT_2;
 
 use geom::{DQuat, DVec3};
-use model::{PanelNominalSize, PanelOutline, Placement};
+use model::{Bore, BoreDepth, DrillingSpec, PanelNominalSize, PanelOutline, Placement};
 use units::Length;
 
 use crate::basis::contour::{self, Record};
@@ -40,6 +46,14 @@ const K_CONTAINERS: &[i32] = &[1005, 4001, 4004, 10001];
 const K_PANEL: i32 = 4002;
 const K_INSTANCE: i32 = 3001;
 const K_MESH_BODY: i32 = 10000;
+/// A boolean step. It is read only where its operands make it a drilling: a `1004` that subtracts a
+/// drill cylinder keeps its other operand and drops the step (I4).
+const K_BOOLEAN: i32 = 1004;
+/// A drill cylinder: a drilling stated as a body, whose own fields are zero and whose placement is
+/// its `Trans` (measured: 25 of them, every one a root, point `(0, 0, 0)` and axis `+Z`).
+const K_DRILL_BODY: i32 = 3000;
+/// How close two axes must be, in the units of the dedupe key, to be the same line.
+const AXIS_RESOLUTION: f64 = 1.0e4;
 
 /// The words a skipped kind is reported by, in the importer's own language.
 ///
@@ -47,11 +61,14 @@ const K_MESH_BODY: i32 = 10000;
 /// makes the report readable without the domain file open beside it.
 const KINDS: &[(i32, &str)] = &[
     (1001, "dimension frame"),
+    (1002, "layer"),
+    (1003, "object"),
     (1004, "boolean"),
     (2001, "sweep"),
     (2002, "revolution"),
     (2004, "extrusion"),
-    (3000, "drill body"),
+    (4003, "block"),
+    (4005, "semi-finished part"),
     (4006, "cutout"),
     (6000, "marker"),
     (8001, "line"),
@@ -96,6 +113,8 @@ impl Document {
         let mut builder = Builder {
             block: self.block(),
             components: HashMap::new(),
+            placed: HashSet::new(),
+            lines: HashSet::new(),
             nodes: Vec::new(),
             kinds: Vec::new(),
             refused: Vec::new(),
@@ -113,9 +132,10 @@ impl Document {
         }
         if let Some(model) = self.model() {
             for root in objects(model) {
-                builder.walk(root, None, 0)?;
+                builder.walk(root, None, Placement::IDENTITY, true, 0)?;
             }
         }
+        builder.unplaced_components();
         Ok(Plan::new(builder.nodes, builder.skipped, builder.kinds, builder.refused, None))
     }
 }
@@ -137,6 +157,10 @@ fn objects(node: &Node) -> Vec<&Node> {
 struct Builder<'a> {
     block: usize,
     components: HashMap<i32, &'a Node>,
+    /// The components some instance names, so the ones it does not are counted with their holes.
+    placed: HashSet<i32>,
+    /// The lines already planned, by the numbers that make two records one drilling.
+    lines: HashSet<LineKey>,
     nodes: Vec<Planned>,
     kinds: Vec<(String, usize)>,
     refused: Vec<String>,
@@ -145,7 +169,18 @@ struct Builder<'a> {
 
 impl<'a> Builder<'a> {
     /// Plans one object and, for a container, its children.
-    fn walk(&mut self, node: &'a Node, parent: Option<usize>, depth: usize) -> Result<(), ImportError> {
+    ///
+    /// `carried` is the placement of the ancestors that became no node of their own — a `1004` keeps
+    /// its own frame but is not created, so its operands stand in it — and `at_root` says whether
+    /// that frame is the file's own root, which is the one place its up axis becomes the document's.
+    fn walk(
+        &mut self,
+        node: &'a Node,
+        parent: Option<usize>,
+        carried: Placement,
+        at_root: bool,
+        depth: usize,
+    ) -> Result<(), ImportError> {
         if depth >= MAX_DEPTH {
             return Err(malformed(self.block, node.at(), format!("the model nests deeper than {MAX_DEPTH} levels")));
         }
@@ -157,13 +192,13 @@ impl<'a> Builder<'a> {
             ));
         }
         let kind = node.int("Type").unwrap_or_default();
-        let placement = self.placement(node)?;
+        let own = self.placement(node)?;
         // The file's up axis becomes the document's here and only here: a root's placement is the
         // world, and everything under it is stated in its parent's axes already.
-        let placement = match parent {
-            None => turn(placement),
-            Some(_) => placement,
-        };
+        let own = if at_root { turn(own) } else { own };
+        let placement = Placement::compose(carried, own).map_err(|error| {
+            malformed(self.block, node.at(), format!("a placement cannot be composed with the one it stands in: {error}"))
+        })?;
         let name = node.text("Name").map(|name| name.trim().to_owned()).filter(|name| !name.is_empty());
         if K_CONTAINERS.contains(&kind) {
             let index = self.push(Planned {
@@ -183,7 +218,7 @@ impl<'a> Builder<'a> {
                 ));
             }
             for child in children {
-                self.walk(child, Some(index), depth.saturating_add(1))?;
+                self.walk(child, Some(index), Placement::IDENTITY, false, depth.saturating_add(1))?;
             }
             return Ok(());
         }
@@ -203,6 +238,11 @@ impl<'a> Builder<'a> {
             }
             K_INSTANCE => self.instance(node, parent, placement, name),
             K_MESH_BODY => self.body(node, parent, placement, name, node.blob("TriData")),
+            K_DRILL_BODY => {
+                let numbers = Drilling::of(node);
+                self.line(node, parent, placement, name, numbers)
+            }
+            K_BOOLEAN => self.boolean(node, parent, placement, depth),
             other => {
                 self.count_kind(other);
                 Ok(())
@@ -399,7 +439,8 @@ impl<'a> Builder<'a> {
         out
     }
 
-    /// A `3001`: one body per part of the component the instance names.
+    /// A `3001`: one body per part of the component the instance names, and one line per hole it
+    /// states.
     fn instance(
         &mut self,
         node: &'a Node,
@@ -415,8 +456,186 @@ impl<'a> Builder<'a> {
             self.count("instance of a component the file does not carry");
             return Ok(());
         };
+        self.placed.insert(fast_id);
         let blob = component.blob("TriData");
-        self.body(node, parent, placement, name, blob)
+        self.body(node, parent, placement, name.clone(), blob)?;
+        self.holes(component, parent, placement, name)
+    }
+
+    /// The drilling lines a component states, placed where the instance that names it stands.
+    ///
+    /// A hole is a point and an axis in the component's own frame — measured: a component carries no
+    /// `Trans` of its own — so the instance's placement is the whole of the composition, and the
+    /// panel each line drills is derived by the document from the line itself (ADR 0272).
+    fn holes(
+        &mut self,
+        component: &'a Node,
+        parent: Option<usize>,
+        placement: Placement,
+        name: Option<String>,
+    ) -> Result<(), ImportError> {
+        let Some(group) = component.child("Holes") else { return Ok(()) };
+        let component_name = component
+            .text("Name")
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .map(str::to_owned)
+            .or(name);
+        for hole in group.children("Hole") {
+            let numbers = Drilling::of(hole);
+            self.pattern(hole);
+            self.line(hole, parent, placement, component_name.clone(), numbers)?;
+        }
+        Ok(())
+    }
+
+    /// The drill points and slots a hole's own contour states, counted and named.
+    ///
+    /// The circles of a pattern lie on a plane through the hole's point, normal to its axis, and the
+    /// file names no basis for that plane: measured on the only two patterns of the corpus, the
+    /// component's own XY puts every circle 24 mm off the hole's line and the flipped `y` puts them on
+    /// it, so neither reading is proved and a wrong one drills a shop's boards in the wrong place.
+    /// The points are therefore counted and named, and the hole's own line still lands (§4.9).
+    fn pattern(&mut self, hole: &Node) {
+        let Some(blob) = hole.blob("Contour") else { return };
+        let Ok(records) = contour::records(blob, self.block) else {
+            self.count("pattern this build cannot frame");
+            return;
+        };
+        let (rings, open) = contour::rings(&records);
+        for ring in &rings {
+            let circle = ring.len() == 1 && matches!(records.get(ring[0]), Some(Record::Circle { .. }));
+            if circle {
+                self.count("drill point of a pattern");
+            } else {
+                self.count("slot of a pattern");
+            }
+        }
+        for _ in 0..open {
+            self.count("pattern this build cannot frame");
+        }
+    }
+
+    /// One drilling line: its frame, its bore and the line's own length.
+    ///
+    /// A file's line is the file's own statement — a hardware document has no boards at all, and in a
+    /// scene the board a line drills may stand later in the file than the line — so the node it
+    /// becomes is not measured against the document here (I4).
+    fn line(
+        &mut self,
+        node: &'a Node,
+        parent: Option<usize>,
+        carried: Placement,
+        name: Option<String>,
+        numbers: Drilling,
+    ) -> Result<(), ImportError> {
+        let Drilling { point, axis, radius, depth, mode } = numbers;
+        let point = DVec3::from_array(point);
+        let axis = DVec3::from_array(axis);
+        if !point.is_finite() || !axis.is_finite() {
+            self.count("drilling stated by numbers that are not numbers");
+            self.refuse("a drilling that stands at no point", node);
+            return Ok(());
+        }
+        if axis.length() <= 1.0e-6 {
+            self.count("drilling with no axis");
+            self.refuse("a drilling with no axis", node);
+            return Ok(());
+        }
+        let Some(frame) = Placement::new(point, DQuat::from_rotation_arc(DVec3::Z, axis.normalize())).ok() else {
+            self.count("drilling whose axis is no direction");
+            self.refuse("a drilling whose axis is no direction", node);
+            return Ok(());
+        };
+        let placement = Placement::compose(carried, frame).map_err(|error| {
+            malformed(self.block, node.at(), format!("a drilling cannot stand where it says: {error}"))
+        })?;
+        // The diameter and the depth are the file's own numbers: a bore that is no bore is counted
+        // and named rather than turned into a hole of a size the file never stated.
+        let Some(diameter) = Length::from_millimetres_f64((radius * 2.0).abs()) else {
+            self.count("drilling this build cannot cut");
+            self.refuse("a drilling of no diameter", node);
+            return Ok(());
+        };
+        let Some(depth) = Length::from_millimetres_f64(depth.abs()) else {
+            self.count("drilling this build cannot cut");
+            self.refuse("a drilling of no depth", node);
+            return Ok(());
+        };
+        let bore = Bore::new(diameter, BoreDepth::Blind(depth));
+        let Ok(bore) = bore else {
+            self.count("drilling this build cannot cut");
+            let reason = bore.err().map(|error| error.to_string()).unwrap_or_default();
+            self.refused.push(format!("a drilling this build cannot cut: {reason}"));
+            return Ok(());
+        };
+        let Ok(spec) = DrillingSpec::new(None, Some(bore), depth, true) else {
+            self.count("drilling this build cannot cut");
+            self.refused.push("a drilling whose line is no segment".to_owned());
+            return Ok(());
+        };
+        let key = LineKey::of(parent, placement, axis.normalize(), diameter, depth);
+        if !self.lines.insert(key) {
+            // Two records that name the same point, axis, diameter and depth are one line: a `.f3d`
+            // states a fitting's hole in the component and again as a drill body (I1).
+            self.count("drilling the file states twice");
+            return Ok(());
+        }
+        self.push(Planned {
+            offset: node.at(),
+            parent,
+            name,
+            class: None,
+            placement,
+            kind: PlannedKind::Drilling { spec, drill_mode: mode },
+        });
+        Ok(())
+    }
+
+    /// A `1004`: a boolean step, which this build reads only where it is a drilling.
+    ///
+    /// A difference whose operand is a drill cylinder keeps its other operands and drops the step —
+    /// the cylinder is a line, not a body — and the operands are read in the step's own frame, which
+    /// carries its placement without becoming a node (I4). Any other boolean is I5's work and is
+    /// counted under its kind.
+    fn boolean(
+        &mut self,
+        node: &'a Node,
+        parent: Option<usize>,
+        placement: Placement,
+        depth: usize,
+    ) -> Result<(), ImportError> {
+        let operands = objects(node);
+        let drills = operands.iter().filter(|operand| operand.int("Type") == Some(K_DRILL_BODY)).count();
+        if drills == 0 {
+            self.count_kind(K_BOOLEAN);
+            return Ok(());
+        }
+        for operand in operands {
+            self.walk(operand, parent, placement, false, depth.saturating_add(1))?;
+        }
+        Ok(())
+    }
+
+    /// The holes of the components no instance places, counted rather than landed in the air.
+    ///
+    /// A component's holes are stated in its own frame, and nothing puts that frame in the world: in
+    /// a hardware document the body is the constructive tree, which I5 imports, and a scene may hold
+    /// spare parts. A line imported from it would stand at the document's own origin with nothing to
+    /// drill (measured: 472 of 1 832 holes).
+    fn unplaced_components(&mut self) {
+        let mut ids: Vec<i32> = self.components.keys().copied().collect();
+        ids.sort_unstable();
+        for id in ids {
+            if self.placed.contains(&id) {
+                continue;
+            }
+            let Some(component) = self.components.get(&id).copied() else { continue };
+            let Some(group) = component.child("Holes") else { continue };
+            for _ in group.children("Hole") {
+                self.count("drill of a component the model does not place");
+            }
+        }
     }
 
     /// A node whose `TriData` becomes one body per part, placed where the node stands.
@@ -480,6 +699,65 @@ struct RingShape {
     bounds: [f64; 4],
     area: f64,
     shift: [f64; 2],
+}
+
+/// One drilling as the file states it: an origin, an axis, a tool radius and a depth.
+///
+/// Both records that state a drilling write the same fields, so one reading serves them: a
+/// component's `Hole` carries them directly, and a `3000` writes its origin in `X`/`Y`/`Z` and its
+/// axis beside them. Measured: a `3000`'s own point is `(0, 0, 0)` and its axis `(0, 0, 1)` in all 25
+/// of the corpus, with the placement in its own `Trans`, so the frame the walk composes is the one
+/// that carries it.
+#[derive(Clone, Copy, Debug)]
+struct Drilling {
+    point: [f64; 3],
+    axis: [f64; 3],
+    radius: f64,
+    depth: f64,
+    mode: Option<i64>,
+}
+
+impl Drilling {
+    /// The numbers a node states, in its own frame.
+    fn of(node: &Node) -> Self {
+        let value = |name: &str| node.number(name).unwrap_or_default();
+        Self {
+            point: [value("X"), value("Y"), value("Z")],
+            axis: [value("DirX"), value("DirY"), value("DirZ")],
+            radius: value("Radius").abs(),
+            depth: value("Depth").abs(),
+            mode: node.int("DrillMode").map(i64::from),
+        }
+    }
+}
+
+/// The numbers that make two drilling records one line.
+///
+/// Rounded to the document's own resolutions — a micrometre of point, diameter and depth, a tenth of
+/// a thousandth of an axis — because the program writes one hole twice, and not by one expression.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct LineKey {
+    parent: Option<usize>,
+    point: [i64; 3],
+    axis: [i64; 3],
+    diameter: i64,
+    depth: i64,
+}
+
+impl LineKey {
+    /// The key of one line, from the frame it was placed at and the numbers it states.
+    fn of(parent: Option<usize>, placement: Placement, axis: DVec3, diameter: Length, depth: Length) -> Self {
+        let at = placement.translation();
+        let micrometres = |value: f64| (value * 1000.0).round() as i64;
+        let direction = |value: f64| (value * AXIS_RESOLUTION).round() as i64;
+        Self {
+            parent,
+            point: [micrometres(at.x), micrometres(at.y), micrometres(at.z)],
+            axis: [direction(axis.x), direction(axis.y), direction(axis.z)],
+            diameter: diameter.micrometres(),
+            depth: depth.micrometres(),
+        }
+    }
 }
 
 /// One placement carried from the file's frame into the document's.
@@ -556,6 +834,15 @@ mod tests {
         "Thumbnail",
         "FileType",
         "Article",
+        "Holes",
+        "Hole",
+        "DirX",
+        "DirY",
+        "DirZ",
+        "Radius",
+        "Depth",
+        "DrillMode",
+        "CSGType",
     ];
 
     /// The id of a name in the fixtures' dictionary.
@@ -608,6 +895,70 @@ mod tests {
     /// A `FurnList` component of `fast_id`, carrying `blob` as its mesh.
     fn component(fast_id: i32, name: &str, mesh: Vec<u8>) -> Vec<u8> {
         object(at("Obj"), &[fixtures::int(at("FastID"), fast_id), text(at("Name"), name), blob(at("TriData"), &mesh)])
+    }
+
+    /// One `Hole` of a component: its point, its axis, its tool radius, its depth and `extra`.
+    fn hole(point: [f64; 3], axis: [f64; 3], radius: f64, depth: f64, extra: &[Vec<u8>]) -> Vec<u8> {
+        let mut fields = vec![
+            real(at("X"), point[0]),
+            real(at("Y"), point[1]),
+            real(at("Z"), point[2]),
+            real(at("DirX"), axis[0]),
+            real(at("DirY"), axis[1]),
+            real(at("DirZ"), axis[2]),
+            real(at("Radius"), radius),
+            real(at("Depth"), depth),
+        ];
+        fields.extend_from_slice(extra);
+        object(at("Hole"), &fields)
+    }
+
+    /// A `FurnList` component of `fast_id` with `holes` and no mesh of its own.
+    fn fitting(fast_id: i32, name: &str, holes: &[Vec<u8>]) -> Vec<u8> {
+        object(
+            at("Obj"),
+            &[
+                fixtures::int(at("FastID"), fast_id),
+                text(at("Name"), name),
+                object(at("Holes"), holes),
+            ],
+        )
+    }
+
+    /// A `3000` drill body at `placed`, its own point at zero and its axis `+Z`.
+    fn drill_body(name: &str, placed: [f64; 7], radius: f64, depth: f64) -> Vec<u8> {
+        node(
+            3000,
+            name,
+            Some(placed),
+            &[
+                real(at("DirX"), 0.0),
+                real(at("DirY"), 0.0),
+                real(at("DirZ"), 1.0),
+                real(at("Radius"), radius),
+                real(at("Depth"), depth),
+            ],
+        )
+    }
+
+    /// The drilling lines a plan holds.
+    fn lines(plan: &Plan) -> Vec<&Planned> {
+        plan.nodes().iter().filter(|node| matches!(node.kind, PlannedKind::Drilling { .. })).collect()
+    }
+
+    /// The kinds a plan counted, as name and count.
+    fn kinds(plan: &Plan) -> Vec<(&str, usize)> {
+        plan.kinds().iter().map(|(name, count)| (name.as_str(), *count)).collect()
+    }
+
+    /// One whole millimetre as a document length.
+    fn mm(value: i64) -> Length {
+        Length::from_millimetres(value).expect("a whole number of millimetres")
+    }
+
+    /// Whether a point or a direction is within a micrometre of the one a test expects.
+    fn near(left: DVec3, right: (f64, f64, f64)) -> bool {
+        (left.x - right.0).abs() < 1.0e-3 && (left.y - right.1).abs() < 1.0e-3 && (left.z - right.2).abs() < 1.0e-3
     }
 
     /// A document of `file_type` whose model holds `roots` and whose component list holds
@@ -802,13 +1153,127 @@ mod tests {
     #[test]
     fn a_kind_this_build_does_not_make_an_object_of_is_counted_under_its_own_words() {
         let frame = node(1001, "Линия стыка", None, &[]);
-        let drill = node(3000, "Сверло", None, &[]);
+        let revolution = node(2002, "Вращение", None, &[]);
         let text = node(9000, "Размер", None, &[]);
-        let document = document(1, &[frame.clone(), drill, text, frame], &[]);
+        let document = document(1, &[frame.clone(), revolution, text, frame], &[]);
         let plan = document.plan().expect("the document plans");
         assert!(plan.nodes().is_empty());
         let kinds: Vec<(&str, usize)> = plan.kinds().iter().map(|(name, count)| (name.as_str(), *count)).collect();
-        assert_eq!(kinds, [("1001 dimension frame", 2), ("3000 drill body", 1), ("9000 annotation", 1)]);
+        assert_eq!(kinds, [("1001 dimension frame", 2), ("2002 revolution", 1), ("9000 annotation", 1)]);
+    }
+
+    #[test]
+    fn the_holes_of_a_component_land_as_lines_where_its_instance_stands() {
+        // The owner's own cabinet states its confirmat's pair this way: two holes in a component that
+        // has no mesh at all, at the component's own frame, and the instance puts them in the scene.
+        let pair = [
+            hole([0.0, 0.0, 0.0], [1.0, 0.0, 0.0], 3.5, 18.0, &[]),
+            hole([18.0, 0.0, 0.0], [1.0, 0.0, 0.0], 2.5, 34.0, &[]),
+        ];
+        let fitting = fitting(7, "Евровинт 6х50", &pair);
+        let block = container("Блок", None, &[instance("Евровинт 6х50", 7, [1.0, 2.0, 3.0, 0.0, 0.0, 0.0, 1.0])]);
+        let plan = document(1, &[block], &[fitting]).plan().expect("the document plans");
+        let lines = lines(&plan);
+        assert_eq!(lines.len(), 2, "one line per hole the component states");
+        assert!(near(lines[0].placement.translation(), (1.0, 2.0, 3.0)), "the instance places the line");
+        assert!(near(lines[0].placement.transform_vector(DVec3::Z), (1.0, 0.0, 0.0)), "+Z is the file's axis");
+        assert!(near(lines[1].placement.translation(), (19.0, 2.0, 3.0)), "the second point is its own");
+        let PlannedKind::Drilling { spec, drill_mode } = &lines[0].kind else { panic!("a line") };
+        assert_eq!(drill_mode, &None, "the fixture states no `DrillMode`");
+        let far = spec.far.expect("the hole is the main bore");
+        assert_eq!(far.diameter(), mm(7), "a 3.5 mm radius is a 7 mm bore");
+        assert_eq!(far.depth(), model::BoreDepth::Blind(mm(18)));
+        assert_eq!(spec.near, None, "the file does not say which side of the point is behind it");
+        assert_eq!(lines[0].name.as_deref(), Some("Евровинт 6х50"), "the line keeps the component's name");
+    }
+
+    #[test]
+    fn a_drill_body_is_a_line_and_never_a_mesh_object() {
+        let body = drill_body("Отверстие", [10.0, 20.0, 30.0, 0.0, 0.0, 0.0, 1.0], 7.5, 13.5);
+        let plan = document(1, &[body], &[]).plan().expect("the document plans");
+        assert_eq!(plan.nodes().len(), 1, "the cylinder is one node and it is not a body");
+        let PlannedKind::Drilling { spec, drill_mode } = &plan.nodes()[0].kind else { panic!("a line") };
+        assert_eq!(drill_mode, &None);
+        assert_eq!(spec.far.map(model::Bore::diameter), Some(mm(15)));
+        // The body is a root, so the file's frame is turned once here and only here: the point
+        // (10, 20, 30) becomes (-10, 30, 20) and the local `+Z` becomes `+Y` (ADR 0283).
+        assert!(near(plan.nodes()[0].placement.translation(), (-10.0, 30.0, 20.0)));
+        assert!(near(plan.nodes()[0].placement.transform_vector(DVec3::Z), (0.0, 1.0, 0.0)));
+    }
+
+    #[test]
+    fn a_difference_over_a_drill_body_keeps_its_operand_and_drops_the_step() {
+        let part = tridata(&[MeshPart("сталь", [[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [0.0, 10.0, 0.0]])]);
+        let body = node(10000, "Тело", None, &[blob(at("TriData"), &part)]);
+        let drill = drill_body("Отверстие", [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0], 4.0, 18.0);
+        let boolean = node(
+            1004,
+            "Вычитание",
+            Some([5.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0]),
+            &[object(at("Objs"), &[body, drill])],
+        );
+        let plan = document(1, &[boolean], &[]).plan().expect("the document plans");
+        assert_eq!(plan.nodes().len(), 2, "the body and the line, and no boolean node");
+        assert!(matches!(plan.nodes()[0].kind, PlannedKind::Body { .. }));
+        assert!(matches!(plan.nodes()[1].kind, PlannedKind::Drilling { .. }));
+        assert!(kinds(&plan).is_empty(), "the step is read, so no kind is left over: {:?}", kinds(&plan));
+        // The step's own frame reaches its operands without a node of its own.
+        assert!(near(plan.nodes()[0].placement.translation(), (-5.0, 0.0, 0.0)));
+        assert!(near(plan.nodes()[1].placement.translation(), (-5.0, 0.0, 0.0)));
+    }
+
+    #[test]
+    fn a_pattern_is_counted_and_named_rather_than_drilled_in_a_guessed_plane() {
+        // The file writes a pattern's circles as `(x, y, r)` on a plane through the hole's point and
+        // normal to its axis, and names no basis for that plane: the two patterns of the corpus do not
+        // agree on which axes they are written along (§4.9). The hole's own line still lands.
+        let pattern = contour(
+            &[
+                ContourRecord::Circle([0.0, 12.0], 3.25),
+                ContourRecord::Circle([9.0, 12.0], 3.25),
+                ContourRecord::Line([0.0, 0.0], [0.0, 3.0]),
+                ContourRecord::Line([0.0, 3.0], [10.0, 3.0]),
+                ContourRecord::Line([10.0, 3.0], [0.0, 0.0]),
+            ],
+            false,
+        );
+        let one = hole([0.0, 0.0, 0.0], [0.0, 0.0, 1.0], 3.25, 2.5, &[blob(at("Contour"), &pattern)]);
+        let fitting = fitting(7, "Направляющая", &[one]);
+        let block = container("Блок", None, &[instance("Направляющая", 7, [0.0; 7])]);
+        let plan = document(1, &[block], &[fitting]).plan().expect("the document plans");
+        assert_eq!(lines(&plan).len(), 1, "the hole's own line lands");
+        assert_eq!(
+            kinds(&plan),
+            [("body with no mesh", 1), ("drill point of a pattern", 2), ("slot of a pattern", 1)]
+        );
+    }
+
+    #[test]
+    fn two_records_of_one_hole_are_one_line() {
+        let same = || hole([4.0, 5.0, 6.0], [0.0, 1.0, 0.0], 2.5, 13.0, &[]);
+        let fitting = fitting(7, "Полкодержатель", &[same(), same()]);
+        let block = container("Блок", None, &[instance("Полкодержатель", 7, [0.0; 7])]);
+        let plan = document(1, &[block], &[fitting]).plan().expect("the document plans");
+        assert_eq!(lines(&plan).len(), 1, "one hole is one line");
+        assert_eq!(kinds(&plan), [("body with no mesh", 1), ("drilling the file states twice", 1)]);
+    }
+
+    #[test]
+    fn a_hole_of_a_component_the_model_does_not_place_is_counted() {
+        let fitting = fitting(7, "Полкодержатель", &[hole([0.0, 0.0, 0.0], [0.0, 0.0, 1.0], 2.5, 13.0, &[])]);
+        let plan = document(1, &[container("Блок", None, &[])], &[fitting]).plan().expect("the document plans");
+        assert_eq!(plan.nodes().len(), 1, "only the block is made");
+        assert!(lines(&plan).is_empty());
+        assert_eq!(kinds(&plan), [("drill of a component the model does not place", 1)]);
+    }
+
+    #[test]
+    fn a_drilling_with_no_axis_is_named_and_never_drilled() {
+        let no_axis = node(3000, "Сверло", None, &[real(at("Radius"), 4.0), real(at("Depth"), 18.0)]);
+        let plan = document(1, &[no_axis], &[]).plan().expect("the document plans");
+        assert!(plan.nodes().is_empty());
+        assert_eq!(kinds(&plan), [("drilling with no axis", 1)]);
+        assert_eq!(plan.refused(), ["a drilling with no axis `Сверло`"]);
     }
 
     #[test]

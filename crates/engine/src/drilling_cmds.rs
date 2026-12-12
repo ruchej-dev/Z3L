@@ -61,10 +61,25 @@ pub struct DrillingCreate {
     /// a caller that authors the line first and the machining later says so here.
     #[serde(default = "drilled_by_default")]
     pub drilled: bool,
+    /// Whether the line is measured against the document before it is stored.
+    ///
+    /// A line drawn by hand is measured: an axis that crosses no panel, and a blind bore deeper than
+    /// the material it enters, are refusals because the person clicked a place and got it wrong. A
+    /// line read from another program's file is that file's own statement — it may stand in a
+    /// hardware document that holds no board at all, and the board it drills may stand later in the
+    /// file than the line — so an importer says that it is not measured and the document derives
+    /// whatever the line actually crosses (I4).
+    #[serde(default = "measured_by_default")]
+    pub measure: bool,
 }
 
 /// A line a caller authors without saying otherwise drills.
 fn drilled_by_default() -> bool {
+    true
+}
+
+/// A line a caller authors without saying otherwise is measured.
+fn measured_by_default() -> bool {
     true
 }
 
@@ -95,8 +110,9 @@ fn drilling_create_run(project: &mut Project, deps: &Deps<'_>, params: &Value) -
         });
     }
     // A line whose machining is off is not measured: it is a segment the maker keeps, and it may well
-    // point at nothing until the piece is settled.
-    if params.drilled {
+    // point at nothing until the piece is settled. A line a file states is not measured either: the
+    // file is the authority for its own numbers (I4).
+    if params.drilled && params.measure {
         measure(project, deps, &params.name, params.placement, params.near, params.far, DRILLING_CREATE_ID)?;
     }
     let spec = DrillingSpec::new(params.near, params.far, params.length, params.drilled)
@@ -584,6 +600,7 @@ mod tests {
             far,
             length: millimetres(30),
             drilled: true,
+            measure: true,
         })
         .expect("params serialize")
     }

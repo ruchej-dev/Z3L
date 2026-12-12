@@ -12,7 +12,7 @@
 //! file names — and it counts what this build does not create, under the words the report prints. The
 //! shell is what turns a name into a catalogue record, because the catalogue is the shell's.
 
-use model::{ClassCode, Contour, Envelope, Mesh, PanelNominalSize, PanelOutline, Placement};
+use model::{ClassCode, Contour, DrillingSpec, Envelope, Mesh, PanelNominalSize, PanelOutline, Placement};
 use units::Length;
 
 use crate::k3::Band;
@@ -243,5 +243,21 @@ pub enum PlannedKind {
         from: [f64; 3],
         /// The second end.
         to: [f64; 3],
+    },
+    /// A drilling line: the point, the axis and the bores a file states, and nothing else.
+    ///
+    /// A hole in a file is a ray, not a body (I4, the owner's ruling of 2026-12-12): the point and
+    /// the axis are a frame, and the diameter and the depth are the bore the panels derive their own
+    /// hole from. The frame is the planned node's [`Planned::placement`], so the line stands where the
+    /// file draws it and its local `+Z` is the axis.
+    Drilling {
+        /// The bores, the line's own length and whether the machining is applied.
+        spec: DrillingSpec,
+        /// The program's own `DrillMode` as the file states it, when it states one.
+        ///
+        /// It is kept as a property of the node and never interpreted: I1 could not prove what `1`
+        /// and `2` mean (mode 1 holds 16 and 18 mm depths, mode 2 holds 1 mm), and a guess would
+        /// change what the shop drills.
+        drill_mode: Option<i64>,
     },
 }

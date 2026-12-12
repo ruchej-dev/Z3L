@@ -76,7 +76,7 @@ impl Editor {
         let placement = Self::placement_in(session, parent, placement)?;
         let name = Self::free_name(session, parent, Message::ToolDrill.text(lang));
         let params =
-            json(&DrillingCreate { parent, name, placement, near, far, length: draft.length(), drilled: true })?;
+            json(&DrillingCreate { parent, name, placement, near, far, length: draft.length(), drilled: true, measure: true })?;
         let outcome = dispatch(session, DRILLING_CREATE_ID, &params)?;
         let created = outcome.created_id();
         self.select_created(created);
