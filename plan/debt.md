@@ -8,7 +8,7 @@ editing, `[object]` constructive objects, `[panel]` panels and banding, `[scene]
 `[gizmo]` manipulation, `[types]` properties and furniture types, `[engine]` commands and history,
 `[perf]` frame and picking cost, `[assistant]`, `[ui]` panels, toolbars and icon artwork, `[design]`
 module size, layer arrows and duplicated knowledge, `[plan]` the plan tool and its format,
-`[vendor]`.
+`[import]` the Basis and K3 readers, `[vendor]`.
 
 - `[scene]` A scene's factory numbers are one number and a build's default: `overlay_lap` is
   fourteen millimetres in `DEFAULT_OVERLAY_LAP` (`crates/project/src/lib.rs`) and a file written
@@ -754,3 +754,18 @@ module size, layer arrows and duplicated knowledge, `[plan]` the plan tool and i
   machine one of them failed a `cargo xtask ci` run that every later run passed: a gate that fails at
   random is worse than a slow one. Wants the probes to count work — bodies built, vertices walked — or
   a budget derived from the machine, as P32 did for the two probes it removed (I3).
+
+- `[import]` A Basis document's `Edges` blobs are not read: 133 in the owner's corpus, and a
+  third-party viewer frames one as a `u32` record count followed by five kinds of record. Nothing of
+  this build needs them yet — a board's bands come from its own strip boxes — but a band's own
+  grammar would give a cap's exact trim where the box gives its extent (I4).
+
+- `[import]` A drilling pattern's plane basis is unproven: eight of 1 832 holes carry a `Contour`,
+  two of them 24 circles, and the file states the circle's `(x, y)` with no basis for the plane it
+  lies in. The two candidate readings disagree (`docs/domain/basis-file.md`), and a wrong one drills
+  24 holes in the wrong place, so a pattern is counted and named and only the hole's own line lands;
+  a maker who wants the 24 points of a slide imported has to name the basis (I4).
+
+- `[import]` The 472 holes of a `.f3d` document's components wait for I5: a hardware document's body
+  is its CSG tree, so a component's holes come with the component that owns them, and the import
+  counts them and names the file until that body exists (I4).

@@ -185,3 +185,10 @@ this file only when a task touches the question.
   label on the sliders cell? The default taken: no heading of its own, because «Шаг» above «Шаг смещения»
   repeats the rows (the defect U155 recorded for «Заливка»), and the cell keeps its name until the owner
   says otherwise.
+
+- A Basis `1004` step whose tool is a drill cylinder is a rule this build implements and no sample it
+  measured holds: the twelve `.b3d` scenes carry no `1004` at all, and none of the steps in the
+  documents subtracts a `3000`. The import reads the shape from `docs/domain/basis-file.md`, keeps the
+  step's other operand and drops the step, because a drill cylinder is a line and never a body.
+  Confirm that reading, or say what a difference over a cylinder should leave behind when a sample
+  finally arrives. Default: the rule stands as it is (I4).

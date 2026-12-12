@@ -23,14 +23,23 @@ already says what happened; history before this file is `git log --oneline`.
 ### Added
 
 - A Basis-Mebelshchik document now imports: `File ▸ Import ▸ Basis document…` takes a product
-  (`.b3d`), a hardware document (`.f3d`) or a fragment (`.fr3d`) and lands it in the open scene in one
-  undo entry — the file's blocks as containers, its panels with their own outlines, holes, thickness
-  and material, one body per part of every fitting it places with that part's material, and its bands
-  on the edges the file names. A board the file states with no sheet, or one it states bent, is named
-  in the log rather than made into something it is not, and what this build cannot draw yet — a
-  constructive body, a drilling, a cut — is counted by kind. The piece arrives standing and facing the
-  front view: the program is Y-up and the document is Z-up, so a scene is turned once at its root,
-  with the maker's left staying their left (I3, ADR 0283).
+  (`.b3d`), a hardware document (`.f3d`) or a fragment (`.fr3d`) and lands it in the open scene in
+  one undo entry — the file's blocks as containers, its panels with their own outlines, holes,
+  thickness and material, one body per part of every fitting it places with that part's material,
+  and its bands on the edges the file names. A board the file states with no sheet, or one it
+  states bent, is named in the log rather than made into something it is not, and what this build
+  cannot draw yet — a constructive body or a cut — is counted by kind. The piece arrives standing
+  and facing the front view: the program is Y-up and the document is Z-up, so a scene is turned
+  once at its root, with the maker's left staying their left (I3, ADR 0283).
+
+- A Basis document's drillings now arrive as drilling lines: a fitting's hole lands in the frame of
+  the instance that places it, with the file's own axis, diameter and depth, and the boards it
+  crosses get the hole when they stand beside it or arrive later in the same file. A drill
+  cylinder that only denotes a hole never becomes a body, a cut that subtracts one keeps its other
+  operand and drops the step, two records of one point, axis, diameter and depth are one line, and
+  a hole whose point, axis, diameter or depth is not a number a line can hold is named in the log
+  instead of refusing the file. A hole's own pattern of drill points is counted, never drilled,
+  because the file states no basis for the plane it lies in (I4).
 
 - A K3-Mebel 8.0 project now imports: its two-byte strings read as text, its geometry frames from the
   arrays each record states, and a wardrobe arrives as its product, its 35 boards with the element
