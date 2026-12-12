@@ -48,36 +48,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
 
-- `[ ]` **U158** the tree drops the Scene row and gathers a product's parts by role
-  Why: The owner, 2026-12-11: the tree's top row says *Scene* and holds everything, which tells
-   a maker nothing while there is only one root; what a maker looks for is the meaning of an
-   object — standing on the floor, hung on a wall, cut from linear stock, the rest — so the
-   tree should read by role and not by container. The roles are in the document already: a
-   product's class carries its `Mount` (floor or wall, ADR 0097) and a long part is a class
-   measured by length from linear stock (`20.01` worktop, `20.02` plinth, `20.04` wall panel,
-   `Supply::MadeFromLinear`).
-  Shape: The root row goes and the meaning groups take its place: **elements of the top**
-   (products whose class mounts on a wall), **elements of the bottom** (products that stand on
-   the floor), **long parts** (a class supplied from linear stock and measured by length — a
-   worktop, a wall panel), **the room** (the objects that belong to the room rather than to a
-   piece of furniture — walls, windows, doors, skirting — which has no class family of its own
-   yet, so the group waits for it) and **other** (objects, groups, cameras, lights and any
-   class this build does not carry). Each group is a row with a count that opens and closes as
-   the tree's containers already do, and a product's own parts stay inside the product; a group
-   with nothing in it draws no row, so the room appears the day the document holds a room
-   object (plan/questions.md). The grouping is **presentation only** (the owner, 2026-12-11):
-   the document keeps its flat tree and its commands, no revision moves when a group opens, and
-   nothing about it is an undo entry. Every role is read from the class traits the registry
-   already answers — `TraitSet::mount`, `Measure`/`Supply`, and later the room's own family —
-   never from a name match, so a title typed by a maker cannot move a part from one group to
-   another.
-  Done: The tree draws no Scene row; the top level is the four meaning groups with a count
-   each, a floor product under the bottom group and a wall one under the top, a worktop and a
-   wall panel under the long parts, and everything else under *Other*; opening and closing a
-   group writes no revision; a frame test builds a floor product, a wall product and a worktop
-   and asserts the three rows, their counts and that pressing a part inside a group still
-   selects it; the decision is recorded and cargo xtask ci is green.
-  `files: crates/ui/src/scene_tree.rs,crates/model/src/class.rs,app/src/frame_tests.rs,docs/decisions,crates/text/src/messages.rs`
 - `[ ]` **K27** an 8.0 kitchen's scene tree reads, and a panel's trailing block is decoded
   Why: The owner's 81_1.k3 (8.0.1093.25324, 28 395 796 B, a kitchen; in local/k3) still refuses
    at its scene tree after K26: its pool frames exactly as the wardrobe's does — 743 blocks,
@@ -898,6 +868,37 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/catalog/src/import.rs,crates/catalog/src/catalogue.rs,crates/catalog/src/overlay.rs,docs/research/fr3d`
 
 ## Done
+
+- `[x]` **U158** the tree drops the Scene row and gathers a product's parts by role
+  Why: The owner, 2026-12-11: the tree's top row says *Scene* and holds everything, which tells
+   a maker nothing while there is only one root; what a maker looks for is the meaning of an
+   object — standing on the floor, hung on a wall, cut from linear stock, the rest — so the
+   tree should read by role and not by container. The roles are in the document already: a
+   product's class carries its `Mount` (floor or wall, ADR 0097) and a long part is a class
+   measured by length from linear stock (`20.01` worktop, `20.02` plinth, `20.04` wall panel,
+   `Supply::MadeFromLinear`).
+  Shape: The root row goes and the meaning groups take its place: **elements of the top**
+   (products whose class mounts on a wall), **elements of the bottom** (products that stand on
+   the floor), **long parts** (a class supplied from linear stock and measured by length — a
+   worktop, a wall panel), **the room** (the objects that belong to the room rather than to a
+   piece of furniture — walls, windows, doors, skirting — which has no class family of its own
+   yet, so the group waits for it) and **other** (objects, groups, cameras, lights and any
+   class this build does not carry). Each group is a row with a count that opens and closes as
+   the tree's containers already do, and a product's own parts stay inside the product; a group
+   with nothing in it draws no row, so the room appears the day the document holds a room
+   object (plan/questions.md). The grouping is **presentation only** (the owner, 2026-12-11):
+   the document keeps its flat tree and its commands, no revision moves when a group opens, and
+   nothing about it is an undo entry. Every role is read from the class traits the registry
+   already answers — `TraitSet::mount`, `Measure`/`Supply`, and later the room's own family —
+   never from a name match, so a title typed by a maker cannot move a part from one group to
+   another.
+  Done: The tree draws no Scene row; the top level is the four meaning groups with a count
+   each, a floor product under the bottom group and a wall one under the top, a worktop and a
+   wall panel under the long parts, and everything else under *Other*; opening and closing a
+   group writes no revision; a frame test builds a floor product, a wall product and a worktop
+   and asserts the three rows, their counts and that pressing a part inside a group still
+   selects it; the decision is recorded and cargo xtask ci is green.
+  `files: crates/ui/src/scene_tree.rs,crates/model/src/class.rs,app/src/frame_tests.rs,docs/decisions,crates/text/src/messages.rs` — `ead68c6`
 
 - `[x]` **I4** a Basis drilling is imported as a line, and a drill cylinder never becomes a body
   Why: The owner's ruling of 2026-12-12: a drilling is imported as a drilling line, and a

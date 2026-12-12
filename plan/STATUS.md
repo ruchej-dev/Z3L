@@ -1,6 +1,6 @@
 # Status
 
-STATE: milestone=M7 phase=T task=U158 state=idle base=4a87574 updated=2026-12-12
+STATE: milestone=M7 phase=T task=K27 state=idle base=ead68c6 updated=2026-12-12
 STREAMS: agent=J catalog=O prototypes=Q render=Y,L import=I
 
 Read this file first; the two commands print the state and one task, `AGENTS.md` §1.1 orders a broken plan.
@@ -56,7 +56,7 @@ ADR 0285).
 
 ## Next
 
-U158 is next: the tree drops the Scene row and gathers a product's parts by role
+K27 is next: an 8.0 kitchen's scene tree reads, and a panel's trailing block is decoded
 
 ## Index
 
