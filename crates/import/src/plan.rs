@@ -12,7 +12,7 @@
 //! file names — and it counts what this build does not create, under the words the report prints. The
 //! shell is what turns a name into a catalogue record, because the catalogue is the shell's.
 
-use model::{ClassCode, Contour, DrillingSpec, Envelope, Mesh, PanelNominalSize, PanelOutline, Placement};
+use model::{BooleanOp, ClassCode, Contour, DrillingSpec, Envelope, Mesh, PanelNominalSize, PanelOutline, Placement};
 use units::Length;
 
 use crate::k3::Band;
@@ -260,4 +260,56 @@ pub enum PlannedKind {
         /// change what the shop drills.
         drill_mode: Option<i64>,
     },
+    /// A solid body the file states as a history: a profile swept by a height, then cut or joined.
+    ///
+    /// A `.f3d` states its fitting as a constructive tree — an extrusion per profile and a boolean
+    /// step per operation — so the node this becomes carries the whole history at once, with every
+    /// step's cutter frozen as the shape the file wrote (I5, ADR 0197).
+    Constructive {
+        /// The first shape: the profile and the height it is swept by.
+        profile: Swept,
+        /// The steps applied to it, in the order the file applies them.
+        steps: Vec<Step>,
+        /// The body's material as the file names it, when it names one.
+        material: Option<Material>,
+        /// Whether the file mirrors this body, so its vertices were reflected to keep the world.
+        mirrored: bool,
+    },
+}
+
+/// One profile swept by one height: the shape a file's extrusion states.
+///
+/// The rings are in the shape's own frame and are the file's own numbers: an outer ring, and the
+/// holes it leaves. A negative thickness is the other side of the plane, and the caller has already
+/// moved the frame so the solid stands where the file drew it, so `height` here is always positive.
+#[derive(Clone, Debug)]
+pub struct Swept {
+    /// The outer ring, as the file draws it.
+    pub path: Contour,
+    /// The holes the profile leaves, each a closed ring inside the outer one.
+    pub holes: Vec<Contour>,
+    /// The height the profile is swept by, along the shape's own `+Z`.
+    pub height: Length,
+}
+
+/// One step of a constructive body's history, as a file states it.
+#[derive(Clone, Debug)]
+pub struct Step {
+    /// The operation the step applies.
+    pub op: BooleanOp,
+    /// The cutter's name, as the file names it.
+    pub name: String,
+    /// The cutter's placement in the frame of the body it cuts.
+    pub placement: Placement,
+    /// The shape it cuts with.
+    pub shape: StepShape,
+}
+
+/// The shape one step cuts with: a profile the file sweeps, or a surface the reader baked.
+#[derive(Clone, Debug)]
+pub enum StepShape {
+    /// A swept profile the document stores as a feature.
+    Swept(Swept),
+    /// A baked surface: a revolution this document has no feature for, so it is triangles.
+    Mesh(Mesh),
 }

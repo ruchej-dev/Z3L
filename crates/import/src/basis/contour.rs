@@ -91,6 +91,23 @@ impl Record {
         }
     }
 
+    /// The same record travelled the other way round, which is how a chain is stitched when the file
+    /// stored it backwards.
+    ///
+    /// A basis file does not store a ring's records in either order: measured on the extrusion
+    /// profiles of the corpus, a record states the same edge with its ends the other way round, so a
+    /// reader that only matches a start to a start calls a closed profile open (I5). An arc keeps its
+    /// geometry and flips its direction, and a circle is its own ring and has no direction.
+    fn reversed(self) -> Self {
+        match self {
+            Self::Line { start, end } => Self::Line { start: end, end: start },
+            Self::Arc { center, start, end, counter_clockwise } => {
+                Self::Arc { center, start: end, end: start, counter_clockwise: !counter_clockwise }
+            }
+            Self::Circle { center, radius } => Self::Circle { center, radius },
+        }
+    }
+
     /// The record's own box, `[xmin, ymin, xmax, ymax]`, its arcs taken at their extremes.
     ///
     /// An arc's box is its two ends' and every quarter turn its sweep passes, which is exact and
@@ -256,12 +273,22 @@ pub(crate) fn rings(records: &[Record]) -> (Vec<Vec<usize>>, usize) {
                 closed.push(chain);
                 break;
             }
-            let next = records.iter().enumerate().position(|(index, record)| {
-                !used.get(index).copied().unwrap_or(true)
-                    && !matches!(record, Record::Circle { .. })
-                    && near(record.start(), end)
+            // A record joins the chain with either of its ends: the file states a ring's edge
+            // whichever way round its own exporter walked, and a reader that matched only a start to
+            // a start called every such profile open (I5).
+            let next = records.iter().enumerate().find_map(|(index, record)| {
+                if used.get(index).copied().unwrap_or(true) || matches!(record, Record::Circle { .. }) {
+                    return None;
+                }
+                if near(record.start(), end) {
+                    Some((index, record.end()))
+                } else if near(record.end(), end) {
+                    Some((index, record.start()))
+                } else {
+                    None
+                }
             });
-            let Some(index) = next else {
+            let Some((index, reached)) = next else {
                 open = open.saturating_add(1);
                 break;
             };
@@ -269,20 +296,41 @@ pub(crate) fn rings(records: &[Record]) -> (Vec<Vec<usize>>, usize) {
                 *slot = true;
             }
             chain.push(index);
-            if let Some(record) = records.get(index) {
-                end = record.end();
-            }
+            end = reached;
         }
     }
     (closed, open)
+}
+
+/// One ring's records in travel order, each turned round when the file stored it backwards.
+///
+/// The first record's own direction is chosen so that it meets the second, so the chain runs one way
+/// round the ring instead of jumping at its first joint; a ring of one record is that record.
+pub(crate) fn oriented(records: &[Record], ring: &[usize]) -> Vec<Record> {
+    let stored: Vec<Record> = ring.iter().filter_map(|index| records.get(*index).copied()).collect();
+    let Some(first) = stored.first().copied() else { return Vec::new() };
+    let start = match stored.get(1).copied() {
+        Some(second) if !near(first.end(), second.start()) && near(first.start(), second.end()) => first.reversed(),
+        _ => first,
+    };
+    let mut out: Vec<Record> = Vec::with_capacity(stored.len());
+    out.push(start);
+    for record in stored.into_iter().skip(1) {
+        let previous = out.last().map(|record| record.end());
+        let chosen = match previous {
+            Some(end) if !near(end, record.start()) && near(end, record.end()) => record.reversed(),
+            _ => record,
+        };
+        out.push(chosen);
+    }
+    out
 }
 
 /// The box a ring occupies, `[xmin, ymin, xmax, ymax]`, or `None` when it is empty.
 pub(crate) fn ring_bounds(records: &[Record], ring: &[usize]) -> Option<[f64; 4]> {
     let mut out = [f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY];
     let mut any = false;
-    for index in ring {
-        let Some(record) = records.get(*index) else { continue };
+    for record in oriented(records, ring) {
         let box_ = record.bounds();
         out[0] = out[0].min(box_[0]);
         out[1] = out[1].min(box_[1]);
@@ -300,19 +348,18 @@ pub(crate) fn ring_bounds(records: &[Record], ring: &[usize]) -> Option<[f64; 4]
 /// an outline and a hole.
 pub(crate) fn ring_area(records: &[Record], ring: &[usize]) -> f64 {
     let mut points = Vec::new();
-    for index in ring {
-        let Some(record) = records.get(*index) else { continue };
+    for record in oriented(records, ring) {
         match record {
             Record::Circle { center: _, radius } => {
                 return std::f64::consts::PI * radius * radius;
             }
             Record::Line { start, end } => {
-                points.push(*start);
-                points.push(*end);
+                points.push(start);
+                points.push(end);
             }
             Record::Arc { center, start, end, counter_clockwise } => {
-                let (from, sweep) = sweep_of(*center, *start, *end, *counter_clockwise);
-                let radius = distance(*center, *start);
+                let (from, sweep) = sweep_of(center, start, end, counter_clockwise);
+                let radius = distance(center, start);
                 let steps = 8usize;
                 for step in 0..=steps {
                     let angle = from + sweep * (step as f64) / (steps as f64);
@@ -341,9 +388,8 @@ pub(crate) fn ring_contour(
 ) -> Result<Contour, ImportError> {
     let mut segments = Vec::with_capacity(ring.len());
     let mut previous: Option<[Length; 2]> = None;
-    for index in ring {
-        let Some(record) = records.get(*index) else { continue };
-        let segment = match *record {
+    for record in oriented(records, ring) {
+        let segment = match record {
             Record::Line { start, end } => {
                 let start = previous.unwrap_or(micrometres(start, shift, block)?);
                 let end = micrometres(end, shift, block)?;

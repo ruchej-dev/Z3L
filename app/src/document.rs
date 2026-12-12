@@ -1131,6 +1131,10 @@ impl Document {
             let Some(node) = run.plan.nodes().get(index) else { break };
             let parent = node.parent.and_then(|parent| run.ids.get(parent).copied().flatten()).unwrap_or(root);
             let name = node.name.clone().unwrap_or_else(|| match node.kind {
+                // A file that states a body but no name for it is named by the file: a `.f3d` calls
+                // its solid «Вычитание тел1», which is the operation that built it and not a part
+                // (I5), and a root's own frame is the product's.
+                _ if node.parent.is_none() => fallback.clone(),
                 import::plan::PlannedKind::Product { .. } => fallback.clone(),
                 import::plan::PlannedKind::Component => format!("Group {}", index.saturating_add(1)),
                 _ => format!("Part {}", index.saturating_add(1)),
@@ -1396,6 +1400,51 @@ impl Document {
                 let params = engine::ObjectPathCreate { parent, name, path: path_of_guide, placement };
                 let params = serde_json::to_value(params).map_err(|error| error.to_string())?;
                 self.session.dispatch_in(scope, engine::OBJECT_PATH_CREATE_ID, &params)
+            }
+            // A solid the file states as a history is one command: its profile, its holes and the
+            // steps it already froze, so a fitting arrives as the body the file drew rather than as
+            // a node per operation with a cutter spent on the way (I5).
+            PlannedKind::Constructive { profile, steps, material, .. } => {
+                let steps = steps
+                    .iter()
+                    .map(|step| engine::ConstructiveStep {
+                        op: step.op,
+                        tool: step.name.clone(),
+                        placement: step.placement,
+                        body: match &step.shape {
+                            import::plan::StepShape::Swept(swept) => engine::ConstructiveTool::Extrude {
+                                path: swept.path.clone(),
+                                holes: swept.holes.clone(),
+                                height: swept.height,
+                            },
+                            import::plan::StepShape::Mesh(mesh) => engine::ConstructiveTool::Mesh {
+                                positions: mesh.positions().to_vec(),
+                                faces: mesh.faces().to_vec(),
+                            },
+                        },
+                    })
+                    .collect();
+                let params = engine::ObjectConstructiveCreate {
+                    parent,
+                    name,
+                    placement: node.placement,
+                    path: profile.path.clone(),
+                    holes: profile.holes.clone(),
+                    height: profile.height,
+                    steps,
+                };
+                let params = serde_json::to_value(params).map_err(|error| error.to_string())?;
+                let outcome = self
+                    .session
+                    .dispatch_in(scope, engine::OBJECT_CONSTRUCTIVE_CREATE_ID, &params)
+                    .map_err(|error| error.to_string())?;
+                // The file's own words on the body's material, matched by name like a part's (I3).
+                if let Some(id) = outcome.created_id()
+                    && let Some(material) = material.as_ref()
+                {
+                    self.import_material(scope, id, material)?;
+                }
+                Ok(outcome)
             }
             // A panel is one command and the holes it carries are its own machining, in the same
             // scope: a click on a file is still one undo entry.
@@ -8371,6 +8420,54 @@ mod import_tests {
             before,
             "one undo takes the block, its board and its fitting back out"
         );
+    }
+
+    #[test]
+    fn a_basis_hardware_body_lands_as_one_solid_with_the_step_the_file_froze() {
+        // A `.f3d` states its fitting as a constructive tree — an extrusion per profile and a boolean
+        // step per operation — and the import makes one body of it: the profile, its holes, and the
+        // cutter the file already froze (I5). The fixture is `testkit::basis::hardware`.
+        let mut document = document();
+        let before = document.session.project().root().children().len();
+        document
+            .start_import_bytes(std::path::Path::new("Держатель.f3d"), testkit::basis::hardware())
+            .expect("the hardware document starts");
+        while document.import_running() {
+            document.import_step().expect("a batch of the document");
+        }
+        let project = document.session.project();
+        let children = project.root().children();
+        assert_eq!(children.len(), before + 1, "one tree is one object");
+        let node = children.last().and_then(model::Node::as_object).expect("the body is the last object");
+        assert_eq!(node.name(), "Держатель", "a root body is named after the file it came from");
+        let body = node.geometry().as_constructive().expect("the file's tree is a constructive body");
+        assert_eq!(body.holes().len(), 0, "the fixture's profile has no hole");
+        let height = body.extrude_feature().map(model::Extrude::height).expect("its first feature is an extrusion");
+        assert_eq!(height, Length::from_millimetres_f64(testkit::basis::BODY_THICKNESS).expect("12 mm"));
+        let steps: Vec<&model::Feature> = body.features().iter().skip(1).collect();
+        assert_eq!(steps.len(), 1, "one boolean step, and no cutter node left behind");
+        let Some(model::Feature::Boolean(step)) = steps.first().copied() else { panic!("the step is a boolean") };
+        assert_eq!(step.op(), model::BooleanOp::Difference);
+        assert!(matches!(step.tool().body(), model::ToolBody::Constructive(_)), "the cutter is the profile");
+        let at = step.tool().placement().translation();
+        assert!(
+            (at.x - testkit::basis::BODY_TOOL_AT[0]).abs() < 1.0e-6
+                && (at.z - testkit::basis::BODY_TOOL_AT[2]).abs() < 1.0e-6,
+            "the cutter stands where the file puts it, in the body's own frame: {at:?}"
+        );
+        // The file's `+Z` is the document's `+Y` at a root, so the body stands at the file's own point
+        // turned once: no invented shift and no re-anchored origin.
+        let placed = node.placement().translation();
+        let [x, y, z] = testkit::basis::BODY_AT;
+        assert!(
+            (placed.x + x).abs() < 1.0e-6 && (placed.y - z).abs() < 1.0e-6 && (placed.z - y).abs() < 1.0e-6,
+            "the body stands where the file drew it: {placed:?}"
+        );
+
+        // One undo entry takes the whole document back out.
+        assert!(document.session.can_undo(), "the import is one step");
+        document.session.undo().expect("undo the import");
+        assert_eq!(document.session.project().root().children().len(), before);
     }
 
     /// An import costs its nodes, and the document it lands in is copied once for the whole file.

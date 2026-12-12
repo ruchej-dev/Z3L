@@ -360,6 +360,7 @@ static COMMANDS: &[CommandSpec] = &[
     object_cmds::OBJECT_BOOLEAN_REMOVE,
     object_cmds::OBJECT_COLLAPSE,
     object_cmds::OBJECT_MESH_CREATE,
+    object_cmds::OBJECT_CONSTRUCTIVE_CREATE,
     area_cmds::OBJECT_AREA_EXTRUDE,
     contour_cmds::CONTOUR_UNION,
     contour_cmds::CONTOUR_SUBTRACT,
@@ -847,7 +848,11 @@ mod tests {
         // node stores the reference rather than a copy (O14, ADR 0149).
         let insert = registry.get("catalogue.insert").expect("catalogue.insert is registered");
         assert_eq!(insert.label().text(Lang::En), "Insert from the catalogue");
-        assert_eq!(registry.specs().len(), 82);
+        // A file states a whole solid history — a profile, its holes and the steps already cut — and
+        // one command stores it as one body, the way the mesh beside it is stored (I5).
+        let solid = registry.get("object.constructive.create").expect("object.constructive.create is registered");
+        assert_eq!(solid.label().text(Lang::En), "Create solid body");
+        assert_eq!(registry.specs().len(), 83);
     }
 
     #[test]

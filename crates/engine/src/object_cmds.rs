@@ -959,11 +959,160 @@ fn object_mesh_create_run(
     Ok(CommandOutcome::created(id))
 }
 
+/// Stable id of the constructive-body creation command.
+pub const OBJECT_CONSTRUCTIVE_CREATE_ID: &str = "object.constructive.create";
+
+/// User-facing label of the constructive-body creation command.
+pub const OBJECT_CONSTRUCTIVE_CREATE_LABEL: Message = Message::CmdCreateConstructive;
+
+/// Parameters for `object.constructive.create`.
+///
+/// A reader of another program's file states a whole solid history at once — a profile, its holes and
+/// the steps cut from it — and every step already names the shape it cut with as a value. So the
+/// command takes that history as it stands, the way `object.mesh.create` takes a mesh: no node is
+/// created for a cutter and none is spent, because there is no cutter node to name (I5, ADR 0197).
+///
+/// The profile and every step's shape are in the frame of the object the command creates; the
+/// placement is the object's own, exactly as it is for a mesh or a primitive whose local zero is its
+/// own origin ([ADR 0082]).
+///
+/// [ADR 0082]: ../docs/decisions/0082-the-local-zero-is-the-creation-anchor.md
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ObjectConstructiveCreate {
+    /// Id of the container that receives the new object.
+    pub parent: Id,
+    /// User-visible name; it must contain a non-whitespace character.
+    pub name: String,
+    /// Placement relative to the parent container.
+    pub placement: Placement,
+    /// The outer ring of the profile, in the object's own frame.
+    pub path: Contour,
+    /// The holes the profile leaves, each a closed ring inside the outer one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub holes: Vec<Contour>,
+    /// Height the profile is swept by, along the object's `+Z`.
+    pub height: Length,
+    /// The steps the file states, applied to the body in this order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub steps: Vec<ConstructiveStep>,
+}
+
+/// One step of a constructive body's history, as a file states it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ConstructiveStep {
+    /// The operation the step applies to the body built so far.
+    pub op: BooleanOp,
+    /// The cutter's name, kept so a card can say what cut the body.
+    pub tool: String,
+    /// The shape's placement in the frame of the object the step belongs to.
+    pub placement: Placement,
+    /// The shape it cuts with.
+    pub body: ConstructiveTool,
+}
+
+/// The shape a step of an imported body cuts with.
+///
+/// The two kinds a file states are a profile swept by a height and a baked surface; both are what
+/// [`ToolBody`] already stores, so the step freezes exactly what the file wrote and nothing is
+/// derived twice.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ConstructiveTool {
+    /// A profile swept along `+Z` by its own height.
+    Extrude {
+        /// The outer ring of the profile, in its own frame.
+        path: Contour,
+        /// The holes the profile leaves.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        holes: Vec<Contour>,
+        /// Height the profile is swept by.
+        height: Length,
+    },
+    /// A baked surface: the vertices and polygons a reader derived.
+    Mesh {
+        /// The vertices, in the cutter's own frame.
+        positions: Vec<[Length; 3]>,
+        /// The polygons, as indices into `positions`.
+        faces: Vec<Vec<u32>>,
+    },
+}
+
+/// The `object.constructive.create` command.
+pub(crate) const OBJECT_CONSTRUCTIVE_CREATE: CommandSpec = CommandSpec::new::<ObjectConstructiveCreate>(
+    OBJECT_CONSTRUCTIVE_CREATE_ID,
+    OBJECT_CONSTRUCTIVE_CREATE_LABEL,
+    object_constructive_create_enabled,
+    object_constructive_create_run,
+);
+
+fn object_constructive_create_enabled(session: &Session, params: &Value) -> bool {
+    let Ok(params) = parse::<ObjectConstructiveCreate>(params, OBJECT_CONSTRUCTIVE_CREATE_ID) else {
+        return false;
+    };
+    !params.name.trim().is_empty()
+        && valid_extrusion_height(params.height)
+        && session.project().is_container(params.parent)
+        && constructive_body(&params).is_ok()
+}
+
+/// The body the parameters describe, validated exactly as the run validates it.
+///
+/// The pure half of the command, so `enabled` and `run` answer the same question: a step whose tool
+/// is not a body, a profile the extrusion cap cannot hold, or a height no document length can carry
+/// switches the cell off instead of failing a dispatch.
+fn constructive_body(params: &ObjectConstructiveCreate) -> Result<Constructive, CommandError> {
+    let invalid = |message: String| CommandError::InvalidParams { command: OBJECT_CONSTRUCTIVE_CREATE_ID, message };
+    let profile = |path: &Contour, holes: &[Contour], height: Length| {
+        if !valid_extrusion_height(height) {
+            return Err(invalid("a step's height must be positive and finite".to_owned()));
+        }
+        validate_extrusion_contour(path).map_err(|error| invalid(error.to_string()))?;
+        for hole in holes {
+            validate_extrusion_contour(hole).map_err(|error| invalid(error.to_string()))?;
+        }
+        Constructive::extrude_profile(path.clone().into(), holes.iter().cloned().map(Path::from).collect(), height)
+            .map_err(|error| invalid(error.to_string()))
+    };
+    let mut body = profile(&params.path, &params.holes, params.height)?;
+    for step in &params.steps {
+        let shape = match &step.body {
+            ConstructiveTool::Extrude { path, holes, height } => ToolBody::Constructive(profile(path, holes, *height)?),
+            ConstructiveTool::Mesh { positions, faces } => {
+                if positions.is_empty() || faces.is_empty() || !vertices_in_range(positions) {
+                    return Err(invalid("a baked cutter states no surface the document holds".to_owned()));
+                }
+                let mesh = Mesh::new(positions.clone(), faces.clone()).map_err(|error| invalid(error.to_string()))?;
+                ToolBody::Mesh(MeshAsset::new(mesh))
+            }
+        };
+        let tool =
+            BooleanTool::new(step.tool.clone(), shape, step.placement).map_err(|error| invalid(error.to_string()))?;
+        body.push_boolean(Boolean::new(step.op, tool)).map_err(|error| invalid(error.to_string()))?;
+    }
+    Ok(body)
+}
+
+fn object_constructive_create_run(
+    project: &mut Project,
+    _deps: &Deps<'_>,
+    params: &Value,
+) -> Result<CommandOutcome, CommandError> {
+    let params = parse::<ObjectConstructiveCreate>(params, OBJECT_CONSTRUCTIVE_CREATE_ID)?;
+    validate_name(&params.name, OBJECT_CONSTRUCTIVE_CREATE_ID)?;
+    let body = constructive_body(&params)?;
+    let id = project.add_object(params.parent, params.name, params.placement, Geometry::Constructive(body))?;
+    Ok(CommandOutcome::created(id))
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::expect_used)]
 
-    use model::{ContourSegment, Contours, DEFAULT_BANDS, DEFAULT_SEGMENTS, EulerAngles, PivotLocal, Revision};
+    use model::{
+        ContourSegment, Contours, DEFAULT_BANDS, DEFAULT_SEGMENTS, EulerAngles, Extrude, Feature, PivotLocal, Revision,
+    };
     use testkit::{cube_mesh, millimetres, open_path, sample_catalog, sample_project};
     use units::Degrees;
 
@@ -2148,6 +2297,77 @@ mod tests {
         assert_eq!(session.project().revision().get(), 1, "the sphere's own revision is the only one");
         assert!(session.project().object_path(sphere).is_err(), "a primitive object stores no drawing");
     }
+    /// A rectangle `width` by `height` millimetres at the origin, as the closed ring a profile is.
+    fn ring(width: i64, height: i64) -> Contour {
+        let corner = |x: i64, y: i64| [millimetres(x), millimetres(y)];
+        Contour::new(vec![
+            ContourSegment::line(corner(0, 0), corner(width, 0)).expect("a line"),
+            ContourSegment::line(corner(width, 0), corner(width, height)).expect("a line"),
+            ContourSegment::line(corner(width, height), corner(0, height)).expect("a line"),
+            ContourSegment::line(corner(0, height), corner(0, 0)).expect("a line"),
+        ])
+        .expect("a ring")
+    }
+
+    /// A body the way a reader of another program's file plans one: a profile with a hole, and a
+    /// difference whose cutter is a second profile.
+    fn constructive_params(session: &Session) -> Value {
+        serde_json::to_value(ObjectConstructiveCreate {
+            parent: session.project().root().id(),
+            name: "Bracket".to_owned(),
+            placement: Placement::IDENTITY,
+            path: ring(100, 60),
+            holes: vec![ring(10, 10)],
+            height: millimetres(12),
+            steps: vec![ConstructiveStep {
+                op: BooleanOp::Difference,
+                tool: "Profiler2".to_owned(),
+                placement: Placement::IDENTITY,
+                body: ConstructiveTool::Extrude { path: ring(20, 20), holes: Vec::new(), height: millimetres(12) },
+            }],
+        })
+        .expect("params serialize")
+    }
+
+    #[test]
+    fn a_body_read_from_a_file_is_one_object_with_its_hole_and_its_frozen_step() {
+        // I5: a file states a whole solid history — a profile, its holes and the steps already cut —
+        // and the command stores it as one body in one revision, with no cutter node on the way.
+        let mut session = Session::with_directory(sample_project(), sample_catalog());
+        let revision = session.project().revision();
+        let value = constructive_params(&session);
+        let id = session
+            .dispatch(OBJECT_CONSTRUCTIVE_CREATE_ID, &value)
+            .expect("the body is stored")
+            .created_id()
+            .expect("the command created an object");
+        assert_eq!(session.project().revision().get(), revision.get() + 1, "one command, one revision");
+        let object = session.project().object(id).expect("the object is in the document");
+        let body = object.geometry().as_constructive().expect("the payload is a constructive body");
+        assert_eq!(body.holes().len(), 1, "the profile keeps the hole the file states");
+        assert_eq!(body.extrude_feature().map(Extrude::height), Some(millimetres(12)), "its height is the file's");
+        let features: Vec<&Feature> = body.features().iter().skip(1).collect();
+        assert_eq!(features.len(), 1);
+        let Some(Feature::Boolean(step)) = features.first().copied() else { panic!("a boolean step") };
+        assert_eq!(step.op(), BooleanOp::Difference);
+        assert!(matches!(step.tool().body(), ToolBody::Constructive(_)));
+    }
+
+    #[test]
+    fn a_step_whose_height_is_no_height_switches_the_command_off() {
+        // The cell is off before the dispatch, which is what leaves the import one edit: a body whose
+        // step cannot be built is refused by `enabled` before it is run.
+        let session = Session::with_directory(sample_project(), sample_catalog());
+        let mut value = constructive_params(&session);
+        if let Some(steps) = value.get_mut("steps").and_then(Value::as_array_mut)
+            && let Some(body) = steps.first_mut().and_then(|step| step.get_mut("body"))
+        {
+            body["height"] = Value::from(0);
+        }
+        let spec = CommandRegistry::new().get(OBJECT_CONSTRUCTIVE_CREATE_ID).expect("registered");
+        assert!(!spec.enabled(&session, &value));
+    }
+
     /// Two triangles of a hinge as a reader hands them over: a 40 x 30 mm plate, in micrometres.
     fn hinge_params(session: &Session, name: &str) -> Value {
         serde_json::to_value(ObjectMeshCreate {

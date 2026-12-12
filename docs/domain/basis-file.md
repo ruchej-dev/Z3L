@@ -251,11 +251,11 @@ but must not interpret.
 | `1001` | a dimension/bounding frame: `Width`, `Height`, `Depth`, `GridSize`, `LDistance`, no geometry | 191 |
 | `1002` | a layer: named by a third-party reader of the same files, never met in the 57 samples | 0 |
 | `1003` | an object: named by the same reader, never met in the samples | 0 |
-| `1004` | a boolean: `Objs` with two operands, `CSGType` absent = difference, `1` = union, `2` = intersection (2 records) | 46 |
+| `1004` | a boolean: `Objs` with exactly two operands in every sample, `CSGType` absent = difference, `1` = union, `2` = intersection (named by a third-party reader, in 2 records of a document that is not in this collection) | 46 |
 | `1005` | a block: a placed group with `Objs` and `JointLength`; this is how a parametric fitting stands in a product | 411 |
-| `2001` | a sweep: a `Contour` section carried along a `Trajectory` | 8 |
-| `2002` | a revolution: a `Contour` profile spun about a local axis (the profile lies on one side of the local Y axis in the sample; the axis is not stored) | 5 |
-| `2004` | an extrusion: a `Contour` swept along local Z by `Thickness`; the thickness is negative on some profiles, which the samples read as the other side of the plane | 134 |
+| `2001` | a sweep: a `Contour` section carried along a `Trajectory` (both rings in the samples; the section's own coordinates are its own, so the station frame is not stated — see below) | 8 |
+| `2002` | a revolution: a `Contour` profile spun about the local Y — measured: in all 5 the profile lies on one side of that axis and touches it, and no axis field is stored | 5 |
+| `2004` | an extrusion: a `Contour` swept along local Z by `Thickness` (−73.04 … +48.5 mm in the 32 measured, negative in 18), the sign naming the side of the plane; 1 or 2 rings, so a profile may leave a hole; `Mat` | 134 |
 | `3000` | a drill body: a cylinder with `X`/`Y`/`Z`, `DirX/Y/Z`, `Radius`, `Depth`, `DrillMode`, `Mat` — the marker of a drilling, **never imported as a body**; measured 25, every one a root, its own point `(0, 0, 0)` and its axis `(0, 0, 1)`, with the placement in its `Trans` | 25 |
 | `3001` | an instance of a `FurnList` component, placed by `Trans` and naming it by `FastID` | 1 407 |
 | `4001`, `4004`, `10001` | containers: `Objs`, no geometry of their own | 80 |
@@ -293,8 +293,10 @@ count × (u8 type + payload)
 All 785 blobs of the corpus frame exactly with this table (3 973 lines, 382 arcs, 212 circles) and
 the optional tail is always `count × 4` bytes (0 or `0xFFFFFFFF` in every sample), so it is a
 per-segment table and not geometry. The records are **not** stored in walk order: a chain may begin
-in the middle, and a circle stands alone, so a reader groups records into rings by matching an end
-to a start. A chain that closes is a ring (a panel's outline, a hole in it, a cutout); one that does
+in the middle, a record may state its own edge the other way round, and a circle stands alone, so a
+reader groups records into rings by matching either of a record's ends to the chain's own, turning the
+record round where the file stored it backwards (measured on the extrusion profiles of I5, where a
+reader matching only a start to a start called every closed profile open). A chain that closes is a ring (a panel's outline, a hole in it, a cutout); one that does
 not is an open profile. Measured over 657 documents, a panel's ring holds 1, 4, 5, 6, 7, 8, 9 or 12
 records — a round hole is a one-record ring — and 51 of 252 panels store their records out of travel
 order, which is why the banding index below is read against the stored list.
@@ -402,6 +404,23 @@ attaches a hole to every panel whose box its segment `point + axis × depth` cro
 tolerance —the same derivation the document performs, over all panels rather than the first along
 the ray.
 
+## The constructive tree of a hardware document
+
+A `.f3d` states its fitting as a binary tree: a `1004` holds exactly two operands — a third-party
+reader names the kinds and the 57 samples agree, 25 steps in 7 files — and the tree is left-nested,
+`((A op B) op C)`, with a leaf as the right operand of every step. The step's own `Trans` carries the
+frame its operands stand in, and its name agrees with its operation («Вычитание телN» is a difference,
+«Объединение телN» a union). The left spine's first leaf is a `2004` extrusion in 19 of the 25 steps
+and a `2002` revolution in the other 6; a right operand is a `2004` in 22 steps and a `2002` in 3.
+
+Two shapes a reader meets and cannot hold as one profile:
+
+- **a profile of several pieces.** One extrusion in the collection states three disjoint rings
+  (`Двойной_держатель_для_навески_SCARPI_4.f3d`, `#131`), which is a body of three solids and not one
+  ring with holes;
+- **a revolution under a step.** The five revolutions are profiles of a turned part, and the document
+  this reader feeds has an extrusion and boolean steps as its features and no revolution at all.
+
 ## Materials, the catalogue and the library set
 
 A material is a string in the object (`'ДСП 18\rДСП 18'`, `'Кромка ПВХ, 19/0,4 мм…\r1745'`), and
@@ -427,7 +446,7 @@ the contour algebra and its rings; the panel, its thickness, its banding and its
 mounting as drilling lines and patterns; the boolean tree; the material strings and their article;
 the library set and the XML base.
 
-Not known: what `FileType` 4 is (22 `.fr3d` files state it) and why three hardware documents state
+Not known: the station frame a `2001` sweep places its section in; what `FileType` 4 is (22 `.fr3d` files state it) and why three hardware documents state
 none at all; the meaning of `Type` 6000, `FrontFace`, `Kind`, `BazisFlags`, `DrillMode`, `DatumMode`,
 `LDistance`, `ParamType`/`ParamOffset`, `HardwareKey`, `BuildAccuracy`, `ArtPos`, `Des`,
 `Estimate`, `RotationList`; where a fragment's base point is stored (no field proves one); whether
