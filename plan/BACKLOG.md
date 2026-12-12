@@ -989,6 +989,28 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Done
 
+- `[x]` **P33** a development build carries line tables and no local variables, and the daily loop is three times shorter
+  Why: Measured on this 16-core machine, 2026-12-12, in a target directory of its own so no
+   other session held the lock: a cold `cargo build -p app` is 3 min 25 s (429 units, 2469 s of
+   unit time on 12 cores of parallelism), of which codegen is 1451 s and type checking 607 s;
+   our own crates are 14% of it and the rest is the dependency graph. The everyday loop is what
+   a session feels: one edited file of `app` plus the link is 12.2 s, and a touch of `units`
+   that fans out to 16 crates is 25.8 s. Nearly all of that is DWARF: the debug binary is 890
+   MB, because the dev profile carries the default `debug = 2` and nothing in the tree ever
+   asked for local variables.
+  Shape: One line: `debug = "line-tables-only"` in `[profile.dev]`, with a comment that carries
+   the numbers and the way back — `CARGO_PROFILE_DEV_DEBUG=2 cargo build` restores the full
+   DWARF for the session that wants a debugger, and a panic backtrace keeps its file and line
+   without it, which is what this project reads one for. `[profile.dev.package."*"] opt-level =
+   2` is not touched: 86% of a cold build is the dependency graph, and every number in
+   `docs/performance.md` was taken with that setting, so changing it is a separate decision
+   with its own measurement.
+  Done: A cold `cargo build -p app` in a fresh target directory is under 2 min 30 s and the
+   binary is under 300 MB; touching one file of `app` and rebuilding is under 4 s and a touch
+   of `units` under 10 s; `cargo xtask ci` is green, and `plan/notes/P33.md` carries the
+   before/after table and the reason the dependency profile was left alone.
+  `files: Cargo.toml` — `64e2dc8`
+
 - `[x]` **U154** the pan takes a hand, and the crosshair becomes the move tool's icon
   Why: The owner, 2026-12-11: the pan gesture wears a four-way crosshair, which every editor
    uses for move, while a hand is what a maker knows as *pan*; and the transform tools that
