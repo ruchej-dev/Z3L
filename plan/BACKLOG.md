@@ -48,22 +48,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
 
-- `[ ]` **U156** the step fields are in the bottom bar's settings menu too
-  Why: The owner, 2026-12-11: the two steps that decide what a hand lands on (U151) are three
-   pages deep in the workspace settings, while the hand that needs them is at the model. The
-   bottom bar's settings menu is the surface a maker already opens next to the scene.
-  Shape: The bottom cluster's settings popover gains the two rows — «Шаг смещения» in
-   millimetres and «Шаг угла поворота» in degrees, the same scrubbing field, the same ranges,
-   the same hint — writing the same `Settings.snaps` values the Settings page does, so the two
-   surfaces cannot disagree and neither is a copy. The rows stand at the top of the popover,
-   before the display strengths, because they change what a drag lands on rather than how the
-   picture is painted.
-  Done: The cluster's popover draws both step rows; editing one writes the workspace value the
-   Settings page shows and the gesture reads, and the change reaches the next drag without a
-   restart; a zero still means no step; a frame test opens the popover, types a step into each
-   row and reads the value the settings hold, and the same value is what a frame's `Target`
-   carries; cargo xtask ci is green.
-  `files: app/src/view_cluster.rs,crates/ui/src/settings.rs,crates/ui/src/scrub.rs,crates/text/src/messages.rs,app/src/frame_tests.rs`
 - `[ ]` **U157** the scene tree's panel is as wide as the inspector's, and it scrolls sideways
   Why: The owner, 2026-12-11: the scene tree's panel is wider than the inspector, so the model
    starts off-centre and the tree still cuts long names. Two panels of one window should be one
@@ -951,6 +935,23 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/catalog/src/import.rs,crates/catalog/src/catalogue.rs,crates/catalog/src/overlay.rs,docs/research/fr3d`
 
 ## Done
+
+- `[x]` **U156** the step fields are in the bottom bar's settings menu too
+  Why: The owner, 2026-12-11: the two steps that decide what a hand lands on (U151) are three
+   pages deep in the workspace settings, while the hand that needs them is at the model. The
+   bottom bar's settings menu is the surface a maker already opens next to the scene.
+  Shape: The bottom cluster's settings popover gains the two rows — «Шаг смещения» in
+   millimetres and «Шаг угла поворота» in degrees, the same scrubbing field, the same ranges,
+   the same hint — writing the same `Settings.snaps` values the Settings page does, so the two
+   surfaces cannot disagree and neither is a copy. The rows stand at the top of the popover,
+   before the display strengths, because they change what a drag lands on rather than how the
+   picture is painted.
+  Done: The cluster's popover draws both step rows; editing one writes the workspace value the
+   Settings page shows and the gesture reads, and the change reaches the next drag without a
+   restart; a zero still means no step; a frame test opens the popover, types a step into each
+   row and reads the value the settings hold, and the same value is what a frame's `Target`
+   carries; cargo xtask ci is green.
+  `files: app/src/view_cluster.rs,crates/ui/src/settings.rs,crates/ui/src/scrub.rs,crates/text/src/messages.rs,app/src/frame_tests.rs` — `378b430`
 
 - `[x]` **T19** the pan, the turn and the band are drawings and no letters
   Why: The owner, 2026-12-12: our hand is an ugly drawing and he wants the sample's; the free

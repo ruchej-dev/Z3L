@@ -179,3 +179,9 @@ this file only when a task touches the question.
 - A bent panel (`Bent`, `BentContour`, `BentDirection`; 18 in one hardware document) has no flat equivalent in our document: import it as a mesh, refuse it with a sentence naming the object, or wait for the deferred bend? Default: refuse with the sentence until the bend exists.
 - A revolution (`2002`) or a sweep (`2001`) has no feature in `model` — it carries `Extrude` and boolean steps only. Add a Revolve/Sweep feature (phase F) or bake those leaves to meshes on import? Default: bake to a mesh now and add the feature when a maker edits one.
 - Is a Basis project file — the composition of an order and the paths to its products — in the import's scope? The program's own list of document types names no extension for it, so a reader would have to be told what to look for. Default: not imported; the order package is ours.
+- The bottom bar's display popover now carries the two transform steps (U156) while the cell that opens it
+  is still called «Настройки отображения» and the popover's first heading is «Отображение»: the two rows
+  name themselves, so the surface keeps its name — or does it need a heading that covers both, and a new
+  label on the sliders cell? The default taken: no heading of its own, because «Шаг» above «Шаг смещения»
+  repeats the rows (the defect U155 recorded for «Заливка»), and the cell keeps its name until the owner
+  says otherwise.
