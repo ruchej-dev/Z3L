@@ -654,6 +654,16 @@ mod tests {
         for (measured, expected) in box_.iter().zip([-85.0, -50.0, -60.0, 3_050.0, 3_050.0, 2_530.0]) {
             assert!((measured - expected).abs() < 0.01, "the file's own box is {box_:?}");
         }
+        // The conversion: 127 boards, the element list naming 88 of them and leaving 39 unnamed, and
+        // the parts drawn from a prototype's parameters counted as solids. A face of the boards is a
+        // back with eight holes in a grid, which is the face the bridge had to learn to cut (K28).
+        let plan = project.plan().expect("the kitchen plans");
+        let panels: Vec<&Planned> =
+            plan.nodes().iter().filter(|node| matches!(node.kind, PlannedKind::Panel { .. })).collect();
+        assert_eq!(panels.len(), 127, "the kitchen's boards");
+        assert_eq!(panels.iter().filter(|node| node.name.is_some()).count(), 88, "the boards it names");
+        assert_eq!(plan.skipped().unnamed, 39, "the boards the list leaves unnamed");
+        assert_eq!(plan.skipped().solids, 946, "the parts drawn from parameters");
     }
 
     #[test]

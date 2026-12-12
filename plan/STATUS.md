@@ -1,6 +1,6 @@
 # Status
 
-STATE: milestone=M7 phase=T task=K27 state=doing base=cf35560 updated=2026-12-12
+STATE: milestone=M7 phase=T task=K28 state=doing base=72255f3 updated=2026-12-12
 STREAMS: agent=J catalog=O prototypes=Q render=Y,L import=I
 
 Read this file first; the two commands print the state and one task, `AGENTS.md` §1.1 orders a broken plan.
@@ -56,7 +56,7 @@ ADR 0285).
 
 ## Next
 
-K27 is next: an 8.0 kitchen's scene tree reads, and a panel's trailing block is decoded
+K28 is next: the bridge that cuts a face's holes, proved on the kitchen's boards
 
 ## Index
 

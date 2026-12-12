@@ -377,6 +377,11 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Fixed
 
+- A K3-Mebel 8.0 kitchen imports. Its boards' faces are cut by the nearest visible bridge first and,
+  where that cannot see past a grid of holes — an 880 × 2090 back with eight of them — by taking the
+  holes left to right along the ring, so the kitchen arrives as 7 931 nodes and 127 boards with the
+  element list's names (K28, ADR 0289).
+
 - A K3-Mebel 8.0 kitchen's scene tree now reads. A panel container writes a trailing block that
   states its own length — kind `2` and a length with a presence bit, where the 8.0 wardrobe writes
   the empty statement — and the reader frames it by that length instead of refusing the file, so the

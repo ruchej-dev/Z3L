@@ -93,9 +93,11 @@ mesh records and 774 prototypes** — exactly the page count it declares — and
 with 1 788 instances, 946 solids, 3 107 lines, 2 442 groups, **127 panel containers** and 51 nodes of
 a type this build leaves opaque, its box `3135 × 3100 × 2590 mm` and 2 230 element names. Its panels
 write a trailer that states its own length rather than the wardrobe's eight zero bytes, which is what
-had kept the tree unproved (below). What still refuses the file is neither the tree nor the trailer:
-the conversion stops on a face with a grid of holes, which the bridge-and-clip triangulation cannot
-cut yet (`plan/notes/K27.md`).
+had kept the tree unproved (below). It converts too (K28): **7 931 nodes, 127 boards**, the element
+list naming 88 of them and leaving 39 unnamed, the 946 parts drawn from a prototype's parameters
+counted as solids, 20 bands, 32 machinings and 51 nodes of an unmodelled type left behind. What it
+carried that no other sample did is a board whose back is a face with **eight holes in a 2 × 4 grid**
+30 mm apart, which the bridging below had to learn to cut.
 
 `110.k3` (1 436 886 B) is a 7.4.2295 cabinet and reads as one too: its pool begins with a page
 header at 41 436, before three blocks and three parameter records, and holds 34 blocks, 41
@@ -656,8 +658,13 @@ and two depths, one fastener record — is the shape this file needs and the edi
 
 The topology walk gives each face as contours — the first is the outer one and the rest are holes.
 Ear clipping takes one simple ring, so every hole is first bridged into the outer ring through a
-zero-width cut: the ring is spliced through the hole's rightmost vertex and the nearest outer vertex
-that can see it, and the two coincident bridge edges become the cut. A diagonal that would pass
+zero-width cut, and the two coincident bridge edges become the cut. Two rules are tried in order
+(ADR 0289). The **nearest** one splices the ring through the hole's rightmost-upper vertex to the
+nearest ring vertex it can see, checking the channel against the ring and every hole still to come;
+it cuts every 7.x, 8.0 wardrobe, room and cabinet face. When it cannot — a grid of holes sees only
+its neighbours — the **leftmost** one takes the holes left to right, each from its leftmost vertex
+to the nearest ring vertex on its left, without looking at the holes still to come: nothing left of
+such a channel can still be un-cut, which is what makes the kitchen's eight-hole back bridge. A diagonal that would pass
 through another vertex of the same face is then split at that vertex, so the body carries no
 T-junction and no corner of the file is left out of every triangle. That last repair is why the
 reader's triangle counts are a few above the kit's Blender importer, which allows such a diagonal:
