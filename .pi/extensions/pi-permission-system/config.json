@@ -17,7 +17,12 @@
       "/tmp": "allow",
       "/tmp/*": "allow",
       "~/.config/z3l": "allow",
-      "~/.config/z3l/*": "allow"
+      "~/.config/z3l/*": "allow",
+      "../z3l-wt/*": "allow",
+      "~/Downloads/*": "allow",
+      "~/Documents/Z3L/*": "allow",
+      "~/Pictures/Screenshots": "allow",
+      "~/Pictures/Screenshots/*": "allow"
     }
   }
 }
