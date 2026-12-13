@@ -214,3 +214,15 @@ this file only when a task touches the question.
   never stated, while taking the ring as the outline loses the machining. Default: the cut is counted
   and the panel keeps its ring (I6).
 - A fastener type's **details** — a connector's screw and nut, a rod and a dowel — are prose in `docs/domain/fasteners.md` §1 and not catalogue records, so a joint cannot choose per detail and the order package writes one row per joint where the domain asks for one per part. Does the catalogue gain details (a kind's parts with a series and a shift) before the application carries the choice, or does the joint keep to its type until a workshop needs a variation? K13 filed it as debt (`plan/debt.md`, `[panel]`) with the default of waiting for the catalogue.
+
+- Does a **back panel or a horizontal panel admit a cutout**? Asking the registry as it stands, three
+  boards of `81_1.k3` state one through hole each and their classes keep the board whole instead:
+  «Цоколь» 342 × 410 mm (class `101100` horizontal panel) and two «Полотно фасада» 596 × 177 mm
+  (class `101200` back panel), while X154 made the refusal survivable rather than the hole carried.
+  The class is the file's own position code (12 and 13/14) and the name is the element list's, which
+  is the half K23 already reports as unreliable; the two readings are opposite. Either those classes
+  gain `X` in their `ops` set — a socket, a pipe and a fan opening are cut into a back panel more often
+  than into a facade — or a board that states a hole its class forbids is named to the owner instead
+  of counted. Default: the count stands until the registry gains the operation, because a class that
+  admits a cutout licenses the inspector to add one to every panel of that class (X154).
+

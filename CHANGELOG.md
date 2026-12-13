@@ -458,6 +458,11 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Fixed
 
+- Importing a K3-Mebelshchik project no longer ends on an operation a board's class refuses: a hole
+  that a shelf or a back panel may not carry leaves the board whole, the rest of the file still lands,
+  and the bar's *not carried* number counts what the import dropped instead of taking the whole scene
+  back (X154).
+
 - The inspector's material section holds a record with a long name: the board's name stood a second
   time under the picker that already showed it, and that row grew the column by 90 pt, so
   «White melamine chipboard 18 mm» pushed the panel card past its own width. The picker truncates its

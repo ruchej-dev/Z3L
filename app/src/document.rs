@@ -505,6 +505,10 @@ pub(crate) struct Document {
     import_notice: Option<ImportNotice>,
     /// The import in flight, if one is creating its nodes a batch a frame.
     import_run: Option<ImportRun>,
+    /// How many operations of the import in flight the document refused — a hole a class admits no
+    /// cutout for, a band or a slot no command takes. The batch takes the run out of the document, so
+    /// this count travels beside it and the bar's sentence adds it to the reader's own (X154).
+    import_dropped: usize,
     scene_revision: Revision,
     /// The editor's visibility revision the frame was built from. A hidden subtree changes the
     /// frame without touching the document revision, so the rebuild watches both (ADR 0065).
@@ -815,6 +819,7 @@ impl Document {
             fit_notice: None,
             import_notice: None,
             import_run: None,
+            import_dropped: 0,
             target,
             file: FileMenu::new(),
             extra,
@@ -1095,6 +1100,7 @@ impl Document {
             .filter(|stem| !stem.trim().is_empty())
             .unwrap_or_else(|| "K3 project".to_owned());
         let root = self.editor.creation_target(self.session.project());
+        self.import_dropped = 0;
         // The plan is the whole file's answer, decided before the first node is created, so the
         // import is one planned edit: the document is copied once instead of once per command, and a
         // step that refuses ends the import instead of leaving a quarter of a kitchen in the scene
@@ -1141,15 +1147,18 @@ impl Document {
                 import::plan::PlannedKind::Component => format!("Group {}", index.saturating_add(1)),
                 _ => format!("Part {}", index.saturating_add(1)),
             });
-            let created = self.create_planned(scope, parent, name, node, banding).and_then(|id| match (id, node) {
-                // A board's class is written by the command that creates its panel, so the file's
-                // own pair of writes is one create and not a create followed by a property.
-                (Some(id), import::plan::Planned { kind: import::plan::PlannedKind::Panel { .. }, .. }) => Ok(Some(id)),
-                (Some(id), import::plan::Planned { class: Some(class), .. }) => {
-                    self.import_class(scope, id, *class).map(|()| Some(id))
-                }
-                (id, _) => Ok(id),
-            });
+            let created =
+                self.create_planned(scope, parent, name.clone(), node, banding).and_then(|id| match (id, node) {
+                    // A board's class is written by the command that creates its panel, so the file's
+                    // own pair of writes is one create and not a create followed by a property.
+                    (Some(id), import::plan::Planned { kind: import::plan::PlannedKind::Panel { .. }, .. }) => {
+                        Ok(Some(id))
+                    }
+                    (Some(id), import::plan::Planned { class: Some(class), .. }) => {
+                        self.import_class(scope, id, *class, &name).map(|()| Some(id))
+                    }
+                    (id, _) => Ok(id),
+                });
             let id = match created {
                 Ok(id) => id,
                 Err(error) => {
@@ -1182,6 +1191,7 @@ impl Document {
         let Some(run) = self.import_run.take() else { return Ok(()) };
         let ImportRun { path, plan, scope, created, ids, elements, .. } = run;
         let made = created.len();
+        let dropped = self.import_dropped;
         // The file's own element list goes with the import: the scene keeps the names and sizes the
         // product was built from, so a part traces back to the file that named it (K11).
         if let Some(product) = ids.first().copied().flatten()
@@ -1216,9 +1226,12 @@ impl Document {
             .collect();
         self.editor.select_nodes(top);
         self.refresh()?;
-        let not_carried = (plan.not_carried() > 0).then(|| {
+        // What the reader left behind and what the document refused are one number to the person:
+        // both are things the file stated and the scene does not hold (X154).
+        let left_behind = plan.not_carried().saturating_add(dropped);
+        let not_carried = (left_behind > 0).then(|| {
             Message::counted(
-                plan.not_carried(),
+                left_behind,
                 Message::StatusImportNotCarriedOne,
                 Message::StatusImportNotCarriedFew,
                 Message::StatusImportNotCarriedMany,
@@ -1351,7 +1364,7 @@ impl Document {
             PlannedKind::Body { mesh, material, .. } => {
                 let params = engine::ObjectMeshCreate {
                     parent,
-                    name,
+                    name: name.clone(),
                     positions: mesh.positions().to_vec(),
                     faces: mesh.faces().to_vec(),
                     placement: node.placement,
@@ -1366,7 +1379,7 @@ impl Document {
                 if let Some(id) = outcome.created_id()
                     && let Some(material) = material.as_ref()
                 {
-                    self.import_material(scope, id, material)?;
+                    self.import_material(scope, id, material, &name)?;
                 }
                 Ok(outcome)
             }
@@ -1486,7 +1499,7 @@ impl Document {
                     .collect();
                 let params = engine::ObjectConstructiveCreate {
                     parent,
-                    name,
+                    name: name.clone(),
                     placement: node.placement,
                     path: profile.path.clone(),
                     holes: profile.holes.clone(),
@@ -1502,7 +1515,7 @@ impl Document {
                 if let Some(id) = outcome.created_id()
                     && let Some(material) = material.as_ref()
                 {
-                    self.import_material(scope, id, material)?;
+                    self.import_material(scope, id, material, &name)?;
                 }
                 Ok(outcome)
             }
@@ -1594,6 +1607,10 @@ impl Document {
                 thickness.millimetres_f64()
             );
         }
+        // Each hole goes through the same guarded door the bands and the machining do: a class that
+        // admits no cutout keeps the board whole with a sentence, and the rest of the file still
+        // lands. Without the guard the command's own refusal ended the whole import and took back
+        // everything it had already made (X154).
         for hole in holes {
             let params = engine::PanelMachiningAdd {
                 panel,
@@ -1604,9 +1621,7 @@ impl Document {
                 )),
             };
             let params = serde_json::to_value(params).map_err(|error| error.to_string())?;
-            self.session
-                .dispatch_in(scope, engine::panel_cmds::MACHINING_ADD_ID, &params)
-                .map_err(|error| error.to_string())?;
+            self.dispatch_imported(scope, engine::panel_cmds::MACHINING_ADD_ID, params, &name)?;
         }
         // The bands the file glued to the board, each on the end its own strip lay against (K11).
         // They are written with their thickness outside the panel's size, because the panel is the
@@ -1617,19 +1632,10 @@ impl Document {
             let params = serde_json::to_value(params).map_err(|error| error.to_string())?;
             // A class that admits no edge banding keeps its edge bare with a sentence: the board is
             // the file's, and its own class is what refuses the band, so the import does not die for
-            // it and no other board loses its bands (K11). The import is one planned edit (K18), and
-            // a refused step ends it, so the band is asked whether it will be taken *before* it is
-            // written — the command's own `enabled`, not a copy of its rule.
-            let takes = engine::CommandRegistry::new()
-                .get(engine::panel_cmds::EDGE_BANDING_SET_ID)
-                .is_some_and(|spec| spec.enabled(&self.session, &params));
-            if !takes {
-                log::warn!("{name}: the board takes no edge banding here, so its edge stays bare");
-                continue;
-            }
-            self.session
-                .dispatch_in(scope, engine::panel_cmds::EDGE_BANDING_SET_ID, &params)
-                .map_err(|error| error.to_string())?;
+            // it and no other board loses its bands (K11). The import is one planned edit (K18) and a
+            // refused step ends it, so every operation is asked whether it will be taken *before* it
+            // is written — the command's own `enabled`, not a copy of its rule (X154).
+            self.dispatch_imported(scope, engine::panel_cmds::EDGE_BANDING_SET_ID, params, &name)?;
         }
         // The bands of a board whose own outline the file stated sit on the ends its `Elem`s name:
         // one of the rectangle's four ends when the board is a plain one, or the segment of the ring
@@ -1665,7 +1671,7 @@ impl Document {
         if let Some(material) = material
             && let Some(found) = self.material_ref(material)
         {
-            self.set_node_material(scope, panel, found)?;
+            self.set_node_material(scope, panel, found, &name)?;
         }
         Ok(Some(panel))
     }
@@ -1715,7 +1721,14 @@ impl Document {
         self.dispatch_imported(scope, value.0, value.1.map_err(|error| error.to_string())?, name)
     }
 
-    /// Dispatches one operation of an imported board when its command takes it.
+    /// Dispatches one operation of an imported node when its command takes it.
+    ///
+    /// Every write an import makes after a node exists goes through here — a hole, a band, the
+    /// reader's own machining, a class the file states, the render material a part names — because the
+    /// import is one planned edit (K18) and a refused step ends it: a class that admits no cutout
+    /// would take back the whole kitchen that had already been drawn (X154). The command's own
+    /// `enabled` is the one rule, asked before the write and never copied, and a refusal is counted
+    /// for the bar's sentence rather than swallowed.
     fn dispatch_imported(
         &mut self,
         scope: engine::EditScope,
@@ -1725,7 +1738,8 @@ impl Document {
     ) -> Result<(), String> {
         let takes = engine::CommandRegistry::new().get(id).is_some_and(|spec| spec.enabled(&self.session, &params));
         if !takes {
-            log::warn!("{name}: the board takes no {id} here, so that operation is not carried");
+            self.import_dropped = self.import_dropped.saturating_add(1);
+            log::warn!("{name}: {id} is refused here, so the import leaves that out");
             return Ok(());
         }
         self.session.dispatch_in(scope, id, &params).map_err(|error| error.to_string())?;
@@ -1793,9 +1807,10 @@ impl Document {
         scope: engine::EditScope,
         node: model::Id,
         material: &import::plan::Material,
+        name: &str,
     ) -> Result<(), String> {
         match self.material_ref(material) {
-            Some(found) => self.set_node_material(scope, node, found),
+            Some(found) => self.set_node_material(scope, node, found, name),
             None => {
                 log::info!(
                     "the file names the material {} and neither the directory nor the library carries it, so the part keeps the placeholder tone",
@@ -1812,13 +1827,11 @@ impl Document {
         scope: engine::EditScope,
         node: model::Id,
         material: model::MaterialRef,
+        name: &str,
     ) -> Result<(), String> {
         let params = engine::NodeMaterialSet { node, material: Some(material) };
         let params = serde_json::to_value(params).map_err(|error| error.to_string())?;
-        self.session
-            .dispatch_in(scope, engine::node_cmds::NODE_MATERIAL_SET_ID, &params)
-            .map(|_| ())
-            .map_err(|error| error.to_string())
+        self.dispatch_imported(scope, engine::node_cmds::NODE_MATERIAL_SET_ID, params, name)
     }
 
     /// The catalogue band an imported edge wears, or a sentence why it wears none.
@@ -1866,17 +1879,20 @@ impl Document {
     }
 
     /// Stores the class the file states about a node it just created.
-    fn import_class(&mut self, scope: engine::EditScope, node: model::Id, class: ClassCode) -> Result<(), String> {
+    fn import_class(
+        &mut self,
+        scope: engine::EditScope,
+        node: model::Id,
+        class: ClassCode,
+        name: &str,
+    ) -> Result<(), String> {
         let params = engine::NodePropertySet {
             node,
             key: model::SYSTEM_CLASS.to_owned(),
             value: model::PropertyValue::class(class),
         };
         let params = serde_json::to_value(params).map_err(|error| error.to_string())?;
-        self.session
-            .dispatch_in(scope, engine::node_cmds::NODE_PROPERTY_SET_ID, &params)
-            .map(|_| ())
-            .map_err(|error| error.to_string())
+        self.dispatch_imported(scope, engine::node_cmds::NODE_PROPERTY_SET_ID, params, name)
     }
 
     /// Marks the document as saved, which is what a file that holds it means.
@@ -8990,11 +9006,21 @@ mod import_tests {
 
     /// One board as the reader would plan it, for a figure the fixtures do not carry.
     fn board(size: (i64, i64), thickness: i64, holes: Vec<model::Contour>) -> import::plan::Planned {
+        board_of(None, size, thickness, holes)
+    }
+
+    /// One board of a class, as the reader would plan it.
+    fn board_of(
+        class: Option<ClassCode>,
+        size: (i64, i64),
+        thickness: i64,
+        holes: Vec<model::Contour>,
+    ) -> import::plan::Planned {
         import::plan::Planned {
             offset: 0,
             parent: None,
             name: Some("Board".to_owned()),
-            class: None,
+            class,
             placement: Placement::IDENTITY,
             kind: import::plan::PlannedKind::Panel {
                 outline: None,
@@ -9033,6 +9059,31 @@ mod import_tests {
         assert_eq!(panel.material(), None, "the board names no catalogue record");
         assert_eq!(panel.last_known_thickness(), length(15_500), "and is the number the file states");
         assert_eq!(panel.material_name(), None, "an imported board has no name of its own yet");
+    }
+
+    #[test]
+    fn a_hole_a_class_forbids_leaves_the_board_whole_and_is_counted() {
+        // X154, the owner's report of 2026-12-13 on `81_1.k3`: three boards state a through hole and
+        // the class the file gives them — a shelf and two overlay walls — admits no cutout, so
+        // `panel.machining.add` refused the hole. The hole loop dispatched without asking the command
+        // first, and a refusal ends the import's one planned edit, so the whole kitchen was taken back
+        // out of the scene after it had already been drawn. The board now keeps its whole surface, the
+        // import finishes, and the number the bar says includes the hole it did not carry.
+        let mut document = document();
+        let hole = model::Contour::from_polygon(vec![
+            [length(100_000), length(100_000)],
+            [length(140_000), length(100_000)],
+            [length(140_000), length(140_000)],
+            [length(100_000), length(140_000)],
+        ])
+        .expect("a ring");
+        let class = ClassCode::from_code(101_200).expect("the back panel");
+        let id = create(&mut document, &board_of(Some(class), (300_000, 200_000), 16_000, vec![hole]));
+        let project = document.session.project();
+        let panel = project.panel(id).expect("the board is a panel");
+        assert_eq!(panel.name(), "Board", "the board itself still lands");
+        assert!(panel.machining().is_empty(), "a class that admits no cutout keeps the board whole");
+        assert_eq!(document.import_dropped, 1, "and the operation it refused is counted, not lost");
     }
 
     #[test]
