@@ -4636,27 +4636,31 @@ mod tests {
     }
 
     #[test]
-    fn a_class_without_cutouts_refuses_a_cutout() {
-        let (mut session, plinth) = classed_shelf("20.02");
-        let shape = CutoutShape::Rectangle(sample_cutout_rect());
-        let params = json_params(&cutout_request(plinth, shape, CutoutDepth::Through, FaceSide::A));
+    fn a_class_without_cutouts_refuses_a_cutout_and_every_panel_takes_one() {
+        // T21, the owner's ruling of 2026-12-13: every panel admits a cutout. The rail is a rod and
+        // not a board, so it still refuses one — and it is drilled, which its own row says.
         let registry = CommandRegistry::new();
         let add = registry.get("panel.machining.add").expect("machining add is registered");
-        assert!(!add.enabled(&session, &params), "a plinth admits no cutout");
+        let (mut session, rail) = classed_shelf("20.06");
+        let shape = CutoutShape::Rectangle(sample_cutout_rect());
+        let params = json_params(&cutout_request(rail, shape, CutoutDepth::Through, FaceSide::A));
+        assert!(!add.enabled(&session, &params), "a hanging rail admits no cutout");
         assert!(matches!(
-            session.dispatch("panel.machining.add", &params).expect_err("no cutout in a plinth"),
+            session.dispatch("panel.machining.add", &params).expect_err("no cutout in a rail"),
             CommandError::ClassRefused { command: "panel.machining.add", refusal: ClassRefusal::Operation(_) }
         ));
 
-        let (mut session, worktop) = classed_shelf("20.01");
-        let params = json_params(&cutout_request(
-            worktop,
-            CutoutShape::Rectangle(sample_cutout_rect()),
-            CutoutDepth::Through,
-            FaceSide::A,
-        ));
-        assert!(add.enabled(&session, &params), "a worktop takes a sink cutout");
-        session.dispatch("panel.machining.add", &params).expect("a cutout in a worktop");
+        for code in ["20.01", "20.02", "20.07", "10.10", "10.11", "10.12"] {
+            let (mut session, panel) = classed_shelf(code);
+            let params = json_params(&cutout_request(
+                panel,
+                CutoutShape::Rectangle(sample_cutout_rect()),
+                CutoutDepth::Through,
+                FaceSide::A,
+            ));
+            assert!(add.enabled(&session, &params), "{code} takes a cutout");
+            session.dispatch("panel.machining.add", &params).unwrap_or_else(|error| panic!("{code}: {error}"));
+        }
     }
 
     #[test]
@@ -4683,17 +4687,17 @@ mod tests {
             assert!(shelf.machining().iter().any(|record| record.params().kind() == model::MachiningKind::Fasten));
         }
 
-        // The same shelf still refuses the cut its class does not admit.
-        let (mut session, shelf) = classed_shelf("10.11");
+        // A rod still refuses the cut its class does not admit (T21 gave every board a cutout).
+        let (mut session, rail) = classed_shelf("20.06");
         let cutout = json_params(&cutout_request(
-            shelf,
+            rail,
             CutoutShape::Rectangle(sample_cutout_rect()),
             CutoutDepth::Through,
             FaceSide::A,
         ));
-        assert!(!add.enabled(&session, &cutout), "a shelf admits no cutout");
+        assert!(!add.enabled(&session, &cutout), "a hanging rail admits no cutout");
         assert!(matches!(
-            session.dispatch("panel.machining.add", &cutout).expect_err("no cutout in a shelf"),
+            session.dispatch("panel.machining.add", &cutout).expect_err("no cutout in a rail"),
             CommandError::ClassRefused { command: "panel.machining.add", refusal: ClassRefusal::Operation(_) }
         ));
     }

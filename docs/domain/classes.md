@@ -372,13 +372,13 @@ nested — how that recipe is written down is still open (§12).
 
 | Code | English / Russian | slug | level | supply | measure | nesting | extent | ops | host | opening | mount | fill |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|
-| `10.10` | Upright / «Стойка» | `vertical-panel` | part | sheet | area | member | free | C E | `10.01` | — | — | h+d |
-| `10.11` | Horizontal / «Горизонт» | `horizontal-panel` | part | sheet | area | member | free | C E | `10.01` | — | — | w+d |
-| `10.12` | Back / «Стенка» | `back-panel` | part | sheet | area | member | free | C | `10.01` | — | — | w+h |
-| `10.13` | Drawer box part / «Деталь ящика» | `drawer-box-part` | part | sheet | area | member | free | C E | `10.30` | — | — | — |
-| `10.14` | Glass shelf / «Стеклянная полка» | `glass-shelf` | part | piece | area | never | free | C | `10.01` | — | — | w+d |
-| `10.15` | Tamburat panel / «Плита тамбурат» | `tamburat-panel` | part | shop | count | never | free | C E | `10.01` | — | — | — |
-| `10.16` | Bent panel / «Гнутая панель» | `bent-panel` | part | shop | count | never | free | C E | `10.01` | — | — | — |
+| `10.10` | Upright / «Стойка» | `vertical-panel` | part | sheet | area | member | free | C E X | `10.01` | — | — | h+d |
+| `10.11` | Horizontal / «Горизонт» | `horizontal-panel` | part | sheet | area | member | free | C E X | `10.01` | — | — | w+d |
+| `10.12` | Back / «Стенка» | `back-panel` | part | sheet | area | member | free | C X | `10.01` | — | — | w+h |
+| `10.13` | Drawer box part / «Деталь ящика» | `drawer-box-part` | part | sheet | area | member | free | C E X | `10.30` | — | — | — |
+| `10.14` | Glass shelf / «Стеклянная полка» | `glass-shelf` | part | piece | area | never | free | C X | `10.01` | — | — | w+d |
+| `10.15` | Tamburat panel / «Плита тамбурат» | `tamburat-panel` | part | shop | count | never | free | C E X | `10.01` | — | — | — |
+| `10.16` | Bent panel / «Гнутая панель» | `bent-panel` | part | shop | count | never | free | C E X | `10.01` | — | — | — |
 
 The aliases carry the workshop's own words, which are not classes: `10.10` is «боковина»,
 «перегородка» and «стойка»; `10.11` is «полка», «днище» and «крыша»; `10.12` is «стенка», «задняя
@@ -424,12 +424,12 @@ panel by its body and a length of stock by its supply (0286).
 | Code | English / Russian | slug | level | supply | measure | nesting | extent | ops | host | opening | mount | fill |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|
 | `20.01` | Worktop / «Столешница» | `worktop` | part | linear | length | never | length | C X | `10.01.01`, `10.01.03` | — | — | — |
-| `20.02` | Plinth / «Цоколь» | `plinth` | part | linear | length | never | length | C | `10.01.01`, `10.01.03` | — | — | — |
-| `20.03` | Cornice / «Карниз» | `cornice` | part | linear | length | never | length | C | `10.01.02`, `10.01.03` | — | — | — |
+| `20.02` | Plinth / «Цоколь» | `plinth` | part | linear | length | never | length | C X | `10.01.01`, `10.01.03` | — | — | — |
+| `20.03` | Cornice / «Карниз» | `cornice` | part | linear | length | never | length | C X | `10.01.02`, `10.01.03` | — | — | — |
 | `20.04` | Wall panel / «Стеновая панель» | `wall-panel` | part | linear | length | never | length | C X E | — | — | — | — |
 | `20.05` | Edge profile / «Кромочный профиль» | `edge-profile` | part | linear | length | never | length | C | — | — | — | — |
 | `20.06` | Hanging rail / «Штанга» | `hanging-rail` | part | linear | length | never | length | H | `10.01.03` | — | — | — |
-| `20.07` | Filler strip / «Добор» | `filler` | part | linear | length | never | length | C | `10.01.01`, `10.01.02`, `10.01.03` | — | — | — |
+| `20.07` | Filler strip / «Добор» | `filler` | part | linear | length | never | length | C X | `10.01.01`, `10.01.02`, `10.01.03` | — | — | — |
 
 The worktop admits a cutout and the plinth does not; that one operation difference plus the report
 line earns both codes. A straight and an L-shaped worktop are one class: the shape is geometry, not

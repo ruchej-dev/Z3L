@@ -356,9 +356,15 @@ mod tests {
         let (project, shelf) = shelf_with_class("20.01");
         assert!(!NodeRules::of(&project, shelf).may_resize(Dimension::Width));
 
+        // T21, the owner's ruling of 2026-12-13: every panel admits a cutout, so the plinth does too.
         let (project, shelf) = shelf_with_class("20.02");
         assert_eq!(NodeRules::of(&project, shelf).extent(), Extent::LengthOnly);
-        assert!(!NodeRules::of(&project, shelf).admits(Operation::Cutout), "a plinth admits no cutout");
+        assert!(NodeRules::of(&project, shelf).admits(Operation::Cutout), "a plinth takes a cutout");
+
+        // The rail is a rod and not a board: it is drilled, and its own row says so.
+        let (project, rail) = shelf_with_class("20.06");
+        assert!(!NodeRules::of(&project, rail).admits(Operation::Cutout), "a hanging rail admits no cutout");
+        assert!(NodeRules::of(&project, rail).admits(Operation::Holes));
 
         let (project, shelf) = shelf_with_class("20.01");
         assert!(NodeRules::of(&project, shelf).admits(Operation::Cutout));

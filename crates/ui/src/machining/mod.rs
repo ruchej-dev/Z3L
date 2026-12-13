@@ -860,11 +860,14 @@ mod tests {
             assert_eq!(listed_everywhere(rules), expected, "class {code}");
         }
 
-        // A plinth admits no cutout; whether it admits a slot or a contour pass is its own row in the
-        // class registry, and the loop above keeps the menu and the registry in step either way.
+        // Every board admits a cutout since T21 (the owner's ruling of 2026-12-13), and a hanging
+        // rail — a rod, drilled by its own row — still does not.
         let plinth: ClassCode = "20.02".parse().expect("the plinth code");
         let listed = listed_everywhere(NodeRules::of_code(plinth));
-        assert!(!listed.contains(&MachiningKind::Cutout), "a plinth admits no cutout: {listed:?}");
+        assert!(listed.contains(&MachiningKind::Cutout), "a plinth takes a cutout: {listed:?}");
+        let rail: ClassCode = "20.06".parse().expect("the rail code");
+        let listed = listed_everywhere(NodeRules::of_code(rail));
+        assert!(!listed.contains(&MachiningKind::Cutout), "a hanging rail admits no cutout: {listed:?}");
 
         // X150: a fastener line is not the class's to refuse — a shelf pin goes into glass as into a
         // board — while every cut stays behind the class's own row.

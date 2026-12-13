@@ -8170,6 +8170,15 @@ mod import_tests {
             .expect("a headless document")
     }
 
+    /// How many cutouts the document's panels carry.
+    fn cutouts(project: &model::Project) -> usize {
+        panels(project)
+            .iter()
+            .flat_map(|panel| panel.machining())
+            .filter(|machining| machining.params().kind() == model::MachiningKind::Cutout)
+            .count()
+    }
+
     /// Every panel of a document, in tree order.
     fn panels(project: &model::Project) -> Vec<&model::Panel> {
         fn walk<'a>(nodes: &'a [model::Node], into: &mut Vec<&'a model::Panel>) {
@@ -9075,40 +9084,48 @@ mod import_tests {
         };
         let mut document = document();
         let before = document.session.project().root().children().len();
+        let cutouts_before = cutouts(document.session.project());
         let made = document.import_project(std::path::Path::new(&path)).expect("the kitchen imports");
         assert_eq!(made, 7_931, "every node the plan holds is created");
-        // Three through holes the boards' classes refuse, and 74 edge bands whose board admits none:
-        // the holes ended the whole import before X154, the bands were logged and silently uncounted.
-        assert_eq!(document.import_dropped, 77, "every refused operation is counted, none is fatal");
+        // The 74 edge bands whose board admits no edge banding: they were logged and silently
+        // uncounted before X154, and the three through holes it found now land, because T21 gave every
+        // board a cutout.
+        assert_eq!(document.import_dropped, 74, "every refused operation is counted, none is fatal");
         assert!(document.session.project().root().children().len() > before, "the kitchen is in the scene");
         let not_carried = document.import_not_carried().map(|counted| counted.text(Lang::En)).unwrap_or_default();
-        assert!(not_carried.contains("184"), "the bar counts the reader's 107 and the 77 refused: {not_carried}");
+        assert!(not_carried.contains("181"), "the bar counts the reader's 107 and the 74 refused: {not_carried}");
+        // T21's ruling, end to end: the three through holes the classes used to refuse are cutouts.
+        assert_eq!(
+            cutouts(document.session.project()) - cutouts_before,
+            3,
+            "the shelf's and the two walls' holes are the board's own machining"
+        );
         document.session.undo().expect("one press takes the whole kitchen back out");
         assert_eq!(document.session.project().root().children().len(), before, "and nothing of it stays");
     }
 
     #[test]
-    fn a_hole_a_class_forbids_leaves_the_board_whole_and_is_counted() {
+    fn a_hole_the_board_cannot_take_leaves_it_whole_and_is_counted() {
         // X154, the owner's report of 2026-12-13 on `81_1.k3`: three boards state a through hole and
-        // the class the file gives them — a shelf and two overlay walls — admits no cutout, so
-        // `panel.machining.add` refused the hole. The hole loop dispatched without asking the command
-        // first, and a refusal ends the import's one planned edit, so the whole kitchen was taken back
-        // out of the scene after it had already been drawn. The board now keeps its whole surface, the
-        // import finishes, and the number the bar says includes the hole it did not carry.
+        // `panel.machining.add` refused them, which ended the import's one planned edit and took back
+        // the kitchen that had already been drawn. The hole loop dispatched without asking the command
+        // first. The class case is gone — T21 gave every board a cutout — but the guard is what the
+        // defect was about: a ring the board cannot take keeps the board whole, the import finishes,
+        // and the number the bar says includes the hole it did not carry.
         let mut document = document();
-        let hole = model::Contour::from_polygon(vec![
-            [length(100_000), length(100_000)],
-            [length(140_000), length(100_000)],
-            [length(140_000), length(140_000)],
-            [length(100_000), length(140_000)],
+        let outside = model::Contour::from_polygon(vec![
+            [length(400_000), length(100_000)],
+            [length(440_000), length(100_000)],
+            [length(440_000), length(140_000)],
+            [length(400_000), length(140_000)],
         ])
-        .expect("a ring");
+        .expect("a ring beside the board");
         let class = ClassCode::from_code(101_200).expect("the back panel");
-        let id = create(&mut document, &board_of(Some(class), (300_000, 200_000), 16_000, vec![hole]));
+        let id = create(&mut document, &board_of(Some(class), (300_000, 200_000), 16_000, vec![outside]));
         let project = document.session.project();
         let panel = project.panel(id).expect("the board is a panel");
         assert_eq!(panel.name(), "Board", "the board itself still lands");
-        assert!(panel.machining().is_empty(), "a class that admits no cutout keeps the board whole");
+        assert!(panel.machining().is_empty(), "a ring outside the board is no hole it can carry");
         assert_eq!(document.import_dropped, 1, "and the operation it refused is counted, not lost");
     }
 

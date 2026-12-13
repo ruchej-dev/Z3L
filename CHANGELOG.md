@@ -43,6 +43,11 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Changed
 
+- Every panel takes a cutout: the inspector offers one on a shelf, a back panel, a plinth, a cornice and
+  every other board, and a project imported from K3 keeps the holes its boards state instead of
+  counting them as not carried. A trim profile and a hanging rail are not boards and keep their own
+  operations (T21, the owner's ruling of 2026-12-13).
+
 - Every tool that waits for a click says in the status bar what that click does and which keys it
   takes: the drill names its mouth, its axis and the face a click has already named (with `Ctrl` for
   a free axis, `Shift` to lock it, `R` and the arrows on a live phantom), a finished frame or box asks
