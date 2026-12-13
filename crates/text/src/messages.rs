@@ -196,6 +196,15 @@ messages! {
         "Niche · point at the empty space  ·  Esc leaves",
         "Ниша · укажите на пустое место  ·  Esc выходит"
     ],
+    // The two pulls a number follows: a frame's height and an extrusion's (U133).
+    BoxStepHeight = [
+        "Move to pull the height, or type it  ·  Enter places it  ·  Esc drops it",
+        "Двигайте, чтобы вытянуть высоту, или введите её  ·  Enter ставит  ·  Esc отменяет"
+    ],
+    ExtrudeStepHeight = [
+        "Extrude · drag the arrow or type the height  ·  Enter applies it  ·  Esc drops it",
+        "Выдавливание · тяните стрелку или введите высоту  ·  Enter применяет  ·  Esc отменяет"
+    ],
     VoidSize = ["Niche {}", "Ниша {}"],
     StatusRow = ["{} panels in the row", "В ряду {} панелей"],
     VoidOutside = [
@@ -1283,6 +1292,20 @@ messages! {
     BoreBlind = ["Blind", "Глухое"],
     BoreThrough = ["Through", "Сквозное"],
     DrillingHint = ["Click the hole's centre, then a point along its axis", "Укажите центр отверстия, затем точку на его оси"],
+    // The three steps the drill's draft can be in, and the keys each one takes (U133). The bar reads
+    // them from the draft, so a step a person meets is never a step the bar forgot to name.
+    DrillingStepMouth = [
+        "Drill · click the mouth of the bore  ·  Ctrl for a free axis  ·  Esc drops",
+        "Сверление · щёлкните начало отверстия  ·  Ctrl — свободная ось  ·  Esc отмена"
+    ],
+    DrillingStepAxis = [
+        "Drill · click a point along the axis  ·  Shift locks the axis  ·  Alt ignores snaps  ·  Esc drops",
+        "Сверление · щёлкните точку на оси  ·  Shift фиксирует ось  ·  Alt игнорирует привязки  ·  Esc отмена"
+    ],
+    DrillingStepFace = [
+        "Drill · click to place the mouth  ·  R turns the bore round  ·  arrows slide it  ·  Esc drops",
+        "Сверление · щёлкните, чтобы поставить начало  ·  R переворачивает  ·  стрелки сдвигают  ·  Esc отмена"
+    ],
     DrillingNeedsLine = ["Select a drilling line, or draw one first", "Выберите линию сверловки или нарисуйте её"],
     DrillingNeedTwoPoints = ["A drilling needs a start and a point along its axis", "Сверловке нужны начало и точка на её оси"],
     DrillingNoBore = ["The drilling has no bore to make", "У сверловки нет ни одного отверстия"],

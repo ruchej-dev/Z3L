@@ -27,6 +27,7 @@ use engine::EditScope;
 use geom::{DVec2, DVec3};
 use model::{Geometry, Id, Placement, PrimitiveShape, Project};
 use scene::Camera;
+use text::Message;
 use units::Length;
 
 use crate::gizmo_math::{ACTIVE_COLOR, HIT_RADIUS, distance_to_segment, ray_to, screen_direction, screen_point};
@@ -228,6 +229,14 @@ impl ExtrudeGizmo {
     /// The body being pulled.
     pub(crate) fn object(&self) -> Option<Id> {
         self.pull.as_ref().map(|pull| pull.object)
+    }
+
+    /// The step the pull waits for, in the maker's words and with the keys it takes (U133).
+    ///
+    /// `None` when no pull is running, so the bar asks this the way it asks every other draft and a
+    /// finished gesture says nothing at all.
+    pub(crate) fn hint(&self) -> Option<Message> {
+        self.pull.as_ref().map(|_| Message::ExtrudeStepHeight)
     }
 
     /// The height the document holds for the body.

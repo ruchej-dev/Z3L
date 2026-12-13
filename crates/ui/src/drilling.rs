@@ -498,6 +498,20 @@ impl DrillingDraft {
         self.refusal
     }
 
+    /// The step the draft waits for, in the maker's words and with the keys it takes (U133).
+    ///
+    /// It reads the draft's own state: the face a click named and the mouth it placed are the whole
+    /// difference between the three sentences, so the bar never keeps a second machine beside this one.
+    pub fn hint(&self) -> Message {
+        if self.plane.is_some() {
+            Message::DrillingStepFace
+        } else if self.points.is_empty() {
+            Message::DrillingStepMouth
+        } else {
+            Message::DrillingStepAxis
+        }
+    }
+
     /// Whether both points have landed, which is the click the segment commits on.
     ///
     /// A phantom is finished the moment it is born — the face named the axis — so its points never
@@ -740,6 +754,26 @@ mod tests {
         assert_eq!(far.map(Bore::diameter), Some(DEFAULT_DIAMETER), "the main bore is the one the line drills");
         assert_eq!(far.map(Bore::depth), Some(BoreDepth::Through), "one click pair drills a through hole");
         assert!(near.is_none(), "the response bore is behind the start and is asked for when it exists");
+    }
+
+    #[test]
+    fn the_draft_names_the_step_it_waits_for_in_each_of_its_three_states() {
+        // U133: one sentence per step, owned by the draft, so the status bar follows the gesture
+        // instead of keeping a second machine beside it.
+        let mut draft = DrillingDraft::new();
+        assert_eq!(draft.hint(), Message::DrillingStepMouth, "an empty drill wants the mouth");
+        draft.push(point(100, 100, 0)).expect("the mouth");
+        assert_eq!(draft.hint(), Message::DrillingStepAxis, "a mouth alone wants the axis");
+        draft.push(point(100, 100, 40)).expect("a point along the axis");
+        assert_eq!(draft.hint(), Message::DrillingStepAxis, "a finished segment still names one click pair");
+        let plane = DrillPlane::new(DVec3::NEG_X, DVec3::Y, DVec3::Z, DVec3::new(700.0, 0.0, 0.0), [1, 2])
+            .expect("an end's plane");
+        draft.start_phantom(point(700, 120, 9), plane);
+        assert_eq!(
+            draft.hint(),
+            Message::DrillingStepFace,
+            "a face named the axis, so the next click places the mouth"
+        );
     }
 
     #[test]

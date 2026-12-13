@@ -43,6 +43,12 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Changed
 
+- Every tool that waits for a click says in the status bar what that click does and which keys it
+  takes: the drill names its mouth, its axis and the face a click has already named (with `Ctrl` for
+  a free axis, `Shift` to lock it, `R` and the arrows on a live phantom), a finished frame or box asks
+  for its height opposite Enter and Esc, and an extrusion pull names the arrow the height comes from.
+  A click the tool refuses says why on the same row instead of only in the log (U133).
+
 - A saved scene's schema moves to 47, so a `.z3l` file written by an earlier build stops opening
   (K13, ADR 0096).
 

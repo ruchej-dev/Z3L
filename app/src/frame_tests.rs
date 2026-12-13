@@ -11074,3 +11074,143 @@ fn the_corner_parameter_card_floats_over_the_scene_as_chrome() {
     assert!(!harness.app.tabs.active().operation_card_is_open(), "Escape takes the card down");
     assert_eq!(harness.revision(), revision, "without an edit");
 }
+
+#[test]
+fn the_drill_names_the_click_it_waits_for_and_the_keys_that_click_takes() {
+    // U133, the owner's «Не хватает подсказок, что надо делать, когда ты выбрал какой-то инструмент»:
+    // the drill's draft owns its own words, so the row follows the gesture — a mouth, then an axis —
+    // and a repeat of the mouth is refused where the step was, not only in the log.
+    let mut harness = Harness::with_session("frame-drill-hint", crate::scene_build::empty_session().expect("empty"));
+    harness.settle();
+    assert!(harness.drew(Message::ViewportHint.text(Lang::En)), "an idle bar names no tool: {:?}", harness.drawn);
+
+    harness.app.tabs.active_mut().editor.start_drilling();
+    harness.settle();
+    assert!(
+        harness.drew(Message::DrillingStepMouth.text(Lang::En)),
+        "an armed drill wants the mouth first: {:?}",
+        harness.drawn
+    );
+
+    let scene = harness.scene();
+    harness.click(scene.center() - egui::vec2(120.0, 40.0), egui::PointerButton::Primary);
+    {
+        let document = harness.app.tabs.active();
+        let draft = document.editor.drilling().expect("the drill is still armed");
+        assert_eq!(draft.points().len(), 1, "the click placed the mouth");
+    }
+    assert!(
+        harness.drew(Message::DrillingStepAxis.text(Lang::En)),
+        "the next click names the axis: {:?}",
+        harness.drawn
+    );
+
+    // The same place twice names no axis, so the click is refused and the row says why.
+    harness.click(scene.center() - egui::vec2(120.0, 40.0), egui::PointerButton::Primary);
+    assert!(
+        harness.drew(Message::DrillingNeedTwoPoints.text(Lang::En)),
+        "a refused click says so where the step was: {:?}",
+        harness.drawn
+    );
+    assert!(
+        harness.drew(Message::DrillingStepAxis.text(Lang::En)),
+        "and the tool keeps asking for its axis: {:?}",
+        harness.drawn
+    );
+    assert_eq!(
+        harness.app.tabs.active().editor.drilling().map(|draft| draft.points().len()),
+        Some(1),
+        "a refusal drops the point it refused and keeps the mouth"
+    );
+
+    // Escape drops the tool, and the row goes back to what it says with nothing armed.
+    harness.press(egui::Key::Escape, egui::Modifiers::NONE);
+    harness.settle();
+    assert!(harness.app.tabs.active().editor.drilling().is_none(), "Escape drops the drill");
+    assert!(
+        harness.drew(Message::ViewportHint.text(Lang::En)),
+        "and the bar goes back to its idle sentence: {:?}",
+        harness.drawn
+    );
+}
+
+#[test]
+fn a_finished_frame_asks_for_its_height_and_says_how_to_place_it() {
+    // U133: the base's figure is the sketch's, whose own sentence the bar already carries; once the
+    // figure is finished the draft is a pull, and the pull owns the words for its height.
+    let mut harness = Harness::with_session("frame-box-hint", crate::scene_build::empty_session().expect("empty"));
+    harness.settle();
+    {
+        let document = harness.app.tabs.active_mut();
+        document.editor.start_product_box_drawing(ui::DrawTool::Rectangle);
+    }
+    harness.settle();
+    assert!(harness.drew(Message::DrawHint.text(Lang::En)), "the sketch names its own step: {:?}", harness.drawn);
+
+    {
+        let document = harness.app.tabs.active_mut();
+        document.editor.drawing_point([testkit::millimetres(0), testkit::millimetres(0)]).expect("the anchor");
+        document.editor.drawing_point([testkit::millimetres(300), testkit::millimetres(200)]).expect("the base");
+        document.editor.start_product_pull(Lang::En).expect("the pull starts from the finished figure");
+    }
+    harness.run(vec![egui::Event::PointerMoved(harness.scene().center())]);
+    harness.settle();
+    assert!(harness.app.tabs.active().editor.box_draft().is_some(), "the figure is a pull now");
+    assert!(
+        harness.drew(Message::BoxStepHeight.text(Lang::En)),
+        "the pull asks for its height and names Enter and Escape: {:?}",
+        harness.drawn
+    );
+
+    harness.press(egui::Key::Escape, egui::Modifiers::NONE);
+    harness.settle();
+    assert!(harness.app.tabs.active().editor.box_draft().is_none(), "Escape drops the pull");
+    assert!(harness.drew(Message::ViewportHint.text(Lang::En)), "and the idle sentence returns: {:?}", harness.drawn);
+}
+
+#[test]
+fn an_extrude_pull_says_what_the_arrow_sets_and_how_to_accept_it() {
+    // U133: the pull is one height with two ways to give it — the arrow and the card's field — and the
+    // row names both and the key that accepts them.
+    let (mut harness, body) = pulling("frame-extrude-hint", testkit::millimetres(40));
+    assert!(
+        harness.drew(Message::ExtrudeStepHeight.text(Lang::En)),
+        "the pull says what it sets and how to accept it: {:?}",
+        harness.drawn
+    );
+    assert!(harness.app.tabs.active().extrude_gizmo.is_active(), "the pull is the tool in hand");
+    harness.press(egui::Key::Enter, egui::Modifiers::NONE);
+    harness.settle();
+    assert!(!harness.app.tabs.active().extrude_gizmo.is_active(), "Enter applies the height");
+    assert!(harness.app.tabs.active().session.project().object(body).is_some(), "the body stays");
+    assert!(
+        harness.drew(Message::ViewportHint.text(Lang::En)),
+        "a finished pull leaves the idle sentence: {:?}",
+        harness.drawn
+    );
+}
+
+#[test]
+fn the_contour_edit_says_how_a_corner_drags_and_what_applies_it() {
+    // U133: the working copy owns its sentence, and the card's one switch chooses between the two
+    // motions, so the row and the card never tell the hand two different things about a drag (U115).
+    let (mut harness, _object, _corner) = sketching("frame-contour-hint");
+    assert!(
+        harness.drew(Message::ContourFreeHint.text(Lang::En)),
+        "a contour edit says how a corner moves and how it ends: {:?}",
+        harness.drawn
+    );
+
+    harness.app.tabs.active_mut().contour_gizmo.toggle_along();
+    harness.settle();
+    assert!(
+        harness.drew(Message::ContourAlongHint.text(Lang::En)),
+        "the switch changes the sentence with the motion: {:?}",
+        harness.drawn
+    );
+
+    harness.press(egui::Key::Escape, egui::Modifiers::NONE);
+    harness.settle();
+    assert!(harness.app.tabs.active().editor.contour_edit().is_none(), "Escape leaves the edit");
+    assert!(harness.drew(Message::ViewportHint.text(Lang::En)), "and the idle sentence returns: {:?}", harness.drawn);
+}

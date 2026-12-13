@@ -54,6 +54,8 @@ struct StatusInfo {
     drawing: Option<(DrawTool, usize, bool)>,
     /// Why the pointer cannot extend the live draft, if it cannot.
     preview_error: Option<String>,
+    /// The step an armed tool of the viewport waits for, as its own draft states it (U133).
+    step: Option<Step>,
     /// The armed ruler: the step it waits for and the length it shows, if it has one.
     measure: Option<(MeasureStage, Option<Length>)>,
     /// The armed niche: the cell's three sides, or the reason the pointer names none.
@@ -82,6 +84,20 @@ struct StatusInfo {
     projection: Projection,
     /// Whether this frame evaluates the scene, which the right zone reports.
     rebuilding: bool,
+}
+
+/// What an armed tool waits for, and why the last click was refused when it was.
+///
+/// A tool that has steps answers this from its own draft — the drill from the mouth and the face it
+/// holds, the frame from the base it drew — so the bar prints one sentence per step without keeping a
+/// list of where any gesture is (U133). Both halves are [`Message`]s, so a step nobody wrote the words
+/// for does not compile rather than drawing an empty bar.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Step {
+    /// What the next click does, with the keys the step takes.
+    words: Message,
+    /// Why the last click was refused, while the draft still keeps it.
+    refusal: Option<Message>,
 }
 
 /// The selection context, built once per frame from the selection the editor already resolved.
@@ -349,6 +365,15 @@ fn status_command_ui(ui: &mut egui::Ui, info: &StatusInfo, center: f32) {
             MeasureStage::Measured => Message::MeasureAgain,
         };
         hint(ui, words.text(lang), center);
+        return;
+    }
+    if let Some(step) = info.step {
+        // The tool's own sentence, then the refusal of the last click when it kept one: the maker
+        // reads what to do and why the last attempt did not count on one line (U133).
+        hint(ui, step.words.text(lang), center);
+        if let Some(refusal) = step.refusal {
+            hint(ui, refusal.text(lang), center);
+        }
         return;
     }
     if let Some(words) = info.area {
@@ -667,6 +692,22 @@ fn warning_chip(ui: &mut egui::Ui, warning: &StatusWarning) -> egui::Response {
 }
 
 impl Document {
+    /// The step the armed tool of the viewport waits for, as its own draft states it (U133).
+    ///
+    /// One sentence per step, owned by the tool: the drill answers from the mouth and the face it
+    /// holds, the frame from the base it drew, the pull from its own arrow. A tool that has no draft
+    /// answers nothing, and the bar falls through to the tools that name their own zone — the ruler's
+    /// stage, the niche's cell, the insertion's record — and at last to the idle sentence.
+    fn armed_step(&self) -> Option<Step> {
+        if let Some(draft) = self.editor.drilling() {
+            return Some(Step { words: draft.hint(), refusal: draft.refusal() });
+        }
+        if let Some(draft) = self.editor.box_draft() {
+            return Some(Step { words: draft.hint(), refusal: None });
+        }
+        self.extrude_gizmo.hint().map(|words| Step { words, refusal: None })
+    }
+
     /// Everything the bar reads from this document.
     ///
     /// The armed navigation gesture and the busy state are the window's, so they are handed in
@@ -694,6 +735,7 @@ impl Document {
                 .map(|edit| (edit.draft().segment_count(), edit.is_dirty(), self.contour_gizmo.along())),
             drawing: self.editor.drawing().map(|draft| (draft.tool(), draft.len(), draft.arc_mode())),
             preview_error: self.draw_gizmo.preview_error().map(str::to_owned),
+            step: self.armed_step(),
             measure: self.editor.measure().map(|measure| (measure.stage(), measure.value())),
             // The report row reads the same atom the fill ghost and the part are built from, never a
             // second measurement of the space under the pointer (ADR 0118).
@@ -762,6 +804,7 @@ mod tests {
             contour: None,
             drawing: None,
             preview_error: None,
+            step: None,
             measure: None,
             void: None,
             insert: None,
