@@ -379,6 +379,7 @@ static COMMANDS: &[CommandSpec] = &[
     scene_cmds::CAMERA_LENS_SET,
     scene_cmds::LIGHT_PARAMS_SET,
     connection_cmds::CONNECTION_CREATE,
+    connection_cmds::CONNECTION_JOIN,
     connection_cmds::CONNECTION_FASTENER_SET,
     connection_cmds::CONNECTION_JOINTS_SET,
     connection_cmds::CONNECTION_SPAN_SET,
@@ -865,7 +866,11 @@ mod tests {
         // of its own rather than a machining row on one panel (K13).
         let joint = registry.get("connection.create").expect("connection.create is registered");
         assert_eq!(joint.label().text(Lang::En), "Create joint");
-        assert_eq!(registry.specs().len(), 91);
+        // Naming the board a fastener line stands against turns the line into the joint the document
+        // records, and the line goes with it in the same act (U159).
+        let join = registry.get("connection.join").expect("connection.join is registered");
+        assert_eq!(join.label().text(Lang::En), "Join the fastener to a board");
+        assert_eq!(registry.specs().len(), 92);
     }
 
     #[test]

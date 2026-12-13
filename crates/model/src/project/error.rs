@@ -115,6 +115,26 @@ pub enum ProjectError {
         /// The missing connection id.
         id: Id,
     },
+    /// A row that is not a fastener line was asked to become a joint.
+    #[error("machining {machining} of panel {panel} is not a fastener line on an end")]
+    NotAFastenerLine {
+        /// The panel the row belongs to.
+        panel: Id,
+        /// The row that is not a fastener line.
+        machining: crate::MachiningId,
+    },
+    /// The board a fastener line would stand against shares no face with the line's end.
+    ///
+    /// A joint names the surface the second board contributes, and that surface is the face whose
+    /// plane the host's end lies in. Two boards that do not meet have no such face, so the row keeps
+    /// its line and the person picks the board again rather than the document naming a guess.
+    #[error("board {second} meets no face of the end of panel {panel}")]
+    JointFaceNotFound {
+        /// The board whose end carries the line.
+        panel: Id,
+        /// The board the line was asked to stand against.
+        second: Id,
+    },
     /// A drilling's crossing with a panel cannot be derived.
     ///
     /// The reason travels as its sentence: a hole error carries a length rather than an id, and the

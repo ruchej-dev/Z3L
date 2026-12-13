@@ -699,6 +699,15 @@ pub const ROWS: &[Row] = &[
         applies: Applies::Always,
         icon: None,
     },
+    // A joint authored from the row a person already wrote: naming the board the line stands
+    // against turns the line into the joint and removes it in the same act (U159).
+    Row {
+        id: "connection.join",
+        label: Message::CmdJoinConnection,
+        places: &[Place::Api],
+        applies: Applies::Always,
+        icon: None,
+    },
     Row {
         id: "connection.fastener.set",
         label: Message::CmdSetConnectionFastener,

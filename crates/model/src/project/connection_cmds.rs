@@ -53,6 +53,86 @@ impl Project {
         Ok(id)
     }
 
+    /// Turns an authored fastener line into a joint that names the board it stands against.
+    ///
+    /// A workshop authors hardware on the end it is drilled into — K3's «Крепёж панелей» lists one
+    /// line per end and never asks for the board behind it — so naming that board is what turns the
+    /// line into the joint the document records. The line's own record, stretch and end travel into
+    /// the joint unchanged, the run is measured over the contact patch, and the line is removed in
+    /// the same act: one gesture, one revision, one undo entry (`docs/domain/fasteners.md` §5, U159).
+    ///
+    /// The second board's surface is derived and not asked for: a person picks a board, and the face
+    /// its end stands against is the face whose plane the end lies in.
+    pub fn join_fastening(&mut self, panel: Id, machining: MachiningId, second: Id) -> Result<Id, ProjectError> {
+        let not_a_line = || ProjectError::NotAFastenerLine { panel, machining };
+        let host = self.panel(panel).ok_or(ProjectError::PanelNotFound { id: panel })?;
+        let record = host.machining_by_id(machining).ok_or(ProjectError::MachiningNotFound { panel, machining })?;
+        let fastening = record.fastening().ok_or_else(not_a_line)?;
+        let edge = record.anchor().as_edge().ok_or_else(not_a_line)?;
+        let side = self.facing_face(panel, edge, second).ok_or(ProjectError::JointFaceNotFound { panel, second })?;
+        let draft = ConnectionDraft {
+            fastener: fastening.fastener(),
+            joints: vec![
+                Joint::new(panel, MachiningAnchor::Edge { edge }),
+                Joint::new(second, MachiningAnchor::Face { side }),
+            ],
+            span: fastening.span(),
+            rule: None,
+            plug: Plug::Auto,
+            patch: true,
+        };
+        // The joint is checked before the line goes: a refused joint leaves the row a person authored
+        // exactly where it was.
+        draft.check()?;
+        let joint = self.add_connection(draft)?;
+        self.remove_machining(panel, machining)?;
+        Ok(joint)
+    }
+
+    /// The face of `second` that turns toward the end of `panel`'s `edge`.
+    ///
+    /// Face `A` is the plane at `z = thickness` and `B` the plane at `z = 0` in the board's own frame
+    /// (ADR 0083), so the face the host's end lies in is the one whose plane is nearer the middle of
+    /// that end. `None` when the boards do not meet — a board the end does not touch is not what the
+    /// line stands against, and the patch the joint measures would place nothing — and `None` for an
+    /// end that is a segment of a contour: the caller refuses rather than naming a surface the
+    /// assembly does not have.
+    fn facing_face(&self, panel: Id, edge: EdgeRef, second: Id) -> Option<FaceSide> {
+        let EdgeRef::Rect { edge } = edge else {
+            return None;
+        };
+        let size = self.panel(panel)?.nominal_size();
+        let length = size.length().millimetres_f64();
+        let width = size.width().millimetres_f64();
+        // The middle of the end in the host's own frame, carried into the world: the odd edges run
+        // along X and the even ones along Y, counter-clockwise from the zero corner.
+        let middle = match edge.get() {
+            1 => DVec3::new(length / 2.0, 0.0, 0.0),
+            2 => DVec3::new(length, width / 2.0, 0.0),
+            3 => DVec3::new(length / 2.0, width, 0.0),
+            4 => DVec3::new(0.0, width / 2.0, 0.0),
+            _ => return None,
+        };
+        let end = self.world_placement(panel)?.transform_point(middle);
+        // The end's middle in the other board's own frame: a face holds the end when it is on the
+        // board's plane and inside the board's outline, within the document's contact tolerance.
+        let inverse = self.world_placement(second)?.inverse().ok()?;
+        let local = inverse.transform_point(end);
+        let size = self.panel(second)?.nominal_size();
+        let inside = local.x >= -CONTACT_MM
+            && local.y >= -CONTACT_MM
+            && local.x <= size.length().millimetres_f64() + CONTACT_MM
+            && local.y <= size.width().millimetres_f64() + CONTACT_MM;
+        if !inside {
+            return None;
+        }
+        let thickness = self.panel(second)?.last_known_thickness().millimetres_f64();
+        let at_zero = local.z.abs();
+        let at_thickness = (local.z - thickness).abs();
+        let (side, gap) = if at_thickness < at_zero { (FaceSide::A, at_thickness) } else { (FaceSide::B, at_zero) };
+        (gap <= CONTACT_MM).then_some(side)
+    }
+
     /// Replaces the record a joint is bought as and bumps the revision once.
     pub fn set_connection_fastener(&mut self, id: Id, fastener: ItemId) -> Result<Revision, ProjectError> {
         let next_revision = self.next_revision()?;
@@ -397,6 +477,70 @@ mod tests {
             .expect("a run on one board");
         let error = project.set_connection_patch(one, true).expect_err("no panel, no patch");
         assert!(error.to_string().contains("second panel"), "error was {error}");
+    }
+
+    #[test]
+    fn a_fastener_line_becomes_a_joint_that_names_the_board_it_stands_against() {
+        let mut project = sample_project();
+        let (shelf, side) = shelf_and_side(&mut project);
+        // The line a person authors today: the shelf's near end, the whole of it, bought as one record.
+        let row = project
+            .add_machining(shelf, edge(1), MachiningParams::Fasten(Fastening::new(ItemId::FIRST, FastenSpan::Whole)))
+            .expect("a fastener line");
+        let joint = project.join_fastening(shelf, row, side).expect("the line becomes a joint");
+
+        let connection = project.connection(joint).expect("the joint");
+        assert_eq!(connection.fastener(), ItemId::FIRST, "the line's own record travels into the joint");
+        let host = connection.hosts().next().expect("the shelf carries the run");
+        assert_eq!(host.panel(), shelf);
+        assert_eq!(host.surface(), edge(1), "the end the line was authored on is the host's surface");
+        let other = connection.joints().iter().find(|joint| joint.panel() == side).copied().expect("the side");
+        assert_eq!(
+            other.surface(),
+            MachiningAnchor::Face { side: FaceSide::B },
+            "the standing board presents the face its end lies in"
+        );
+        assert!(connection.considers_patch(), "naming the board is what measures the patch");
+        assert!(
+            project.panel(shelf).is_none_or(|panel| panel.machining_by_id(row).is_none()),
+            "the line went with the joint it became"
+        );
+    }
+
+    #[test]
+    fn a_line_that_cannot_become_a_joint_leaves_the_document_as_it_was() {
+        let mut project = sample_project();
+        let (shelf, side) = shelf_and_side(&mut project);
+        let cut = project
+            .add_machining(
+                shelf,
+                edge(1),
+                MachiningParams::Groove(Groove::new(
+                    Length::from_micrometres(5_000),
+                    Length::from_micrometres(10_000),
+                    Length::ZERO,
+                    GrooveSpan::Through,
+                )),
+            )
+            .expect("a groove");
+        let before = project.clone();
+        let error = project.join_fastening(shelf, cut, side).expect_err("a groove is no fastener line");
+        assert!(error.to_string().contains("not a fastener line"), "error was {error}");
+        assert_eq!(project, before, "a refused conversion writes nothing");
+
+        // A board the end does not meet presents no face, so the line stays a line.
+        let row = project
+            .add_machining(shelf, edge(1), MachiningParams::Fasten(Fastening::new(ItemId::FIRST, FastenSpan::Whole)))
+            .expect("a fastener line");
+        project
+            .set_node_placement(
+                side,
+                Placement::new(geom::DVec3::new(0.0, 400.0, 0.0), geom::DQuat::IDENTITY).expect("a moved side"),
+            )
+            .expect("a moved side");
+        let error = project.join_fastening(shelf, row, side).expect_err("the boards no longer meet");
+        assert!(error.to_string().contains("meets no face"), "error was {error}");
+        assert!(project.panel(shelf).is_some_and(|panel| panel.machining_by_id(row).is_some()), "the row stays");
     }
 
     #[test]

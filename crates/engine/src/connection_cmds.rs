@@ -15,7 +15,9 @@ use text::Message;
 use crate::commands::{CommandError, CommandOutcome, CommandSpec, Deps};
 use crate::node_cmds::parse;
 use crate::session::Session;
-use model::{ConnectionDraft, FastenSpan, Id, ItemId, Joint, Plug, Project, ProjectError, RuleName, check_joints};
+use model::{
+    ConnectionDraft, FastenSpan, Id, ItemId, Joint, MachiningId, Plug, Project, ProjectError, RuleName, check_joints,
+};
 
 /// Stable id of the command that authors a joint.
 pub const CONNECTION_CREATE_ID: &str = "connection.create";
@@ -76,6 +78,48 @@ fn create_run(project: &mut Project, _deps: &Deps<'_>, params: &Value) -> Result
     draft.check().map_err(ProjectError::from)?;
     let id = project.add_connection(draft)?;
     Ok(CommandOutcome::created(id))
+}
+
+/// Stable id of the command that turns an authored fastener line into a joint.
+pub const CONNECTION_JOIN_ID: &str = "connection.join";
+
+/// User-facing label of the command that turns a fastener line into a joint.
+pub const CONNECTION_JOIN_LABEL: Message = Message::CmdJoinConnection;
+
+/// Parameters for `connection.join`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ConnectionJoin {
+    /// The panel whose end carries the line.
+    pub panel: Id,
+    /// The authored line that becomes a joint.
+    pub machining: MachiningId,
+    /// The panel it stands against, whose face the joint names.
+    pub second: Id,
+}
+
+/// The `connection.join` command.
+pub(crate) const CONNECTION_JOIN: CommandSpec =
+    CommandSpec::new::<ConnectionJoin>(CONNECTION_JOIN_ID, CONNECTION_JOIN_LABEL, join_enabled, join_run);
+
+fn join_enabled(session: &Session, params: &Value) -> bool {
+    let Ok(params) = parse::<ConnectionJoin>(params, CONNECTION_JOIN_ID) else {
+        return false;
+    };
+    if params.panel == params.second || session.project().panel(params.second).is_none() {
+        return false;
+    }
+    session
+        .project()
+        .panel(params.panel)
+        .and_then(|panel| panel.machining_by_id(params.machining))
+        .is_some_and(|record| record.fastening().is_some() && record.anchor().as_edge().is_some())
+}
+
+fn join_run(project: &mut Project, _deps: &Deps<'_>, params: &Value) -> Result<CommandOutcome, CommandError> {
+    let params = parse::<ConnectionJoin>(params, CONNECTION_JOIN_ID)?;
+    let joint = project.join_fastening(params.panel, params.machining, params.second)?;
+    Ok(CommandOutcome::created(joint))
 }
 
 /// Stable id of the command that changes the record a joint is bought as.
@@ -405,6 +449,59 @@ mod tests {
         let registry = crate::CommandRegistry::new();
         let remove = registry.get(CONNECTION_REMOVE_ID).expect("connection.remove is registered");
         assert!(!remove.enabled(&session, &Value::Null), "a gone joint disables the button");
+    }
+
+    #[test]
+    fn a_fastener_line_is_joined_to_a_board_in_one_undo_entry() {
+        let (mut session, shelf, front) = session();
+        let edge = MachiningAnchor::Edge { edge: EdgeRef::Rect { edge: EdgeId::new(1).expect("a test edge") } };
+        let outcome = session
+            .dispatch(
+                crate::panel_cmds::MACHINING_ADD_ID,
+                &serde_json::to_value(crate::PanelMachiningAdd {
+                    panel: shelf,
+                    anchor: edge,
+                    params: model::MachiningParams::Fasten(model::Fastening::new(ItemId::FIRST, FastenSpan::Whole)),
+                })
+                .expect("the row serializes"),
+            )
+            .expect("a fastener line");
+        let row = outcome.created_machining_id().expect("the row's id");
+
+        let params = serde_json::to_value(ConnectionJoin { panel: shelf, machining: row, second: front })
+            .expect("the parameters serialize");
+        let outcome = session.dispatch(CONNECTION_JOIN_ID, &params).expect("the line becomes a joint");
+        let joint = outcome.created_id().expect("the joint's id");
+        let connection = session.project().connection(joint).expect("the joint");
+        assert_eq!(connection.fastener(), ItemId::FIRST);
+        assert_eq!(connection.hosts().next().map(model::Joint::panel), Some(shelf));
+        assert!(
+            session.project().panel(shelf).is_none_or(|panel| panel.machining_by_id(row).is_none()),
+            "the line is gone in the same act"
+        );
+
+        // One press takes the whole act back: the joint goes and the line returns.
+        let _ = session.undo();
+        assert!(session.project().connection(joint).is_none());
+        assert!(
+            session.project().panel(shelf).is_some_and(|panel| panel.machining_by_id(row).is_some()),
+            "undo brings the authored line back"
+        );
+    }
+
+    #[test]
+    fn joining_a_row_that_is_not_a_fastener_line_is_refused() {
+        let (mut session, shelf, front) = session();
+        let params = serde_json::to_value(ConnectionJoin {
+            panel: shelf,
+            machining: model::MachiningId::new(1).expect("a machining id"),
+            second: front,
+        })
+        .expect("the parameters serialize");
+        let registry = crate::CommandRegistry::new();
+        let join = registry.get(CONNECTION_JOIN_ID).expect("connection.join is registered");
+        assert!(!join.enabled(&session, &params), "a row that is not a fastener line disables the command");
+        assert!(session.dispatch(CONNECTION_JOIN_ID, &params).is_err(), "and dispatching it changes nothing");
     }
 
     #[test]

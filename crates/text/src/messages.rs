@@ -1847,6 +1847,7 @@ messages! {
     CmdRemoveDrilling = ["Remove drilling", "Удалить сверловку"],
     // ── Fastener joints (K13) ───────────────────────────────────────────────
     CmdCreateConnection = ["Create joint", "Создать соединение"],
+    CmdJoinConnection = ["Join the fastener to a board", "Соединить крепёж с панелью"],
     CmdSetConnectionFastener = ["Set joint fastener", "Задать крепёж соединения"],
     CmdSetConnectionJoints = ["Set joint panels", "Задать панели соединения"],
     CmdSetConnectionSpan = ["Set joint run", "Задать участок соединения"],
@@ -1861,6 +1862,10 @@ messages! {
     JointPieceMany = ["{} pieces", "{} шт."],
     JointNoRun = ["no run: the patch meets nothing", "крепежа нет: пятно контакта пустое"],
     JointPatchField = ["Contact patch", "Пятно контакта"],
+    JointRuleField = ["Rule", "Правило"],
+    JointRuleRecord = ["As the record's", "Как у записи"],
+    JointSecondField = ["Against", "К панели"],
+    JointSecondNone = ["no second board", "без второй панели"],
     JointRemove = ["Remove the joint", "Удалить соединение"],
     JointFastenerMissing = ["Record {} is not in the directory", "Записи {} нет в каталоге"],
     CmdRemoveConnection = ["Remove joint", "Удалить соединение"],
