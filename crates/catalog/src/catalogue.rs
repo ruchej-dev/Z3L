@@ -4,6 +4,7 @@
 //! half-loaded directory, and a package that fails validation leaves the previous value in place.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use model::ItemId;
 use units::Length;
@@ -11,7 +12,7 @@ use units::Length;
 use crate::error::CatalogError;
 use crate::external::ExternalSystemRegistry;
 use crate::family::FamilyRegistry;
-use crate::folder::FolderRegistry;
+use crate::folder::{FolderCode, FolderRegistry};
 use crate::item::NomenclatureItem;
 use crate::kind::{KindCode, KindRegistry};
 use crate::overlay::{OnHand, StockOverlay};
@@ -46,6 +47,134 @@ pub struct Registries {
     pub folders: FolderRegistry,
 }
 
+/// The order a query answers in, and the index it reads the answer from.
+///
+/// Two orders cover what a window draws (`docs/domain/nomenclature.md` §4.2): the registry's own
+/// grouping by kind, and the shops' by folder. Both are built once per revision in
+/// [`Catalogue::new`], so the sort never runs inside a frame (ADR 0257).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Sort {
+    /// By kind, then name, then id.
+    #[default]
+    Kind,
+    /// By folder, then name, then id, with the unfiled records last.
+    Folder,
+}
+
+/// Which records a query asks about, by where they are filed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum FolderFilter {
+    /// Every record, filed or not.
+    #[default]
+    Any,
+    /// The records filed directly under one folder, its subfolders not included.
+    Filed(FolderCode),
+    /// The records no folder holds: the *Unfiled* branch, which must never hide a record (§4.2).
+    Unfiled,
+}
+
+impl FolderFilter {
+    /// Whether a record filed in `folder` — or in none — passes this filter.
+    fn admits(self, folder: Option<FolderCode>) -> bool {
+        match self {
+            Self::Any => true,
+            Self::Filed(code) => folder == Some(code),
+            Self::Unfiled => folder.is_none(),
+        }
+    }
+}
+
+/// What a window asks the directory: a filter, an order, and nothing the frame rebuilds.
+///
+/// `Default` is every live record, by kind — the list a window opens on.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Query {
+    /// One kind, or every kind the packages declare.
+    pub kind: Option<KindCode>,
+    /// Where the record is filed.
+    pub folder: FolderFilter,
+    /// A fragment matched without case inside the name, the slug and the foreign keys.
+    pub text: String,
+    /// Whether retired records are offered beside the live ones.
+    ///
+    /// A record taken out of production still resolves and is still listed when this is set; the
+    /// window marks it, and nothing in the directory disappears silently (§6).
+    pub archived: bool,
+    /// The order the answer comes in, and the index it is read from.
+    pub sort: Sort,
+}
+
+impl Query {
+    /// Every live record the packages carry, by kind.
+    pub fn all() -> Self {
+        Self::default()
+    }
+}
+
+/// What one query answers: the ids in the index's order, and how many rows each scope holds.
+///
+/// The counts are per kind and per folder under the query's text and archived switch alone: the
+/// kind and folder filters do not narrow them, so a navigator can say where the matches are while
+/// one branch is open (ADR 0257). A scope with no match answers zero rather than being absent, so a
+/// branch of the folder tree is drawn whether or not it holds a row.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Answer {
+    ids: Vec<ItemId>,
+    kinds: BTreeMap<KindCode, usize>,
+    folders: BTreeMap<FolderCode, usize>,
+    unfiled: usize,
+}
+
+impl Answer {
+    /// The records that matched, in the query's order.
+    pub fn ids(&self) -> &[ItemId] {
+        &self.ids
+    }
+
+    /// How many records matched, which is what the count line says.
+    pub fn len(&self) -> usize {
+        self.ids.len()
+    }
+
+    /// Whether nothing matched the query.
+    pub fn is_empty(&self) -> bool {
+        self.ids.is_empty()
+    }
+
+    /// How many records of `kind` match the query's text and archived switch.
+    pub fn of_kind(&self, kind: KindCode) -> usize {
+        self.kinds.get(&kind).copied().unwrap_or(0)
+    }
+
+    /// How many matching records are filed directly under `folder`.
+    pub fn in_folder(&self, folder: FolderCode) -> usize {
+        self.folders.get(&folder).copied().unwrap_or(0)
+    }
+
+    /// How many matching records no folder holds.
+    pub fn unfiled(&self) -> usize {
+        self.unfiled
+    }
+
+    /// How many records the directory holds under the query's text and archived switch.
+    pub fn total(&self) -> usize {
+        self.kinds.values().sum()
+    }
+}
+
+/// One record as an index holds it: the facts a query tests, and its folded search text.
+///
+/// The text is folded once per revision and shared by the two orders through an `Arc`, so a
+/// keystroke neither lowercases a row nor allocates one (O26).
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Entry {
+    id: ItemId,
+    kind: KindCode,
+    folder: Option<FolderCode>,
+    archived: bool,
+    text: Arc<str>,
+}
+
 /// Everything the connected packages declare, indexed for the queries consumers use.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Catalogue {
@@ -65,7 +194,13 @@ pub struct Catalogue {
     units: UnitRegistry,
     folders: FolderRegistry,
     rules: RuleRegistry,
-    by_kind: BTreeMap<KindCode, Vec<ItemId>>,
+    /// Every record of one kind, in name order then id: the by-kind index a query walks.
+    by_kind: BTreeMap<KindCode, Vec<Entry>>,
+    /// Every record filed under one folder (`None` is *Unfiled*), in name order then id.
+    ///
+    /// The order is per folder and not per subtree: a broad branch is answered by the window asking
+    /// its children too, because a record belongs to the one folder it is filed in (§4.2).
+    by_folder: BTreeMap<Option<FolderCode>, Vec<Entry>>,
     by_slug: BTreeMap<KindCode, BTreeMap<String, ItemId>>,
     by_external: BTreeMap<(String, String), ItemId>,
     by_family: BTreeMap<crate::family::FamilyCode, Vec<ItemId>>,
@@ -127,9 +262,29 @@ impl Catalogue {
                 return Err(CatalogError::DuplicateItemSlug { item: id, other, kind, slug: item.slug().to_string() });
             }
             directory.by_slug.entry(kind).or_default().insert(item.slug().to_string(), id);
-            directory.by_kind.entry(kind).or_default().push(id);
+            let entry = Entry {
+                id,
+                kind,
+                folder: item.folder(),
+                archived: item.is_archived(),
+                text: Arc::from(item.search_text()),
+            };
+            directory.by_kind.entry(kind).or_default().push(entry.clone());
+            directory.by_folder.entry(item.folder()).or_default().push(entry);
             directory.items.insert(id, item);
         }
+        // The two orders the window reads are built here, once per revision, so a query walks ids
+        // instead of collecting and sorting names inside a frame (ADR 0257, O26).
+        fn sort_orders<K: Ord>(orders: &mut BTreeMap<K, Vec<Entry>>, items: &BTreeMap<ItemId, NomenclatureItem>) {
+            for entries in orders.values_mut() {
+                entries.sort_by(|left, right| {
+                    let name = |entry: &Entry| items.get(&entry.id).map_or("", NomenclatureItem::name);
+                    name(left).cmp(name(right)).then(left.id.cmp(&right.id))
+                });
+            }
+        }
+        sort_orders(&mut directory.by_kind, &directory.items);
+        sort_orders(&mut directory.by_folder, &directory.items);
         // A family orders its members by rank, so two members of one family cannot hold one rank:
         // a substitution would answer whichever came first in the file (`§6`).
         let mut ranks: BTreeMap<(crate::family::FamilyCode, u16), ItemId> = BTreeMap::new();
@@ -141,15 +296,23 @@ impl Catalogue {
             }
         }
         let ids: Vec<ItemId> = directory.items.keys().copied().collect();
+        let mut externals: Vec<(String, String, ItemId)> = Vec::new();
         for id in ids {
-            let Some(item) = directory.items.get(&id).cloned() else {
+            let Some(item) = directory.items.get(&id) else {
                 continue;
             };
             item.check(&directory)?;
-            directory.index_external(&item)?;
-            if let Some(family) = item.family() {
-                directory.by_family.entry(family).or_default().push(item.id());
+            // The keys are copied out here and filed after the walk, so a directory of many records
+            // is checked without cloning every one of them to satisfy the borrow checker.
+            for external in item.external() {
+                externals.push((external.system.as_str().to_owned(), external.key.clone(), id));
             }
+            if let Some(family) = item.family() {
+                directory.by_family.entry(family).or_default().push(id);
+            }
+        }
+        for (system, key, id) in externals {
+            directory.index_external(system, key, id)?;
         }
         // A family read against a record that is not one of its members is a mistake in the package: the
         // rank it would order by belongs to another family.
@@ -183,9 +346,79 @@ impl Catalogue {
         self.items.get(&id).or_else(|| self.plain.get(&id))
     }
 
-    /// Every record of `kind`, in id order.
+    /// Every record of `kind`, in name order then id.
     pub fn items_of_kind(&self, kind: KindCode) -> impl Iterator<Item = &NomenclatureItem> {
-        self.by_kind.get(&kind).into_iter().flatten().filter_map(|id| self.items.get(id))
+        self.by_kind.get(&kind).into_iter().flatten().filter_map(|entry| self.items.get(&entry.id))
+    }
+
+    /// Answers `query` in the order it asks for, with the count each scope holds.
+    ///
+    /// The answer is read from the index [`Catalogue::new`] built, so a query walks ids and never
+    /// collects or sorts a name: a keystroke costs the shell's worker, not the frame (ADR 0257). The
+    /// text is matched without allocating a folded copy of a record, and the only list built is the
+    /// answer's own.
+    ///
+    /// The counts beside the ids are per kind and per folder under the query's text and archived
+    /// switch alone — its kind and folder filters do not narrow them — because a navigator says
+    /// where the matches are while one branch is open.
+    ///
+    /// The program's own plain boards are not in the answer: they belong to no package, carry no
+    /// folder and are no part of a listing (O36).
+    pub fn query(&self, query: &Query) -> Answer {
+        // One fold per keystroke, and none per record: the index already holds the folded text.
+        let needle = query.text.trim().to_lowercase();
+        let mut answer = Answer::default();
+        match query.sort {
+            Sort::Kind => {
+                // The index is keyed by kind, so walking it is already the by-kind order.
+                for entries in self.by_kind.values() {
+                    for entry in entries {
+                        Self::collect(entry, query, &needle, &mut answer);
+                    }
+                }
+            }
+            Sort::Folder => {
+                // The registry's own order, with the unfiled records last: a branch the tree draws
+                // is answered before the records no branch holds.
+                for folder in self.folders.iter() {
+                    let Some(entries) = self.by_folder.get(&Some(folder.code())) else {
+                        continue;
+                    };
+                    for entry in entries {
+                        Self::collect(entry, query, &needle, &mut answer);
+                    }
+                }
+                if let Some(entries) = self.by_folder.get(&None) {
+                    for entry in entries {
+                        Self::collect(entry, query, &needle, &mut answer);
+                    }
+                }
+            }
+        }
+        answer
+    }
+
+    /// Offers one indexed record to a query's answer: counts it in its scopes, and lists it when it
+    /// passes. Nothing is allocated per record; only the answer and its counts grow.
+    fn collect(entry: &Entry, query: &Query, needle: &str, answer: &mut Answer) {
+        if !query.archived && entry.archived {
+            return;
+        }
+        if !entry.text.contains(needle) {
+            return;
+        }
+        *answer.kinds.entry(entry.kind).or_default() += 1;
+        match entry.folder {
+            Some(folder) => *answer.folders.entry(folder).or_default() += 1,
+            None => answer.unfiled += 1,
+        }
+        if query.kind.is_some_and(|kind| kind != entry.kind) {
+            return;
+        }
+        if !query.folder.admits(entry.folder) {
+            return;
+        }
+        answer.ids.push(entry.id);
     }
 
     /// The record of `kind` whose slug is `slug`, when one carries it.
@@ -485,20 +718,13 @@ impl Catalogue {
         self.items.get(id)
     }
 
-    /// Files one record's foreign keys under the pair an import asks by, refusing a pair two claim.
-    fn index_external(&mut self, item: &NomenclatureItem) -> Result<(), CatalogError> {
-        for external in item.external() {
-            let pair = (external.system.as_str().to_owned(), external.key.clone());
-            if let Some(other) = self.by_external.get(&pair) {
-                return Err(CatalogError::ExternalKeyClaimed {
-                    item: item.id(),
-                    other: *other,
-                    system: pair.0,
-                    key: pair.1,
-                });
-            }
-            self.by_external.insert(pair, item.id());
+    /// Files one record's foreign key under the pair an import asks by, refusing a pair two claim.
+    fn index_external(&mut self, system: String, key: String, item: ItemId) -> Result<(), CatalogError> {
+        let pair = (system, key);
+        if let Some(other) = self.by_external.get(&pair) {
+            return Err(CatalogError::ExternalKeyClaimed { item, other: *other, system: pair.0, key: pair.1 });
         }
+        self.by_external.insert(pair, item);
         Ok(())
     }
 
@@ -1387,5 +1613,231 @@ mod tests {
         assert!(matches!(refusal, CatalogError::UnknownClass { .. }), "{refusal}");
         let sentence = refusal.to_string();
         assert!(sentence.contains("712-46") && sentence.contains("99.99.99"), "the item and the code: {sentence}");
+    }
+
+    /// A second kind, so a query's by-kind order has two groups to walk.
+    fn hardware() -> Kind {
+        Kind::new(
+            KindCode::new(2).expect("a kind code"),
+            Slug::new("hardware").expect("a slug"),
+            "Hardware",
+            [PropertyCode::new(1).expect("a property code")],
+            [PropertyCode::new(1).expect("a property code")],
+            [Trait::Bought],
+        )
+        .expect("a kind")
+    }
+
+    fn folder_code(number: u16) -> crate::folder::FolderCode {
+        crate::folder::FolderCode::new(number).expect("a folder code")
+    }
+
+    /// A directory of the two kinds, two folders and the system a foreign key names.
+    fn query_directory(items: impl IntoIterator<Item = NomenclatureItem>) -> Catalogue {
+        Catalogue::new(
+            items,
+            Registries {
+                kinds: KindRegistry::new([kind(), hardware()]).expect("two kinds"),
+                properties: PropertyRegistry::new([thickness()]).expect("one property"),
+                systems: declared_systems(),
+                folders: FolderRegistry::new([
+                    crate::folder::Folder::new(folder_code(1), Slug::new("boards").expect("a slug"), "Boards")
+                        .expect("a folder"),
+                    crate::folder::Folder::new(folder_code(2), Slug::new("edges").expect("a slug"), "Edges")
+                        .expect("a folder"),
+                ])
+                .expect("two folders"),
+                ..Registries::default()
+            },
+        )
+        .expect("a directory")
+    }
+
+    /// A record of the second kind, with the one property it needs.
+    fn screw(serial: u32, name: &str, slug: &str) -> NomenclatureItem {
+        let props = BTreeMap::from([(
+            PropertyCode::new(1).expect("a property code"),
+            PropertyValue::Length(Length::from_micrometres(4_000)),
+        )]);
+        NomenclatureItem::new(
+            id(712, serial),
+            KindCode::new(2).expect("a kind code"),
+            name,
+            Slug::new(slug).expect("a slug"),
+            props,
+        )
+        .expect("an item")
+    }
+
+    /// The names a query answered, in the order it answered them.
+    fn names(directory: &Catalogue, query: &Query) -> Vec<String> {
+        directory
+            .query(query)
+            .ids()
+            .iter()
+            .filter_map(|id| directory.item(*id))
+            .map(|item| item.name().to_owned())
+            .collect()
+    }
+
+    #[test]
+    fn a_query_answers_in_the_order_of_the_index_it_reads() {
+        let directory = query_directory([
+            board(34, "White melamine", "white"),
+            board(35, "Oak veneer", "oak").filed_in(folder_code(2)),
+            screw(36, "Confirmat", "confirmat").filed_in(folder_code(1)),
+            board(37, "Ash", "ash"),
+        ]);
+        assert_eq!(
+            names(&directory, &Query::all()),
+            vec!["Ash", "Oak veneer", "White melamine", "Confirmat"],
+            "by kind, then by name: the sheet records before the hardware one"
+        );
+        assert_eq!(
+            names(&directory, &Query { sort: Sort::Folder, ..Query::all() }),
+            vec!["Confirmat", "Oak veneer", "Ash", "White melamine"],
+            "by folder, then by name, with the records no folder holds last"
+        );
+        assert_eq!(
+            directory.query(&Query { sort: Sort::Folder, ..Query::all() }).ids()[0],
+            id(712, 36),
+            "the folder order starts at the first folder the registry declares"
+        );
+    }
+
+    #[test]
+    fn a_query_matches_the_name_the_slug_and_a_foreign_key_ignoring_case() {
+        let key = crate::item::ExternalKey::new(system("erp"), "A-1200").expect("a key");
+        let directory = query_directory([
+            board(34, "ДСП Белый", "dsp-belyi"),
+            board(35, "Oak veneer", "oak-18").with_external(key).expect("a key"),
+        ]);
+        let found = |text: &str| names(&directory, &Query { text: text.to_owned(), ..Query::all() });
+        assert_eq!(found("дсп"), vec!["ДСП Белый"], "a name matches whatever case the person types");
+        assert_eq!(found("DSP"), vec!["ДСП Белый"], "and the slug an article lives in does too");
+        assert_eq!(found("a-1200"), vec!["Oak veneer"], "a supplier's key is the article the shop knows");
+        assert_eq!(found(""), vec!["Oak veneer", "ДСП Белый"], "a cleared filter asks for the listing");
+        assert!(found("яблоко").is_empty(), "nothing is matched by a name no record carries");
+    }
+
+    #[test]
+    fn a_queries_counts_agree_with_its_filter_and_never_hide_an_unfiled_record() {
+        let directory = query_directory([
+            board(34, "Oak veneer", "oak-1").filed_in(folder_code(1)),
+            board(35, "Oak door", "oak-2").filed_in(folder_code(1)),
+            board(36, "Oak shelf", "oak-3"),
+            screw(37, "Oak pin", "oak-pin").filed_in(folder_code(2)),
+        ]);
+        let sheet = KindCode::new(1).expect("a kind code");
+        let answer = directory.query(&Query { text: "oak".to_owned(), ..Query::all() });
+        assert_eq!(answer.len(), 4);
+        assert_eq!(answer.of_kind(sheet), 3);
+        assert_eq!(answer.in_folder(folder_code(1)), 2);
+        assert_eq!(answer.in_folder(folder_code(2)), 1);
+        assert_eq!(answer.unfiled(), 1, "the record no folder holds is counted, never hidden");
+        assert_eq!(answer.total(), 4);
+        assert_eq!(answer.in_folder(folder_code(9)), 0, "a branch with no match is drawn with a zero");
+
+        let narrowed = directory.query(&Query {
+            kind: Some(KindCode::new(2).expect("a kind code")),
+            text: "oak".to_owned(),
+            ..Query::all()
+        });
+        assert_eq!(narrowed.len(), 1);
+        assert_eq!(narrowed.of_kind(sheet), 3, "a kind filter does not narrow the counts beside it");
+        assert_eq!(narrowed.total(), 4);
+    }
+
+    #[test]
+    fn the_archived_switch_brings_retired_records_back() {
+        let directory =
+            query_directory([board(34, "Live board", "live"), board(35, "Retired board", "retired").archived()]);
+        assert_eq!(names(&directory, &Query::all()), vec!["Live board"], "a listing opens on what is in production");
+        assert_eq!(
+            names(&directory, &Query { archived: true, ..Query::all() }),
+            vec!["Live board", "Retired board"],
+            "the switch brings the retired rows back rather than deleting them (§6)"
+        );
+    }
+
+    #[test]
+    fn a_folder_filter_admits_only_the_records_filed_there() {
+        let directory = query_directory([
+            board(34, "Filed board", "filed").filed_in(folder_code(1)),
+            board(35, "Other board", "other").filed_in(folder_code(2)),
+            board(36, "Loose board", "loose"),
+        ]);
+        let filed = Query { folder: FolderFilter::Filed(folder_code(2)), ..Query::all() };
+        assert_eq!(names(&directory, &filed), vec!["Other board"]);
+        let unfiled = Query { folder: FolderFilter::Unfiled, ..Query::all() };
+        assert_eq!(names(&directory, &unfiled), vec!["Loose board"]);
+    }
+
+    #[test]
+    #[ignore = "builds a million records; run it deliberately with `cargo test -p catalog --lib a_query_over_a_million_records -- --ignored --nocapture`"]
+    fn a_query_over_a_million_records_costs_the_rows_it_answers() {
+        const ROWS: u32 = 1_000_000;
+        let folders = FolderRegistry::new((1..=8).map(|number| {
+            crate::folder::Folder::new(
+                folder_code(number),
+                Slug::new(format!("folder-{number}")).expect("a slug"),
+                format!("Folder {number}"),
+            )
+            .expect("a folder")
+        }))
+        .expect("eight folders");
+
+        let started = std::time::Instant::now();
+        let items: Vec<NomenclatureItem> = (1..=ROWS)
+            .map(|serial| {
+                let mut item = board(serial, &format!("board {serial:07}"), &format!("board-{serial:07}"));
+                if serial % 3 == 0 {
+                    item = item.filed_in(folder_code((serial % 8 + 1) as u16));
+                }
+                if serial % 10 == 0 {
+                    item = item.archived();
+                }
+                item
+            })
+            .collect();
+        let generated = started.elapsed();
+
+        let started = std::time::Instant::now();
+        let directory = Catalogue::new(
+            items,
+            Registries {
+                kinds: KindRegistry::new([kind()]).expect("one kind"),
+                properties: PropertyRegistry::new([thickness()]).expect("one property"),
+                folders,
+                ..Registries::default()
+            },
+        )
+        .expect("a million records");
+        let built = started.elapsed();
+
+        let started = std::time::Instant::now();
+        let all = directory.query(&Query::all());
+        let unfiltered = started.elapsed();
+
+        let started = std::time::Instant::now();
+        let filtered = directory.query(&Query { text: "board 0999999".to_owned(), ..Query::all() });
+        let by_text = started.elapsed();
+
+        let started = std::time::Instant::now();
+        let by_folder = directory.query(&Query { sort: Sort::Folder, ..Query::all() });
+        let folder_order = started.elapsed();
+
+        println!(
+            "catalog: {ROWS} records — generated {generated:.0?}, index built {built:.0?}, \
+             unfiltered {unfiltered:.0?}, one text hit {by_text:.0?}, by folder {folder_order:.0?}; \
+             an index entry is {} bytes",
+            std::mem::size_of::<Entry>()
+        );
+        assert_eq!(all.len() as u32, ROWS / 10 * 9, "every live record, and no retired one");
+        assert_eq!(all.ids()[0], id(712, 1), "the answer is the index's order, not the file's");
+        assert_eq!(all.ids()[all.len() - 1], id(712, ROWS - 1), "and it ends at the last live record");
+        assert_eq!(filtered.ids(), [id(712, 999_999)], "a text fragment answers the one record it names");
+        assert_eq!(by_folder.len(), all.len(), "both orders answer the same set");
+        assert_eq!(all.of_kind(KindCode::new(1).expect("a kind code")), all.len());
     }
 }

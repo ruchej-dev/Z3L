@@ -290,6 +290,29 @@ impl NomenclatureItem {
         &self.slug
     }
 
+    /// The text a query matches this record by, folded to lower case once for the index.
+    ///
+    /// The record's *article* is its slug — a supplier writes the article number there — so a
+    /// person searching for an article and one searching for a name type into the same field, and
+    /// the foreign keys a shop knows the thing by are on the same line (ADR 0257). The parts are
+    /// joined by a newline, which no name, slug or key carries, so a fragment cannot match across
+    /// the seam of two of them.
+    ///
+    /// The fold is here and not in a query: a window may not lowercase a million rows on every
+    /// keystroke, so the index holds the folded text and a query compares it as it stands (O26).
+    pub fn search_text(&self) -> String {
+        let length = self.name.len() + self.slug.as_str().len();
+        let mut text = String::with_capacity(length);
+        text.extend(self.name.chars().flat_map(char::to_lowercase));
+        text.push('\n');
+        text.extend(self.slug.as_str().chars().flat_map(char::to_lowercase));
+        for key in &self.external {
+            text.push('\n');
+            text.extend(key.key.chars().flat_map(char::to_lowercase));
+        }
+        text
+    }
+
     /// Whether the workshop retired the record; it still resolves.
     pub const fn is_archived(&self) -> bool {
         self.archived
