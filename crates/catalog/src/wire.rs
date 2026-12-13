@@ -24,8 +24,8 @@ use crate::item::{ExternalKey, ExternalSystemId, NomenclatureItem};
 use crate::kind::{Kind, KindCode, Trait};
 use crate::property::{Date, Property, PropertyCode, PropertyType, PropertyValue};
 use crate::rule::{
-    AxisDomain, AxisKey, AxisType, AxisValue, FieldType, Pattern, PatternCount, RuleAxis, RuleCell, RuleFamily,
-    RuleField, RuleOwner, RuleTable, RuleTableParts, RuleValue,
+    AxisDomain, AxisKey, AxisType, AxisValue, FieldType, Pattern, PatternAlign, PatternCount, RuleAxis, RuleCell,
+    RuleFamily, RuleField, RuleOwner, RuleTable, RuleTableParts, RuleValue,
 };
 use crate::set::{Set, SetEntry};
 use crate::slug::Slug;
@@ -570,7 +570,36 @@ impl RuleTableWire {
     }
 }
 
+impl RuleTableWire {
+    /// A checked table in the form a package writes.
+    ///
+    /// The window saves the table it authored through this shape, so the file a workshop reads back
+    /// is the one the loader checks: [`RuleTableWire::to_table`] must answer an equal table.
+    pub fn from_table(table: &RuleTable) -> Self {
+        Self {
+            version: RULE_VERSION,
+            id: table.id().to_string(),
+            rule: table.rule().to_string(),
+            label: table.label().to_owned(),
+            family: table.family(),
+            owner: RuleOwnerWire::from_owner(table.owner()),
+            axes: table.axes().iter().map(RuleAxisWire::from_axis).collect(),
+            result: table.fields().iter().map(RuleFieldWire::from_field).collect(),
+            cells: table.cells().iter().map(RuleCellWire::from_cell).collect(),
+        }
+    }
+}
+
 impl RuleOwnerWire {
+    /// The owner, in written form.
+    fn from_owner(owner: &RuleOwner) -> Self {
+        match owner {
+            RuleOwner::Standard => Self::Standard,
+            RuleOwner::Item(id) => Self::Item { id: *id },
+            RuleOwner::Prototype(slug) => Self::Prototype { slug: slug.to_string() },
+        }
+    }
+
     /// The owner, with a prototype's slug checked.
     fn to_owner(&self) -> Result<RuleOwner, CatalogError> {
         Ok(match self {
@@ -582,6 +611,19 @@ impl RuleOwnerWire {
 }
 
 impl RuleAxisWire {
+    /// The axis, in written form.
+    fn from_axis(axis: &RuleAxis) -> Self {
+        let key = axis.key().to_string();
+        let ty = axis.ty();
+        match axis.domain() {
+            AxisDomain::Values(values) => {
+                Self::Values { key, ty, values: values.iter().map(AxisValueWire::from_value).collect() }
+            }
+            AxisDomain::Steps { min, max, step } => Self::Steps { key, ty, min: *min, max: *max, step: *step },
+            AxisDomain::Range { min, max } => Self::Range { key, ty, min: *min, max: *max },
+        }
+    }
+
     /// The axis, with its values read as the type they declare.
     fn to_axis(&self, table: &str) -> Result<RuleAxis, CatalogError> {
         let (key, ty, domain) = match self {
@@ -599,6 +641,15 @@ impl RuleAxisWire {
 }
 
 impl AxisValueWire {
+    /// The value, in written form: a length in micrometres, an integer, or a slug.
+    fn from_value(value: &AxisValue) -> Self {
+        match value {
+            AxisValue::Length(length) => Self::Number(length.micrometres()),
+            AxisValue::Number(number) => Self::Number(*number),
+            AxisValue::Slug(slug) => Self::Slug(slug.to_string()),
+        }
+    }
+
     /// The value, read as the axis's or the closure's type.
     fn to_value(&self, ty: AxisType, table: &str, axis: &str) -> Result<AxisValue, CatalogError> {
         let refused =
@@ -636,6 +687,16 @@ impl AxisValueWire {
 }
 
 impl AxisKeyWire {
+    /// The key, in written form.
+    fn from_key(key: &AxisKey) -> Self {
+        match key {
+            AxisKey::Point(value) => Self::Point(AxisValueWire::from_value(value)),
+            AxisKey::Span { from, to } => {
+                Self::Span(RuleSpanWire { from: AxisValueWire::from_value(from), to: AxisValueWire::from_value(to) })
+            }
+        }
+    }
+
     /// The key, with its values read on the axis it keys.
     fn to_key(&self, axis: &RuleAxis, table: &str) -> Result<AxisKey, CatalogError> {
         let name = axis.key().as_str();
@@ -650,6 +711,16 @@ impl AxisKeyWire {
 }
 
 impl RuleFieldWire {
+    /// The result field, in written form.
+    fn from_field(field: &RuleField) -> Self {
+        Self {
+            key: field.key().to_string(),
+            ty: field.ty(),
+            required: field.required(),
+            values: field.values().iter().map(ToString::to_string).collect(),
+        }
+    }
+
     /// The result field, with its closed list read as slugs.
     fn to_field(&self) -> Result<RuleField, CatalogError> {
         let mut field = RuleField::new(Slug::new(self.key.clone())?, self.ty, self.required);
@@ -663,6 +734,18 @@ impl RuleFieldWire {
 }
 
 impl RuleValueWire {
+    /// The value, in written form: a number, a word or a record id, or a set of positions.
+    fn from_value(value: &RuleValue) -> Self {
+        match value {
+            RuleValue::Length(length) => Self::Number(length.micrometres()),
+            RuleValue::Number(number) => Self::Number(*number),
+            RuleValue::Count(count) => Self::Number(i64::try_from(*count).unwrap_or(i64::MAX)),
+            RuleValue::Slug(slug) => Self::Text(slug.to_string()),
+            RuleValue::Item(id) => Self::Text(id.to_string()),
+            RuleValue::Positions(pattern) => Self::Positions(PatternWire::from_pattern(pattern)),
+        }
+    }
+
     /// The value, read as the result's type.
     fn to_value(&self, field: &RuleField, table: &str) -> Result<RuleValue, CatalogError> {
         let field_key = field.key().to_string();
@@ -695,7 +778,38 @@ impl RuleValueWire {
     }
 }
 
+impl RuleCellWire {
+    /// One answer, in written form.
+    fn from_cell(cell: &RuleCell) -> Self {
+        Self {
+            keys: cell.keys().iter().map(AxisKeyWire::from_key).collect(),
+            result: cell
+                .values()
+                .iter()
+                .map(|(field, value)| (field.to_string(), RuleValueWire::from_value(value)))
+                .collect(),
+        }
+    }
+}
+
 impl PatternWire {
+    /// The pattern, in written form.
+    fn from_pattern(pattern: &Pattern) -> Self {
+        Self {
+            pitch: pattern.pitch().micrometres(),
+            setback: pattern.setback().micrometres(),
+            min_corner: pattern.min_corner().micrometres(),
+            count: match pattern.count() {
+                PatternCount::Fixed(count) => PatternCountWire::Fixed { count: *count },
+                PatternCount::Fit => PatternCountWire::Fit,
+            },
+            align: match pattern.align() {
+                PatternAlign::Start => PatternAlignWire::Start,
+                PatternAlign::Ends => PatternAlignWire::Ends,
+            },
+        }
+    }
+
     /// The pattern, with its lengths read as micrometres.
     fn to_pattern(&self) -> Pattern {
         let setback = Length::from_micrometres(self.setback);
