@@ -48,23 +48,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
 
-- `[ ]` **O43** a new record's card changes its kind and keeps the old kind's fields, and our rows stay English
-  Why: Owner, 2026-12-13: choosing fastener on a new item leaves length, diameter and layout
-   rule as em dashes that cannot be typed, and a Russian window prints Length, Diameter and
-   Layout rule for our own starter rows. Two defects: the cards kind combo changes draft.kind
-   without rebuilding draft.values, so every property the new kind accepts is absent from the
-   draft and the row draws a dash; and the cards rows draw row.label() instead of
-   property_label, which the registry view already uses.
-  Shape: The kind change rebuilds the draft values from the new kinds accepts(), keeping the
-   value of a code both kinds carry; the card labels go through property_label; messages.rs
-   gains the starter slugs it lacks: depth, cut-multiple, kerf, diameter, layout-rule,
-   cutting-length, point-angle, and the kinds fastener, drill, blade, solid. A suppliers slug
-   still prints the label its package wrote.
-  Done: A headless test switches a new record from sheet material to fastener, types a length,
-   a diameter and a rule name, and saves; a Russian frame draws the words for Diameter and
-   layout rule and no English label of ours; cargo xtask ui-rules and cargo test -p ui are
-   green.
-  `files: crates/ui/src/catalogue.rs,crates/text/src/messages.rs`
 - `[ ]` **O26** the catalogue answers a query as an ordered list, and builds its index once per revision
   Why: The window walks the catalogue inside the frame: catalogue.rs::tree collects every
    record of every kind into a fresh Vec, lowercases every name for the filter and sorts the
@@ -695,6 +678,24 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/ui/src/editor/boolean.rs,app/src/status_bar.rs,crates/text/src/messages.rs`
 
 ## Done
+
+- `[x]` **O43** a new record's card changes its kind and keeps the old kind's fields, and our rows stay English
+  Why: Owner, 2026-12-13: choosing fastener on a new item leaves length, diameter and layout
+   rule as em dashes that cannot be typed, and a Russian window prints Length, Diameter and
+   Layout rule for our own starter rows. Two defects: the cards kind combo changes draft.kind
+   without rebuilding draft.values, so every property the new kind accepts is absent from the
+   draft and the row draws a dash; and the cards rows draw row.label() instead of
+   property_label, which the registry view already uses.
+  Shape: The kind change rebuilds the draft values from the new kinds accepts(), keeping the
+   value of a code both kinds carry; the card labels go through property_label; messages.rs
+   gains the starter slugs it lacks: depth, cut-multiple, kerf, diameter, layout-rule,
+   cutting-length, point-angle, and the kinds fastener, drill, blade, solid. A suppliers slug
+   still prints the label its package wrote.
+  Done: A headless test switches a new record from sheet material to fastener, types a length,
+   a diameter and a rule name, and saves; a Russian frame draws the words for Diameter and
+   layout rule and no English label of ours; cargo xtask ui-rules and cargo test -p ui are
+   green.
+  `files: crates/ui/src/catalogue.rs,crates/text/src/messages.rs` — `92275a1`
 
 - `[x]` **X155** one empty drawable no longer costs the whole frame
   Why: The owner's report, 2026-12-13: after importing 81_1.k3 the viewport shows four objects

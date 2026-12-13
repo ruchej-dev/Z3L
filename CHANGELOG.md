@@ -463,6 +463,10 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Fixed
 
+- A new record's card draws the rows its kind accepts the moment another kind is chosen, instead of
+  a row of em dashes nothing can be typed into, and the card's labels are the registry's in both
+  languages (O43).
+
 - A scene that holds a body with no surface — a part whose every face has zero area, which a project
   imported from K3 can carry — no longer leaves the viewport on the last picture it drew, with a
   shadow under nothing: such a body draws nothing and casts nothing, and the rest of the scene is
