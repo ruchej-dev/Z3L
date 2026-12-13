@@ -368,31 +368,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    whose runner record is missing is refused with both names; a new prototype is authored from
    the window and used without a code change; `cargo xtask ci` is green.
   `files: docs/domain/prototypes.md,docs/domain/classes.md,crates/model/src/class.rs,crates/catalog/src`
-- `[ ]` **K15** an object whose K3 class we do not carry arrives as the primitive its shape is, or as a counted mesh
-  Why: The owner's rule, 2026-12-05, recorded as ADR 0270: «если у нас нет класса
-   соответствующего классу объекта к3, то, если его можно создать примитивом, создать
-   примитивом». Today every body the class table cannot name is written through
-   `object.mesh.create`, so a plinth, a spacer or a rail that is literally a box arrives as a
-   triangle soup: its three sides cannot be typed, its card has no shape, and a maker who came
-   from K3 cannot do to it what K3 let them do.
-  Shape: Measure the fit in the reader, never guess it: `k3/body.rs` answers the shape a welded
-   body's surface is — a box when its six faces are axis-aligned, opposite and equal within the
-   document's tolerance, and a regular curved solid when its section is the circle its numbers
-   state — and `plan.rs` carries `PlannedKind::Primitive { shape }` beside `Body`, so a neutral
-   answer stays neutral. The shell creates it with the command that already builds that shape
-   (`object.cuboid.create` for three sides, `object.primitive.create` for a sphere or a cone)
-   in the same edit scope, and the class stays unclassified as K9 says. Anything that does not
-   fit a primitive is the mesh it is, and both counts go to the log and `plan/debt.md` when the
-   fit has a corner it cannot state. One clause of the ADR is the test's ruler: a box with a
-   two-degree skew is not our box.
-  Done: A K3 body that is a 70 x 483 x 16 box and carries no class the table knows arrives as a
-   cuboid whose three sides are those numbers and whose card resizes it; a body that is a
-   sphere or a cone arrives as that primitive with the parameters its surface states; a
-   supplier's hinge stays a mesh and the import counts it as one; a box with a two-degree skew
-   stays a mesh, because the fit is measured and not assumed; the class of every such object
-   stays unclassified and the card says so; the whole import is still one undo entry; `cargo
-   xtask ci` is green.
-  `files: crates/import/src/k3/plan.rs,crates/import/src/k3/body.rs,app/src/document.rs,docs/domain/k3-file.md,plan/debt.md`
 - `[ ]` **O40** A bought system is one record, and its articles and prices are a variant matrix
   Why: a drawer system is sold as one article per nominal length, box height and design and
    priced per cell (owner, 2026-12-08), while the record holds one price (price.rs) and an
@@ -681,6 +656,32 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/catalog/src/import.rs,crates/catalog/src/catalogue.rs,crates/catalog/src/overlay.rs,crates/catalog/src/write.rs,docs/research/fr3d`
 
 ## Done
+
+- `[x]` **K15** an object whose K3 class we do not carry arrives as the primitive its shape is, or as a counted mesh
+  Why: The owner's rule, 2026-12-05, recorded as ADR 0270: «если у нас нет класса
+   соответствующего классу объекта к3, то, если его можно создать примитивом, создать
+   примитивом». Today every body the class table cannot name is written through
+   `object.mesh.create`, so a plinth, a spacer or a rail that is literally a box arrives as a
+   triangle soup: its three sides cannot be typed, its card has no shape, and a maker who came
+   from K3 cannot do to it what K3 let them do.
+  Shape: Measure the fit in the reader, never guess it: `k3/body.rs` answers the shape a welded
+   body's surface is — a box when its six faces are axis-aligned, opposite and equal within the
+   document's tolerance, and a regular curved solid when its section is the circle its numbers
+   state — and `plan.rs` carries `PlannedKind::Primitive { shape }` beside `Body`, so a neutral
+   answer stays neutral. The shell creates it with the command that already builds that shape
+   (`object.cuboid.create` for three sides, `object.primitive.create` for a sphere or a cone)
+   in the same edit scope, and the class stays unclassified as K9 says. Anything that does not
+   fit a primitive is the mesh it is, and both counts go to the log and `plan/debt.md` when the
+   fit has a corner it cannot state. One clause of the ADR is the test's ruler: a box with a
+   two-degree skew is not our box.
+  Done: A K3 body that is a 70 x 483 x 16 box and carries no class the table knows arrives as a
+   cuboid whose three sides are those numbers and whose card resizes it; a body that is a
+   sphere or a cone arrives as that primitive with the parameters its surface states; a
+   supplier's hinge stays a mesh and the import counts it as one; a box with a two-degree skew
+   stays a mesh, because the fit is measured and not assumed; the class of every such object
+   stays unclassified and the card says so; the whole import is still one undo entry; `cargo
+   xtask ci` is green.
+  `files: crates/import/src/k3/plan.rs,crates/import/src/k3/body.rs,app/src/document.rs,docs/domain/k3-file.md,plan/debt.md` — `9bcaef2`
 
 - `[x]` **U159** a joint is authored from the card's end row and can be selected
   Why: K13 landed the joint as a record: its commands, its derived lines, the contact-patch
