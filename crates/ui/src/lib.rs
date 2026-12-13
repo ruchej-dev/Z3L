@@ -38,6 +38,7 @@ pub mod home;
 pub mod icons;
 mod instance_card;
 pub mod inventory;
+mod joints;
 mod light_card;
 mod machining;
 mod material_slot;

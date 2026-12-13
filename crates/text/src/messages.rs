@@ -698,6 +698,10 @@ messages! {
         "Joints {} and {} both drill the end of {}: their fasteners land where the other's are.",
         "Соединения {} и {} сверлят торец {}: их крепёж попадает на место другого."
     ],
+    FindingConnectionPatch = [
+        "Joint {} measures the contact patch and {} touches nothing along that end, so the run places no fasteners.",
+        "Соединение {} учитывает пятно контакта, а {} не касается его по этому торцу, поэтому крепёж не ставится."
+    ],
     FindingSheet = [
         "{} is {} x {} mm and does not fit the {} x {} mm sheet.",
         "{} — {} x {} мм и не помещается на лист {} x {} мм."
@@ -1848,6 +1852,17 @@ messages! {
     CmdSetConnectionSpan = ["Set joint run", "Задать участок соединения"],
     CmdSetConnectionRule = ["Set joint rule", "Задать правило соединения"],
     CmdSetConnectionPlug = ["Set joint plug", "Задать заглушку соединения"],
+    CmdSetConnectionPatch = ["Measure the contact patch", "Учитывать пятно контакта"],
+    JointWith = ["Joint: {} · {}", "Соединение: {} · {}"],
+    JointAlone = ["this board only", "только эта панель"],
+    JointAcross = ["this board and {}", "эта панель и {}"],
+    JointPieceOne = ["{} piece", "{} шт."],
+    JointPieceFew = ["{} pieces", "{} шт."],
+    JointPieceMany = ["{} pieces", "{} шт."],
+    JointNoRun = ["no run: the patch meets nothing", "крепежа нет: пятно контакта пустое"],
+    JointPatchField = ["Contact patch", "Пятно контакта"],
+    JointRemove = ["Remove the joint", "Удалить соединение"],
+    JointFastenerMissing = ["Record {} is not in the directory", "Записи {} нет в каталоге"],
     CmdRemoveConnection = ["Remove joint", "Удалить соединение"],
     CmdSetInstanceDrill = ["Switch the model's drilling", "Переключить сверловку модели"],
     // The instance card: the model's lines and the switch that gates them (O39).

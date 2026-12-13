@@ -469,6 +469,7 @@ impl PanelCard {
 
         let mut actions = Vec::new();
         let mut machining_actions: Vec<MachiningAction> = Vec::new();
+        let mut joint_actions: Vec<crate::joints::JointAction> = Vec::new();
         let mut errors = Vec::new();
         let mut contour_request = PanelAction::None;
         let panel_entry = ContourEntry::of(contour_target, ContourTarget::Panel(panel_id), single_selection);
@@ -573,6 +574,13 @@ impl PanelCard {
         // beside its bands and above the shape they cross (U150); the cuts stay below the shape.
         ui.separator();
         section(ui, "panel.fasteners", Message::SectionFasteners.text(lang), false, |ui| {
+            // The joints that name this board come first: a joint is the record behind a run, and a
+            // row of fasteners a person authored sits under it (K13, `docs/domain/fasteners.md` §5).
+            let joints = crate::joints::rows(session, panel_id, lang);
+            if !joints.is_empty() {
+                crate::joints::show(ui, lang, &joints, &mut joint_actions);
+                ui.add_space(4.0);
+            }
             self.machining.show(ui, &context, &mut machining_actions, Group::Fasteners);
         });
         ui.separator();
@@ -611,6 +619,17 @@ impl PanelCard {
                 }
                 if matches!(action, Action::Resize { .. }) {
                     self.draft = None;
+                }
+            }
+            ui.ctx().request_repaint();
+        }
+        if !joint_actions.is_empty() {
+            if self.error.is_none() {
+                for action in &joint_actions {
+                    if let Err(error) = crate::joints::run(session, action) {
+                        self.error = Some(error);
+                        break;
+                    }
                 }
             }
             ui.ctx().request_repaint();

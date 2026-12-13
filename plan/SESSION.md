@@ -7,8 +7,8 @@ goal: the connection is the document's own record: the panels a joint joins, its
 steps:
   [ ] starting the task
 
-now: the engine, the derived lines, the findings and the joints table land
+now: the patch rule and the card's joint list land
 blocked: nothing
 run: cargo xtask task K13
-resume: the card and the gesture, which the owner's answer decides
+resume: file the authoring surface as its own task, then close K13
 ```

@@ -38,6 +38,9 @@ pub struct ConnectionCreate {
     pub rule: Option<RuleName>,
     /// What covers the fasteners on an exposed face.
     pub plug: Plug,
+    /// Whether the run is measured over the stretch where the panels touch.
+    #[serde(default)]
+    pub patch: bool,
 }
 
 /// The `connection.create` command.
@@ -48,19 +51,30 @@ fn create_enabled(_session: &Session, params: &Value) -> bool {
     let Ok(params) = parse::<ConnectionCreate>(params, CONNECTION_CREATE_ID) else {
         return false;
     };
-    check_joints(&params.joints).is_ok()
+    ConnectionDraft {
+        fastener: params.fastener,
+        joints: params.joints.clone(),
+        span: params.span,
+        rule: params.rule.clone(),
+        plug: params.plug,
+        patch: params.patch,
+    }
+    .check()
+    .is_ok()
 }
 
 fn create_run(project: &mut Project, _deps: &Deps<'_>, params: &Value) -> Result<CommandOutcome, CommandError> {
     let params = parse::<ConnectionCreate>(params, CONNECTION_CREATE_ID)?;
-    check_joints(&params.joints).map_err(ProjectError::from)?;
-    let id = project.add_connection(ConnectionDraft {
+    let draft = ConnectionDraft {
         fastener: params.fastener,
         joints: params.joints,
         span: params.span,
         rule: params.rule,
         plug: params.plug,
-    })?;
+        patch: params.patch,
+    };
+    draft.check().map_err(ProjectError::from)?;
+    let id = project.add_connection(draft)?;
     Ok(CommandOutcome::created(id))
 }
 
@@ -251,6 +265,43 @@ fn plug_set_run(project: &mut Project, _deps: &Deps<'_>, params: &Value) -> Resu
     Ok(CommandOutcome::changed())
 }
 
+/// Stable id of the command that changes whether a joint measures the contact patch.
+pub const CONNECTION_PATCH_SET_ID: &str = "connection.patch.set";
+
+/// User-facing label of the command that changes a joint's contact patch.
+pub const CONNECTION_PATCH_SET_LABEL: Message = Message::CmdSetConnectionPatch;
+
+/// Parameters for `connection.patch.set`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ConnectionPatchSet {
+    /// The joint that changes.
+    pub connection: Id,
+    /// Whether the run is measured over the stretch where the panels touch.
+    pub patch: bool,
+}
+
+/// The `connection.patch.set` command.
+pub(crate) const CONNECTION_PATCH_SET: CommandSpec = CommandSpec::new::<ConnectionPatchSet>(
+    CONNECTION_PATCH_SET_ID,
+    CONNECTION_PATCH_SET_LABEL,
+    patch_set_enabled,
+    patch_set_run,
+);
+
+fn patch_set_enabled(session: &Session, params: &Value) -> bool {
+    let Ok(params) = parse::<ConnectionPatchSet>(params, CONNECTION_PATCH_SET_ID) else {
+        return false;
+    };
+    session.project().connection(params.connection).is_some()
+}
+
+fn patch_set_run(project: &mut Project, _deps: &Deps<'_>, params: &Value) -> Result<CommandOutcome, CommandError> {
+    let params = parse::<ConnectionPatchSet>(params, CONNECTION_PATCH_SET_ID)?;
+    project.set_connection_patch(params.connection, params.patch)?;
+    Ok(CommandOutcome::changed())
+}
+
 /// Stable id of the command that removes a joint.
 pub const CONNECTION_REMOVE_ID: &str = "connection.remove";
 
@@ -313,6 +364,7 @@ mod tests {
             },
             rule: None,
             plug: Plug::Auto,
+            patch: false,
         })
         .expect("the parameters serialize")
     }
@@ -353,6 +405,18 @@ mod tests {
         let registry = crate::CommandRegistry::new();
         let remove = registry.get(CONNECTION_REMOVE_ID).expect("connection.remove is registered");
         assert!(!remove.enabled(&session, &Value::Null), "a gone joint disables the button");
+    }
+
+    #[test]
+    fn one_joint_is_one_undo_entry() {
+        let (mut session, shelf, front) = session();
+        session.dispatch(CONNECTION_CREATE_ID, &create_params(shelf, front)).expect("a joint");
+        let joint = session.project().connections()[0].id();
+        assert!(session.can_undo());
+        let _ = session.undo();
+        assert!(session.project().connection(joint).is_none(), "one press takes the joint away");
+        let _ = session.redo();
+        assert!(session.project().connection(joint).is_some(), "and one brings it back");
     }
 
     #[test]

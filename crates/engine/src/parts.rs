@@ -377,6 +377,30 @@ fn thickness_of(catalogue: &Catalogue, panel: &Panel) -> Length {
         .map_or_else(|| panel.last_known_thickness(), |board| board.thickness)
 }
 
+/// One run of fasteners to lay: a record, a stretch of an end, and where its lines are placed.
+///
+/// The values come from a panel's authored row or from a joint's host, and the placement is the same
+/// either way; the struct keeps the two callers of [`Walk::row`] from passing seven loose arguments.
+struct Run<'a> {
+    panel: &'a Panel,
+    world: Placement,
+    fastener: ItemId,
+    span: FastenSpan,
+    edge: EdgeRef,
+    /// The document object a derived hole names: the panel whose row authored the run, or the joint.
+    source: Id,
+    /// The stretch of the end the run may use, as distances from the edge's own start.
+    interval: (Length, Length),
+}
+
+/// The rectangle edge an edge reference names, when it names one of the four.
+fn edge_rect(edge: EdgeRef) -> Option<RectEdge> {
+    let EdgeRef::Rect { edge } = edge else {
+        return None;
+    };
+    RectEdge::ALL.into_iter().find(|candidate| candidate.id() == edge)
+}
+
 /// The length of one rectangular end.
 fn rect_length(panel: &Panel, rect: RectEdge) -> Option<Length> {
     let size = panel.nominal_size();
@@ -574,7 +598,18 @@ impl Walk<'_> {
             let Some(edge) = record.anchor().as_edge() else {
                 continue;
             };
-            self.row(panel, world, fastening.fastener(), fastening.span(), edge, panel.id());
+            let Some(whole) = edge_rect(edge).and_then(|rect| rect_length(panel, rect)) else {
+                continue;
+            };
+            self.row(Run {
+                panel,
+                world,
+                fastener: fastening.fastener(),
+                span: fastening.span(),
+                edge,
+                source: panel.id(),
+                interval: (Length::ZERO, whole),
+            });
         }
     }
 
@@ -598,7 +633,20 @@ impl Walk<'_> {
                 let Some(world) = self.worlds.get(&joint.panel()).copied() else {
                     continue;
                 };
-                self.row(panel, world, connection.fastener(), connection.span(), edge, connection.id());
+                // The stretch the run may use is the document's answer: the whole end, or the contact
+                // patch a joint that measures one shares with the panel it names. No patch, no run.
+                let Some(interval) = project.connection_interval(connection, joint) else {
+                    continue;
+                };
+                self.row(Run {
+                    panel,
+                    world,
+                    fastener: connection.fastener(),
+                    span: connection.span(),
+                    edge,
+                    source: connection.id(),
+                    interval,
+                });
             }
         }
     }
@@ -611,24 +659,25 @@ impl Walk<'_> {
     /// bore running into the panel, so the response bore goes backwards into the panel behind it — the
     /// joint a confirmat makes. A row anchored to a contour's segment, a record without a part, a rule
     /// or a matching hash places nothing rather than guessing a number nobody derived.
-    fn row(&mut self, panel: &Panel, world: Placement, fastener: ItemId, span: FastenSpan, edge: EdgeRef, source: Id) {
-        let Some(EdgeRef::Rect { edge }) = Some(edge) else {
+    fn row(&mut self, run: Run<'_>) {
+        let Run { panel, world, fastener, span, edge, source, interval } = run;
+        let Some(rect) = edge_rect(edge) else {
             return;
         };
-        let Some(rect) = RectEdge::ALL.into_iter().find(|candidate| candidate.id() == edge) else {
+        let Some(available) = interval.1.checked_sub(interval.0) else {
             return;
         };
-        let Some(available) = rect_length(panel, rect) else {
+        let Some((start, finish)) = span
+            .along(available)
+            .and_then(|(start, finish)| Some((start.checked_add(interval.0)?, finish.checked_add(interval.0)?)))
+        else {
             return;
         };
-        let Some((start, finish)) = span.along(available) else {
-            return;
-        };
-        let Some(run) = finish.checked_sub(start) else {
+        let Some(stretch) = finish.checked_sub(start) else {
             return;
         };
         let thickness = thickness_of(self.catalogue, panel);
-        let Some(positions) = self.catalogue.fastener_positions(fastener, thickness, run) else {
+        let Some(positions) = self.catalogue.fastener_positions(fastener, thickness, stretch) else {
             return;
         };
         let Some(record) = self.catalogue.item(fastener) else {
@@ -945,6 +994,7 @@ mod tests {
                 span: FastenSpan::Whole,
                 rule: None,
                 plug: model::Plug::Auto,
+                patch: false,
             })
             .expect("a joint");
 
@@ -975,6 +1025,125 @@ mod tests {
         let first = lines[0].origin();
         let moved_first = after.fastening()[0].origin();
         assert!((moved_first.x - first.x - 100.0).abs() < 1.0e-9, "the line followed the shelf it stands on");
+    }
+
+    #[test]
+    fn a_joint_that_measures_the_patch_lays_its_run_inside_it() {
+        // K3's «Учитывать пятно контакта»: the run is only as long as the stretch the two boards
+        // share, so the fasteners of a shelf that meets its side from 100 mm onwards start there.
+        use std::f64::consts::FRAC_PI_2;
+        let size = model::PanelNominalSize::new(millimetres(720), millimetres(560)).expect("a size");
+        let host =
+            model::Panel::new(Id::new(2).expect("id"), "Shelf", size, None, millimetres(18), Placement::IDENTITY)
+                .expect("a shelf");
+        let standing =
+            Placement::new(DVec3::new(100.0, 0.0, 0.0), DQuat::from_rotation_x(FRAC_PI_2)).expect("a standing board");
+        let side =
+            model::Panel::new(Id::new(5).expect("id"), "Side", size, None, millimetres(18), standing).expect("a side");
+        let root = Container::new(Id::new(1).expect("id"), "Root", Placement::IDENTITY, vec![host.into(), side.into()]);
+        let mut project = Project::new(root).expect("a project");
+
+        let response = Bore::new(millimetres(7), BoreDepth::Blind(millimetres(14))).expect("a response bore");
+        let main = Bore::new(millimetres(5), BoreDepth::Blind(millimetres(30))).expect("a main bore");
+        let part = part_with_line(Placement::IDENTITY, Some(response), Some(main));
+        let fastener = ItemId::new(1, 302).expect("a record");
+        let catalogue = fastener_catalogue(fastener);
+        let source = MapSource::default().with(fastener, PartRead::Document { document: Box::new(part), hash: hash() });
+
+        project
+            .add_connection(model::ConnectionDraft {
+                fastener,
+                joints: vec![
+                    model::Joint::new(
+                        Id::new(2).expect("id"),
+                        model::MachiningAnchor::Edge { edge: EdgeRef::Rect { edge: model::RectEdge::Bottom.id() } },
+                    ),
+                    model::Joint::new(
+                        Id::new(5).expect("id"),
+                        model::MachiningAnchor::Face { side: model::FaceSide::B },
+                    ),
+                ],
+                span: FastenSpan::Whole,
+                rule: None,
+                plug: model::Plug::Auto,
+                patch: true,
+            })
+            .expect("a joint that measures the patch");
+
+        let mut cache = PartCache::new();
+        let resolved = resolve(&project, &catalogue, &source, &mut cache);
+        let lines = resolved.fastening();
+        assert!(!lines.is_empty(), "the patch is long enough for a run");
+        assert!(
+            lines.iter().all(|line| line.origin().x >= 100.0 - 1.0e-9),
+            "every fastener stands inside the stretch the boards share: {:?}",
+            lines.iter().map(|line| line.origin().x).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn a_workshops_own_table_replaces_the_shipped_pitch_with_no_code_change() {
+        // ADR 0260: the record names its rule, and the chain answers whose numbers apply. A workshop's
+        // table with the same rule name and the same axis is the one a joint's count comes from, so a
+        // shop that spaces its dowels its own way edits a package and not the program.
+        use catalog::{AxisDomain, AxisKey, AxisType, RuleCell, RuleField, RuleOwner, RuleTable, RuleTableParts};
+        let fastener = ItemId::new(1, 302).expect("a record");
+        let base = fastener_catalogue(fastener);
+        let length = |value: i64| Length::from_micrometres(value * 1_000);
+        let key = |text: &str| catalog::Slug::new(text).expect("a slug");
+        let cells: Vec<RuleCell> = [12, 14, 16, 18, 20, 22]
+            .into_iter()
+            .map(|thickness| {
+                RuleCell::new(
+                    [AxisKey::point(catalog::AxisValue::Length(length(thickness)))],
+                    [
+                        (
+                            key("pattern"),
+                            catalog::RuleValue::Positions(catalog::Pattern::new(
+                                length(150),
+                                length(200),
+                                length(150),
+                                catalog::PatternCount::Fit,
+                            )),
+                        ),
+                        (key("min-wall"), catalog::RuleValue::Length(length(4))),
+                        (key("engagement"), catalog::RuleValue::Length(length(12))),
+                    ],
+                )
+            })
+            .collect();
+        let workshop = RuleTable::new(RuleTableParts {
+            id: key("side-panel-runs-by-the-shop"),
+            label: "The shop's own row".to_owned(),
+            family: catalog::RuleFamily::Fastener,
+            rule: key("side-panel-runs"),
+            owner: RuleOwner::Item(fastener),
+            axes: vec![catalog::RuleAxis::of(
+                key("thickness"),
+                AxisType::Length,
+                AxisDomain::Steps {
+                    min: length(12).micrometres(),
+                    max: length(22).micrometres(),
+                    step: length(2).micrometres(),
+                },
+            )],
+            fields: vec![
+                RuleField::new(key("pattern"), catalog::FieldType::Positions, true),
+                RuleField::new(key("min-wall"), catalog::FieldType::Length, true),
+                RuleField::new(key("engagement"), catalog::FieldType::Length, true),
+            ],
+            cells,
+        })
+        .expect("a complete table");
+
+        let shipped = base.fastener_positions(fastener, millimetres(18), millimetres(700)).expect("the shipped row");
+        let ours = base
+            .with_rules([workshop])
+            .expect("the shop's table names the record")
+            .fastener_positions(fastener, millimetres(18), millimetres(700))
+            .expect("the shop's row");
+        assert_ne!(shipped.len(), ours.len(), "the shop's pitch is the one that answers: {shipped:?} vs {ours:?}");
+        assert_eq!(ours.len(), 3, "a 700 mm end takes the shop's 150 / 200 / 150 and no fourth");
     }
 
     /// A starter directory with one fastener record and the rule its run is laid by.

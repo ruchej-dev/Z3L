@@ -33,7 +33,6 @@ mod snap;
 mod surface;
 mod wire;
 
-pub use connection_cmds::ConnectionDraft;
 pub use drilling_cmds::{AxisPanel, DrillingAt};
 pub use error::ProjectError;
 pub use fill::{

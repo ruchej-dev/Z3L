@@ -596,9 +596,12 @@ fn push_joints(tables: &mut Tables, project: &Project, catalog: &Catalogue) -> R
                 .material()
                 .and_then(|material| catalog.board(material))
                 .map_or_else(|| panel.last_known_thickness(), |board| board.thickness);
+            // The stretch the run covers is the document's own answer: the whole end, or the contact
+            // patch the joint shares with the panel it names (K3's «пятно контакта», K13).
             let edge = joint.surface().as_edge();
-            let run = edge
-                .and_then(|edge| edge_length(panel, edge))
+            let run = project
+                .connection_interval(connection, joint)
+                .and_then(|(low, high)| high.checked_sub(low))
                 .and_then(|available| connection.span().along(available))
                 .and_then(|(start, finish)| finish.checked_sub(start));
             let count = run

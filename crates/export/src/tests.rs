@@ -739,6 +739,7 @@ fn a_joint_is_a_purchase_row_of_its_own() {
             span,
             rule: None,
             plug: model::Plug::Auto,
+            patch: false,
         })
         .expect("a joint between the shelf and the side");
 

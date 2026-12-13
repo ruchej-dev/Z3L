@@ -22,8 +22,13 @@ use thiserror::Error;
 
 use crate::{FastenSpan, Id, ItemId, MachiningAnchor};
 
-/// The fewest panels a joint joins: a fastener joins a panel to something.
-pub const MIN_JOINTS: usize = 2;
+/// The fewest panels a joint joins: one.
+///
+/// A run on a single panel is normal — a removable shelf touches no upright, and a workshop screws a
+/// fastener into its end all the same (`docs/domain/fasteners.md` §1, K3's «Крепёж панелей»). What a
+/// joint cannot do without is the end its run is drilled into; a second panel is what a run that
+/// measures the contact patch needs (`Connection::considers_patch`).
+pub const MIN_JOINTS: usize = 1;
 
 /// The most panels one connection may join.
 ///
@@ -139,6 +144,44 @@ impl RuleName {
     }
 }
 
+/// What a person asks for when they author a joint.
+///
+/// The id is the document's to allocate, so the draft carries everything else and nothing the record
+/// owns: the panels, the stretch of the end, the rule, the plug and whether the run measures the
+/// contact patch.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ConnectionDraft {
+    /// The catalogue record the joint is bought as.
+    pub fastener: ItemId,
+    /// The panels it joins and the surface each contributes.
+    pub joints: Vec<Joint>,
+    /// The stretch of each host's end the run crosses.
+    pub span: FastenSpan,
+    /// The rule this joint is laid by; `None` is the record's own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rule: Option<RuleName>,
+    /// What covers the fasteners on an exposed face.
+    pub plug: Plug,
+    /// Whether the run is measured over the stretch where the panels touch.
+    ///
+    /// K3's «Учитывать пятно контакта»: on, the line runs the contact patch and a joint that names no
+    /// second panel places nothing; off, it runs the whole end (`docs/domain/fasteners.md` §1).
+    #[serde(default)]
+    pub patch: bool,
+}
+
+impl ConnectionDraft {
+    /// The invariants a draft must hold before a record is built around it.
+    pub fn check(&self) -> Result<(), ConnectionError> {
+        check_joints(&self.joints)?;
+        if self.patch && self.joints.len() < 2 {
+            return Err(ConnectionError::PatchWithoutPanel);
+        }
+        Ok(())
+    }
+}
+
 /// Serialized form of [`Connection`]; validation happens in its `TryFrom` implementation.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -150,6 +193,8 @@ struct ConnectionWire {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     rule: Option<RuleName>,
     plug: Plug,
+    #[serde(default)]
+    patch: bool,
 }
 
 impl From<&Connection> for ConnectionWire {
@@ -161,6 +206,7 @@ impl From<&Connection> for ConnectionWire {
             span: connection.span,
             rule: connection.rule.clone(),
             plug: connection.plug,
+            patch: connection.patch,
         }
     }
 }
@@ -179,6 +225,7 @@ pub struct Connection {
     span: FastenSpan,
     rule: Option<RuleName>,
     plug: Plug,
+    patch: bool,
 }
 
 impl Connection {
@@ -186,17 +233,10 @@ impl Connection {
     ///
     /// The caller allocates the id from the document's own counter, exactly as a node's or a
     /// machining record's.
-    pub fn new(
-        id: Id,
-        fastener: ItemId,
-        joints: Vec<Joint>,
-        span: FastenSpan,
-        rule: Option<RuleName>,
-        plug: Plug,
-    ) -> Result<Self, ConnectionError> {
-        let connection = Self { id, fastener, joints, span, rule, plug };
-        connection.check()?;
-        Ok(connection)
+    pub fn new(id: Id, draft: ConnectionDraft) -> Result<Self, ConnectionError> {
+        draft.check()?;
+        let ConnectionDraft { fastener, joints, span, rule, plug, patch } = draft;
+        Ok(Self { id, fastener, joints, span, rule, plug, patch })
     }
 
     /// The stable id of the joint.
@@ -244,6 +284,11 @@ impl Connection {
         self.plug
     }
 
+    /// Whether the run is measured over the stretch where the panels touch.
+    pub const fn considers_patch(&self) -> bool {
+        self.patch
+    }
+
     /// Replaces the record the joint is bought as.
     pub(crate) fn set_fastener(&mut self, fastener: ItemId) {
         self.fastener = fastener;
@@ -270,9 +315,26 @@ impl Connection {
         self.plug = plug;
     }
 
+    /// Replaces whether the run measures the contact patch.
+    pub(crate) fn set_patch(&mut self, patch: bool) -> Result<(), ConnectionError> {
+        if patch && self.joints.len() < 2 {
+            return Err(ConnectionError::PatchWithoutPanel);
+        }
+        self.patch = patch;
+        Ok(())
+    }
+
     /// The invariants every stored joint holds.
     fn check(&self) -> Result<(), ConnectionError> {
-        check_joints(&self.joints)
+        ConnectionDraft {
+            fastener: self.fastener,
+            joints: self.joints.clone(),
+            span: self.span,
+            rule: self.rule.clone(),
+            plug: self.plug,
+            patch: self.patch,
+        }
+        .check()
     }
 }
 
@@ -306,7 +368,17 @@ impl TryFrom<ConnectionWire> for Connection {
     type Error = ConnectionError;
 
     fn try_from(wire: ConnectionWire) -> Result<Self, Self::Error> {
-        Self::new(wire.id, wire.fastener, wire.joints, wire.span, wire.rule, wire.plug)
+        Self::new(
+            wire.id,
+            ConnectionDraft {
+                fastener: wire.fastener,
+                joints: wire.joints,
+                span: wire.span,
+                rule: wire.rule,
+                plug: wire.plug,
+                patch: wire.patch,
+            },
+        )
     }
 }
 
@@ -340,6 +412,12 @@ pub enum ConnectionError {
     /// No panel contributes an end, so the joint has no run to lay.
     #[error("a joint needs a panel end to carry its run: every joint joins faces only")]
     NoHost,
+    /// The joint measures the contact patch and names no panel to measure it against.
+    #[error(
+        "a joint that measures the contact patch needs the second panel: name the board this end \
+         stands against, or let the run take the whole end"
+    )]
+    PatchWithoutPanel,
     /// The rule name is empty.
     #[error("a layout rule must have a name, or the joint uses the record's own")]
     RuleNameEmpty,
@@ -382,16 +460,20 @@ mod tests {
         Joint::new(id(panel), surface)
     }
 
+    fn draft(joints: Vec<Joint>) -> ConnectionDraft {
+        ConnectionDraft {
+            fastener: item(7),
+            joints,
+            span: FastenSpan::Whole,
+            rule: None,
+            plug: Plug::Auto,
+            patch: false,
+        }
+    }
+
     fn shelf_and_side() -> Connection {
-        Connection::new(
-            id(10),
-            item(7),
-            vec![joint(1, edge(2)), joint(2, MachiningAnchor::Face { side: FaceSide::B })],
-            FastenSpan::Whole,
-            None,
-            Plug::Auto,
-        )
-        .expect("a shelf end joined to a side panel")
+        Connection::new(id(10), draft(vec![joint(1, edge(2)), joint(2, MachiningAnchor::Face { side: FaceSide::B })]))
+            .expect("a shelf end joined to a side panel")
     }
 
     #[test]
@@ -409,54 +491,43 @@ mod tests {
     }
 
     #[test]
-    fn a_joint_needs_two_panels_and_one_of_them_carries_a_run() {
-        let one = Connection::new(id(1), item(7), vec![joint(1, edge(2))], FastenSpan::Whole, None, Plug::Auto)
-            .expect_err("one panel is not a joint");
-        assert!(one.to_string().contains("at least 2"), "error was {one}");
+    fn a_joint_carries_a_run_on_an_end_and_needs_one_to_carry_it() {
+        // One panel is a run on a removable shelf: legal, and the whole end is its stretch (K3's
+        // «Крепёж панелей», `docs/domain/fasteners.md` §1).
+        let alone = Connection::new(id(1), draft(vec![joint(1, edge(2))])).expect("a run on one board");
+        assert_eq!(alone.joints().len(), 1);
+        assert!(!alone.considers_patch(), "a one-panel joint cannot measure a patch");
 
         let faces = Connection::new(
             id(1),
-            item(7),
-            vec![
+            draft(vec![
                 joint(1, MachiningAnchor::Face { side: FaceSide::A }),
                 joint(2, MachiningAnchor::Face { side: FaceSide::B }),
-            ],
-            FastenSpan::Whole,
-            None,
-            Plug::Auto,
+            ]),
         )
         .expect_err("faces alone carry no run");
         assert!(faces.to_string().contains("panel end"), "error was {faces}");
 
         let many: Vec<_> = (1..=9).map(|panel| joint(panel, edge(1))).collect();
-        let too_many =
-            Connection::new(id(1), item(7), many, FastenSpan::Whole, None, Plug::Auto).expect_err("nine is too many");
+        let too_many = Connection::new(id(1), draft(many)).expect_err("nine is too many");
         assert!(too_many.to_string().contains("at most 8"), "error was {too_many}");
+
+        // A joint that measures the contact patch needs a panel to measure it against: K3's line
+        // simply does not appear without one, and a record that can never place anything is refused.
+        let patch = ConnectionDraft { patch: true, ..draft(vec![joint(1, edge(2))]) };
+        let without = Connection::new(id(1), patch).expect_err("no panel, no patch");
+        assert!(without.to_string().contains("second panel"), "error was {without}");
     }
 
     #[test]
     fn one_panel_may_not_contribute_the_same_surface_twice() {
-        let twice = Connection::new(
-            id(1),
-            item(7),
-            vec![joint(1, edge(2)), joint(1, edge(2))],
-            FastenSpan::Whole,
-            None,
-            Plug::Auto,
-        )
-        .expect_err("the same surface twice is one joint");
+        let twice = Connection::new(id(1), draft(vec![joint(1, edge(2)), joint(1, edge(2))]))
+            .expect_err("the same surface twice is one joint");
         assert!(twice.to_string().contains("twice"), "error was {twice}");
 
         // The same board twice through two different surfaces is a rod crossing it at two places.
-        Connection::new(
-            id(1),
-            item(7),
-            vec![joint(1, edge(2)), joint(1, MachiningAnchor::Face { side: FaceSide::A })],
-            FastenSpan::Whole,
-            None,
-            Plug::Auto,
-        )
-        .expect("two surfaces of one panel are two joints");
+        Connection::new(id(1), draft(vec![joint(1, edge(2)), joint(1, MachiningAnchor::Face { side: FaceSide::A })]))
+            .expect("two surfaces of one panel are two joints");
     }
 
     #[test]
@@ -473,15 +544,18 @@ mod tests {
     fn a_recorded_joint_reads_back_unchanged_and_refuses_a_broken_one() {
         let connection = Connection::new(
             id(4),
-            item(2),
-            vec![joint(1, edge(3)), joint(2, MachiningAnchor::Face { side: FaceSide::A })],
-            FastenSpan::Cleared {
-                from: crate::FastenEnd::Start,
-                inset: crate::Length::from_micrometres(50_000),
-                clearance: crate::Length::from_micrometres(50_000),
+            ConnectionDraft {
+                fastener: item(2),
+                joints: vec![joint(1, edge(3)), joint(2, MachiningAnchor::Face { side: FaceSide::A })],
+                span: FastenSpan::Cleared {
+                    from: crate::FastenEnd::Start,
+                    inset: crate::Length::from_micrometres(50_000),
+                    clearance: crate::Length::from_micrometres(50_000),
+                },
+                rule: Some(RuleName::new("wide-pitch").expect("a rule name")),
+                plug: Plug::Article { item: item(9) },
+                patch: true,
             },
-            Some(RuleName::new("wide-pitch").expect("a rule name")),
-            Plug::Article { item: item(9) },
         )
         .expect("a joint");
         let text = serde_json::to_string(&connection).expect("serialize a joint");
@@ -498,6 +572,7 @@ mod tests {
             span: FastenSpan::Whole,
             rule: None,
             plug: Plug::Auto,
+            patch: false,
         };
         assert!(Connection::try_from(empty).is_err(), "an empty joint list is refused");
         let twice = ConnectionWire {
@@ -507,6 +582,7 @@ mod tests {
             span: FastenSpan::Whole,
             rule: None,
             plug: Plug::Auto,
+            patch: false,
         };
         assert!(Connection::try_from(twice).is_err(), "one surface twice is refused on load");
     }

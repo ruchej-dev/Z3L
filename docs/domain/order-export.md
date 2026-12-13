@@ -248,10 +248,10 @@ joint may drill two ends, and each of them is a line the shop buys separately.
 `joint_id`, `host_id` (the panel whose end carries the run), `product_id`, `edge` (the end the run
 follows), `panels` (a JSON array of the panels the joint names, each with the surface it contributes —
 `edge` or `face`), `class`, `article` (the record the joint is bought as), `qty` (the positions the
-joint's rule yields over the stretch its span covers), `rule` (the table the joint names for itself,
-empty when it uses the record's own), `plug` (`auto`, `never`, or the plug's article) and
-`price_minor` (the record's price per piece times `qty`, zero when the record is absent or priced in
-another unit).
+joint's rule yields over the stretch its span covers — the whole end, or the contact patch the joint
+shares with the panel it names), `rule` (the table the joint names for itself, empty when it uses the
+record's own), `plug` (`auto`, `never`, or the plug's article) and `price_minor` (the record's price
+per piece times `qty`, zero when the record is absent or priced in another unit).
 
 A joint whose rule nobody answers writes no row with a count: the editor reports it, and the package
 never invents a number it could not derive. A joint that names a panel the document no longer holds

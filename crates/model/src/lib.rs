@@ -59,7 +59,8 @@ pub use class::{
     Opening, Operation, OperationSet, Supply, TraitSet, registry,
 };
 pub use connection::{
-    Connection, ConnectionError, Joint, MAX_JOINTS, MAX_RULE_CHARS, MIN_JOINTS, Plug, RuleName, check_joints,
+    Connection, ConnectionDraft, ConnectionError, Joint, MAX_JOINTS, MAX_RULE_CHARS, MIN_JOINTS, Plug, RuleName,
+    check_joints,
 };
 pub use container::{Container, Envelope, EnvelopeError};
 pub use contour::{
@@ -109,12 +110,11 @@ pub use profile::{
     Sheet, Standards, StandardsError, WorkshopProfile,
 };
 pub use project::{
-    AxisPanel, Capture, ConnectionDraft, DrillingAt, FillMode, FillMount, FillPlan, FillRefusal, FillRequest,
-    FillRowAsk, FillRowPlan, FillRowRefusal, MoveAxes, MoveAxis, MoveLimit, MoveRule, MoveSettings, Niche, NichePlane,
-    NicheRefusal, NicheShape, Probe, ProbeFace, ProbeHit, Project, ProjectError, Resting, RotateLimit, RotateRule,
-    SNAP_GRID_MM, SceneMark, Sight, SnapAnswer, SnapAxis, SnapEnd, SnapKind, SnapKinds, SnapMode, SnapPlane,
-    SnapRequest, SnapSettings, SnapSurface, SnapTarget, Stop, SurfaceKind, fill_row, free_axis, round_free_coordinate,
-    snap_axis, snap_grid,
+    AxisPanel, Capture, DrillingAt, FillMode, FillMount, FillPlan, FillRefusal, FillRequest, FillRowAsk, FillRowPlan,
+    FillRowRefusal, MoveAxes, MoveAxis, MoveLimit, MoveRule, MoveSettings, Niche, NichePlane, NicheRefusal, NicheShape,
+    Probe, ProbeFace, ProbeHit, Project, ProjectError, Resting, RotateLimit, RotateRule, SNAP_GRID_MM, SceneMark,
+    Sight, SnapAnswer, SnapAxis, SnapEnd, SnapKind, SnapKinds, SnapMode, SnapPlane, SnapRequest, SnapSettings,
+    SnapSurface, SnapTarget, Stop, SurfaceKind, fill_row, free_axis, round_free_coordinate, snap_axis, snap_grid,
 };
 pub use properties::{
     K3_ELEMENTS, Properties, PropertyChange, PropertyError, PropertyValue, SYSTEM_CLASS, SYSTEM_COMPONENT,

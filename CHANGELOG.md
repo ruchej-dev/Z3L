@@ -22,6 +22,10 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Added
 
+- A panel's card lists the fastener joints that name it: the record, the boards it joins, how many
+  fasteners the run places and the «Пятно контакта» switch, so a run that measures the stretch two
+  boards really share says so and a joint whose patch meets nothing says it places nothing (K13).
+
 - An order package carries a `joints` table: one row per fastener joint, with the boards it joins,
   the end that carries the run, the record it is bought as, the count its layout rule derives and the
   plug it wears, so a shop reading the package is told how many connectors hold two boards together

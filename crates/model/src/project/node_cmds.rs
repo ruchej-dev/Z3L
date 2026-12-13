@@ -358,7 +358,7 @@ impl Project {
         let joint_ids = self.allocate_ids(drafts.len() as u64)?;
         let mut joints = Vec::with_capacity(drafts.len());
         for (draft, joint_id) in drafts.into_iter().zip(joint_ids) {
-            joints.push(Connection::new(joint_id, draft.fastener, draft.joints, draft.span, draft.rule, draft.plug)?);
+            joints.push(Connection::new(joint_id, draft)?);
         }
         let index = self
             .container(parent_id)

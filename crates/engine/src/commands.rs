@@ -384,6 +384,7 @@ static COMMANDS: &[CommandSpec] = &[
     connection_cmds::CONNECTION_SPAN_SET,
     connection_cmds::CONNECTION_RULE_SET,
     connection_cmds::CONNECTION_PLUG_SET,
+    connection_cmds::CONNECTION_PATCH_SET,
     connection_cmds::CONNECTION_REMOVE,
     catalogue_cmds::INSERT,
     catalogue_cmds::DETACH,
@@ -864,7 +865,7 @@ mod tests {
         // of its own rather than a machining row on one panel (K13).
         let joint = registry.get("connection.create").expect("connection.create is registered");
         assert_eq!(joint.label().text(Lang::En), "Create joint");
-        assert_eq!(registry.specs().len(), 90);
+        assert_eq!(registry.specs().len(), 91);
     }
 
     #[test]

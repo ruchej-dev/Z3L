@@ -207,6 +207,7 @@ mod tests {
                 span: FastenSpan::Whole,
                 rule: None,
                 plug: Plug::Auto,
+                patch: false,
             })
             .expect("a joint");
         (project, joint)

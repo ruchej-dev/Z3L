@@ -735,6 +735,13 @@ pub const ROWS: &[Row] = &[
         icon: None,
     },
     Row {
+        id: "connection.patch.set",
+        label: Message::CmdSetConnectionPatch,
+        places: &[Place::Api],
+        applies: Applies::Always,
+        icon: None,
+    },
+    Row {
         id: "connection.remove",
         label: Message::CmdRemoveConnection,
         places: &[Place::Api],

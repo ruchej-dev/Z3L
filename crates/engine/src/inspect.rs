@@ -77,11 +77,13 @@ pub enum Code {
     ConnectionLost,
     /// Two joints are drilled into one panel's end: the fasteners of one land where the other's are.
     ConnectionStack,
+    /// A joint measures the contact patch and the two panels do not touch, so its run places nothing.
+    ConnectionPatch,
 }
 
 impl Code {
     /// Every code, in the report's stable order.
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::EnvelopeOut,
         Self::BodyOverlap,
         Self::ShelfFit,
@@ -92,6 +94,7 @@ impl Code {
         Self::FastenFit,
         Self::ConnectionLost,
         Self::ConnectionStack,
+        Self::ConnectionPatch,
     ];
 
     /// The stable id a client and a fixture name.
@@ -107,6 +110,7 @@ impl Code {
             Self::FastenFit => "fasten_fit",
             Self::ConnectionLost => "connection_lost",
             Self::ConnectionStack => "connection_stack",
+            Self::ConnectionPatch => "connection_patch",
         }
     }
 
@@ -123,6 +127,7 @@ impl Code {
             Self::FastenFit => 7,
             Self::ConnectionLost => 8,
             Self::ConnectionStack => 9,
+            Self::ConnectionPatch => 10,
         }
     }
 }
@@ -241,6 +246,7 @@ pub fn inspect(
     // whole scene: the panel it names may sit in another product or in none (K13).
     connection_lost(project, &mut findings);
     connection_stack(project, &mut findings);
+    connection_patch(project, &mut findings);
     findings.sort_by(|first, second| {
         (first.severity.rank(), first.code.rank(), first.nodes.first().copied()).cmp(&(
             second.severity.rank(),
@@ -676,6 +682,37 @@ fn connection_stack(project: &Project, out: &mut Vec<Finding>) {
                 continue;
             }
             seen.push(key);
+        }
+    }
+}
+
+/// `connection_patch`: a joint measures the contact patch and shares none with the panel it names.
+///
+/// K3's «Учитывать пятно контакта»: the line's length is the stretch where the two boards really
+/// touch, and a board that touches nothing carries no fastener at all. The joint is kept and says so,
+/// because a person who moved a shelf away needs to see why its fasteners disappeared
+/// (`docs/domain/fasteners.md` §1, K13).
+fn connection_patch(project: &Project, out: &mut Vec<Finding>) {
+    for connection in project.connections() {
+        if !connection.considers_patch() {
+            continue;
+        }
+        for joint in connection.hosts() {
+            if project.panel(joint.panel()).is_none() {
+                continue;
+            }
+            if project.connection_interval(connection, joint).is_some() {
+                continue;
+            }
+            push(
+                out,
+                Code::ConnectionPatch,
+                Severity::Warning,
+                vec![joint.panel()],
+                Message::FindingConnectionPatch,
+                vec![connection.id().get().to_string(), node_name(project, joint.panel())],
+                Vec::new(),
+            );
         }
     }
 }
@@ -1611,6 +1648,7 @@ mod tests {
                 span: FastenSpan::Whole,
                 rule: None,
                 plug: model::Plug::Auto,
+                patch: false,
             })
             .expect("a joint")
     }
@@ -1633,6 +1671,53 @@ mod tests {
         assert!(text.contains(&joint.get().to_string()), "the joint names itself: {text}");
         assert!(text.contains(&front.get().to_string()), "and the panel it cannot find: {text}");
         assert!(session.project().connection(joint).is_some(), "the record is kept");
+    }
+
+    #[test]
+    fn a_joint_that_measures_a_patch_the_panels_do_not_share_places_nothing_and_says_so() {
+        use geom::{DQuat, DVec3};
+        let mut project = sample_project();
+        let root = project.root().id();
+        let size = model::PanelNominalSize::new(mm(700), mm(500)).expect("a size");
+        let shelf = project.add_panel(root, "Shelf", size, None, mm(18), Placement::IDENTITY).expect("a shelf");
+        let standing = Placement::new(DVec3::new(100.0, 0.0, 0.0), DQuat::from_rotation_x(std::f64::consts::FRAC_PI_2))
+            .expect("a standing board");
+        let side = project.add_panel(root, "Side", size, None, mm(18), standing).expect("a side");
+        let joint = project
+            .add_connection(model::ConnectionDraft {
+                fastener: ItemId::new(1, 302).expect("the dowel"),
+                joints: vec![
+                    model::Joint::new(
+                        shelf,
+                        MachiningAnchor::edge(EdgeRef::Rect { edge: model::EdgeId::new(1).expect("an edge") }),
+                    ),
+                    model::Joint::new(side, MachiningAnchor::face(model::FaceSide::B)),
+                ],
+                span: FastenSpan::Whole,
+                rule: None,
+                plug: model::Plug::Auto,
+                patch: true,
+            })
+            .expect("a joint that measures the patch");
+
+        let touching = Session::with_directory(project.clone(), sample_catalog()).inspect();
+        assert!(
+            !touching.iter().any(|finding| finding.code == Code::ConnectionPatch),
+            "the two boards touch, so the patch is measured"
+        );
+
+        project
+            .set_node_placement(side, Placement::new(DVec3::new(100.0, 60.0, 0.0), DQuat::IDENTITY).expect("moved"))
+            .expect("the side steps away");
+        let findings = Session::with_directory(project, sample_catalog()).inspect();
+        let patch: Vec<&Finding> = findings.iter().filter(|finding| finding.code == Code::ConnectionPatch).collect();
+        assert_eq!(patch.len(), 1, "the empty patch is reported once");
+        assert_eq!(patch[0].severity, Severity::Warning);
+        let text = patch[0].text(text::Lang::En);
+        assert!(
+            text.contains(&joint.get().to_string()) && text.contains("Shelf"),
+            "it names the joint and the board: {text}"
+        );
     }
 
     #[test]

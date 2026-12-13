@@ -12,25 +12,10 @@
 
 use std::collections::BTreeMap;
 
-use crate::*;
+use geom::DVec3;
 
-/// What a person asks for when they author a joint.
-///
-/// The id is the document's to allocate, so the draft carries everything else and nothing the record
-/// owns: the panels, the stretch of the end, the rule and the plug.
-#[derive(Clone, Debug, PartialEq)]
-pub struct ConnectionDraft {
-    /// The catalogue record the joint is bought as.
-    pub fastener: ItemId,
-    /// The panels it joins and the surface each contributes.
-    pub joints: Vec<Joint>,
-    /// The stretch of each host's end the run crosses.
-    pub span: FastenSpan,
-    /// The rule this joint is laid by, or `None` for the record's own.
-    pub rule: Option<RuleName>,
-    /// What covers the fasteners on an exposed face.
-    pub plug: Plug,
-}
+use crate::project::surface::CONTACT_MM;
+use crate::*;
 
 impl Project {
     /// Every joint the document records, in the order it was authored.
@@ -61,8 +46,7 @@ impl Project {
         let next_revision = self.next_revision()?;
         // The joint is checked against the id the allocator is about to hand out, before the counter
         // moves: a refused joint writes neither the record nor the next id (§4.5).
-        let connection =
-            Connection::new(self.next_id, draft.fastener, draft.joints, draft.span, draft.rule, draft.plug)?;
+        let connection = Connection::new(self.next_id, draft)?;
         let id = self.allocate_id()?;
         self.connections.push(connection);
         self.revision = next_revision;
@@ -115,6 +99,20 @@ impl Project {
         Ok(next_revision)
     }
 
+    /// Replaces whether a joint's run measures the contact patch and bumps the revision once.
+    ///
+    /// Asking for the patch needs a second panel to measure it against, so a one-panel joint refuses
+    /// the switch rather than deriving nothing for ever (K13, `docs/domain/fasteners.md` §1).
+    pub fn set_connection_patch(&mut self, id: Id, patch: bool) -> Result<Revision, ProjectError> {
+        let next_revision = self.next_revision()?;
+        let Some(connection) = self.connection_mut(id) else {
+            return Err(ProjectError::ConnectionNotFound { id });
+        };
+        connection.set_patch(patch)?;
+        self.revision = next_revision;
+        Ok(next_revision)
+    }
+
     /// Replaces what covers a joint's fasteners and bumps the revision once.
     pub fn set_connection_plug(&mut self, id: Id, plug: Plug) -> Result<Revision, ProjectError> {
         let next_revision = self.next_revision()?;
@@ -151,6 +149,7 @@ impl Project {
             .iter()
             .filter(|connection| connection.joints().iter().all(|joint| map.contains_key(&joint.panel())))
             .map(|connection| ConnectionDraft {
+                patch: connection.considers_patch(),
                 fastener: connection.fastener(),
                 joints: connection
                     .joints()
@@ -162,6 +161,75 @@ impl Project {
                 plug: connection.plug(),
             })
             .collect()
+    }
+
+    /// The stretch of a host's end a joint's run may use, as distances from the edge's own start.
+    ///
+    /// A joint that does not measure the contact patch answers the whole end, which is what a run on a
+    /// removable shelf is. A joint that does measure it answers the stretch where the second panel's
+    /// body really meets the end — K3's «пятно контакта» — and `None` when nothing is there to
+    /// measure, so the run places nothing instead of guessing a length (`docs/domain/fasteners.md` §1,
+    /// §3 S3). One function answers the derivation, the card and the order package, so the three
+    /// cannot disagree about how long a run is.
+    pub fn connection_interval(&self, connection: &Connection, host: Joint) -> Option<(Length, Length)> {
+        let EdgeRef::Rect { edge } = host.surface().as_edge()? else {
+            return None;
+        };
+        let panel = self.panel(host.panel())?;
+        let size = panel.nominal_size();
+        // Edge `i` joins vertex `i` to `i + 1` counter-clockwise from the zero corner: the odd edges
+        // run along the panel's X at the near and far Y, the even ones along Y at the far and near X.
+        let (along, plane, length) = match edge.get() {
+            1 => (0, 0.0, size.length()),
+            2 => (1, size.length().millimetres_f64(), size.width()),
+            3 => (0, size.width().millimetres_f64(), size.length()),
+            4 => (1, 0.0, size.width()),
+            _ => return None,
+        };
+        if !connection.considers_patch() {
+            return Some((Length::ZERO, length));
+        }
+        let other = connection
+            .joints()
+            .iter()
+            .find(|joint| joint.panel() != host.panel() && self.panel(joint.panel()).is_some())?;
+        let inverse = self.world_placement(host.panel())?.inverse().ok()?;
+        let (min, max) = self.world_box(other.panel())?;
+        let thickness = panel.last_known_thickness().millimetres_f64();
+        let normal = 1 - along;
+        let (mut near, mut far) = (f64::INFINITY, f64::NEG_INFINITY);
+        let (mut shallow, mut deep) = (f64::INFINITY, f64::NEG_INFINITY);
+        let (mut touch_min, mut touch_max) = (f64::INFINITY, f64::NEG_INFINITY);
+        for corner in 0..8 {
+            let point = DVec3::new(
+                if corner & 1 == 0 { min.x } else { max.x },
+                if corner & 2 == 0 { min.y } else { max.y },
+                if corner & 4 == 0 { min.z } else { max.z },
+            );
+            let local = inverse.transform_point(point);
+            let run = local[along];
+            let band = local[2];
+            let across = local[normal];
+            near = near.min(run);
+            far = far.max(run);
+            shallow = shallow.min(band);
+            deep = deep.max(band);
+            touch_min = touch_min.min(across);
+            touch_max = touch_max.max(across);
+        }
+        // The panel behind must reach the end's plane and stand inside the board's thickness: a board
+        // beside the shelf shares the plane but is not what the shelf is screwed to.
+        let reaches = touch_min - CONTACT_MM <= plane && touch_max + CONTACT_MM >= plane;
+        let overlaps = deep > 0.0 && shallow < thickness;
+        if !reaches || !overlaps {
+            return None;
+        }
+        let low = near.max(0.0);
+        let high = far.min(length.millimetres_f64());
+        if high - low <= CONTACT_MM {
+            return None;
+        }
+        Some((Length::from_millimetres_f64(low)?, Length::from_millimetres_f64(high)?))
     }
 
     /// One joint for mutation.
@@ -189,6 +257,7 @@ mod tests {
             span: FastenSpan::Whole,
             rule: None,
             plug: Plug::Auto,
+            patch: false,
         }
     }
 
@@ -256,6 +325,78 @@ mod tests {
         assert_eq!(only_first, 1);
         let none = project.connections_of(Id::new(9).expect("an id")).count();
         assert_eq!(none, 0);
+    }
+
+    /// A shelf standing on its end and a side board it is screwed to, in the fixture's root.
+    ///
+    /// The side stands on its own face beyond the shelf's bottom end, so the two touch along a stretch
+    /// of that end — the contact patch a joint may measure (K3's «пятно контакта»).
+    fn shelf_and_side(project: &mut Project) -> (Id, Id) {
+        use geom::{DQuat, DVec3};
+        let root = project.root().id();
+        let size = PanelNominalSize::new(Length::from_micrometres(700_000), Length::from_micrometres(500_000))
+            .expect("a size");
+        let shelf = project
+            .add_panel(root, "Shelf", size, None, Length::from_micrometres(18_000), Placement::IDENTITY)
+            .expect("a shelf");
+        let standing = Placement::new(DVec3::new(100.0, 0.0, 0.0), DQuat::from_rotation_x(std::f64::consts::FRAC_PI_2))
+            .expect("a standing board");
+        let side =
+            project.add_panel(root, "Side", size, None, Length::from_micrometres(18_000), standing).expect("a side");
+        (shelf, side)
+    }
+
+    fn joint_draft(shelf: Id, side: Id, patch: bool) -> ConnectionDraft {
+        ConnectionDraft {
+            joints: vec![Joint::new(shelf, edge(1)), Joint::new(side, MachiningAnchor::Face { side: FaceSide::B })],
+            patch,
+            ..sample(ItemId::FIRST)
+        }
+    }
+
+    #[test]
+    fn a_joint_that_measures_the_patch_runs_only_where_the_panels_touch() {
+        let mut project = sample_project();
+        let (shelf, side) = shelf_and_side(&mut project);
+        let whole = project.add_connection(joint_draft(shelf, side, false)).expect("a run on the whole end");
+        let host = project.connection(whole).expect("the joint").hosts().next().expect("an end");
+        let interval = project.connection_interval(project.connection(whole).expect("the joint"), host);
+        assert_eq!(interval.map(|(low, high)| (low.micrometres(), high.micrometres())), Some((0, 700_000)));
+
+        let patch = project.add_connection(joint_draft(shelf, side, true)).expect("a run on the patch");
+        let joint = project.connection(patch).expect("the joint");
+        let host = joint.hosts().next().expect("an end");
+        let interval = project.connection_interval(joint, host).expect("the patch the two boards share");
+        assert_eq!(
+            (interval.0.micrometres(), interval.1.micrometres()),
+            (100_000, 700_000),
+            "the side reaches from 100 mm to the end of the shelf"
+        );
+    }
+
+    #[test]
+    fn a_patch_that_meets_nothing_answers_no_stretch_and_the_run_places_nothing() {
+        let mut project = sample_project();
+        let (shelf, side) = shelf_and_side(&mut project);
+        let patch = project.add_connection(joint_draft(shelf, side, true)).expect("a patch run");
+        // The side steps away from the shelf's end: no contact, so no stretch and no fastener.
+        project
+            .set_node_placement(
+                side,
+                Placement::new(geom::DVec3::new(100.0, 50.0, 0.0), geom::DQuat::IDENTITY).expect("a moved board"),
+            )
+            .expect("a moved side");
+        let joint = project.connection(patch).expect("the joint");
+        let host = joint.hosts().next().expect("an end");
+        assert_eq!(project.connection_interval(joint, host), None, "nothing touches, nothing is measured");
+
+        // A joint that names no second panel cannot ask for the patch at all.
+        assert!(project.set_connection_patch(patch, false).is_ok());
+        let one = project
+            .add_connection(ConnectionDraft { joints: vec![Joint::new(shelf, edge(1))], ..sample(ItemId::FIRST) })
+            .expect("a run on one board");
+        let error = project.set_connection_patch(one, true).expect_err("no panel, no patch");
+        assert!(error.to_string().contains("second panel"), "error was {error}");
     }
 
     #[test]
