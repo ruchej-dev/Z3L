@@ -48,6 +48,30 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
 
+- `[~]` **K29** a node is named the way the file named it, from the tables the file carries
+  Why: The owner's report, 2026-12-13, on 81_1.k3: «Почему в сцене есть Part ... без названий
+   взятых из данных к3? По-любому в исходнике есть атрибуты какие-то». Measured on that file:
+   the import names 12 of 2 382 bodies and 88 of 127 panels, because the only naming rule is a
+   size match against ElemName's 2 230 entries, each consumed once. The file carries the
+   binding: ElemName (2 230) with DetailPos/CommonPos, UnitName (22: «Варочная поверхность
+   bo_210rc…», «Стул кухонный») with UnitPos (2 934) and ParentPos (1 549), beside
+   TopParentPos, LevelPos, UnitCode and Article. The prototype table is not one of them:
+   $ProtoInfo holds the shop's nine layers (Shkaf.ptl) and their id/value pairs, so a
+   prototype's own name is not a field this build can take (plan/notes/K29.md).
+  Shape: Decode the position arrays and bind a name to a node through them: ElemName[i] names
+   the element whose positions are DetailPos/CommonPos at i, UnitName[j] names the unit whose
+   positions are UnitPos/ ParentPos at j, and a node of the stream is found by its own
+   position. The plan's node takes the name that binding gives it and keeps the size match only
+   as the fallback it is today, with the reader still counting what it cannot name. $ProtoInfo
+   is a layer table and is not read for names. The framing of each array and the proof of the
+   alignment go to docs/domain/k3-file.md and plan/notes/K29.md.
+  Done: A node the file names arrives with that name, not Part 12: the units of 81_1.k3 wear
+   their UnitName («Стул кухонный», «Варочная поверхность…»), a panel keeps the part name the
+   element list gives it, and the number the log reports as unnamed falls from 2 370 bodies to
+   the parts the file truly does not name; the fixtures keep their own counts; cargo xtask ci
+   is green.
+  `files: crates/import/src/k3/container.rs,crates/import/src/k3/scene.rs,crates/import/src/k3/element.rs,app/src/document.rs`
+
 - `[ ]` **O26** the catalogue answers a query as an ordered list, and builds its index once per revision
   Why: The window walks the catalogue inside the frame: catalogue.rs::tree collects every
    record of every kind into a fresh Vec, lowercases every name for the filter and sorts the
@@ -676,6 +700,41 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    Message, so a missing one fails the gate rather than printing an empty bar. cargo xtask ci
    is green.
   `files: crates/ui/src/editor/boolean.rs,app/src/status_bar.rs,crates/text/src/messages.rs`
+- `[ ]` **K30** a K3 segment that states drilling parameters becomes a hole, not a guide
+  Why: Measured on 81_1.k3, 2026-12-13: 3 107 lines arrive as guide paths named Part N, and 3
+   036 of them sit inside a fastener, a hinge, a hanger or a rail unit — they are the drilling
+   segments the file authors its holes with (docs/domain/k3-file.md › Drilling as K3 authors
+   it). The parameters are in the file and unread: the FixHole chunk holds nine strings of the
+   documented shape ("0,0,13,35,0", "12,2,0,0,713", …) beside FixSide (14) and FixHz, so the
+   kitchen's holes do not reach the scene at all and the tree is full of paths.
+  Shape: Decode FixHole/FixSide/FixHz and give a planned node the drilling it states: a segment
+   whose parameters name a bore becomes PlannedKind::Drilling (the one I4 landed for Basis)
+   with its two diameters and depths and the hole's own axis, and a segment with none stays a
+   guide. What the parameters cannot prove stays counted and named rather than guessed, and the
+   nine strings of this file are written down in the note.
+  Done: The fixing segments of 81_1.k3 import as drilling lines whose bores match the FixHole
+   strings, the panels they cross derive the holes, the lines that state no parameters stay
+   guides, the count of paths in the tree drops by the segments that became holes, and cargo
+   xtask ci is green with a fixture test for both kinds.
+  `files: crates/import/src/k3/scene.rs,crates/import/src/plan.rs,app/src/document.rs,docs/domain/k3-file.md`
+- `[ ]` **K31** a fixing arrives as the joint and the drilling it is, never as two 3.5 mm bodies
+  Why: Measured on 81_1.k3, 2026-12-13: 1 303 units are fasteners (kind 69/70/71) and 70
+   hinges, each a group holding a drilling segment and one or two instances whose bodies are
+   symbols of 0,75…3,5 mm — 2 128 of the 2 344 bodies the import creates are under 70 mm on
+   every side, and about 180 prototypes are a single degenerate triangle of a few microns. In
+   our document a fastener is not a body: it is a Connection (K13) — a catalogue record and a
+   line that derives the bores and one row of the order — so a K3 fixing should arrive as that,
+   with its drilling, and its symbol should not become an object.
+  Shape: A fixing unit becomes the joint it is: the record its unit names (or the placeholder
+   the class table gives), the drilling its segment states (K30), and no mesh for the symbol; a
+   prototype whose surface has no area is counted in Skipped and named in the log instead of
+   becoming an object. The nesting the file states is kept where a fixing holds several parts,
+   and a fitting the workshop buys is named rather than invented.
+  Done: A K3 kitchen's fasteners arrive as joints with their bores and no symbol bodies: the
+   count of imported objects falls by the symbols, 81_1.k3 still imports whole, the panels it
+   crosses carry the holes, a degenerate prototype is counted and named, and cargo xtask ci is
+   green with a test for each of the three.
+  `files: crates/import/src/k3/plan.rs,crates/import/src/plan.rs,app/src/document.rs,docs/domain/k3-file.md`
 
 ## Done
 
