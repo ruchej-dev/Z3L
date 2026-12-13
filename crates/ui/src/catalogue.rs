@@ -534,11 +534,19 @@ impl CatalogueEditor {
                     .iter()
                     .find(|(code, _)| *code == draft.kind)
                     .map_or_else(String::new, |(_, label)| label.clone());
+                // The combo writes a copy and the draft answers the new kind once, in one place:
+                // writing `draft.kind` on its own left the old kind's rows in the draft, so the
+                // rows the new kind accepts had no value and drew a dash nothing could be typed
+                // into (O43).
+                let mut chosen = draft.kind;
                 egui::ComboBox::from_id_salt("catalogue-kind").selected_text(selected).show_ui(ui, |ui| {
                     for (code, label) in &kinds {
-                        ui.selectable_value(&mut draft.kind, *code, label);
+                        ui.selectable_value(&mut chosen, *code, label);
                     }
                 });
+                if chosen != draft.kind {
+                    draft.change_kind(chosen, catalogue);
+                }
             } else if let Some(kind) = catalogue.kinds().get(draft.kind) {
                 ui.separator();
                 ui.small(Message::CatalogueKind.text(lang));
@@ -566,8 +574,8 @@ impl CatalogueEditor {
             egui::Grid::new("catalogue-props").num_columns(2).spacing([12.0, 4.0]).show(ui, |ui| {
                 for row in rows {
                     let required = kind.required().contains(&row.code());
-                    let label = if required { format!("{} *", row.label()) } else { row.label().to_owned() };
-                    ui.label(label);
+                    let name = property_label(row.slug().as_str(), row.label(), lang);
+                    ui.label(if required { format!("{name} *") } else { name });
                     let value = draft.values.get(&row.code()).cloned();
                     // The number box draws its unit as a caption beside itself, which a grid cell
                     // cannot hold: a row of its own gives the field the layout it expects.
@@ -609,21 +617,6 @@ impl CatalogueEditor {
 impl Draft {
     /// A record that is not in the folder yet, with one field per property its kind accepts.
     fn new(id: ItemId, kind: KindCode, catalogue: &Catalogue) -> Self {
-        let mut values = BTreeMap::new();
-        if let Some(row) = catalogue.kinds().get(kind) {
-            for code in row.accepts() {
-                if let Some(property) = catalogue.properties().get(*code) {
-                    values.insert(
-                        *code,
-                        ValueDraft::default_for(
-                            property.ty(),
-                            catalogue.currency(),
-                            number_unit(catalogue, property.ty()),
-                        ),
-                    );
-                }
-            }
-        }
         Self {
             id,
             kind,
@@ -631,9 +624,39 @@ impl Draft {
             slug: String::new(),
             archived: false,
             slug_follows_name: true,
-            values,
+            values: Self::values_for(kind, catalogue, &BTreeMap::new()),
             is_new: true,
         }
+    }
+
+    /// The rows the card draws for `kind`, taking a value the draft already holds whenever the kind
+    /// accepts the same code and a default for everything else.
+    fn values_for(
+        kind: KindCode,
+        catalogue: &Catalogue,
+        held: &BTreeMap<PropertyCode, ValueDraft>,
+    ) -> BTreeMap<PropertyCode, ValueDraft> {
+        let mut values = BTreeMap::new();
+        let Some(row) = catalogue.kinds().get(kind) else { return values };
+        for code in row.accepts() {
+            let Some(property) = catalogue.properties().get(*code) else { continue };
+            let value = match held.get(code) {
+                Some(value) => value.clone(),
+                None => {
+                    ValueDraft::default_for(property.ty(), catalogue.currency(), number_unit(catalogue, property.ty()))
+                }
+            };
+            values.insert(*code, value);
+        }
+        values
+    }
+
+    /// The new record answers another kind: its rows are rebuilt from the kind it now is, and a
+    /// value whose code the new kind also accepts survives the change.
+    fn change_kind(&mut self, kind: KindCode, catalogue: &Catalogue) {
+        let held = std::mem::take(&mut self.values);
+        self.kind = kind;
+        self.values = Self::values_for(kind, catalogue, &held);
     }
 
     /// The edit of a record the folder carries.
@@ -668,6 +691,12 @@ impl Draft {
         let mut props = BTreeMap::new();
         for (code, value) in &self.values {
             let Some(row) = catalogue.properties().get(*code) else { continue };
+            // A row left blank is no value at all: a property refuses an empty text, so writing the
+            // untouched field would refuse the record over a row the person never filled, and a
+            // required row still reaches the directory's check and is named there (O43).
+            if matches!(value, ValueDraft::Text(text) if text.trim().is_empty()) {
+                continue;
+            }
             props.insert(*code, value.to_value(row.ty(), number_unit(catalogue, row.ty()))?);
         }
         let slug = Slug::new(&self.slug).map_err(|error| error.to_string())?;
@@ -940,6 +969,11 @@ fn kind_label(slug: &str, label: &str, lang: Lang) -> String {
         "hdf" => Message::KindHdf,
         "glass" => Message::KindGlass,
         "edge-banding" => Message::KindEdgeBanding,
+        "fastener" => Message::KindFastener,
+        "drill" => Message::KindDrill,
+        "saw-blade" => Message::KindSawBlade,
+        "router-bit" => Message::KindRouterBit,
+        "bar" => Message::KindBar,
         "profile" => Message::KindProfile,
         "component" => Message::KindComponent,
         "assembly" => Message::KindAssembly,
@@ -954,6 +988,13 @@ fn property_label(slug: &str, label: &str, lang: Lang) -> String {
         "thickness" => Message::PropertyThickness,
         "width" => Message::PropertyWidth,
         "length" => Message::PropertyLength,
+        "depth" => Message::PropertyDepth,
+        "diameter" => Message::PropertyDiameter,
+        "kerf" => Message::PropertyKerf,
+        "cut-multiple" => Message::PropertyCutMultiple,
+        "cutting-length" => Message::PropertyCuttingLength,
+        "point-angle" => Message::PropertyPointAngle,
+        "layout-rule" => Message::PropertyLayoutRule,
         "color" => Message::PropertyDecor,
         "sheet-length" => Message::PropertySheetLength,
         "sheet-width" => Message::PropertySheetWidth,
@@ -1360,18 +1401,109 @@ mod tests {
         assert_eq!(kind_label("profile", "Profile", Lang::Ru), "Профиль");
         assert_eq!(kind_label("component", "Component", Lang::Ru), "Комплектующая");
         assert_eq!(kind_label("assembly", "Assembly", Lang::Ru), "Сборка");
+        assert_eq!(kind_label("fastener", "Fastener", Lang::Ru), "Крепёж");
+        assert_eq!(kind_label("drill", "Drill", Lang::Ru), "Сверло");
+        assert_eq!(kind_label("saw-blade", "Saw blade", Lang::Ru), "Пильный диск");
+        assert_eq!(kind_label("router-bit", "Router bit", Lang::Ru), "Фреза");
+        assert_eq!(kind_label("bar", "Bar", Lang::Ru), "Штанга");
         assert_eq!(kind_label("plug", "Plug", Lang::Ru), "Plug", "a supplier's own word stays as it was written");
         assert_eq!(property_label("thickness", "Thickness", Lang::Ru), "Толщина");
         assert_eq!(property_label("length", "Length", Lang::Ru), "Длина");
         assert_eq!(property_label("article", "Article", Lang::Ru), "Артикул");
         assert_eq!(property_label("density", "Density", Lang::Ru), "Плотность");
         assert_eq!(property_label("color", "Decor", Lang::Ru), "Декор");
+        assert_eq!(property_label("diameter", "Diameter", Lang::Ru), "Диаметр");
+        assert_eq!(property_label("layout-rule", "Layout rule", Lang::Ru), "Правило расстановки");
+        assert_eq!(property_label("kerf", "Kerf", Lang::Ru), "Пропил");
+        assert_eq!(property_label("cut-multiple", "Cut multiple", Lang::Ru), "Кратность");
+        assert_eq!(property_label("cutting-length", "Cutting length", Lang::Ru), "Длина реза");
+        assert_eq!(property_label("point-angle", "Point angle", Lang::Ru), "Угол заточки");
+        assert_eq!(property_label("depth", "Depth", Lang::Ru), "Глубина");
         assert_eq!(property_label("price", "Price", Lang::Ru), "Цена");
         let length =
             PropertyType::Length { min: Length::from_micrometres(1_000), max: Length::from_micrometres(40_000) };
         assert_eq!(type_name(&length, Lang::Ru, None), "длина 1…40 мм");
         assert_eq!(type_name(&length, Lang::En, None), "length 1…40 mm");
         assert_eq!(type_name(&PropertyType::Money, Lang::Ru, None), "цена");
+    }
+
+    #[test]
+    fn changing_a_new_records_kind_gives_it_the_rows_that_kind_asks_for() {
+        // O43: the kind combo wrote the draft's kind and left the old kind's rows in place, so a
+        // fastener's own length, diameter and layout rule had no value, drew a dash and could not
+        // be typed into — and a save would have filed a fastener carrying a sheet's properties.
+        let root = folder("catalogue-kind-change");
+        let mut editor = CatalogueEditor::open(&root);
+        editor.catalogue = Some(catalog::default_catalogue().expect("the starter package"));
+        editor.new_item();
+        let mut draft = editor.draft.take().expect("a new record");
+        let catalogue = editor.catalogue.as_ref().expect("the starter package");
+        let decor = catalogue.properties().by_slug("color").expect("the starter names a decor").code();
+        draft.values.insert(decor, ValueDraft::Text("white".to_owned()));
+        let fastener = catalogue
+            .kinds()
+            .iter()
+            .find(|kind| kind.slug().as_str() == "fastener")
+            .expect("the starter ships a fastener")
+            .code();
+        assert_ne!(draft.kind, fastener, "a new record starts on the first kind the package declares");
+
+        draft.change_kind(fastener, catalogue);
+
+        let kind = catalogue.kinds().get(fastener).expect("the fastener kind");
+        for code in kind.accepts() {
+            assert!(draft.values.contains_key(code), "the fastener's every row carries a value: {code}");
+        }
+        assert!(
+            matches!(draft.values.get(&decor), Some(ValueDraft::Text(text)) if text == "white"),
+            "a row both kinds accept survives the change: {:?}",
+            draft.values.get(&decor)
+        );
+        for (slug, value) in [
+            ("length", ValueDraft::Number(30.0)),
+            ("diameter", ValueDraft::Number(8.0)),
+            ("layout-rule", ValueDraft::Text("side-panel-pattern".to_owned())),
+        ] {
+            let code = catalogue.properties().by_slug(slug).expect("the starter names the row").code();
+            draft.values.insert(code, value);
+        }
+        draft.name = "Dowel 8 x 30".to_owned();
+        draft.slug = "dowel-8-30".to_owned();
+
+        // The card's rows become a record the directory accepts: the same check a save runs.
+        let item = draft.to_item(catalogue).expect("the rows are a record");
+        assert_eq!(item.kind(), fastener, "the record answers the kind it was given");
+        item.check(catalogue).expect("the directory accepts the record");
+    }
+
+    #[test]
+    fn the_card_of_a_changed_kind_draws_its_rows_in_the_interface_language() {
+        // O43: the card drew `row.label()` while the registry drew `property_label`, so a Russian
+        // window spoke English for the rows we ship ourselves.
+        let root = folder("catalogue-kind-labels");
+        let mut editor = CatalogueEditor::open(&root);
+        editor.catalogue = Some(catalog::default_catalogue().expect("the starter package"));
+        editor.new_item();
+        let mut draft = editor.draft.take().expect("a new record");
+        let catalogue = editor.catalogue.as_ref().expect("the starter package");
+        let fastener = catalogue
+            .kinds()
+            .iter()
+            .find(|kind| kind.slug().as_str() == "fastener")
+            .expect("the starter ships a fastener")
+            .code();
+        draft.change_kind(fastener, catalogue);
+        editor.draft = Some(draft);
+
+        let context = egui::Context::default();
+        crate::set_language(&context, Lang::Ru);
+        let drawn = words(&frame(&context, &mut editor, Vec::new()));
+        for word in ["Крепёж", "Длина", "Диаметр", "Правило расстановки"] {
+            assert!(drawn.iter().any(|text| text.starts_with(word)), "the card draws `{word}`: {drawn:?}");
+        }
+        for word in ["Fastener", "Length", "Diameter", "Layout rule"] {
+            assert!(!drawn.iter().any(|text| text.starts_with(word)), "and no English `{word}`: {drawn:?}");
+        }
     }
 
     #[test]
