@@ -48,37 +48,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
 
-- `[~]` **K13** the connection is the document's own record: the panels a joint joins, its details and the lines it derives
-  Why: O35's domain fixes the shape and stops there (docs/domain/fasteners.md §5, §8): the
-   class row 50.13, the two refusals and the purchase line of a one-sided run are in the tree,
-   while the thing a shop makes — a joint with its connector, its rod and its dowels — has no
-   record at all. A fastener line is authored by hand on a panel's end (O14) and the program
-   never learns the second panel it crosses, so the count, the plug over an exposed bore and
-   the two-sided joint's purchase rows cannot be derived, and deleting a panel leaves the line
-   naming nothing.
-  Shape: The domain's own shape: a project-level record with a stable Id and no Placement of
-   its own (its frame is the surface it is anchored to), naming the panels the joint joins and
-   the surface each contributes, the span or the count, the layout rule of this joint, the
-   per-detail choices and the plug family. One command per act — create from two panel
-   surfaces, edit the rule and a detail, remove — one undo entry each, selectable by id and
-   named by the panels it joins. Lines and bores stay derived (Project::holes, the panel
-   evaluation) and are never stored, so the card shows them and offers the way to the record
-   instead of editing a line (ADR 0150). A deleted panel keeps the record and reports it as a
-   diagnostic (§4.5); copying a pair carries the connection and copying one panel does not. The
-   order package reads the record for its fittings and purchase tables, the rule is a closed
-   table with declared results per joint (ADR 0260) that the workshop's standard overrides, and
-   the inspector carries the four findings the domain names: a bore with no wall, two
-   connections in one stack, a plug over nothing, a record whose panel is gone.
-  Done: A test authors a two-sided joint between an 18 mm shelf and an 18 mm side and asserts
-   that the connection derives the lines and the bores of the parts the rule names, that the
-   derived count reaches the order package as one row per part of the joint, and that moving
-   one panel moves the lines with it. Deleting a panel of the joint leaves the record and
-   reports the diagnostic instead of dropping it, copying the pair carries the connection and
-   copying one panel does not, a workshop's own rule table replaces the shipped pitch with no
-   code change, and save/load and undo/redo keep one record and one history entry per act
-   (schema bump deletes the previous loader, §4.5). cargo xtask ci is green.
-  `files: crates/model/src/project,crates/engine/src/inspect.rs,crates/export/src/rows.rs,crates/ui/src/panel_card.rs,docs/domain/fasteners.md`
-
 ## Bugs
 
 ## Next
@@ -703,8 +672,53 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    record with no article and a document with no matching record are each reported by name; the
    import is one undo entry; `cargo xtask ci` is green.
   `files: crates/catalog/src/import.rs,crates/catalog/src/catalogue.rs,crates/catalog/src/overlay.rs,docs/research/fr3d`
+- `[ ]` **U159** a joint is authored from the card's end row and can be selected
+  Why: K13 landed the joint as a record: its commands, its derived lines, the contact-patch
+   rule and a card that lists the joints naming a panel. What a person cannot do is author one:
+   connection.create, connection.joints.set and connection.rule.set are Place::Api, so a joint
+   exists only for the command line and the assistant, and a joint cannot be selected at all
+   because a selection names nodes.
+  Shape: The card's «Крепёж» row of an end gains a second-panel picker and a rule picker; a
+   gesture authors a joint from the end a person picked and the board it stands against; a
+   click on a joint's line in the viewport selects the joint, so the card edits the one a
+   person means.
+  Done: A test drives the card from a session: a fastener row on an end gains a second panel
+   and becomes a joint with one undo entry, the patch switch and the rule picker write their
+   own fields, and the joint's row is selectable by id. cargo xtask ci is green.
+  `files: crates/ui/src/joints.rs,crates/ui/src/panel_card.rs,crates/engine/src/connection_cmds.rs,crates/ui/src/inventory.rs`
 
 ## Done
+
+- `[x]` **K13** the connection is the document's own record: the panels a joint joins, its details and the lines it derives
+  Why: O35's domain fixes the shape and stops there (docs/domain/fasteners.md §5, §8): the
+   class row 50.13, the two refusals and the purchase line of a one-sided run are in the tree,
+   while the thing a shop makes — a joint with its connector, its rod and its dowels — has no
+   record at all. A fastener line is authored by hand on a panel's end (O14) and the program
+   never learns the second panel it crosses, so the count, the plug over an exposed bore and
+   the two-sided joint's purchase rows cannot be derived, and deleting a panel leaves the line
+   naming nothing.
+  Shape: The domain's own shape: a project-level record with a stable Id and no Placement of
+   its own (its frame is the surface it is anchored to), naming the panels the joint joins and
+   the surface each contributes, the span or the count, the layout rule of this joint, the
+   per-detail choices and the plug family. One command per act — create from two panel
+   surfaces, edit the rule and a detail, remove — one undo entry each, selectable by id and
+   named by the panels it joins. Lines and bores stay derived (Project::holes, the panel
+   evaluation) and are never stored, so the card shows them and offers the way to the record
+   instead of editing a line (ADR 0150). A deleted panel keeps the record and reports it as a
+   diagnostic (§4.5); copying a pair carries the connection and copying one panel does not. The
+   order package reads the record for its fittings and purchase tables, the rule is a closed
+   table with declared results per joint (ADR 0260) that the workshop's standard overrides, and
+   the inspector carries the four findings the domain names: a bore with no wall, two
+   connections in one stack, a plug over nothing, a record whose panel is gone.
+  Done: A test authors a two-sided joint between an 18 mm shelf and an 18 mm side and asserts
+   that the connection derives the lines and the bores of the parts the rule names, that the
+   derived count reaches the order package as one row per part of the joint, and that moving
+   one panel moves the lines with it. Deleting a panel of the joint leaves the record and
+   reports the diagnostic instead of dropping it, copying the pair carries the connection and
+   copying one panel does not, a workshop's own rule table replaces the shipped pitch with no
+   code change, and save/load and undo/redo keep one record and one history entry per act
+   (schema bump deletes the previous loader, §4.5). cargo xtask ci is green.
+  `files: crates/model/src/project,crates/engine/src/inspect.rs,crates/export/src/rows.rs,crates/ui/src/panel_card.rs,docs/domain/fasteners.md` — `efd2396`
 
 - `[x]` **I6** banding and machining become panel operations
   Why: The parametric layer of a panel is why a Basis scene is worth importing: `Butts` give

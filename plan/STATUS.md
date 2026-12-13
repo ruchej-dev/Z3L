@@ -1,6 +1,6 @@
 # Status
 
-STATE: milestone=M7 phase=T task=K13 state=doing base=d0e126e updated=2026-12-13
+STATE: milestone=M7 phase=T task=- state=idle base=efd2396 updated=2026-12-13
 STREAMS: agent=J catalog=O prototypes=Q render=Y,L import=I
 
 Read this file first; the two commands print the state and one task, `AGENTS.md` §1.1 orders a broken plan.
@@ -54,8 +54,7 @@ files it owns, and the primary folds its marker into the backlog after the merge
 
 ## Next
 
-K13 is next: the connection is the document's own record: the panels a joint joins, its details and
-the lines it derives
+Nothing is scheduled: U159 is next: a joint is authored from the card's end row and can be selected
 
 ## Index
 
