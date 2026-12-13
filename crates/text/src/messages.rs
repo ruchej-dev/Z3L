@@ -690,6 +690,14 @@ messages! {
         "{} is {} mm long, and {} with {} mm of the panel behind it gives a {} mm stack for it to reach into {} mm.",
         "{} длиной {} мм, а {} с заглублением {} мм в ответную панель даёт стопу {} мм, куда он входит на {} мм."
     ],
+    FindingConnectionLost = [
+        "Joint {} names panel {}, which the document no longer holds. The joint is kept: put the panel back or remove the joint.",
+        "Соединение {} называет панель {}, которой в документе больше нет. Соединение сохранено: верните панель или удалите соединение."
+    ],
+    FindingConnectionStack = [
+        "Joints {} and {} both drill the end of {}: their fasteners land where the other's are.",
+        "Соединения {} и {} сверлят торец {}: их крепёж попадает на место другого."
+    ],
     FindingSheet = [
         "{} is {} x {} mm and does not fit the {} x {} mm sheet.",
         "{} — {} x {} мм и не помещается на лист {} x {} мм."
@@ -1833,6 +1841,14 @@ messages! {
     FastenerNone = ["The directory carries no fastener records.", "В каталоге нет записей крепежа."],
     CmdApplyDrilling = ["Apply drilling", "Сверлить"],
     CmdRemoveDrilling = ["Remove drilling", "Удалить сверловку"],
+    // ── Fastener joints (K13) ───────────────────────────────────────────────
+    CmdCreateConnection = ["Create joint", "Создать соединение"],
+    CmdSetConnectionFastener = ["Set joint fastener", "Задать крепёж соединения"],
+    CmdSetConnectionJoints = ["Set joint panels", "Задать панели соединения"],
+    CmdSetConnectionSpan = ["Set joint run", "Задать участок соединения"],
+    CmdSetConnectionRule = ["Set joint rule", "Задать правило соединения"],
+    CmdSetConnectionPlug = ["Set joint plug", "Задать заглушку соединения"],
+    CmdRemoveConnection = ["Remove joint", "Удалить соединение"],
     CmdSetInstanceDrill = ["Switch the model's drilling", "Переключить сверловку модели"],
     // The instance card: the model's lines and the switch that gates them (O39).
     SectionModelLines = ["Model lines", "Линии модели"],

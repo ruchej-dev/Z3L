@@ -689,6 +689,58 @@ pub const ROWS: &[Row] = &[
         applies: Applies::Always,
         icon: Some(crate::icons::scene::DRILL_OFF),
     },
+    // A fastener joint is a project record and not a node, so neither the tree nor a card draws it
+    // yet: the seven rows below are the API's door until the card and the gesture that author one
+    // land (K13, `plan/debt.md`).
+    Row {
+        id: "connection.create",
+        label: Message::CmdCreateConnection,
+        places: &[Place::Api],
+        applies: Applies::Always,
+        icon: None,
+    },
+    Row {
+        id: "connection.fastener.set",
+        label: Message::CmdSetConnectionFastener,
+        places: &[Place::Api],
+        applies: Applies::Always,
+        icon: None,
+    },
+    Row {
+        id: "connection.joints.set",
+        label: Message::CmdSetConnectionJoints,
+        places: &[Place::Api],
+        applies: Applies::Always,
+        icon: None,
+    },
+    Row {
+        id: "connection.span.set",
+        label: Message::CmdSetConnectionSpan,
+        places: &[Place::Api],
+        applies: Applies::Always,
+        icon: None,
+    },
+    Row {
+        id: "connection.rule.set",
+        label: Message::CmdSetConnectionRule,
+        places: &[Place::Api],
+        applies: Applies::Always,
+        icon: None,
+    },
+    Row {
+        id: "connection.plug.set",
+        label: Message::CmdSetConnectionPlug,
+        places: &[Place::Api],
+        applies: Applies::Always,
+        icon: None,
+    },
+    Row {
+        id: "connection.remove",
+        label: Message::CmdRemoveConnection,
+        places: &[Place::Api],
+        applies: Applies::Always,
+        icon: None,
+    },
     // The factory's blank on the same card: one click writes the preset's numbers, its through flags
     // and the label it came from, as one undo entry (O38).
     Row {

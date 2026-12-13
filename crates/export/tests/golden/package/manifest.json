@@ -30,6 +30,7 @@
     "contours": 28,
     "facades": 1,
     "fittings": 1,
+    "joints": 0,
     "machining": 1,
     "materials": 2,
     "nodes": 12,
@@ -430,6 +431,57 @@
         },
         {
           "name": "material_id",
+          "type": "string"
+        },
+        {
+          "name": "price_minor",
+          "type": "integer"
+        }
+      ]
+    },
+    {
+      "name": "joints",
+      "file": "joints.jsonl",
+      "key": "joint_id+host_id",
+      "columns": [
+        {
+          "name": "joint_id",
+          "type": "integer"
+        },
+        {
+          "name": "host_id",
+          "type": "integer"
+        },
+        {
+          "name": "product_id",
+          "type": "integer"
+        },
+        {
+          "name": "edge",
+          "type": "string"
+        },
+        {
+          "name": "panels",
+          "type": "json"
+        },
+        {
+          "name": "class",
+          "type": "string"
+        },
+        {
+          "name": "article",
+          "type": "string"
+        },
+        {
+          "name": "qty",
+          "type": "integer"
+        },
+        {
+          "name": "rule",
+          "type": "string"
+        },
+        {
+          "name": "plug",
           "type": "string"
         },
         {

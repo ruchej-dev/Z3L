@@ -47,6 +47,7 @@ pub fn build(project: &Project, catalog: &Catalogue, aging: PriceAging) -> Resul
     push(&mut tables, "facades", &context.facades)?;
     push(&mut tables, "fittings", &context.fittings)?;
     push(&mut tables, "machining", &context.machining)?;
+    push_joints(&mut tables, project, catalog)?;
     push(&mut tables, "properties", &context.properties)?;
     push_sheets(&mut tables, &context.sheets)?;
     push_products(&mut tables, project, &context.products)?;
@@ -567,6 +568,88 @@ fn fastening_row(
         Cell::Text(record.to_string()),
         Cell::Integer(each.saturating_mul(count)),
     ])
+}
+
+/// The purchase rows of the document's fastener joints, one row per joint and host panel.
+///
+/// A joint is a record of its own and not a run on a panel, so it cannot be a `fittings` row: the
+/// fittings table is keyed by the panel that carries the machining record, and a joint lists the
+/// panels it joins (`docs/domain/fasteners.md` §6, K13). The count is derived from the rule the joint
+/// names — its own table first, then the record's — and a joint whose rule nobody answers is left out
+/// rather than counted as one, exactly as a hand-authored run is.
+fn push_joints(tables: &mut Tables, project: &Project, catalog: &Catalogue) -> Result<(), ExportError> {
+    let table = tables.table_mut("joints").ok_or(ExportError::MissingTable("joints"))?;
+    let mut rows: Vec<(u64, u64, Vec<Cell>)> = Vec::new();
+    for connection in project.connections() {
+        let record = connection.fastener();
+        let item = catalog.item(record);
+        let class = item.and_then(catalog::NomenclatureItem::class).map_or_else(String::new, class_text);
+        let each = item
+            .and_then(|item| catalog.price(item))
+            .filter(|price| price.unit == catalog::PriceUnit::Piece)
+            .map_or(0, |price| rounded_i64(price.value().minor() as f64).unwrap_or(0));
+        for joint in connection.hosts() {
+            let Some(panel) = project.panel(joint.panel()) else {
+                continue;
+            };
+            let thickness = panel
+                .material()
+                .and_then(|material| catalog.board(material))
+                .map_or_else(|| panel.last_known_thickness(), |board| board.thickness);
+            let edge = joint.surface().as_edge();
+            let run = edge
+                .and_then(|edge| edge_length(panel, edge))
+                .and_then(|available| connection.span().along(available))
+                .and_then(|(start, finish)| finish.checked_sub(start));
+            let count = run
+                .and_then(|run| catalog.fastener_positions(record, thickness, run))
+                .map_or(0, |positions| i64::try_from(positions.len()).unwrap_or(i64::MAX));
+            let panels = serde_json::Value::Array(
+                connection
+                    .joints()
+                    .iter()
+                    .map(|joint| {
+                        serde_json::json!({
+                            "panel": joint.panel().get(),
+                            "surface": match joint.surface().as_edge() {
+                                Some(edge) => serde_json::json!({ "edge": edge.to_string() }),
+                                None => serde_json::json!({
+                                    "face": joint.surface().as_face().map(FaceSide::label).unwrap_or(""),
+                                }),
+                            },
+                        })
+                    })
+                    .collect(),
+            );
+            let plug = match connection.plug() {
+                model::Plug::Auto => "auto".to_owned(),
+                model::Plug::Never => "never".to_owned(),
+                model::Plug::Article { item } => item.to_string(),
+            };
+            rows.push((
+                connection.id().get(),
+                joint.panel().get(),
+                vec![
+                    Cell::Integer(connection.id().get() as i64),
+                    Cell::Integer(joint.panel().get() as i64),
+                    Cell::Integer(project.product_of(joint.panel()).map_or(0, Id::get) as i64),
+                    Cell::Text(edge.map(|edge| edge.to_string()).unwrap_or_default()),
+                    Cell::Json(panels),
+                    Cell::Text(class.clone()),
+                    Cell::Text(record.to_string()),
+                    Cell::Integer(count),
+                    Cell::Text(connection.rule().map(|rule| rule.as_str().to_owned()).unwrap_or_default()),
+                    Cell::Text(plug),
+                    Cell::Integer(each.saturating_mul(count)),
+                ],
+            ));
+        }
+    }
+    rows.sort_by_key(|(joint, host, _)| (*joint, *host));
+    for (_, _, row) in rows {
+        table.push(row)?;
+    }
+    Ok(())
 }
 
 /// The length of the edge a fastener run is anchored to, read from the panel's own outline.

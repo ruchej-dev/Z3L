@@ -711,3 +711,58 @@ fn a_run_of_fasteners_is_a_purchase_line_of_the_panel_it_is_drilled_into() {
     assert_eq!(row.get(6), Some(&Cell::Integer(18)), "the count is the rule's positions over the run");
     assert_eq!(row.get(8), Some(&Cell::Integer(18 * 450)), "the price is the record's price times the count");
 }
+
+#[test]
+fn a_joint_is_a_purchase_row_of_its_own() {
+    // A joint is not a run on a panel: it names the boards it joins, so the package writes it in its
+    // own table with the count its rule derives (`docs/domain/fasteners.md` §6, K13).
+    let (mut project, product) = testkit::sample_product_project();
+    let catalog = catalog::default_catalogue().expect("the starter package");
+    let board = catalog.boards().next().map(|board| board.id).expect("the starter's board");
+    let confirmat = ItemId::new(1, 302).expect("the confirmat");
+    let size = PanelNominalSize::new(millimetres(700), millimetres(500)).expect("a valid size");
+    let shelf =
+        project.add_panel(product, "Shelf", size, Some(board), millimetres(18), Placement::IDENTITY).expect("a shelf");
+    let side =
+        project.add_panel(product, "Side", size, Some(board), millimetres(18), Placement::IDENTITY).expect("a side");
+    let span = FastenSpan::Cleared { from: FastenEnd::Start, inset: millimetres(37), clearance: millimetres(32) };
+    let joint = project
+        .add_connection(model::ConnectionDraft {
+            fastener: confirmat,
+            joints: vec![
+                model::Joint::new(
+                    shelf,
+                    MachiningAnchor::edge(EdgeRef::Rect { edge: EdgeId::new(1).expect("edge 1") }),
+                ),
+                model::Joint::new(side, model::MachiningAnchor::face(model::FaceSide::B)),
+            ],
+            span,
+            rule: None,
+            plug: model::Plug::Auto,
+        })
+        .expect("a joint between the shelf and the side");
+
+    let package = OrderPackage::build(&project, &catalog, golden_options(&project)).expect("the package");
+    let joints = package.table("joints").expect("the joints table");
+    let row = joints
+        .rows()
+        .iter()
+        .find(|row| matches!(row.first(), Some(Cell::Integer(id)) if *id == joint.get() as i64))
+        .expect("the joint is a purchase row");
+    assert_eq!(row.get(1), Some(&Cell::Integer(shelf.get() as i64)), "the host panel carries the run");
+    assert_eq!(row.get(2), Some(&Cell::Integer(product.get() as i64)), "and the row names its piece");
+    assert_eq!(row.get(5), Some(&Cell::Text("50.13".to_owned())), "a fastener is a fastener's class");
+    assert_eq!(row.get(6), Some(&Cell::Text(confirmat.to_string())), "the record is the fastener's");
+    // The same 700 mm end, 37 mm in and 32 mm kept: the rule lays 18 positions.
+    assert_eq!(row.get(7), Some(&Cell::Integer(18)), "the count is the rule's positions over the run");
+    assert_eq!(row.get(8), Some(&Cell::Text(String::new())), "the joint uses the record's own rule");
+    assert_eq!(row.get(9), Some(&Cell::Text("auto".to_owned())), "and its plug is derived");
+    assert_eq!(row.get(10), Some(&Cell::Integer(18 * 450)), "the price is the record's price times the count");
+    let panels = row.get(4).and_then(|cell| match cell {
+        Cell::Json(value) => value.as_array().cloned(),
+        _ => None,
+    });
+    let panels = panels.expect("the row names the panels it joins");
+    assert_eq!(panels.len(), 2, "both boards are named");
+    assert!(panels.iter().any(|panel| panel["panel"] == shelf.get()), "the host is one of them");
+}

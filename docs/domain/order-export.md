@@ -38,6 +38,7 @@ cabinet-2026-11-12.fcpkg/
   contours.jsonl
   facades.jsonl
   fittings.jsonl
+  joints.jsonl
   machining.jsonl
   materials.jsonl
   sheets.jsonl
@@ -237,6 +238,25 @@ layout rule yields over the stretch the span covers, so replacing the fastener o
 recounts the line without the panel being edited (ADR 0150, ADR 0260). A run whose rule nobody
 answers writes no line at all — a number the exporter could not derive is a defect the editor
 reports, never a count it invents.
+
+### `joints`
+
+One row per **fastener joint**: a record of the document and not a node, so it is neither a part nor a
+fittings row ([fasteners](fasteners.md) §5, §6). The table is keyed by `joint_id+host_id` because one
+joint may drill two ends, and each of them is a line the shop buys separately.
+
+`joint_id`, `host_id` (the panel whose end carries the run), `product_id`, `edge` (the end the run
+follows), `panels` (a JSON array of the panels the joint names, each with the surface it contributes —
+`edge` or `face`), `class`, `article` (the record the joint is bought as), `qty` (the positions the
+joint's rule yields over the stretch its span covers), `rule` (the table the joint names for itself,
+empty when it uses the record's own), `plug` (`auto`, `never`, or the plug's article) and
+`price_minor` (the record's price per piece times `qty`, zero when the record is absent or priced in
+another unit).
+
+A joint whose rule nobody answers writes no row with a count: the editor reports it, and the package
+never invents a number it could not derive. A joint that names a panel the document no longer holds
+still writes its row for the hosts that are there, so a shop reading the package sees the joint the
+editor reported.
 
 ### `machining`
 

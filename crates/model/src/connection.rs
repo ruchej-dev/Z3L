@@ -112,7 +112,7 @@ impl Joint {
 /// `docs/domain/fasteners.md` — a person changing the pitch of one joint without touching the
 /// catalogue. The grammar is the catalogue slug's: 1 to [`MAX_RULE_CHARS`] characters of ASCII
 /// letters, digits, `-` and `_`, case kept as written.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(transparent)]
 pub struct RuleName(String);
 
@@ -272,26 +272,34 @@ impl Connection {
 
     /// The invariants every stored joint holds.
     fn check(&self) -> Result<(), ConnectionError> {
-        if self.joints.len() < MIN_JOINTS {
-            return Err(ConnectionError::TooFewJoints { count: self.joints.len(), min: MIN_JOINTS });
-        }
-        if self.joints.len() > MAX_JOINTS {
-            return Err(ConnectionError::TooManyJoints { count: self.joints.len(), max: MAX_JOINTS });
-        }
-        let mut seen = Vec::with_capacity(self.joints.len());
-        for joint in &self.joints {
-            if seen.contains(&(joint.panel, joint.surface)) {
-                return Err(ConnectionError::RepeatedJoint { panel: joint.panel, surface: joint.surface });
-            }
-            seen.push((joint.panel, joint.surface));
-        }
-        // A joint with no end behind it has no line to lay: the run is what a workshop drills, and
-        // every crossing of a fastener is drilled from one board's end (S1, §1 *Line*).
-        if !self.joints.iter().any(|joint| joint.is_host()) {
-            return Err(ConnectionError::NoHost);
-        }
-        Ok(())
+        check_joints(&self.joints)
     }
+}
+
+/// Checks the surfaces a joint names, before a record is built around them.
+///
+/// A caller that draws a button before it runs the command asks this instead of building a record it
+/// would throw away.
+pub fn check_joints(joints: &[Joint]) -> Result<(), ConnectionError> {
+    if joints.len() < MIN_JOINTS {
+        return Err(ConnectionError::TooFewJoints { count: joints.len(), min: MIN_JOINTS });
+    }
+    if joints.len() > MAX_JOINTS {
+        return Err(ConnectionError::TooManyJoints { count: joints.len(), max: MAX_JOINTS });
+    }
+    let mut seen = Vec::with_capacity(joints.len());
+    for joint in joints {
+        if seen.contains(&(joint.panel, joint.surface)) {
+            return Err(ConnectionError::RepeatedJoint { panel: joint.panel, surface: joint.surface });
+        }
+        seen.push((joint.panel, joint.surface));
+    }
+    // A joint with no end behind it has no line to lay: the run is what a workshop drills, and every
+    // crossing of a fastener is drilled from one board's end (S1, §1 *Line*).
+    if !joints.iter().any(|joint| joint.is_host()) {
+        return Err(ConnectionError::NoHost);
+    }
+    Ok(())
 }
 
 impl TryFrom<ConnectionWire> for Connection {
@@ -402,15 +410,8 @@ mod tests {
 
     #[test]
     fn a_joint_needs_two_panels_and_one_of_them_carries_a_run() {
-        let one = Connection::new(
-            id(1),
-            item(7),
-            vec![joint(1, edge(2))],
-            FastenSpan::Whole,
-            None,
-            Plug::Auto,
-        )
-        .expect_err("one panel is not a joint");
+        let one = Connection::new(id(1), item(7), vec![joint(1, edge(2))], FastenSpan::Whole, None, Plug::Auto)
+            .expect_err("one panel is not a joint");
         assert!(one.to_string().contains("at least 2"), "error was {one}");
 
         let faces = Connection::new(

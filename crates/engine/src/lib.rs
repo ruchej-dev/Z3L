@@ -19,6 +19,7 @@ mod batch;
 mod catalogue_cmds;
 mod class_rules;
 mod commands;
+mod connection_cmds;
 mod contour_cmds;
 mod diagnostics;
 mod drilling_cmds;
@@ -50,6 +51,13 @@ pub use class_rules::{
     ClassRefusal, CreationRefusal, Dimension, NodeRules, allow_creation, is_furniture, operation_of,
 };
 pub use commands::{CommandError, CommandOutcome, CommandRegistry, CommandSpec, Creation};
+pub use connection_cmds::{
+    CONNECTION_CREATE_ID, CONNECTION_CREATE_LABEL, CONNECTION_FASTENER_SET_ID, CONNECTION_FASTENER_SET_LABEL,
+    CONNECTION_JOINTS_SET_ID, CONNECTION_JOINTS_SET_LABEL, CONNECTION_PLUG_SET_ID, CONNECTION_PLUG_SET_LABEL,
+    CONNECTION_REMOVE_ID, CONNECTION_REMOVE_LABEL, CONNECTION_RULE_SET_ID, CONNECTION_RULE_SET_LABEL,
+    CONNECTION_SPAN_SET_ID, CONNECTION_SPAN_SET_LABEL, ConnectionCreate, ConnectionFastenerSet, ConnectionJointsSet,
+    ConnectionPlugSet, ConnectionRemove, ConnectionRuleSet, ConnectionSpanSet,
+};
 pub use contour_cmds::{
     BooleanError, CONTOUR_INTERSECT_ID, CONTOUR_INTERSECT_LABEL, CONTOUR_SUBTRACT_ID, CONTOUR_SUBTRACT_LABEL,
     CONTOUR_UNION_ID, CONTOUR_UNION_LABEL, ContourBoolean, ContourBooleanPlan, ContourOp, MAX_BOOLEAN_OPERANDS,

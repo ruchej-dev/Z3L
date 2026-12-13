@@ -72,11 +72,16 @@ pub enum Code {
     /// A run of fasteners does not fit the board it crosses: a bore leaves no wall, or the fastener
     /// is longer than the stack it goes through.
     FastenFit,
+    /// A fastener joint names a panel the document no longer has. The joint is kept and says so,
+    /// because a record a person can read is cheaper than a line that vanished with a board.
+    ConnectionLost,
+    /// Two joints are drilled into one panel's end: the fasteners of one land where the other's are.
+    ConnectionStack,
 }
 
 impl Code {
     /// Every code, in the report's stable order.
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 10] = [
         Self::EnvelopeOut,
         Self::BodyOverlap,
         Self::ShelfFit,
@@ -85,6 +90,8 @@ impl Code {
         Self::DoorGap,
         Self::SheetFit,
         Self::FastenFit,
+        Self::ConnectionLost,
+        Self::ConnectionStack,
     ];
 
     /// The stable id a client and a fixture name.
@@ -98,6 +105,8 @@ impl Code {
             Self::DoorGap => "door_gap",
             Self::SheetFit => "sheet_fit",
             Self::FastenFit => "fasten_fit",
+            Self::ConnectionLost => "connection_lost",
+            Self::ConnectionStack => "connection_stack",
         }
     }
 
@@ -112,6 +121,8 @@ impl Code {
             Self::DoorGap => 5,
             Self::SheetFit => 6,
             Self::FastenFit => 7,
+            Self::ConnectionLost => 8,
+            Self::ConnectionStack => 9,
         }
     }
 }
@@ -226,6 +237,10 @@ pub fn inspect(
         sheet_fit(project, directory, &parts, profile, &mut findings);
         fasten_fit(project, product, directory, &parts, &mut findings);
     }
+    // A joint is a record of the document and not a part of a piece, so it is checked once for the
+    // whole scene: the panel it names may sit in another product or in none (K13).
+    connection_lost(project, &mut findings);
+    connection_stack(project, &mut findings);
     findings.sort_by(|first, second| {
         (first.severity.rank(), first.code.rank(), first.nodes.first().copied()).cmp(&(
             second.severity.rank(),
@@ -600,6 +615,68 @@ fn suggest<T: Serialize>(command: &str, params: &T) -> Vec<SuggestedCommand> {
     match serde_json::to_value(params) {
         Ok(params) => vec![SuggestedCommand { command: command.to_owned(), params }],
         Err(_) => Vec::new(),
+    }
+}
+
+/// `connection_lost`: a fastener joint names a panel the document no longer holds.
+///
+/// The record is kept on purpose (`docs/domain/fasteners.md` §5, §4.5): a board a person deleted is
+/// not a reason to lose the joint that was drilled into it, so the finding says which panel is gone
+/// and offers nothing to run — the person either puts the board back or removes the joint.
+fn connection_lost(project: &Project, out: &mut Vec<Finding>) {
+    for connection in project.connections() {
+        let existing: Vec<Id> = connection
+            .joints()
+            .iter()
+            .map(|joint| joint.panel())
+            .filter(|panel| project.panel(*panel).is_some())
+            .collect();
+        for joint in connection.joints() {
+            if project.panel(joint.panel()).is_some() {
+                continue;
+            }
+            let mut nodes = existing.clone();
+            nodes.push(joint.panel());
+            push(
+                out,
+                Code::ConnectionLost,
+                Severity::Error,
+                nodes,
+                Message::FindingConnectionLost,
+                vec![connection.id().get().to_string(), joint.panel().get().to_string()],
+                Vec::new(),
+            );
+        }
+    }
+}
+
+/// `connection_stack`: two joints are drilled into one panel's end.
+///
+/// Two runs on one end is not a refusal — a shelf may be screwed and dowelled at once — but their
+/// fasteners land where the other's are, so the report names both joints and the end they share.
+/// The span is not measured: the two runs share an edge, and the rule re-derives the positions after
+/// an edit, so naming the pair is what a person acts on.
+fn connection_stack(project: &Project, out: &mut Vec<Finding>) {
+    let mut seen: Vec<(Id, model::MachiningAnchor, Id)> = Vec::new();
+    for connection in project.connections() {
+        for joint in connection.hosts() {
+            let key = (joint.panel(), joint.surface(), connection.id());
+            if let Some((_, _, other)) =
+                seen.iter().find(|(panel, surface, id)| *panel == key.0 && *surface == key.1 && *id != key.2)
+            {
+                push(
+                    out,
+                    Code::ConnectionStack,
+                    Severity::Warning,
+                    vec![joint.panel()],
+                    Message::FindingConnectionStack,
+                    vec![connection.id().get().to_string(), other.get().to_string(), node_name(project, joint.panel())],
+                    Vec::new(),
+                );
+                continue;
+            }
+            seen.push(key);
+        }
     }
 }
 
@@ -1517,6 +1594,63 @@ mod tests {
         let text = finding.text(text::Lang::En);
         assert!(text.contains("Dowel 8 x 45") && text.contains("Side"), "it names the record and the panel: {text}");
         assert!(text.contains("30"), "and the stack it cannot fit: {text}");
+    }
+
+    /// A joint between the fixture's shelf and its front panel.
+    fn joint_between(project: &mut Project, shelf: Id, front: Id, edge: u32) -> Id {
+        project
+            .add_connection(model::ConnectionDraft {
+                fastener: ItemId::new(1, 302).expect("the dowel"),
+                joints: vec![
+                    model::Joint::new(
+                        shelf,
+                        MachiningAnchor::edge(EdgeRef::Rect { edge: model::EdgeId::new(edge).expect("an edge") }),
+                    ),
+                    model::Joint::new(front, MachiningAnchor::face(model::FaceSide::B)),
+                ],
+                span: FastenSpan::Whole,
+                rule: None,
+                plug: model::Plug::Auto,
+            })
+            .expect("a joint")
+    }
+
+    #[test]
+    fn a_joint_that_names_a_deleted_panel_is_kept_and_reported() {
+        // §5: a dangling joint a person can read is cheaper than a line that vanished with a board.
+        let mut project = sample_project();
+        let shelf = Id::new(2).expect("the fixture's shelf");
+        let front = Id::new(4).expect("the fixture's front");
+        let joint = joint_between(&mut project, shelf, front, 2);
+        project.remove_nodes(&[front]).expect("a deleted board");
+        let session = Session::with_directory(project, sample_catalog());
+
+        let findings = session.inspect();
+        let lost: Vec<&Finding> = findings.iter().filter(|finding| finding.code == Code::ConnectionLost).collect();
+        assert_eq!(lost.len(), 1, "the missing panel is reported: {:?}", findings.len());
+        assert_eq!(lost[0].severity, Severity::Error);
+        let text = lost[0].text(text::Lang::En);
+        assert!(text.contains(&joint.get().to_string()), "the joint names itself: {text}");
+        assert!(text.contains(&front.get().to_string()), "and the panel it cannot find: {text}");
+        assert!(session.project().connection(joint).is_some(), "the record is kept");
+    }
+
+    #[test]
+    fn two_joints_on_one_end_are_a_warning() {
+        let mut project = sample_project();
+        let shelf = Id::new(2).expect("the fixture's shelf");
+        let front = Id::new(4).expect("the fixture's front");
+        let first = joint_between(&mut project, shelf, front, 2);
+        let second = joint_between(&mut project, shelf, front, 2);
+        let session = Session::with_directory(project, sample_catalog());
+
+        let findings = session.inspect();
+        let stacks: Vec<&Finding> = findings.iter().filter(|finding| finding.code == Code::ConnectionStack).collect();
+        assert_eq!(stacks.len(), 1, "one pair, one finding");
+        assert_eq!(stacks[0].severity, Severity::Warning);
+        let text = stacks[0].text(text::Lang::En);
+        assert!(text.contains(&first.get().to_string()) && text.contains(&second.get().to_string()), "{text}");
+        assert!(stacks[0].nodes.contains(&shelf), "the end they share is named");
     }
 
     #[test]

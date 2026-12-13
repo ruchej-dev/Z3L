@@ -22,6 +22,16 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Added
 
+- An order package carries a `joints` table: one row per fastener joint, with the boards it joins,
+  the end that carries the run, the record it is bought as, the count its layout rule derives and the
+  plug it wears, so a shop reading the package is told how many connectors hold two boards together
+  instead of only what a single panel is drilled with (K13, ADR 0150).
+
+### Changed
+
+- A saved scene's schema moves to 47, so a `.z3l` file written by an earlier build stops opening
+  (K13, ADR 0096).
+
 - A Basis-Mebelshchik document now imports: `File ▸ Import ▸ Basis document…` takes a product
   (`.b3d`), a hardware document (`.f3d`) or a fragment (`.fr3d`) and lands it in the open scene in
   one undo entry — the file's blocks as containers, its panels with their own outlines, holes,

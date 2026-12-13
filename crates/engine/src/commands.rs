@@ -11,6 +11,7 @@ use thiserror::Error;
 use crate::area_cmds;
 use crate::catalogue_cmds;
 use crate::class_rules::ClassRefusal;
+use crate::connection_cmds;
 use crate::contour_cmds;
 use crate::drilling_cmds;
 use crate::mesh_cmds;
@@ -377,6 +378,13 @@ static COMMANDS: &[CommandSpec] = &[
     scene_cmds::CAMERA_PROJECTION_SET,
     scene_cmds::CAMERA_LENS_SET,
     scene_cmds::LIGHT_PARAMS_SET,
+    connection_cmds::CONNECTION_CREATE,
+    connection_cmds::CONNECTION_FASTENER_SET,
+    connection_cmds::CONNECTION_JOINTS_SET,
+    connection_cmds::CONNECTION_SPAN_SET,
+    connection_cmds::CONNECTION_RULE_SET,
+    connection_cmds::CONNECTION_PLUG_SET,
+    connection_cmds::CONNECTION_REMOVE,
     catalogue_cmds::INSERT,
     catalogue_cmds::DETACH,
     catalogue_cmds::INSTANCE_DRILL_SET,
@@ -852,7 +860,11 @@ mod tests {
         // one command stores it as one body, the way the mesh beside it is stored (I5).
         let solid = registry.get("object.constructive.create").expect("object.constructive.create is registered");
         assert_eq!(solid.label().text(Lang::En), "Create solid body");
-        assert_eq!(registry.specs().len(), 83);
+        // A fastener joint is a record of the document and not a node, so authoring one is a command
+        // of its own rather than a machining row on one panel (K13).
+        let joint = registry.get("connection.create").expect("connection.create is registered");
+        assert_eq!(joint.label().text(Lang::En), "Create joint");
+        assert_eq!(registry.specs().len(), 90);
     }
 
     #[test]

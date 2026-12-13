@@ -155,9 +155,7 @@ impl Project {
                 joints: connection
                     .joints()
                     .iter()
-                    .map(|joint| {
-                        Joint::new(map.get(&joint.panel()).copied().unwrap_or(joint.panel()), joint.surface())
-                    })
+                    .map(|joint| Joint::new(map.get(&joint.panel()).copied().unwrap_or(joint.panel()), joint.surface()))
                     .collect(),
                 span: connection.span(),
                 rule: connection.rule().cloned(),
@@ -211,11 +209,14 @@ mod tests {
         project.set_connection_plug(id, Plug::Never).expect("no plug");
         assert_eq!(project.connection(id).map(Connection::plug), Some(Plug::Never));
         project
-            .set_connection_span(id, FastenSpan::Cleared {
-                from: FastenEnd::Start,
-                inset: Length::from_micrometres(40_000),
-                clearance: Length::from_micrometres(40_000),
-            })
+            .set_connection_span(
+                id,
+                FastenSpan::Cleared {
+                    from: FastenEnd::Start,
+                    inset: Length::from_micrometres(40_000),
+                    clearance: Length::from_micrometres(40_000),
+                },
+            )
             .expect("a shorter run");
         assert!(matches!(project.connection(id).map(Connection::span), Some(FastenSpan::Cleared { .. })));
 
@@ -275,7 +276,10 @@ mod tests {
             .expect("a joint inside the drawer");
         let across = project
             .add_connection(ConnectionDraft {
-                joints: vec![Joint::new(shelf, edge(1)), Joint::new(front, MachiningAnchor::Face { side: FaceSide::B })],
+                joints: vec![
+                    Joint::new(shelf, edge(1)),
+                    Joint::new(front, MachiningAnchor::Face { side: FaceSide::B }),
+                ],
                 ..sample(ItemId::FIRST)
             })
             .expect("a joint across the drawer and the shelf");

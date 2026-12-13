@@ -92,8 +92,7 @@ impl TryFrom<ProjectWire> for Project {
         // A joint shares the document's id space with every node and machining record, so a file
         // whose joints repeat an id is refused here rather than making two things one (§4.5).
         let mut joints = Vec::with_capacity(wire.connections.len());
-        let mut seen: std::collections::HashSet<u64> =
-            std::collections::HashSet::with_capacity(wire.connections.len());
+        let mut seen: std::collections::HashSet<u64> = std::collections::HashSet::with_capacity(wire.connections.len());
         for connection in wire.connections {
             if !seen.insert(connection.id().get()) {
                 return Err(ProjectError::DuplicateId(connection.id()));
@@ -201,9 +200,7 @@ mod tests {
                 joints: vec![
                     Joint::new(
                         shelf,
-                        MachiningAnchor::Edge {
-                            edge: EdgeRef::Rect { edge: EdgeId::new(2).expect("a test edge") },
-                        },
+                        MachiningAnchor::Edge { edge: EdgeRef::Rect { edge: EdgeId::new(2).expect("a test edge") } },
                     ),
                     Joint::new(front, MachiningAnchor::Face { side: FaceSide::B }),
                 ],

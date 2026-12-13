@@ -200,6 +200,26 @@ pub const FITTING_COLUMNS: &[Column] = &[
     Column::integer("price_minor"),
 ];
 
+/// The columns of `joints`.
+///
+/// A row is one fastener joint: a record of the document and not a node (`docs/domain/fasteners.md`
+/// §5, K13). It names the panel that carries the run, the panels it joins with the surface each
+/// contributes, the rule it is laid by and the count the rule derives — the purchase line a shop
+/// reads when it asks what holds two boards together.
+pub const JOINT_COLUMNS: &[Column] = &[
+    Column::integer("joint_id"),
+    Column::integer("host_id"),
+    Column::integer("product_id"),
+    Column::text("edge"),
+    Column::json("panels"),
+    Column::text("class"),
+    Column::text("article"),
+    Column::integer("qty"),
+    Column::text("rule"),
+    Column::text("plug"),
+    Column::integer("price_minor"),
+];
+
 /// The columns of `machining`.
 pub const MACHINING_COLUMNS: &[Column] = &[
     Column::integer("machining_id"),
@@ -276,6 +296,7 @@ pub const TABLES: &[TableSpec] = &[
     TableSpec { name: "contours", file: "contours.jsonl", key: "node_id+ring+seq", columns: CONTOUR_COLUMNS },
     TableSpec { name: "facades", file: "facades.jsonl", key: "node_id", columns: FACADE_COLUMNS },
     TableSpec { name: "fittings", file: "fittings.jsonl", key: "node_id+machining_id", columns: FITTING_COLUMNS },
+    TableSpec { name: "joints", file: "joints.jsonl", key: "joint_id+host_id", columns: JOINT_COLUMNS },
     TableSpec { name: "machining", file: "machining.jsonl", key: "machining_id", columns: MACHINING_COLUMNS },
     TableSpec { name: "materials", file: "materials.jsonl", key: "material_id", columns: MATERIAL_COLUMNS },
     TableSpec { name: "sheets", file: "sheets.jsonl", key: "material_id", columns: SHEET_COLUMNS },

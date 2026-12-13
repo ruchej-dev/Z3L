@@ -7,8 +7,8 @@ goal: the connection is the document's own record: the panels a joint joins, its
 steps:
   [ ] starting the task
 
-now: the model record lands: Connection, its commands and the wire
+now: the engine, the derived lines, the findings and the joints table land
 blocked: nothing
 run: cargo xtask task K13
-resume: engine: connection commands, derived lines, findings
+resume: the card and the gesture, which the owner's answer decides
 ```

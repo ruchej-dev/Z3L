@@ -20,8 +20,8 @@ use std::sync::Arc;
 use catalog::{Catalogue, ContentHash, PartPath, PartRef};
 use geom::{DQuat, DVec3};
 use model::{
-    Bore, BoreDepth, Bounds, Drilling, DrillingAt, DrillingSegment, EdgeRef, Id, ItemId, Node, Panel, Placement,
-    Project, RectEdge, Revision,
+    Bore, BoreDepth, Bounds, Drilling, DrillingAt, DrillingSegment, EdgeRef, FastenSpan, Id, ItemId, MachiningAnchor,
+    Node, Panel, Placement, Project, RectEdge, Revision,
 };
 use units::Length;
 
@@ -427,8 +427,18 @@ fn placed_line(line: DrillingAt, source: Id, placed: Placement) -> DrillingAt {
 /// one node's sentence without sorting. A failure is a state, not an error: the scene keeps drawing
 /// and the card reports it (`docs/domain/document.md` §5.4).
 pub fn resolve(project: &Project, catalogue: &Catalogue, source: &dyn PartSource, cache: &mut PartCache) -> Resolve {
-    let mut walk = Walk { catalogue, source, cache, budget: MAX_PART_BUDGET, resolve: Resolve::default() };
+    let mut walk = Walk {
+        catalogue,
+        source,
+        cache,
+        budget: MAX_PART_BUDGET,
+        resolve: Resolve::default(),
+        worlds: BTreeMap::new(),
+    };
     walk.children(project.root().children(), 1, &[], Placement::IDENTITY);
+    // The joints come after the tree, because a joint names panels wherever they stand: each host's
+    // run is laid from the world frame its own panel was found at (K13).
+    walk.joints(project);
     walk.resolve
 }
 
@@ -439,6 +449,8 @@ struct Walk<'a> {
     cache: &'a mut PartCache,
     budget: usize,
     resolve: Resolve,
+    /// The world frame every panel stands in, so a joint can reach a panel the walk has passed.
+    worlds: BTreeMap<Id, Placement>,
 }
 
 impl Walk<'_> {
@@ -469,6 +481,7 @@ impl Walk<'_> {
                     // A panel's own placement is relative to the container `world` already names, so
                     // the row's lines are placed in the frame the panel really stands in.
                     if let Ok(placed) = Placement::compose(world, panel.placement()) {
+                        self.worlds.insert(panel.id(), placed);
                         self.fasten(panel, placed);
                     }
                 }
@@ -558,57 +571,93 @@ impl Walk<'_> {
             let Some(fastening) = record.fastening() else {
                 continue;
             };
-            let Some(EdgeRef::Rect { edge }) = record.anchor().as_edge() else {
+            let Some(edge) = record.anchor().as_edge() else {
                 continue;
             };
-            let Some(rect) = RectEdge::ALL.into_iter().find(|candidate| candidate.id() == edge) else {
-                continue;
-            };
-            let Some(available) = rect_length(panel, rect) else {
-                continue;
-            };
-            let Some((start, finish)) = fastening.span().along(available) else {
-                continue;
-            };
-            let Some(span) = finish.checked_sub(start) else {
-                continue;
-            };
-            let thickness = thickness_of(self.catalogue, panel);
-            let Some(positions) = self.catalogue.fastener_positions(fastening.fastener(), thickness, span) else {
-                continue;
-            };
-            let Some(record) = self.catalogue.item(fastening.fastener()) else {
-                continue;
-            };
-            let Some(part) = record.part().cloned() else {
-                continue;
-            };
-            let Some((document, line, frame)) = self.part_line(fastening.fastener(), &part) else {
-                continue;
-            };
-            self.resolve.documents.entry(fastening.fastener()).or_insert_with(|| Arc::clone(&document));
-            for position in positions {
-                let Some(offset) = start.checked_add(position) else {
+            self.row(panel, world, fastening.fastener(), fastening.span(), edge, panel.id());
+        }
+    }
+
+    /// The lines and the model copies every host of the document's joints places (K13).
+    ///
+    /// A joint names the panel that carries its run instead of leaving the panel behind to be guessed
+    /// from the geometry, so the run is laid exactly as a hand-authored fastener row lays one: the
+    /// record's rule answers the positions and the record's model answers the bores. Every line and
+    /// every copy names the joint as its source, because deleting the joint is what takes the
+    /// fasteners out again; a host whose panel is gone places nothing and the record is reported as a
+    /// diagnostic instead.
+    fn joints(&mut self, project: &Project) {
+        for connection in project.connections() {
+            for joint in connection.hosts() {
+                let Some(MachiningAnchor::Edge { edge }) = Some(joint.surface()) else {
                     continue;
                 };
-                let Some(placed) = placed_frame(panel, world, rect, thickness, offset) else {
+                let Some(panel) = project.panel(joint.panel()) else {
                     continue;
                 };
-                self.resolve.fastening.push(placed_line(line, panel.id(), placed));
-                // The model's own frame is where its line lands, composed with the line's frame in
-                // the part document: the twist of the model around the fastener is the file's.
-                let Ok(inverse) = frame.inverse() else {
+                let Some(world) = self.worlds.get(&joint.panel()).copied() else {
                     continue;
                 };
-                let Ok(model) = Placement::compose(placed, inverse) else {
-                    continue;
-                };
-                self.resolve.fastening_parts.push(FasteningPart {
-                    host: panel.id(),
-                    item: fastening.fastener(),
-                    world: model,
-                });
+                self.row(panel, world, connection.fastener(), connection.span(), edge, connection.id());
             }
+        }
+    }
+
+    /// Lays one run of fasteners on a panel's end, wherever the row came from.
+    ///
+    /// One row names a record and a stretch of one end: the record's own layout rule answers where its
+    /// fasteners sit along that stretch, and the record's part document answers what each one drills
+    /// and looks like. Each copy is placed so the model's line starts on the end's face with its main
+    /// bore running into the panel, so the response bore goes backwards into the panel behind it — the
+    /// joint a confirmat makes. A row anchored to a contour's segment, a record without a part, a rule
+    /// or a matching hash places nothing rather than guessing a number nobody derived.
+    fn row(&mut self, panel: &Panel, world: Placement, fastener: ItemId, span: FastenSpan, edge: EdgeRef, source: Id) {
+        let Some(EdgeRef::Rect { edge }) = Some(edge) else {
+            return;
+        };
+        let Some(rect) = RectEdge::ALL.into_iter().find(|candidate| candidate.id() == edge) else {
+            return;
+        };
+        let Some(available) = rect_length(panel, rect) else {
+            return;
+        };
+        let Some((start, finish)) = span.along(available) else {
+            return;
+        };
+        let Some(run) = finish.checked_sub(start) else {
+            return;
+        };
+        let thickness = thickness_of(self.catalogue, panel);
+        let Some(positions) = self.catalogue.fastener_positions(fastener, thickness, run) else {
+            return;
+        };
+        let Some(record) = self.catalogue.item(fastener) else {
+            return;
+        };
+        let Some(part) = record.part().cloned() else {
+            return;
+        };
+        let Some((document, line, frame)) = self.part_line(fastener, &part) else {
+            return;
+        };
+        self.resolve.documents.entry(fastener).or_insert_with(|| Arc::clone(&document));
+        for position in positions {
+            let Some(offset) = start.checked_add(position) else {
+                continue;
+            };
+            let Some(placed) = placed_frame(panel, world, rect, thickness, offset) else {
+                continue;
+            };
+            self.resolve.fastening.push(placed_line(line, source, placed));
+            // The model's own frame is where its line lands, composed with the line's frame in the
+            // part document: the twist of the model around the fastener is the file's.
+            let Ok(inverse) = frame.inverse() else {
+                continue;
+            };
+            let Ok(model) = Placement::compose(placed, inverse) else {
+                continue;
+            };
+            self.resolve.fastening_parts.push(FasteningPart { host: panel.id(), item: fastener, world: model });
         }
     }
 
@@ -857,6 +906,136 @@ mod tests {
         assert_eq!(listed.len(), 2, "the picture lists both bores of a fastener line");
     }
 
+    #[test]
+    fn a_joint_derives_its_lines_and_bores_and_follows_the_panels_it_joins() {
+        // K13: the joint names the two boards, so the run is laid from the host's end and the bore
+        // reaches the panel the record bites into instead of the nearest board the geometry happens
+        // to find. Every line names the joint as its source, which is what deleting it takes away.
+        use std::f64::consts::FRAC_PI_2;
+        let size = model::PanelNominalSize::new(millimetres(720), millimetres(560)).expect("a size");
+        let host =
+            model::Panel::new(Id::new(2).expect("id"), "Shelf", size, None, millimetres(18), Placement::IDENTITY)
+                .expect("a shelf");
+        let standing = Placement::new(DVec3::ZERO, DQuat::from_rotation_x(FRAC_PI_2)).expect("a standing board");
+        let side =
+            model::Panel::new(Id::new(5).expect("id"), "Side", size, None, millimetres(18), standing).expect("a side");
+        let root = Container::new(Id::new(1).expect("id"), "Root", Placement::IDENTITY, vec![host.into(), side.into()]);
+        let mut project = Project::new(root).expect("a project");
+
+        let response = Bore::new(millimetres(7), BoreDepth::Blind(millimetres(14))).expect("a response bore");
+        let main = Bore::new(millimetres(5), BoreDepth::Blind(millimetres(30))).expect("a main bore");
+        let part = part_with_line(Placement::IDENTITY, Some(response), Some(main));
+        let fastener = ItemId::new(1, 302).expect("a record");
+        let catalogue = fastener_catalogue(fastener);
+        let source = MapSource::default().with(fastener, PartRead::Document { document: Box::new(part), hash: hash() });
+
+        let joint = project
+            .add_connection(model::ConnectionDraft {
+                fastener,
+                joints: vec![
+                    model::Joint::new(
+                        Id::new(2).expect("id"),
+                        model::MachiningAnchor::Edge { edge: EdgeRef::Rect { edge: model::RectEdge::Bottom.id() } },
+                    ),
+                    model::Joint::new(
+                        Id::new(5).expect("id"),
+                        model::MachiningAnchor::Face { side: model::FaceSide::B },
+                    ),
+                ],
+                span: FastenSpan::Whole,
+                rule: None,
+                plug: model::Plug::Auto,
+            })
+            .expect("a joint");
+
+        let mut cache = PartCache::new();
+        let resolved = resolve(&project, &catalogue, &source, &mut cache);
+        let lines = resolved.fastening();
+        assert!(!lines.is_empty(), "the joint places a run of fasteners");
+        assert!(lines.iter().all(|line| line.id() == joint), "every line names the joint it came from");
+        assert_eq!(resolved.fastening_parts().len(), lines.len(), "one model copy per fastener");
+
+        let host_geometry =
+            project.panel(Id::new(2).expect("id")).expect("the shelf").geometry_with_fallbacks().expect("geometry");
+        let holes = project.holes_with(Id::new(2).expect("id"), &host_geometry, lines).expect("the host's holes");
+        assert_eq!(holes.holes().len(), lines.len(), "the host receives one bore per fastener");
+        assert!(holes.holes().iter().all(|hole| hole.diameter() == millimetres(5)), "the main bore is the model's");
+
+        let side_geometry =
+            project.panel(Id::new(5).expect("id")).expect("the side").geometry_with_fallbacks().expect("geometry");
+        let behind = project.holes_with(Id::new(5).expect("id"), &side_geometry, lines).expect("the side's holes");
+        assert_eq!(behind.holes().len(), lines.len(), "the panel the joint names receives the response bore");
+        assert!(behind.holes().iter().all(|hole| hole.diameter() == millimetres(7)));
+
+        // Moving a panel moves the lines with it: the run is derived from the frames, never stored.
+        let moved = Placement::new(DVec3::new(100.0, 0.0, 0.0), DQuat::IDENTITY).expect("a moved board");
+        project.set_node_placement(Id::new(2).expect("id"), moved).expect("a moved shelf");
+        let mut cache = PartCache::new();
+        let after = resolve(&project, &catalogue, &source, &mut cache);
+        let first = lines[0].origin();
+        let moved_first = after.fastening()[0].origin();
+        assert!((moved_first.x - first.x - 100.0).abs() < 1.0e-9, "the line followed the shelf it stands on");
+    }
+
+    /// A starter directory with one fastener record and the rule its run is laid by.
+    fn fastener_catalogue(fastener: ItemId) -> Catalogue {
+        use catalog::{AxisDomain, AxisKey, AxisType, RuleCell, RuleField, RuleOwner, RuleTable, RuleTableParts};
+        let length = |value: i64| Length::from_micrometres(value * 1_000);
+        let key = |text: &str| catalog::Slug::new(text).expect("a slug");
+        let mut cells = Vec::new();
+        for thickness in [12, 14, 16, 18, 20, 22] {
+            cells.push(RuleCell::new(
+                [AxisKey::point(catalog::AxisValue::Length(length(thickness)))],
+                [
+                    (
+                        key("pattern"),
+                        catalog::RuleValue::Positions(catalog::Pattern::new(
+                            length(32),
+                            length(37),
+                            length(32),
+                            catalog::PatternCount::Fit,
+                        )),
+                    ),
+                    (key("min-wall"), catalog::RuleValue::Length(length(4))),
+                    (key("engagement"), catalog::RuleValue::Length(length(12))),
+                ],
+            ));
+        }
+        let table = RuleTable::new(RuleTableParts {
+            id: key("side-panel-runs"),
+            label: "A side panel row".to_owned(),
+            family: catalog::RuleFamily::Fastener,
+            rule: key("side-panel-runs"),
+            owner: RuleOwner::Standard,
+            axes: vec![catalog::RuleAxis::of(
+                key("thickness"),
+                AxisType::Length,
+                AxisDomain::Steps {
+                    min: length(12).micrometres(),
+                    max: length(22).micrometres(),
+                    step: length(2).micrometres(),
+                },
+            )],
+            fields: vec![
+                RuleField::new(key("pattern"), catalog::FieldType::Positions, true),
+                RuleField::new(key("min-wall"), catalog::FieldType::Length, true),
+                RuleField::new(key("engagement"), catalog::FieldType::Length, true),
+            ],
+            cells,
+        })
+        .expect("a complete table");
+        catalog::Starter::new()
+            .board("chipboard", 1, "Board 18", "chipboard", millimetres(18))
+            .decor("white")
+            .fastener(fastener.serial(), "Dowel 8 x 40", millimetres(40), millimetres(8), "side-panel-runs")
+            .part(part_of("parts/dowel.z3l"))
+            .currency(catalog::Currency::new("RUB", 100).ok())
+            .catalogue()
+            .expect("the package builds")
+            .with_rules([table])
+            .expect("the table names the directory's own rule")
+    }
+
     fn hash() -> ContentHash {
         ContentHash::new("9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08").expect("a digest")
     }
@@ -1093,8 +1272,14 @@ mod tests {
         );
         // A budget smaller than the graph: the same catalogue, a budget of nothing.
         let mut cache = PartCache::new();
-        let mut walk =
-            Walk { catalogue: &catalogue, source: &source, cache: &mut cache, budget: 0, resolve: Resolve::default() };
+        let mut walk = Walk {
+            catalogue: &catalogue,
+            source: &source,
+            cache: &mut cache,
+            budget: 0,
+            resolve: Resolve::default(),
+            worlds: BTreeMap::new(),
+        };
         let node = model::Instance::new(Id::new(9).expect("id"), "Hinge", items[0], Placement::IDENTITY, None);
         let state = walk.instance(&node, Placement::IDENTITY, &[]);
         assert!(matches!(state, InstanceState::Budget { .. }), "a walk with no budget reads nothing, was {state:?}");

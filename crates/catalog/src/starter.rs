@@ -21,6 +21,7 @@ use crate::folder::{Folder, FolderCode, FolderRegistry};
 use crate::item::NomenclatureItem;
 use crate::kind::{Kind, KindCode, KindRegistry, Trait};
 use crate::money::{Currency, Money};
+use crate::part::PartRef;
 use crate::price::Price;
 use crate::property::{Property, PropertyCode, PropertyRegistry, PropertyType, PropertyValue};
 use crate::rule::{
@@ -110,6 +111,8 @@ struct Row {
     class: Option<ClassCode>,
     group: Option<String>,
     price: Option<Money>,
+    /// The part document the record places, when the row is a part rather than a board.
+    part: Option<PartRef>,
 }
 
 /// A package built row by row, then read as one [`Catalogue`].
@@ -198,6 +201,7 @@ impl Starter {
             class: None,
             group: None,
             price: None,
+            part: None,
         });
         self
     }
@@ -220,6 +224,7 @@ impl Starter {
             class: None,
             group: None,
             price: None,
+            part: None,
         });
         self
     }
@@ -242,6 +247,7 @@ impl Starter {
             class: None,
             group: None,
             price: None,
+            part: None,
         });
         self
     }
@@ -268,6 +274,7 @@ impl Starter {
             class: Some(class("50.12")),
             group: None,
             price: None,
+            part: None,
         });
         self
     }
@@ -302,6 +309,7 @@ impl Starter {
             class: Some(class(class_text)),
             group: None,
             price: None,
+            part: None,
         });
         self
     }
@@ -327,6 +335,7 @@ impl Starter {
             class: None,
             group: None,
             price: None,
+            part: None,
         });
         self
     }
@@ -348,6 +357,7 @@ impl Starter {
             class: None,
             group: None,
             price: None,
+            part: None,
         });
         self
     }
@@ -380,6 +390,7 @@ impl Starter {
             class: None,
             group: None,
             price: None,
+            part: None,
         });
         self
     }
@@ -406,6 +417,7 @@ impl Starter {
             class: Some(class("50.13")),
             group: None,
             price: None,
+            part: None,
         });
         self
     }
@@ -414,6 +426,17 @@ impl Starter {
     pub fn decor(mut self, color: &str) -> Self {
         if let Some(row) = self.rows.last_mut() {
             row.props.insert(code(COLOR), PropertyValue::Text(color.to_owned()));
+        }
+        self
+    }
+
+    /// Gives the last record added the part document it places.
+    ///
+    /// A board is a board and a part is a file: a fastener, a hinge or a runner whose record names a
+    /// part document is a shape the scene draws and the bores its own line drills.
+    pub fn part(mut self, part: PartRef) -> Self {
+        if let Some(row) = self.rows.last_mut() {
+            row.part = Some(part);
         }
         self
     }
@@ -476,6 +499,10 @@ impl Starter {
             .measured_in(row.unit);
             let item = match row.class {
                 Some(class) => item.classed_as(class),
+                None => item,
+            };
+            let item = match &row.part {
+                Some(part) => item.with_part(part.clone()),
                 None => item,
             };
             items.push(item);
