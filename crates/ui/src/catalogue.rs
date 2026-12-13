@@ -20,37 +20,57 @@
 //! What it is not: a 3D viewer (authoring a part is ordinary editor work on an empty document, ADR
 //! 0149), a scene editor, or a place that writes a scene file.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use catalog::{
-    Catalogue, CatalogueSource, Currency, FolderSource, FolderWriter, KindCode, Money, NomenclatureItem, Price,
-    Property, PropertyCode, PropertyType, PropertyValue, Slug, Unit,
+    Answer, Catalogue, CatalogueSource, Column as CatalogueColumn, Currency, FolderCode, FolderFilter, FolderSource,
+    FolderWriter, KindCode, Money, NomenclatureItem, Price, Property, PropertyCode, PropertyType, PropertyValue, Query,
+    Slug, Sort, Unit,
 };
 use egui::{Align, Layout, TextEdit, Ui, vec2};
+use egui_extras::{Column as TableColumn, TableBuilder};
 use model::ItemId;
 use text::{Lang, Message};
 use units::Length;
 
 use crate::scrub::{CommitPolicy, Scrub};
 
-/// The width of the item tree's column.
-const TREE_WIDTH: f32 = 260.0;
+/// The width of the navigator's column.
+const NAVIGATOR_WIDTH: f32 = 210.0;
 /// The room the status line keeps at the bottom.
 const STATUS_HEIGHT: f32 = 26.0;
-/// The narrowest the card may get before the tree gives way.
+/// The narrowest the body may get before the columns give way.
 const MIN_BODY: f32 = 240.0;
+/// How much of the window the card takes, and the narrowest and widest it may get.
+const CARD_SHARE: f32 = 0.3;
+const CARD_WIDTH: (f32, f32) = (280.0, 420.0);
+/// The height of one row of the table.
+const ROW_HEIGHT: f32 = 20.0;
 /// How many refused rows the status line quotes: a list of forty lines is a report, not a sentence.
 const REFUSALS_SHOWN: usize = 3;
 
-/// Which half of the tree column is showing.
+/// The tab the window shows: one surface per tab, never one tab per kind (ADR 0257).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-enum View {
-    /// The items the package carries.
+enum Tab {
+    /// The navigator, the table and the card.
     #[default]
-    Items,
-    /// The registries those items are read through.
-    Registry,
+    Library,
+    /// The registries the records are read through.
+    Registries,
+    /// The packages the directory connects.
+    Packages,
+}
+
+/// Which tree the navigator draws, and the order the table reads.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Navigator {
+    /// The folder tree, with the records ordered by folder first.
+    #[default]
+    Folders,
+    /// The kinds the packages declare, with the records grouped by kind.
+    Kinds,
 }
 
 /// One package the catalogue connects: the folder it lives in and the number its items carry.
@@ -111,7 +131,8 @@ pub struct CatalogueEditor {
     root: PathBuf,
     source: FolderSource,
     packages: Vec<PackageInfo>,
-    catalogue: Option<Catalogue>,
+    /// The directory as the last read left it, shared with the query worker when the shell runs one.
+    catalogue: Option<Arc<Catalogue>>,
     /// Why the folder did not read, when it did not.
     refusal: Option<String>,
     /// The item the card shows.
@@ -119,8 +140,28 @@ pub struct CatalogueEditor {
     draft: Option<Draft>,
     /// The package a new record goes into, as an index into [`CatalogueEditor::packages`].
     new_package: usize,
+    /// The tab the window shows.
+    tab: Tab,
+    /// What the filter bar says.
     filter: String,
-    view: View,
+    /// The kind the table is narrowed to, when the filter names one.
+    kind: Option<KindCode>,
+    /// The branch of the navigator that is open, which is also the table's folder filter.
+    folder: FolderFilter,
+    /// Whether retired records are listed beside the live ones.
+    archived: bool,
+    /// The column and the direction the table's header orders by.
+    sort: Sort,
+    /// Which tree the navigator draws.
+    navigator: Navigator,
+    /// The branches of the navigator the person opened.
+    open: BTreeSet<FolderCode>,
+    /// The row the keyboard walked to, as a position in the answer.
+    cursor: Option<usize>,
+    /// The last answer the directory gave, and the query it answers.
+    answer: Option<(Query, Answer)>,
+    /// The query the window has asked for and not been answered yet.
+    pending: Option<Query>,
     /// The last thing the application said, and whether it is good news.
     status: Option<String>,
     /// Whether the person asked for a price list this frame; the shell takes it and asks for a file.
@@ -163,8 +204,17 @@ impl CatalogueEditor {
             selection: None,
             draft: None,
             new_package: 0,
+            tab: Tab::Library,
             filter: String::new(),
-            view: View::Items,
+            kind: None,
+            folder: FolderFilter::Any,
+            archived: false,
+            sort: Sort::Kind,
+            navigator: Navigator::Folders,
+            open: BTreeSet::new(),
+            cursor: None,
+            answer: None,
+            pending: None,
             status: None,
             import_requested: false,
             price_aging: PriceAging::default(),
@@ -180,7 +230,55 @@ impl CatalogueEditor {
 
     /// The catalogue as the last read left it, or `None` while it does not read.
     pub fn catalogue(&self) -> Option<&Catalogue> {
-        self.catalogue.as_ref()
+        self.catalogue.as_deref()
+    }
+
+    /// The same directory, for a worker that answers the window's queries off the frame path.
+    ///
+    /// The shell holds the value through an `Arc`, so a query thread never borrows the window and a
+    /// reload swaps the whole directory beside it (ADR 0257).
+    pub fn catalogue_shared(&self) -> Option<Arc<Catalogue>> {
+        self.catalogue.clone()
+    }
+
+    /// The question the window's view state asks, as the directory answers it.
+    pub fn query(&self) -> Query {
+        Query {
+            kind: self.kind,
+            folder: self.folder,
+            text: self.filter.clone(),
+            archived: self.archived,
+            sort: self.sort,
+        }
+    }
+
+    /// The query the window is waiting for, once: the shell runs it on its worker.
+    ///
+    /// A window with no worker (a headless test) takes it too and answers through
+    /// [`CatalogueEditor::set_answer`], which is the same path the shell walks.
+    pub fn take_query(&mut self) -> Option<Query> {
+        self.pending.take()
+    }
+
+    /// Files the answer the worker gave for `query`, and drops a cursor the answer does not hold.
+    pub fn set_answer(&mut self, query: Query, answer: Answer) {
+        if self.cursor.is_some_and(|cursor| cursor >= answer.len()) {
+            self.cursor = None;
+        }
+        self.answer = Some((query, answer));
+    }
+
+    /// Asks for the answer the view state names, when the one held is not it.
+    fn ask(&mut self) {
+        if self.catalogue.is_none() {
+            return;
+        }
+        let wanted = self.query();
+        let answered = self.answer.as_ref().is_some_and(|(query, _)| *query == wanted);
+        if answered || self.pending.as_ref() == Some(&wanted) {
+            return;
+        }
+        self.pending = Some(wanted);
     }
 
     /// Why the folder did not read.
@@ -226,9 +324,13 @@ impl CatalogueEditor {
             }
         }
         match self.source.snapshot() {
-            Ok(catalogue) => self.catalogue = Some(catalogue),
+            Ok(catalogue) => self.catalogue = Some(Arc::new(catalogue)),
             Err(error) => self.refusal = Some(error.to_string()),
         }
+        // The rows changed under the answer: the next frame asks for a new one.
+        self.answer = None;
+        self.pending = None;
+        self.cursor = None;
         if let Some(id) = self.selection
             && self.catalogue.as_ref().is_none_or(|catalogue| catalogue.item(id).is_none())
         {
@@ -374,27 +476,59 @@ impl CatalogueEditor {
     /// ui-rules`).
     pub fn show(&mut self, ui: &mut Ui) {
         let lang = crate::language(ui.ctx());
+        self.keys(ui);
         self.toolbar(ui, lang);
         ui.separator();
+        self.tabs(ui, lang);
+        ui.separator();
         let body = (ui.available_height() - STATUS_HEIGHT).max(MIN_BODY);
-        ui.horizontal_top(|ui| {
-            ui.allocate_ui_with_layout(vec2(TREE_WIDTH, body), Layout::top_down(Align::Min), |ui| {
-                // The switch belongs to the window, not to one of the two bodies: a selector drawn
-                // by the view it leaves is a window with no way back (X140).
-                self.view_switch(ui, lang);
-                ui.separator();
-                egui::ScrollArea::vertical().id_salt("catalogue-tree").show(ui, |ui| match self.view {
-                    View::Items => self.tree(ui, lang),
-                    View::Registry => self.registry(ui, lang),
-                });
-            });
-            ui.separator();
-            ui.allocate_ui_with_layout(vec2(ui.available_width(), body), Layout::top_down(Align::Min), |ui| {
-                egui::ScrollArea::vertical().id_salt("catalogue-card").show(ui, |ui| self.card(ui, lang));
-            });
-        });
+        match self.tab {
+            Tab::Library => self.library(ui, lang, body),
+            Tab::Registries => {
+                egui::ScrollArea::vertical().id_salt("catalogue-registry").show(ui, |ui| self.registry(ui, lang));
+            }
+            Tab::Packages => {
+                egui::ScrollArea::vertical().id_salt("catalogue-packages").show(ui, |ui| self.packages(ui, lang));
+            }
+        }
         ui.separator();
         self.status_line(ui, lang);
+        self.ask();
+    }
+
+    /// The keyboard walks the table: Up and Down move the row, Enter opens it in the card.
+    ///
+    /// A focused field keeps its own keys, so typing a name in the card does not walk the list.
+    fn keys(&mut self, ui: &mut Ui) {
+        if self.tab != Tab::Library || ui.ctx().memory(|memory| memory.focused().is_some()) {
+            return;
+        }
+        let (up, down, enter) = ui.input(|input| {
+            (
+                input.key_pressed(egui::Key::ArrowUp),
+                input.key_pressed(egui::Key::ArrowDown),
+                input.key_pressed(egui::Key::Enter),
+            )
+        });
+        if !(up || down || enter) {
+            return;
+        }
+        let Some((_, answer)) = self.answer.as_ref() else { return };
+        let len = answer.len();
+        if len == 0 {
+            self.cursor = None;
+            return;
+        }
+        if down {
+            self.cursor = Some(self.cursor.map_or(0, |cursor| (cursor + 1).min(len - 1)));
+        }
+        if up {
+            self.cursor = Some(self.cursor.map_or(len - 1, |cursor| cursor.saturating_sub(1)));
+        }
+        let opened = if enter { self.cursor.and_then(|cursor| answer.ids().get(cursor)).copied() } else { None };
+        if let Some(id) = opened {
+            self.select(id);
+        }
     }
 
     /// The folder, the package a new record goes into, and the two actions.
@@ -434,45 +568,272 @@ impl CatalogueEditor {
         });
     }
 
-    /// The two views, and the only place that chooses between them.
-    fn view_switch(&mut self, ui: &mut Ui, lang: Lang) {
+    /// The three surfaces, and the only place that chooses between them.
+    fn tabs(&mut self, ui: &mut Ui, lang: Lang) {
         ui.horizontal(|ui| {
-            ui.selectable_value(&mut self.view, View::Items, Message::CatalogueItems.text(lang));
-            ui.selectable_value(&mut self.view, View::Registry, Message::CatalogueRegistry.text(lang));
+            ui.selectable_value(&mut self.tab, Tab::Library, Message::CatalogueLibrary.text(lang));
+            ui.selectable_value(&mut self.tab, Tab::Registries, Message::CatalogueRegistry.text(lang));
+            ui.selectable_value(&mut self.tab, Tab::Packages, Message::CataloguePackages.text(lang));
         });
     }
 
-    /// The left column: the items the packages carry.
-    fn tree(&mut self, ui: &mut Ui, lang: Lang) {
-        ui.add(TextEdit::singleline(&mut self.filter).hint_text(Message::CatalogueFilter.text(lang)));
-        let Some(catalogue) = self.catalogue.as_ref() else {
+    /// The library tab: the filter bar over the navigator, the table and the card.
+    fn library(&mut self, ui: &mut Ui, lang: Lang, body: f32) {
+        // The answer is taken out of the editor while it is drawn: the navigator and the header write
+        // the view state, and the answer is not part of it.
+        let answer = self.answer.take();
+        let held = answer.as_ref().map(|(_, answer)| answer);
+        self.filter_bar(ui, lang, held);
+        ui.separator();
+        let free = ui.available_width();
+        let card = (free * CARD_SHARE).clamp(CARD_WIDTH.0, CARD_WIDTH.1);
+        let table = (free - NAVIGATOR_WIDTH - card - 24.0).max(200.0);
+        ui.horizontal_top(|ui| {
+            ui.allocate_ui_with_layout(vec2(NAVIGATOR_WIDTH, body), Layout::top_down(Align::Min), |ui| {
+                egui::ScrollArea::vertical()
+                    .id_salt("catalogue-navigator")
+                    .show(ui, |ui| self.navigator(ui, lang, held));
+            });
+            ui.separator();
+            ui.allocate_ui_with_layout(vec2(table, body), Layout::top_down(Align::Min), |ui| {
+                self.table(ui, lang, held);
+            });
+            ui.separator();
+            ui.allocate_ui_with_layout(vec2(card, body), Layout::top_down(Align::Min), |ui| {
+                egui::ScrollArea::vertical().id_salt("catalogue-card").show(ui, |ui| self.card(ui, lang));
+            });
+        });
+        self.answer = answer;
+    }
+
+    /// The text, the kind, the retired rows, and the count of what matched.
+    fn filter_bar(&mut self, ui: &mut Ui, lang: Lang, answer: Option<&Answer>) {
+        ui.horizontal(|ui| {
+            ui.add(
+                TextEdit::singleline(&mut self.filter)
+                    .hint_text(Message::CatalogueFilter.text(lang))
+                    .desired_width(180.0),
+            );
+            let kinds: Vec<(KindCode, String)> = self.catalogue.as_ref().map_or_else(Vec::new, |catalogue| {
+                catalogue
+                    .kinds()
+                    .iter()
+                    .map(|kind| (kind.code(), kind_label(kind.slug().as_str(), kind.label(), lang)))
+                    .collect()
+            });
+            let selected = self
+                .kind
+                .and_then(|wanted| kinds.iter().find(|(code, _)| *code == wanted).map(|(_, label)| label.clone()))
+                .unwrap_or_else(|| Message::CatalogueAnyKind.text(lang).to_owned());
+            egui::ComboBox::from_id_salt("catalogue-filter-kind").selected_text(selected).show_ui(ui, |ui| {
+                ui.selectable_value(&mut self.kind, None, Message::CatalogueAnyKind.text(lang));
+                for (code, label) in &kinds {
+                    ui.selectable_value(&mut self.kind, Some(*code), label);
+                }
+            });
+            ui.checkbox(&mut self.archived, Message::CatalogueArchived.text(lang));
+            if let Some(answer) = answer {
+                ui.separator();
+                ui.small(Message::CatalogueMatched.text(lang).replace("{}", &answer.len().to_string()));
+            }
+        });
+    }
+
+    /// The navigator: the by-folder/by-kind switch, and the tree with a count on every branch.
+    fn navigator(&mut self, ui: &mut Ui, lang: Lang, answer: Option<&Answer>) {
+        let Some(catalogue) = self.catalogue.clone() else {
             ui.small(self.refusal.clone().unwrap_or_else(|| Message::CatalogueEmpty.text(lang).to_owned()));
             return;
         };
-        let filter = self.filter.to_lowercase();
-        let mut opened = None;
-        for kind in catalogue.kinds().iter() {
-            let mut items: Vec<(&str, ItemId, bool)> = catalogue
-                .items_of_kind(kind.code())
-                .map(|item| (item.name(), item.id(), item.is_archived()))
-                .filter(|(name, _, _)| filter.is_empty() || name.to_lowercase().contains(&filter))
-                .collect();
-            items.sort_by(|left, right| left.0.cmp(right.0));
-            if items.is_empty() {
-                continue;
+        ui.horizontal(|ui| {
+            if ui
+                .selectable_label(self.navigator == Navigator::Folders, Message::CatalogueByFolder.text(lang))
+                .clicked()
+            {
+                self.navigator = Navigator::Folders;
+                self.sort = Sort::Folder;
             }
-            ui.add_space(4.0);
-            ui.small(kind_label(kind.slug().as_str(), kind.label(), lang));
-            for (name, id, archived) in items {
-                let selected = self.draft.as_ref().is_some_and(|draft| draft.id == id);
-                let label = if archived { format!("{name}  ·") } else { name.to_owned() };
-                if ui.selectable_label(selected, label).clicked() {
-                    opened = Some(id);
+            if ui.selectable_label(self.navigator == Navigator::Kinds, Message::CatalogueByKind.text(lang)).clicked() {
+                self.navigator = Navigator::Kinds;
+                self.sort = Sort::Kind;
+            }
+        });
+        ui.separator();
+        match self.navigator {
+            Navigator::Folders => self.folder_tree(ui, lang, &catalogue, answer),
+            Navigator::Kinds => self.kind_tree(ui, lang, &catalogue, answer),
+        }
+    }
+
+    /// The folder tree: the branches a package declares, each with the count it holds, and the
+    /// records no branch holds under *Unfiled*.
+    fn folder_tree(&mut self, ui: &mut Ui, lang: Lang, catalogue: &Catalogue, answer: Option<&Answer>) {
+        let every = answer.map_or(0, Answer::len);
+        ui.horizontal(|ui| {
+            if ui.selectable_label(self.folder == FolderFilter::Any, Message::CatalogueAllFolders.text(lang)).clicked()
+            {
+                self.folder = FolderFilter::Any;
+            }
+            ui.small(every.to_string());
+        });
+        let roots: Vec<FolderCode> =
+            catalogue.folders().iter().filter(|folder| folder.parent().is_none()).map(|folder| folder.code()).collect();
+        let mut stack: Vec<(FolderCode, u16)> = roots.into_iter().rev().map(|code| (code, 0)).collect();
+        while let Some((code, depth)) = stack.pop() {
+            let Some(folder) = catalogue.folders().get(code) else { continue };
+            let children: Vec<FolderCode> = catalogue
+                .folders()
+                .iter()
+                .filter(|child| child.parent() == Some(code))
+                .map(|child| child.code())
+                .collect();
+            let count = answer.map_or(0, |answer| answer.in_folder(code));
+            ui.horizontal(|ui| {
+                ui.add_space(f32::from(depth) * 12.0);
+                if children.is_empty() {
+                    ui.add_space(16.0);
+                } else {
+                    let open = self.open.contains(&code);
+                    if ui.small_button(if open { "\u{25be}" } else { "\u{25b8}" }).clicked() {
+                        if open {
+                            self.open.remove(&code);
+                        } else {
+                            self.open.insert(code);
+                        }
+                    }
+                }
+                if ui.selectable_label(self.folder == FolderFilter::Filed(code), folder.label()).clicked() {
+                    self.folder = FolderFilter::Filed(code);
+                }
+                ui.small(count.to_string());
+            });
+            if self.open.contains(&code) {
+                for child in children.into_iter().rev() {
+                    stack.push((child, depth.saturating_add(1)));
                 }
             }
         }
-        if let Some(id) = opened {
+        let unfiled = answer.map_or(0, Answer::unfiled);
+        ui.horizontal(|ui| {
+            if ui.selectable_label(self.folder == FolderFilter::Unfiled, Message::CatalogueUnfiled.text(lang)).clicked()
+            {
+                self.folder = FolderFilter::Unfiled;
+            }
+            ui.small(unfiled.to_string());
+        });
+    }
+
+    /// The kinds the packages declare, each with the count it holds.
+    fn kind_tree(&mut self, ui: &mut Ui, lang: Lang, catalogue: &Catalogue, answer: Option<&Answer>) {
+        let every = answer.map_or(0, Answer::total);
+        ui.horizontal(|ui| {
+            if ui.selectable_label(self.kind.is_none(), Message::CatalogueAnyKind.text(lang)).clicked() {
+                self.kind = None;
+            }
+            ui.small(every.to_string());
+        });
+        for kind in catalogue.kinds().iter() {
+            let count = answer.map_or(0, |answer| answer.of_kind(kind.code()));
+            ui.horizontal(|ui| {
+                if ui
+                    .selectable_label(
+                        self.kind == Some(kind.code()),
+                        kind_label(kind.slug().as_str(), kind.label(), lang),
+                    )
+                    .clicked()
+                {
+                    self.kind = Some(kind.code());
+                }
+                ui.small(count.to_string());
+            });
+        }
+    }
+
+    /// The table: the columns a record carries, drawn only for the rows inside the viewport.
+    fn table(&mut self, ui: &mut Ui, lang: Lang, answer: Option<&Answer>) {
+        let Some(catalogue) = self.catalogue.clone() else { return };
+        let Some(answer) = answer else {
+            ui.small(Message::CatalogueNothingMatched.text(lang));
+            return;
+        };
+        if answer.is_empty() {
+            ui.small(Message::CatalogueNothingMatched.text(lang));
+            return;
+        }
+        const HEADERS: [CatalogueColumn; 7] = [
+            CatalogueColumn::Name,
+            CatalogueColumn::Kind,
+            CatalogueColumn::Decor,
+            CatalogueColumn::Thickness,
+            CatalogueColumn::Price,
+            CatalogueColumn::Folder,
+            CatalogueColumn::Archived,
+        ];
+        let mut sort = self.sort;
+        let mut opened = None;
+        TableBuilder::new(ui)
+            .id_salt("catalogue-table")
+            .striped(true)
+            .sense(egui::Sense::click())
+            .column(TableColumn::remainder().at_least(120.0).clip(true))
+            .column(TableColumn::initial(110.0).at_least(60.0).clip(true))
+            .column(TableColumn::initial(80.0).at_least(50.0).clip(true))
+            .column(TableColumn::initial(80.0).at_least(50.0).clip(true))
+            .column(TableColumn::initial(90.0).at_least(60.0).clip(true))
+            .column(TableColumn::initial(110.0).at_least(60.0).clip(true))
+            .column(TableColumn::initial(70.0).at_least(40.0).clip(true))
+            .header(24.0, |mut header| {
+                for column in HEADERS {
+                    header.col(|ui| {
+                        let active = match self.sort {
+                            Sort::Column { column: sorted, descending } if sorted == column => Some(descending),
+                            _ => None,
+                        };
+                        if ui.selectable_label(active.is_some(), column_label(column, lang)).clicked() {
+                            sort = Sort::Column { column, descending: active == Some(false) };
+                        }
+                    });
+                }
+            })
+            .body(|body| {
+                body.rows(ROW_HEIGHT, answer.len(), |mut row| {
+                    let index = row.index();
+                    let Some(id) = answer.ids().get(index).copied() else { return };
+                    let Some(item) = catalogue.item(id) else { return };
+                    let selected =
+                        self.cursor == Some(index) || self.draft.as_ref().is_some_and(|draft| draft.id == id);
+                    row.set_selected(selected);
+                    for column in HEADERS {
+                        row.col(|ui| {
+                            ui.add(egui::Label::new(cell(&catalogue, item, column, lang)).truncate());
+                        });
+                    }
+                    if row.response().clicked() {
+                        opened = Some((id, index));
+                    }
+                });
+            });
+        if sort != self.sort {
+            self.sort = sort;
+        }
+        if let Some((id, index)) = opened {
+            self.cursor = Some(index);
             self.select(id);
+        }
+    }
+
+    /// The packages the directory connects: what each is called, its number and its folder.
+    fn packages(&self, ui: &mut Ui, lang: Lang) {
+        if self.packages.is_empty() {
+            ui.small(Message::CatalogueEmpty.text(lang));
+            return;
+        }
+        for package in &self.packages {
+            ui.horizontal(|ui| {
+                ui.strong(package.label.as_str());
+                ui.monospace(format!("{} {}", Message::CataloguePackage.text(lang), package.id));
+                ui.small(package.folder.as_str());
+            });
         }
     }
 
@@ -961,6 +1322,63 @@ fn describe(value: &PropertyValue) -> String {
 /// The starter rows ship with this build, so their slugs are ours and answer the interface's
 /// language; a slug no table knows keeps the label its package wrote, because a supplier's
 /// vocabulary is the supplier's own (X140).
+/// What one row of the table says in one column.
+fn cell(catalogue: &Catalogue, item: &NomenclatureItem, column: CatalogueColumn, lang: Lang) -> String {
+    match column {
+        CatalogueColumn::Name => item.name().to_owned(),
+        CatalogueColumn::Kind => catalogue
+            .kinds()
+            .get(item.kind())
+            .map_or_else(String::new, |kind| kind_label(kind.slug().as_str(), kind.label(), lang)),
+        CatalogueColumn::Decor => {
+            property_of(catalogue, item, catalog::COLOR_SLUG).map_or_else(String::new, |value| match value {
+                PropertyValue::Text(text) => text.clone(),
+                _ => String::new(),
+            })
+        }
+        CatalogueColumn::Thickness => {
+            property_of(catalogue, item, catalog::THICKNESS_SLUG).map_or_else(String::new, |value| match value {
+                PropertyValue::Length(length) => length.to_string(),
+                _ => String::new(),
+            })
+        }
+        CatalogueColumn::Price => catalogue.price(item).map_or_else(String::new, |view| {
+            format!("{} {}", view.price.value().minor(), view.price.currency().code())
+        }),
+        CatalogueColumn::Folder => item
+            .folder()
+            .and_then(|code| catalogue.folders().get(code))
+            .map_or_else(|| Message::CatalogueUnfiled.text(lang).to_owned(), |folder| folder.label().to_owned()),
+        // A retired record says so with one mark, because the column holds no sentence.
+        CatalogueColumn::Archived => {
+            if item.is_archived() {
+                "\u{00b7}".to_owned()
+            } else {
+                String::new()
+            }
+        }
+    }
+}
+
+/// The value a record carries in the property with `slug`, when the directory declares it.
+fn property_of<'a>(catalogue: &Catalogue, item: &'a NomenclatureItem, slug: &str) -> Option<&'a PropertyValue> {
+    let code = catalogue.properties().by_slug(slug)?.code();
+    item.prop(code)
+}
+
+/// The word a column's header carries.
+fn column_label(column: CatalogueColumn, lang: Lang) -> String {
+    match column {
+        CatalogueColumn::Name => Message::CatalogueName.text(lang).to_owned(),
+        CatalogueColumn::Kind => Message::CatalogueKind.text(lang).to_owned(),
+        CatalogueColumn::Decor => Message::CatalogueDecor.text(lang).to_owned(),
+        CatalogueColumn::Thickness => Message::CatalogueThickness.text(lang).to_owned(),
+        CatalogueColumn::Price => Message::CataloguePrice.text(lang).to_owned(),
+        CatalogueColumn::Folder => Message::CatalogueFolder.text(lang).to_owned(),
+        CatalogueColumn::Archived => Message::CatalogueArchived.text(lang).to_owned(),
+    }
+}
+
 fn kind_label(slug: &str, label: &str, lang: Lang) -> String {
     let word = match slug {
         "sheet-material" => Message::KindSheetMaterial,
@@ -1366,27 +1784,27 @@ mod tests {
     }
 
     #[test]
-    fn the_screen_comes_back_from_the_registry() {
-        // X140: the two view selectors were drawn by the items view alone, so choosing *Registry*
-        // left a window with no way back. Both views now carry the switch.
+    fn the_tabs_come_back_from_the_registries() {
+        // X140: a selector drawn by the view it leaves is a window with no way back. The tabs are
+        // the window's, so every surface carries the way back (ADR 0257).
         let root = folder("catalogue-registry-back");
         let mut editor = CatalogueEditor::open(&root);
         let context = egui::Context::default();
         crate::set_language(&context, Lang::Ru);
         let first = frame(&context, &mut editor, Vec::new());
-        assert!(words(&first).iter().any(|text| text == "Реестр"), "the switch is up: {:?}", words(&first));
+        assert!(words(&first).iter().any(|text| text == "Реестры"), "the tab is up: {:?}", words(&first));
 
-        click(&context, &mut editor, &first, "Реестр");
-        assert_eq!(editor.view, View::Registry, "the registry opened");
+        click(&context, &mut editor, &first, "Реестры");
+        assert_eq!(editor.tab, Tab::Registries, "the registries opened");
         let registry = frame(&context, &mut editor, Vec::new());
         assert!(
-            words(&registry).iter().any(|text| text == "Предметы"),
+            words(&registry).iter().any(|text| text == "Библиотека"),
             "and the way back is drawn: {:?}",
             words(&registry)
         );
 
-        click(&context, &mut editor, &registry, "Предметы");
-        assert_eq!(editor.view, View::Items, "the items came back");
+        click(&context, &mut editor, &registry, "Библиотека");
+        assert_eq!(editor.tab, Tab::Library, "the library came back");
     }
 
     #[test]
@@ -1434,7 +1852,7 @@ mod tests {
         // be typed into — and a save would have filed a fastener carrying a sheet's properties.
         let root = folder("catalogue-kind-change");
         let mut editor = CatalogueEditor::open(&root);
-        editor.catalogue = Some(catalog::default_catalogue().expect("the starter package"));
+        editor.catalogue = Some(Arc::new(catalog::default_catalogue().expect("the starter package")));
         editor.new_item();
         let mut draft = editor.draft.take().expect("a new record");
         let catalogue = editor.catalogue.as_ref().expect("the starter package");
@@ -1482,7 +1900,7 @@ mod tests {
         // window spoke English for the rows we ship ourselves.
         let root = folder("catalogue-kind-labels");
         let mut editor = CatalogueEditor::open(&root);
-        editor.catalogue = Some(catalog::default_catalogue().expect("the starter package"));
+        editor.catalogue = Some(Arc::new(catalog::default_catalogue().expect("the starter package")));
         editor.new_item();
         let mut draft = editor.draft.take().expect("a new record");
         let catalogue = editor.catalogue.as_ref().expect("the starter package");
@@ -1513,12 +1931,27 @@ mod tests {
         assert_eq!(property_label("bore", "Bohrung", Lang::Ru), "Bohrung");
     }
 
+    /// Answers the query the window asked for, the way the shell's worker does but without a thread.
+    ///
+    /// The window never runs a query itself: it hands the shell one query and draws the answer it
+    /// holds, so a headless frame answers exactly what the worker would have answered before it.
+    fn answer(editor: &mut CatalogueEditor) {
+        while let Some(query) = editor.take_query() {
+            let Some(catalogue) = editor.catalogue_shared() else { return };
+            let answer = catalogue.query(&query);
+            editor.set_answer(query, answer);
+        }
+    }
+
     /// One headless frame of the screen, as every text it painted and where it landed.
     fn frame(
         context: &egui::Context,
         editor: &mut CatalogueEditor,
         events: Vec<egui::Event>,
     ) -> Vec<(String, egui::Rect)> {
+        // What the worker handed over before this frame: the window draws it and asks for the next
+        // one at the end of the frame, which is the order the shell runs in (ADR 0257).
+        answer(editor);
         let input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 600.0))),
             events,
@@ -1599,6 +2032,147 @@ mod tests {
             }
             _ => {}
         }
+    }
+
+    /// A directory of `count` boards, each with its own name, from the starter's own package.
+    fn many_records(count: u32) -> Catalogue {
+        let thickness = Length::from_micrometres(18_000);
+        let mut starter = catalog::Starter::new();
+        for serial in 1..=count {
+            starter = starter.board("chipboard", serial, &format!("board {serial:06}"), "white", thickness);
+        }
+        starter.catalogue().expect("a generated package")
+    }
+
+    /// The names the table painted, which is what a viewport of it can hold.
+    fn rows_of(frame: &[(String, egui::Rect)]) -> Vec<String> {
+        frame.iter().map(|(text, _)| text.clone()).filter(|text| text.starts_with("board ")).collect()
+    }
+
+    #[test]
+    fn a_table_of_a_hundred_thousand_records_draws_only_the_rows_inside_the_viewport() {
+        // A million rows are navigated, not scrolled: the answer holds every match, and the frame
+        // draws the slice a 600-pixel window shows (ADR 0257).
+        let root = folder("catalogue-viewport");
+        let mut editor = CatalogueEditor::open(&root);
+        editor.catalogue = Some(Arc::new(many_records(100_000)));
+        let context = egui::Context::default();
+        crate::set_language(&context, Lang::En);
+        let _ = frame(&context, &mut editor, Vec::new());
+        let drawn = frame(&context, &mut editor, Vec::new());
+        assert_eq!(editor.answer.as_ref().map(|(_, answer)| answer.len()), Some(100_000), "the answer holds them all");
+        let rows = rows_of(&drawn);
+        assert!(!rows.is_empty(), "the table drew its viewport");
+        assert!(rows.len() < 60, "and not the other 99 940 rows: {}", rows.len());
+    }
+
+    #[test]
+    #[ignore = "builds a hundred thousand records; run it deliberately with `cargo test -p ui --lib a_frame_of_the_table -- --ignored --nocapture`"]
+    fn a_frame_of_the_table_costs_the_viewport_and_not_the_answer() {
+        // ADR 0257: a frame draws the slice of one answer its viewport shows, so the cost of a
+        // hundred thousand matches is the cost of ten rows' worth of widgets.
+        let root = folder("catalogue-frame-cost");
+        let mut editor = CatalogueEditor::open(&root);
+        editor.catalogue = Some(Arc::new(many_records(100_000)));
+        let context = egui::Context::default();
+        crate::set_language(&context, Lang::En);
+        let _ = frame(&context, &mut editor, Vec::new());
+        let _ = frame(&context, &mut editor, Vec::new());
+        let mut time = |editor: &mut CatalogueEditor| {
+            let started = std::time::Instant::now();
+            for _ in 0..10 {
+                let _ = frame(&context, editor, Vec::new());
+            }
+            started.elapsed() / 10
+        };
+        let many = time(&mut editor);
+        editor.filter = "board 0000".to_owned();
+        let _ = frame(&context, &mut editor, Vec::new());
+        let _ = frame(&context, &mut editor, Vec::new());
+        let held = editor.answer.as_ref().map_or(0, |(_, answer)| answer.len());
+        let few = time(&mut editor);
+        println!("catalog window: a frame costs {many:.0?} over a 100 000-row answer and {few:.0?} over {held} rows");
+        assert!(held < 100, "the filter narrowed the answer to ten rows");
+    }
+
+    #[test]
+    fn a_keystroke_goes_to_the_worker_and_the_frame_keeps_the_last_answer() {
+        // A keystroke costs the worker, not the frame: the filter writes view state, the frame draws
+        // the answer it holds, and the shell is handed the question to run (ADR 0257).
+        let root = folder("catalogue-worker");
+        let mut editor = CatalogueEditor::open(&root);
+        editor.catalogue = Some(Arc::new(testkit::sample_catalog()));
+        editor.filter = "board".to_owned();
+        let context = egui::Context::default();
+        crate::set_language(&context, Lang::En);
+        let _ = frame(&context, &mut editor, Vec::new());
+        let drawn = frame(&context, &mut editor, Vec::new());
+        assert!(words(&drawn).iter().any(|text| text == "Chipboard"), "the filter answered the sample board");
+        assert_eq!(editor.answer.as_ref().map(|(_, answer)| answer.len()), Some(1));
+        let held = editor.answer.as_ref().map(|(_, answer)| answer.len());
+
+        let typed = egui::Event::Text("nothing matches this".to_owned());
+        let _ = frame(&context, &mut editor, vec![typed]);
+        assert_eq!(editor.answer.as_ref().map(|(_, answer)| answer.len()), held, "the frame drew what it held");
+        assert!(editor.take_query().is_none(), "the filter is unchanged, so nothing is asked");
+        editor.filter = "nothing matches this".to_owned();
+        let _ = frame(&context, &mut editor, Vec::new());
+        let asked = editor.take_query().expect("the shell is handed the new question");
+        assert_eq!(asked.text, "nothing matches this", "and it carries the keystroke");
+    }
+
+    #[test]
+    fn a_tab_switch_keeps_the_filter_the_kind_and_the_open_folder() {
+        let root = folder("catalogue-keeps-place");
+        let mut editor = CatalogueEditor::open(&root);
+        editor.catalogue = Some(Arc::new(testkit::sample_catalog()));
+        editor.filter = "chip".to_owned();
+        editor.kind = Some(KindCode::new(1).expect("a kind code"));
+        let context = egui::Context::default();
+        crate::set_language(&context, Lang::En);
+        let _ = frame(&context, &mut editor, Vec::new());
+        let drawn = frame(&context, &mut editor, Vec::new());
+        assert!(words(&drawn).iter().any(|text| text == "Chipboard"), "the filter and the kind answered the board");
+        editor.folder = FolderFilter::Unfiled;
+
+        click(&context, &mut editor, &drawn, "Registries");
+        let registries = frame(&context, &mut editor, Vec::new());
+        click(&context, &mut editor, &registries, "Library");
+        let _ = frame(&context, &mut editor, Vec::new());
+        assert_eq!(editor.filter, "chip", "the filter survived the switch");
+        assert_eq!(editor.kind.map(|kind| kind.get()), Some(1), "and so did the kind");
+        assert_eq!(editor.folder, FolderFilter::Unfiled, "and the open folder");
+        assert_eq!(
+            editor.answer.as_ref().map(|(_, answer)| answer.len()),
+            Some(0),
+            "the sample board is filed, so nothing is unfiled"
+        );
+    }
+
+    #[test]
+    fn the_keyboard_walks_the_table_and_enter_opens_the_card() {
+        let root = folder("catalogue-keyboard");
+        let mut editor = CatalogueEditor::open(&root);
+        editor.catalogue = Some(Arc::new(many_records(3)));
+        let context = egui::Context::default();
+        crate::set_language(&context, Lang::En);
+        let _ = frame(&context, &mut editor, Vec::new());
+        let _ = frame(&context, &mut editor, Vec::new());
+        let ids: Vec<ItemId> = editor.answer.as_ref().expect("an answer").1.ids().to_vec();
+        assert_eq!(ids.len(), 3);
+
+        let key = |key| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let _ = frame(&context, &mut editor, vec![key(egui::Key::ArrowDown)]);
+        let _ = frame(&context, &mut editor, vec![key(egui::Key::ArrowDown)]);
+        assert_eq!(editor.cursor, Some(1), "the second row is the one the keyboard walked to");
+        let _ = frame(&context, &mut editor, vec![key(egui::Key::Enter)]);
+        assert_eq!(editor.open_item(), Some(ids[1]), "and Enter opened it in the card");
     }
 
     #[test]

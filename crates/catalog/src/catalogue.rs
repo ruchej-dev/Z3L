@@ -2079,8 +2079,12 @@ mod tests {
         let started = std::time::Instant::now();
         let items: Vec<NomenclatureItem> = (1..=ROWS)
             .map(|serial| {
-                let mut item =
-                    board_mm(serial, &format!("board {serial:07}"), &format!("board-{serial:07}"), 10 + i64::from(serial % 20));
+                let mut item = board_mm(
+                    serial,
+                    &format!("board {serial:07}"),
+                    &format!("board-{serial:07}"),
+                    10 + i64::from(serial % 20),
+                );
                 if serial % 3 == 0 {
                     item = item.filed_in(folder_code((serial % 8 + 1) as u16));
                 }
@@ -2118,8 +2122,8 @@ mod tests {
         let folder_order = started.elapsed();
 
         let started = std::time::Instant::now();
-        let by_thickness =
-            directory.query(&Query { sort: Sort::Column { column: Column::Thickness, descending: false }, ..Query::all() });
+        let by_thickness = directory
+            .query(&Query { sort: Sort::Column { column: Column::Thickness, descending: false }, ..Query::all() });
         let column_order = started.elapsed();
 
         println!(

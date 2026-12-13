@@ -183,6 +183,7 @@ beside the query so a slow machine is visible in its own column.
 | the same directory ordered by folder | **11 ms** |
 | a text fragment matching one record | **67 ms** |
 | the same directory ordered by the thickness column | **514 ms** |
+| a headless frame of the window over a hundred thousand matches | **0.52 ms** |
 
 The window used to build its list inside the frame: `catalogue.rs::tree` collected every record of
 every kind into a fresh `Vec`, lowercased every name for the filter and sorted the result, every
@@ -204,6 +205,12 @@ index and sorts the answer, with the value of every match read once into one lis
 million matches, about 5 ms for ten thousand. That is a worker cost per keystroke rather than a frame
 cost, and it is the price of holding no per-column order in memory; one order per column would cost
 about 8 MB each at a million records and 56 MB for the seven the header offers.
+
+A frame of the catalogue window is the viewport's cost and not the answer's: 0.52 ms over a hundred
+thousand matches and 0.48 ms over ninety-nine, measured by
+`a_frame_of_the_table_costs_the_viewport_and_not_the_answer` (`crates/ui/src/catalogue.rs`), which
+drives the whole window with `RawInput`; the table draws the rows inside its height and the query
+that filled the answer ran on the shell's worker (O27, ADR 0257).
 
 ## 2. Memory layout and alignment
 
