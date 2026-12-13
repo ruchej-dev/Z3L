@@ -1471,6 +1471,109 @@ fn a_modified_viewport_click_builds_the_selection_order() {
     assert!(editor.selected_nodes().is_empty(), "and a plain click on empty space clears it");
 }
 
+/// A session whose shelf carries a joint that names the fixture's front.
+fn jointed_session() -> (Session, Id, Id) {
+    let mut project = sample_project();
+    let shelf = Id::new(2).expect("the shelf");
+    let front = Id::new(4).expect("the front");
+    let edge = MachiningAnchor::Edge { edge: model::EdgeRef::Rect { edge: model::EdgeId::new(1).expect("an edge") } };
+    let joint = project
+        .add_connection(model::ConnectionDraft {
+            fastener: model::ItemId::new(1, 302).expect("the starter's dowel"),
+            joints: vec![model::Joint::new(shelf, edge), model::Joint::new(front, MachiningAnchor::face(FaceSide::B))],
+            span: model::FastenSpan::Whole,
+            rule: None,
+            plug: model::Plug::Auto,
+            patch: false,
+        })
+        .expect("a joint on the shelf");
+    (Session::with_directory(project, catalog::default_catalogue().expect("the starter package")), joint, shelf)
+}
+
+#[test]
+fn a_click_on_a_joints_fastener_selects_the_joint_alone() {
+    // U159: a joint is a record and not a node, so the selection carries it beside the node list. The
+    // fastener a joint places is drawn under the joint's own id, so the click names the record the
+    // card edits instead of the board the fastener is drilled into.
+    let (mut session, joint, shelf) = jointed_session();
+    let mut editor = Editor::new();
+
+    editor.select_viewport_hit(session.project(), None, Some(shelf), Pick::Replace);
+    assert_eq!(editor.selected_node(), Some(shelf));
+
+    editor.select_viewport_hit(session.project(), None, Some(joint), Pick::Replace);
+    assert_eq!(editor.selection.joint(), Some(joint), "the click named the joint");
+    assert_eq!(editor.selected_node(), None, "a joint is not a node and stands alone");
+    assert!(editor.selected_nodes().is_empty());
+
+    // The joint and the nodes are one selection: a click on a board takes the joint back out, and a
+    // modified click on a joint still picks it alone, because it has no set to join.
+    editor.select_viewport_hit(session.project(), None, Some(shelf), Pick::Replace);
+    assert_eq!(editor.selection.joint(), None);
+    assert_eq!(editor.selected_node(), Some(shelf));
+    editor.select_viewport_hit(session.project(), None, Some(joint), Pick::Add);
+    assert_eq!(editor.selection.joint(), Some(joint));
+    assert!(editor.selected_nodes().is_empty(), "Shift does not add a joint to a node set");
+
+    // The card's own row names the same joint, and a joint the document lost leaves the selection.
+    editor.pick_node(shelf, Pick::Replace);
+    editor.pick_joint(joint);
+    assert_eq!(editor.selection.joint(), Some(joint));
+    let params = engine::ConnectionRemove { connection: joint };
+    session
+        .dispatch(engine::CONNECTION_REMOVE_ID, &serde_json::to_value(params).expect("the parameters"))
+        .expect("the joint is removed");
+    editor.selection.retain_existing(session.project());
+    assert_eq!(editor.selection.joint(), None, "a joint the document lost is not selected");
+}
+
+#[test]
+fn the_card_of_a_selected_joint_is_the_host_boards_card() {
+    // U159: a click on a joint's line reaches the card that lists it, so the card a person reads is
+    // the host board's, with the joint named inside it.
+    let (mut session, joint, _shelf) = jointed_session();
+    let mut editor = Editor::new();
+    editor.pick_joint(joint);
+    let ctx = egui::Context::default();
+    crate::theme::install(&ctx);
+    crate::set_language(&ctx, crate::Lang::En);
+    // A card starts folded, so the helper presses every header the way a person opens it (U143).
+    let output = crate::section::opening::card(
+        &ctx,
+        egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(340.0, 2600.0)),
+        |ui| {
+            ui.set_max_width(300.0);
+            editor.show_card(ui, &mut session, None, None, egui::Rect::NOTHING);
+        },
+    );
+    let texts = painted_texts(&output.shapes);
+    assert!(
+        texts.iter().any(|text| text.contains("Remove the joint")),
+        "the host's card lists the joint a click named: {texts:?}"
+    );
+    assert!(texts.iter().any(|text| text.contains("Dowel")), "with the record it is bought as: {texts:?}");
+}
+
+/// Every text one frame painted, in draw order.
+fn painted_texts(shapes: &[egui::epaint::ClippedShape]) -> Vec<String> {
+    fn walk(shape: &egui::Shape, out: &mut Vec<String>) {
+        match shape {
+            egui::Shape::Text(text) => out.push(text.galley.text().to_owned()),
+            egui::Shape::Vec(shapes) => {
+                for shape in shapes {
+                    walk(shape, out);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    for clipped in shapes {
+        walk(&clipped.shape, &mut out);
+    }
+    out
+}
+
 /// A project holding one product with a shelf inside it.
 fn product_project() -> (Project, Id, Id) {
     let mut project = sample_project();

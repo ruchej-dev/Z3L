@@ -14,7 +14,7 @@
 
 use catalog::{Catalogue, Kind, NomenclatureItem};
 use egui::{ComboBox, Ui};
-use model::{EdgeRef, FastenEnd, FastenSpan, Fastening, Id, ItemId, Machining, MachiningId, NodeQuery, StructuralKind};
+use model::{EdgeRef, FastenEnd, FastenSpan, Fastening, Id, ItemId, Machining, MachiningId};
 use text::Message;
 use units::Length;
 
@@ -114,11 +114,15 @@ pub(crate) fn show(ui: &mut Ui, context: &CardContext<'_>, record: &Machining, f
 
     // A line on one of the four straight ends meets the board behind it; a segment of a contour
     // names no face of another board yet, so it offers no picker and stays a line (`plan/debt.md`).
-    if matches!(record.anchor().as_edge(), Some(EdgeRef::Rect { .. })) {
-        ui.horizontal(|ui| {
-            ui.label(Message::JointSecondField.text(lang));
-            join = join_picker(ui, panel_id, machining, fastening.fastener(), context.project);
-        });
+    // A board the end does not touch is not offered at all: naming it would be naming a refusal.
+    if let Some(edge) = record.anchor().as_edge().filter(|edge| matches!(edge, EdgeRef::Rect { .. })) {
+        let boards = context.project.standing_against(panel_id, edge);
+        if !boards.is_empty() {
+            ui.horizontal(|ui| {
+                ui.label(Message::JointSecondField.text(lang));
+                join = join_picker(ui, panel_id, machining, &boards, context.project);
+            });
+        }
     }
 
     if mode != SpanMode::Whole {
@@ -167,32 +171,29 @@ pub(crate) fn show(ui: &mut Ui, context: &CardContext<'_>, record: &Machining, f
 
 /// The picker that names the board a fastener line stands against.
 ///
-/// The list is the document's boards by name, read when the picker opens: a run is drilled into the
-/// end of one board and bites into the one behind it, and the face the other board contributes is
-/// derived from the two frames rather than asked for ([`model::Project::join_fastening`]). The record
-/// the line is bought as stays the line's own, so naming a board never changes what is screwed in.
+/// The list is the boards the end really meets, read when the picker opens
+/// ([`model::Project::standing_against`]): a run is drilled into the end of one board and bites into
+/// the one behind it, and the face the other board contributes is derived from the two frames rather
+/// than asked for ([`model::Project::join_fastening`]). The record the line is bought as stays the
+/// line's own, so naming a board never changes what is screwed in.
 fn join_picker(
     ui: &mut Ui,
     panel_id: Id,
     machining: MachiningId,
-    fastener: ItemId,
+    boards: &[Id],
     project: &model::Project,
 ) -> Option<Id> {
     let lang = crate::language(ui.ctx());
-    let _ = fastener;
     let mut chosen = None;
     ComboBox::from_id_salt(("fasten_join", panel_id.get(), machining.get()))
         .selected_text(Message::JointSecondNone.text(lang))
         .show_ui(ui, |ui| {
-            for panel in project.query(&NodeQuery::any().with_kind(StructuralKind::Panel)) {
-                if panel == panel_id {
-                    continue;
-                }
-                let Some(node) = project.node(panel) else {
+            for board in boards {
+                let Some(node) = project.node(*board) else {
                     continue;
                 };
                 if ui.selectable_label(false, node.name()).clicked() {
-                    chosen = Some(panel);
+                    chosen = Some(*board);
                     break;
                 }
             }

@@ -107,7 +107,16 @@ impl Editor {
         }
         self.retain_mesh_edit(session.project());
         self.retain_contour_edit(session.project());
-        let Some(primary) = self.selection.primary() else {
+        // The card's own row and the viewport's click name the same joint: the selection is the one
+        // owner of that answer, and the card mirrors it before it draws (U159).
+        self.card.named(self.selection.joint());
+        let jointed = self
+            .selection
+            .joint()
+            .and_then(|joint| session.project().connection(joint))
+            .and_then(|connection| connection.hosts().next())
+            .map(model::Joint::panel);
+        let Some(primary) = self.selection.primary().or(jointed) else {
             ui.label(Message::SelectNodeInTree.text(crate::language(ui.ctx())));
             return outcome;
         };
@@ -125,6 +134,7 @@ impl Editor {
             let action = self.card.show(ui, session, Some(primary), contour_target, single_selection, panel);
             match action {
                 PanelAction::None => {}
+                PanelAction::SelectJoint(joint) => self.pick_joint(joint),
                 PanelAction::StartContour => {
                     self.start_contour_edit(session.project(), ContourTarget::Panel(primary));
                 }

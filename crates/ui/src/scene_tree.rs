@@ -69,16 +69,27 @@ impl Pick {
     }
 }
 
-/// The selected document nodes, in click order. The last one is the primary selection.
+/// The selected document nodes, in click order, and the one joint a click may name instead.
+///
+/// A joint is a record of the project and not a node, so it cannot stand in the node list: the
+/// selection keeps it beside the list and drops it the moment a node is picked. That is what lets a
+/// click on a joint's line in the viewport reach the card the joint belongs to (U159).
 #[derive(Debug, Default)]
 pub(crate) struct Selection {
     ids: Vec<Id>,
+    /// The joint a click named, which clears every node selection.
+    joint: Option<Id>,
 }
 
 impl Selection {
     /// The node whose card is shown and whose context actions are enabled.
     pub(crate) fn primary(&self) -> Option<Id> {
         self.ids.last().copied()
+    }
+
+    /// The joint a click named, when one is selected instead of a node.
+    pub(crate) fn joint(&self) -> Option<Id> {
+        self.joint
     }
 
     /// All selected node ids, oldest first.
@@ -93,17 +104,20 @@ impl Selection {
 
     /// Replaces the selection with one node.
     pub(crate) fn replace(&mut self, id: Id) {
+        self.joint = None;
         self.ids.clear();
         self.ids.push(id);
     }
 
     /// Replaces the selection with several nodes, in the given order.
     pub(crate) fn replace_all(&mut self, ids: Vec<Id>) {
+        self.joint = None;
         self.ids = ids;
     }
 
     /// Empties the selection.
     pub(crate) fn clear(&mut self) {
+        self.joint = None;
         self.ids.clear();
     }
 
@@ -112,6 +126,7 @@ impl Selection {
     /// The toggle is what Shift does: a second Shift-click on the same node takes it back out, so a
     /// member added by mistake is one modifier away from leaving.
     pub(crate) fn toggle(&mut self, id: Id) {
+        self.joint = None;
         if let Some(index) = self.ids.iter().position(|selected| *selected == id) {
             self.ids.remove(index);
         } else {
@@ -121,6 +136,7 @@ impl Selection {
 
     /// Removes the node and leaves every other member where it is.
     pub(crate) fn remove(&mut self, id: Id) {
+        self.joint = None;
         self.ids.retain(|selected| *selected != id);
     }
 
@@ -133,9 +149,22 @@ impl Selection {
         }
     }
 
+    /// Selects one joint, which is never a member of a node selection.
+    ///
+    /// A joint is not a node: it has no body to add to a set and no action that takes several of
+    /// them, so every modifier picks it alone. The click that picks a joint clears the nodes, exactly
+    /// as a click on a node clears the joint.
+    pub(crate) fn pick_joint(&mut self, joint: Id) {
+        self.ids.clear();
+        self.joint = Some(joint);
+    }
+
     /// Drops ids that no longer exist, for example after undo or delete.
     pub(crate) fn retain_existing(&mut self, project: &Project) {
         self.ids.retain(|id| project.contains_node(*id));
+        if self.joint.is_some_and(|joint| project.connection(joint).is_none()) {
+            self.joint = None;
+        }
     }
 
     /// Selects the first panel in depth-first order.

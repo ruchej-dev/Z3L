@@ -133,6 +133,19 @@ impl Project {
         (gap <= CONTACT_MM).then_some(side)
     }
 
+    /// The boards whose face one end of `panel` stands against, in tree order.
+    ///
+    /// This is the list the card's picker offers, measured by the same rule the joint is refused by:
+    /// a board the end does not touch presents no face, so offering it would be offering a refusal.
+    /// The whole document is walked because a joint may name a board outside the host's product; the
+    /// stretch the two really share is measured later, by [`Project::connection_interval`].
+    pub fn standing_against(&self, panel: Id, edge: EdgeRef) -> Vec<Id> {
+        self.query(&NodeQuery::any().with_kind(StructuralKind::Panel))
+            .into_iter()
+            .filter(|other| *other != panel && self.facing_face(panel, edge, *other).is_some())
+            .collect()
+    }
+
     /// Replaces the record a joint is bought as and bumps the revision once.
     pub fn set_connection_fastener(&mut self, id: Id, fastener: ItemId) -> Result<Revision, ProjectError> {
         let next_revision = self.next_revision()?;
@@ -477,6 +490,55 @@ mod tests {
             .expect("a run on one board");
         let error = project.set_connection_patch(one, true).expect_err("no panel, no patch");
         assert!(error.to_string().contains("second panel"), "error was {error}");
+    }
+
+    #[test]
+    fn the_boards_that_stand_against_an_end_are_the_ones_the_picker_offers() {
+        // U159: the card offers the boards the end really meets, measured by the same rule the
+        // joint is refused by — a board that touches nothing presents no face, so it is not offered.
+        use geom::{DQuat, DVec3};
+        let size = PanelNominalSize::new(Length::from_micrometres(700_000), Length::from_micrometres(500_000))
+            .expect("a size");
+        let shelf = Panel::new(
+            Id::new(2).expect("id"),
+            "Shelf",
+            size,
+            None,
+            Length::from_micrometres(18_000),
+            Placement::IDENTITY,
+        )
+        .expect("a shelf");
+        let standing = Placement::new(DVec3::new(100.0, 0.0, 0.0), DQuat::from_rotation_x(std::f64::consts::FRAC_PI_2))
+            .expect("a standing board");
+        let side = Panel::new(Id::new(5).expect("id"), "Side", size, None, Length::from_micrometres(18_000), standing)
+            .expect("a side");
+        let root =
+            Container::new(Id::new(1).expect("id"), "Root", Placement::IDENTITY, vec![shelf.into(), side.into()]);
+        let mut project = Project::new(root).expect("a project");
+        let end = EdgeRef::Rect { edge: EdgeId::new(1).expect("an edge") };
+        assert_eq!(
+            project.standing_against(Id::new(2).expect("id"), end),
+            vec![Id::new(5).expect("id")],
+            "the board the end stands against"
+        );
+        assert_eq!(
+            project.standing_against(Id::new(5).expect("id"), end),
+            vec![Id::new(2).expect("id")],
+            "and the standing board's own end meets the shelf's face"
+        );
+
+        // The same board moved away is no longer offered.
+        project
+            .set_node_placement(
+                Id::new(5).expect("id"),
+                Placement::new(DVec3::new(100.0, 50.0, 200.0), DQuat::IDENTITY).expect("a moved board"),
+            )
+            .expect("a moved side");
+        assert!(project.standing_against(Id::new(2).expect("id"), end).is_empty(), "a board the end no longer meets");
+        assert!(
+            project.standing_against(Id::new(5).expect("id"), end).is_empty(),
+            "and the moved board meets nothing either"
+        );
     }
 
     #[test]

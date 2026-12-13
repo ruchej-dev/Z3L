@@ -22,6 +22,10 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Added
 
+- A board's fastener row names the board it stands against, and the line becomes a joint that measures
+  the contact patch between the two; the joint's own row picks the rule it is laid by, and a click on
+  the fasteners a joint places selects the joint (U159, ADR 0295).
+
 - A panel's card lists the fastener joints that name it: the record, the boards it joins, how many
   fasteners the run places and the «Пятно контакта» switch, so a run that measures the stretch two
   boards really share says so and a joint whose patch meets nothing says it places nothing (K13).

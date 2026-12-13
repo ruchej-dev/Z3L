@@ -1,9 +1,10 @@
 # Fasteners
 
-Status: **the record landed (K13): the connection is a project record with its seven commands, its
-derived lines and bores, two findings and a table in the order package. What is still missing is the
-authoring surface — a gesture that makes a joint from two picked surfaces, a picker for the second
-panel and a way to select a joint — and the per-detail choices, which wait for the catalogue.** Where this
+Status: **the record landed (K13) and the authoring surface with it (U159): a fastener line on a
+board's end names the board it stands against and becomes the joint, the joint's own rule and its
+contact patch are picked on the card, and a joint is selected by its own id. What is still missing is
+a gesture that authors a joint from two surfaces picked in the viewport, and the per-detail choices,
+which wait for the catalogue.** Where this
 file says *measured*, the tree or a run showed it; where it says *proposed*, only the conversation
 did. The class row `50.13` and the domain checks are in the tree (`docs/domain/classes.md` §5.1,
 §7.5); everything built on the connection waits for its own entry.
@@ -196,10 +197,16 @@ should take.
   patch as the stretch a run covers (`Project::connection_interval`, K3's «пятно контакта»), the
   `joints` table of the order package, and the findings `connection_lost`, `connection_stack` and
   `connection_patch`.
-- **Still owed:** the card's authoring surface — a gesture that authors a joint from two picked
-  surfaces, a picker for the second panel, a rule picker and a way to select a joint; the plug from
-  exposure (`Code::ConnectionPlug`); `fasten_fit` over a joint; and the per-detail choices, which need
-  the catalogue to carry a type's details.
+- **Landed with U159 (the surface):** the card's fastener row names the board it stands against and
+  the line becomes the joint in one `connection.join` (the line removed in the same revision), the
+  boards offered are the ones the end really meets (`Project::standing_against`), the joint's row
+  picks the rule it is laid by and the contact patch, and the derivation, the card's count and the
+  order package read that rule (`Catalogue::fastener_positions_by`). A joint is selected by its own
+  id: the selection keeps it beside the nodes, a click on the fasteners it places names it, and the
+  card shows the host board's card with the joint named (ADR 0295).
+- **Still owed:** a gesture that authors a joint from two surfaces picked in the viewport; the plug
+  from exposure (`Code::ConnectionPlug`); `fasten_fit` over a joint; and the per-detail choices, which
+  need the catalogue to carry a type's details.
 - **Later:** the free line; plugs as their own covering record, chosen by colour; a workshop's rule
   overrides beyond the standard owner.
 

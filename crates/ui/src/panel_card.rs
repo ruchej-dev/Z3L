@@ -58,10 +58,11 @@ pub(crate) struct PanelCard {
     machining: MachiningSection,
     /// The treatment card one corner's button opened, or `None`.
     corner_window: Option<CornerWindow>,
-    /// The joint a person last named in the fastener section, so its own row answers the card.
+    /// The joint a person named, so its own row answers the card.
     ///
-    /// A joint is a record of the document and not a node, so the selection cannot name it: the card
-    /// keeps the joint its board carries, and a click on a row sets it (U159).
+    /// A joint is a record of the document and not a node, so the selection names it beside the node
+    /// list: the editor mirrors that one answer here before every draw, and a click on a row asks the
+    /// editor to make the same pick (U159).
     joint: Option<Id>,
     /// The rectangle the inspector panel covers this frame, so a card opens beside it instead of on
     /// it. `None` until `show` is handed one, which is how a test that draws one section directly
@@ -374,6 +375,11 @@ pub(crate) enum PanelAction {
         /// The machining record whose ring is edited.
         machining: MachiningId,
     },
+    /// Name the joint a person clicked in the fastener section.
+    ///
+    /// A joint is not a node, so the card cannot set the selection itself: it reports the record the
+    /// click named and the editor puts it where a viewport click puts one (U159).
+    SelectJoint(Id),
 }
 
 /// Draws the shared *Edit contour* entry state and returns whether the button was pressed.
@@ -480,6 +486,7 @@ impl PanelCard {
         let mut actions = Vec::new();
         let mut machining_actions: Vec<MachiningAction> = Vec::new();
         let mut joint_actions: Vec<crate::joints::JointAction> = Vec::new();
+        let mut named_joint: Option<Id> = None;
         let mut errors = Vec::new();
         let mut contour_request = PanelAction::None;
         let panel_entry = ContourEntry::of(contour_target, ContourTarget::Panel(panel_id), single_selection);
@@ -591,6 +598,7 @@ impl PanelCard {
             if !joints.is_empty() {
                 if let Some(named) = crate::joints::show(ui, lang, &joints, self.joint, &mut joint_actions) {
                     self.joint = Some(named);
+                    named_joint = Some(named);
                 }
                 ui.add_space(4.0);
             }
@@ -658,7 +666,21 @@ impl PanelCard {
             }
             ui.ctx().request_repaint();
         }
+        // The row a person clicked is a pick, not an edit: it goes back to the editor, which keeps the
+        // one selection the viewport and the card share (U159).
+        if let Some(joint) = named_joint {
+            return PanelAction::SelectJoint(joint);
+        }
         contour_request
+    }
+
+    /// Mirrors the joint the selection names, so the row it belongs to answers the card.
+    ///
+    /// The editor hands the selection's answer here before every draw: one place decides which joint
+    /// is named — a click in the viewport, a click on a row or the undo that took the joint away — and
+    /// the card only reads it (U159).
+    pub(crate) fn named(&mut self, joint: Option<Id>) {
+        self.joint = joint;
     }
 
     /// Draws the outline section and reports a contour-edit request.

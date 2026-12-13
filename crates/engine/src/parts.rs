@@ -131,19 +131,26 @@ pub enum InstanceState {
 
 /// One copy of a record's model, placed by a fastener row on a panel.
 ///
-/// A fastener is not a node, so the copy has no id of its own: it belongs to the panel whose row
-/// placed it, and the scene draws its bodies under that panel's id (U134).
+/// A fastener is not a node, so the copy has no id of its own: it belongs to the object whose row
+/// placed it — the panel a person authored the line on, or the joint the line became — and the scene
+/// draws its bodies under that id (U134, U159).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FasteningPart {
     host: Id,
     item: ItemId,
     world: Placement,
+    source: Id,
 }
 
 impl FasteningPart {
     /// The panel whose row placed the copy.
     pub const fn host(self) -> Id {
         self.host
+    }
+
+    /// The object the copy is picked as: the panel for an authored line, the joint for a run.
+    pub const fn source(self) -> Id {
+        self.source
     }
 
     /// The catalogue record the copy is a model of.
@@ -710,7 +717,7 @@ impl Walk<'_> {
             let Ok(model) = Placement::compose(placed, inverse) else {
                 continue;
             };
-            self.resolve.fastening_parts.push(FasteningPart { host: panel.id(), item: fastener, world: model });
+            self.resolve.fastening_parts.push(FasteningPart { host: panel.id(), item: fastener, world: model, source });
         }
     }
 
@@ -1008,6 +1015,10 @@ mod tests {
         assert!(!lines.is_empty(), "the joint places a run of fasteners");
         assert!(lines.iter().all(|line| line.id() == joint), "every line names the joint it came from");
         assert_eq!(resolved.fastening_parts().len(), lines.len(), "one model copy per fastener");
+        assert!(
+            resolved.fastening_parts().iter().all(|part| part.source() == joint),
+            "a click on the fastener names the joint, so the card edits the one a person meant (U159)"
+        );
 
         let host_geometry =
             project.panel(Id::new(2).expect("id")).expect("the shelf").geometry_with_fallbacks().expect("geometry");
@@ -1029,6 +1040,39 @@ mod tests {
         let first = lines[0].origin();
         let moved_first = after.fastening()[0].origin();
         assert!((moved_first.x - first.x - 100.0).abs() < 1.0e-9, "the line followed the shelf it stands on");
+    }
+
+    #[test]
+    fn a_copy_of_a_records_model_is_picked_as_the_object_that_placed_it() {
+        // U159: the copy of a fastener's model is what a click on the fastener reaches, so it names
+        // the record a person means — the board for a line they authored, the joint for a run.
+        let size = model::PanelNominalSize::new(millimetres(720), millimetres(560)).expect("a size");
+        let host =
+            model::Panel::new(Id::new(2).expect("id"), "Shelf", size, None, millimetres(18), Placement::IDENTITY)
+                .expect("a shelf");
+        let root = Container::new(Id::new(1).expect("id"), "Root", Placement::IDENTITY, vec![host.into()]);
+        let mut project = Project::new(root).expect("a project");
+
+        let main = Bore::new(millimetres(5), BoreDepth::Blind(millimetres(30))).expect("a main bore");
+        let part = part_with_line(Placement::IDENTITY, None, Some(main));
+        let fastener = ItemId::new(1, 302).expect("a record");
+        let catalogue = fastener_catalogue(fastener);
+        let source = MapSource::default().with(fastener, PartRead::Document { document: Box::new(part), hash: hash() });
+        project
+            .add_machining(
+                Id::new(2).expect("id"),
+                model::MachiningAnchor::Edge { edge: EdgeRef::Rect { edge: model::RectEdge::Bottom.id() } },
+                model::MachiningParams::Fasten(model::Fastening::new(fastener, FastenSpan::Whole)),
+            )
+            .expect("a fastener line");
+
+        let mut cache = PartCache::new();
+        let resolved = resolve(&project, &catalogue, &source, &mut cache);
+        assert!(!resolved.fastening_parts().is_empty(), "the line places a model");
+        assert!(
+            resolved.fastening_parts().iter().all(|part| part.source() == Id::new(2).expect("id")),
+            "an authored line's copy is picked as the board it is drilled into"
+        );
     }
 
     #[test]

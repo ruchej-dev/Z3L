@@ -1005,13 +1005,14 @@ impl<'a> Evaluation<'a> {
         bounds
     }
 
-    /// Draws the models a panel's fastener rows place, under the panel's own id (U134).
+    /// Draws the models a panel's fastener rows place, under the object that placed them (U134).
     ///
     /// A fastener is not a node: the row's rule places one copy of the record's model at each
-    /// position, and the copy belongs to the panel whose row it is — every drawable carries the
-    /// panel's id, so a click selects the board the fastener sits in, as a click on its bore does.
-    /// The body is drawn like any bought part: the material hides what lies inside it and shows the
-    /// head that stands proud of the end.
+    /// position, and the copy belongs to the object whose row it is — the panel a person authored the
+    /// line on, or the joint the line became. Every drawable carries that object's id, so a click on
+    /// the fastener names the line a person means: a board when the line is a board's, a joint when
+    /// the line is derived from one (U159). The body is drawn like any bought part: the material hides
+    /// what lies inside it and shows the head that stands proud of the end.
     fn collect_fastening(&mut self) -> Bounds {
         let mut bounds = Bounds::empty();
         let parts = self.resolve.fastening_parts().to_vec();
@@ -1024,7 +1025,7 @@ impl<'a> Evaluation<'a> {
             };
             let owner = CacheOwner::Part(part.item());
             let children = document.root().children();
-            bounds.include_bounds(self.collect_part(&document, owner, part.host(), children, part.world(), 1));
+            bounds.include_bounds(self.collect_part(&document, owner, part.source(), children, part.world(), 1));
         }
         bounds
     }

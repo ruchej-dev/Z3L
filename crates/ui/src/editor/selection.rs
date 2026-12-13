@@ -207,6 +207,12 @@ impl Editor {
     /// no node for the modifier to act on.
     pub fn select_viewport_hit(&mut self, project: &Project, open_product: Option<Id>, hit: Option<Id>, pick: Pick) {
         self.initialized = true;
+        // A joint is a record and not a node: a click on the fasteners it places names the joint
+        // itself, so the card edits the one a person meant instead of the board they sit in (U159).
+        if let Some(joint) = hit.filter(|hit| project.connection(*hit).is_some()) {
+            self.selection.pick_joint(joint);
+            return;
+        }
         match hit.and_then(|hit| resolve_viewport_pick(project, &self.open, open_product, hit)) {
             Some(node) => self.selection.pick(node, pick),
             None if pick == Pick::Replace => self.selection.clear(),
@@ -292,6 +298,15 @@ impl Editor {
     pub fn pick_node(&mut self, node: Id, pick: Pick) {
         self.initialized = true;
         self.selection.pick(node, pick);
+    }
+
+    /// Selects one joint the card's own row named, which is the same pick a viewport click makes.
+    ///
+    /// The row and the line are two doors to one selection: the card that lists the joints and the
+    /// fasteners the viewport draws both name a record that is not a node, so both end here (U159).
+    pub fn pick_joint(&mut self, joint: Id) {
+        self.initialized = true;
+        self.selection.pick_joint(joint);
     }
 
     /// The subject a context menu opened at a viewport hit is about.
