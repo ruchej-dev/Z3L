@@ -261,7 +261,7 @@ but must not interpret.
 | `4001`, `4004`, `10001` | containers: `Objs`, no geometry of their own | 80 |
 | `4002` | a panel: `Contour`, `Thick`, `Mat`, `TexDir`, `TexAngle`, `Butts`, `Cuts` | 252 |
 | `4003` | a block: named by a third-party reader (as `4005` is a semi-finished part), never met in the samples | 0 |
-| `4005` | a semi-finished part: named by the same reader, never met in the samples | 0 |
+| `4005` | a semi-finished part: a container like `1005` — measured on the four downloaded sets, 552 roots, every one carrying `Objs` whose children are instances (644), extrusions (517), blocks (421) and containers (9), which is how a lifting mechanism ships as one library item | 0 in the 57 samples; 552 in the sets |
 | `4006` | a cutout: `GrooveParams` with a `Contour` and a `Trajectory`, `Mat` | 0 in the library samples; seen in H2's fragment |
 | `6000` | a marker with a placement and nothing else; unproven | 13 |
 | `8001` | a line: `Pos1`, `Pos2` | 18 |

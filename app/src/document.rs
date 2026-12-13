@@ -8609,6 +8609,39 @@ mod import_tests {
     }
 
     #[test]
+    fn a_basis_hardware_document_of_two_models_lands_as_one_group() {
+        // The owner's ruling of 2026-12-14: a library file that holds several models arrives as one
+        // group in the tree, so an import does not leave a row of orphan siblings at the root. The
+        // fixture is `testkit::basis::hardware_pair`, two profiles and the article `Держатель`.
+        let mut document = document();
+        let before = document.session.project().root().children().len();
+        document
+            .start_import_bytes(std::path::Path::new("Держатель.f3d"), testkit::basis::hardware_pair())
+            .expect("the hardware document starts");
+        while document.import_running() {
+            document.import_step().expect("a batch of the document");
+        }
+        let project = document.session.project();
+        let children = project.root().children();
+        assert_eq!(children.len(), before + 1, "the file is one node in the tree");
+        let group = children.last().expect("the group is the last node");
+        assert_eq!(group.name(), "Держатель", "the group is named after the document's own article");
+        let models = group.children().expect("the group holds the models");
+        assert_eq!(models.len(), 2, "one node per model the file holds");
+        assert_eq!(models[0].name(), "Плечо");
+        assert_eq!(models[1].name(), "Чашка");
+        for model in models {
+            let node = model.as_object().expect("a model is an object");
+            assert!(node.geometry().as_constructive().is_some(), "each model is the body the file states");
+        }
+
+        // One undo entry takes the group and both models back out.
+        assert!(document.session.can_undo(), "the import is one step");
+        document.session.undo().expect("undo the import");
+        assert_eq!(document.session.project().root().children().len(), before);
+    }
+
+    #[test]
     fn a_basis_hardware_body_lands_as_one_solid_with_the_step_the_file_froze() {
         // A `.f3d` states its fitting as a constructive tree — an extrusion per profile and a boolean
         // step per operation — and the import makes one body of it: the profile, its holes, and the

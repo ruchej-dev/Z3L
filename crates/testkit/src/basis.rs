@@ -188,6 +188,18 @@ pub fn hardware() -> Vec<u8> {
     file
 }
 
+/// A whole hardware document holding **two** models and no boolean step.
+///
+/// The downloaded sets state this shape in 4 890 of their 6 810 documents — a hinge beside the cups
+/// it ships with — and I7's ruling of 2026-12-14 is one group in the tree for the file, one node per
+/// model.
+pub fn hardware_pair() -> Vec<u8> {
+    let mut file = MAGIC.to_vec();
+    file.extend_from_slice(&raw(&hardware_header()));
+    file.extend_from_slice(&raw(&hardware_pair_document()));
+    file
+}
+
 /// The header block of a hardware document: its article and its own file type (`2`).
 fn hardware_header() -> Vec<u8> {
     let article = object(4, &[text(5, "Держатель"), int(6, 2)]);
@@ -235,6 +247,40 @@ fn hardware_document() -> Vec<u8> {
                 object(at("Camera"), &[]),
             ],
         )],
+    )
+}
+
+/// The document block of a hardware document whose model holds two profiles.
+fn hardware_pair_document() -> Vec<u8> {
+    let arm = profile("Плечо", [0.0, 0.0, 0.0], BODY_PROFILE);
+    let cup = profile("Чашка", [0.0, 40.0, 0.0], [20.0, 20.0]);
+    body(
+        NAMES,
+        &[object(
+            at("Document"),
+            &[
+                int(at("VersionMajor"), 25),
+                int(at("VersionMinor"), 17),
+                object(at("FurnList"), &[]),
+                object(at("Model"), &[arm, cup]),
+                object(at("ModelParams"), &[]),
+                object(at("Camera"), &[]),
+            ],
+        )],
+    )
+}
+
+/// One `2004` extrusion: a rectangle profile at `placed`, its thickness and its material.
+fn profile(name: &str, placed: [f64; 3], extent: [f64; 2]) -> Vec<u8> {
+    node(
+        2004,
+        name,
+        Some([placed[0], placed[1], placed[2], 0.0, 0.0, 0.0, 1.0]),
+        &[
+            blob(at("Contour"), &rectangle([0.0, 0.0], extent)),
+            real(at("Thickness"), BODY_THICKNESS),
+            text(at("Mat"), BODY_MATERIAL),
+        ],
     )
 }
 
