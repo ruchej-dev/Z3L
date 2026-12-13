@@ -696,6 +696,26 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Done
 
+- `[x]` **X155** one empty drawable no longer costs the whole frame
+  Why: The owner's report, 2026-12-13: after importing 81_1.k3 the viewport shows four objects
+   of a kitchen the saved scene holds whole, with a large contact shadow that has no body under
+   it. Observed: the saved scene evaluates 2 509 drawables with no failure, but two of them
+   (Part 203 and Part 209, two one-triangle bodies of the file) have a mesh with no triangles,
+   because object_mesh drops zero-area faces and answers an empty MeshData on purpose.
+   world_vertices refuses a frame that holds an empty drawable, so upload_scene fails and the
+   viewport keeps the last picture it drew; the empty body still contributed its bounds, which
+   is the shadow under nothing.
+  Shape: A frame never holds a drawable that draws nothing: SceneFrame::push drops an empty
+   mesh, and the two collectors do not add a body's bounds to the shadow and framing when the
+   body is empty, so no shadow is cast for it either. The renderer keeps refusing an empty
+   drawable, because that refusal is what proved the frame was wrong.
+  Done: A scene test proves push drops an empty drawable and keeps a real one; a scene_build
+   test evaluates a project holding a one-triangle degenerate object and proves the frame has
+   no empty drawable, no shadow bounds for it and no failure; the owner's saved 81_1.z3l
+   evaluates into a frame the renderer accepts, and an offscreen shot of it draws the kitchen;
+   cargo xtask ci is green.
+  `files: crates/scene/src/lib.rs,app/src/scene_build.rs,app/src/ui_shots.rs` — `ddee79a`
+
 - `[x]` **T21** every panel admits a cutout, and the registry says so
   Why: The owner's ruling, 2026-12-13, while checking the K3 import: «вырезы допускают все
    панели». Today only the worktop and the wall-panel rows of the sheet and linear boards carry
