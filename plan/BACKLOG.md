@@ -696,6 +696,24 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Done
 
+- `[x]` **T21** every panel admits a cutout, and the registry says so
+  Why: The owner's ruling, 2026-12-13, while checking the K3 import: «вырезы допускают все
+   панели». Today only the worktop and the wall-panel rows of the sheet and linear boards carry
+   Operation::Cutout: a vertical, horizontal, back, drawer-box, glass-shelf, tamburat, bent,
+   plinth, cornice and filler row refuse one, so the inspector hides the cutout row and the
+   import of 81_1.k3 dropped three through holes whose classes were a shelf and two overlay
+   walls (X154).
+  Shape: Every class row whose object is a board gains Operation::Cutout, in the registry table
+   and in docs/domain/classes.md's ops column, which is written from it. The edge profile and
+   the hanging rail keep their own sets: a trim strip and a rod are not boards, and a rail is
+   drilled, which its Holes operation already says.
+  Done: A table test walks the registry and proves every board row admits a cutout and the two
+   non-board rows do not; a plinth, a shelf and a back panel take a cutout through
+   panel.machining.add and a hanging rail still refuses one; 81_1.k3 imports with 74 refused
+   operations instead of 77, because the three through holes land as cutouts;
+   docs/domain/classes.md matches the registry; cargo xtask ci is green.
+  `files: crates/model/src/class.rs,docs/domain/classes.md,crates/engine/src/session.rs` — `a193989`
+
 - `[x]` **X154** an import no longer dies on an operation a class refuses, and the bar counts what it dropped
   Why: The owner's report, 2026-12-13: importing 81_1.k3 stops with «panel.machining.add is not
    allowed for this object: the class admits no cutouts» and the objects the import had already
