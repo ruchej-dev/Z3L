@@ -655,20 +655,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    the card is chrome; the section no longer draws an add menu with one item; the shot is
    looked at in both themes; cargo xtask ci is green.
   `files: crates/ui/src,crates/ui/src/machining/fasten.rs,crates/ui/src/machining/mod.rs,crates/ui/src/panel_card.rs,app/src/main.rs,xtask/src/ui_rules.rs,crates/text/src/messages.rs`
-- `[ ]` **U159** a joint is authored from the card's end row and can be selected
-  Why: K13 landed the joint as a record: its commands, its derived lines, the contact-patch
-   rule and a card that lists the joints naming a panel. What a person cannot do is author one:
-   connection.create, connection.joints.set and connection.rule.set are Place::Api, so a joint
-   exists only for the command line and the assistant, and a joint cannot be selected at all
-   because a selection names nodes.
-  Shape: The card's «Крепёж» row of an end gains a second-panel picker and a rule picker; a
-   gesture authors a joint from the end a person picked and the board it stands against; a
-   click on a joint's line in the viewport selects the joint, so the card edits the one a
-   person means.
-  Done: A test drives the card from a session: a fastener row on an end gains a second panel
-   and becomes a joint with one undo entry, the patch switch and the rule picker write their
-   own fields, and the joint's row is selectable by id. cargo xtask ci is green.
-  `files: crates/ui/src/joints.rs,crates/ui/src/panel_card.rs,crates/engine/src/connection_cmds.rs,crates/ui/src/inventory.rs`
 - `[ ]` **O42** a shop's hardware set becomes catalogue records joined by their article
   Why: The whole of the entry I7 as it was written, which the owner's ruling of 2026-12-14
    moved here: a shop brings its own library — a folder tree of models, an XML nomenclature
@@ -695,6 +681,21 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/catalog/src/import.rs,crates/catalog/src/catalogue.rs,crates/catalog/src/overlay.rs,crates/catalog/src/write.rs,docs/research/fr3d`
 
 ## Done
+
+- `[x]` **U159** a joint is authored from the card's end row and can be selected
+  Why: K13 landed the joint as a record: its commands, its derived lines, the contact-patch
+   rule and a card that lists the joints naming a panel. What a person cannot do is author one:
+   connection.create, connection.joints.set and connection.rule.set are Place::Api, so a joint
+   exists only for the command line and the assistant, and a joint cannot be selected at all
+   because a selection names nodes.
+  Shape: The card's «Крепёж» row of an end gains a second-panel picker and a rule picker; a
+   gesture authors a joint from the end a person picked and the board it stands against; a
+   click on a joint's line in the viewport selects the joint, so the card edits the one a
+   person means.
+  Done: A test drives the card from a session: a fastener row on an end gains a second panel
+   and becomes a joint with one undo entry, the patch switch and the rule picker write their
+   own fields, and the joint's row is selectable by id. cargo xtask ci is green.
+  `files: crates/ui/src/joints.rs,crates/ui/src/panel_card.rs,crates/engine/src/connection_cmds.rs,crates/ui/src/inventory.rs` — `5cd166f`
 
 - `[x]` **I7** a downloaded hardware set becomes catalogue records joined by article
   Why: A shop brings its own library — a folder tree of models, an XML nomenclature base and
