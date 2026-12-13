@@ -72,6 +72,12 @@ already says what happened; history before this file is `git log --oneline`.
   card; a cut this build cannot make is named under words that say what it is and counted, never
   guessed (I6).
 
+- A Basis library document that holds several models now arrives as one group named after the
+  document's own article, so a fitting brings its spare cups and its drills with it as one row in
+  the tree instead of a row of orphan siblings, and a Kinvaro lifting mechanism — whose single root
+  is a semi-finished part holding its brackets — is imported with its components instead of as an
+  empty file. 129 documents of the owner's 6 810 still plan nothing, each named in the log (I7).
+
 - A K3-Mebel 8.0 project now imports: its two-byte strings read as text, its geometry frames from the
   arrays each record states, and a wardrobe arrives as its product, its 35 boards with the element
   list's names, and the parts the file draws from parameters. The same reader takes a 7.4, a 7.6 and

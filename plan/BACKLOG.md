@@ -655,23 +655,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    the card is chrome; the section no longer draws an add menu with one item; the shot is
    looked at in both themes; cargo xtask ci is green.
   `files: crates/ui/src,crates/ui/src/machining/fasten.rs,crates/ui/src/machining/mod.rs,crates/ui/src/panel_card.rs,app/src/main.rs,xtask/src/ui_rules.rs,crates/text/src/messages.rs`
-- `[ ]` **I7** a downloaded hardware set becomes catalogue records joined by article
-  Why: A shop brings its own library: a folder tree of models, an XML nomenclature base and
-   sometimes a `.config` descriptor, measured in I1. The join between a record and a model is
-   the article inside the document (`Header.Article.Code`, a `Name` or `Mat` after `\r`), never
-   the file name, which carries the article in 98 of 6 811 files. `crates/catalog` already has
-   records, overlays and the package envelope; this is the import a workshop actually brings.
-  Shape: Read a folder and its XML base into records (article, name, `Group_Name` as the
-   catalogue path, unit, price, thickness, colour, `NoAvailable`), each `.fr3d` or `.f3d` as
-   the record's part document and its thumbnail as the picture, joined by the article; one
-   overlay per batch, one undo entry; a record without an article is reported; a `.config`
-   descriptor's numbers stay in the file's table until the hinge rule (O32) decides where they
-   live. No paid sample enters the tree: the test builds a small XML base and a small document
-   in memory.
-  Done: A synthetic set of two records and one document joins by article into one overlay; a
-   record with no article and a document with no matching record are each reported by name; the
-   import is one undo entry; `cargo xtask ci` is green.
-  `files: crates/catalog/src/import.rs,crates/catalog/src/catalogue.rs,crates/catalog/src/overlay.rs,docs/research/fr3d`
 - `[ ]` **U159** a joint is authored from the card's end row and can be selected
   Why: K13 landed the joint as a record: its commands, its derived lines, the contact-patch
    rule and a card that lists the joints naming a panel. What a person cannot do is author one:
@@ -686,8 +669,57 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    and becomes a joint with one undo entry, the patch switch and the rule picker write their
    own fields, and the joint's row is selectable by id. cargo xtask ci is green.
   `files: crates/ui/src/joints.rs,crates/ui/src/panel_card.rs,crates/engine/src/connection_cmds.rs,crates/ui/src/inventory.rs`
+- `[ ]` **O42** a shop's hardware set becomes catalogue records joined by their article
+  Why: The whole of the entry I7 as it was written, which the owner's ruling of 2026-12-14
+   moved here: a shop brings its own library — a folder tree of models, an XML nomenclature
+   base and sometimes a `.config` descriptor, measured in I1 — and the join between a record
+   and a model is the article inside the document (`Header.Article.Code`, a `Name` or `Mat`
+   after `\r`), never the file name, which carries the article in 98 of 6 811 files. Measured
+   for it: 3 927 rows in 7 bases, 2 096 of 2 098 document articles joined, two documents
+   matching no row, 1 762 base rows no document names, six spellings of a unit, a `Group_Name`
+   path of 0–5 segments, 34 rows with no article, and no row stating a currency.
+   `crates/catalog` has records, overlays and the package envelope, but no `create_package`, so
+   the package the import authors is part of the work.
+  Shape: Read a folder and its XML base into records (article, name, `Group_Name` as the
+   catalogue path, unit, price, thickness, colour, `NoAvailable`), each `.fr3d` or `.f3d` as
+   the record's part document and its thumbnail as the picture, joined by the article; one
+   overlay per batch, one undo entry; a record without an article is reported; a `.config`
+   descriptor's numbers stay in the file's table until the hinge rule (O32) decides where they
+   live. No paid sample enters the tree: the test builds a small XML base and a small document
+   in memory. What a record may point at — a part document that is not our scene file — and
+   where the picture lives (O25) are the two shapes the earlier session could not settle alone;
+   its options and their costs are in `plan/notes/I7.md`.
+  Done: A synthetic set of two records and one document joins by article into one overlay; a
+   record with no article and a document with no matching record are each reported by name; the
+   import is one undo entry; `cargo xtask ci` is green.
+  `files: crates/catalog/src/import.rs,crates/catalog/src/catalogue.rs,crates/catalog/src/overlay.rs,crates/catalog/src/write.rs,docs/research/fr3d`
 
 ## Done
+
+- `[x]` **I7** a downloaded hardware set becomes catalogue records joined by article
+  Why: A shop brings its own library — a folder tree of models, an XML nomenclature base and
+   sometimes a `.config` descriptor, measured in I1 — and the owner's ruling of 2026-12-14 kept
+   the import here and moved the catalogue elsewhere: I7 is reading those files as 3D models
+   and recognising what they hold, while making them catalogue records joined by the article is
+   O42. What the corpus states is why the reader had to change: 4 890 of the 6 810 documents
+   hold more than one model root — a hinge beside the two cups it ships with — and 680 planned
+   nothing at all, every one of them a Kinvaro L-80 lifting mechanism whose single root is a
+   `4005` semi-finished part holding its brackets as instances.
+  Shape: Two changes in the reader. A `4005` semi-finished part is a container of the
+   components it places, not a kind to skip. A library document that plans more than one root
+   model is wrapped in one group named after the document's own `Article.Name` (the words
+   before a `\r`), and the group is the file's node in the tree; a `Kind::Model` product scene
+   is not wrapped, because its roots are the product's own parts, and a document that plans a
+   single node gets no level above it. The probe `cargo run -p import --example sets --
+   local/basis/sets` is checked in with the task, because it is how the same numbers are
+   measured again.
+  Done: `scene.rs` proves the group of several models, the single model left bare, a product
+   scene keeping its parts at the root, and a `4005` part as a group of its components;
+   `app/src/document.rs` imports `testkit::basis::hardware_pair` end to end — two models as one
+   group named `Держатель`, and one undo taking it back out; the owner's 13 hardware documents
+   and 32 fragments leave no more than one sibling at the root, and the corpus goes from 680
+   documents that planned nothing to 129, each named in the report; `cargo xtask ci` is green.
+  `files: app/src/document.rs,crates/import/src/basis/scene.rs,crates/import/examples/sets.rs,crates/testkit/src/basis.rs,docs/domain/basis-file.md` — `5d9d7e5`
 
 - `[x]` **K13** the connection is the document's own record: the panels a joint joins, its details and the lines it derives
   Why: O35's domain fixes the shape and stops there (docs/domain/fasteners.md §5, §8): the

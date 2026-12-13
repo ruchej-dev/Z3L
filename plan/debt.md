@@ -817,3 +817,21 @@ module size, layer arrows and duplicated knowledge, `[plan]` the plan tool and i
   one side only (`КР 17`, `ДНО 17`, `СТ ЛВ 6`), while a trim cuts a whole end in or lets it out.
   Making such a board by hand is a contour edit or nothing, so the import keeps the ring as the
   outline and the card's four trims stay what they are (I6).
+
+- `[import]` A folder import is not a capability: the shell imports one file at a time, and a shop's
+  library is a folder tree of 6 810 documents — 4 016 `.fr3d`, 2 773 `.f3d` and 21 whose `FileType`
+  this reader does not name — so bringing a set in stays a gesture per file until a folder gesture
+  exists (I7).
+
+- `[import]` 4 017 instances of the owner's sets name a component with no mesh: the program draws
+  those from its own library, so the model is placed and empty in the scene, and the report counts
+  the instances rather than the files (I7).
+
+- `[import]` 18 906 drills belong to components no instance places, and 40 156 drill points of a
+  pattern and 5 405 slots of a pattern are counted and never made: both wait for the frame of the
+  instance that places the component to be a hole's basis, which the `[import]` entry above about a
+  `.f3d` component's 472 holes already asks for (I7).
+
+- `[import]` 78 documents of the owner's sets are 2-D marks only — a frame, circles, contour sets,
+  markers and annotations, which are the hinge overlay schemes: they plan no node, and the report's
+  counts are all this import can say about them (I7).
