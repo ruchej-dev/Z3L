@@ -48,23 +48,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
 
-- `[ ]` **O43** a new record's card changes its kind and keeps the old kind's fields, and our rows stay English
-  Why: Owner, 2026-12-13: choosing fastener on a new item leaves length, diameter and layout
-   rule as em dashes that cannot be typed, and a Russian window prints Length, Diameter and
-   Layout rule for our own starter rows. Two defects: the cards kind combo changes draft.kind
-   without rebuilding draft.values, so every property the new kind accepts is absent from the
-   draft and the row draws a dash; and the cards rows draw row.label() instead of
-   property_label, which the registry view already uses.
-  Shape: The kind change rebuilds the draft values from the new kinds accepts(), keeping the
-   value of a code both kinds carry; the card labels go through property_label; messages.rs
-   gains the starter slugs it lacks: depth, cut-multiple, kerf, diameter, layout-rule,
-   cutting-length, point-angle, and the kinds fastener, drill, blade, solid. A suppliers slug
-   still prints the label its package wrote.
-  Done: A headless test switches a new record from sheet material to fastener, types a length,
-   a diameter and a rule name, and saves; a Russian frame draws the words for Diameter and
-   layout rule and no English label of ours; cargo xtask ui-rules and cargo test -p ui are
-   green.
-  `files: crates/ui/src/catalogue.rs,crates/text/src/messages.rs`
 - `[ ]` **O26** the catalogue answers a query as an ordered list, and builds its index once per revision
   Why: The window walks the catalogue inside the frame: catalogue.rs::tree collects every
    record of every kind into a fresh Vec, lowercases every name for the filter and sorts the
@@ -695,6 +678,85 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/ui/src/editor/boolean.rs,app/src/status_bar.rs,crates/text/src/messages.rs`
 
 ## Done
+
+- `[x]` **O43** a new record's card changes its kind and keeps the old kind's fields, and our rows stay English
+  Why: Owner, 2026-12-13: choosing fastener on a new item leaves length, diameter and layout
+   rule as em dashes that cannot be typed, and a Russian window prints Length, Diameter and
+   Layout rule for our own starter rows. Two defects: the cards kind combo changes draft.kind
+   without rebuilding draft.values, so every property the new kind accepts is absent from the
+   draft and the row draws a dash; and the cards rows draw row.label() instead of
+   property_label, which the registry view already uses.
+  Shape: The kind change rebuilds the draft values from the new kinds accepts(), keeping the
+   value of a code both kinds carry; the card labels go through property_label; messages.rs
+   gains the starter slugs it lacks: depth, cut-multiple, kerf, diameter, layout-rule,
+   cutting-length, point-angle, and the kinds fastener, drill, blade, solid. A suppliers slug
+   still prints the label its package wrote.
+  Done: A headless test switches a new record from sheet material to fastener, types a length,
+   a diameter and a rule name, and saves; a Russian frame draws the words for Diameter and
+   layout rule and no English label of ours; cargo xtask ui-rules and cargo test -p ui are
+   green.
+  `files: crates/ui/src/catalogue.rs,crates/text/src/messages.rs` — `92275a1`
+
+- `[x]` **X155** one empty drawable no longer costs the whole frame
+  Why: The owner's report, 2026-12-13: after importing 81_1.k3 the viewport shows four objects
+   of a kitchen the saved scene holds whole, with a large contact shadow that has no body under
+   it. Observed: the saved scene evaluates 2 509 drawables with no failure, but two of them
+   (Part 203 and Part 209, two one-triangle bodies of the file) have a mesh with no triangles,
+   because object_mesh drops zero-area faces and answers an empty MeshData on purpose.
+   world_vertices refuses a frame that holds an empty drawable, so upload_scene fails and the
+   viewport keeps the last picture it drew; the empty body still contributed its bounds, which
+   is the shadow under nothing.
+  Shape: A frame never holds a drawable that draws nothing: SceneFrame::push drops an empty
+   mesh, and the two collectors do not add a body's bounds to the shadow and framing when the
+   body is empty, so no shadow is cast for it either. The renderer keeps refusing an empty
+   drawable, because that refusal is what proved the frame was wrong.
+  Done: A scene test proves push drops an empty drawable and keeps a real one; a scene_build
+   test evaluates a project holding a one-triangle degenerate object and proves the frame has
+   no empty drawable, no shadow bounds for it and no failure; the owner's saved 81_1.z3l
+   evaluates into a frame the renderer accepts, and an offscreen shot of it draws the kitchen;
+   cargo xtask ci is green.
+  `files: crates/scene/src/lib.rs,app/src/scene_build.rs,app/src/ui_shots.rs` — `ddee79a`
+
+- `[x]` **T21** every panel admits a cutout, and the registry says so
+  Why: The owner's ruling, 2026-12-13, while checking the K3 import: «вырезы допускают все
+   панели». Today only the worktop and the wall-panel rows of the sheet and linear boards carry
+   Operation::Cutout: a vertical, horizontal, back, drawer-box, glass-shelf, tamburat, bent,
+   plinth, cornice and filler row refuse one, so the inspector hides the cutout row and the
+   import of 81_1.k3 dropped three through holes whose classes were a shelf and two overlay
+   walls (X154).
+  Shape: Every class row whose object is a board gains Operation::Cutout, in the registry table
+   and in docs/domain/classes.md's ops column, which is written from it. The edge profile and
+   the hanging rail keep their own sets: a trim strip and a rod are not boards, and a rail is
+   drilled, which its Holes operation already says.
+  Done: A table test walks the registry and proves every board row admits a cutout and the two
+   non-board rows do not; a plinth, a shelf and a back panel take a cutout through
+   panel.machining.add and a hanging rail still refuses one; 81_1.k3 imports with 74 refused
+   operations instead of 77, because the three through holes land as cutouts;
+   docs/domain/classes.md matches the registry; cargo xtask ci is green.
+  `files: crates/model/src/class.rs,docs/domain/classes.md,crates/engine/src/session.rs` — `a193989`
+
+- `[x]` **X154** an import no longer dies on an operation a class refuses, and the bar counts what it dropped
+  Why: The owner's report, 2026-12-13: importing 81_1.k3 stops with «panel.machining.add is not
+   allowed for this object: the class admits no cutouts» and the objects the import had already
+   made disappear from the scene. Observed: the hole loop in Document::create_panel dispatches
+   panel.machining.add without asking the command first, while bands and machining go through
+   dispatch_imported, which asks. A refusal ends the import's one planned edit (K18), so a
+   kitchen that was already drawn is taken back out. Measured on the file: three boards state
+   one through hole each — «Цоколь» 342 x 410 mm at (931, 89) and two «Полотно фасада» 596 x
+   177 mm — and their classes, 101100 horizontal panel and 101200 back panel, admit Contour and
+   EdgeBand and no Cutout.
+  Shape: Route every operation of the import through the one guarded door: the hole loop and
+   the K11 band loop ask the command's own enabled before the write, the board keeps its whole
+   surface, the file still lands, and a count of what the document refused joins the reader's
+   own count in the bar's not-carried sentence. The class table itself is not touched: whether
+   a back panel or a shelf admits a cutout is the owner's domain question and goes to
+   plan/questions.md.
+  Done: The hole loop and the band loop ask the command first, a board of a class that admits
+   no cutout lands whole with the import finishing, and the bar's sentence counts the operation
+   it did not carry; a regression test builds a planned back-panel board with one hole and
+   proves the panel lands, keeps no machining and the dropped count is 1; 81_1.k3 imports its 7
+   931 nodes with three operations dropped; cargo xtask ci is green.
+  `files: app/src/document.rs,crates/engine/src/panel_cmds/machining.rs,plan/questions.md` — `51ceb8a`
 
 - `[x]` **U133** every armed tool says in the status bar what to do next, and what the keys do
   Why: The owner's request, 2026-12-08: «Не хватает подсказок, что надо делать, когда ты выбрал

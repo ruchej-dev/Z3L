@@ -43,6 +43,11 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Changed
 
+- Every panel takes a cutout: the inspector offers one on a shelf, a back panel, a plinth, a cornice and
+  every other board, and a project imported from K3 keeps the holes its boards state instead of
+  counting them as not carried. A trim profile and a hanging rail are not boards and keep their own
+  operations (T21, the owner's ruling of 2026-12-13).
+
 - Every tool that waits for a click says in the status bar what that click does and which keys it
   takes: the drill names its mouth, its axis and the face a click has already named (with `Ctrl` for
   a free axis, `Shift` to lock it, `R` and the arrows on a live phantom), a finished frame or box asks
@@ -457,6 +462,20 @@ already says what happened; history before this file is `git log --oneline`.
   record's numbers stay (O2, ADR 0259).
 
 ### Fixed
+
+- A new record's card draws the rows its kind accepts the moment another kind is chosen, instead of
+  a row of em dashes nothing can be typed into, and the card's labels are the registry's in both
+  languages (O43).
+
+- A scene that holds a body with no surface — a part whose every face has zero area, which a project
+  imported from K3 can carry — no longer leaves the viewport on the last picture it drew, with a
+  shadow under nothing: such a body draws nothing and casts nothing, and the rest of the scene is
+  drawn as it is (X155).
+
+- Importing a K3-Mebelshchik project no longer ends on an operation a board's class refuses: a hole
+  that a shelf or a back panel may not carry leaves the board whole, the rest of the file still lands,
+  and the bar's *not carried* number counts what the import dropped instead of taking the whole scene
+  back (X154).
 
 - The inspector's material section holds a record with a long name: the board's name stood a second
   time under the picker that already showed it, and that row grew the column by 90 pt, so

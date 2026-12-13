@@ -638,6 +638,15 @@ each one. A board never becomes sixteen triangles of nothing: its bands are writ
 `panel.edge_banding.set`, with their thickness outside the panel's own size because the panel is the
 blank the file draws and the part's finished size is the blank plus its bands.
 
+**An operation the class refuses is dropped, counted and named — never the file.** A ring on both
+caps is a hole through the board and `panel.machining.add` writes it as a cutout; a slot in an end,
+a channel in a face and an end mitre are the board's own machining. Every one of them is asked
+whether the command will take it before it is written, so a class that admits no cutout — a shelf,
+a back panel, a bulkhead — leaves the board whole and the import finishes: the refusal is counted in
+the bar's *not carried* number and named in the log, and no other board loses its operations (X154).
+The class is the file's own and the reader never touches it; whether a shelf or a back panel should
+admit a cutout is a question for the registry, not for the reader (`plan/questions.md`).
+
 A hinge, a handle or a rail beside a board stays a body in the group the file put it in: the board's
 own unit is not a container in the document, so whatever K3 nested under the board is created in the
 container the board stands in, after it.

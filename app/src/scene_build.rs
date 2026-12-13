@@ -1142,6 +1142,12 @@ impl<'a> Evaluation<'a> {
         let mapping = panel.decor();
         let mut bounds = Bounds::empty();
         if let Some(body) = evaluated.body() {
+            // A board whose every face is degenerate is no surface at all: it draws nothing, and it
+            // casts no shadow either, because the bounds are only included for a body that draws
+            // (X155).
+            if body.is_empty() {
+                return Ok(bounds);
+            }
             include_body(&mut bounds, evaluated.body_bounds(), transform);
             let drawable = Drawable::with_box(pick, Arc::clone(body), transform, color, evaluated.body_bounds())
                 .with_surface(surface);
@@ -1149,6 +1155,9 @@ impl<'a> Evaluation<'a> {
             self.frame.push(with_cached_edges(drawable, evaluated.body_edges(), evaluated.body_all_edges()));
         }
         for (index, mesh) in evaluated.bands().iter().enumerate() {
+            if mesh.is_empty() {
+                continue;
+            }
             let band_bounds = evaluated.band_bounds().get(index).copied().flatten();
             include_body(&mut bounds, band_bounds, transform);
             let drawable =
@@ -1215,6 +1224,12 @@ impl<'a> Evaluation<'a> {
             return Ok(bounds);
         }
         if let Some(mesh) = evaluated.body() {
+            // An object whose surface has no triangle draws nothing and casts nothing: the reader's
+            // own mesh already dropped its zero-area faces, and a frame never carries an empty
+            // drawable (X155).
+            if mesh.is_empty() {
+                return Ok(bounds);
+            }
             include_body(&mut bounds, evaluated.body_bounds(), transform);
             let paint = self.materials.paint_of(object.render_material());
             let color = paint.map_or(OBJECT_COLOR, |paint| paint.color);
@@ -2002,6 +2017,41 @@ mod tests {
 
         let floor = evaluated.bounds.min().expect("bounds");
         assert!(floor.z.abs() < 1.0e-9, "the demo scene stands on the floor");
+    }
+
+    #[test]
+    fn a_body_whose_faces_have_no_area_draws_nothing_and_casts_nothing() {
+        // X155, the owner's report of 2026-12-13: a K3 kitchen held two one-triangle bodies whose
+        // faces dropped as zero-area, `object_mesh` answered an empty mesh for them on purpose, and the
+        // frame still carried a drawable for each: the renderer refused the whole frame and the
+        // viewport kept the picture it had. A frame carries no empty drawable, and a body that draws
+        // nothing adds no bounds, so it casts no shadow either.
+        let corner = |x: i64| Length::from_millimetres(x).expect("a length");
+        let flat = model::Mesh::new(
+            vec![
+                [corner(0), corner(0), corner(0)],
+                [corner(100), corner(0), corner(0)],
+                [corner(200), corner(0), corner(0)],
+            ],
+            vec![vec![0, 1, 2]],
+        )
+        .expect("one degenerate triangle");
+        let root = Container::new(id(1).expect("id"), "Scene", Placement::IDENTITY, Vec::new());
+        let mut project = Project::new(root).expect("a project");
+        let root = project.root().id();
+        let object = project
+            .add_object(root, "Sliver", Placement::IDENTITY, Geometry::Mesh(model::MeshAsset::new(flat)))
+            .expect("the object lands");
+        let session = Session::with_directory(project, default_catalog().expect("the catalogue"));
+        let mut kernel = TruckKernel::new();
+        let mut cache = EvaluationCache::new();
+        let evaluated =
+            evaluate(&mut cache, &mut kernel, &session, &ViewFlags::default(), None).expect("the scene evaluates");
+        assert!(evaluated.frame.drawables().is_empty(), "the sliver draws nothing");
+        assert!(evaluated.frame.polylines().is_empty(), "and it is no chain");
+        assert!(evaluated.failures.is_empty(), "a body with no surface is no failure either");
+        assert!(evaluated.bounds.center().is_none(), "it adds no bounds, so it casts no shadow");
+        assert!(session.project().object(object).is_some(), "the node stays in the document");
     }
 
     #[test]

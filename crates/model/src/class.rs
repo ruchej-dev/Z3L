@@ -1007,7 +1007,7 @@ const REGISTRY: &[ClassRow] = &[
             Measure::Area,
             Nesting::Member,
             Extent::Free,
-            &[Operation::Contour, Operation::EdgeBand],
+            &[Operation::Contour, Operation::EdgeBand, Operation::Cutout],
             None,
             None,
             Some(Fill::HeightAndDepth),
@@ -1025,7 +1025,7 @@ const REGISTRY: &[ClassRow] = &[
             Measure::Area,
             Nesting::Member,
             Extent::Free,
-            &[Operation::Contour, Operation::EdgeBand],
+            &[Operation::Contour, Operation::EdgeBand, Operation::Cutout],
             None,
             None,
             Some(Fill::WidthAndDepth),
@@ -1043,7 +1043,7 @@ const REGISTRY: &[ClassRow] = &[
             Measure::Area,
             Nesting::Member,
             Extent::Free,
-            &[Operation::Contour],
+            &[Operation::Contour, Operation::Cutout],
             None,
             None,
             Some(Fill::WidthAndHeight),
@@ -1061,7 +1061,7 @@ const REGISTRY: &[ClassRow] = &[
             Measure::Area,
             Nesting::Member,
             Extent::Free,
-            &[Operation::Contour, Operation::EdgeBand],
+            &[Operation::Contour, Operation::EdgeBand, Operation::Cutout],
             None,
             None,
             None,
@@ -1086,7 +1086,7 @@ const REGISTRY: &[ClassRow] = &[
             Measure::Area,
             Nesting::Never,
             Extent::Free,
-            &[Operation::Contour],
+            &[Operation::Contour, Operation::Cutout],
             None,
             None,
             Some(Fill::WidthAndDepth),
@@ -1103,7 +1103,7 @@ const REGISTRY: &[ClassRow] = &[
             Measure::Count,
             Nesting::Never,
             Extent::Free,
-            &[Operation::Contour, Operation::EdgeBand],
+            &[Operation::Contour, Operation::EdgeBand, Operation::Cutout],
             None,
             None,
             None,
@@ -1120,7 +1120,7 @@ const REGISTRY: &[ClassRow] = &[
             Measure::Count,
             Nesting::Never,
             Extent::Free,
-            &[Operation::Contour, Operation::EdgeBand],
+            &[Operation::Contour, Operation::EdgeBand, Operation::Cutout],
             None,
             None,
             None,
@@ -1317,7 +1317,7 @@ const REGISTRY: &[ClassRow] = &[
             Measure::Length,
             Nesting::Never,
             Extent::LengthOnly,
-            &[Operation::Contour],
+            &[Operation::Contour, Operation::Cutout],
             None,
             None,
             None,
@@ -1334,7 +1334,7 @@ const REGISTRY: &[ClassRow] = &[
             Measure::Length,
             Nesting::Never,
             Extent::LengthOnly,
-            &[Operation::Contour],
+            &[Operation::Contour, Operation::Cutout],
             None,
             None,
             None,
@@ -1405,7 +1405,7 @@ const REGISTRY: &[ClassRow] = &[
             Measure::Length,
             Nesting::Never,
             Extent::LengthOnly,
-            &[Operation::Contour],
+            &[Operation::Contour, Operation::Cutout],
             None,
             None,
             None,
@@ -2006,7 +2006,11 @@ mod tests {
         assert_eq!(traits.measure(), Measure::Area);
         assert_eq!(traits.nesting(), Nesting::Member);
         assert_eq!(traits.extent(), Extent::Free);
-        assert_eq!(traits.operations(), OperationSet::of(&[Operation::Contour, Operation::EdgeBand]));
+        assert_eq!(
+            traits.operations(),
+            OperationSet::of(&[Operation::Contour, Operation::EdgeBand, Operation::Cutout]),
+            "a shelf is a board and takes a cutout (T21)"
+        );
         assert_eq!(traits.opening(), None);
         assert_eq!(traits.fill(), Some(Fill::WidthAndDepth));
         assert!(shelf.is_hosted_in(class("10.01.01")));
@@ -2199,6 +2203,26 @@ mod tests {
             &[],
         );
         assert!(check_table(&[family, door, losing_an_operation]).is_err(), "a variant keeps its type's operations");
+    }
+
+    #[test]
+    fn every_board_admits_a_cutout_and_a_trim_or_a_rod_does_not() {
+        // T21, the owner's ruling of 2026-12-13: «вырезы допускают все панели». A board is what the
+        // shop cuts from a sheet or from linear stock; a trim profile and a hanging rail are not
+        // boards — a rail is drilled, which its own `H` operation already says — so the two keep their
+        // own sets and the rule is proved over every row rather than the rows that were edited.
+        let mut without = Vec::new();
+        for row in registry() {
+            let Some(traits) = row.traits() else { continue };
+            if traits.level() != Level::Part {
+                continue;
+            }
+            if traits.operations().contains(Operation::Cutout) {
+                continue;
+            }
+            without.push(row.slug());
+        }
+        assert_eq!(without, ["edge-profile", "hanging-rail"], "every other part is a board and takes a cutout");
     }
 
     #[test]

@@ -1053,7 +1053,16 @@ impl SceneFrame {
     }
 
     /// Adds a drawable to the frame.
+    /// Adds one drawable to the frame.
+    ///
+    /// A mesh with no triangle draws nothing and never enters a frame: the renderer refuses an empty
+    /// drawable, because a vertex buffer cannot be built from one, and one degenerate part in a scene
+    /// must not cost the picture of the rest. `crates/mesh` answers such a mesh on purpose — every
+    /// face of a body dropped as zero-area — so this is the seam where the two agree (X155).
     pub fn push(&mut self, drawable: Drawable) {
+        if drawable.mesh.is_empty() {
+            return;
+        }
         self.drawables.push(drawable);
     }
 
@@ -2079,6 +2088,15 @@ mod tests {
         let mut frame = SceneFrame::default();
         let mesh = Arc::new(MeshData::default());
         let id = Id::new(7).expect("id");
+        frame.push(Drawable::new(id, mesh, DMat4::IDENTITY, [1.0; 4]));
+        assert!(frame.drawables().is_empty(), "a mesh with no triangle draws nothing (X155)");
+
+        // One triangle is a drawable; the empty one above is the only refusal.
+        let mesh = Arc::new(MeshData {
+            positions: vec![[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+            normals: Vec::new(),
+            indices: vec![0, 1, 2],
+        });
         frame.push(Drawable::new(id, mesh, DMat4::IDENTITY, [1.0; 4]));
         assert_eq!(frame.drawables().len(), 1);
         assert_eq!(frame.drawables()[0].id, id);

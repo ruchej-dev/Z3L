@@ -2500,3 +2500,39 @@ fn pointer(at: egui::Pos2, pressed: bool) -> egui::Event {
         modifiers: egui::Modifiers::NONE,
     }
 }
+
+#[test]
+#[ignore = "needs a GPU adapter and Z3L_SCENE; writes target/ui-shots/kitchen.png"]
+fn a_saved_scene_is_drawn_offscreen() {
+    let render_state = match render_state() {
+        Ok(render_state) => render_state,
+        Err(reason) => {
+            println!("{reason}");
+            return;
+        }
+    };
+    let Ok(path) = std::env::var("Z3L_SCENE") else {
+        println!("Z3L_SCENE names no saved scene");
+        return;
+    };
+    let Ok(scene) = project::SceneFile::read(std::path::Path::new(&path)) else {
+        println!("{path} is no scene this build reads");
+        return;
+    };
+    let session = engine::Session::with_directory(scene.document().clone(), testkit::sample_catalog());
+    let ctx = egui::Context::default();
+    let workspace = testkit::scratch_dir("ui-shots/kitchen").join("workspace.json");
+    let mut app = App::test_app(&ctx, Some(render_state.clone()), workspace, Settings::default(), session)
+        .expect("the shell builds");
+    app.tabs.active_mut().frame_all();
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, WINDOW);
+    let jobs = settle(&mut app, &ctx, &render_state, screen);
+    let pixels_per_point = ctx.pixels_per_point();
+    let size =
+        [(WINDOW.x * pixels_per_point).round().max(1.0) as u32, (WINDOW.y * pixels_per_point).round().max(1.0) as u32];
+    let rgba = paint(&render_state, &jobs, size, pixels_per_point).expect("the frame paints");
+    let directory = testkit::ui_shots_dir().expect("the shots directory");
+    let out = directory.join("kitchen.png");
+    testkit::write_png(&out, size[0], size[1], &rgba).expect("the picture is written");
+    println!("{}", out.display());
+}
