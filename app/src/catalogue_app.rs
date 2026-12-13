@@ -225,8 +225,9 @@ impl eframe::App for CatalogueWindow {
         }
         if ui.input(|input| input.key_pressed(egui::Key::S) && input.modifiers.command) {
             let lang = ui::language(ui.ctx());
-            // The refusal is the status line: `save` writes its own sentence there.
-            let _ = self.editor.save(lang);
+            // The refusal is the status line: the save writes its own sentence there, and the tab
+            // says what it saves — the record or the rule table the Registries tab has open.
+            let _ = self.editor.save_active(lang);
         }
         // The answer the worker finished, filed before the frame draws; then the frame, which asks
         // for the next one; then the question, which the worker takes (ADR 0257).

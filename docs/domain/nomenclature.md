@@ -543,6 +543,7 @@ navigator, a table and a card (ADR 0257). This is the target state, and O26–O3
 | Table | name, kind, decor, thickness, price, folder, archived; a sortable header | only the rows inside the viewport are widgets; a frame draws a slice of one query's answer |
 | Card | the record's fields from its kind's sets (§4.1), the folder's breadcrumb, the price's provenance (§11) | one record per save, one revision |
 | Filter | one text field over the name, the slug, the article and the external keys (§5.3), a kind filter, a folder filter, an archived switch, and the count that matched | the query runs off the frame path; a keystroke costs the worker, not the frame |
+| Registries | the kinds, sets, properties, units, folders and rule tables of the package; a rule opens on its axes, its result fields and one answer per combination | a rule is one table and one write — `rules/<id>.json`, the manifest last — and a table answered in spans or over a continuous range is read, not edited; the bundled starter package is read-only (§12, §13, ADR 0148); the registry rows themselves are still read-only (O23) |
 
 - A catalogue of a million records is navigated rather than scrolled: a per-revision index answers
   the query, and the frame reads the visible rows of its answer.
