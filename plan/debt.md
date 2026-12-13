@@ -849,3 +849,10 @@ module size, layer arrows and duplicated knowledge, `[plan]` the plan tool and i
   drawable for it — so the node stands in the tree with no surface and no shadow and the log says
   nothing. What lands it: `body::build` drops a zero-area triangle where it makes one, and a body left
   with no triangle is counted in `Skipped` and named in the log instead of becoming an object.
+
+- `[plan]` `plan/SESSION.md`'s `blocked:` has no writer: `cargo xtask task start` writes `nothing` and
+  `task step` changes only `now:`, `run:` and `resume:`, so a session whose task waits for the owner
+  cannot say so in the field that answers it — `cargo xtask status` then prints `blocked: nothing`
+  for a task that is blocked, and the wait has to be smuggled into `now:`. What lands it: `blocked`
+  among `task step`'s fields beside `edit::SESSION_FIELDS`, with `nothing` still the value a start
+  writes (K29).
