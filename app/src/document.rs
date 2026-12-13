@@ -9062,6 +9062,32 @@ mod import_tests {
     }
 
     #[test]
+    fn the_owners_kitchen_imports_whole_and_says_what_it_did_not_carry() {
+        // X154: `81_1.k3` is 28 MB and gitignored, so this runs where the file lies — the copy under
+        // `local/k3/` or the path `Z3L_K3` names — and says nothing on a machine without it. The
+        // numbers are the measurement of 2026-12-13: 7 931 nodes, and the three through holes three
+        // boards state belong to classes that admit no cutout, so they are dropped and counted rather
+        // than ending the import.
+        let path = match std::env::var("Z3L_K3_KITCHEN") {
+            Ok(path) => path,
+            Err(_) if std::path::Path::new("../local/k3/81_1.k3").is_file() => "../local/k3/81_1.k3".to_owned(),
+            Err(_) => return,
+        };
+        let mut document = document();
+        let before = document.session.project().root().children().len();
+        let made = document.import_project(std::path::Path::new(&path)).expect("the kitchen imports");
+        assert_eq!(made, 7_931, "every node the plan holds is created");
+        // Three through holes the boards' classes refuse, and 74 edge bands whose board admits none:
+        // the holes ended the whole import before X154, the bands were logged and silently uncounted.
+        assert_eq!(document.import_dropped, 77, "every refused operation is counted, none is fatal");
+        assert!(document.session.project().root().children().len() > before, "the kitchen is in the scene");
+        let not_carried = document.import_not_carried().map(|counted| counted.text(Lang::En)).unwrap_or_default();
+        assert!(not_carried.contains("184"), "the bar counts the reader's 107 and the 77 refused: {not_carried}");
+        document.session.undo().expect("one press takes the whole kitchen back out");
+        assert_eq!(document.session.project().root().children().len(), before, "and nothing of it stays");
+    }
+
+    #[test]
     fn a_hole_a_class_forbids_leaves_the_board_whole_and_is_counted() {
         // X154, the owner's report of 2026-12-13 on `81_1.k3`: three boards state a through hole and
         // the class the file gives them — a shelf and two overlay walls — admits no cutout, so
