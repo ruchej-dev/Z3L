@@ -22,6 +22,15 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Added
 
+- A placement rule is a row in the registries directory: it is created and edited in the catalogue
+  window with its axes and its result, saved into the package it belongs to, and a read-only package
+  refuses the write with a sentence; the records tab no longer carries a mode switch (O44).
+
+- The catalogue window is three tabs over a navigator: a workshop's records arrive as a table whose
+  header sorts it and whose filter answers a keystroke, with the record's card beside it, and a
+  package of a million rows stays responsive because the table draws the rows an index answered
+  instead of walking the catalogue inside every frame (O26, O27, ADR 0257).
+
 - A part imported from a K3-Mebelshchik project whose own surface is a box, a ball or a cone arrives as
   that shape instead of a triangle soup: a box comes with the three sides its own geometry states, so
   its contour and its height are the document's numbers and the card resizes it, and the class the file

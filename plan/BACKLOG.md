@@ -72,54 +72,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    is green.
   `files: crates/import/src/k3/container.rs,crates/import/src/k3/scene.rs,crates/import/src/k3/element.rs,app/src/document.rs`
 
-- `[ ]` **O26** the catalogue answers a query as an ordered list, and builds its index once per revision
-  Why: The window walks the catalogue inside the frame: catalogue.rs::tree collects every
-   record of every kind into a fresh Vec, lowercases every name for the filter and sorts the
-   result, every frame; a million rows is a million allocations a frame. The crate answers
-   items_of_kind and nothing paged, so no window can ask for the ten-thousandth row without
-   building all of them first.
-  Shape: Catalogue::new builds, once per revision, the orders the window reads: (kind, name,
-   id) and (folder, name, id), plus the counts per kind and per folder including Unfiled.
-   Catalogue::query takes Query { kind, folder, text, archived, sort } and answers Vec<ItemId>
-   in a stable order with the match count; the text match is case-insensitive containment over
-   the name, the slug, the article and the external keys. The functions are pure and
-   synchronous: the thread that runs them belongs to the shell (ADR 0257).
-  Done: A generated package of one million records answers a filtered query and an unfiltered
-   one in the index order, measured and recorded in docs/performance.md; a query allocates only
-   its answer; the counts agree with the same filter; cargo test -p catalog is green.
-  `files: crates/catalog/src/catalogue.rs,crates/catalog/src/view.rs,crates/catalog/src/item.rs,docs/performance.md`
-- `[ ]` **O27** the catalogue window is tabs over a navigator, a virtualized table and a card
-  Why: A million rows are navigated, not scrolled. The window today is a two-view switch over
-   one flat list of names drawn widget by widget, with no column, no sort and no count: the
-   person cannot tell how many rows matched, cannot order by thickness, and cannot reach a
-   record except by scrolling or by typing into one filter box.
-  Shape: Tabs (Library, Registries, Packages) in place of the switch, each a place that keeps
-   the filter, the open folder and the sort; the navigator of the tree with a count per branch
-   and the by-folder/by-kind switch; a table through egui_extras::TableBuilder with the columns
-   a record actually has and a sortable header, drawn from O26 query on a worker in the shell
-   that holds one answer and one pending; a filter bar (text, kind, folder, archived) and a
-   count line; the card stays the third column. The window view state is its own, never a
-   package (ADR 0257).
-  Done: A headless test over a hundred thousand records draws only the rows inside the
-   viewport, a keystroke and a sort go to the worker and leave the frame at its cost, a tab
-   switch keeps the filter and the open folder, the keyboard walks the list and Enter opens the
-   card, and cargo xtask ui-rules is green.
-  `files: crates/ui/src/catalogue.rs,app/src/catalogue_app.rs,crates/catalog/src/catalogue.rs`
-- `[ ]` **O44** the registries are a directory of their own, and a placement rule is a row in it
-  Why: Owner, 2026-12-13: the registry button prints text and does nothing, so it goes; and a
-   fasteners rule is a free-text name with nothing to pick from. K3 keeps the property
-   registry, its value lists and the placement rules in a directory of its own (four panes:
-   properties, value list, tuple composition, tuple values), and a record names a rule by
-   number; our RuleTable already holds the numbers and the chain, and no place in the window
-   lists them. It waits on O27 for the tab host.
-  Shape: The Registries tab becomes the properties directory named the shops way: the kinds,
-   sets, properties, units and folders rows it lists today, plus every rule table of the
-   package as a row with its axes and its result fields, written through FolderWriter; the mode
-   switch disappears; layout-rule stays a name until O45 makes it a reference.
-  Done: A rule is created and edited in the window with its axes and its result, and it
-   survives a save and a reload; the records tab carries no mode switch; a read-only package
-   refuses the write with a sentence; cargo xtask ui-rules is green.
-  `files: crates/ui/src/catalogue.rs,app/src/catalogue_app.rs,crates/catalog/src/write.rs,crates/catalog/src/rule.rs,crates/text/src/messages.rs`
 - `[ ]` **O45** a fastener names a rule the catalogue holds, and the card picks it from a list
   Why: layout-rule is PropertyType::Text in the starter, so a person types a name that nothing
    checks against a RuleTable, and a typo is a rule that yields nothing; the card can neither
@@ -737,6 +689,57 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/import/src/k3/plan.rs,crates/import/src/plan.rs,app/src/document.rs,docs/domain/k3-file.md`
 
 ## Done
+
+- `[x]` **O44** the registries are a directory of their own, and a placement rule is a row in it
+  Why: Owner, 2026-12-13: the registry button prints text and does nothing, so it goes; and a
+   fasteners rule is a free-text name with nothing to pick from. K3 keeps the property
+   registry, its value lists and the placement rules in a directory of its own (four panes:
+   properties, value list, tuple composition, tuple values), and a record names a rule by
+   number; our RuleTable already holds the numbers and the chain, and no place in the window
+   lists them. It waits on O27 for the tab host.
+  Shape: The Registries tab becomes the properties directory named the shops way: the kinds,
+   sets, properties, units and folders rows it lists today, plus every rule table of the
+   package as a row with its axes and its result fields, written through FolderWriter; the mode
+   switch disappears; layout-rule stays a name until O45 makes it a reference.
+  Done: A rule is created and edited in the window with its axes and its result, and it
+   survives a save and a reload; the records tab carries no mode switch; a read-only package
+   refuses the write with a sentence; cargo xtask ui-rules is green.
+  `files: crates/ui/src/catalogue.rs,app/src/catalogue_app.rs,crates/catalog/src/write.rs,crates/catalog/src/rule.rs,crates/text/src/messages.rs` — `5a3e2ee`
+
+- `[x]` **O27** the catalogue window is tabs over a navigator, a virtualized table and a card
+  Why: A million rows are navigated, not scrolled. The window today is a two-view switch over
+   one flat list of names drawn widget by widget, with no column, no sort and no count: the
+   person cannot tell how many rows matched, cannot order by thickness, and cannot reach a
+   record except by scrolling or by typing into one filter box.
+  Shape: Tabs (Library, Registries, Packages) in place of the switch, each a place that keeps
+   the filter, the open folder and the sort; the navigator of the tree with a count per branch
+   and the by-folder/by-kind switch; a table through egui_extras::TableBuilder with the columns
+   a record actually has and a sortable header, drawn from O26 query on a worker in the shell
+   that holds one answer and one pending; a filter bar (text, kind, folder, archived) and a
+   count line; the card stays the third column. The window view state is its own, never a
+   package (ADR 0257).
+  Done: A headless test over a hundred thousand records draws only the rows inside the
+   viewport, a keystroke and a sort go to the worker and leave the frame at its cost, a tab
+   switch keeps the filter and the open folder, the keyboard walks the list and Enter opens the
+   card, and cargo xtask ui-rules is green.
+  `files: crates/ui/src/catalogue.rs,app/src/catalogue_app.rs,crates/catalog/src/catalogue.rs` — `57ddfa3`
+
+- `[x]` **O26** the catalogue answers a query as an ordered list, and builds its index once per revision
+  Why: The window walks the catalogue inside the frame: catalogue.rs::tree collects every
+   record of every kind into a fresh Vec, lowercases every name for the filter and sorts the
+   result, every frame; a million rows is a million allocations a frame. The crate answers
+   items_of_kind and nothing paged, so no window can ask for the ten-thousandth row without
+   building all of them first.
+  Shape: Catalogue::new builds, once per revision, the orders the window reads: (kind, name,
+   id) and (folder, name, id), plus the counts per kind and per folder including Unfiled.
+   Catalogue::query takes Query { kind, folder, text, archived, sort } and answers Vec<ItemId>
+   in a stable order with the match count; the text match is case-insensitive containment over
+   the name, the slug, the article and the external keys. The functions are pure and
+   synchronous: the thread that runs them belongs to the shell (ADR 0257).
+  Done: A generated package of one million records answers a filtered query and an unfiltered
+   one in the index order, measured and recorded in docs/performance.md; a query allocates only
+   its answer; the counts agree with the same filter; cargo test -p catalog is green.
+  `files: crates/catalog/src/catalogue.rs,crates/catalog/src/view.rs,crates/catalog/src/item.rs,docs/performance.md` — `1063d03`
 
 - `[x]` **O43** a new record's card changes its kind and keeps the old kind's fields, and our rows stay English
   Why: Owner, 2026-12-13: choosing fastener on a new item leaves length, diameter and layout
