@@ -120,6 +120,11 @@ pub struct Skipped {
     /// as a block of meshes, so a shop knows how many parts are the file's parameters and not its own
     /// surface.
     pub solids: usize,
+    /// The bodies carried as the primitive their own surface states instead of as a mesh (K15).
+    ///
+    /// It is a count of what the fit found, not of what was left behind, so it is outside
+    /// [`Self::total`]: a box that arrives as a box is carried whole, with sides a maker can type.
+    pub primitives: usize,
 }
 
 impl Skipped {
@@ -236,6 +241,16 @@ pub enum PlannedKind {
         /// The material the file states for this part, when it states one.
         material: Option<Material>,
     },
+    /// A placed part whose own surface is a shape the editor builds from numbers (K15, ADR 0270).
+    ///
+    /// The reader measures the fit instead of assuming it, and the shell creates the shape with the
+    /// command that already builds it, so a plinth or a spacer arrives with three typed sides rather
+    /// than a triangle soup. The class is untouched: a shape we can type does not make the file's
+    /// object something the classifier recognises (K9).
+    Primitive {
+        /// The shape and its measured parameters.
+        solid: PlannedSolid,
+    },
     /// A board: the panel its blank draws, with the holes that go through it and the edges it bands.
     Panel {
         /// The outline the panel is born with: `None` for the nominal rectangle — which is what a
@@ -294,6 +309,40 @@ pub enum PlannedKind {
         material: Option<Material>,
         /// Whether the file mirrors this body, so its vertices were reflected to keep the world.
         mirrored: bool,
+    },
+}
+
+/// A shape a body's own surface states, in the numbers the command that builds it takes.
+///
+/// The parameters are the surface's, measured in the document's micrometres: a box's three sides, a
+/// ball's radius, a cone's two circles and its height. Each variant is the payload of one creation
+/// command, so the shell never guesses which shape a node is from a mesh it no longer holds. What no
+/// command builds — a cylinder, a torus — is no variant here, and a body that is one stays the mesh
+/// it is (`plan/debt.md`, `[import]`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlannedSolid {
+    /// A box, its base corner on the node's placement (`object.cuboid.create`).
+    Cuboid {
+        /// The extent along the node's local `+X`.
+        width: Length,
+        /// The extent along the node's local `+Y`.
+        depth: Length,
+        /// The extent along the node's local `+Z`, which is the extrusion's height.
+        height: Length,
+    },
+    /// A ball, its centre on the node's placement (`object.primitive.create`).
+    Sphere {
+        /// The radius in every direction.
+        radius: Length,
+    },
+    /// A cone or a truncated cone, standing on its base circle at the node's placement.
+    Cone {
+        /// The radius of the base circle, on the node's local `z = 0`.
+        base_radius: Length,
+        /// The radius of the top circle, zero for a sharp cone.
+        top_radius: Length,
+        /// The distance from the base circle to the top along the local `+Z`.
+        height: Length,
     },
 }
 

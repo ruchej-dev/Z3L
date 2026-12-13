@@ -39,7 +39,7 @@ use crate::error::ImportError;
 use crate::k3::class::Recipe;
 use crate::k3::element::{self, Record};
 use crate::k3::scene::{Kind, Node, Unit};
-use crate::k3::{Part, Project, board, malformed, shape};
+use crate::k3::{Part, Project, board, body, malformed, shape};
 use crate::plan::{Plan, Planned, PlannedKind, Skipped};
 
 /// How far a group's size may be from an element's and still be that element, in millimetres.
@@ -218,14 +218,9 @@ impl Builder<'_> {
                 let reflected = world.mirrored;
                 let mesh = placed_mesh(body.mesh.clone(), reflected, world.scale)?;
                 let name = self.name_of_mesh(&mesh);
-                self.push(Planned {
-                    offset: node.offset,
-                    parent,
-                    name,
-                    class: None,
-                    placement,
-                    kind: PlannedKind::Body { mesh, mirrored: reflected, material: None },
-                });
+                let (kind, placement) = part(mesh, reflected, placement)?;
+                self.count_primitive(&kind);
+                self.push(Planned { offset: node.offset, parent, name, class: None, placement, kind });
                 Ok(())
             }
             // A prototype the file states as parameters is the solid those parameters name: the mesh
@@ -236,14 +231,9 @@ impl Builder<'_> {
                 let reflected = world.mirrored;
                 let mesh = placed_mesh(solid, reflected, world.scale)?;
                 let name = self.name_of_mesh(&mesh);
-                self.push(Planned {
-                    offset: node.offset,
-                    parent,
-                    name,
-                    class: None,
-                    placement,
-                    kind: PlannedKind::Body { mesh, mirrored: reflected, material: None },
-                });
+                let (kind, placement) = part(mesh, reflected, placement)?;
+                self.count_primitive(&kind);
+                self.push(Planned { offset: node.offset, parent, name, class: None, placement, kind });
                 Ok(())
             }
             Kind::Line { from, to } => {
@@ -483,6 +473,13 @@ impl Builder<'_> {
         let index = self.nodes.len();
         self.nodes.push(node);
         index
+    }
+
+    /// Counts a placed part the fit carried as the primitive its surface states (K15).
+    fn count_primitive(&mut self, kind: &PlannedKind) {
+        if matches!(kind, PlannedKind::Primitive { .. }) {
+            self.skipped.primitives = self.skipped.primitives.saturating_add(1);
+        }
     }
 
     /// The node the file's own classifier calls a product: a recipe-matched box whose class is a
@@ -725,6 +722,29 @@ fn agrees(left: [f64; 3], right: [f64; 3]) -> bool {
     left.iter().zip(right).all(|(one, other)| (one - other).abs() <= SIZE_TOLERANCE)
 }
 
+/// The node one placed part becomes, and where it stands: a primitive with its own creation frame, or
+/// the mesh the file drew.
+///
+/// The fit is measured on the placed surface, never on the block's own: the scale a catalogue model is
+/// fitted by is baked into those vertices, so a ball squeezed into an ellipsoid is no ball and a box is
+/// measured by the three sides it really occupies (K15, ADR 0270). The class is untouched either way —
+/// a shape the maker can type does not make the file's object one the classifier recognises (K9).
+fn part(mesh: Mesh, mirrored: bool, placement: Placement) -> Result<(PlannedKind, Placement), ImportError> {
+    let Some(fitted) = body::fitted(&mesh) else {
+        return Ok((PlannedKind::Body { mesh, mirrored, material: None }, placement));
+    };
+    // A primitive is built from its own frame — a box's base corner, a ball's centre, a cone's base
+    // circle — so the node's placement moves to that frame and every world point stays where the file
+    // drew it.
+    let anchor =
+        DVec3::new(fitted.at[0].millimetres_f64(), fitted.at[1].millimetres_f64(), fitted.at[2].millimetres_f64());
+    let offset = Placement::new(anchor, DQuat::IDENTITY)
+        .map_err(|error| malformed(0, format!("a measured shape has no frame: {error}")))?;
+    let placed = Placement::compose(placement, offset)
+        .map_err(|error| malformed(0, format!("a measured shape is not placed: {error}")))?;
+    Ok((PlannedKind::Primitive { solid: fitted.shape }, placed))
+}
+
 /// The surface a leaf draws: its prototype with a mirror and the matrix's scale baked in.
 ///
 /// A placement is rigid, so a matrix that states a scale cannot live in it. The scale is the length
@@ -906,9 +926,58 @@ mod tests {
     const CABINET: &[u8] = include_bytes!("../../tests/fixtures/k3/214.k3");
     const ROOM: &[u8] = include_bytes!("../../tests/fixtures/k3/1.k3");
     const SMALL_74: &[u8] = include_bytes!("../../tests/fixtures/k3/1-74.k3");
+    const WARDROBE: &[u8] = include_bytes!("../../tests/fixtures/k3/80_7.k3");
+    const HINGE: &[u8] = include_bytes!("../../tests/fixtures/k3/Накладная.k3");
 
     fn plan_of(bytes: &[u8]) -> Plan {
         crate::k3::read(bytes).expect("a K3 project").plan().expect("a plan")
+    }
+
+    #[test]
+    fn the_wardrobes_parts_that_are_boxes_arrive_as_boxes() {
+        // K15, ADR 0270: the fit is measured on the placed surface, so a part whose own triangles are a
+        // box becomes the primitive that box states. The wardrobe draws two 1 x 1 x 2 047 strips six times
+        // each, so those twelve placements are boxes; the other 618 parts are the surfaces the file drew.
+        let plan = plan_of(WARDROBE);
+        let mut sides: Vec<[i64; 3]> = Vec::new();
+        let mut meshes = 0;
+        for node in plan.nodes() {
+            match &node.kind {
+                PlannedKind::Primitive { solid: crate::plan::PlannedSolid::Cuboid { width, depth, height } } => {
+                    sides.push([width.micrometres(), depth.micrometres(), height.micrometres()]);
+                }
+                PlannedKind::Primitive { .. } => panic!("the wardrobe states no ball and no cone"),
+                PlannedKind::Body { .. } => meshes += 1,
+                _ => {}
+            }
+        }
+        assert_eq!(plan.skipped().primitives, 12, "the parts whose own surface is a box");
+        assert_eq!(meshes, 618, "the parts that stay the surfaces the file drew");
+        assert_eq!(sides.len(), 12);
+        for side in &sides {
+            assert_eq!(side, &[2_047_000, 1_000, 1_000], "the strips the wardrobe draws as boxes");
+        }
+    }
+
+    #[test]
+    fn a_part_that_is_no_shape_of_ours_stays_the_mesh_it_is() {
+        // The other half of the rule: the cube is a 100 mm box with a 40 mm bore through it, so its own
+        // surface is no box, and a hinge is a set of open shells. Both are measured and refused, which
+        // is what keeps "it looks like a box" out of the document.
+        let cube = plan_of(CUBE);
+        assert_eq!(cube.skipped().primitives, 0, "a box with a bore through it is no box");
+        assert_eq!(
+            cube.nodes().iter().filter(|node| matches!(node.kind, PlannedKind::Body { .. })).count(),
+            1,
+            "the cube stays the mesh the file drew"
+        );
+        let hinge = plan_of(HINGE);
+        assert_eq!(hinge.skipped().primitives, 0, "a fitting is no shape this editor builds");
+        assert_eq!(
+            hinge.nodes().iter().filter(|node| matches!(node.kind, PlannedKind::Body { .. })).count(),
+            8,
+            "every one of the hinge's parts is a mesh"
+        );
     }
 
     #[test]

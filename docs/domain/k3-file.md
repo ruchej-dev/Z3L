@@ -611,12 +611,21 @@ carries. The conversion makes a panel of it (`crates/import/src/k3/board.rs`):
   thickness (`chipboard 16 mm`, `HDF 3 mm`, O36). A thickness no row carries takes the nearest row
   with a sentence naming the number the file asked for.
 
-**An object whose class we do not carry is a primitive when its shape is one.** A unit whose
-`FurnType` or position code has no row in the table stays unclassified, and its body is read for what
-it is: a surface that is a box, a sphere, a cone or a cylinder within the document's tolerance is
-created by the command that builds that shape from its numbers (`object.cuboid.create`,
-`object.primitive.create`), so a plinth or a spacer arrives with three typed sides rather than a
-triangle soup; anything else is the mesh it is, and the import counts both (ADR 0270).
+**An object whose class we do not carry is a primitive when its own surface is one.** A unit whose
+`FurnType` or position code has no row in the table stays unclassified, and its body is measured
+rather than guessed (`body::fitted`, K15): the surface welded above is a box when every triangle lies
+in one of the box's six planes — its normal within a thousandth of the axis, its three corners
+agreeing to a micrometre — and the six collect their own area; a ball when its three diameters are one
+number, every corner stands on the sphere to three micrometres and every face of it points the same
+way, none nearer the centre than 0.4 of the radius; a cone when every corner stands on one of two
+circles of different radii, about the node's own `+Z`. The fitted shape is created by the command that
+builds it — `object.cuboid.create` for three sides, `object.primitive.create` for a ball or a cone — so
+a plinth or a spacer arrives with typed sides rather than a triangle soup, its placement moved to the
+shape's own frame (a box's base corner, a ball's centre, a cone's base circle) so every world point
+stays where the file drew it. Everything else stays the mesh it is: a box two degrees skewed, a box
+with a face missing or a wall inside it, a ball with a bore through it or cut in half, an open shell
+such as a hinge, and a cylinder, which no command of this build makes. `Plan::skipped::primitives`
+counts the fit and `PlannedKind::Body` the rest, so the log says both (ADR 0270).
 
 The file's own element list travels with the import: the product keeps it as the reserved text
 property `k3.elements` (`model::K3_ELEMENTS`), one line per element — `name;length;width;thickness` in
@@ -685,8 +694,9 @@ folder they came from.
 
 `80_7.k3` (1 883 576 B) is the 8.0 fixture: a wardrobe written by 8.0.1093.25324, in UTF-16LE. It
 proves the chunk layer against two-byte text — 70 named chunks and 661 element names whose first
-entries are `Полотно панели`, `Цоколь`, `Стенка накладная` — and it refuses at the geometry pool,
-which is the next thing K26 measures.
+entries are `Полотно панели`, `Цоколь`, `Стенка накладная` — and the pool behind it: 90 blocks, 451
+mesh records, one root, 35 boards and 630 parts, of which two 1 x 1 x 2 047 strips, each drawn six
+times over, are boxes and the other 618 are the meshes they are (K15, K26).
 
 | | `215.k3` | `Накладная.k3` | `214.k3` | `1.k3` | `1-74.k3` |
 |---|---:|---:|---:|---:|---:|

@@ -22,6 +22,12 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Added
 
+- A part imported from a K3-Mebelshchik project whose own surface is a box, a ball or a cone arrives as
+  that shape instead of a triangle soup: a box comes with the three sides its own geometry states, so
+  its contour and its height are the document's numbers and the card resizes it, and the class the file
+  did not state stays empty. A part that is no shape this build makes — a hinge, a bored block, a
+  dowel — stays the mesh the file drew, and the log says how many of each (K15, ADR 0270).
+
 - A board's fastener row names the board it stands against, and the line becomes a joint that measures
   the contact patch between the two; the joint's own row picks the rule it is laid by, and a click on
   the fasteners a joint places selects the joint (U159, ADR 0295).

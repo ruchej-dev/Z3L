@@ -1299,6 +1299,18 @@ impl Document {
                 skipped.solids
             );
         }
+        // What the shape fit carried and what it left as a mesh, counted apart: a box that arrives as
+        // a box is what a maker can type, and a hinge that stays a mesh is not a failure (K15).
+        let meshes =
+            plan.nodes().iter().filter(|node| matches!(node.kind, import::plan::PlannedKind::Body { .. })).count();
+        if skipped.primitives > 0 || meshes > 0 {
+            log::info!(
+                "{}: {} parts arrived as the shape their own surface states (a box, a ball or a cone), {} stay the meshes the file drew",
+                path.display(),
+                skipped.primitives,
+                meshes
+            );
+        }
         // What a reader could not make an object of, named kind by kind: a scene states a dozen
         // kinds this build frames and a dozen it does not, and one number would not say which (I3).
         for (kind, count) in plan.kinds() {
@@ -1357,6 +1369,52 @@ impl Document {
                     self.import_material(scope, id, material)?;
                 }
                 Ok(outcome)
+            }
+            // A part whose own surface is a shape the editor builds from numbers is created by the
+            // command that builds that shape (K15, ADR 0270): a box through the constructive box a
+            // maker draws and can resize, a ball or a cone through the primitive's own parameters. The
+            // class is not touched — the file stated none this build carries — so the object arrives
+            // unclassified, which is what it is (K9).
+            PlannedKind::Primitive { solid } => {
+                let outcome = match solid {
+                    import::plan::PlannedSolid::Cuboid { width, depth, height } => {
+                        let params = engine::ObjectCuboidCreate {
+                            parent,
+                            name,
+                            width: *width,
+                            depth: *depth,
+                            height: *height,
+                            placement: node.placement,
+                        };
+                        let params = serde_json::to_value(params).map_err(|error| error.to_string())?;
+                        self.session.dispatch_in(scope, engine::OBJECT_CUBOID_CREATE_ID, &params)
+                    }
+                    import::plan::PlannedSolid::Sphere { radius } => {
+                        let sphere = model::Sphere::new(*radius, model::DEFAULT_SEGMENTS, model::DEFAULT_BANDS)
+                            .map_err(|error| error.to_string())?;
+                        let params = engine::ObjectPrimitiveCreate {
+                            parent,
+                            name,
+                            primitive: model::PrimitiveShape::Sphere(sphere),
+                            placement: node.placement,
+                        };
+                        let params = serde_json::to_value(params).map_err(|error| error.to_string())?;
+                        self.session.dispatch_in(scope, engine::OBJECT_PRIMITIVE_CREATE_ID, &params)
+                    }
+                    import::plan::PlannedSolid::Cone { base_radius, top_radius, height } => {
+                        let cone = model::Cone::new(*base_radius, *top_radius, *height, model::DEFAULT_SEGMENTS)
+                            .map_err(|error| error.to_string())?;
+                        let params = engine::ObjectPrimitiveCreate {
+                            parent,
+                            name,
+                            primitive: model::PrimitiveShape::Cone(cone),
+                            placement: node.placement,
+                        };
+                        let params = serde_json::to_value(params).map_err(|error| error.to_string())?;
+                        self.session.dispatch_in(scope, engine::OBJECT_PRIMITIVE_CREATE_ID, &params)
+                    }
+                };
+                return Ok(outcome.map_err(|error| error.to_string())?.created_id());
             }
             // A drilling line is the file's own statement: the frame it stands at, one bore and the
             // line's length. It is not measured against the document being built — a hardware
@@ -8281,6 +8339,94 @@ mod import_tests {
                 assert!(sample.width >= panel.last_known_thickness(), "the record covers the board it is picked for");
             }
         }
+    }
+
+    /// Every object of one subtree, in tree order.
+    fn objects_of<'a>(nodes: &'a [model::Node], into: &mut Vec<&'a model::Object>) {
+        for node in nodes {
+            match node {
+                model::Node::Container(container) => objects_of(container.children(), into),
+                model::Node::Object(object) => into.push(object),
+                _ => {}
+            }
+        }
+    }
+
+    #[test]
+    fn a_k3_part_that_is_a_box_lands_as_a_box_a_maker_can_type() {
+        // K15, ADR 0270: a part whose class the table cannot name, and whose own surface is a box,
+        // arrives as the constructive body a drawn box is — three sides the contour edit writes and a
+        // height the pull writes — so a plinth is typed instead of being a triangle soup. A part that
+        // is no shape this build makes stays the mesh the file drew. The wardrobe's six 1 x 1 x 2 047
+        // strips are its boxes, and its other 618 parts are surfaces.
+        const WARDROBE: &str = "../crates/import/tests/fixtures/k3/80_7.k3";
+        let mut document = document();
+        let before = document.session.project().root().children().len();
+        document.import_project(std::path::Path::new(WARDROBE)).expect("the wardrobe imports");
+        let project = document.session.project();
+        assert_eq!(project.root().children().len(), before + 1, "the file lands as one product");
+        let mut landed = Vec::new();
+        objects_of(project.root().children(), &mut landed);
+        let mut boxes: Vec<model::Id> = Vec::new();
+        let mut meshes = 0;
+        for object in &landed {
+            match object.geometry() {
+                model::Geometry::Constructive(body) => {
+                    let (min, max) = body.path().bounds_micrometres();
+                    let height = body.height().map(|value| value.micrometres()).unwrap_or_default();
+                    assert_eq!(
+                        [(max[0] - min[0]), (max[1] - min[1]), height],
+                        [2_047_000, 1_000, 1_000],
+                        "the box is the three sides the file's own surface states"
+                    );
+                    boxes.push(object.id());
+                }
+                model::Geometry::Mesh(_) => meshes += 1,
+                _ => {}
+            }
+        }
+        assert_eq!(boxes.len(), 12, "the wardrobe's two strips in six placements");
+        assert_eq!(meshes, 618, "the parts that are no shape this build makes stay meshes");
+        for id in &boxes {
+            assert!(
+                project.class(*id).is_none_or(ClassCode::is_unclassified),
+                "a shape a maker can type is no class the file stated (K9)"
+            );
+        }
+
+        // The sides are the document's own numbers, so the card resizes the box rather than the mesh:
+        // the contour edit replaces the ring and the pull writes the height, both on a live body.
+        let board = boxes.first().copied().expect("a box");
+        let path = model::Path::rectangle(
+            [Length::from_micrometres(-1_023_500), Length::from_micrometres(-500)],
+            [Length::from_micrometres(1_023_500), Length::from_micrometres(500)],
+        )
+        .expect("a rectangle");
+        let params = engine::ObjectContourReplace { object: board, path };
+        let params = serde_json::to_value(params).expect("the parameters serialise");
+        assert!(
+            engine::CommandRegistry::new()
+                .get(engine::OBJECT_CONTOUR_REPLACE_ID)
+                .is_some_and(|spec| spec.enabled(&document.session, &params)),
+            "the box's sides are editable"
+        );
+        document.session.dispatch(engine::OBJECT_CONTOUR_REPLACE_ID, &params).expect("the ring is replaced");
+        let params = engine::ObjectExtrudeHeightSet { object: board, height: Length::from_micrometres(12_000) };
+        let params = serde_json::to_value(params).expect("the parameters serialise");
+        document.session.dispatch(engine::OBJECT_EXTRUDE_HEIGHT_SET_ID, &params).expect("the height is written");
+        let project = document.session.project();
+        let body =
+            project.object(board).and_then(|object| object.geometry().as_constructive()).expect("still the box it was");
+        let (min, max) = body.path().bounds_micrometres();
+        assert_eq!([(max[0] - min[0]), (max[1] - min[1])], [2_047_000, 1_000], "the ring the card wrote");
+        assert_eq!(body.height().map(|value| value.micrometres()), Some(12_000), "the height the card wrote");
+
+        // One undo entry takes the whole import back out, and the two edits are entries of their own.
+        document.session.undo().expect("undo the height");
+        document.session.undo().expect("undo the ring");
+        assert!(document.session.can_undo(), "the import is one step");
+        document.session.undo().expect("undo the import");
+        assert_eq!(document.session.project().root().children().len(), before);
     }
 
     #[test]

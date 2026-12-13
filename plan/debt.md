@@ -834,3 +834,11 @@ module size, layer arrows and duplicated knowledge, `[plan]` the plan tool and i
 - `[import]` 78 documents of the owner's sets are 2-D marks only — a frame, circles, contour sets,
   markers and annotations, which are the hinge overlay schemes: they plan no node, and the report's
   counts are all this import can say about them (I7).
+
+- `[import]` A body that is a cylinder stays the mesh it is: `Prototype::Cylinder` is drawn and placed,
+  and a placed part whose surface is two circles of one radius is measured as one, but no command of
+  this build makes a cylinder from numbers — the primitive holds a ball and a cone, and a box is a
+  rectangle swept on Z — so the fit carries a box, a ball and a cone and counts the rest
+  (`body::fitted`, ADR 0270). Wants a circle swept on Z as a primitive or a constructive body from a
+  circle path, and then one arm in the fit; until then a dowel, a rail or a leg the file draws as a
+  block arrives as triangles (K15).
