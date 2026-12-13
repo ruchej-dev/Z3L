@@ -48,6 +48,37 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
 
+- `[~]` **K13** the connection is the document's own record: the panels a joint joins, its details and the lines it derives
+  Why: O35's domain fixes the shape and stops there (docs/domain/fasteners.md §5, §8): the
+   class row 50.13, the two refusals and the purchase line of a one-sided run are in the tree,
+   while the thing a shop makes — a joint with its connector, its rod and its dowels — has no
+   record at all. A fastener line is authored by hand on a panel's end (O14) and the program
+   never learns the second panel it crosses, so the count, the plug over an exposed bore and
+   the two-sided joint's purchase rows cannot be derived, and deleting a panel leaves the line
+   naming nothing.
+  Shape: The domain's own shape: a project-level record with a stable Id and no Placement of
+   its own (its frame is the surface it is anchored to), naming the panels the joint joins and
+   the surface each contributes, the span or the count, the layout rule of this joint, the
+   per-detail choices and the plug family. One command per act — create from two panel
+   surfaces, edit the rule and a detail, remove — one undo entry each, selectable by id and
+   named by the panels it joins. Lines and bores stay derived (Project::holes, the panel
+   evaluation) and are never stored, so the card shows them and offers the way to the record
+   instead of editing a line (ADR 0150). A deleted panel keeps the record and reports it as a
+   diagnostic (§4.5); copying a pair carries the connection and copying one panel does not. The
+   order package reads the record for its fittings and purchase tables, the rule is a closed
+   table with declared results per joint (ADR 0260) that the workshop's standard overrides, and
+   the inspector carries the four findings the domain names: a bore with no wall, two
+   connections in one stack, a plug over nothing, a record whose panel is gone.
+  Done: A test authors a two-sided joint between an 18 mm shelf and an 18 mm side and asserts
+   that the connection derives the lines and the bores of the parts the rule names, that the
+   derived count reaches the order package as one row per part of the joint, and that moving
+   one panel moves the lines with it. Deleting a panel of the joint leaves the record and
+   reports the diagnostic instead of dropping it, copying the pair carries the connection and
+   copying one panel does not, a workshop's own rule table replaces the shipped pitch with no
+   code change, and save/load and undo/redo keep one record and one history entry per act
+   (schema bump deletes the previous loader, §4.5). cargo xtask ci is green.
+  `files: crates/model/src/project,crates/engine/src/inspect.rs,crates/export/src/rows.rs,crates/ui/src/panel_card.rs,docs/domain/fasteners.md`
+
 ## Bugs
 
 ## Next
@@ -368,36 +399,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    whose runner record is missing is refused with both names; a new prototype is authored from
    the window and used without a code change; `cargo xtask ci` is green.
   `files: docs/domain/prototypes.md,docs/domain/classes.md,crates/model/src/class.rs,crates/catalog/src`
-- `[ ]` **K13** the connection is the document's own record: the panels a joint joins, its details and the lines it derives
-  Why: O35's domain fixes the shape and stops there (docs/domain/fasteners.md §5, §8): the
-   class row 50.13, the two refusals and the purchase line of a one-sided run are in the tree,
-   while the thing a shop makes — a joint with its connector, its rod and its dowels — has no
-   record at all. A fastener line is authored by hand on a panel's end (O14) and the program
-   never learns the second panel it crosses, so the count, the plug over an exposed bore and
-   the two-sided joint's purchase rows cannot be derived, and deleting a panel leaves the line
-   naming nothing.
-  Shape: The domain's own shape: a project-level record with a stable Id and no Placement of
-   its own (its frame is the surface it is anchored to), naming the panels the joint joins and
-   the surface each contributes, the span or the count, the layout rule of this joint, the
-   per-detail choices and the plug family. One command per act — create from two panel
-   surfaces, edit the rule and a detail, remove — one undo entry each, selectable by id and
-   named by the panels it joins. Lines and bores stay derived (Project::holes, the panel
-   evaluation) and are never stored, so the card shows them and offers the way to the record
-   instead of editing a line (ADR 0150). A deleted panel keeps the record and reports it as a
-   diagnostic (§4.5); copying a pair carries the connection and copying one panel does not. The
-   order package reads the record for its fittings and purchase tables, the rule is a closed
-   table with declared results per joint (ADR 0260) that the workshop's standard overrides, and
-   the inspector carries the four findings the domain names: a bore with no wall, two
-   connections in one stack, a plug over nothing, a record whose panel is gone.
-  Done: A test authors a two-sided joint between an 18 mm shelf and an 18 mm side and asserts
-   that the connection derives the lines and the bores of the parts the rule names, that the
-   derived count reaches the order package as one row per part of the joint, and that moving
-   one panel moves the lines with it. Deleting a panel of the joint leaves the record and
-   reports the diagnostic instead of dropping it, copying the pair carries the connection and
-   copying one panel does not, a workshop's own rule table replaces the shipped pitch with no
-   code change, and save/load and undo/redo keep one record and one history entry per act
-   (schema bump deletes the previous loader, §4.5). cargo xtask ci is green.
-  `files: crates/model/src/project,crates/engine/src/inspect.rs,crates/export/src/rows.rs,crates/ui/src/panel_card.rs,docs/domain/fasteners.md`
 - `[ ]` **K15** an object whose K3 class we do not carry arrives as the primitive its shape is, or as a counted mesh
   Why: The owner's rule, 2026-12-05, recorded as ADR 0270: «если у нас нет класса
    соответствующего классу объекта к3, то, если его можно создать примитивом, создать

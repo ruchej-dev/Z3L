@@ -352,6 +352,21 @@ impl Project {
         let mut map = BTreeMap::new();
         let new_id = assign_new_ids(&mut copy, &mut ids.into_iter(), &mut map)?;
         remap_references(&mut copy, &map);
+        // A copied pair carries its joints and a copied board does not: the joint joins the copy only
+        // when every panel it names was copied with it (K13, `docs/domain/fasteners.md` §5).
+        let drafts = self.copy_connections(&map);
+        let joint_ids = self.allocate_ids(drafts.len() as u64)?;
+        let mut joints = Vec::with_capacity(drafts.len());
+        for (draft, joint_id) in drafts.into_iter().zip(joint_ids) {
+            joints.push(Connection::new(
+                joint_id,
+                draft.fastener,
+                draft.joints,
+                draft.span,
+                draft.rule,
+                draft.plug,
+            )?);
+        }
         let index = self
             .container(parent_id)
             .and_then(|container| container.children().iter().position(|child| child.id() == id))
@@ -359,6 +374,7 @@ impl Project {
         if self.attach(parent_id, Some(index.saturating_add(1)), copy).is_none() {
             return Err(ProjectError::ContainerNotFound { id: parent_id });
         }
+        self.connections.extend(joints);
         self.revision = next_revision;
         Ok(new_id)
     }

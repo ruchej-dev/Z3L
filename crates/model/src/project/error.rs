@@ -106,6 +106,15 @@ pub enum ProjectError {
     /// A drilling segment's bores are not usable.
     #[error(transparent)]
     Drilling(#[from] DrillingError),
+    /// A fastener joint names surfaces the document cannot hold.
+    #[error(transparent)]
+    Connection(#[from] ConnectionError),
+    /// The requested fastener joint is not in the document.
+    #[error("fastener joint {id} not found")]
+    ConnectionNotFound {
+        /// The missing connection id.
+        id: Id,
+    },
     /// A drilling's crossing with a panel cannot be derived.
     ///
     /// The reason travels as its sentence: a hole error carries a length rather than an id, and the

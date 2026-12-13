@@ -12,6 +12,7 @@ use serde::Serialize;
 use crate::tree::{Parents, attach, detach, find_container_mut, find_node_mut, forget_node, index_node};
 
 mod camera_light_cmds;
+mod connection_cmds;
 mod contact_shape;
 mod drilling_cmds;
 mod error;
@@ -32,6 +33,7 @@ mod snap;
 mod surface;
 mod wire;
 
+pub use connection_cmds::ConnectionDraft;
 pub use drilling_cmds::{AxisPanel, DrillingAt};
 pub use error::ProjectError;
 pub use fill::{
@@ -66,6 +68,14 @@ pub struct Project {
     root: Container,
     #[serde(skip_serializing_if = "Option::is_none")]
     active_camera: Option<Id>,
+    /// The fastener joints the document records, each keyed by its own stable id.
+    ///
+    /// A connection is a project-level record and not a node: it has no placement of its own and the
+    /// tree never holds it, so this list is the only place a joint is written
+    /// (`docs/domain/fasteners.md` §5, K13). The list is short — a joint is authored per crossing, not
+    /// per fastener — so a lookup walks it, and the order it is written in is the order it was made.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    connections: Vec<Connection>,
     /// Where every node below the root hangs, so a lookup costs a lookup and not a walk (K19).
     ///
     /// Derived from `root` and never written: the tree is the document, and this map is what makes
@@ -81,7 +91,7 @@ impl Project {
     /// A file with any other number is refused with one readable sentence, older and newer alike:
     /// before the first release the format has no past, so there is no migration and no alias for a
     /// field an earlier layout used (ADR 0096). Bumping this number is the whole procedure.
-    pub const CURRENT_SCHEMA_VERSION: u32 = 46;
+    pub const CURRENT_SCHEMA_VERSION: u32 = 47;
 
     /// Maximum nesting depth of containers, including the root at depth one.
     pub const MAX_ASSEMBLY_DEPTH: u32 = 64;
@@ -102,6 +112,7 @@ impl Project {
             next_id,
             root,
             active_camera: None,
+            connections: Vec::new(),
             parents,
         })
     }
@@ -185,6 +196,7 @@ impl Project {
         self.root = snapshot.root.clone();
         self.parents = snapshot.parents.clone();
         self.active_camera = snapshot.active_camera;
+        self.connections.clone_from(&snapshot.connections);
         self.revision = next_revision;
         Ok(next_revision)
     }
@@ -205,6 +217,7 @@ impl Project {
         self.schema_version == other.schema_version
             && self.root == other.root
             && self.active_camera == other.active_camera
+            && self.connections == other.connections
     }
 
     /// A container's child list for mutation, the root included, with its depth.

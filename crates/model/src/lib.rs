@@ -21,6 +21,7 @@ use units::Length;
 mod asset;
 mod camera;
 mod class;
+mod connection;
 mod container;
 mod contour;
 mod contour_edit;
@@ -57,6 +58,7 @@ pub use class::{
     CLASS_MAX_CODE, ClassCode, ClassCodeError, ClassPrefix, ClassRow, Extent, Fill, Level, Measure, Mount, Nesting,
     Opening, Operation, OperationSet, Supply, TraitSet, registry,
 };
+pub use connection::{Connection, ConnectionError, Joint, MAX_JOINTS, MAX_RULE_CHARS, MIN_JOINTS, Plug, RuleName};
 pub use container::{Container, Envelope, EnvelopeError};
 pub use contour::{
     Contour, ContourError, ContourSegment, ContourSegmentEntry, ContourSegmentError, MAX_CONTOUR_COORDINATE,
@@ -105,7 +107,7 @@ pub use profile::{
     Sheet, Standards, StandardsError, WorkshopProfile,
 };
 pub use project::{
-    AxisPanel, Capture, DrillingAt, FillMode, FillMount, FillPlan, FillRefusal, FillRequest, FillRowAsk, FillRowPlan,
+    AxisPanel, Capture, ConnectionDraft, DrillingAt, FillMode, FillMount, FillPlan, FillRefusal, FillRequest, FillRowAsk, FillRowPlan,
     FillRowRefusal, MoveAxes, MoveAxis, MoveLimit, MoveRule, MoveSettings, Niche, NichePlane, NicheRefusal, NicheShape,
     Probe, ProbeFace, ProbeHit, Project, ProjectError, Resting, RotateLimit, RotateRule, SNAP_GRID_MM, SceneMark,
     Sight, SnapAnswer, SnapAxis, SnapEnd, SnapKind, SnapKinds, SnapMode, SnapPlane, SnapRequest, SnapSettings,
