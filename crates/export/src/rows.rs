@@ -605,7 +605,14 @@ fn push_joints(tables: &mut Tables, project: &Project, catalog: &Catalogue) -> R
                 .and_then(|available| connection.span().along(available))
                 .and_then(|(start, finish)| finish.checked_sub(start));
             let count = run
-                .and_then(|run| catalog.fastener_positions(record, thickness, run))
+                .and_then(|run| {
+                    catalog.fastener_positions_by(
+                        connection.rule().map(model::RuleName::as_str),
+                        record,
+                        thickness,
+                        run,
+                    )
+                })
                 .map_or(0, |positions| i64::try_from(positions.len()).unwrap_or(i64::MAX));
             let panels = serde_json::Value::Array(
                 connection

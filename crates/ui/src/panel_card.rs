@@ -58,6 +58,11 @@ pub(crate) struct PanelCard {
     machining: MachiningSection,
     /// The treatment card one corner's button opened, or `None`.
     corner_window: Option<CornerWindow>,
+    /// The joint a person last named in the fastener section, so its own row answers the card.
+    ///
+    /// A joint is a record of the document and not a node, so the selection cannot name it: the card
+    /// keeps the joint its board carries, and a click on a row sets it (U159).
+    joint: Option<Id>,
     /// The rectangle the inspector panel covers this frame, so a card opens beside it instead of on
     /// it. `None` until `show` is handed one, which is how a test that draws one section directly
     /// falls back to the button's own edge.
@@ -444,6 +449,11 @@ impl PanelCard {
             self.error = None;
             // A card belongs to the corner it was opened from: another node closes it unwritten.
             self.corner_window = None;
+            // A joint belongs to the boards it names: another node keeps the one it picked only while
+            // that joint names the new board too, so the card never highlights a joint it does not draw.
+            self.joint = self.joint.filter(|joint| {
+                session.project().connection(*joint).is_some_and(|connection| connection.joins(panel_id))
+            });
             self.draft = session.project().panel(panel_id).map(Draft::from_panel);
         }
         if self.material.as_ref().is_none_or(|state| state.panel != panel_id) {
@@ -486,6 +496,7 @@ impl PanelCard {
             thickness,
             diagnostics: &diagnostics,
             catalogue: session.catalogue(),
+            project: session.project(),
             contour_target,
             single_selection,
             rules,
@@ -578,7 +589,9 @@ impl PanelCard {
             // row of fasteners a person authored sits under it (K13, `docs/domain/fasteners.md` §5).
             let joints = crate::joints::rows(session, panel_id, lang);
             if !joints.is_empty() {
-                crate::joints::show(ui, lang, &joints, &mut joint_actions);
+                if let Some(named) = crate::joints::show(ui, lang, &joints, self.joint, &mut joint_actions) {
+                    self.joint = Some(named);
+                }
                 ui.add_space(4.0);
             }
             self.machining.show(ui, &context, &mut machining_actions, Group::Fasteners);
@@ -2655,6 +2668,66 @@ mod tests {
             walk(&clipped.shape, &mut rows);
         }
         (rows, used)
+    }
+
+    #[test]
+    fn the_card_lists_the_joint_that_names_the_board_and_names_the_one_a_click_picked() {
+        // U159: a joint is the record behind a run, and a person reads it on the board's card — the
+        // record it is bought as, the board it joins, the count, the rule and the patch — while the
+        // joint a person picked prints the stretch its run may use.
+        let context = egui::Context::default();
+        crate::theme::install(&context);
+        crate::set_language(&context, crate::Lang::En);
+        let mut session = Session::with_directory(
+            testkit::sample_project(),
+            catalog::default_catalogue().expect("the starter package"),
+        );
+        let panel = Id::new(2).expect("panel id");
+        let front = Id::new(4).expect("the fixture's front");
+        let edge = model::MachiningAnchor::Edge {
+            edge: model::EdgeRef::Rect { edge: model::EdgeId::new(1).expect("an edge") },
+        };
+        let params = engine::ConnectionCreate {
+            fastener: model::ItemId::new(1, 302).expect("the starter's dowel"),
+            joints: vec![
+                model::Joint::new(panel, edge),
+                model::Joint::new(front, model::MachiningAnchor::face(model::FaceSide::B)),
+            ],
+            span: model::FastenSpan::Whole,
+            rule: None,
+            plug: model::Plug::Auto,
+            patch: false,
+        };
+        let created = session
+            .dispatch(engine::CONNECTION_CREATE_ID, &serde_json::to_value(params).expect("the parameters"))
+            .expect("a joint on the shelf")
+            .created_id()
+            .expect("the joint's id");
+
+        let (rows, _) = drawn_rows(&context, |ui| {
+            let mut card = PanelCard::default();
+            let _ = card.show(ui, &mut session, Some(panel), None, true, egui::Rect::NOTHING);
+        });
+        let words: Vec<&str> = rows.iter().map(|(text, _)| text.as_str()).collect();
+        assert!(words.iter().any(|text| text.contains("Dowel")), "the record it is bought as: {words:?}");
+        assert!(words.iter().any(|text| text.contains("Front")), "the board it joins: {words:?}");
+        assert!(words.contains(&"Rule"), "the rule it is laid by: {words:?}");
+        assert!(words.contains(&"Contact patch"), "the patch switch: {words:?}");
+        assert!(words.contains(&"Remove the joint"), "and the way out: {words:?}");
+        assert!(
+            !words.iter().any(|text| text.starts_with("run ")),
+            "a joint the person has not picked prints no stretch: {words:?}"
+        );
+
+        let (rows, _) = drawn_rows(&context, |ui| {
+            let mut card = PanelCard { joint: Some(created), ..PanelCard::default() };
+            let _ = card.show(ui, &mut session, Some(panel), None, true, egui::Rect::NOTHING);
+        });
+        let words: Vec<&str> = rows.iter().map(|(text, _)| text.as_str()).collect();
+        assert!(
+            words.iter().any(|text| text.starts_with("run ")),
+            "the joint a person named prints the stretch its run may use: {words:?}"
+        );
     }
 
     #[test]

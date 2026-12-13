@@ -14,10 +14,11 @@
 
 use catalog::{Catalogue, Kind, NomenclatureItem};
 use egui::{ComboBox, Ui};
-use model::{FastenEnd, FastenSpan, Fastening, Id, ItemId, MachiningId};
+use model::{EdgeRef, FastenEnd, FastenSpan, Fastening, Id, ItemId, Machining, MachiningId, NodeQuery, StructuralKind};
 use text::Message;
 use units::Length;
 
+use crate::machining::CardContext;
 use crate::panel_card::{millimetre_field, positive_length};
 
 /// The kind a workshop files its fasteners under.
@@ -31,6 +32,8 @@ const FASTENER_KIND: &str = "fastener";
 pub(crate) struct FastenEdit {
     /// Replacement parameters when a field or the picker committed a change.
     pub(crate) params: Option<Fastening>,
+    /// The board a person named for the line to stand against, which makes the line a joint.
+    pub(crate) join: Option<Id>,
 }
 
 /// The stretch of the end a row runs along, as the card offers it.
@@ -73,14 +76,14 @@ fn parts(span: FastenSpan) -> (FastenEnd, Length, Option<(SpanMode, Length)>) {
 }
 
 /// Draws the fastener body and reports edited parameters.
-pub(crate) fn show(
-    ui: &mut Ui,
-    panel_id: Id,
-    machining: MachiningId,
-    fastening: &Fastening,
-    catalogue: &Catalogue,
-) -> FastenEdit {
+///
+/// The body edits four things and names the board the line stands against: a workshop authors its
+/// hardware on the end it drills, and naming the board behind it is what turns the line into the
+/// joint the document records (K3's «Крепёж панелей», `docs/domain/fasteners.md` §5, U159).
+pub(crate) fn show(ui: &mut Ui, context: &CardContext<'_>, record: &Machining, fastening: &Fastening) -> FastenEdit {
     let lang = crate::language(ui.ctx());
+    let panel_id = context.panel_id;
+    let machining = record.id();
     let (from, inset, extent) = parts(fastening.span());
     let mut fastener = fastening.fastener();
     let mut row_end = from;
@@ -88,10 +91,11 @@ pub(crate) fn show(
     let mut mode = extent.map_or(SpanMode::Whole, |(mode, _)| mode);
     let mut run = extent.map_or(Length::from_micrometres(100_000), |(_, length)| length);
     let mut committed = false;
+    let mut join = None;
 
     ui.horizontal(|ui| {
         ui.label(Message::FieldFastener.text(lang));
-        if let Some(chosen) = fastener_picker(ui, panel_id, machining, fastening.fastener(), catalogue) {
+        if let Some(chosen) = fastener_picker(ui, panel_id, machining, fastening.fastener(), context.catalogue) {
             fastener = chosen;
             committed = true;
         }
@@ -107,6 +111,15 @@ pub(crate) fn show(
                 }
             });
     });
+
+    // A line on one of the four straight ends meets the board behind it; a segment of a contour
+    // names no face of another board yet, so it offers no picker and stays a line (`plan/debt.md`).
+    if matches!(record.anchor().as_edge(), Some(EdgeRef::Rect { .. })) {
+        ui.horizontal(|ui| {
+            ui.label(Message::JointSecondField.text(lang));
+            join = join_picker(ui, panel_id, machining, fastening.fastener(), context.project);
+        });
+    }
 
     if mode != SpanMode::Whole {
         ui.horizontal(|ui| {
@@ -141,7 +154,7 @@ pub(crate) fn show(
     }
 
     if !committed {
-        return FastenEdit::default();
+        return FastenEdit { params: None, join };
     }
     let span = match mode {
         SpanMode::Whole => FastenSpan::Whole,
@@ -149,7 +162,42 @@ pub(crate) fn show(
         SpanMode::Cleared => FastenSpan::Cleared { from: row_end, inset: row_inset, clearance: run },
     };
     let params = Fastening::new(fastener, span);
-    FastenEdit { params: (params != *fastening).then_some(params) }
+    FastenEdit { params: (params != *fastening).then_some(params), join }
+}
+
+/// The picker that names the board a fastener line stands against.
+///
+/// The list is the document's boards by name, read when the picker opens: a run is drilled into the
+/// end of one board and bites into the one behind it, and the face the other board contributes is
+/// derived from the two frames rather than asked for ([`model::Project::join_fastening`]). The record
+/// the line is bought as stays the line's own, so naming a board never changes what is screwed in.
+fn join_picker(
+    ui: &mut Ui,
+    panel_id: Id,
+    machining: MachiningId,
+    fastener: ItemId,
+    project: &model::Project,
+) -> Option<Id> {
+    let lang = crate::language(ui.ctx());
+    let _ = fastener;
+    let mut chosen = None;
+    ComboBox::from_id_salt(("fasten_join", panel_id.get(), machining.get()))
+        .selected_text(Message::JointSecondNone.text(lang))
+        .show_ui(ui, |ui| {
+            for panel in project.query(&NodeQuery::any().with_kind(StructuralKind::Panel)) {
+                if panel == panel_id {
+                    continue;
+                }
+                let Some(node) = project.node(panel) else {
+                    continue;
+                };
+                if ui.selectable_label(false, node.name()).clicked() {
+                    chosen = Some(panel);
+                    break;
+                }
+            }
+        });
+    chosen
 }
 
 /// The directory's fasteners, in id order.

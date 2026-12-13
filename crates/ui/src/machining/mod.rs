@@ -52,6 +52,8 @@ pub(crate) enum MachiningAction {
     Remove { panel: Id, machining: MachiningId },
     /// Move one record to a final list position.
     Move { panel: Id, machining: MachiningId, index: usize },
+    /// Name the board a fastener line stands against, which turns the line into a joint.
+    Join { panel: Id, machining: MachiningId, second: Id },
 }
 
 /// Persistent view state of the machining section.
@@ -80,6 +82,8 @@ pub(crate) struct CardContext<'a> {
     pub(crate) diagnostics: &'a [PanelDiagnostic],
     /// The directory a cutter and a slot's park answer come from.
     pub(crate) catalogue: &'a catalog::Catalogue,
+    /// The document, for the boards a fastener line may stand against (U159).
+    pub(crate) project: &'a model::Project,
     /// The live contour edit, when this panel owns it.
     pub(crate) contour_target: Option<ContourTarget>,
     /// Whether one selected panel owns the contour mode.
@@ -203,6 +207,13 @@ impl MachiningSection {
                 dispatch(session, MACHINING_MOVE_ID, &json(&request)?)?;
                 Ok(None)
             }
+            MachiningAction::Join { panel, machining, second } => {
+                let request = engine::ConnectionJoin { panel: *panel, machining: *machining, second: *second };
+                dispatch(session, engine::CONNECTION_JOIN_ID, &json(&request)?)?;
+                // The row became a joint, so its body has nothing left to draw.
+                self.open.remove(machining);
+                Ok(None)
+            }
         }
     }
 
@@ -286,6 +297,7 @@ impl MachiningSection {
         let capabilities = record.params().descriptor().capabilities();
         let mut anchor = record.anchor();
         let mut params = record.params().clone();
+        let mut join = None;
         let mut changed = false;
         let mut contour_request = false;
 
@@ -305,13 +317,18 @@ impl MachiningSection {
                 params = edited;
                 changed = true;
             }
+            join = body.join;
             contour_request = body.edit_contour;
             for message in messages {
                 ui.colored_label(theme::danger(ui), message);
             }
         });
 
-        if changed {
+        if let Some(second) = join {
+            // Naming the board a line stands against is one act: the joint is authored and the line
+            // removed by the same command, which is why no `Update` rides beside it (U159).
+            actions.push(MachiningAction::Join { panel: context.panel_id, machining: record.id(), second });
+        } else if changed {
             actions.push(MachiningAction::Update { panel: context.panel_id, machining: record.id(), anchor, params });
         }
         contour_request
@@ -582,6 +599,8 @@ fn end_label(ends: &[(EdgeRef, String)], edge: EdgeRef, lang: Lang) -> String {
 struct BodyEdit {
     /// Replacement parameters when a field committed a change.
     params: Option<MachiningParams>,
+    /// The board a fastener line was told to stand against, when a person picked one.
+    join: Option<Id>,
     /// Whether the user pressed *Edit contour*.
     edit_contour: bool,
 }
@@ -591,19 +610,23 @@ fn kind_body(ui: &mut Ui, record: &Machining, context: &CardContext<'_>, entry: 
     match record.params() {
         MachiningParams::Cutout(cutout) => {
             let edited = cutout::show(ui, context.panel_id, record.id(), cutout, context.thickness, entry);
-            BodyEdit { params: edited.params.map(MachiningParams::Cutout), edit_contour: edited.edit_contour }
+            BodyEdit {
+                params: edited.params.map(MachiningParams::Cutout),
+                join: None,
+                edit_contour: edited.edit_contour,
+            }
         }
         MachiningParams::Groove(params) => {
             let edited = groove::show(ui, context.panel_id, record.id(), params, context.thickness, context.catalogue);
-            BodyEdit { params: edited.params.map(MachiningParams::Groove), edit_contour: false }
+            BodyEdit { params: edited.params.map(MachiningParams::Groove), join: None, edit_contour: false }
         }
         MachiningParams::Milling(params) => {
             let edited = milling::show(ui, context.panel_id, record.id(), params, context.catalogue);
-            BodyEdit { params: edited.params.map(MachiningParams::Milling), edit_contour: false }
+            BodyEdit { params: edited.params.map(MachiningParams::Milling), join: None, edit_contour: false }
         }
         MachiningParams::Fasten(params) => {
-            let edited = fasten::show(ui, context.panel_id, record.id(), params, context.catalogue);
-            BodyEdit { params: edited.params.map(MachiningParams::Fasten), edit_contour: false }
+            let edited = fasten::show(ui, context, record, params);
+            BodyEdit { params: edited.params.map(MachiningParams::Fasten), join: edited.join, edit_contour: false }
         }
     }
 }
@@ -682,6 +705,7 @@ mod tests {
             thickness,
             diagnostics: &diagnostics,
             catalogue: session.catalogue(),
+            project: session.project(),
             contour_target: None,
             single_selection: true,
             rules: NodeRules::of(session.project(), panel_id()),
@@ -769,6 +793,7 @@ mod tests {
             thickness,
             diagnostics: &diagnostics,
             catalogue: session.catalogue(),
+            project: session.project(),
             contour_target: None,
             single_selection: true,
             rules: NodeRules::of(session.project(), panel_id()),
@@ -963,6 +988,7 @@ mod tests {
             thickness,
             diagnostics: &diagnostics,
             catalogue: session.catalogue(),
+            project: session.project(),
             contour_target: None,
             single_selection: true,
             rules: NodeRules::of(session.project(), panel_id()),
@@ -1085,6 +1111,62 @@ mod tests {
                 )),
             }],
             "one update carries the end the card chose, and the record keeps its fastener"
+        );
+    }
+
+    #[test]
+    fn naming_the_board_a_line_stands_against_turns_it_into_a_joint() {
+        // U159, the half a person could not do: a line was a line, and the board behind it was
+        // guessed by the geometry. Picking the board is one `connection.join` — the joint is authored
+        // and the line removed by the same command — so the two runs never drill one end twice.
+        let mut session = session();
+        let mut section = MachiningSection::default();
+        let line = section
+            .run_action(
+                &mut session,
+                &MachiningAction::Add {
+                    panel: panel_id(),
+                    anchor: MachiningAnchor::edge(EdgeRef::Rect { edge: EdgeId::new(2).expect("edge") }),
+                    params: model::MachiningParams::Fasten(model::Fastening::new(
+                        model::ItemId::FIRST,
+                        model::FastenSpan::Whole,
+                    )),
+                },
+            )
+            .expect("add the line")
+            .expect("an add reports its record");
+        section.open.insert(line);
+
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, 560.0));
+        let (actions, first) = click_frame(&ctx, &session, &mut section, screen, Vec::new());
+        assert!(actions.is_empty(), "a frame that only draws dispatches nothing");
+        let picker = node_center(&first, "no second board").expect("the picker shows the line has no second board");
+        let (_, _) = click_frame(&ctx, &session, &mut section, screen, click_events(picker));
+        let (_, opened) = click_frame(&ctx, &session, &mut section, screen, Vec::new());
+        let board = node_center(&opened, "Front").expect("the open list offers the document's boards");
+        let (actions, _) = click_frame(&ctx, &session, &mut section, screen, click_events(board));
+        let front = Id::new(4).expect("the fixture's front");
+        assert_eq!(
+            actions,
+            vec![MachiningAction::Join { panel: panel_id(), machining: line, second: front }],
+            "naming the board is the whole edit: no update rides beside it"
+        );
+
+        // One act, one undo entry: the joint arrives and the line goes, and one press takes both back.
+        section.run_action(&mut session, &actions[0]).expect("the line becomes a joint");
+        let joint = session.project().connections()[0].id();
+        assert_eq!(session.project().connections().len(), 1, "one joint");
+        assert!(
+            session.project().panel(panel_id()).is_none_or(|panel| panel.machining_by_id(line).is_none()),
+            "the authored line is gone"
+        );
+        let _ = session.undo();
+        assert!(session.project().connection(joint).is_none(), "undo takes the joint away");
+        assert!(
+            session.project().panel(panel_id()).is_some_and(|panel| panel.machining_by_id(line).is_some()),
+            "and brings the line back"
         );
     }
 

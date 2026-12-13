@@ -391,6 +391,8 @@ struct Run<'a> {
     source: Id,
     /// The stretch of the end the run may use, as distances from the edge's own start.
     interval: (Length, Length),
+    /// The rule the run is laid by, when a joint names one of its own instead of its record's.
+    rule: Option<&'a str>,
 }
 
 /// The rectangle edge an edge reference names, when it names one of the four.
@@ -609,6 +611,7 @@ impl Walk<'_> {
                 edge,
                 source: panel.id(),
                 interval: (Length::ZERO, whole),
+                rule: None,
             });
         }
     }
@@ -646,6 +649,7 @@ impl Walk<'_> {
                     edge,
                     source: connection.id(),
                     interval,
+                    rule: connection.rule().map(model::RuleName::as_str),
                 });
             }
         }
@@ -660,7 +664,7 @@ impl Walk<'_> {
     /// joint a confirmat makes. A row anchored to a contour's segment, a record without a part, a rule
     /// or a matching hash places nothing rather than guessing a number nobody derived.
     fn row(&mut self, run: Run<'_>) {
-        let Run { panel, world, fastener, span, edge, source, interval } = run;
+        let Run { panel, world, fastener, span, edge, source, interval, rule } = run;
         let Some(rect) = edge_rect(edge) else {
             return;
         };
@@ -677,7 +681,7 @@ impl Walk<'_> {
             return;
         };
         let thickness = thickness_of(self.catalogue, panel);
-        let Some(positions) = self.catalogue.fastener_positions(fastener, thickness, stretch) else {
+        let Some(positions) = self.catalogue.fastener_positions_by(rule, fastener, thickness, stretch) else {
             return;
         };
         let Some(record) = self.catalogue.item(fastener) else {
@@ -1079,6 +1083,111 @@ mod tests {
             "every fastener stands inside the stretch the boards share: {:?}",
             lines.iter().map(|line| line.origin().x).collect::<Vec<_>>()
         );
+    }
+
+    #[test]
+    fn a_joint_laid_by_its_own_rule_places_that_pitch_and_the_record_s_again_when_it_forgets_it() {
+        // S4: one joint may be laid by a pitch of its own without its record changing, and the
+        // derivation follows the joint's name — the card's count, the viewport's holes and the order
+        // package read this one answer (ADR 0150, U159).
+        use catalog::{AxisDomain, AxisKey, AxisType, RuleCell, RuleField, RuleOwner, RuleTable, RuleTableParts};
+        use std::f64::consts::FRAC_PI_2;
+        let size = model::PanelNominalSize::new(millimetres(720), millimetres(560)).expect("a size");
+        let host =
+            model::Panel::new(Id::new(2).expect("id"), "Shelf", size, None, millimetres(18), Placement::IDENTITY)
+                .expect("a shelf");
+        let standing = Placement::new(DVec3::ZERO, DQuat::from_rotation_x(FRAC_PI_2)).expect("a standing board");
+        let side =
+            model::Panel::new(Id::new(5).expect("id"), "Side", size, None, millimetres(18), standing).expect("a side");
+        let root = Container::new(Id::new(1).expect("id"), "Root", Placement::IDENTITY, vec![host.into(), side.into()]);
+        let mut project = Project::new(root).expect("a project");
+
+        let response = Bore::new(millimetres(7), BoreDepth::Blind(millimetres(14))).expect("a response bore");
+        let main = Bore::new(millimetres(5), BoreDepth::Blind(millimetres(30))).expect("a main bore");
+        let part = part_with_line(Placement::IDENTITY, Some(response), Some(main));
+        let fastener = ItemId::new(1, 302).expect("a record");
+        let source = MapSource::default().with(fastener, PartRead::Document { document: Box::new(part), hash: hash() });
+
+        // The record's own table, plus one a joint may name instead: a 150 / 200 / 150 row.
+        let base = fastener_catalogue(fastener);
+        let length = |value: i64| Length::from_micrometres(value * 1_000);
+        let key = |text: &str| catalog::Slug::new(text).expect("a slug");
+        let cells: Vec<RuleCell> = [12, 14, 16, 18, 20, 22]
+            .into_iter()
+            .map(|thickness| {
+                RuleCell::new(
+                    [AxisKey::point(catalog::AxisValue::Length(length(thickness)))],
+                    [
+                        (
+                            key("pattern"),
+                            catalog::RuleValue::Positions(catalog::Pattern::new(
+                                length(150),
+                                length(200),
+                                length(150),
+                                catalog::PatternCount::Fit,
+                            )),
+                        ),
+                        (key("min-wall"), catalog::RuleValue::Length(length(4))),
+                        (key("engagement"), catalog::RuleValue::Length(length(12))),
+                    ],
+                )
+            })
+            .collect();
+        let wide = RuleTable::new(RuleTableParts {
+            id: key("wide-runs"),
+            label: "A wide row of the same record".to_owned(),
+            family: catalog::RuleFamily::Fastener,
+            rule: key("wide-pitch"),
+            owner: RuleOwner::Item(fastener),
+            axes: vec![catalog::RuleAxis::of(
+                key("thickness"),
+                AxisType::Length,
+                AxisDomain::Steps {
+                    min: length(12).micrometres(),
+                    max: length(22).micrometres(),
+                    step: length(2).micrometres(),
+                },
+            )],
+            fields: vec![
+                RuleField::new(key("pattern"), catalog::FieldType::Positions, true),
+                RuleField::new(key("min-wall"), catalog::FieldType::Length, true),
+                RuleField::new(key("engagement"), catalog::FieldType::Length, true),
+            ],
+            cells,
+        })
+        .expect("a complete table");
+        let mut tables: Vec<RuleTable> = base.rules().iter().cloned().collect();
+        tables.push(wide);
+        let catalogue = base.with_rules(tables).expect("the tables name their record");
+
+        let joint = project
+            .add_connection(model::ConnectionDraft {
+                fastener,
+                joints: vec![
+                    model::Joint::new(
+                        Id::new(2).expect("id"),
+                        model::MachiningAnchor::Edge { edge: EdgeRef::Rect { edge: model::RectEdge::Bottom.id() } },
+                    ),
+                    model::Joint::new(
+                        Id::new(5).expect("id"),
+                        model::MachiningAnchor::Face { side: model::FaceSide::B },
+                    ),
+                ],
+                span: FastenSpan::Whole,
+                rule: Some(model::RuleName::new("wide-pitch").expect("a rule name")),
+                plug: model::Plug::Auto,
+                patch: false,
+            })
+            .expect("a joint laid by its own row");
+        let mut cache = PartCache::new();
+        let lines = resolve(&project, &catalogue, &source, &mut cache).fastening().len();
+        assert_eq!(lines, 3, "the joint's own 150 / 200 / 150 row on a 720 mm end");
+
+        // The record's own row answers again the moment the joint names none.
+        project.set_connection_rule(joint, None).expect("back to the record's rule");
+        let mut cache = PartCache::new();
+        let lines = resolve(&project, &catalogue, &source, &mut cache).fastening().len();
+        assert_eq!(lines, 21, "the record's 32 mm row, 37 mm in, on the same end");
     }
 
     #[test]

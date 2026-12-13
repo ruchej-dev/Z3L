@@ -335,12 +335,51 @@ impl Catalogue {
     /// thickness outside the table's grid: a caller that reports a count says nothing rather than
     /// guessing one (§4.5 — a number nobody derived is worse than an absent line).
     pub fn fastener_positions(&self, item: ItemId, thickness: Length, span: Length) -> Option<Vec<Length>> {
-        let cell = self.fastener_cell(item, thickness)?;
+        self.fastener_positions_by(None, item, thickness, span)
+    }
+
+    /// The positions of a run laid by `rule`, or by the record's own rule for `None`.
+    ///
+    /// One joint may be laid by a pitch of its own without the record it is bought as changing (S4,
+    /// `docs/domain/fasteners.md` §2): the name replaces the record's layout rule and the chain
+    /// answers whose table holds it. A name nobody declares answers `None` instead of falling back to
+    /// the record's rule, because a run that quietly ignores the rule a person picked is a number
+    /// nobody derived.
+    pub fn fastener_positions_by(
+        &self,
+        rule: Option<&str>,
+        item: ItemId,
+        thickness: Length,
+        span: Length,
+    ) -> Option<Vec<Length>> {
+        let cell = self.fastener_cell(rule, item, thickness)?;
         let field = Slug::new(RuleFamily::Fastener.pattern_field()?).ok()?;
         match cell.value(&field)? {
             RuleValue::Positions(pattern) => Some(pattern.positions(span)),
             _ => None,
         }
+    }
+
+    /// The rule names of `family` that answer a record through the owner chain, sorted, for a picker.
+    ///
+    /// The list is what the directory can lay this record by: a rule whose chain reaches no table is
+    /// not offered, because picking it would lay the joint by nothing.
+    pub fn rules_for(&self, family: RuleFamily, item: ItemId) -> Vec<String> {
+        let mut names: Vec<String> = self
+            .rules
+            .iter()
+            .filter(|table| table.family() == family)
+            .map(|table| table.rule().to_string())
+            .filter(|name| {
+                let Ok(slug) = Slug::new(name.clone()) else {
+                    return false;
+                };
+                self.rule_for(&slug, family, item, None).is_some()
+            })
+            .collect();
+        names.sort();
+        names.dedup();
+        names
     }
 
     /// The least wall the record's own rule leaves beside one of its bores on a host `thickness` thick.
@@ -362,7 +401,7 @@ impl Catalogue {
 
     /// One length a fastener's rule answers by name for a host `thickness` thick.
     fn fastener_number(&self, item: ItemId, thickness: Length, field: &str) -> Option<Length> {
-        let cell = self.fastener_cell(item, thickness)?;
+        let cell = self.fastener_cell(None, item, thickness)?;
         match cell.value(&Slug::new(field).ok()?)? {
             RuleValue::Length(value) => Some(*value),
             _ => None,
@@ -372,11 +411,16 @@ impl Catalogue {
     /// The cell a fastener's rule answers for a host `thickness` thick.
     ///
     /// The record names its layout rule and the chain answers whose numbers apply, so a workshop's
-    /// table replaces the shipped pitch, wall and bite with no change to the record (ADR 0260).
-    fn fastener_cell(&self, item: ItemId, thickness: Length) -> Option<&crate::rule::RuleCell> {
+    /// table replaces the shipped pitch, wall and bite with no change to the record (ADR 0260). A
+    /// joint that names a rule of its own asks for that one instead, and a name nobody declares
+    /// answers no cell rather than the record's.
+    fn fastener_cell(&self, rule: Option<&str>, item: ItemId, thickness: Length) -> Option<&crate::rule::RuleCell> {
         let family = RuleFamily::Fastener;
         let record = self.item(item)?;
-        let rule = Slug::new(self.text(record, LAYOUT_RULE_SLUG)?).ok()?;
+        let rule = match rule {
+            Some(name) => Slug::new(name).ok()?,
+            None => Slug::new(self.text(record, LAYOUT_RULE_SLUG)?).ok()?,
+        };
         let table = self.rule_for(&rule, family, item, None)?;
         let axis = Slug::new(family.key_axis()?).ok()?;
         table.apply(&BTreeMap::from([(axis, AxisValue::Length(thickness))])).ok()
@@ -515,8 +559,8 @@ mod tests {
     use crate::price::Price;
     use crate::property::{Property, PropertyCode, PropertyType, PropertyValue};
     use crate::rule::{
-        AxisDomain, AxisKey, AxisType, AxisValue, FieldType, RuleAxis, RuleCell, RuleFamily, RuleField, RuleOwner,
-        RuleTable, RuleTableParts, RuleValue,
+        AxisDomain, AxisKey, AxisType, AxisValue, FieldType, Pattern, PatternCount, RuleAxis, RuleCell, RuleFamily,
+        RuleField, RuleOwner, RuleTable, RuleTableParts, RuleValue,
     };
     use crate::slug::Slug;
 
@@ -636,6 +680,83 @@ mod tests {
         assert!(
             directory.fastener_positions(confirmat, millimetres(12), millimetres(200)).is_none(),
             "a 12 mm board is off the table's grid"
+        );
+    }
+
+    #[test]
+    fn a_joint_may_be_laid_by_a_rule_of_its_own_and_the_chain_answers_it() {
+        // A person changes the pitch of one joint without touching the catalogue record it is bought
+        // as (S4, `docs/domain/fasteners.md` §2): the name replaces the record's layout rule.
+        let directory = crate::starter::default_catalogue().expect("the starter package");
+        let confirmat = id(crate::starter::STARTER_PACKAGE, 302);
+        let millimetres = |value: i64| Length::from_micrometres(value * 1_000);
+        let shipped = directory.fastener_positions(confirmat, millimetres(18), millimetres(200)).expect("the row");
+        assert_eq!(
+            directory.rules_for(RuleFamily::Fastener, confirmat),
+            vec!["side-panel-pattern".to_owned()],
+            "the record's chain answers the shipped table and nothing else"
+        );
+        assert_eq!(
+            directory.fastener_positions_by(Some("side-panel-pattern"), confirmat, millimetres(18), millimetres(200)),
+            Some(shipped.clone()),
+            "naming the record's own rule changes nothing"
+        );
+        assert!(
+            directory
+                .fastener_positions_by(Some("nobody-declares-this"), confirmat, millimetres(18), millimetres(200))
+                .is_none(),
+            "a rule nobody declares answers nothing rather than the record's row"
+        );
+
+        let pattern = |pitch: i64, from: i64, keep: i64| {
+            Pattern::new(millimetres(pitch), millimetres(from), millimetres(keep), PatternCount::Fit)
+        };
+        let wide = RuleTable::new(RuleTableParts {
+            id: Slug::new("wide-side").expect("a slug"),
+            label: "A wide row".to_owned(),
+            family: RuleFamily::Fastener,
+            rule: Slug::new("wide-pitch").expect("a slug"),
+            owner: RuleOwner::Item(confirmat),
+            axes: vec![RuleAxis::of(
+                Slug::new("thickness").expect("a slug"),
+                AxisType::Length,
+                AxisDomain::Values(vec![AxisValue::Length(millimetres(18))]),
+            )],
+            fields: vec![
+                RuleField::new(Slug::new("length").expect("a slug"), FieldType::Length, true),
+                RuleField::new(Slug::new("pattern").expect("a slug"), FieldType::Positions, true),
+                RuleField::new(Slug::new("min-wall").expect("a slug"), FieldType::Length, true),
+                RuleField::new(Slug::new("engagement").expect("a slug"), FieldType::Length, true),
+            ],
+            cells: vec![RuleCell::new(
+                [AxisKey::point(AxisValue::Length(millimetres(18)))],
+                [
+                    (Slug::new("length").expect("a slug"), RuleValue::Length(millimetres(20))),
+                    (Slug::new("pattern").expect("a slug"), RuleValue::Positions(pattern(100, 50, 50))),
+                    (Slug::new("min-wall").expect("a slug"), RuleValue::Length(millimetres(4))),
+                    (Slug::new("engagement").expect("a slug"), RuleValue::Length(millimetres(12))),
+                ],
+            )],
+        })
+        .expect("a complete table");
+        let mut tables: Vec<RuleTable> = directory.rules().iter().cloned().collect();
+        tables.push(wide);
+        let directory = directory.with_rules(tables).expect("the table's owner is a record");
+        assert!(
+            directory.rules_for(RuleFamily::Fastener, confirmat).contains(&"wide-pitch".to_owned()),
+            "the record's own table is offered beside the standard's"
+        );
+        let widths: Vec<i64> = directory
+            .fastener_positions_by(Some("wide-pitch"), confirmat, millimetres(18), millimetres(200))
+            .expect("the joint's own pitch")
+            .iter()
+            .map(|position| position.micrometres() / 1_000)
+            .collect();
+        assert_eq!(widths, vec![50, 150], "a 100 mm pitch 50 mm in, 50 mm kept at the far edge");
+        assert_eq!(
+            directory.fastener_positions(confirmat, millimetres(18), millimetres(200)),
+            Some(shipped),
+            "and a joint that names no rule still reads the record's row"
         );
     }
 

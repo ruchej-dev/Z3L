@@ -1865,6 +1865,7 @@ messages! {
     JointRuleField = ["Rule", "Правило"],
     JointRuleRecord = ["As the record's", "Как у записи"],
     JointSecondField = ["Against", "К панели"],
+    JointStretch = ["run {} mm", "участок {} мм"],
     JointSecondNone = ["no second board", "без второй панели"],
     JointRemove = ["Remove the joint", "Удалить соединение"],
     JointFastenerMissing = ["Record {} is not in the directory", "Записи {} нет в каталоге"],

@@ -10,9 +10,10 @@
 //! panel's own frame, so the card offers the record's own fields and the way out of it, and the
 //! derivation stays the one writer of the holes (ADR 0150).
 
-use egui::Ui;
+use catalog::RuleFamily;
+use egui::{ComboBox, Ui};
 use engine::Session;
-use model::{Connection, Id, Joint};
+use model::{Connection, Id, Joint, RuleName};
 use text::{Lang, Message};
 use units::Length;
 
@@ -38,13 +39,21 @@ pub(crate) struct Row {
     pub(crate) may_patch: bool,
     /// Whether the patch it measures meets nothing, so the run places no fastener.
     pub(crate) empty_patch: bool,
+    /// The stretch of the host's end the run may use, when this board carries the run.
+    pub(crate) stretch: Option<Length>,
+    /// The rule the joint is laid by; `None` is the record's own.
+    pub(crate) rule: Option<String>,
+    /// The rules the directory can lay this record by, in name order.
+    pub(crate) rules: Vec<String>,
 }
 
 /// One edit the list wants after the immutable borrow of the session ends.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum JointAction {
     /// Turn the contact-patch measurement on or off.
     Patch { connection: Id, patch: bool },
+    /// Lay the joint by one of the directory's rules, or back by its record's own.
+    Rule { connection: Id, rule: Option<String> },
     /// Remove the joint.
     Remove { connection: Id },
 }
@@ -72,6 +81,9 @@ pub(crate) fn rows(session: &Session, panel: Id, lang: Lang) -> Vec<Row> {
                 [one, ..] => Message::JointAcross.with(lang, [one.clone()]),
             };
             let host = connection.hosts().find(|joint| joint.panel() == panel);
+            let stretch = host
+                .and_then(|joint| project.connection_interval(connection, joint))
+                .and_then(|(low, high)| high.checked_sub(low));
             let count = host.and_then(|joint| run_count(session, connection, joint));
             let empty_patch = host.is_some() && connection.considers_patch() && count.is_none();
             Row {
@@ -83,6 +95,9 @@ pub(crate) fn rows(session: &Session, panel: Id, lang: Lang) -> Vec<Row> {
                 patch: connection.considers_patch(),
                 may_patch: connection.joints().len() > 1,
                 empty_patch,
+                stretch,
+                rule: connection.rule().map(|rule| rule.as_str().to_owned()),
+                rules: catalogue.rules_for(RuleFamily::Fastener, connection.fastener()),
             }
         })
         .collect()
@@ -106,7 +121,11 @@ fn run_count(session: &Session, connection: &Connection, host: Joint) -> Option<
     let available = high.checked_sub(low)?;
     let (start, finish) = connection.span().along(available)?;
     let run = finish.checked_sub(start)?;
-    catalogue.fastener_positions(connection.fastener(), thickness, run).map(|positions| positions.len())
+    // The joint's own rule first, then the record's: the card prints the number the derivation places
+    // (ADR 0150), so a rule a person picked is reflected in the count beside it (U159).
+    catalogue
+        .fastener_positions_by(connection.rule().map(RuleName::as_str), connection.fastener(), thickness, run)
+        .map(|positions| positions.len())
 }
 
 /// The name the card prints for a node, with a sentence for one the document lost.
@@ -120,10 +139,26 @@ fn node_name(project: &model::Project, id: Id) -> String {
 ///
 /// An empty list draws nothing: a panel no joint names says nothing about joints, which is what keeps
 /// a board with no hardware from carrying a section about it.
-pub(crate) fn show(ui: &mut Ui, lang: Lang, rows: &[Row], actions: &mut Vec<JointAction>) {
+///
+/// Each row is two lines: the joint and the count its rule derives, then the record's fields a person
+/// edits here — the rule it is laid by, the contact patch and the removal. The first line is the row's
+/// handle: a click names the joint, so the card shows the one a person meant rather than the panel's
+/// four (U159). Returns the joint a click selected, if any.
+pub(crate) fn show(
+    ui: &mut Ui,
+    lang: Lang,
+    rows: &[Row],
+    selected: Option<Id>,
+    actions: &mut Vec<JointAction>,
+) -> Option<Id> {
+    let mut named = None;
     for row in rows {
+        let mut patch = row.patch;
         ui.horizontal(|ui| {
-            ui.label(Message::JointWith.with(lang, [row.record.clone(), row.panels.clone()]));
+            let title = Message::JointWith.with(lang, [row.record.clone(), row.panels.clone()]);
+            if ui.selectable_label(selected == Some(row.connection), title).clicked() {
+                named = Some(row.connection);
+            }
             if let Some(count) = row.count {
                 let counted =
                     Message::counted(count, Message::JointPieceOne, Message::JointPieceFew, Message::JointPieceMany);
@@ -133,7 +168,7 @@ pub(crate) fn show(ui: &mut Ui, lang: Lang, rows: &[Row], actions: &mut Vec<Join
             }
         });
         ui.horizontal(|ui| {
-            let mut patch = row.patch;
+            rule_picker(ui, lang, row, actions);
             let response =
                 ui.add_enabled(row.may_patch, egui::Checkbox::new(&mut patch, Message::JointPatchField.text(lang)));
             if response.changed() && patch != row.patch {
@@ -143,7 +178,37 @@ pub(crate) fn show(ui: &mut Ui, lang: Lang, rows: &[Row], actions: &mut Vec<Join
                 actions.push(JointAction::Remove { connection: row.connection });
             }
         });
+        // The joint a person named prints the stretch its run may use: the whole end, or the contact
+        // patch it shares with the board it joins — the number the derivation places along.
+        if selected == Some(row.connection)
+            && let Some(stretch) = row.stretch
+        {
+            ui.label(Message::JointStretch.with(lang, [stretch.millimetres_text()]));
+        }
     }
+    named
+}
+
+/// Draws the row's rule picker: the directory's fastener rules and the record's own.
+///
+/// The list is what the catalogue's owner chain can answer for the joint's record, so a name a person
+/// picks is a rule that really lays this run; the record's own rule is the first entry and the one a
+/// joint starts on (§4, ADR 0260).
+fn rule_picker(ui: &mut Ui, lang: Lang, row: &Row, actions: &mut Vec<JointAction>) {
+    ui.label(Message::JointRuleField.text(lang));
+    let current = row.rule.clone().unwrap_or_else(|| Message::JointRuleRecord.text(lang).to_owned());
+    ComboBox::from_id_salt(("joint_rule", row.connection.get())).selected_text(current).show_ui(ui, |ui| {
+        if ui.selectable_label(row.rule.is_none(), Message::JointRuleRecord.text(lang)).clicked() && row.rule.is_some()
+        {
+            actions.push(JointAction::Rule { connection: row.connection, rule: None });
+        }
+        for name in &row.rules {
+            let lay = row.rule.as_deref() == Some(name.as_str());
+            if ui.selectable_label(lay, name).clicked() && !lay {
+                actions.push(JointAction::Rule { connection: row.connection, rule: Some(name.clone()) });
+            }
+        }
+    });
 }
 
 /// Runs one edit of the list.
@@ -153,19 +218,20 @@ pub(crate) fn run(session: &mut Session, action: &JointAction) -> Result<(), Str
             let params = engine::ConnectionPatchSet { connection: *connection, patch: *patch };
             dispatch(session, engine::CONNECTION_PATCH_SET_ID, &json(&params)?)?;
         }
+        JointAction::Rule { connection, rule } => {
+            let rule = match rule {
+                Some(name) => Some(RuleName::new(name.as_str()).map_err(|error| error.to_string())?),
+                None => None,
+            };
+            let params = engine::ConnectionRuleSet { connection: *connection, rule };
+            dispatch(session, engine::CONNECTION_RULE_SET_ID, &json(&params)?)?;
+        }
         JointAction::Remove { connection } => {
             let params = engine::ConnectionRemove { connection: *connection };
             dispatch(session, engine::CONNECTION_REMOVE_ID, &json(&params)?)?;
         }
     }
     Ok(())
-}
-
-/// The stretch a run covers, as the card prints it in millimetres, for a test and for a future field.
-#[allow(dead_code)]
-pub(crate) fn stretch(session: &Session, connection: &Connection, host: Joint) -> Option<Length> {
-    let (low, high) = session.project().connection_interval(connection, host)?;
-    high.checked_sub(low)
 }
 
 #[cfg(test)]
@@ -232,6 +298,115 @@ mod tests {
         run(&mut session, &JointAction::Remove { connection: joint }).expect("the joint is removed");
         assert!(session.project().connection(joint).is_none());
         assert!(rows(&session, shelf, Lang::En).is_empty(), "the list is empty again");
+    }
+
+    #[test]
+    fn the_rule_picker_writes_the_field_the_count_is_derived_from() {
+        // U159: a joint may be laid by a rule of its own, and the count beside the row is the one the
+        // derivation places, so a person who picks another pitch sees the number change (ADR 0150).
+        let (mut session, shelf) = session();
+        let row = rows(&session, shelf, Lang::En).into_iter().next().expect("the row");
+        assert!(row.rule.is_none(), "the joint starts on its record's rule");
+        assert_eq!(row.rules, vec!["side-panel-pattern".to_owned()], "the directory's fastener rules");
+        let count = row.count.expect("the record's row places fasteners");
+
+        run(
+            &mut session,
+            &JointAction::Rule { connection: row.connection, rule: Some("side-panel-pattern".to_owned()) },
+        )
+        .expect("a joint laid by the directory's rule");
+        let named = rows(&session, shelf, Lang::En).into_iter().next().expect("the row");
+        assert_eq!(named.rule.as_deref(), Some("side-panel-pattern"));
+        assert_eq!(named.count, Some(count), "naming the record's own rule changes no number");
+
+        // A rule the chain does not answer places nothing, and the row says so rather than printing a
+        // count from a table the person did not pick.
+        run(
+            &mut session,
+            &JointAction::Rule { connection: row.connection, rule: Some("nobody-declares-this".to_owned()) },
+        )
+        .expect("the name is written");
+        let unanswered = rows(&session, shelf, Lang::En).into_iter().next().expect("the row");
+        assert_eq!(unanswered.count, None, "no table answers, so the row counts nothing");
+
+        run(&mut session, &JointAction::Rule { connection: row.connection, rule: None }).expect("back to the record's");
+        let back = rows(&session, shelf, Lang::En).into_iter().next().expect("the row");
+        assert!(back.rule.is_none());
+        assert_eq!(back.count, Some(count), "and the record's row answers again");
+    }
+
+    #[test]
+    fn a_click_on_the_row_names_the_joint_it_belongs_to() {
+        // A joint is not a node, so nothing can select it: the row is its handle, and a click names
+        // the one a person means (U159).
+        let (mut session, shelf) = session();
+        let joint = rows(&session, shelf, Lang::En)[0].connection;
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+
+        let (named, actions, output) = frame(&ctx, &mut session, shelf, None, Vec::new());
+        assert_eq!(named, None, "a frame that only draws names nothing");
+        assert!(actions.is_empty());
+        let title = crate::joints::rows(&session, shelf, Lang::En)[0].record.clone();
+        let at = node_center(&output, &title).expect("the row publishes the record it is bought as");
+        let (named, _, _) = frame(&ctx, &mut session, shelf, None, click_events(at));
+        assert_eq!(named, Some(joint), "the row a person clicked is the joint the card names");
+    }
+
+    /// One frame of the list on a context a test drives itself, with that frame's events.
+    fn frame(
+        ctx: &egui::Context,
+        session: &mut Session,
+        panel: Id,
+        selected: Option<Id>,
+        events: Vec<egui::Event>,
+    ) -> (Option<Id>, Vec<JointAction>, egui::FullOutput) {
+        let listed = rows(session, panel, Lang::En);
+        let mut actions = Vec::new();
+        let mut named = None;
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(480.0, 320.0))),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                named = show(ui, Lang::En, &listed, selected, &mut actions);
+            },
+        );
+        output.textures_delta.clear();
+        (named, actions, output)
+    }
+
+    /// The middle of the first accessibility node whose label carries `name`.
+    fn node_center(output: &egui::FullOutput, name: &str) -> Option<egui::Pos2> {
+        let update = output.platform_output.accesskit_update.as_ref()?;
+        update
+            .nodes
+            .iter()
+            .filter(|(_, node)| node.label().is_some_and(|label| label.contains(name)))
+            .filter_map(|(_, node)| node.bounds())
+            .map(|bounds| egui::pos2(((bounds.x0 + bounds.x1) / 2.0) as f32, ((bounds.y0 + bounds.y1) / 2.0) as f32))
+            .next()
+    }
+
+    /// The two events one click is: the pointer goes there, then the button goes down and up.
+    fn click_events(pos: egui::Pos2) -> Vec<egui::Event> {
+        vec![
+            egui::Event::PointerMoved(pos),
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ]
     }
 
     #[test]
