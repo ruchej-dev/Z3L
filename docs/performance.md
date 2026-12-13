@@ -182,6 +182,7 @@ beside the query so a slow machine is visible in its own column.
 | a query with no filter, by kind | **6 ms** |
 | the same directory ordered by folder | **11 ms** |
 | a text fragment matching one record | **67 ms** |
+| the same directory ordered by the thickness column | **514 ms** |
 
 The window used to build its list inside the frame: `catalogue.rs::tree` collected every record of
 every kind into a fresh `Vec`, lowercased every name for the filter and sorted the result, every
@@ -197,6 +198,12 @@ records themselves. What is left is the scan: 67 ms for a text fragment is a wal
 name, which no index avoids while the counts per scope must be answered under the same filter. A
 prefix index or a trigram table is the next decision if a supplier's million rows prove too slow on a
 person's machine.
+
+A column of the table is a third kind of order (O27): `Sort::Column` filters through the by-kind
+index and sorts the answer, with the value of every match read once into one list — 514 ms for a
+million matches, about 5 ms for ten thousand. That is a worker cost per keystroke rather than a frame
+cost, and it is the price of holding no per-column order in memory; one order per column would cost
+about 8 MB each at a million records and 56 MB for the seven the header offers.
 
 ## 2. Memory layout and alignment
 
