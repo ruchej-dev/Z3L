@@ -1920,7 +1920,7 @@ impl Document {
     /// rows there (ADR 0278), so the card under them is read with the placement the drag would write:
     /// the piece's coordinates and angles follow the hand, not the document the carry leaves alone
     /// (U137).
-    pub(crate) fn show_card(&mut self, ui: &mut egui::Ui) {
+    pub(crate) fn show_card(&mut self, ui: &mut egui::Ui, panel: egui::Rect) {
         let mut tool = self.tool_view(ui::language(ui.ctx()));
         // A drag previews and writes nothing, so the card is handed the placement the release would
         // dispatch — from whichever gizmo is in flight (U137, ADR 0278).
@@ -1928,8 +1928,26 @@ impl Document {
             let at = self.translate_gizmo.live_placement(node).or_else(|| self.rotate_gizmo.live_placement(node))?;
             Some((node, at))
         });
-        let reported = self.editor.show_card(ui, &mut self.session, tool.as_mut(), live);
+        let reported = self.editor.show_card(ui, &mut self.session, tool.as_mut(), live, panel);
         self.apply_tool_outcome(ui.ctx(), reported);
+    }
+
+    /// Draws the parameter card an inspector button opened, and writes its one command on confirm.
+    pub(crate) fn show_operation_card(&mut self, ctx: &egui::Context) {
+        // The card floats over the scene, so it is kept inside the scene's own rectangle: below the
+        // ribbon band and above the status bar, where a press is a pick and not a bar.
+        let scene = self.scene_rect.unwrap_or_else(|| ctx.content_rect());
+        self.editor.show_operation_card(ctx, &mut self.session, scene);
+    }
+
+    /// The rectangle of the open operation card, which the shell hands to `Chrome`.
+    pub(crate) fn operation_card_rect(&self) -> Option<egui::Rect> {
+        self.editor.operation_card_rect()
+    }
+
+    /// Whether an operation card is up, so the window keeps the keys for it.
+    pub(crate) fn operation_card_is_open(&self) -> bool {
+        self.editor.operation_card_is_open()
     }
 
     /// Whether the tool card drew last frame, for the shot that looks at it.
@@ -6641,8 +6659,11 @@ impl Document {
         // highlighted method when the ribbon draws later in this frame, and one key must not also
         // drop a draft or commit it (U67).
         let list = self.editor.variant_list_open();
-        let escape = !list && ui.input(|input| input.key_pressed(egui::Key::Escape));
-        let enter = !list && ui.input(|input| input.key_pressed(egui::Key::Enter));
+        // A parameter card is a window with a field in it: while it is up, Escape closes the card
+        // and Enter is the field's, so neither reaches the scene (U146).
+        let card = self.editor.operation_card_is_open();
+        let escape = !list && !card && ui.input(|input| input.key_pressed(egui::Key::Escape));
+        let enter = !list && !card && ui.input(|input| input.key_pressed(egui::Key::Enter));
         if self.editor.contour_edit().is_some() {
             // The working copy is dropped by Escape and applied by Enter; typing in a field keeps
             // both keys for the field, and a corner drag keeps them for the drag. A latched move is
@@ -7541,6 +7562,7 @@ mod tests {
             list: None,
             menu: None,
             tool: None,
+            operation: None,
         };
         let mut cluster = ViewCluster::default();
         assert!(cluster.widget_visible(), "the corner widget is on until the switch turns it off");

@@ -289,6 +289,11 @@ pub(crate) struct Chrome {
     /// The card follows the pointer, so a press on its field or its ✓ is never a pick and never a
     /// camera gesture: the card owns the pointer across its whole rectangle (ADR 0080, ADR 0119).
     pub(crate) tool: Option<egui::Rect>,
+    /// The rectangle of the parameter card an inspector button opened (U146).
+    ///
+    /// The card floats over the scene beside the inspector, so a press on its treatment list, its
+    /// field or its confirm is chrome: the model behind it never sees the click (ADR 0080, 0292).
+    pub(crate) operation: Option<egui::Rect>,
 }
 
 impl Chrome {
@@ -303,6 +308,7 @@ impl Chrome {
             list: None,
             menu: None,
             tool: None,
+            operation: None,
         }
     }
 
@@ -312,6 +318,7 @@ impl Chrome {
             || self.list.is_some_and(|list| list.contains(point))
             || self.menu.is_some_and(|menu| menu.contains(point))
             || self.tool.is_some_and(|tool| tool.contains(point))
+            || self.operation.is_some_and(|card| card.contains(point))
             || self.panels.panels().any(|rect| rect.contains(point))
     }
 
@@ -621,6 +628,7 @@ mod tests {
             list: None,
             menu: None,
             tool: None,
+            operation: None,
         }
     }
 

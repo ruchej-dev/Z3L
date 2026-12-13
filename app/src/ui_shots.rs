@@ -1935,7 +1935,7 @@ fn draw_card_column(ui: &mut egui::Ui, canvas: egui::Rect, editor: &mut ui::Edit
     );
     ui.painter().rect_filled(column, corner, ui::theme::panel(ui));
     ui.scope_builder(egui::UiBuilder::new().max_rect(column.shrink(CARD_MARGIN)), |ui| {
-        let _ = editor.show_card(ui, session, None, None);
+        let _ = editor.show_card(ui, session, None, None, column);
     });
 }
 
@@ -2358,4 +2358,145 @@ fn the_material_window_is_painted_offscreen() {
     let picture = Picture { width: size[0], height: size[1], rgba };
     assert!(!picture.is_flat(), "{} draws less than one colour", path.display());
     println!("the material window is in {}", path.display());
+}
+
+/// Draws the corner parameter card over the scene, in both themes.
+///
+/// U146: the inspector's corner row is one button, and the treatment list and its numbers live in a
+/// card over the scene. The picture is the eye check the task names — `corner-card-dark.png` and
+/// `corner-card-light.png` — because a card that floats over a translucent panel and a lit model is
+/// judged by looking, not by its rectangles.
+#[test]
+#[ignore = "needs a GPU adapter; writes target/ui-shots/corner-card-*.png"]
+fn the_corner_parameter_card_is_painted_offscreen_in_both_themes() {
+    let render_state = match render_state() {
+        Ok(render_state) => render_state,
+        Err(reason) => {
+            println!("{reason}");
+            return;
+        }
+    };
+    let directory = testkit::ui_shots_dir().expect("the shots directory is created");
+    for variant in VARIANTS {
+        let name = match variant {
+            ThemeChoice::Light => "light",
+            ThemeChoice::Dark | ThemeChoice::System => "dark",
+        };
+        let ctx = egui::Context::default();
+        // The shot aims its two presses at what the frame published, so the tree is on; the picture
+        // is the settled card, not a frame of its fade-in (an `Area` fades over the style's time).
+        ctx.enable_accesskit();
+        ctx.all_styles_mut(|style| style.animation_time = 0.0);
+        let shot = Shot {
+            preset: ThemePreset::GraphiteCopper,
+            variant,
+            opacity: DEFAULT_PANEL_OPACITY,
+            folded: false,
+            scale: 100,
+        };
+        let workspace = testkit::scratch_dir("ui-shots").join(format!("corner-card-{name}.json"));
+        let session = crate::scene_build::demo_session().expect("the sample scene");
+        let mut app = App::test_app(&ctx, Some(render_state.clone()), workspace, shot.settings(), session)
+            .expect("the application builds offscreen");
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, WINDOW);
+        let _ = settle(&mut app, &ctx, &render_state, screen);
+        // The Shape section starts folded (U143), so its header is the first press; the corner's
+        // button is the second, and it opens the card the picture is about.
+        for (role, label) in [
+            (egui::accesskit::Role::DisclosureTriangle, ui::Message::SectionShape.text(ui::Lang::En)),
+            (egui::accesskit::Role::Button, "Corner 1"),
+        ] {
+            let at = app_control(&mut app, &ctx, &render_state, screen, role, label)
+                .unwrap_or_else(|| panic!("the frame publishes no {role:?} named {label:?}"));
+            for events in
+                [vec![egui::Event::PointerMoved(at)], vec![pointer(at, true)], vec![pointer(at, false)], Vec::new()]
+            {
+                let output = app_frame(&mut app, &ctx, &render_state, screen, events);
+                output.drop_without_applying_deltas();
+            }
+        }
+        assert!(app.tabs.active().operation_card_is_open(), "the corner button opens its card");
+        // The radius is the treatment with a number in it, so the picture shows the field and the
+        // card's own height rather than its shortest state.
+        let radius = app_control(&mut app, &ctx, &render_state, screen, egui::accesskit::Role::Button, "Radius")
+            .expect("the open card offers the radius");
+        for events in [
+            vec![egui::Event::PointerMoved(radius)],
+            vec![pointer(radius, true)],
+            vec![pointer(radius, false)],
+            Vec::new(),
+        ] {
+            let output = app_frame(&mut app, &ctx, &render_state, screen, events);
+            output.drop_without_applying_deltas();
+        }
+        let jobs = settle(&mut app, &ctx, &render_state, screen);
+        let pixels_per_point = ctx.pixels_per_point();
+        let size = [
+            (WINDOW.x * pixels_per_point).round().max(1.0) as u32,
+            (WINDOW.y * pixels_per_point).round().max(1.0) as u32,
+        ];
+        let rgba = paint(&render_state, &jobs, size, pixels_per_point).expect("the window paints");
+        let path = directory.join(format!("corner-card-{name}.png"));
+        testkit::write_png(&path, size[0], size[1], &rgba).expect("the picture is written");
+        app.tabs.active_mut().release_target();
+        println!("the corner card is in {}", path.display());
+    }
+}
+
+/// One frame of the whole window, with its textures uploaded, answered as what it drew.
+fn app_frame(
+    app: &mut App,
+    ctx: &egui::Context,
+    render_state: &egui_wgpu::RenderState,
+    screen: egui::Rect,
+    events: Vec<egui::Event>,
+) -> egui::FullOutput {
+    let mut output = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| {
+        app.frame(ui);
+    });
+    let mut delta = std::mem::take(&mut output.textures_delta);
+    {
+        let mut renderer = render_state.renderer.write();
+        for (id, images) in &delta.set {
+            for image in images {
+                renderer.update_texture(&render_state.device, &render_state.queue, *id, image);
+            }
+        }
+        for id in &delta.free {
+            renderer.free_texture(id);
+        }
+    }
+    delta.clear();
+    output
+}
+
+/// The middle of the control the last frame published with `role` and `label`.
+fn app_control(
+    app: &mut App,
+    ctx: &egui::Context,
+    render_state: &egui_wgpu::RenderState,
+    screen: egui::Rect,
+    role: egui::accesskit::Role,
+    label: &str,
+) -> Option<egui::Pos2> {
+    let output = app_frame(app, ctx, render_state, screen, Vec::new());
+    let update = output.platform_output.accesskit_update.as_ref()?;
+    let at = update.nodes.iter().find_map(|(_, node)| {
+        if node.role() != role || node.label() != Some(label) {
+            return None;
+        }
+        let bounds = node.bounds()?;
+        Some(egui::pos2(((bounds.x0 + bounds.x1) / 2.0) as f32, ((bounds.y0 + bounds.y1) / 2.0) as f32))
+    });
+    output.drop_without_applying_deltas();
+    at
+}
+
+fn pointer(at: egui::Pos2, pressed: bool) -> egui::Event {
+    egui::Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    }
 }

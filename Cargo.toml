@@ -76,6 +76,9 @@ ureq = { version = "3.5", default-features = false, features = ["json", "native-
 # The bytes of the channel's run token, from the operating system's generator: MIT OR Apache-2.0,
 # pure Rust (a syscall on every platform, no C source) and already in the tree through `uuid`.
 getrandom = "0.3"
+# The Markdown reader `cargo xtask wiki` renders the books with: MIT, pure Rust, no build script, and
+# the one crate that turns our own chapter files into HTML in a host-side tool, never in the editor.
+pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
 # The parameter schema a command publishes to a model or a CLI: a derive over the `serde` struct
 # that already validates the parameters, so the description cannot drift from the parser (ADR 0185).
 schemars = { version = "1.2", features = ["derive"] }

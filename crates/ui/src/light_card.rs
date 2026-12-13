@@ -87,7 +87,7 @@ impl LightCard {
         let mut cancelled = Vec::new();
         let mut refused = None;
         ui.separator();
-        section(ui, "light.params", Message::SectionLight.text(lang), true, |ui| {
+        section(ui, "light.params", Message::SectionLight.text(lang), false, |ui| {
             ui.horizontal(|ui| {
                 switched |= ui.radio_value(&mut draft.kind, LightKind::Sun, Message::Sun.text(lang)).changed();
                 switched |= ui.radio_value(&mut draft.kind, LightKind::Point, Message::Point.text(lang)).changed();

@@ -1,4 +1,4 @@
-{"code":"10","parent":"","slug":"storage","label":"Storage","supply":"","measure":"","nesting":"","extent":"","level":"","opening":"","mount":"","fill":"","operations":[],"retired":false}
+{"code":"10","parent":"","slug":"case","label":"Case","supply":"","measure":"","nesting":"","extent":"","level":"","opening":"","mount":"","fill":"","operations":[],"retired":false}
 {"code":"10.10","parent":"10","slug":"vertical-panel","label":"Upright","supply":"sheet","measure":"area","nesting":"member","extent":"free","level":"Part","opening":"","mount":"","fill":"height-and-depth","operations":["contour","edge-band"],"retired":false}
 {"code":"10.11","parent":"10","slug":"horizontal-panel","label":"Horizontal","supply":"sheet","measure":"area","nesting":"member","extent":"free","level":"Part","opening":"","mount":"","fill":"width-and-depth","operations":["contour","edge-band"],"retired":false}
 {"code":"10.12","parent":"10","slug":"back-panel","label":"Back","supply":"sheet","measure":"area","nesting":"member","extent":"free","level":"Part","opening":"","mount":"","fill":"width-and-height","operations":["contour"],"retired":false}

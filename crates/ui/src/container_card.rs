@@ -88,7 +88,7 @@ impl ContainerCard {
         let is_root = container_id == session.project().root().id();
         let mut action = ContainerAction::None;
         let lang = crate::language(ui.ctx());
-        section(ui, "container.summary", Message::SectionContainer.text(lang), true, |ui| {
+        section(ui, "container.summary", Message::SectionContainer.text(lang), false, |ui| {
             ui.label(RichText::new(kind.label().text(lang)).strong());
             ui.label(if is_root {
                 Message::RootDescription.text(lang).to_owned()
@@ -101,7 +101,7 @@ impl ContainerCard {
         if !is_root {
             ui.separator();
             let lang = crate::language(ui.ctx());
-            section(ui, "container.creation", Message::SectionCreateInside.text(lang), true, |ui| {
+            section(ui, "container.creation", Message::SectionCreateInside.text(lang), false, |ui| {
                 if armed {
                     // The arm is sticky across creations, so the card says where the next node lands
                     // and offers the one way out of it: a container armed much earlier must never
@@ -170,36 +170,28 @@ mod tests {
             let mut card = ContainerCard::default();
             let mut action = ContainerAction::None;
             let mut asked = None;
-            let mut at = None;
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 1200.0));
+            // U143: the section starts folded, so the helper presses its header before the button
+            // inside it can be aimed at.
+            let mut output = crate::section::opening::card(&ctx, screen, |ui| {
+                action = card.show(ui, &mut session, container, armed);
+            });
+            let at = node_center(&output, button.text(crate::Lang::En));
+            assert!(at.is_some(), "the card draws `{}`", button.text(crate::Lang::En));
+            let at = at.unwrap_or_default();
+            let press = |pressed| egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
             let mut texts = Vec::new();
-            for frame in 0..5 {
-                let press = |pressed| egui::Event::PointerButton {
-                    pos: at.unwrap_or_default(),
-                    button: egui::PointerButton::Primary,
-                    pressed,
-                    modifiers: egui::Modifiers::NONE,
-                };
-                let events = match (frame, at) {
-                    (0, _) | (_, None) => Vec::new(),
-                    (1, Some(at)) => vec![egui::Event::PointerMoved(at)],
-                    (2, Some(_)) => vec![press(true)],
-                    (3, Some(_)) => vec![press(false)],
-                    _ => Vec::new(),
-                };
-                let output = ctx.run_ui(
-                    egui::RawInput {
-                        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 700.0))),
-                        events,
-                        ..Default::default()
-                    },
-                    |ui| action = card.show(ui, &mut session, container, armed),
-                );
+            for events in [vec![egui::Event::PointerMoved(at)], vec![press(true)], vec![press(false)], Vec::new()] {
+                output = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| {
+                    action = card.show(ui, &mut session, container, armed)
+                });
                 if action != ContainerAction::None {
                     asked = Some(action);
-                }
-                if frame == 0 {
-                    at = node_center(&output, button.text(crate::Lang::En));
-                    assert!(at.is_some(), "the card draws `{}`", button.text(crate::Lang::En));
                 }
                 texts = Vec::new();
                 collect_shape_text(&output.shapes, &mut texts);

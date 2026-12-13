@@ -2,6 +2,10 @@
 //!
 //! The card renders session state and turns edits into engine commands. Text fields commit on Enter,
 //! on losing focus or through an explicit button; combo boxes and checkboxes dispatch immediately.
+//!
+//! A parametric treatment whose numbers do not fit the card's column — a corner's radius or its two
+//! chamfer lengths — is one button here and a parameter card over the scene (`operation_card`), which
+//! writes its one command when it is confirmed (U146, ADR 0292).
 
 use egui::{ComboBox, RichText, TextEdit, Ui};
 use engine::node_cmds::NODE_MATERIAL_SET_ID;
@@ -29,6 +33,7 @@ use crate::command::{dispatch as dispatch_command, json};
 use crate::contour_edit::{ContourEntry, ContourTarget};
 use crate::form::labeled;
 use crate::machining::{Group, MachiningAction, MachiningSection, diagnostic_machining};
+use crate::operation_card::{OperationCard, Outcome};
 use crate::scrub::{self, CommitPolicy, Scrub};
 use crate::section::section;
 use crate::theme;
@@ -51,6 +56,127 @@ pub(crate) struct PanelCard {
     material: Option<MaterialDraft>,
     error: Option<String>,
     machining: MachiningSection,
+    /// The treatment card one corner's button opened, or `None`.
+    corner_window: Option<CornerWindow>,
+    /// The rectangle the inspector panel covers this frame, so a card opens beside it instead of on
+    /// it. `None` until `show` is handed one, which is how a test that draws one section directly
+    /// falls back to the button's own edge.
+    panel_rect: Option<egui::Rect>,
+}
+
+/// The parameter card of one corner treatment.
+///
+/// The draft is read from the document when the card opens and written back by one command when the
+/// card is confirmed; nothing here touches the panel before that, so Escape and the close cost the
+/// document nothing (U146, ADR 0292).
+#[derive(Debug)]
+struct CornerWindow {
+    /// The panel and the corner the card treats.
+    panel: Id,
+    corner: VertexId,
+    /// The treatment the card would write, and the numbers of both treatments it keeps.
+    ///
+    /// Both sets of numbers are kept, so a person who tries a chamfer and returns to a radius finds
+    /// the radius they had typed instead of a default.
+    mode: CornerMode,
+    radius: f64,
+    incoming: f64,
+    outgoing: f64,
+    /// The sentence of the last refused confirm, shown inside the card.
+    error: Option<String>,
+    /// The surface itself: where it stands and what it covered last frame.
+    card: OperationCard,
+}
+
+impl CornerWindow {
+    /// Reads the corner's treatment into a draft and opens the card beside `anchor`.
+    fn open(panel: Id, corner: VertexId, feature: Option<CornerFeature>, anchor: egui::Rect) -> Self {
+        let default = default_feature_length().millimetres_f64();
+        let (mode, radius, incoming, outgoing) = match feature.map(CornerFeature::feature) {
+            Some(CornerFeatureKind::Radius { radius }) => {
+                (CornerMode::Radius, radius.millimetres_f64(), default, default)
+            }
+            Some(CornerFeatureKind::Chamfer { incoming, outgoing }) => {
+                (CornerMode::Chamfer, default, incoming.millimetres_f64(), outgoing.millimetres_f64())
+            }
+            None => (CornerMode::None, default, default, default),
+        };
+        let mut card = OperationCard::default();
+        card.open_at(anchor);
+        Self { panel, corner, mode, radius, incoming, outgoing, error: None, card }
+    }
+
+    /// Draws the card's own rows: the three treatments and the numbers the chosen one holds.
+    fn fields(&mut self, ui: &mut Ui, lang: crate::Lang) {
+        ui.horizontal(|ui| {
+            for option in CornerMode::ALL {
+                if ui.selectable_label(self.mode == option, option.label().text(lang)).clicked() {
+                    self.mode = option;
+                }
+            }
+        });
+        ui.add_space(theme::STEP);
+        match self.mode {
+            CornerMode::None => {
+                ui.label(RichText::new(Message::CornerNoneHint.text(lang)).color(theme::text_dim(ui)));
+            }
+            CornerMode::Radius => {
+                labeled(ui, Message::CornerRadius.text(lang), |ui| {
+                    millimetre_draft(ui, &mut self.radius, 0.1..=1_000.0);
+                });
+            }
+            CornerMode::Chamfer => {
+                labeled(ui, Message::Inward.text(lang), |ui| {
+                    millimetre_draft(ui, &mut self.incoming, 0.1..=1_000.0);
+                });
+                labeled(ui, Message::Outward.text(lang), |ui| {
+                    millimetre_draft(ui, &mut self.outgoing, 0.1..=1_000.0);
+                });
+            }
+        }
+        if let Some(error) = &self.error {
+            ui.colored_label(theme::danger(ui), error);
+        }
+    }
+
+    /// Writes the draft as one command, or answers the sentence that says why it cannot.
+    ///
+    /// A treatment that is already in the document writes nothing, so a confirm that changed no
+    /// number leaves no undo entry either.
+    fn commit(&mut self, session: &mut Session, lang: crate::Lang) -> Result<(), String> {
+        let current = session
+            .project()
+            .panel(self.panel)
+            .and_then(|panel| panel.corner_feature(self.corner))
+            .map(CornerFeature::feature);
+        let feature = match self.mode {
+            CornerMode::None => {
+                return match current {
+                    Some(_) => run_action(session, &Action::ClearCorner { panel: self.panel, corner: self.corner }),
+                    None => Ok(()),
+                };
+            }
+            CornerMode::Radius => CornerFeatureKind::Radius {
+                radius: positive_length(self.radius)
+                    .ok_or_else(|| self.refused(lang, Message::CornerRadius.text(lang)))?,
+            },
+            CornerMode::Chamfer => CornerFeatureKind::Chamfer {
+                incoming: positive_length(self.incoming)
+                    .ok_or_else(|| self.refused(lang, Message::Inward.text(lang)))?,
+                outgoing: positive_length(self.outgoing)
+                    .ok_or_else(|| self.refused(lang, Message::Outward.text(lang)))?,
+            },
+        };
+        if current == Some(feature) {
+            return Ok(());
+        }
+        run_action(session, &Action::SetCorner { panel: self.panel, corner: self.corner, feature })
+    }
+
+    /// The sentence a number the document cannot hold is shown as.
+    fn refused(&self, lang: crate::Lang, field: &str) -> String {
+        Message::FieldWithError.with(lang, [field, Message::LengthErrorOutOfRange.text(lang)])
+    }
 }
 
 /// What the card edits, kept between frames until the user commits it.
@@ -300,7 +426,9 @@ impl PanelCard {
         selected: Option<Id>,
         contour_target: Option<ContourTarget>,
         single_selection: bool,
+        panel: egui::Rect,
     ) -> PanelAction {
+        self.panel_rect = Some(panel);
         let lang = crate::language(ui.ctx());
         // One token per frame for the numeric fields: a field that begins an edit takes it, and the
         // whole drag or typing run lands in one undo entry (ADR 0092).
@@ -314,6 +442,8 @@ impl PanelCard {
 
         if self.draft.as_ref().is_none_or(|draft| draft.panel != panel_id) {
             self.error = None;
+            // A card belongs to the corner it was opened from: another node closes it unwritten.
+            self.corner_window = None;
             self.draft = session.project().panel(panel_id).map(Draft::from_panel);
         }
         if self.material.as_ref().is_none_or(|state| state.panel != panel_id) {
@@ -359,7 +489,7 @@ impl PanelCard {
             single_selection,
             rules,
         };
-        section(ui, "panel.dimensions", Message::SectionDimensions.text(lang), true, |ui| {
+        section(ui, "panel.dimensions", Message::SectionDimensions.text(lang), false, |ui| {
             if panel.is_contour() {
                 ui.label(Message::PanelContourSetsSize.text(lang));
             } else {
@@ -420,7 +550,7 @@ impl PanelCard {
         });
 
         ui.separator();
-        section(ui, "panel.material", Message::SectionMaterial.text(lang), true, |ui| {
+        section(ui, "panel.material", Message::SectionMaterial.text(lang), false, |ui| {
             if let Some(state) = self.material.as_mut() {
                 let board = MaterialView { session, panel, effective: thickness };
                 show_material(ui, board, state, fresh, &mut errors, &mut actions);
@@ -430,33 +560,33 @@ impl PanelCard {
         // from: the first decides the size and the cut list, the second decides what the frame and
         // the tracer draw (ADR 0245, U129).
         ui.separator();
-        section(ui, "panel.surface", Message::SectionSurface.text(lang), true, |ui| {
+        section(ui, "panel.surface", Message::SectionSurface.text(lang), false, |ui| {
             if let Some(material) = crate::material_slot::field(ui, session, panel_id, panel.render_material()) {
                 actions.push(Action::SetSurface { panel: panel_id, material });
             }
         });
         ui.separator();
-        section(ui, "panel.banding", Message::SectionBanding.text(lang), true, |ui| {
+        section(ui, "panel.banding", Message::SectionBanding.text(lang), false, |ui| {
             self.show_bands(ui, session, panel_id, panel, rules, &mut actions);
         });
         // A fastener line drills through the board it names, so the lines a panel carries are read
         // beside its bands and above the shape they cross (U150); the cuts stay below the shape.
         ui.separator();
-        section(ui, "panel.fasteners", Message::SectionFasteners.text(lang), true, |ui| {
+        section(ui, "panel.fasteners", Message::SectionFasteners.text(lang), false, |ui| {
             self.machining.show(ui, &context, &mut machining_actions, Group::Fasteners);
         });
         ui.separator();
-        section(ui, "panel.shape", Message::SectionShape.text(lang), true, |ui| {
+        section(ui, "panel.shape", Message::SectionShape.text(lang), false, |ui| {
             contour_request = self.show_shape(ui, panel_id, panel, panel_entry, rules, &mut actions);
         });
         ui.separator();
-        section(ui, "panel.machining", Message::SectionMachining.text(lang), true, |ui| {
+        section(ui, "panel.machining", Message::SectionMachining.text(lang), false, |ui| {
             if let Some(machining) = self.machining.show(ui, &context, &mut machining_actions, Group::Cuts) {
                 contour_request = PanelAction::StartCutoutContour { panel: panel_id, machining };
             }
         });
         ui.separator();
-        section(ui, "panel.diagnostics", Message::SectionDiagnostics.text(lang), true, |ui| {
+        section(ui, "panel.diagnostics", Message::SectionDiagnostics.text(lang), false, |ui| {
             self.show_diagnostics(ui, &diagnostics);
         });
 
@@ -504,7 +634,7 @@ impl PanelCard {
     /// A contour panel has no rectangle corners or bows: its ring is the outline, so the card shows
     /// the ring summary and the entry point into the viewport edit mode instead.
     fn show_shape(
-        &self,
+        &mut self,
         ui: &mut Ui,
         panel_id: Id,
         panel: &Panel,
@@ -539,7 +669,7 @@ impl PanelCard {
                     request = PanelAction::StartContour;
                 }
             } else {
-                self.show_outline(ui, panel_id, panel, actions);
+                self.show_outline(ui, panel_id, panel);
                 ui.add_space(4.0);
                 if contour_entry(ui, entry, Message::BakeOutlineHint) {
                     actions.push(Action::ToContour { panel: panel_id });
@@ -619,7 +749,12 @@ impl PanelCard {
         }
     }
 
-    fn show_outline(&self, ui: &mut Ui, panel_id: Id, panel: &Panel, actions: &mut Vec<Action>) {
+    /// Draws one row per corner: the corner's name and a button carrying its treatment.
+    ///
+    /// The numbers of a treatment live in the parameter card the button opens (U146, ADR 0292): the
+    /// card's column holds a name and one button, and a treatment that grows a third parameter grows
+    /// inside the card instead of widening the inspector.
+    fn show_outline(&mut self, ui: &mut Ui, panel_id: Id, panel: &Panel) {
         let lang = crate::language(ui.ctx());
         for corner in RectCorner::ALL {
             let corner_id = corner.id();
@@ -630,63 +765,72 @@ impl PanelCard {
             });
             ui.horizontal(|ui| {
                 ui.label(Message::CornerWith.with(lang, [corner.label()]));
-                let mut selected = mode;
-                ComboBox::from_id_salt(("corner_mode", panel_id.get(), corner_id.get()))
-                    .selected_text(mode.label().text(lang))
-                    .show_ui(ui, |ui| {
-                        for option in CornerMode::ALL {
-                            if ui.selectable_label(selected == option, option.label().text(lang)).clicked()
-                                && selected != option
-                            {
-                                selected = option;
-                                if option == CornerMode::None {
-                                    if current.is_some() {
-                                        actions.push(Action::ClearCorner { panel: panel_id, corner: corner_id });
-                                    }
-                                } else if let Some(feature) = corner_feature_for_mode(option, current) {
-                                    actions.push(Action::SetCorner { panel: panel_id, corner: corner_id, feature });
-                                }
-                            }
-                        }
-                    });
-                match current.map(CornerFeature::feature) {
-                    Some(CornerFeatureKind::Radius { radius }) => {
-                        let (committed, _) = millimetre_field(ui, radius, 0.1..=1_000.0);
-                        let value = committed.and_then(positive_length);
-                        if let Some(value) = value
-                            && value != radius
-                        {
-                            actions.push(Action::SetCorner {
-                                panel: panel_id,
-                                corner: corner_id,
-                                feature: CornerFeatureKind::Radius { radius: value },
-                            });
-                        }
-                    }
-                    Some(CornerFeatureKind::Chamfer { incoming, outgoing }) => {
-                        ui.label(Message::Inward.text(lang));
-                        let (incoming_committed, _) = millimetre_field(ui, incoming, 0.1..=1_000.0);
-                        ui.label(Message::Outward.text(lang));
-                        let (outgoing_committed, _) = millimetre_field(ui, outgoing, 0.1..=1_000.0);
-                        let incoming_value = incoming_committed.and_then(positive_length);
-                        let outgoing_value = outgoing_committed.and_then(positive_length);
-                        if (incoming_value.is_some() || outgoing_value.is_some())
-                            && (incoming_value.unwrap_or(incoming) != incoming
-                                || outgoing_value.unwrap_or(outgoing) != outgoing)
-                        {
-                            actions.push(Action::SetCorner {
-                                panel: panel_id,
-                                corner: corner_id,
-                                feature: CornerFeatureKind::Chamfer {
-                                    incoming: incoming_value.unwrap_or(incoming),
-                                    outgoing: outgoing_value.unwrap_or(outgoing),
-                                },
-                            });
-                        }
-                    }
-                    None => {}
+                let response = ui.button(mode.label().text(lang));
+                // The row's label names the numbers the treatment holds, so a maker reads them
+                // without opening the card; a corner with no treatment holds none.
+                let response = match corner_hover(current, lang) {
+                    Some(hint) => response.on_hover_text(hint),
+                    None => response,
+                };
+                // The accessible name carries the corner, so a screen reader — and a test aiming a
+                // press — hears which of the four buttons this one is, not four times "None".
+                let named = corner_segment_label(panel, corner_id, lang);
+                response.widget_info(|| {
+                    egui::WidgetInfo::labeled(egui::accesskit::Role::Button, ui.is_enabled(), named.clone())
+                });
+                if response.clicked() {
+                    // The card stands beside the inspector, not on it: its right edge is the
+                    // panel's left edge, so it floats over the scene whatever the layer order does.
+                    let edge = self.panel_rect.map_or(response.rect.left(), |panel| panel.left());
+                    let anchor = egui::Rect::from_min_max(
+                        egui::pos2(edge, response.rect.top()),
+                        egui::pos2(edge, response.rect.bottom()),
+                    );
+                    self.corner_window = Some(CornerWindow::open(panel_id, corner_id, current, anchor));
                 }
             });
+        }
+    }
+
+    /// The rectangle the open operation card covered last frame, for `Chrome::covers`.
+    pub(crate) fn operation_rect(&self) -> Option<egui::Rect> {
+        self.corner_window.as_ref().and_then(|window| window.card.rect())
+    }
+
+    /// Whether an operation card is up, so the window keeps the keys for it.
+    pub(crate) fn operation_is_open(&self) -> bool {
+        self.corner_window.as_ref().is_some_and(|window| window.card.is_open())
+    }
+
+    /// Draws the open corner parameter card and dispatches the one command its confirm asks for.
+    ///
+    /// The shell draws this every frame after the inspector, so the card outlives a fold of the
+    /// panel it was opened from and `Chrome::covers` can name the rectangle it took (ADR 0080). The
+    /// card is never drawn from inside the panel's scroller: it floats over the scene.
+    pub(crate) fn show_corner_card(&mut self, ctx: &egui::Context, session: &mut Session, viewport: egui::Rect) {
+        let Some(mut window) = self.corner_window.take() else { return };
+        // A panel that is no longer in the document closes its card: there is nothing left to treat.
+        if session.project().panel(window.panel).is_none() {
+            return;
+        }
+        let lang = crate::language(ctx);
+        let title = Message::CornerWith.with(lang, [corner_name(window.corner, lang).as_str()]);
+        let mut card = std::mem::take(&mut window.card);
+        let outcome = card.show(ctx, viewport, title, |ui| window.fields(ui, lang));
+        window.card = card;
+        let keep = match outcome {
+            Outcome::Confirmed => match window.commit(session, lang) {
+                Ok(()) => false,
+                Err(sentence) => {
+                    window.error = Some(sentence);
+                    true
+                }
+            },
+            Outcome::Cancelled => false,
+            Outcome::None => true,
+        };
+        if keep {
+            self.corner_window = Some(window);
         }
     }
 
@@ -1073,24 +1217,41 @@ pub(crate) fn edge_label(edge: u32) -> Message {
     }
 }
 
-fn corner_feature_for_mode(mode: CornerMode, current: Option<CornerFeature>) -> Option<CornerFeatureKind> {
-    match mode {
-        CornerMode::None => None,
-        CornerMode::Radius => {
-            let radius = match current.map(CornerFeature::feature) {
-                Some(CornerFeatureKind::Radius { radius }) => radius,
-                _ => default_feature_length(),
-            };
-            Some(CornerFeatureKind::Radius { radius })
+/// The sentence the corner row's hover shows: the numbers the treatment holds, if it holds any.
+///
+/// A corner with no treatment has nothing to list, so it has no hover; the button's own word says
+/// what it is.
+fn corner_hover(feature: Option<CornerFeature>, lang: crate::Lang) -> Option<String> {
+    let feature = feature?;
+    Some(match feature.feature() {
+        CornerFeatureKind::Radius { radius } => Message::CornerHoverRadius.with(lang, [radius]),
+        CornerFeatureKind::Chamfer { incoming, outgoing } => {
+            Message::CornerHoverChamfer.with(lang, [incoming, outgoing])
         }
-        CornerMode::Chamfer => {
-            let (incoming, outgoing) = match current.map(CornerFeature::feature) {
-                Some(CornerFeatureKind::Chamfer { incoming, outgoing }) => (incoming, outgoing),
-                _ => (default_feature_length(), default_feature_length()),
-            };
-            Some(CornerFeatureKind::Chamfer { incoming, outgoing })
-        }
-    }
+    })
+}
+
+/// The corner's number as a person reads it in the row, the card's title and the accessible name.
+fn corner_name(corner: VertexId, lang: crate::Lang) -> String {
+    RectCorner::ALL
+        .iter()
+        .find(|candidate| candidate.id() == corner)
+        .map_or_else(|| Message::CornerGeneric.text(lang).to_owned(), |candidate| candidate.label().to_owned())
+}
+
+/// A millimetre number of an operation's draft, drawn by the shared field with the unit outside.
+///
+/// The draft is view state until the card is confirmed, so the field commits into the draft and not
+/// into the document: the number the person types is the number the card's one command writes.
+fn millimetre_draft(ui: &mut Ui, value: &mut f64, range: std::ops::RangeInclusive<f64>) {
+    let _ = Scrub::new(value)
+        .speed(0.5)
+        .range(range)
+        .decimals(3)
+        .unit("mm")
+        .parse(scrub::parse_millimetres)
+        .policy(CommitPolicy::Live)
+        .show(ui);
 }
 
 fn default_feature_length() -> Length {
@@ -1299,15 +1460,12 @@ fn segment_label(panel: &Panel, source: SegmentSource, lang: crate::Lang) -> Str
 }
 
 fn corner_segment_label(panel: &Panel, corner: VertexId, lang: crate::Lang) -> String {
-    let name = RectCorner::ALL
-        .iter()
-        .find(|candidate| candidate.id() == corner)
-        .map_or(Message::CornerGeneric.text(lang), |candidate| candidate.label());
+    let name = corner_name(corner, lang);
     let shape = panel.corner_feature(corner).map_or("", |feature| match feature.feature() {
         CornerFeatureKind::Radius { .. } => Message::CornerRadiusSuffix.text(lang),
         CornerFeatureKind::Chamfer { .. } => Message::CornerChamferSuffix.text(lang),
     });
-    Message::CornerWithShape.with(lang, [name, shape])
+    Message::CornerWithShape.with(lang, [name.as_str(), shape])
 }
 
 fn band_key(source: SegmentSource) -> u64 {
@@ -1749,7 +1907,7 @@ mod tests {
             },
             |ui| {
                 let panel = session.project().panel(panel_id).expect("panel");
-                let card = PanelCard::default();
+                let mut card = PanelCard::default();
                 let rules = NodeRules::of(session.project(), panel_id);
                 let _ = card.show_shape(ui, panel_id, panel, ContourEntry::Ready, rules, &mut actions);
             },
@@ -2059,33 +2217,244 @@ mod tests {
     }
 
     #[test]
-    fn corner_modes_start_from_existing_values_and_sane_defaults() {
-        let default = default_feature_length();
-        assert_eq!(
-            corner_feature_for_mode(CornerMode::Radius, None),
-            Some(CornerFeatureKind::Radius { radius: default })
-        );
-        assert_eq!(
-            corner_feature_for_mode(CornerMode::Chamfer, None),
-            Some(CornerFeatureKind::Chamfer { incoming: default, outgoing: default })
-        );
-        assert_eq!(corner_feature_for_mode(CornerMode::None, None), None);
+    fn the_corner_row_lists_the_numbers_its_treatment_holds() {
+        // U146: the row is one button, so the hover is where a maker reads what the treatment holds
+        // without opening the card. A square corner holds nothing and says nothing.
+        let corner = first_corner();
+        let radius = CornerFeature::new(corner, CornerFeatureKind::Radius { radius: mm(20) }).expect("a radius");
+        assert_eq!(corner_hover(Some(radius), crate::Lang::En).as_deref(), Some("Radius 20 mm"));
+        let chamfer = CornerFeature::new(corner, CornerFeatureKind::Chamfer { incoming: mm(10), outgoing: mm(12) })
+            .expect("a chamfer");
+        assert_eq!(corner_hover(Some(chamfer), crate::Lang::En).as_deref(), Some("in 10 mm, out 12 mm"));
+        assert_eq!(corner_hover(None, crate::Lang::En), None);
+        assert_eq!(corner_hover(Some(radius), crate::Lang::Ru).as_deref(), Some("Радиус 20 mm"));
+    }
 
-        let existing = CornerFeature::new(
-            RectCorner::BottomLeft.id(),
-            CornerFeatureKind::Chamfer {
-                incoming: Length::from_millimetres(8).expect("incoming"),
-                outgoing: Length::from_millimetres(14).expect("outgoing"),
-            },
-        )
-        .expect("feature");
-        assert_eq!(corner_feature_for_mode(CornerMode::Chamfer, Some(existing)), Some(existing.feature()));
+    #[test]
+    fn the_corner_card_reads_the_treatment_and_keeps_a_default_for_each() {
+        let corner = first_corner();
+        let anchor = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(40.0, 20.0));
+        let default = default_feature_length().millimetres_f64();
+
+        let empty = CornerWindow::open(Id::new(2).expect("id"), corner, None, anchor);
+        assert_eq!(empty.mode, CornerMode::None);
+        assert_eq!((empty.radius, empty.incoming, empty.outgoing), (default, default, default));
+
+        let radius = CornerFeature::new(corner, CornerFeatureKind::Radius { radius: mm(20) }).expect("radius");
+        let read = CornerWindow::open(Id::new(2).expect("id"), corner, Some(radius), anchor);
+        assert_eq!(read.mode, CornerMode::Radius);
+        assert_eq!(read.radius, 20.0, "the card opens on the number the panel holds");
+        assert_eq!((read.incoming, read.outgoing), (default, default), "and defaults beside it");
+
+        let chamfer = CornerFeature::new(corner, CornerFeatureKind::Chamfer { incoming: mm(8), outgoing: mm(14) })
+            .expect("chamfer");
+        let read = CornerWindow::open(Id::new(2).expect("id"), corner, Some(chamfer), anchor);
+        assert_eq!(read.mode, CornerMode::Chamfer);
+        assert_eq!((read.incoming, read.outgoing), (8.0, 14.0));
+        assert_eq!(read.radius, default);
+
         assert_eq!(positive_length(0.0), None);
         assert_eq!(positive_length(-5.0), None);
         assert!(signed_length(-5.0).is_some());
     }
 
-    fn shape_frame(
+    /// The middle of the accessibility node with `role` and label `label`.
+    fn role_center(output: &egui::FullOutput, role: egui::accesskit::Role, label: &str) -> Option<egui::Pos2> {
+        let update = output.platform_output.accesskit_update.as_ref()?;
+        update.nodes.iter().find_map(|(_, node)| {
+            if node.role() != role || node.label() != Some(label) {
+                return None;
+            }
+            let bounds = node.bounds()?;
+            Some(egui::pos2(((bounds.x0 + bounds.x1) / 2.0) as f32, ((bounds.y0 + bounds.y1) / 2.0) as f32))
+        })
+    }
+
+    /// The middle of the number field showing `value`, which publishes the number and no label.
+    fn spin_center(output: &egui::FullOutput, value: f64) -> Option<egui::Pos2> {
+        let update = output.platform_output.accesskit_update.as_ref()?;
+        update.nodes.iter().find_map(|(_, node)| {
+            if node.role() != egui::accesskit::Role::SpinButton {
+                return None;
+            }
+            if (node.numeric_value()? - value).abs() > 1.0e-6 {
+                return None;
+            }
+            let bounds = node.bounds()?;
+            Some(egui::pos2(((bounds.x0 + bounds.x1) / 2.0) as f32, ((bounds.y0 + bounds.y1) / 2.0) as f32))
+        })
+    }
+
+    /// Every text one frame painted.
+    fn painted(output: &egui::FullOutput) -> Vec<String> {
+        let mut texts = Vec::new();
+        fn walk(shape: &egui::Shape, texts: &mut Vec<String>) {
+            match shape {
+                egui::Shape::Text(text) => texts.push(text.galley.text().to_owned()),
+                egui::Shape::Vec(shapes) => {
+                    for shape in shapes {
+                        walk(shape, texts);
+                    }
+                }
+                _ => {}
+            }
+        }
+        for clipped in &output.shapes {
+            walk(&clipped.shape, &mut texts);
+        }
+        texts
+    }
+
+    /// One frame of the outline rows and then the corner card, in the order the shell draws them.
+    fn corner_frame(
+        context: &egui::Context,
+        card: &mut PanelCard,
+        session: &mut Session,
+        panel_id: Id,
+        events: Vec<egui::Event>,
+    ) -> egui::FullOutput {
+        let mut output = context.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, 800.0))),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                if let Some(panel) = session.project().panel(panel_id) {
+                    card.show_outline(ui, panel_id, panel);
+                }
+                card.show_corner_card(
+                    context,
+                    session,
+                    egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, 800.0)),
+                );
+            },
+        );
+        output.textures_delta.clear();
+        output
+    }
+
+    /// Presses the pointer at `at` over three frames of `corner_frame`.
+    fn press_at(context: &egui::Context, card: &mut PanelCard, session: &mut Session, panel_id: Id, at: egui::Pos2) {
+        let button = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        corner_frame(context, card, session, panel_id, vec![egui::Event::PointerMoved(at)]);
+        corner_frame(context, card, session, panel_id, vec![button(true)]);
+        corner_frame(context, card, session, panel_id, vec![button(false)]);
+    }
+
+    #[test]
+    fn the_corner_button_opens_the_card_and_the_confirm_writes_one_undo_entry() {
+        // U146, the owner's report: a corner was a combo that grew a radius or two chamfer fields to
+        // its right, which did not fit the card. The row is one button now; the treatment list and
+        // its numbers live in a parameter card over the scene, and its confirm is one command.
+        let mut session = Session::with_directory(testkit::sample_project(), testkit::sample_catalog());
+        let panel_id = Id::new(2).expect("panel id");
+        let corner = first_corner();
+        let context = egui::Context::default();
+        context.enable_accesskit();
+        crate::theme::install(&context);
+        crate::set_language(&context, crate::Lang::En);
+        let mut card = PanelCard::default();
+
+        // The row draws one button, named with its corner so four corners are four controls.
+        let first = corner_frame(&context, &mut card, &mut session, panel_id, Vec::new());
+        let named =
+            corner_segment_label(session.project().panel(panel_id).expect("the sample panel"), corner, crate::Lang::En);
+        let at = role_center(&first, egui::accesskit::Role::Button, &named)
+            .unwrap_or_else(|| panic!("the corner row draws a button named {named:?}"));
+        press_at(&context, &mut card, &mut session, panel_id, at);
+        assert!(card.corner_window.is_some(), "the press opens the card");
+
+        // The card paints on the next frame: the title, the three treatments and the two buttons.
+        let opened = corner_frame(&context, &mut card, &mut session, panel_id, Vec::new());
+        let texts = painted(&opened);
+        for word in ["Corner 1", "None", "Radius", "Chamfer", "Apply", "Cancel"] {
+            assert!(texts.iter().any(|text| text == word), "the card draws {word:?}: {texts:?}");
+        }
+        let rect = card.corner_window.as_ref().and_then(|window| window.card.rect()).expect("the card's rectangle");
+        assert!(rect.width() <= 300.5, "the card is not wider than the inspector's column: {rect:?}");
+
+        // Pick the radius, type 12 mm into its one field and confirm.
+        let chip = role_center(&opened, egui::accesskit::Role::Button, Message::CornerRadius.text(crate::Lang::En))
+            .expect("the card offers the radius");
+        press_at(&context, &mut card, &mut session, panel_id, chip);
+        let picked = corner_frame(&context, &mut card, &mut session, panel_id, Vec::new());
+        let field = spin_center(&picked, 10.0)
+            .unwrap_or_else(|| panic!("the radius field holds the default: {:?}", painted(&picked)));
+        press_at(&context, &mut card, &mut session, panel_id, field);
+        corner_frame(&context, &mut card, &mut session, panel_id, vec![egui::Event::Text("12".to_owned())]);
+        let typed = corner_frame(&context, &mut card, &mut session, panel_id, vec![key_event(egui::Key::Enter)]);
+        assert!(
+            session.project().panel(panel_id).and_then(|panel| panel.corner_feature(corner)).is_none(),
+            "typing in the card writes nothing: {:?}",
+            painted(&typed)
+        );
+
+        let before = session.project().revision();
+        let apply = role_center(&typed, egui::accesskit::Role::Button, Message::Apply.text(crate::Lang::En))
+            .unwrap_or_else(|| panic!("the card draws its confirm: {:?}", painted(&typed)));
+        press_at(&context, &mut card, &mut session, panel_id, apply);
+        assert_eq!(
+            session
+                .project()
+                .panel(panel_id)
+                .and_then(|panel| panel.corner_feature(corner))
+                .map(CornerFeature::feature),
+            Some(CornerFeatureKind::Radius { radius: mm(12) }),
+            "the confirm writes the number the card holds"
+        );
+        assert_eq!(session.project().revision(), before.checked_next().expect("one revision"), "as one undo entry");
+        assert!(card.corner_window.is_none(), "and the card closes");
+        session.undo().expect("one undo");
+        assert!(
+            session.project().panel(panel_id).and_then(|panel| panel.corner_feature(corner)).is_none(),
+            "the treatment came back in one step"
+        );
+        assert!(!session.can_undo());
+    }
+
+    #[test]
+    fn escape_closes_the_corner_card_without_a_write() {
+        let mut session = Session::with_directory(testkit::sample_project(), testkit::sample_catalog());
+        let panel_id = Id::new(2).expect("panel id");
+        let context = egui::Context::default();
+        context.enable_accesskit();
+        crate::theme::install(&context);
+        crate::set_language(&context, crate::Lang::En);
+        let mut card = PanelCard::default();
+        let corner = first_corner();
+        let radius = CornerFeature::new(corner, CornerFeatureKind::Radius { radius: mm(20) }).expect("radius");
+        run_action(&mut session, &Action::SetCorner { panel: panel_id, corner, feature: radius.feature() })
+            .expect("the corner starts treated");
+        card.corner_window = Some(CornerWindow::open(
+            panel_id,
+            corner,
+            Some(radius),
+            egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(40.0, 20.0)),
+        ));
+        corner_frame(&context, &mut card, &mut session, panel_id, Vec::new());
+        let before = session.project().revision();
+        corner_frame(&context, &mut card, &mut session, panel_id, vec![key_event(egui::Key::Escape)]);
+        assert!(card.corner_window.is_none(), "Escape takes the card down");
+        assert_eq!(session.project().revision(), before, "and writes nothing");
+        assert_eq!(
+            session
+                .project()
+                .panel(panel_id)
+                .and_then(|panel| panel.corner_feature(corner))
+                .map(CornerFeature::feature),
+            Some(CornerFeatureKind::Radius { radius: mm(20) }),
+            "the document keeps the treatment it had"
+        );
+    }
+
+    /// One frame of the bowed-edge rows only, so its fields are the first focus stops of the frame.
+    fn bow_frame(
         context: &mut egui::Context,
         session: &Session,
         panel_id: Id,
@@ -2101,13 +2470,35 @@ mod tests {
             |ui| {
                 if let Some(panel) = session.project().panel(panel_id) {
                     let card = PanelCard::default();
-                    card.show_outline(ui, panel_id, panel, &mut actions);
                     card.show_bowed_edges(ui, panel_id, panel, &mut actions);
                 }
             },
         );
         output.textures_delta.clear();
         actions
+    }
+
+    #[test]
+    fn a_typed_bowed_edge_commits_on_enter() {
+        let session = Session::with_directory(testkit::sample_project(), testkit::sample_catalog());
+        let panel_id = Id::new(2).expect("panel id");
+        let mut context = egui::Context::default();
+        bow_frame(&mut context, &session, panel_id, Vec::new());
+        // The rows draw the four ends in order, so one Tab takes the first field.
+        bow_frame(&mut context, &session, panel_id, vec![key_event(egui::Key::Tab)]);
+        bow_frame(&mut context, &session, panel_id, Vec::new());
+        let typed = bow_frame(&mut context, &session, panel_id, vec![egui::Event::Text("7".to_owned())]);
+        assert!(typed.is_empty(), "typing must not dispatch before the edit ends");
+        let mut actions = bow_frame(&mut context, &session, panel_id, vec![key_event(egui::Key::Enter)]);
+        actions.extend(bow_frame(&mut context, &session, panel_id, Vec::new()));
+
+        let edge = RectEdge::Bottom.id();
+        assert!(
+            actions
+                .iter()
+                .any(|action| matches!(action, Action::SetBow { edge: edited, sagitta, .. } if *edited == edge && *sagitta == mm(7))),
+            "typing 7 must commit a 7 mm bow on the bottom edge, got {actions:?}"
+        );
     }
 
     fn key_event(key: egui::Key) -> egui::Event {
@@ -2122,119 +2513,18 @@ mod tests {
         RectCorner::ALL.first().copied().expect("first corner").id()
     }
 
-    /// Shapes every corner the same way, types `text` into one of the first corner's number
-    /// fields and ends the edit with `ending`.
-    ///
-    /// Focus moves with Tab: the first press takes the corner mode combo, the following presses
-    /// walk the number fields to its right. The typed text must survive until the edit ends, so
-    /// typing is asserted to dispatch nothing on its own.
-    fn typed_corner_field(
-        feature: CornerFeatureKind,
-        tabs: usize,
-        text: &str,
-        ending: Vec<egui::Event>,
-    ) -> Vec<Action> {
-        let mut session = Session::with_directory(testkit::sample_project(), testkit::sample_catalog());
-        let panel_id = Id::new(2).expect("panel id");
-        for corner in RectCorner::ALL {
-            run_action(&mut session, &Action::SetCorner { panel: panel_id, corner: corner.id(), feature })
-                .expect("shape corner");
-        }
-
-        let mut context = egui::Context::default();
-        shape_frame(&mut context, &session, panel_id, Vec::new());
-        for _ in 0..tabs {
-            shape_frame(&mut context, &session, panel_id, vec![key_event(egui::Key::Tab)]);
-        }
-        shape_frame(&mut context, &session, panel_id, Vec::new());
-        let typed = shape_frame(&mut context, &session, panel_id, vec![egui::Event::Text(text.to_owned())]);
-        assert!(typed.is_empty(), "typing must not dispatch before the edit ends");
-        let mut actions = shape_frame(&mut context, &session, panel_id, ending);
-        // A focus change is processed at the end of the frame, so the commit can land in the next.
-        actions.extend(shape_frame(&mut context, &session, panel_id, Vec::new()));
-        actions
-    }
-
-    fn assert_corner_feature(actions: &[Action], expected: CornerFeatureKind) {
-        let corner = first_corner();
-        assert!(
-            actions.iter().any(|action| matches!(
-                action,
-                Action::SetCorner { corner: edited, feature, .. } if *edited == corner && *feature == expected
-            )),
-            "expected {expected:?} on corner {corner:?}, got {actions:?}"
-        );
-    }
-
-    #[test]
-    fn a_typed_radius_commits_on_enter() {
-        let actions = typed_corner_field(
-            CornerFeatureKind::Radius { radius: mm(20) },
-            2,
-            "12",
-            vec![key_event(egui::Key::Enter)],
-        );
-        assert_corner_feature(&actions, CornerFeatureKind::Radius { radius: mm(12) });
-    }
-
-    #[test]
-    fn a_typed_radius_commits_when_the_field_is_left() {
-        let actions =
-            typed_corner_field(CornerFeatureKind::Radius { radius: mm(20) }, 2, "12", vec![key_event(egui::Key::Tab)]);
-        assert_corner_feature(&actions, CornerFeatureKind::Radius { radius: mm(12) });
-    }
-
-    #[test]
-    fn a_typed_bowed_edge_commits_on_enter() {
-        let session = Session::with_directory(testkit::sample_project(), testkit::sample_catalog());
-        let panel_id = Id::new(2).expect("panel id");
-        let mut context = egui::Context::default();
-        shape_frame(&mut context, &session, panel_id, Vec::new());
-        // The sample panel has no corner features, so four Tabs walk the corner menus and the
-        // fifth reaches the first bowed edge.
-        for _ in 0..5 {
-            shape_frame(&mut context, &session, panel_id, vec![key_event(egui::Key::Tab)]);
-        }
-        shape_frame(&mut context, &session, panel_id, Vec::new());
-        let typed = shape_frame(&mut context, &session, panel_id, vec![egui::Event::Text("7".to_owned())]);
-        assert!(typed.is_empty(), "typing must not dispatch before the edit ends");
-        let mut actions = shape_frame(&mut context, &session, panel_id, vec![key_event(egui::Key::Enter)]);
-        actions.extend(shape_frame(&mut context, &session, panel_id, Vec::new()));
-
-        let edge = RectEdge::Bottom.id();
-        assert!(
-            actions
-                .iter()
-                .any(|action| matches!(action, Action::SetBow { edge: edited, sagitta, .. } if *edited == edge && *sagitta == mm(7))),
-            "typing 7 must commit a 7 mm bow on the bottom edge, got {actions:?}"
-        );
-    }
-
-    #[test]
-    fn a_typed_chamfer_side_commits_and_keeps_the_other_side() {
-        let actions = typed_corner_field(
-            CornerFeatureKind::Chamfer { incoming: mm(10), outgoing: mm(12) },
-            3,
-            "14",
-            vec![key_event(egui::Key::Enter)],
-        );
-        assert_corner_feature(&actions, CornerFeatureKind::Chamfer { incoming: mm(10), outgoing: mm(14) });
-    }
-
-    /// Every text the frame drew, in draw order.
+    /// Every text the card drew with its sections open, in draw order.
     fn drawn_texts(context: &egui::Context, session: &mut Session, panel: Id) -> Vec<String> {
         let mut texts = Vec::new();
-        let mut output = context.run_ui(
-            egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, 1200.0))),
-                ..Default::default()
-            },
+        // U143: the sections start folded, so a test that reads a row presses the headers first.
+        let output = crate::section::opening::card(
+            context,
+            egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, 2600.0)),
             |ui| {
                 let mut card = PanelCard::default();
-                let _ = card.show(ui, session, Some(panel), None, true);
+                let _ = card.show(ui, session, Some(panel), None, true, egui::Rect::NOTHING);
             },
         );
-        output.textures_delta.clear();
         use egui::epaint::Shape;
         fn walk(shape: &Shape, texts: &mut Vec<String>) {
             match shape {
@@ -2316,20 +2606,17 @@ mod tests {
         mut run: impl FnMut(&mut egui::Ui),
     ) -> (Vec<(String, egui::Rect)>, egui::Rect) {
         let mut used = egui::Rect::NOTHING;
-        let mut output = context.run_ui(
-            egui::RawInput {
-                // Tall enough for the whole panel card with every section open, so a section at the
-                // bottom of the card is measured rather than clipped away.
-                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(340.0, 2600.0))),
-                ..Default::default()
-            },
+        // Tall enough for the whole panel card with every section open, so a section at the bottom
+        // of the card is measured rather than clipped away; the headers are pressed first (U143).
+        let output = crate::section::opening::card(
+            context,
+            egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(340.0, 2600.0)),
             |ui| {
                 ui.set_max_width(300.0);
                 run(ui);
                 used = ui.min_rect();
             },
         );
-        output.textures_delta.clear();
         use egui::epaint::Shape;
         fn walk(shape: &Shape, rows: &mut Vec<(String, egui::Rect)>) {
             match shape {
@@ -2363,7 +2650,7 @@ mod tests {
         let panel = Id::new(2).expect("panel id");
         let (rows, _) = drawn_rows(&context, |ui| {
             let mut card = PanelCard::default();
-            let _ = card.show(ui, &mut session, Some(panel), None, true);
+            let _ = card.show(ui, &mut session, Some(panel), None, true, egui::Rect::NOTHING);
         });
         let headers =
             ["Dimensions", "Material", "Surface", "Banding", "Fasteners", "Shape", "Machining", "Diagnostics"];
@@ -2417,15 +2704,13 @@ mod tests {
                     .expect("the record lands");
             }
             let mut width = 0.0;
-            let output = context.run_ui(
-                egui::RawInput {
-                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(340.0, 1600.0))),
-                    ..Default::default()
-                },
+            let output = crate::section::opening::card(
+                &context,
+                egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(340.0, 2600.0)),
                 |ui| {
                     ui.set_max_width(300.0);
                     let mut card = PanelCard::default();
-                    let _ = card.show(ui, &mut session, Some(panel), None, true);
+                    let _ = card.show(ui, &mut session, Some(panel), None, true, egui::Rect::NOTHING);
                     width = ui.min_rect().width();
                 },
             );

@@ -513,6 +513,9 @@ messages! {
     CornerNone = ["None", "Нет"],
     CornerRadius = ["Radius", "Радиус"],
     CornerChamfer = ["Chamfer", "Фаска"],
+    CornerNoneHint = ["The corner stays square.", "Угол остаётся прямым."],
+    CornerHoverRadius = ["Radius {}", "Радиус {}"],
+    CornerHoverChamfer = ["in {}, out {}", "внутрь {}, наружу {}"],
     SectionDimensions = ["Dimensions", "Размеры"],
     SectionNominalSize = ["Nominal size", "Номинальный размер"],
     PanelContourSetsSize = [
@@ -735,7 +738,7 @@ messages! {
     // ── Semantic classes (ADR 0094) ──────────────────────────────────────────
     ClassFamilySeating = ["Seating", "Места для сидения"],
     ClassFamilyLying = ["Lying", "Места для лежания"],
-    ClassFamilyStorage = ["Storage", "Хранение"],
+    ClassFamilyCase = ["Case", "Корпус"],
     ClassFamilySurfaces = ["Surfaces", "Поверхности"],
     ClassFamilyFittings = ["Fittings", "Фурнитура"],
     ClassFamilyAppliances = ["Appliances", "Бытовая техника"],

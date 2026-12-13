@@ -48,6 +48,7 @@ mod mesh_edit;
 mod name_field;
 mod node_actions;
 mod object_card;
+mod operation_card;
 mod palette;
 mod panel_card;
 mod panel_points;

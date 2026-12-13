@@ -1,6 +1,7 @@
 # 0145. The group digits follow the order of the work
 
-- Status: Accepted; reassigns the group digits of 0094 and supersedes the group-`10` sentence of 0097
+- Status: Accepted; reassigns the group digits of 0094 and supersedes the group-`10` sentence of 0097;
+  the heading of group `10` is renamed by [0294](0294-the-group-takes-the-name-of-the-case.md), which moves no digit
 - Date: 2026-11-17
 
 ## Context

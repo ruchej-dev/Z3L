@@ -353,7 +353,7 @@ mod tests {
             .into_iter()
             .map(|family| family.family.slug())
             .collect::<Vec<_>>();
-        assert_eq!(families.first(), Some(&"storage"), "the case a shop builds is family 10: {families:?}");
+        assert_eq!(families.first(), Some(&"case"), "the case a shop builds is family 10: {families:?}");
         assert_eq!(families.get(1), Some(&"boards-trim"), "the trim of that case follows it: {families:?}");
         assert_eq!(families.last(), Some(&"seating"), "a chair belongs to a scene, so seating is last: {families:?}");
     }

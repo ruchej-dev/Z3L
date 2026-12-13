@@ -34,6 +34,25 @@ use crate::tool_card::{ToolOutcome, ToolView};
 use crate::transform::Orientation;
 
 impl Editor {
+    /// Draws the parameter card an inspector button opened, over the scene.
+    ///
+    /// The shell calls this after the workspace, so the card floats over the scene the person is
+    /// comparing the number against, and its rectangle reaches `Chrome::covers` next frame (ADR
+    /// 0080, 0292).
+    pub fn show_operation_card(&mut self, ctx: &egui::Context, session: &mut Session, scene: egui::Rect) {
+        self.card.show_corner_card(ctx, session, scene);
+    }
+
+    /// The rectangle the operation card covered last frame, which the shell hands to `Chrome`.
+    pub fn operation_card_rect(&self) -> Option<egui::Rect> {
+        self.card.operation_rect()
+    }
+
+    /// Whether an operation card is up, so the window keeps Escape and Enter for it.
+    pub fn operation_card_is_open(&self) -> bool {
+        self.card.operation_is_open()
+    }
+
     /// Draws the scene tree and dispatches the tree actions.
     pub fn show_scene_tree(&mut self, ui: &mut Ui, session: &mut Session, orientation: Orientation) {
         self.selection.retain_existing(session.project());
@@ -78,6 +97,7 @@ impl Editor {
         session: &mut Session,
         tool: Option<&mut ToolView>,
         live: Option<(Id, Placement)>,
+        panel: egui::Rect,
     ) -> ToolOutcome {
         let mut outcome = ToolOutcome::default();
         if let Some(view) = tool
@@ -102,7 +122,7 @@ impl Editor {
         if session.project().panel(primary).is_some() {
             let contour_target = self.contour_edit.as_ref().map(ContourEdit::target);
             let single_selection = self.selection.ids().len() == 1;
-            let action = self.card.show(ui, session, Some(primary), contour_target, single_selection);
+            let action = self.card.show(ui, session, Some(primary), contour_target, single_selection, panel);
             match action {
                 PanelAction::None => {}
                 PanelAction::StartContour => {
@@ -344,14 +364,23 @@ mod tests {
         (Session::with_directory(project, sample_catalog()), panel, cube, product)
     }
 
-    /// Draws the inspector for one selection and answers the texts it painted.
+    /// The screen a card is drawn on in these tests: one column, tall enough for every open body.
+    fn card_screen() -> egui::Rect {
+        egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(320.0, 4000.0))
+    }
+
+    /// Draws the inspector for one selection with every section open and answers the texts it
+    /// painted.
+    ///
+    /// A section starts folded (U143), so reading an inner row means pressing its disclosure header
+    /// first; the helper does that for the whole card.
     fn inspector_texts(editor: &mut Editor, session: &mut Session, id: Id) -> Vec<String> {
         editor.selection.replace(id);
         let ctx = egui::Context::default();
         theme::install(&ctx);
         crate::set_language(&ctx, crate::Lang::En);
-        let output = ctx.run_ui(Default::default(), |ui| {
-            let _ = editor.show_card(ui, session, None, None);
+        let output = crate::section::opening::card(&ctx, card_screen(), |ui| {
+            let _ = editor.show_card(ui, session, None, None, card_screen());
         });
         let texts = drawn_text(&output.shapes);
         output.drop_without_applying_deltas();
@@ -394,41 +423,33 @@ mod tests {
         theme::install(&ctx);
         crate::set_language(&ctx, crate::Lang::En);
         let mut edges = std::collections::BTreeSet::new();
-        for _ in 0..2 {
-            let output = ctx.run_ui(
-                egui::RawInput {
-                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(300.0, 1600.0))),
-                    ..Default::default()
-                },
-                |ui| {
-                    ui.set_width(300.0);
-                    let _ = editor.show_card(ui, &mut session, None, None);
-                },
-            );
-            use egui::epaint::Shape;
-            fn walk(shape: &Shape, out: &mut Vec<(f32, f32, f32)>) {
-                match shape {
-                    Shape::Rect(rect) => out.push((rect.rect.left(), rect.rect.width(), rect.rect.height())),
-                    Shape::Vec(shapes) => {
-                        for shape in shapes {
-                            walk(shape, out);
-                        }
+        // The sections start folded (U143), so every body is opened before its fields are measured.
+        let output = crate::section::opening::card(&ctx, card_screen(), |ui| {
+            ui.set_width(300.0);
+            let _ = editor.show_card(ui, &mut session, None, None, card_screen());
+        });
+        use egui::epaint::Shape;
+        fn walk(shape: &Shape, out: &mut Vec<(f32, f32, f32)>) {
+            match shape {
+                Shape::Rect(rect) => out.push((rect.rect.left(), rect.rect.width(), rect.rect.height())),
+                Shape::Vec(shapes) => {
+                    for shape in shapes {
+                        walk(shape, out);
                     }
-                    _ => {}
                 }
+                _ => {}
             }
-            let mut rects = Vec::new();
-            for clipped in &output.shapes {
-                walk(&clipped.shape, &mut rects);
-            }
-            for (left, width, height) in rects {
-                if (width - crate::scrub::FIELD_WIDTH).abs() < 0.6 && (height - crate::scrub::FIELD_HEIGHT).abs() < 0.6
-                {
-                    edges.insert((left * 10.0) as i64);
-                }
-            }
-            output.drop_without_applying_deltas();
         }
+        let mut rects = Vec::new();
+        for clipped in &output.shapes {
+            walk(&clipped.shape, &mut rects);
+        }
+        for (left, width, height) in rects {
+            if (width - crate::scrub::FIELD_WIDTH).abs() < 0.6 && (height - crate::scrub::FIELD_HEIGHT).abs() < 0.6 {
+                edges.insert((left * 10.0) as i64);
+            }
+        }
+        output.drop_without_applying_deltas();
         assert_eq!(edges.len(), 1, "the number fields draw on one column, not a ladder: {edges:?}");
     }
 
@@ -444,20 +465,12 @@ mod tests {
         for id in [panel, cube, product] {
             editor.selection.replace(id);
             let mut width = 0.0;
-            for _ in 0..2 {
-                let output = ctx.run_ui(
-                    egui::RawInput {
-                        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(300.0, 1600.0))),
-                        ..Default::default()
-                    },
-                    |ui| {
-                        ui.set_width(300.0);
-                        let _ = editor.show_card(ui, &mut session, None, None);
-                        width = ui.min_rect().width();
-                    },
-                );
-                output.drop_without_applying_deltas();
-            }
+            let output = crate::section::opening::card(&ctx, card_screen(), |ui| {
+                ui.set_width(300.0);
+                let _ = editor.show_card(ui, &mut session, None, None, card_screen());
+                width = ui.min_rect().width();
+            });
+            output.drop_without_applying_deltas();
             assert!(width <= 300.5, "the card of {id:?} draws {width} pt wide");
         }
     }
@@ -608,5 +621,117 @@ mod tests {
         // One inspector is drawn per frame, so the three selections never bleed into each other.
         assert!(!drew(&object_card, "Container"), "the object card drew a container section: {object_card:?}");
         assert!(!drew(&panel_card, "Edit mesh"), "{panel_card:?}");
+    }
+
+    /// Draws the inspector for one selection once, on a context of its own, so every section is as
+    /// it starts: folded (U143).
+    fn folded_inspector_texts(editor: &mut Editor, session: &mut Session, id: Id) -> Vec<String> {
+        editor.selection.replace(id);
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        crate::set_language(&ctx, crate::Lang::En);
+        let output = ctx.run_ui(egui::RawInput { screen_rect: Some(card_screen()), ..Default::default() }, |ui| {
+            let _ = editor.show_card(ui, session, None, None, card_screen());
+        });
+        let texts = drawn_text(&output.shapes);
+        output.drop_without_applying_deltas();
+        texts
+    }
+
+    #[test]
+    fn every_inspector_section_starts_folded_except_the_transform() {
+        // U143, the owner: every section of the right panel started open, so the first screen was a
+        // wall of headers and text. Each card is drawn fresh here — no header has been pressed — and
+        // the section titles are on screen while their bodies are not. The transform block is the
+        // one exception: it is the live readout of a carried piece.
+        use engine::scene_cmds::{CAMERA_CREATE_ID, LIGHT_CREATE_ID};
+        use engine::{CameraCreate, DRILLING_CREATE_ID, DrillingCreate, LightCreate};
+        use model::{Bore, CameraProjection, LightKind, LightSize};
+
+        let (mut session, panel, cube, product) = three_kinds();
+        let root = session.project().root().id();
+        let created = |session: &mut Session, id: &str, params: serde_json::Value| {
+            session.dispatch(id, &params).expect("the node is created").created_id().expect("an id")
+        };
+        let camera = created(
+            &mut session,
+            CAMERA_CREATE_ID,
+            json(&CameraCreate {
+                parent: root,
+                name: "Lens".to_owned(),
+                placement: Placement::IDENTITY,
+                projection: CameraProjection::DEFAULT,
+            })
+            .expect("camera parameters"),
+        );
+        let light = created(
+            &mut session,
+            LIGHT_CREATE_ID,
+            json(&LightCreate {
+                parent: root,
+                name: "Key".to_owned(),
+                placement: Placement::IDENTITY,
+                kind: LightKind::Sun,
+                color: [1.0, 1.0, 1.0],
+                intensity: 1.0,
+                size: LightSize::DEFAULT,
+            })
+            .expect("light parameters"),
+        );
+        // A segment a kilometre above the boards: it crosses no panel, so its one body draws the
+        // sentence about drilling nothing.
+        let mm = testkit::millimetres;
+        let at = Placement::IDENTITY.with_translation(mm(100), mm(100), mm(1000)).expect("a placed segment");
+        let drill = created(
+            &mut session,
+            DRILLING_CREATE_ID,
+            json(&DrillingCreate {
+                parent: root,
+                name: "Drill".to_owned(),
+                placement: at,
+                near: Some(Bore::through(mm(5)).expect("a through bore")),
+                far: None,
+                length: mm(30),
+                drilled: true,
+                measure: true,
+            })
+            .expect("drilling parameters"),
+        );
+
+        let mut editor = Editor::new();
+        let cases = [
+            (panel, "Dimensions", "Length"),
+            (panel, "Material", "Plain 18 mm board"),
+            (panel, "Surface", "No material"),
+            (panel, "Banding", Message::AddBanding.text(crate::Lang::En)),
+            (panel, "Fasteners", Message::AddFastenerLine.text(crate::Lang::En)),
+            (panel, "Shape", Message::SectionOutline.text(crate::Lang::En)),
+            (panel, "Machining", Message::AddOperation.text(crate::Lang::En)),
+            (panel, "Diagnostics", Message::NoIssues.text(crate::Lang::En)),
+            (panel, "Properties", Message::PropertyKindClass.text(crate::Lang::En)),
+            (product, "Container", "Children"),
+            (product, "Create inside", Message::TreeAddChild.text(crate::Lang::En)),
+            (camera, "Projection", Message::Perspective.text(crate::Lang::En)),
+            (camera, "Lens", Message::LensFocus.text(crate::Lang::En)),
+            (camera, "Render view", Message::RenderFromCamera.text(crate::Lang::En)),
+            (light, "Light", Message::Sun.text(crate::Lang::En)),
+            (drill, "Drills", "\u{00d8}5 mm,"),
+            (cube, "Pivot", Message::Center.text(crate::Lang::En)),
+        ];
+        for (id, title, body) in cases {
+            let closed = folded_inspector_texts(&mut editor, &mut session, id);
+            assert!(drew(&closed, title), "{id:?}: the folded card still names its section: {closed:?}");
+            assert!(!drew(&closed, body), "{id:?}: `{title}` starts folded, so its body is not drawn: {closed:?}");
+            let opened = inspector_texts(&mut editor, &mut session, id);
+            assert!(drew(&opened, body), "{id:?}: a press on the header draws the body of `{title}`: {opened:?}");
+        }
+
+        // The transform is the block that never folds: a node's coordinates are the live readout of
+        // a piece in hand, so they are drawn before any header is pressed.
+        for id in [panel, cube, product, camera, light, drill] {
+            let closed = folded_inspector_texts(&mut editor, &mut session, id);
+            assert!(drew(&closed, "Location"), "{id:?}: the transform starts open: {closed:?}");
+            assert!(drew(&closed, "Rotation"), "{id:?}: and carries both rows: {closed:?}");
+        }
     }
 }

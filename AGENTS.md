@@ -150,6 +150,9 @@ their tests is not started until the first link compiles. This is what prevents 
 - **Graphics:** `wgpu` (cross-platform, pure Rust). **UI:** `egui`/`eframe`. Do not add a second GUI toolkit or a second GPU abstraction.
 - **Performance is native, not "good enough for a demo".** Keep the frame path free of document scans and allocations; rebuild only what changed.
 - **Language:** code, comments, docs, commit messages — English. Discussion with the owner — Russian.
+  The wiki is the one artifact written for a person who is not reading the code — a developer learning
+  the tree or a maker using the program — so it is written in the reader's language while its
+  identifiers, paths and code samples stay English (ADR 0293).
 
 ## 3. Crate map and layering
 
@@ -321,7 +324,8 @@ cargo xtask ci
 
 `cargo xtask ci` runs `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`,
 `cargo test --workspace --lib --tests`, `cargo test -p state-contract --doc`, `cargo xtask layers`,
-`cargo xtask ui-rules`, `cargo xtask plan`, `cargo xtask docs` and `cargo xtask skills`, in that order,
+`cargo xtask ui-rules`, `cargo xtask plan`, `cargo xtask docs`, `cargo xtask wiki` and
+`cargo xtask skills`, in that order,
 stopping at the first failure. The test step builds no doctest target — a doctest target links a
 crate's dependency graph to run one example, and 21 crates have none — so a crate that gains a Rust
 doctest is added to the `doc` step in the same change. Run the steps individually while
@@ -532,6 +536,11 @@ line in the commit that closes the task after the merge.
   (`assets/README.md` holds the file format, `assets/icons/AUDIT.md` the measured state of the set).
 - `docs/philosophy.md` — what the program believes: the thesis, the three laws (`Local`, `Literal`, `Lasting`) and the readings of the name. Read before a decision the rules do not cover.
 - `docs/decisions/` — architecture decision records: one short file per decision, with the reason and the consequences.
+- `docs/wiki/` — the two books, one for the developer and one for the user: one Markdown file per
+  chapter with its place in the reading order in the frontmatter. `cargo xtask wiki check` is the gate,
+  `wiki index` rewrites each book's table of contents, `wiki build` renders the HTML book into
+  `target/wiki` (ADR 0293). Read `docs/wiki/README.md` before writing a chapter; read
+  `plan/map.md` before deciding which chapter a feature belongs to.
 - `docs/performance.md` — what a frame, an edit, a click and a megabyte cost: the probes and their
   numbers, the measured memory layout (why the tree carries no `#[repr(align)]` and pads only at the
   GPU boundary), and the ordered list of what to speed up next. Read it before optimising anything,

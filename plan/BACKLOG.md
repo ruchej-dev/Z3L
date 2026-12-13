@@ -663,45 +663,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    holds the chosen term and not the old word; the pivot card, the rotate hover, the node menu
    and the guide all read the term; cargo xtask ci is green.
   `files: crates/text/src/messages.rs,crates/ui/src/pivot_card.rs,docs/domain`
-- `[ ]` **U143** every inspector section starts folded
-  Why: The owner, 2026-12-11: every section of the right panel starts open, so the first screen
-   is a wall of headers and text; all sections should start folded.
-  Shape: PanelCard, ObjectCard, ContainerCard, CameraCard, LightCard, InstanceCard,
-   DrillingCard and PropertiesCard pass default_open false to section(), and the pivot section
-   follows. The transform is one section of its own now (U145) and stays open by default,
-   because it is the live readout of a carried piece; every other section starts folded. Fold
-   state stays egui memory, so a section the person opens stays open for the session and per
-   card. The tests that read a section body open it by clicking its disclosure header through
-   one helper; U136, U144 and U145 land first because they settle the card's reading order and
-   which block never folds.
-  Done: A headless test draws each card fresh and asserts the section titles are drawn and
-   their bodies are not, except the Transform block, which is open; a click on one header draws
-   its body; the object, panel and container tests still read their inner rows through the
-   helper; the offscreen card shots are looked at in both themes; cargo xtask ci is green.
-  `files: crates/ui/src,crates/text/src/messages.rs,app/src/ui_shots.rs`
-- `[ ]` **U146** a corner treatment is a button and a parameter window, not a row of fields
-  Why: The owner, 2026-12-11: choosing a corner shape is a combo box that grows its radius or
-   two chamfer fields to the right, which does not fit the card; the same problem is coming for
-   every parametric treatment, because each will carry several parameters. The main card must
-   stay short: a button with the chosen operation's name, whose hover lists its parameters, and
-   a window that holds the type and the fields.
-  Shape: One window host in ui draws an operation's parameter card: an area on Order::Middle
-   over the scene, declared to Chrome and to one HOST_OWNERS row, opened by the control in the
-   card, closed by its own close or Escape, committing one command and one undo entry. The
-   corner row becomes a button labelled with the chosen treatment's name (None, Radius,
-   Chamfer) and a hover that lists the angles and lengths it holds; pressing it opens the
-   window with the treatment list and that treatment's fields, which is where the radius, the
-   incoming and the outgoing lengths live. The window is the first consumer of a shape the
-   fastener line reuses in U147, so it is built in ui and named as an operation card, not as a
-   corner dialog. The old inline combo and its fields leave the card; `panel.corner.set` and
-   its clear stay. An ADR records the parameter card as the panel card's pattern.
-  Done: A headless test presses the corner button of a rectangle panel, sees the window with
-   the three treatments, picks a radius, types it, confirms, and the document holds it as one
-   undo entry; Escape closes without a write; the button prints the chosen treatment and its
-   hover names the radius; the window is chrome, so a click on it picks nothing in the scene;
-   the card is no wider than the panel; the shot is looked at in both themes; cargo xtask ci is
-   green.
-  `files: crates/ui/src,app/src/main.rs,app/src/side_panels.rs,xtask/src/ui_rules.rs,crates/text/src/messages.rs,docs/decisions`
 - `[ ]` **U147** a fastener line is one row and a parameter card, and the section adds with a plus
   Why: The owner, 2026-12-11: the fastener section offers a menu with one item, "add a fastener
    line", which reads badly and cannot grow; and the inline editor (record, span mode, end,
@@ -724,24 +685,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    the card is chrome; the section no longer draws an add menu with one item; the shot is
    looked at in both themes; cargo xtask ci is green.
   `files: crates/ui/src,crates/ui/src/machining/fasten.rs,crates/ui/src/machining/mod.rs,crates/ui/src/panel_card.rs,app/src/main.rs,xtask/src/ui_rules.rs,crates/text/src/messages.rs`
-- `[ ]` **I6** banding and machining become panel operations
-  Why: The parametric layer of a panel is why a Basis scene is worth importing: `Butts` give
-   one band per contour segment (material, thickness, width, allowance, overhang), `Cuts` give
-   the machining with the program's own numbers (`typ` 2 is a groove: width 17.9, depth 8,
-   offset 90), and a `4006` gives a cutout with its contour and tool trajectory. Our `Panel`
-   has edge banding per segment and `Machining` with cutout, groove, milling and fastener kinds
-   (ADR 0150).
-  Shape: `Butts` to `EdgeBanding` on the `Elem` segment, the material by its code, width,
-   thickness, allowance and overhang, and a band whose width reads 0 takes the panel's
-   thickness (the measured files leave it out, as the K11 debt states); `Cuts` to `Machining`
-   (a groove with width, depth and offset; a cutout from the contour) anchored by `Elem` or the
-   face; a `4006` to a cutout from its contour; an unproven `typ` is counted and reported,
-   never guessed.
-  Done: A synthetic panel with four bands and a groove imports with the band widths,
-   thicknesses and the groove's numbers; a band with width 0 becomes the panel's thickness; a
-   cut with an unproven `typ` is counted and named in the report; the import is one undo entry;
-   `cargo xtask ci` is green.
-  `files: crates/model/src/panel/machining.rs,crates/import/src/lib.rs,docs/research/fr3d`
 - `[ ]` **I7** a downloaded hardware set becomes catalogue records joined by article
   Why: A shop brings its own library: a folder tree of models, an XML nomenclature base and
    sometimes a `.config` descriptor, measured in I1. The join between a record and a model is
@@ -761,6 +704,92 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/catalog/src/import.rs,crates/catalog/src/catalogue.rs,crates/catalog/src/overlay.rs,docs/research/fr3d`
 
 ## Done
+
+- `[x]` **I6** banding and machining become panel operations
+  Why: The parametric layer of a panel is why a Basis scene is worth importing: `Butts` give
+   one band per contour segment (material, thickness, width, allowance, overhang), `Cuts` give
+   the machining with the program's own numbers (`typ` 2 is a groove: width 17.9, depth 8,
+   offset 90), and a `4006` gives a cutout with its contour and tool trajectory. Our `Panel`
+   has edge banding per segment and `Machining` with cutout, groove, milling and fastener kinds
+   (ADR 0150).
+  Shape: `Butts` to `EdgeBanding` on the `Elem` segment, the material by its code, width,
+   thickness, allowance and overhang, and a band whose width reads 0 takes the panel's
+   thickness (the measured files leave it out, as the K11 debt states); `Cuts` to `Machining`
+   (a groove with width, depth and offset; a cutout from the contour) anchored by `Elem` or the
+   face; a `4006` to a cutout from its contour; an unproven `typ` is counted and reported,
+   never guessed.
+  Done: A synthetic panel with four bands and a groove imports with the band widths,
+   thicknesses and the groove's numbers; a band with width 0 becomes the panel's thickness; a
+   cut with an unproven `typ` is counted and named in the report; the import is one undo entry;
+   `cargo xtask ci` is green.
+  `files: crates/model/src/panel/machining.rs,crates/import/src/lib.rs,docs/research/fr3d` — `092a157`
+
+- `[x]` **T20** group 10 is named after the case, not a function, and no digit moves
+  Why: The heading of group `10` said «Хранение» / Storage while the group holds the case's
+   panels, facades, drawers, tamburat and bent parts; a maker reads a shelf as a kind of
+   storage and the tree then lies about what a part is. The owner chose the rename over a
+   renumbering on 2026-12-13.
+  Shape: The family row keeps its digits and takes the slug `case` and the labels `Case` /
+   «Корпус», with `storage` and «Хранение» kept as search aliases so the old word still finds
+   the tree. The document's family paragraph, its §2 family row, §3, §5 and §7.1 wording
+   follow. ADR 0294 records that the group names the section of the work, and 0145's status
+   points at it. No code, type or variant digit moves and no schema version is bumped; the
+   order package's `classes` row changes with the registry.
+  Done: The registry, the document and the picker name group `10` the case; `Хранение` still
+   lists the case's classes; the exported family row reads `case,Case`; `cargo xtask ci` is
+   green.
+  `files: crates/model/src/class.rs, crates/text/src/messages.rs, docs/domain/classes.md, docs/decisions` — `cab452c`
+
+- `[x]` **P35** the developer wiki is a checked, ordered book built into HTML
+  Why: the owner reads the program's internals as a book, a newcomer needs it in Russian, and
+   the tree has only domain prose and ADRs
+  Shape: docs/wiki/<book>/ holds one Markdown file per chapter with frontmatter (order, part,
+   title, status, files, requires); cargo xtask wiki checks it and builds a static HTML book
+   into target/wiki, no JavaScript
+  Done: cargo xtask wiki check passes over both books and the developer book builds; the niche
+   chapters read end to end
+  `files: docs/wiki,xtask/src/wiki.rs` — `37d1b54`
+
+- `[x]` **U146** a corner treatment is a button and a parameter window, not a row of fields
+  Why: The owner, 2026-12-11: choosing a corner shape is a combo box that grows its radius or
+   two chamfer fields to the right, which does not fit the card; the same problem is coming for
+   every parametric treatment, because each will carry several parameters. The main card must
+   stay short: a button with the chosen operation's name, whose hover lists its parameters, and
+   a window that holds the type and the fields.
+  Shape: One window host in ui draws an operation's parameter card: an area on Order::Middle
+   over the scene, declared to Chrome and to one HOST_OWNERS row, opened by the control in the
+   card, closed by its own close or Escape, committing one command and one undo entry. The
+   corner row becomes a button labelled with the chosen treatment's name (None, Radius,
+   Chamfer) and a hover that lists the angles and lengths it holds; pressing it opens the
+   window with the treatment list and that treatment's fields, which is where the radius, the
+   incoming and the outgoing lengths live. The window is the first consumer of a shape the
+   fastener line reuses in U147, so it is built in ui and named as an operation card, not as a
+   corner dialog. The old inline combo and its fields leave the card; `panel.corner.set` and
+   its clear stay. An ADR records the parameter card as the panel card's pattern.
+  Done: A headless test presses the corner button of a rectangle panel, sees the window with
+   the three treatments, picks a radius, types it, confirms, and the document holds it as one
+   undo entry; Escape closes without a write; the button prints the chosen treatment and its
+   hover names the radius; the window is chrome, so a click on it picks nothing in the scene;
+   the card is no wider than the panel; the shot is looked at in both themes; cargo xtask ci is
+   green.
+  `files: crates/ui/src,app/src/main.rs,app/src/side_panels.rs,xtask/src/ui_rules.rs,crates/text/src/messages.rs,docs/decisions` — `d226d8d`
+
+- `[x]` **U143** every inspector section starts folded
+  Why: The owner, 2026-12-11: every section of the right panel starts open, so the first screen
+   is a wall of headers and text; all sections should start folded.
+  Shape: PanelCard, ObjectCard, ContainerCard, CameraCard, LightCard, InstanceCard,
+   DrillingCard and PropertiesCard pass default_open false to section(), and the pivot section
+   follows. The transform is one section of its own now (U145) and stays open by default,
+   because it is the live readout of a carried piece; every other section starts folded. Fold
+   state stays egui memory, so a section the person opens stays open for the session and per
+   card. The tests that read a section body open it by clicking its disclosure header through
+   one helper; U136, U144 and U145 land first because they settle the card's reading order and
+   which block never folds.
+  Done: A headless test draws each card fresh and asserts the section titles are drawn and
+   their bodies are not, except the Transform block, which is open; a click on one header draws
+   its body; the object, panel and container tests still read their inner rows through the
+   helper; the offscreen card shots are looked at in both themes; cargo xtask ci is green.
+  `files: crates/ui/src,crates/text/src/messages.rs,app/src/ui_shots.rs` — `c4888b3`
 
 - `[x]` **I5** a hardware document's constructive bodies become our objects: extrusion, revolution, sweep and boolean
   Why: A `.f3d` model is a constructive tree, not a mesh: 2004 extrusions of a contour (a

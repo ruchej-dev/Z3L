@@ -48,6 +48,16 @@ already says what happened; history before this file is `git log --oneline`.
   body that begins with a revolution are named in the log instead of being guessed at, and a
   difference that subtracts a drill cylinder keeps its other operand (I5, ADR 0291).
 
+- A Basis board now arrives as the board a maker can edit, not as a frozen shape: its `Butts`
+  become edge bands on the ends the file names — with the band's material, thickness, width,
+  allowance and overhang — and its `Cuts` become the operation its geometry is, so a slot cut into
+  an end is a groove with the file's width, depth and offset, a channel under a face is a blind
+  cutout with its depth, and a mitre is an edge bevel with its angle. A board whose ring our own
+  features draw — the nominal rectangle, a corner radius, a chamfer, a bowed side — is imported as
+  the parametric panel, so its bands land on the four ends and its treatments are numbers on the
+  card; a cut this build cannot make is named under words that say what it is and counted, never
+  guessed (I6).
+
 - A K3-Mebel 8.0 project now imports: its two-byte strings read as text, its geometry frames from the
   arrays each record states, and a wardrobe arrives as its product, its 35 boards with the element
   list's names, and the parts the file draws from parameters. The same reader takes a 7.4, a 7.6 and
@@ -235,6 +245,22 @@ already says what happened; history before this file is `git log --oneline`.
   the handles draw in (U152, ADR 0280).
 
 ### Changed
+
+- The first family of the class picker is called «Корпус» / Case instead of «Хранение» / Storage,
+  because that is what it holds: the cabinet, its panels, its fronts and its drawers. No class
+  code changed, the digits did not move, and typing either old word still finds the tree; the order
+  package's `classes` table names the family `case` (T20, ADR 0294).
+
+- A corner treatment is one button on the panel card: it names what is set — None, Radius or
+  Chamfer — its hover lists the numbers the treatment holds, and pressing it opens a parameter
+  card over the scene where the treatment and its radius or two chamfer lengths are edited.
+  *Apply* writes the treatment as one undo entry; Escape, the close and *Cancel* write nothing
+  (U146, ADR 0292).
+
+- Every inspector section starts folded, so the right panel opens on the name and the
+  transform instead of a wall of headers and fields; the transform stays open because it is the
+  live readout of a carried piece, a section a person opens stays open for the session, and a
+  folded section writes nothing (U143).
 
 - The panel card reads in the order a maker works: dimensions, material, surface, edge banding,
   fastener lines, then the shape — where the end trims now stand beside the outline — the cuts and

@@ -152,7 +152,7 @@ impl PropertiesCard {
 
         ui.separator();
         let lang = crate::language(ui.ctx());
-        let folded = section(ui, "properties", Message::PropertiesTitle.text(lang), true, |ui| {
+        let folded = section(ui, "properties", Message::PropertiesTitle.text(lang), false, |ui| {
             ui.horizontal(|ui| {
                 let status = if is_component { Message::ContainerRoleComponent } else { Message::ContainerRoleGroup };
                 ui.label(RichText::new(status.text(lang)).strong());
@@ -549,11 +549,10 @@ mod tests {
         let ctx = egui::Context::default();
         crate::theme::install(&ctx);
         crate::set_language(&ctx, Lang::En);
-        let output = ctx.run_ui(
-            egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0))),
-                ..Default::default()
-            },
+        // The card is one folded section (U143), so its rows are read after the helper opens it.
+        let output = crate::section::opening::card(
+            &ctx,
+            egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 1200.0)),
             |ui| card.show(ui, &mut session, panel),
         );
         let texts = drawn_text(&output.shapes);
@@ -576,9 +575,14 @@ mod tests {
             screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0))),
             ..Default::default()
         };
-        // The first frame selects the node, and a node change closes the picker.
-        let output = ctx.run_ui(screen(), |ui| card.show(ui, &mut session, drawer));
-        output.drop_without_applying_deltas();
+        // The first frame selects the node, a node change closes the picker, and the card's section
+        // starts folded (U143), so the helper opens it before the class row can draw its picker.
+        let outlet = crate::section::opening::card(
+            &ctx,
+            egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 1200.0)),
+            |ui| card.show(ui, &mut session, drawer),
+        );
+        outlet.drop_without_applying_deltas();
         card.class_picker.start();
 
         let frames = [
@@ -658,8 +662,14 @@ mod tests {
         crate::theme::install(&ctx);
         crate::set_language(&ctx, Lang::Ru);
 
-        // The first frame selects the node; a node change closes the picker.
-        card_frame(&ctx, Vec::new(), &mut session, &mut card, drawer);
+        // The first frame selects the node, a node change closes the picker, and the card's section
+        // starts folded (U143), so the helper opens it before the class row can draw its picker.
+        let outlet = crate::section::opening::card(
+            &ctx,
+            egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 1200.0)),
+            |ui| card.show(ui, &mut session, drawer),
+        );
+        outlet.drop_without_applying_deltas();
         card.class_picker.start();
         card_frame(&ctx, Vec::new(), &mut session, &mut card, drawer);
         let shapes = card_frame(&ctx, vec![egui::Event::Text("полка".to_owned())], &mut session, &mut card, drawer);
@@ -693,9 +703,12 @@ mod tests {
         crate::theme::install(&ctx);
         crate::set_language(&ctx, Lang::En);
         let mut card = PropertiesCard::default();
-        let output = ctx.run_ui(Default::default(), |ui| {
-            card.show(ui, &mut session, panel);
-        });
+        // The card is one folded section (U143), so its rows are read after the helper opens it.
+        let output = crate::section::opening::card(
+            &ctx,
+            egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 1200.0)),
+            |ui| card.show(ui, &mut session, panel),
+        );
         let texts = drawn_text(&output.shapes);
         output.drop_without_applying_deltas();
         assert!(texts.iter().any(|text| text == "18"), "the number is the field's own: {texts:?}");
