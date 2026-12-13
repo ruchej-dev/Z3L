@@ -55,7 +55,7 @@ mod view;
 mod wire;
 mod write;
 
-pub use catalogue::{Catalogue, Registries};
+pub use catalogue::{Answer, Catalogue, Column, FolderFilter, Query, Registries, Sort};
 pub use error::CatalogError;
 pub use external::{ExternalSystem, ExternalSystemRegistry};
 pub use family::{Family, FamilyCode, FamilyRegistry};

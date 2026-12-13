@@ -166,6 +166,52 @@ batched, depth-tested line pass (ADR 0290), so the cost of a picture follows the
 coordinates and not the frame's, and a bore inside a board is hidden by the board instead of being
 painted over it.
 
+### 1.4 A query over a million records
+
+Release, headless, 2026-12-13, a generated directory of one million boards in eight folders, every
+third filed and every tenth retired; probe
+`a_query_over_a_million_records_costs_the_rows_it_answers` (`crates/catalog/src/catalogue.rs`), run
+with `cargo test --release -p catalog --lib a_query_over_a_million_records -- --ignored --nocapture`.
+The probe takes the best of five runs, as §5 asks; the record generation and the load are measured
+beside the query so a slow machine is visible in its own column.
+
+| cost | |
+|---|---|
+| generating the million records | 1 s |
+| building the index in `Catalogue::new` | **3 s** (the validation of every record is most of it) |
+| a query with no filter, by kind | **6 ms** |
+| the same directory ordered by folder | **11 ms** |
+| a text fragment matching one record | **67 ms** |
+| the same directory ordered by the thickness column | **514 ms** |
+| a headless frame of the window over a hundred thousand matches | **0.52 ms** |
+
+The window used to build its list inside the frame: `catalogue.rs::tree` collected every record of
+every kind into a fresh `Vec`, lowercased every name for the filter and sorted the result, every
+frame, and the crate answered `items_of_kind` and nothing paged. The directory now builds two orders
+once per revision — `(kind, name, id)` and `(folder, name, id)` — and each entry carries the record's
+folded search text (its name, its slug and its foreign keys, lowercased once) shared by both orders
+through an `Arc`. A query walks one index, tests the folded text in place and allocates only the id
+list it answers, so a keystroke costs the shell's worker and a frame costs its rows (O26, ADR 0257).
+
+The index costs 32 bytes per record per order before the text, and the text is one allocation per
+record: at a million records the two orders are about 64 MB plus the folded names, on top of the
+records themselves. What is left is the scan: 67 ms for a text fragment is a walk of every folded
+name, which no index avoids while the counts per scope must be answered under the same filter. A
+prefix index or a trigram table is the next decision if a supplier's million rows prove too slow on a
+person's machine.
+
+A column of the table is a third kind of order (O27): `Sort::Column` filters through the by-kind
+index and sorts the answer, with the value of every match read once into one list — 514 ms for a
+million matches, about 5 ms for ten thousand. That is a worker cost per keystroke rather than a frame
+cost, and it is the price of holding no per-column order in memory; one order per column would cost
+about 8 MB each at a million records and 56 MB for the seven the header offers.
+
+A frame of the catalogue window is the viewport's cost and not the answer's: 0.52 ms over a hundred
+thousand matches and 0.48 ms over ninety-nine, measured by
+`a_frame_of_the_table_costs_the_viewport_and_not_the_answer` (`crates/ui/src/catalogue.rs`), which
+drives the whole window with `RawInput`; the table draws the rows inside its height and the query
+that filled the answer ran on the shell's worker (O27, ADR 0257).
+
 ## 2. Memory layout and alignment
 
 ### 2.1 The four mechanisms, and what each is good for

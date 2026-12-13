@@ -29,8 +29,9 @@ use std::path::{Path, PathBuf};
 use crate::catalogue::Catalogue;
 use crate::error::CatalogError;
 use crate::item::NomenclatureItem;
+use crate::rule::RuleTable;
 use crate::source::{CatalogueSource, CatalogueWire, FolderSource, LoadError, Revision};
-use crate::wire::{CATALOGUE_VERSION, ItemWire, MANIFEST_VERSION, ManifestWire, RegistryWire};
+use crate::wire::{CATALOGUE_VERSION, ItemWire, MANIFEST_VERSION, ManifestWire, RegistryWire, RuleTableWire};
 
 /// The lock file one writer holds, in the directory's root.
 const LOCK_FILE: &str = "lock";
@@ -44,6 +45,8 @@ const MANIFEST_FILE: &str = "manifest.json";
 const REGISTRY_FILE: &str = "registry.json";
 /// The folder one package's records live in.
 const ITEMS_DIR: &str = "items";
+/// The folder one package's rule tables live in (`docs/domain/nomenclature.md` §12, §14).
+const RULES_DIR: &str = "rules";
 
 /// Why a directory could not be written.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
@@ -267,6 +270,43 @@ impl FolderWriter {
         manifest.package_version = manifest.package_version.saturating_add(1);
         write_json(&manifest_path, &manifest)?;
         Ok(paths)
+    }
+
+    /// Writes one rule table into `package` and moves the revision.
+    ///
+    /// A table is a file of its own (`rules/<id>.json`) and the manifest names it, so the write
+    /// validates the *whole* directory first — every other table and every record a cell names —
+    /// then writes the table, then the manifest last, which is what moves the stamp a window polls
+    /// (`§13`, `§14`). A table the loader would refuse is a sentence and an untouched folder.
+    ///
+    /// The file is named after the table's id, which is also its identity in the directory: a second
+    /// save of the same id replaces the file in place, and a rename is a delete and a write.
+    pub fn save_rule(&mut self, package: &str, table: &RuleTable) -> Result<PathBuf, WriteError> {
+        let folder = self.package_folder(package)?;
+        let manifest_path = folder.join(MANIFEST_FILE);
+        let mut manifest: ManifestWire = read_json(&manifest_path)?;
+        let directory = self.snapshot()?;
+        let mut tables: Vec<RuleTable> =
+            directory.rules().iter().filter(|held| held.id() != table.id()).cloned().collect();
+        tables.push(table.clone());
+        // The cheapest gate there is: the directory the reader would build decides, so a table that
+        // answers nothing or claims an id twice cannot be written over one the window loaded.
+        Catalogue::with_rules(directory, tables)?;
+
+        let id = table.id().to_string();
+        let rules_dir = folder.join(RULES_DIR);
+        fs::create_dir_all(&rules_dir).map_err(|error| refused(&rules_dir, &error))?;
+        let path = rules_dir.join(format!("{id}.json"));
+        write_json(&path, &RuleTableWire::from_table(table))?;
+
+        if !manifest.rules.iter().any(|listed| listed == &id) {
+            manifest.rules.push(id);
+            manifest.rules.sort();
+        }
+        manifest.version = MANIFEST_VERSION;
+        manifest.package_version = manifest.package_version.saturating_add(1);
+        write_json(&manifest_path, &manifest)?;
+        Ok(path)
     }
 
     /// The stamp of the folder after a write, read through the reader's own port.
@@ -1110,5 +1150,104 @@ mod tests {
             "a person's folder",
             "nothing was written over it"
         );
+    }
+
+    /// The shop's fastener table, named and ruled as the caller says (O44).
+    fn fastener_rule(id: &str, rule: &str) -> RuleTable {
+        use crate::rule::{
+            AxisDomain, AxisKey, AxisType, AxisValue, FieldType, Pattern, PatternCount, RuleAxis, RuleCell, RuleFamily,
+            RuleField, RuleOwner, RuleTableParts, RuleValue,
+        };
+        let millimetres = units::Length::from_micrometres;
+        let slug = |text: &str| Slug::new(text).expect("a slug");
+        let axis = RuleAxis::of(
+            slug("thickness"),
+            AxisType::Length,
+            AxisDomain::Values(vec![AxisValue::Length(millimetres(18_000))]),
+        );
+        let fields = [
+            RuleField::new(slug("length"), FieldType::Length, true),
+            RuleField::new(slug("pattern"), FieldType::Positions, true),
+            RuleField::new(slug("min-wall"), FieldType::Length, true),
+            RuleField::new(slug("engagement"), FieldType::Length, true),
+        ];
+        let cell = RuleCell::new(
+            [AxisKey::point(AxisValue::Length(millimetres(18_000)))],
+            [
+                (slug("length"), RuleValue::Length(millimetres(20_000))),
+                (
+                    slug("pattern"),
+                    RuleValue::Positions(Pattern::new(
+                        millimetres(32_000),
+                        millimetres(37_000),
+                        millimetres(32_000),
+                        PatternCount::Fit,
+                    )),
+                ),
+                (slug("min-wall"), RuleValue::Length(millimetres(4_000))),
+                (slug("engagement"), RuleValue::Length(millimetres(12_000))),
+            ],
+        );
+        RuleTable::new(RuleTableParts {
+            id: slug(id),
+            label: "Shop pattern".to_owned(),
+            family: RuleFamily::Fastener,
+            rule: slug(rule),
+            owner: RuleOwner::Standard,
+            axes: vec![axis],
+            fields: fields.to_vec(),
+            cells: vec![cell],
+        })
+        .expect("a checked table")
+    }
+
+    #[test]
+    fn a_rule_table_is_saved_listed_in_the_manifest_and_read_back() {
+        // O44's Done: a rule created in the window survives a save and a reload.
+        let temp = TempDir::new("rule-save");
+        let package = package_folder(temp.path());
+        let table = fastener_rule("shop-side", "side-panel-pattern");
+        let before: ManifestWire = read_json(&package.join(MANIFEST_FILE)).expect("the manifest");
+        assert!(before.rules.is_empty(), "the fixture ships no rule");
+
+        let mut writer = FolderWriter::open(temp.path()).expect("the lock");
+        let path = writer.save_rule("starter", &table).expect("the write");
+        drop(writer);
+        assert_eq!(path, package.join(RULES_DIR).join("shop-side.json"));
+
+        let after: ManifestWire = read_json(&package.join(MANIFEST_FILE)).expect("the manifest");
+        assert_eq!(after.rules, vec!["shop-side".to_owned()], "the manifest names the table it carries");
+        assert_eq!(
+            after.package_version,
+            before.package_version.saturating_add(1),
+            "one save is one entry in the history a reader watches"
+        );
+        let reread = FolderSource::at(temp.path()).snapshot().expect("the folder reads back");
+        assert_eq!(reread.rule("shop-side"), Some(&table), "the table the window saved answers every cell");
+    }
+
+    #[test]
+    fn a_second_table_claiming_one_rule_and_owner_writes_nothing() {
+        let temp = TempDir::new("rule-claimed");
+        let package = package_folder(temp.path());
+        let first = fastener_rule("shop-side", "side-panel-pattern");
+        let second = fastener_rule("shop-drawer", "side-panel-pattern");
+        let mut writer = FolderWriter::open(temp.path()).expect("the lock");
+        writer.save_rule("starter", &first).expect("the first table");
+        let refusal = writer.save_rule("starter", &second).expect_err("one rule has one owner");
+        writer.close();
+        assert!(matches!(refusal, WriteError::Refused(CatalogError::RuleOwnerClaimed { .. })), "{refusal}");
+        assert!(!package.join(RULES_DIR).join("shop-drawer.json").exists(), "the refused table was not written");
+        let manifest: ManifestWire = read_json(&package.join(MANIFEST_FILE)).expect("the manifest");
+        assert_eq!(manifest.rules, vec!["shop-side".to_owned()], "the folder is the one the first save left");
+    }
+
+    #[test]
+    fn a_rule_table_round_trips_through_the_form_a_package_writes() {
+        // The window writes `RuleTableWire`; the loader must read back the very table it checked.
+        let table = fastener_rule("round-trip", "side-panel-pattern");
+        let wire = crate::wire::RuleTableWire::from_table(&table);
+        assert_eq!(wire.version, crate::wire::RULE_VERSION);
+        assert_eq!(wire.to_table().expect("the written table reads"), table);
     }
 }

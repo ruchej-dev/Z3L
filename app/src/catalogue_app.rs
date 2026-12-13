@@ -16,7 +16,11 @@
 //! (O19): a workshop that chose Russian in the editor reads a Russian second window, title included.
 
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::thread;
 
+use catalog::{Answer, Catalogue, Query};
 use eframe::egui;
 use ui::CatalogueEditor;
 use ui::theme;
@@ -80,12 +84,76 @@ pub fn run(root: Option<PathBuf>) -> eframe::Result {
         Box::new(move |cc| {
             ui::set_language(&cc.egui_ctx, lang);
             theme::install(&cc.egui_ctx);
-            Ok(Box::new(CatalogueWindow::new(folder)))
+            Ok(Box::new(CatalogueWindow::new(folder, &cc.egui_ctx)))
         }),
     )
 }
 
-/// The window's state: the editor and nothing else.
+/// One question for the worker: the directory as it stood, and what the window asks it.
+struct Ask {
+    catalogue: Arc<Catalogue>,
+    query: Query,
+}
+
+/// One answer, and the question it answers.
+struct Answered {
+    query: Query,
+    answer: Answer,
+}
+
+/// The worker that runs the window's queries off the frame path (ADR 0257).
+///
+/// The frame hands over one question at the end of a frame and takes one answer at the start of the
+/// next, so a keystroke costs the worker and a frame costs its rows. A queue of requests collapses to
+/// the last one: an older question answers a filter the person has already left.
+struct Queries {
+    requests: Sender<Ask>,
+    answers: Receiver<Answered>,
+}
+
+impl Queries {
+    /// Starts the worker, which wakes the window when an answer is ready.
+    fn start(ctx: &egui::Context) -> Option<Self> {
+        let (requests, asks) = mpsc::channel::<Ask>();
+        let (answers, heard) = mpsc::channel::<Answered>();
+        let wake = ctx.clone();
+        let spawned = thread::Builder::new().name("z3l-catalogue-query".to_owned()).spawn(move || {
+            while let Ok(mut ask) = asks.recv() {
+                while let Ok(newer) = asks.try_recv() {
+                    ask = newer;
+                }
+                let answered = Answered { query: ask.query.clone(), answer: ask.catalogue.query(&ask.query) };
+                if answers.send(answered).is_err() {
+                    return;
+                }
+                wake.request_repaint();
+            }
+        });
+        match spawned {
+            Ok(_) => Some(Self { requests, answers: heard }),
+            Err(error) => {
+                // No worker, no off-frame query: the window answers in the frame it asks, which is
+                // slower but never a window that waits for a thread that does not exist.
+                log::warn!("the catalogue's queries run in the frame: {error}");
+                None
+            }
+        }
+    }
+
+    /// Hands the worker a question.
+    fn ask(&self, catalogue: Arc<Catalogue>, query: Query) {
+        if let Err(error) = self.requests.send(Ask { catalogue, query }) {
+            log::warn!("the catalogue's query worker is gone: {error}");
+        }
+    }
+
+    /// The answer waiting at this frame boundary, if the worker has finished one.
+    fn take(&self) -> Option<Answered> {
+        self.answers.try_recv().ok()
+    }
+}
+
+/// The window's state: the editor, the file manager, and the worker that answers its queries.
 ///
 /// The one key is Save, and it is the card's own action rather than a second way in: the card draws
 /// the button, the key presses it.
@@ -93,13 +161,15 @@ struct CatalogueWindow {
     editor: CatalogueEditor,
     /// The system file manager, asked for one price list at a time (ADR 0182).
     picker: Picker,
+    /// The query worker, or `None` when the platform refused a thread.
+    queries: Option<Queries>,
 }
 
 impl CatalogueWindow {
-    fn new(folder: PathBuf) -> Self {
+    fn new(folder: PathBuf, ctx: &egui::Context) -> Self {
         let mut editor = CatalogueEditor::open(folder);
         editor.set_price_aging(today(), Some(PRICE_MAX_AGE_DAYS));
-        Self { editor, picker: Picker::new() }
+        Self { editor, picker: Picker::new(), queries: Queries::start(ctx) }
     }
 
     /// Turns the card's *Import prices* press into a request to the system file manager.
@@ -112,6 +182,18 @@ impl CatalogueWindow {
         match self.picker.start(ctx, order) {
             Ok(Started::Asked | Started::Busy) => {}
             Err(reason) => log::warn!("the system file manager could not be opened: {reason}"),
+        }
+    }
+
+    /// Hands the window's question to the worker, or answers it here when there is no worker.
+    fn ask(&mut self, query: Query) {
+        let Some(catalogue) = self.editor.catalogue_shared() else { return };
+        match &self.queries {
+            Some(queries) => queries.ask(catalogue, query),
+            None => {
+                let answer = catalogue.query(&query);
+                self.editor.set_answer(query, answer);
+            }
         }
     }
 
@@ -143,10 +225,19 @@ impl eframe::App for CatalogueWindow {
         }
         if ui.input(|input| input.key_pressed(egui::Key::S) && input.modifiers.command) {
             let lang = ui::language(ui.ctx());
-            // The refusal is the status line: `save` writes its own sentence there.
-            let _ = self.editor.save(lang);
+            // The refusal is the status line: the save writes its own sentence there, and the tab
+            // says what it saves — the record or the rule table the Registries tab has open.
+            let _ = self.editor.save_active(lang);
+        }
+        // The answer the worker finished, filed before the frame draws; then the frame, which asks
+        // for the next one; then the question, which the worker takes (ADR 0257).
+        if let Some(answered) = self.queries.as_ref().and_then(Queries::take) {
+            self.editor.set_answer(answered.query, answered.answer);
         }
         self.editor.show(ui);
+        if let Some(query) = self.editor.take_query() {
+            self.ask(query);
+        }
     }
 }
 
@@ -163,6 +254,28 @@ mod tests {
         let store = SettingsStore::at(root.join("settings.json"));
         store.save(settings).expect("the settings file");
         store
+    }
+
+    #[test]
+    fn the_worker_answers_the_question_the_window_last_asked() {
+        // The frame hands over one question and takes one answer: a queue collapses to the last
+        // question, because an older one answers a filter the person has already left (ADR 0257).
+        let ctx = egui::Context::default();
+        let queries = Queries::start(&ctx).expect("a query worker");
+        let catalogue = Arc::new(testkit::sample_catalog());
+        queries.ask(catalogue.clone(), Query { text: "chip".to_owned(), ..Query::all() });
+        queries.ask(catalogue, Query { text: "nothing matches".to_owned(), ..Query::all() });
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let answered = loop {
+            if let Some(answered) = queries.take()
+                && answered.query.text == "nothing matches"
+            {
+                break answered;
+            }
+            assert!(std::time::Instant::now() < deadline, "the worker answered the last question");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        };
+        assert!(answered.answer.is_empty(), "the question the window asked last is the one answered");
     }
 
     #[test]

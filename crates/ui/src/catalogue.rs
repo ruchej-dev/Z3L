@@ -20,37 +20,59 @@
 //! What it is not: a 3D viewer (authoring a part is ordinary editor work on an empty document, ADR
 //! 0149), a scene editor, or a place that writes a scene file.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use catalog::{
-    Catalogue, CatalogueSource, Currency, FolderSource, FolderWriter, KindCode, Money, NomenclatureItem, Price,
-    Property, PropertyCode, PropertyType, PropertyValue, Slug, Unit,
+    Answer, AxisDomain, AxisKey, AxisType, AxisValue, Catalogue, CatalogueSource, Column as CatalogueColumn, Currency,
+    FieldType, FolderCode, FolderFilter, FolderSource, FolderWriter, KindCode, MAX_AXES, MAX_CELLS, MAX_FIELDS, Money,
+    NomenclatureItem, Pattern, PatternAlign, PatternCount, Price, Property, PropertyCode, PropertyType, PropertyValue,
+    Query, RuleAxis, RuleCell, RuleFamily, RuleField, RuleOwner, RuleTable, RuleTableParts, RuleValue, Slug, Sort,
+    Unit,
 };
 use egui::{Align, Layout, TextEdit, Ui, vec2};
+use egui_extras::{Column as TableColumn, TableBuilder};
 use model::ItemId;
 use text::{Lang, Message};
 use units::Length;
 
 use crate::scrub::{CommitPolicy, Scrub};
 
-/// The width of the item tree's column.
-const TREE_WIDTH: f32 = 260.0;
+/// The width of the navigator's column.
+const NAVIGATOR_WIDTH: f32 = 210.0;
 /// The room the status line keeps at the bottom.
 const STATUS_HEIGHT: f32 = 26.0;
-/// The narrowest the card may get before the tree gives way.
+/// The narrowest the body may get before the columns give way.
 const MIN_BODY: f32 = 240.0;
+/// How much of the window the card takes, and the narrowest and widest it may get.
+const CARD_SHARE: f32 = 0.3;
+const CARD_WIDTH: (f32, f32) = (280.0, 420.0);
+/// The height of one row of the table.
+const ROW_HEIGHT: f32 = 20.0;
 /// How many refused rows the status line quotes: a list of forty lines is a report, not a sentence.
 const REFUSALS_SHOWN: usize = 3;
 
-/// Which half of the tree column is showing.
+/// The tab the window shows: one surface per tab, never one tab per kind (ADR 0257).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-enum View {
-    /// The items the package carries.
+enum Tab {
+    /// The navigator, the table and the card.
     #[default]
-    Items,
-    /// The registries those items are read through.
-    Registry,
+    Library,
+    /// The registries the records are read through.
+    Registries,
+    /// The packages the directory connects.
+    Packages,
+}
+
+/// Which tree the navigator draws, and the order the table reads.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Navigator {
+    /// The folder tree, with the records ordered by folder first.
+    #[default]
+    Folders,
+    /// The kinds the packages declare, with the records grouped by kind.
+    Kinds,
 }
 
 /// One package the catalogue connects: the folder it lives in and the number its items carry.
@@ -59,6 +81,8 @@ struct PackageInfo {
     folder: String,
     id: u32,
     label: String,
+    /// The rule tables the package's manifest declares, so the window knows where one is written.
+    rules: Vec<String>,
 }
 
 /// A property's value while the person is typing it.
@@ -111,7 +135,8 @@ pub struct CatalogueEditor {
     root: PathBuf,
     source: FolderSource,
     packages: Vec<PackageInfo>,
-    catalogue: Option<Catalogue>,
+    /// The directory as the last read left it, shared with the query worker when the shell runs one.
+    catalogue: Option<Arc<Catalogue>>,
     /// Why the folder did not read, when it did not.
     refusal: Option<String>,
     /// The item the card shows.
@@ -119,12 +144,36 @@ pub struct CatalogueEditor {
     draft: Option<Draft>,
     /// The package a new record goes into, as an index into [`CatalogueEditor::packages`].
     new_package: usize,
+    /// The tab the window shows.
+    tab: Tab,
+    /// What the filter bar says.
     filter: String,
-    view: View,
+    /// The kind the table is narrowed to, when the filter names one.
+    kind: Option<KindCode>,
+    /// The branch of the navigator that is open, which is also the table's folder filter.
+    folder: FolderFilter,
+    /// Whether retired records are listed beside the live ones.
+    archived: bool,
+    /// The column and the direction the table's header orders by.
+    sort: Sort,
+    /// Which tree the navigator draws.
+    navigator: Navigator,
+    /// The branches of the navigator the person opened.
+    open: BTreeSet<FolderCode>,
+    /// The row the keyboard walked to, as a position in the answer.
+    cursor: Option<usize>,
+    /// The last answer the directory gave, and the query it answers.
+    answer: Option<(Query, Answer)>,
+    /// The query the window has asked for and not been answered yet.
+    pending: Option<Query>,
     /// The last thing the application said, and whether it is good news.
     status: Option<String>,
     /// Whether the person asked for a price list this frame; the shell takes it and asks for a file.
     import_requested: bool,
+    /// Whether the directory is the bundled starter package, which the window never writes.
+    read_only: bool,
+    /// The rule table the Registries tab is editing.
+    rule: Option<RuleDraft>,
     /// Today, and the age past which a price is called stale, as the shell supplies them.
     ///
     /// The catalogue has no clock: the day a card judges a price against is the shell's, and the limit
@@ -163,10 +212,21 @@ impl CatalogueEditor {
             selection: None,
             draft: None,
             new_package: 0,
+            tab: Tab::Library,
             filter: String::new(),
-            view: View::Items,
+            kind: None,
+            folder: FolderFilter::Any,
+            archived: false,
+            sort: Sort::Kind,
+            navigator: Navigator::Folders,
+            open: BTreeSet::new(),
+            cursor: None,
+            answer: None,
+            pending: None,
             status: None,
             import_requested: false,
+            read_only: false,
+            rule: None,
             price_aging: PriceAging::default(),
         };
         editor.reload();
@@ -180,7 +240,55 @@ impl CatalogueEditor {
 
     /// The catalogue as the last read left it, or `None` while it does not read.
     pub fn catalogue(&self) -> Option<&Catalogue> {
-        self.catalogue.as_ref()
+        self.catalogue.as_deref()
+    }
+
+    /// The same directory, for a worker that answers the window's queries off the frame path.
+    ///
+    /// The shell holds the value through an `Arc`, so a query thread never borrows the window and a
+    /// reload swaps the whole directory beside it (ADR 0257).
+    pub fn catalogue_shared(&self) -> Option<Arc<Catalogue>> {
+        self.catalogue.clone()
+    }
+
+    /// The question the window's view state asks, as the directory answers it.
+    pub fn query(&self) -> Query {
+        Query {
+            kind: self.kind,
+            folder: self.folder,
+            text: self.filter.clone(),
+            archived: self.archived,
+            sort: self.sort,
+        }
+    }
+
+    /// The query the window is waiting for, once: the shell runs it on its worker.
+    ///
+    /// A window with no worker (a headless test) takes it too and answers through
+    /// [`CatalogueEditor::set_answer`], which is the same path the shell walks.
+    pub fn take_query(&mut self) -> Option<Query> {
+        self.pending.take()
+    }
+
+    /// Files the answer the worker gave for `query`, and drops a cursor the answer does not hold.
+    pub fn set_answer(&mut self, query: Query, answer: Answer) {
+        if self.cursor.is_some_and(|cursor| cursor >= answer.len()) {
+            self.cursor = None;
+        }
+        self.answer = Some((query, answer));
+    }
+
+    /// Asks for the answer the view state names, when the one held is not it.
+    fn ask(&mut self) {
+        if self.catalogue.is_none() {
+            return;
+        }
+        let wanted = self.query();
+        let answered = self.answer.as_ref().is_some_and(|(query, _)| *query == wanted);
+        if answered || self.pending.as_ref() == Some(&wanted) {
+            return;
+        }
+        self.pending = Some(wanted);
     }
 
     /// Why the folder did not read.
@@ -206,13 +314,17 @@ impl CatalogueEditor {
         self.packages.clear();
         self.catalogue = None;
         self.refusal = None;
+        self.read_only = false;
         match self.source.packages() {
             Ok(names) => {
                 for folder in names {
                     match self.source.manifest(&folder) {
-                        Ok(manifest) => {
-                            self.packages.push(PackageInfo { folder, id: manifest.id, label: manifest.name })
-                        }
+                        Ok(manifest) => self.packages.push(PackageInfo {
+                            folder,
+                            id: manifest.id,
+                            label: manifest.name,
+                            rules: manifest.rules,
+                        }),
                         Err(error) => {
                             self.refusal = Some(error.to_string());
                             return;
@@ -226,15 +338,40 @@ impl CatalogueEditor {
             }
         }
         match self.source.snapshot() {
-            Ok(catalogue) => self.catalogue = Some(catalogue),
+            Ok(catalogue) => self.catalogue = Some(Arc::new(catalogue)),
             Err(error) => self.refusal = Some(error.to_string()),
         }
+        // A folder that lists no package is the starter package (`docs/domain/nomenclature.md` §13):
+        // the window needs rows to offer, and the bundled one is read-only (ADR 0148).
+        if self.refusal.is_none() && self.packages.is_empty() {
+            self.catalogue = catalog::default_catalogue().ok().map(Arc::new);
+            self.read_only = true;
+        }
+        // The rows changed under the answer: the next frame asks for a new one.
+        self.answer = None;
+        self.pending = None;
+        self.cursor = None;
         if let Some(id) = self.selection
             && self.catalogue.as_ref().is_none_or(|catalogue| catalogue.item(id).is_none())
         {
             self.selection = None;
             self.draft = None;
         }
+        if let Some(draft) = self.rule.as_ref()
+            && self.catalogue.as_ref().is_none_or(|catalogue| catalogue.rule(&draft.id).is_none())
+        {
+            self.rule = None;
+        }
+    }
+
+    /// Whether the directory is the bundled starter package, which the window never writes.
+    pub const fn read_only(&self) -> bool {
+        self.read_only
+    }
+
+    /// The rule table the Registries tab has open, for a test.
+    pub fn open_rule(&self) -> Option<&str> {
+        self.rule.as_ref().map(|draft| draft.id.as_str())
     }
 
     /// Opens one record in the card.
@@ -250,7 +387,11 @@ impl CatalogueEditor {
     ///
     /// The serial is the package's next free number rather than a guess at a name, because the id is
     /// what a scene stores and a rename must not move it (§18.1 the id block is the package's).
-    pub fn new_item(&mut self) {
+    pub fn new_item(&mut self, lang: Lang) {
+        if self.read_only {
+            let _ = self.refuse_read_only(lang);
+            return;
+        }
         let Some(catalogue) = self.catalogue.as_ref() else { return };
         let Some(package) = self.packages.get(self.new_package).cloned() else { return };
         let serial = catalogue
@@ -273,6 +414,9 @@ impl CatalogueEditor {
     /// a value the reader would refuse is a sentence and an untouched folder, and the reader's stamp
     /// moves once, after the record is in place.
     pub fn save(&mut self, lang: Lang) -> Result<ItemId, String> {
+        if self.read_only {
+            return Err(self.refuse_read_only(lang));
+        }
         let draft = self.draft.as_ref().ok_or_else(|| Message::CataloguePickItem.text(lang))?;
         let catalogue = self.catalogue.as_ref().ok_or_else(|| Message::CatalogueEmpty.text(lang))?;
         let item = draft.to_item(catalogue)?;
@@ -298,6 +442,119 @@ impl CatalogueEditor {
         }
         self.status = Some(Message::CatalogueSaved.text(lang).to_owned());
         Ok(id)
+    }
+
+    /// Saves what the open tab edits: the rule table on the Registries tab, the record anywhere else.
+    ///
+    /// The window has one Save, and what it writes is the surface the person is looking at — the tab
+    /// is a place, not a mode, so a key that wrote the record while a rule was open would be a second
+    /// surprise for every press (`crates/ui/src/catalogue.rs`'s tabs, ADR 0257).
+    pub fn save_active(&mut self, lang: Lang) -> Result<(), String> {
+        if self.tab == Tab::Registries {
+            return self.save_rule(lang).map(|_| ());
+        }
+        self.save(lang).map(|_| ())
+    }
+
+    /// The sentence a write into the bundled starter package is refused with, in the status line.
+    fn refuse_read_only(&mut self, lang: Lang) -> String {
+        let sentence = Message::CatalogueStarterReadOnly.text(lang).to_owned();
+        self.status = Some(sentence.clone());
+        sentence
+    }
+
+    /// Opens a new fastener rule for the package the toolbar names.
+    ///
+    /// A new table starts as the fastener shape the crate requires of that family — one thickness
+    /// axis and the three results — because a table missing one is a save that can only be refused.
+    /// The starter's numbers are in the fields; every one of them is the person's to change.
+    pub fn new_rule(&mut self, lang: Lang) {
+        if self.read_only || self.packages.is_empty() {
+            let _ = self.refuse_read_only(lang);
+            return;
+        }
+        let Some(package) = self
+            .packages
+            .get(self.new_package.min(self.packages.len().saturating_sub(1)))
+            .map(|package| &package.folder)
+        else {
+            return;
+        };
+        self.rule = Some(RuleDraft::new(package.clone()));
+        self.status = None;
+    }
+
+    /// Opens the rule table `id` in the editor, or says why the window cannot edit it.
+    fn select_rule(&mut self, id: &str, lang: Lang) {
+        let Some(catalogue) = self.catalogue.as_ref() else { return };
+        let Some(table) = catalogue.rule(id) else { return };
+        let package = self.rule_package(id).unwrap_or_default().to_owned();
+        match RuleDraft::of(table, package, lang) {
+            Ok(draft) => {
+                self.rule = Some(draft);
+                self.status = None;
+            }
+            Err(sentence) => {
+                self.rule = None;
+                self.status = Some(sentence);
+            }
+        }
+    }
+
+    /// The package whose manifest declares the rule table `id`.
+    fn rule_package(&self, id: &str) -> Option<&str> {
+        self.packages
+            .iter()
+            .find(|package| package.rules.iter().any(|listed| listed == id))
+            .map(|package| package.folder.as_str())
+    }
+
+    /// Writes the open rule table and reads the folder again.
+    ///
+    /// One save is one table and one revision: the writer validates the whole candidate directory, so
+    /// a table that answers nothing or claims an id twice is a sentence and an untouched folder, and
+    /// the package's manifest — the stamp a window polls — moves last (`docs/domain/nomenclature.md`
+    /// §13, §14).
+    pub fn save_rule(&mut self, lang: Lang) -> Result<String, String> {
+        if self.read_only {
+            return Err(self.refuse_read_only(lang));
+        }
+        let Some(draft) = self.rule.as_mut() else {
+            return Err(Message::CataloguePickRule.text(lang).to_owned());
+        };
+        if draft.is_new && self.catalogue.as_ref().is_some_and(|catalogue| catalogue.rule(&draft.id).is_some()) {
+            let sentence = Message::CatalogueRuleExists.with(lang, [draft.id.clone()]);
+            self.status = Some(sentence.clone());
+            return Err(sentence);
+        }
+        let table = match draft.table(lang) {
+            Ok(table) => table,
+            Err(sentence) => {
+                self.status = Some(sentence.clone());
+                return Err(sentence);
+            }
+        };
+        let package = draft.package.clone();
+        let mut writer = match FolderWriter::open(&self.root) {
+            Ok(writer) => writer,
+            Err(error) => {
+                let sentence = error.to_string();
+                self.status = Some(sentence.clone());
+                return Err(sentence);
+            }
+        };
+        if let Err(refusal) = writer.save_rule(&package, &table) {
+            let sentence = refusal.to_string();
+            self.status = Some(sentence.clone());
+            return Err(sentence);
+        }
+        writer.close();
+        let id = table.id().to_string();
+        self.reload();
+        self.select_rule(&id, lang);
+        let sentence = Message::CatalogueRuleSaved.text(lang).to_owned();
+        self.status = Some(sentence.clone());
+        Ok(sentence)
     }
 
     /// Sets the day a card judges a price against and the workshop's limit, in days.
@@ -374,27 +631,57 @@ impl CatalogueEditor {
     /// ui-rules`).
     pub fn show(&mut self, ui: &mut Ui) {
         let lang = crate::language(ui.ctx());
+        self.keys(ui);
         self.toolbar(ui, lang);
         ui.separator();
+        self.tabs(ui, lang);
+        ui.separator();
         let body = (ui.available_height() - STATUS_HEIGHT).max(MIN_BODY);
-        ui.horizontal_top(|ui| {
-            ui.allocate_ui_with_layout(vec2(TREE_WIDTH, body), Layout::top_down(Align::Min), |ui| {
-                // The switch belongs to the window, not to one of the two bodies: a selector drawn
-                // by the view it leaves is a window with no way back (X140).
-                self.view_switch(ui, lang);
-                ui.separator();
-                egui::ScrollArea::vertical().id_salt("catalogue-tree").show(ui, |ui| match self.view {
-                    View::Items => self.tree(ui, lang),
-                    View::Registry => self.registry(ui, lang),
-                });
-            });
-            ui.separator();
-            ui.allocate_ui_with_layout(vec2(ui.available_width(), body), Layout::top_down(Align::Min), |ui| {
-                egui::ScrollArea::vertical().id_salt("catalogue-card").show(ui, |ui| self.card(ui, lang));
-            });
-        });
+        match self.tab {
+            Tab::Library => self.library(ui, lang, body),
+            Tab::Registries => self.registries(ui, lang, body),
+            Tab::Packages => {
+                egui::ScrollArea::vertical().id_salt("catalogue-packages").show(ui, |ui| self.packages(ui, lang));
+            }
+        }
         ui.separator();
         self.status_line(ui, lang);
+        self.ask();
+    }
+
+    /// The keyboard walks the table: Up and Down move the row, Enter opens it in the card.
+    ///
+    /// A focused field keeps its own keys, so typing a name in the card does not walk the list.
+    fn keys(&mut self, ui: &mut Ui) {
+        if self.tab != Tab::Library || ui.ctx().memory(|memory| memory.focused().is_some()) {
+            return;
+        }
+        let (up, down, enter) = ui.input(|input| {
+            (
+                input.key_pressed(egui::Key::ArrowUp),
+                input.key_pressed(egui::Key::ArrowDown),
+                input.key_pressed(egui::Key::Enter),
+            )
+        });
+        if !(up || down || enter) {
+            return;
+        }
+        let Some((_, answer)) = self.answer.as_ref() else { return };
+        let len = answer.len();
+        if len == 0 {
+            self.cursor = None;
+            return;
+        }
+        if down {
+            self.cursor = Some(self.cursor.map_or(0, |cursor| (cursor + 1).min(len - 1)));
+        }
+        if up {
+            self.cursor = Some(self.cursor.map_or(len - 1, |cursor| cursor.saturating_sub(1)));
+        }
+        let opened = if enter { self.cursor.and_then(|cursor| answer.ids().get(cursor)).copied() } else { None };
+        if let Some(id) = opened {
+            self.select(id);
+        }
     }
 
     /// The folder, the package a new record goes into, and the two actions.
@@ -421,11 +708,11 @@ impl CatalogueEditor {
                     });
             }
             if ui.button(Message::CatalogueNewItem.text(lang)).clicked() {
-                self.new_item();
+                self.new_item(lang);
             }
             if ui.button(Message::CatalogueSave.text(lang)).clicked() {
-                // The refusal is already the status line: `save` writes its own sentence.
-                let _ = self.save(lang);
+                // The refusal is already the status line: the save writes its own sentence.
+                let _ = self.save_active(lang);
             }
             if ui.button(Message::CatalogueImportPrices.text(lang)).clicked() {
                 // The shell owns the system file manager, so the press becomes a request it takes.
@@ -434,73 +721,400 @@ impl CatalogueEditor {
         });
     }
 
-    /// The two views, and the only place that chooses between them.
-    fn view_switch(&mut self, ui: &mut Ui, lang: Lang) {
+    /// The three surfaces, and the only place that chooses between them.
+    fn tabs(&mut self, ui: &mut Ui, lang: Lang) {
         ui.horizontal(|ui| {
-            ui.selectable_value(&mut self.view, View::Items, Message::CatalogueItems.text(lang));
-            ui.selectable_value(&mut self.view, View::Registry, Message::CatalogueRegistry.text(lang));
+            ui.selectable_value(&mut self.tab, Tab::Library, Message::CatalogueLibrary.text(lang));
+            ui.selectable_value(&mut self.tab, Tab::Registries, Message::CatalogueRegistry.text(lang));
+            ui.selectable_value(&mut self.tab, Tab::Packages, Message::CataloguePackages.text(lang));
         });
     }
 
-    /// The left column: the items the packages carry.
-    fn tree(&mut self, ui: &mut Ui, lang: Lang) {
-        ui.add(TextEdit::singleline(&mut self.filter).hint_text(Message::CatalogueFilter.text(lang)));
-        let Some(catalogue) = self.catalogue.as_ref() else {
+    /// The library tab: the filter bar over the navigator, the table and the card.
+    fn library(&mut self, ui: &mut Ui, lang: Lang, body: f32) {
+        // The answer is taken out of the editor while it is drawn: the navigator and the header write
+        // the view state, and the answer is not part of it.
+        let answer = self.answer.take();
+        let held = answer.as_ref().map(|(_, answer)| answer);
+        self.filter_bar(ui, lang, held);
+        ui.separator();
+        let free = ui.available_width();
+        let card = (free * CARD_SHARE).clamp(CARD_WIDTH.0, CARD_WIDTH.1);
+        let table = (free - NAVIGATOR_WIDTH - card - 24.0).max(200.0);
+        ui.horizontal_top(|ui| {
+            ui.allocate_ui_with_layout(vec2(NAVIGATOR_WIDTH, body), Layout::top_down(Align::Min), |ui| {
+                egui::ScrollArea::vertical()
+                    .id_salt("catalogue-navigator")
+                    .show(ui, |ui| self.navigator(ui, lang, held));
+            });
+            ui.separator();
+            ui.allocate_ui_with_layout(vec2(table, body), Layout::top_down(Align::Min), |ui| {
+                self.table(ui, lang, held);
+            });
+            ui.separator();
+            ui.allocate_ui_with_layout(vec2(card, body), Layout::top_down(Align::Min), |ui| {
+                egui::ScrollArea::vertical().id_salt("catalogue-card").show(ui, |ui| self.card(ui, lang));
+            });
+        });
+        self.answer = answer;
+    }
+
+    /// The text, the kind, the retired rows, and the count of what matched.
+    fn filter_bar(&mut self, ui: &mut Ui, lang: Lang, answer: Option<&Answer>) {
+        ui.horizontal(|ui| {
+            ui.add(
+                TextEdit::singleline(&mut self.filter)
+                    .hint_text(Message::CatalogueFilter.text(lang))
+                    .desired_width(180.0),
+            );
+            let kinds: Vec<(KindCode, String)> = self.catalogue.as_ref().map_or_else(Vec::new, |catalogue| {
+                catalogue
+                    .kinds()
+                    .iter()
+                    .map(|kind| (kind.code(), kind_label(kind.slug().as_str(), kind.label(), lang)))
+                    .collect()
+            });
+            let selected = self
+                .kind
+                .and_then(|wanted| kinds.iter().find(|(code, _)| *code == wanted).map(|(_, label)| label.clone()))
+                .unwrap_or_else(|| Message::CatalogueAnyKind.text(lang).to_owned());
+            egui::ComboBox::from_id_salt("catalogue-filter-kind").selected_text(selected).show_ui(ui, |ui| {
+                ui.selectable_value(&mut self.kind, None, Message::CatalogueAnyKind.text(lang));
+                for (code, label) in &kinds {
+                    ui.selectable_value(&mut self.kind, Some(*code), label);
+                }
+            });
+            ui.checkbox(&mut self.archived, Message::CatalogueArchived.text(lang));
+            if let Some(answer) = answer {
+                ui.separator();
+                ui.small(Message::CatalogueMatched.text(lang).replace("{}", &answer.len().to_string()));
+            }
+        });
+    }
+
+    /// The navigator: the by-folder/by-kind switch, and the tree with a count on every branch.
+    fn navigator(&mut self, ui: &mut Ui, lang: Lang, answer: Option<&Answer>) {
+        let Some(catalogue) = self.catalogue.clone() else {
             ui.small(self.refusal.clone().unwrap_or_else(|| Message::CatalogueEmpty.text(lang).to_owned()));
             return;
         };
-        let filter = self.filter.to_lowercase();
-        let mut opened = None;
-        for kind in catalogue.kinds().iter() {
-            let mut items: Vec<(&str, ItemId, bool)> = catalogue
-                .items_of_kind(kind.code())
-                .map(|item| (item.name(), item.id(), item.is_archived()))
-                .filter(|(name, _, _)| filter.is_empty() || name.to_lowercase().contains(&filter))
-                .collect();
-            items.sort_by(|left, right| left.0.cmp(right.0));
-            if items.is_empty() {
-                continue;
+        ui.horizontal(|ui| {
+            if ui
+                .selectable_label(self.navigator == Navigator::Folders, Message::CatalogueByFolder.text(lang))
+                .clicked()
+            {
+                self.navigator = Navigator::Folders;
+                self.sort = Sort::Folder;
             }
-            ui.add_space(4.0);
-            ui.small(kind_label(kind.slug().as_str(), kind.label(), lang));
-            for (name, id, archived) in items {
-                let selected = self.draft.as_ref().is_some_and(|draft| draft.id == id);
-                let label = if archived { format!("{name}  ·") } else { name.to_owned() };
-                if ui.selectable_label(selected, label).clicked() {
-                    opened = Some(id);
+            if ui.selectable_label(self.navigator == Navigator::Kinds, Message::CatalogueByKind.text(lang)).clicked() {
+                self.navigator = Navigator::Kinds;
+                self.sort = Sort::Kind;
+            }
+        });
+        ui.separator();
+        match self.navigator {
+            Navigator::Folders => self.folder_tree(ui, lang, &catalogue, answer),
+            Navigator::Kinds => self.kind_tree(ui, lang, &catalogue, answer),
+        }
+    }
+
+    /// The folder tree: the branches a package declares, each with the count it holds, and the
+    /// records no branch holds under *Unfiled*.
+    fn folder_tree(&mut self, ui: &mut Ui, lang: Lang, catalogue: &Catalogue, answer: Option<&Answer>) {
+        let every = answer.map_or(0, Answer::len);
+        ui.horizontal(|ui| {
+            if ui.selectable_label(self.folder == FolderFilter::Any, Message::CatalogueAllFolders.text(lang)).clicked()
+            {
+                self.folder = FolderFilter::Any;
+            }
+            ui.small(every.to_string());
+        });
+        let roots: Vec<FolderCode> =
+            catalogue.folders().iter().filter(|folder| folder.parent().is_none()).map(|folder| folder.code()).collect();
+        let mut stack: Vec<(FolderCode, u16)> = roots.into_iter().rev().map(|code| (code, 0)).collect();
+        while let Some((code, depth)) = stack.pop() {
+            let Some(folder) = catalogue.folders().get(code) else { continue };
+            let children: Vec<FolderCode> = catalogue
+                .folders()
+                .iter()
+                .filter(|child| child.parent() == Some(code))
+                .map(|child| child.code())
+                .collect();
+            let count = answer.map_or(0, |answer| answer.in_folder(code));
+            ui.horizontal(|ui| {
+                ui.add_space(f32::from(depth) * 12.0);
+                if children.is_empty() {
+                    ui.add_space(16.0);
+                } else {
+                    let open = self.open.contains(&code);
+                    if ui.small_button(if open { "\u{25be}" } else { "\u{25b8}" }).clicked() {
+                        if open {
+                            self.open.remove(&code);
+                        } else {
+                            self.open.insert(code);
+                        }
+                    }
+                }
+                if ui.selectable_label(self.folder == FolderFilter::Filed(code), folder.label()).clicked() {
+                    self.folder = FolderFilter::Filed(code);
+                }
+                ui.small(count.to_string());
+            });
+            if self.open.contains(&code) {
+                for child in children.into_iter().rev() {
+                    stack.push((child, depth.saturating_add(1)));
                 }
             }
         }
-        if let Some(id) = opened {
+        let unfiled = answer.map_or(0, Answer::unfiled);
+        ui.horizontal(|ui| {
+            if ui.selectable_label(self.folder == FolderFilter::Unfiled, Message::CatalogueUnfiled.text(lang)).clicked()
+            {
+                self.folder = FolderFilter::Unfiled;
+            }
+            ui.small(unfiled.to_string());
+        });
+    }
+
+    /// The kinds the packages declare, each with the count it holds.
+    fn kind_tree(&mut self, ui: &mut Ui, lang: Lang, catalogue: &Catalogue, answer: Option<&Answer>) {
+        let every = answer.map_or(0, Answer::total);
+        ui.horizontal(|ui| {
+            if ui.selectable_label(self.kind.is_none(), Message::CatalogueAnyKind.text(lang)).clicked() {
+                self.kind = None;
+            }
+            ui.small(every.to_string());
+        });
+        for kind in catalogue.kinds().iter() {
+            let count = answer.map_or(0, |answer| answer.of_kind(kind.code()));
+            ui.horizontal(|ui| {
+                if ui
+                    .selectable_label(
+                        self.kind == Some(kind.code()),
+                        kind_label(kind.slug().as_str(), kind.label(), lang),
+                    )
+                    .clicked()
+                {
+                    self.kind = Some(kind.code());
+                }
+                ui.small(count.to_string());
+            });
+        }
+    }
+
+    /// The table: the columns a record carries, drawn only for the rows inside the viewport.
+    fn table(&mut self, ui: &mut Ui, lang: Lang, answer: Option<&Answer>) {
+        let Some(catalogue) = self.catalogue.clone() else { return };
+        let Some(answer) = answer else {
+            ui.small(Message::CatalogueNothingMatched.text(lang));
+            return;
+        };
+        if answer.is_empty() {
+            ui.small(Message::CatalogueNothingMatched.text(lang));
+            return;
+        }
+        const HEADERS: [CatalogueColumn; 7] = [
+            CatalogueColumn::Name,
+            CatalogueColumn::Kind,
+            CatalogueColumn::Decor,
+            CatalogueColumn::Thickness,
+            CatalogueColumn::Price,
+            CatalogueColumn::Folder,
+            CatalogueColumn::Archived,
+        ];
+        let mut sort = self.sort;
+        let mut opened = None;
+        TableBuilder::new(ui)
+            .id_salt("catalogue-table")
+            .striped(true)
+            .sense(egui::Sense::click())
+            .column(TableColumn::remainder().at_least(120.0).clip(true))
+            .column(TableColumn::initial(110.0).at_least(60.0).clip(true))
+            .column(TableColumn::initial(80.0).at_least(50.0).clip(true))
+            .column(TableColumn::initial(80.0).at_least(50.0).clip(true))
+            .column(TableColumn::initial(90.0).at_least(60.0).clip(true))
+            .column(TableColumn::initial(110.0).at_least(60.0).clip(true))
+            .column(TableColumn::initial(70.0).at_least(40.0).clip(true))
+            .header(24.0, |mut header| {
+                for column in HEADERS {
+                    header.col(|ui| {
+                        let active = match self.sort {
+                            Sort::Column { column: sorted, descending } if sorted == column => Some(descending),
+                            _ => None,
+                        };
+                        if ui.selectable_label(active.is_some(), column_label(column, lang)).clicked() {
+                            sort = Sort::Column { column, descending: active == Some(false) };
+                        }
+                    });
+                }
+            })
+            .body(|body| {
+                body.rows(ROW_HEIGHT, answer.len(), |mut row| {
+                    let index = row.index();
+                    let Some(id) = answer.ids().get(index).copied() else { return };
+                    let Some(item) = catalogue.item(id) else { return };
+                    let selected =
+                        self.cursor == Some(index) || self.draft.as_ref().is_some_and(|draft| draft.id == id);
+                    row.set_selected(selected);
+                    for column in HEADERS {
+                        row.col(|ui| {
+                            ui.add(egui::Label::new(cell(&catalogue, item, column, lang)).truncate());
+                        });
+                    }
+                    if row.response().clicked() {
+                        opened = Some((id, index));
+                    }
+                });
+            });
+        if sort != self.sort {
+            self.sort = sort;
+        }
+        if let Some((id, index)) = opened {
+            self.cursor = Some(index);
             self.select(id);
         }
     }
 
-    /// The registry view: the kinds and the rows that make them, read-only.
-    fn registry(&self, ui: &mut Ui, lang: Lang) {
-        let Some(catalogue) = self.catalogue.as_ref() else {
-            ui.small(Message::CatalogueEmpty.text(lang));
-            return;
-        };
-        if catalogue.kinds().is_empty() {
-            ui.small(Message::CatalogueNoRegistry.text(lang));
+    /// The packages the directory connects: what each is called, its number and its folder.
+    fn packages(&self, ui: &mut Ui, lang: Lang) {
+        if self.packages.is_empty() {
+            ui.small(if self.read_only {
+                Message::CatalogueStarterReadOnly.text(lang)
+            } else {
+                Message::CatalogueEmpty.text(lang)
+            });
             return;
         }
+        for package in &self.packages {
+            ui.horizontal(|ui| {
+                ui.strong(package.label.as_str());
+                ui.monospace(format!("{} {}", Message::CataloguePackage.text(lang), package.id));
+                ui.small(package.folder.as_str());
+            });
+        }
+    }
+
+    /// The registries tab: the directory on the left, the rule it opens on the right.
+    ///
+    /// One surface, no switch: the kinds, sets, properties, units, folders and rule tables of the
+    /// package are one list, and the only thing to edit in it is a rule (`docs/domain/nomenclature.md`
+    /// §12.1, ADR 0257).
+    fn registries(&mut self, ui: &mut Ui, lang: Lang, body: f32) {
+        let Some(catalogue) = self.catalogue.clone() else {
+            ui.small(self.refusal.clone().unwrap_or_else(|| Message::CatalogueEmpty.text(lang).to_owned()));
+            return;
+        };
+        let free = ui.available_width();
+        let directory = (free * 0.42).clamp(220.0, 320.0);
+        let editor = (free - directory - 16.0).max(220.0);
+        ui.horizontal_top(|ui| {
+            ui.allocate_ui_with_layout(vec2(directory, body), Layout::top_down(Align::Min), |ui| {
+                egui::ScrollArea::vertical()
+                    .id_salt("catalogue-directory")
+                    .show(ui, |ui| self.directory(ui, lang, catalogue.as_ref()));
+            });
+            ui.separator();
+            ui.allocate_ui_with_layout(vec2(editor, body), Layout::top_down(Align::Min), |ui| {
+                egui::ScrollArea::vertical().id_salt("catalogue-rule").show(ui, |ui| self.rule_editor(ui, lang));
+            });
+        });
+    }
+
+    /// The directory: every row the connected packages declare, read-only but for a rule table.
+    fn directory(&mut self, ui: &mut Ui, lang: Lang, catalogue: &Catalogue) {
+        if self.read_only {
+            ui.small(Message::CatalogueStarterReadOnly.text(lang));
+            ui.separator();
+        }
+        registry_section(ui, Message::CatalogueKinds, lang, catalogue.kinds().len());
+        if catalogue.kinds().is_empty() {
+            ui.small(Message::CatalogueNoRegistry.text(lang));
+        }
         for kind in catalogue.kinds().iter() {
-            ui.add_space(4.0);
-            ui.strong(kind_label(kind.slug().as_str(), kind.label(), lang));
-            ui.small(kind.slug().as_str());
-            for code in kind.accepts() {
-                let Some(row) = catalogue.properties().get(*code) else { continue };
-                let required = if kind.required().contains(code) {
-                    format!(" *  {}", Message::CatalogueRequired.text(lang))
-                } else {
-                    String::new()
-                };
-                let name = property_label(row.slug().as_str(), row.label(), lang);
-                let unit = number_unit(catalogue, row.ty());
-                ui.monospace(format!("{name}  {}{required}", type_name(row.ty(), lang, unit)));
+            let name = kind_label(kind.slug().as_str(), kind.label(), lang);
+            ui.add(egui::Label::new(format!("{name}  ({})", kind.slug())).truncate());
+            ui.small(format!(
+                "{} {} · {} {}",
+                kind.accepts().len(),
+                Message::CatalogueProperties.text(lang),
+                kind.sets().len(),
+                Message::CatalogueSets.text(lang)
+            ));
+        }
+
+        registry_section(ui, Message::CatalogueSets, lang, catalogue.sets().len());
+        for set in catalogue.sets().iter() {
+            ui.add(egui::Label::new(format!("{}  ({})", set.label(), set.slug())).truncate());
+            ui.small(format!("{} {}", set.entries().len(), Message::CatalogueProperties.text(lang)));
+        }
+
+        registry_section(ui, Message::CatalogueProperties, lang, catalogue.properties().len());
+        for row in catalogue.properties().iter() {
+            let name = property_label(row.slug().as_str(), row.label(), lang);
+            ui.add(egui::Label::new(format!("{name}  ({})", row.slug())).truncate());
+            ui.small(type_name(row.ty(), lang, number_unit(catalogue, row.ty())));
+        }
+
+        registry_section(ui, Message::CatalogueUnits, lang, catalogue.units().len());
+        for unit in catalogue.units().iter() {
+            ui.add(egui::Label::new(format!("{}  ({})", unit.label(), unit.slug())).truncate());
+            ui.small(format!("×{}", unit.scale()));
+        }
+
+        registry_section(ui, Message::CatalogueFolders, lang, catalogue.folders().len());
+        for folder in catalogue.folders().iter() {
+            ui.add(egui::Label::new(format!("{}  ({})", folder.label(), folder.slug())).truncate());
+        }
+
+        registry_section(ui, Message::CatalogueRules, lang, catalogue.rules().len());
+        for table in catalogue.rules().iter() {
+            let open = self.rule.as_ref().is_some_and(|draft| draft.id == table.id().as_str());
+            let text = format!("{}  ({})", table.label(), table.id());
+            let label =
+                egui::Label::new(if open { egui::RichText::new(text).strong() } else { egui::RichText::new(text) })
+                    .truncate()
+                    .sense(egui::Sense::click());
+            if ui.add(label).clicked() {
+                self.select_rule(table.id().as_str(), lang);
             }
+            ui.small(format!(
+                "{} · {} → {}",
+                family_name(table.family(), lang),
+                table.axes().iter().map(|axis| axis.key().to_string()).collect::<Vec<_>>().join(" × "),
+                table.fields().iter().map(|field| field.key().to_string()).collect::<Vec<_>>().join(", ")
+            ));
+        }
+        if ui.button(Message::CatalogueNewRule.text(lang)).clicked() {
+            self.new_rule(lang);
+        }
+    }
+
+    /// The rule editor: its head, its axes, its result fields and one answer per combination.
+    fn rule_editor(&mut self, ui: &mut Ui, lang: Lang) {
+        let Some(mut draft) = self.rule.take() else {
+            ui.small(Message::CataloguePickRule.text(lang));
+            return;
+        };
+        draft.head(ui, lang);
+        ui.separator();
+        draft.axes_ui(ui, lang);
+        ui.separator();
+        draft.fields_ui(ui, lang);
+        ui.separator();
+        draft.answers_ui(ui, lang);
+        ui.separator();
+        self.rule = Some(draft);
+        let mut save = false;
+        ui.horizontal(|ui| {
+            if self.read_only {
+                ui.small(Message::CatalogueStarterReadOnly.text(lang));
+            } else if ui.button(Message::CatalogueSaveRule.text(lang)).clicked() {
+                save = true;
+            }
+        });
+        if save {
+            // The refusal is the status line: `save_rule` writes its own sentence.
+            let _ = self.save_rule(lang);
         }
     }
 
@@ -961,6 +1575,63 @@ fn describe(value: &PropertyValue) -> String {
 /// The starter rows ship with this build, so their slugs are ours and answer the interface's
 /// language; a slug no table knows keeps the label its package wrote, because a supplier's
 /// vocabulary is the supplier's own (X140).
+/// What one row of the table says in one column.
+fn cell(catalogue: &Catalogue, item: &NomenclatureItem, column: CatalogueColumn, lang: Lang) -> String {
+    match column {
+        CatalogueColumn::Name => item.name().to_owned(),
+        CatalogueColumn::Kind => catalogue
+            .kinds()
+            .get(item.kind())
+            .map_or_else(String::new, |kind| kind_label(kind.slug().as_str(), kind.label(), lang)),
+        CatalogueColumn::Decor => {
+            property_of(catalogue, item, catalog::COLOR_SLUG).map_or_else(String::new, |value| match value {
+                PropertyValue::Text(text) => text.clone(),
+                _ => String::new(),
+            })
+        }
+        CatalogueColumn::Thickness => {
+            property_of(catalogue, item, catalog::THICKNESS_SLUG).map_or_else(String::new, |value| match value {
+                PropertyValue::Length(length) => length.to_string(),
+                _ => String::new(),
+            })
+        }
+        CatalogueColumn::Price => catalogue.price(item).map_or_else(String::new, |view| {
+            format!("{} {}", view.price.value().minor(), view.price.currency().code())
+        }),
+        CatalogueColumn::Folder => item
+            .folder()
+            .and_then(|code| catalogue.folders().get(code))
+            .map_or_else(|| Message::CatalogueUnfiled.text(lang).to_owned(), |folder| folder.label().to_owned()),
+        // A retired record says so with one mark, because the column holds no sentence.
+        CatalogueColumn::Archived => {
+            if item.is_archived() {
+                "\u{00b7}".to_owned()
+            } else {
+                String::new()
+            }
+        }
+    }
+}
+
+/// The value a record carries in the property with `slug`, when the directory declares it.
+fn property_of<'a>(catalogue: &Catalogue, item: &'a NomenclatureItem, slug: &str) -> Option<&'a PropertyValue> {
+    let code = catalogue.properties().by_slug(slug)?.code();
+    item.prop(code)
+}
+
+/// The word a column's header carries.
+fn column_label(column: CatalogueColumn, lang: Lang) -> String {
+    match column {
+        CatalogueColumn::Name => Message::CatalogueName.text(lang).to_owned(),
+        CatalogueColumn::Kind => Message::CatalogueKind.text(lang).to_owned(),
+        CatalogueColumn::Decor => Message::CatalogueDecor.text(lang).to_owned(),
+        CatalogueColumn::Thickness => Message::CatalogueThickness.text(lang).to_owned(),
+        CatalogueColumn::Price => Message::CataloguePrice.text(lang).to_owned(),
+        CatalogueColumn::Folder => Message::CatalogueFolder.text(lang).to_owned(),
+        CatalogueColumn::Archived => Message::CatalogueArchived.text(lang).to_owned(),
+    }
+}
+
 fn kind_label(slug: &str, label: &str, lang: Lang) -> String {
     let word = match slug {
         "sheet-material" => Message::KindSheetMaterial,
@@ -1046,6 +1717,1128 @@ fn slug_of(name: &str) -> String {
     slug.trim_matches('-').to_owned()
 }
 
+/// One heading of the directory, with how many rows it holds.
+fn registry_section(ui: &mut Ui, title: Message, lang: Lang, count: usize) {
+    ui.add_space(6.0);
+    ui.horizontal(|ui| {
+        ui.strong(title.text(lang));
+        ui.small(count.to_string());
+    });
+}
+
+/// A rule family in the interface's language.
+fn family_name(family: RuleFamily, lang: Lang) -> String {
+    match family {
+        RuleFamily::Fastener => Message::CatalogueFamilyFastener.text(lang),
+        RuleFamily::Hardware => Message::CatalogueFamilyHardware.text(lang),
+    }
+    .to_owned()
+}
+
+/// The owner of a rule table in the interface's language.
+fn owner_name(owner: &RuleOwner, lang: Lang) -> String {
+    match owner {
+        RuleOwner::Standard => Message::CatalogueRuleStandard.text(lang).to_owned(),
+        RuleOwner::Item(id) => Message::CatalogueRuleOfItem.with(lang, [id]),
+        RuleOwner::Prototype(slug) => Message::CatalogueRuleOfPrototype.with(lang, [slug]),
+    }
+}
+
+/// What an axis's values are read as, in the interface's language.
+fn axis_type_name(ty: AxisType, lang: Lang) -> String {
+    match ty {
+        AxisType::Length => Message::CatalogueTypeLength.text(lang),
+        AxisType::Number => Message::CatalogueTypeNumber.text(lang),
+        AxisType::Slug => Message::CatalogueTypeSlug.text(lang),
+    }
+    .to_owned()
+}
+
+/// What a result field carries, in the interface's language.
+fn field_type_name(ty: FieldType, lang: Lang) -> String {
+    match ty {
+        FieldType::Length => Message::CatalogueTypeLength.text(lang),
+        FieldType::Number => Message::CatalogueTypeNumber.text(lang),
+        FieldType::Count => Message::CatalogueTypeCount.text(lang),
+        FieldType::Slug => Message::CatalogueTypeSlug.text(lang),
+        FieldType::Item => Message::CatalogueTypeItem.text(lang),
+        FieldType::Positions => Message::CatalogueTypePositions.text(lang),
+    }
+    .to_owned()
+}
+
+/// How an axis's domain is authored, in the interface's language.
+fn domain_name(domain: Domain, lang: Lang) -> String {
+    match domain {
+        Domain::Values => Message::CatalogueDomainValues.text(lang),
+        Domain::Steps => Message::CatalogueDomainSteps.text(lang),
+        Domain::Range => Message::CatalogueDomainRange.text(lang),
+    }
+    .to_owned()
+}
+
+/// A number as a person reads it: no trailing zeros, no dot left behind.
+fn number_text(value: f64) -> String {
+    if !value.is_finite() {
+        return String::new();
+    }
+    let mut text = format!("{value:.3}");
+    while text.contains('.') && text.ends_with('0') {
+        text.pop();
+    }
+    if text.ends_with('.') {
+        text.pop();
+    }
+    text
+}
+
+/// The parts of a comma-separated list, trimmed, without the blanks.
+fn split_list(text: &str) -> impl Iterator<Item = &str> {
+    text.split(',').map(str::trim).filter(|part| !part.is_empty())
+}
+
+/// Millimetres as the integer micrometres every length is stored in.
+fn micrometres(millimetres: f64) -> i64 {
+    if !millimetres.is_finite() {
+        return 0;
+    }
+    let value = (millimetres * 1_000.0).round().clamp(i64::MIN as f64, i64::MAX as f64);
+    value as i64
+}
+
+/// One value of an axis, read as the type the axis declares.
+fn parse_axis_value(ty: AxisType, text: &str) -> Result<AxisValue, String> {
+    match ty {
+        AxisType::Length => Length::parse_millimetres(text).map(AxisValue::Length).map_err(|error| error.to_string()),
+        AxisType::Number => {
+            text.parse::<i64>().map(AxisValue::Number).map_err(|_| format!("`{text}` is not a whole number"))
+        }
+        AxisType::Slug => Slug::new(text).map(AxisValue::Slug).map_err(|error| error.to_string()),
+    }
+}
+
+/// The value of a number axis at `number`, as the type it is read in.
+fn number_axis_value(ty: AxisType, number: i64) -> AxisValue {
+    match ty {
+        AxisType::Length => AxisValue::Length(Length::from_micrometres(number)),
+        AxisType::Number | AxisType::Slug => AxisValue::Number(number),
+    }
+}
+
+/// The number behind an axis value, when it has one.
+fn axis_value_number(value: &AxisValue) -> Option<i64> {
+    match value {
+        AxisValue::Length(length) => Some(length.micrometres()),
+        AxisValue::Number(number) => Some(*number),
+        AxisValue::Slug(_) => None,
+    }
+}
+
+/// One value of an axis, in the unit the field shows it in.
+fn shown_axis_value(value: &AxisValue) -> String {
+    match value {
+        AxisValue::Length(length) => number_text(length.millimetres_f64()),
+        AxisValue::Number(number) => number.to_string(),
+        AxisValue::Slug(slug) => slug.to_string(),
+    }
+}
+
+/// The positions an axis names once its domain is read.
+///
+/// A grid of a million positions is a length, not a list: the window holds what the axis *is* and
+/// asks it for the value at an index, so an axis too wide for a table costs nothing to refuse.
+enum Positions {
+    /// A closed list, in the axis's own order.
+    Listed(Vec<AxisValue>),
+    /// A grid, `min`, `min + step`, … and how many positions it holds.
+    Steps { ty: AxisType, min: i64, step: i64, count: usize },
+    /// A continuous interval, `min..max`, tiled by bands of `step`: a cell spans `[min, min+step)`,
+    /// `[min+step, min+2*step)`, … and the last band ends on the range's own end.
+    Range { ty: AxisType, min: i64, max: i64, step: i64 },
+}
+
+impl Positions {
+    /// How many positions the axis holds.
+    fn count(&self) -> usize {
+        match self {
+            Self::Listed(values) => values.len(),
+            Self::Steps { count, .. } => *count,
+            Self::Range { min, max, step, .. } => {
+                if *step <= 0 {
+                    return usize::MAX;
+                }
+                let span = usize::try_from(max.saturating_sub(*min)).unwrap_or(usize::MAX);
+                span.div_ceil(*step as usize)
+            }
+        }
+    }
+
+    /// The value at `at`.
+    fn value(&self, at: usize) -> Option<AxisValue> {
+        match self {
+            Self::Listed(values) => values.get(at).cloned(),
+            Self::Steps { ty, min, step, count } => {
+                if at >= *count {
+                    return None;
+                }
+                let offset = i64::try_from(at).ok()?.saturating_mul(*step);
+                Some(number_axis_value(*ty, min.saturating_add(offset)))
+            }
+            Self::Range { ty, min, step, .. } => {
+                let offset = i64::try_from(at).ok()?.saturating_mul(*step);
+                Some(number_axis_value(*ty, min.saturating_add(offset)))
+            }
+        }
+    }
+
+    /// The key a cell at `at` writes: a value, or a span when the axis is a continuous range.
+    fn key(&self, at: usize) -> Option<AxisKey> {
+        let from = self.value(at)?;
+        match self {
+            Self::Range { max, step, .. } => {
+                let to = axis_value_number(&from)?.saturating_add(*step).min(*max);
+                Some(AxisKey::span(from, number_axis_value(self.ty(), to)))
+            }
+            _ => Some(AxisKey::point(from)),
+        }
+    }
+
+    /// What the axis's values are read as.
+    fn ty(&self) -> AxisType {
+        match self {
+            Self::Listed(values) => match values.first() {
+                Some(AxisValue::Length(_)) => AxisType::Length,
+                Some(AxisValue::Slug(_)) => AxisType::Slug,
+                _ => AxisType::Number,
+            },
+            Self::Steps { ty, .. } | Self::Range { ty, .. } => *ty,
+        }
+    }
+
+    /// The value at `at`, in the words the header and the reader use.
+    fn label(&self, at: usize) -> String {
+        let Some(from) = self.value(at) else { return String::new() };
+        let Self::Range { ty, max, step, .. } = self else {
+            return shown_axis_value(&from);
+        };
+        let Some(number) = axis_value_number(&from) else { return shown_axis_value(&from) };
+        let to = number.saturating_add(*step).min(*max);
+        format!("{}–{}", shown_axis_value(&from), shown_axis_value(&number_axis_value(*ty, to)))
+    }
+
+    /// Where `value` stands on the axis.
+    fn index_of(&self, value: &AxisValue) -> Option<usize> {
+        match self {
+            Self::Listed(values) => values.iter().position(|listed| listed == value),
+            Self::Steps { min, step, .. } => {
+                let number = axis_value_number(value)?;
+                let offset = number.checked_sub(*min)?;
+                if *step <= 0 || offset % *step != 0 {
+                    return None;
+                }
+                usize::try_from(offset / *step).ok()
+            }
+            Self::Range { min, step, .. } => {
+                let offset = axis_value_number(value)?.checked_sub(*min)?;
+                if *step <= 0 || offset % *step != 0 {
+                    return None;
+                }
+                usize::try_from(offset / *step).ok()
+            }
+        }
+    }
+}
+
+/// How many answers the axes name together.
+fn combinations(positions: &[Positions]) -> usize {
+    positions.iter().fold(1usize, |total, axis| total.saturating_mul(axis.count()))
+}
+
+/// Which position of the axis at `at` the `ordinal`-th answer names.
+fn component(ordinal: usize, positions: &[Positions], at: usize) -> usize {
+    let stride =
+        positions.iter().skip(at.saturating_add(1)).fold(1usize, |stride, axis| stride.saturating_mul(axis.count()));
+    let count = positions.get(at).map_or(1, Positions::count).max(1);
+    (ordinal / stride.max(1)) % count
+}
+
+/// How an axis's values are authored.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Domain {
+    /// A closed list, typed as one line of comma-separated values.
+    Values,
+    /// A grid whose ends are on it.
+    Steps,
+    /// A continuous interval.
+    Range,
+}
+
+/// One axis of the rule being edited, as the form holds it.
+#[derive(Clone, Debug)]
+struct AxisDraft {
+    key: String,
+    ty: AxisType,
+    domain: Domain,
+    /// The closed list, comma separated, in the unit the field shows.
+    values: String,
+    min: f64,
+    max: f64,
+    step: f64,
+}
+
+impl AxisDraft {
+    /// The thickness axis a new fastener rule starts on.
+    fn thickness() -> Self {
+        Self {
+            key: "thickness".to_owned(),
+            ty: AxisType::Length,
+            domain: Domain::Steps,
+            values: String::new(),
+            min: 16.0,
+            max: 16.0,
+            step: 2.0,
+        }
+    }
+
+    /// An axis the person adds: a closed list of two lengths.
+    fn blank() -> Self {
+        Self {
+            key: "thickness".to_owned(),
+            ty: AxisType::Length,
+            domain: Domain::Values,
+            values: "16, 18".to_owned(),
+            min: 0.0,
+            max: 0.0,
+            step: 1.0,
+        }
+    }
+
+    /// The axis this draft writes, or the sentence that says why it cannot be one.
+    fn to_axis(&self) -> Result<RuleAxis, String> {
+        let key = Slug::new(self.key.trim()).map_err(|error| error.to_string())?;
+        let domain = match self.domain {
+            Domain::Values => {
+                let values = split_list(&self.values)
+                    .map(|text| parse_axis_value(self.ty, text))
+                    .collect::<Result<Vec<_>, _>>()?;
+                AxisDomain::Values(values)
+            }
+            Domain::Steps => {
+                if self.ty == AxisType::Slug {
+                    return Err(format!("{}: a grid is a quantity; a closed list of words is a list", self.key));
+                }
+                AxisDomain::Steps {
+                    min: axis_number(self.min, self.ty, &self.key)?,
+                    max: axis_number(self.max, self.ty, &self.key)?,
+                    step: axis_number(self.step, self.ty, &self.key)?,
+                }
+            }
+            Domain::Range => {
+                if self.ty == AxisType::Slug {
+                    return Err(format!("{}: a range is a quantity; a closed list of words is a list", self.key));
+                }
+                AxisDomain::Range {
+                    min: axis_number(self.min, self.ty, &self.key)?,
+                    max: axis_number(self.max, self.ty, &self.key)?,
+                }
+            }
+        };
+        Ok(RuleAxis::of(key, self.ty, domain))
+    }
+
+    /// The positions the axis names, or the sentence that says why its domain cannot be read.
+    fn positions(&self) -> Result<Positions, String> {
+        match self.domain {
+            Domain::Values => {
+                let values = split_list(&self.values)
+                    .map(|text| parse_axis_value(self.ty, text))
+                    .collect::<Result<Vec<_>, _>>()?;
+                if values.is_empty() {
+                    return Err(format!("{}: it lists no value", self.key));
+                }
+                Ok(Positions::Listed(values))
+            }
+            Domain::Steps => {
+                if self.ty == AxisType::Slug {
+                    return Err(format!("{}: a grid is a quantity", self.key));
+                }
+                let min = axis_number(self.min, self.ty, &self.key)?;
+                let max = axis_number(self.max, self.ty, &self.key)?;
+                let step = axis_number(self.step, self.ty, &self.key)?;
+                if step <= 0 {
+                    return Err(format!("{}: its step has to be longer than zero", self.key));
+                }
+                if max < min {
+                    return Err(format!("{}: its last position is before its first", self.key));
+                }
+                if max.saturating_sub(min) % step != 0 {
+                    return Err(format!("{}: its last position is not on its step", self.key));
+                }
+                let count = usize::try_from(max.saturating_sub(min) / step).unwrap_or(usize::MAX).saturating_add(1);
+                Ok(Positions::Steps { ty: self.ty, min, step, count })
+            }
+            Domain::Range => {
+                if self.ty == AxisType::Slug {
+                    return Err(format!("{}: a range is a quantity", self.key));
+                }
+                let min = axis_number(self.min, self.ty, &self.key)?;
+                let max = axis_number(self.max, self.ty, &self.key)?;
+                let step = axis_number(self.step, self.ty, &self.key)?;
+                if min >= max {
+                    return Err(format!("{}: its range has to end after it starts", self.key));
+                }
+                if step <= 0 {
+                    return Err(format!("{}: its band has to be longer than zero", self.key));
+                }
+                Ok(Positions::Range { ty: self.ty, min, max, step })
+            }
+        }
+    }
+
+    /// The axis's fields, in the order a person reads them.
+    fn show(&mut self, ui: &mut Ui, index: usize, lang: Lang) {
+        ui.horizontal(|ui| {
+            ui.small(format!("{} {}", index.saturating_add(1), Message::CatalogueAxis.text(lang)));
+            ui.add(TextEdit::singleline(&mut self.key).desired_width(90.0));
+            let mut ty = self.ty;
+            egui::ComboBox::from_id_salt(("rule-axis-ty", index))
+                .selected_text(axis_type_name(ty, lang))
+                .width(80.0)
+                .show_ui(ui, |ui| {
+                    for option in [AxisType::Length, AxisType::Number, AxisType::Slug] {
+                        ui.selectable_value(&mut ty, option, axis_type_name(option, lang));
+                    }
+                });
+            if ty != self.ty {
+                self.ty = ty;
+                if ty == AxisType::Slug {
+                    self.domain = Domain::Values;
+                }
+            }
+            let mut domain = self.domain;
+            egui::ComboBox::from_id_salt(("rule-axis-domain", index))
+                .selected_text(domain_name(domain, lang))
+                .width(90.0)
+                .show_ui(ui, |ui| {
+                    for option in [Domain::Values, Domain::Steps, Domain::Range] {
+                        if self.ty == AxisType::Slug && option != Domain::Values {
+                            continue;
+                        }
+                        ui.selectable_value(&mut domain, option, domain_name(option, lang));
+                    }
+                });
+            self.domain = domain;
+        });
+        ui.horizontal(|ui| match self.domain {
+            Domain::Values => {
+                ui.add(
+                    TextEdit::singleline(&mut self.values)
+                        .hint_text(Message::CatalogueValueList.text(lang))
+                        .desired_width(180.0),
+                );
+            }
+            Domain::Steps => {
+                axis_number_box(ui, Message::CatalogueFrom, &mut self.min, self.ty, lang);
+                axis_number_box(ui, Message::CatalogueTo, &mut self.max, self.ty, lang);
+                axis_number_box(ui, Message::CatalogueStep, &mut self.step, self.ty, lang);
+            }
+            Domain::Range => {
+                axis_number_box(ui, Message::CatalogueFrom, &mut self.min, self.ty, lang);
+                axis_number_box(ui, Message::CatalogueTo, &mut self.max, self.ty, lang);
+                axis_number_box(ui, Message::CatalogueStep, &mut self.step, self.ty, lang);
+            }
+        });
+    }
+}
+
+/// One number of an axis's domain, with its caption and the unit outside the box.
+fn axis_number_box(ui: &mut Ui, label: Message, value: &mut f64, ty: AxisType, lang: Lang) {
+    ui.small(label.text(lang));
+    let unit = if ty == AxisType::Length { "mm" } else { "" };
+    let decimals = if ty == AxisType::Length { 1 } else { 0 };
+    let _ = Scrub::new(value).decimals(decimals).unit(unit).width(52.0).show(ui);
+}
+
+/// A domain's number as the base integer an axis stores.
+fn axis_number(value: f64, ty: AxisType, key: &str) -> Result<i64, String> {
+    match ty {
+        AxisType::Length => Ok(micrometres(value)),
+        AxisType::Number => {
+            let number = value.round();
+            if !number.is_finite() || number < i64::MIN as f64 || number > i64::MAX as f64 {
+                return Err(format!("{key}: `{}` is not a whole number", number_text(value)));
+            }
+            Ok(number as i64)
+        }
+        AxisType::Slug => Err(format!("{key}: a closed list of words is a list of values")),
+    }
+}
+
+/// One result field of the rule being edited.
+#[derive(Clone, Debug)]
+struct FieldDraft {
+    key: String,
+    ty: FieldType,
+    required: bool,
+    /// The closed list a slug field answers, comma separated.
+    options: String,
+}
+
+impl FieldDraft {
+    /// A field, before the table checks it.
+    fn new(key: &str, ty: FieldType, required: bool) -> Self {
+        Self { key: key.to_owned(), ty, required, options: String::new() }
+    }
+
+    /// The field this draft writes, or the sentence that says why it cannot be one.
+    fn to_field(&self) -> Result<RuleField, String> {
+        let key = Slug::new(self.key.trim()).map_err(|error| error.to_string())?;
+        let field = RuleField::new(key, self.ty, self.required);
+        if self.ty != FieldType::Slug {
+            return Ok(field);
+        }
+        let values = split_list(&self.options)
+            .map(Slug::new)
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|error| error.to_string())?;
+        Ok(field.with_values(values))
+    }
+
+    /// The field's rows, in the order a person reads them.
+    fn show(&mut self, ui: &mut Ui, index: usize, lang: Lang) {
+        ui.horizontal(|ui| {
+            ui.add(TextEdit::singleline(&mut self.key).desired_width(90.0));
+            let mut ty = self.ty;
+            egui::ComboBox::from_id_salt(("rule-field-ty", index))
+                .selected_text(field_type_name(ty, lang))
+                .width(90.0)
+                .show_ui(ui, |ui| {
+                    for option in [
+                        FieldType::Length,
+                        FieldType::Number,
+                        FieldType::Count,
+                        FieldType::Slug,
+                        FieldType::Item,
+                        FieldType::Positions,
+                    ] {
+                        ui.selectable_value(&mut ty, option, field_type_name(option, lang));
+                    }
+                });
+            self.ty = ty;
+            ui.checkbox(&mut self.required, Message::CatalogueRequired.text(lang));
+        });
+        if self.ty == FieldType::Slug {
+            ui.add(
+                TextEdit::singleline(&mut self.options)
+                    .hint_text(Message::CatalogueValueList.text(lang))
+                    .desired_width(180.0),
+            );
+        }
+    }
+}
+
+/// How many positions a pattern names.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum CountDraft {
+    /// As many as fit between the setback and the far edge.
+    Fit,
+    /// A count the table names.
+    Fixed(f64),
+}
+
+/// A fastener pattern while the person is typing it: lengths in millimetres.
+#[derive(Clone, Copy, Debug)]
+struct PatternDraft {
+    pitch: f64,
+    setback: f64,
+    min_corner: f64,
+    count: CountDraft,
+    align: PatternAlign,
+}
+
+impl Default for PatternDraft {
+    fn default() -> Self {
+        Self { pitch: 32.0, setback: 37.0, min_corner: 32.0, count: CountDraft::Fit, align: PatternAlign::Start }
+    }
+}
+
+impl PatternDraft {
+    /// The pattern this draft writes.
+    fn to_pattern(self) -> Pattern {
+        let setback = Length::from_micrometres(micrometres(self.setback));
+        let corner = Length::from_micrometres(micrometres(self.min_corner));
+        match (self.align, self.count) {
+            (PatternAlign::Ends, _) => Pattern::from_ends(setback, corner, PatternCount::Fixed(2)),
+            (PatternAlign::Start, CountDraft::Fit) => {
+                Pattern::new(Length::from_micrometres(micrometres(self.pitch)), setback, corner, PatternCount::Fit)
+            }
+            (PatternAlign::Start, CountDraft::Fixed(count)) => {
+                let count = count.max(0.0).round().clamp(0.0, u32::MAX as f64);
+                Pattern::new(
+                    Length::from_micrometres(micrometres(self.pitch)),
+                    setback,
+                    corner,
+                    PatternCount::Fixed(count as u32),
+                )
+            }
+        }
+    }
+
+    /// The draft of a pattern the table already holds.
+    fn of(pattern: &Pattern) -> Self {
+        Self {
+            pitch: pattern.pitch().millimetres_f64(),
+            setback: pattern.setback().millimetres_f64(),
+            min_corner: pattern.min_corner().millimetres_f64(),
+            count: match pattern.count() {
+                PatternCount::Fit => CountDraft::Fit,
+                PatternCount::Fixed(count) => CountDraft::Fixed(f64::from(*count)),
+            },
+            align: pattern.align(),
+        }
+    }
+}
+
+/// One answer of the rule being edited, as the form holds it.
+#[derive(Clone, Debug)]
+enum RuleValueDraft {
+    /// A length in millimetres.
+    Length(f64),
+    /// An integer.
+    Number(f64),
+    /// An unsigned count.
+    Count(f64),
+    /// One word of the field's closed list.
+    Slug(String),
+    /// A record, written as its id.
+    Item(String),
+    /// A fastener pattern.
+    Positions(PatternDraft),
+}
+
+impl RuleValueDraft {
+    /// What kind of value the draft holds.
+    const fn ty(&self) -> FieldType {
+        match self {
+            Self::Length(_) => FieldType::Length,
+            Self::Number(_) => FieldType::Number,
+            Self::Count(_) => FieldType::Count,
+            Self::Slug(_) => FieldType::Slug,
+            Self::Item(_) => FieldType::Item,
+            Self::Positions(_) => FieldType::Positions,
+        }
+    }
+
+    /// The value a field of this type starts at.
+    fn default_for(ty: FieldType, options: &str) -> Self {
+        match ty {
+            FieldType::Length => Self::Length(0.0),
+            FieldType::Number => Self::Number(0.0),
+            FieldType::Count => Self::Count(0.0),
+            FieldType::Slug => Self::Slug(split_list(options).next().unwrap_or_default().to_owned()),
+            FieldType::Item => Self::Item(String::new()),
+            FieldType::Positions => Self::Positions(PatternDraft::default()),
+        }
+    }
+
+    /// The draft of a value the table already holds.
+    fn of(field: &FieldDraft, value: Option<&RuleValue>) -> Self {
+        let kind = field.ty;
+        match (kind, value) {
+            (FieldType::Length, Some(RuleValue::Length(length))) => Self::Length(length.millimetres_f64()),
+            (FieldType::Number, Some(RuleValue::Number(number))) => Self::Number(*number as f64),
+            (FieldType::Count, Some(RuleValue::Count(count))) => Self::Count(*count as f64),
+            (FieldType::Slug, Some(RuleValue::Slug(slug))) => Self::Slug(slug.to_string()),
+            (FieldType::Item, Some(RuleValue::Item(id))) => Self::Item(id.to_string()),
+            (FieldType::Positions, Some(RuleValue::Positions(pattern))) => Self::Positions(PatternDraft::of(pattern)),
+            _ => Self::default_for(kind, &field.options),
+        }
+    }
+
+    /// The value this draft writes, or the sentence that says why it is not one.
+    fn to_value(&self) -> Result<RuleValue, String> {
+        match self {
+            Self::Length(millimetres) => {
+                if !millimetres.is_finite() {
+                    return Err("a length that is not a number of millimetres".to_owned());
+                }
+                Ok(RuleValue::Length(Length::from_micrometres(micrometres(*millimetres))))
+            }
+            Self::Number(number) => {
+                if !number.is_finite() || *number < i64::MIN as f64 || *number > i64::MAX as f64 {
+                    return Err("a number that is not a whole number".to_owned());
+                }
+                Ok(RuleValue::Number(number.round() as i64))
+            }
+            Self::Count(count) => {
+                if !count.is_finite() || *count < 0.0 || *count > u64::MAX as f64 {
+                    return Err("a count that is not a whole number".to_owned());
+                }
+                Ok(RuleValue::Count(count.round() as u64))
+            }
+            Self::Slug(text) => Slug::new(text.trim()).map(RuleValue::Slug).map_err(|error| error.to_string()),
+            Self::Item(text) => {
+                ItemId::try_from(text.trim().to_owned()).map(RuleValue::Item).map_err(|error| error.to_string())
+            }
+            Self::Positions(pattern) => Ok(RuleValue::Positions(pattern.to_pattern())),
+        }
+    }
+
+    /// The field, in the order a person reads it.
+    fn show(&mut self, ui: &mut Ui, field: &FieldDraft, lang: Lang, row: usize, column: usize) {
+        match self {
+            Self::Length(millimetres) => {
+                let _ = Scrub::new(millimetres).decimals(1).unit("mm").width(64.0).show(ui);
+            }
+            Self::Number(number) => {
+                let _ = Scrub::new(number).decimals(0).width(56.0).show(ui);
+            }
+            Self::Count(count) => {
+                let _ = Scrub::new(count).decimals(0).range(0.0..=u64::MAX as f64).width(56.0).show(ui);
+            }
+            Self::Slug(text) => {
+                let options: Vec<String> = split_list(&field.options).map(str::to_owned).collect();
+                let mut chosen = text.clone();
+                egui::ComboBox::from_id_salt(("rule-cell-slug", row, column))
+                    .selected_text(chosen.as_str())
+                    .width(80.0)
+                    .show_ui(ui, |ui| {
+                        for option in &options {
+                            ui.selectable_value(&mut chosen, option.clone(), option.as_str());
+                        }
+                    });
+                *text = chosen;
+            }
+            Self::Item(id) => {
+                ui.add(TextEdit::singleline(id).desired_width(70.0));
+            }
+            Self::Positions(pattern) => {
+                ui.vertical(|ui| {
+                    ui.horizontal(|ui| {
+                        let _ = Scrub::new(&mut pattern.pitch).decimals(1).unit("mm").width(44.0).show(ui);
+                        let _ = Scrub::new(&mut pattern.setback).decimals(1).unit("mm").width(44.0).show(ui);
+                        let _ = Scrub::new(&mut pattern.min_corner).decimals(1).unit("mm").width(44.0).show(ui);
+                    });
+                    ui.horizontal(|ui| {
+                        let mut fixed = matches!(pattern.count, CountDraft::Fixed(_));
+                        if ui.checkbox(&mut fixed, Message::CataloguePatternFixed.text(lang)).changed() {
+                            pattern.count = if fixed { CountDraft::Fixed(2.0) } else { CountDraft::Fit };
+                        }
+                        if let CountDraft::Fixed(count) = &mut pattern.count {
+                            let _ = Scrub::new(count).decimals(0).range(0.0..=u32::MAX as f64).width(40.0).show(ui);
+                        }
+                        egui::ComboBox::from_id_salt(("rule-cell-align", row, column))
+                            .selected_text(match pattern.align {
+                                PatternAlign::Start => Message::CataloguePatternFromStart.text(lang),
+                                PatternAlign::Ends => Message::CataloguePatternFromEnds.text(lang),
+                            })
+                            .width(110.0)
+                            .show_ui(ui, |ui| {
+                                ui.selectable_value(
+                                    &mut pattern.align,
+                                    PatternAlign::Start,
+                                    Message::CataloguePatternFromStart.text(lang),
+                                );
+                                ui.selectable_value(
+                                    &mut pattern.align,
+                                    PatternAlign::Ends,
+                                    Message::CataloguePatternFromEnds.text(lang),
+                                );
+                            });
+                    });
+                });
+            }
+        }
+    }
+}
+
+/// One answer row of the rule being edited: one value per result field.
+#[derive(Clone, Debug, Default)]
+struct CellDraft {
+    values: Vec<RuleValueDraft>,
+}
+
+impl Default for RuleValueDraft {
+    fn default() -> Self {
+        Self::Length(0.0)
+    }
+}
+
+impl CellDraft {
+    /// The answer a new fastener rule starts on: the starter's own numbers.
+    fn fastener() -> Self {
+        Self {
+            values: vec![
+                RuleValueDraft::Length(20.0),
+                RuleValueDraft::Positions(PatternDraft::default()),
+                RuleValueDraft::Length(4.0),
+                RuleValueDraft::Length(12.0),
+            ],
+        }
+    }
+}
+
+/// A rule table while a person is editing it.
+///
+/// The axes and the result are the table's *declaration*; the cells are one answer per combination,
+/// read off the axes rather than out of a list, so a table the window wrote answers every combination
+/// exactly once by construction (`RuleTable::new`'s completeness and overlap checks).
+struct RuleDraft {
+    id: String,
+    label: String,
+    family: RuleFamily,
+    rule: String,
+    owner: RuleOwner,
+    /// The package whose `rules/` folder takes the table.
+    package: String,
+    axes: Vec<AxisDraft>,
+    fields: Vec<FieldDraft>,
+    cells: Vec<CellDraft>,
+    is_new: bool,
+}
+
+impl RuleDraft {
+    /// A new fastener table, with the starter's shape and numbers.
+    fn new(package: String) -> Self {
+        Self {
+            id: "shop-pattern".to_owned(),
+            label: "Shop pattern".to_owned(),
+            family: RuleFamily::Fastener,
+            rule: "side-panel-pattern".to_owned(),
+            owner: RuleOwner::Standard,
+            package,
+            axes: vec![AxisDraft::thickness()],
+            fields: vec![
+                FieldDraft::new("length", FieldType::Length, true),
+                FieldDraft::new("pattern", FieldType::Positions, true),
+                FieldDraft::new("min-wall", FieldType::Length, true),
+                FieldDraft::new("engagement", FieldType::Length, true),
+            ],
+            cells: vec![CellDraft::fastener()],
+            is_new: true,
+        }
+    }
+
+    /// The draft of a table the directory holds, or the sentence that says why this window cannot
+    /// edit it: a table answered in spans or over a continuous range is somebody else's table.
+    fn of(table: &RuleTable, package: String, lang: Lang) -> Result<Self, String> {
+        let mut axes = Vec::new();
+        for axis in table.axes() {
+            let draft = match axis.domain() {
+                AxisDomain::Values(values) => AxisDraft {
+                    key: axis.key().to_string(),
+                    ty: axis.ty(),
+                    domain: Domain::Values,
+                    values: values.iter().map(shown_axis_value).collect::<Vec<_>>().join(", "),
+                    min: 0.0,
+                    max: 0.0,
+                    step: 1.0,
+                },
+                AxisDomain::Steps { min, max, step } => {
+                    if axis.ty() == AxisType::Slug {
+                        return Err(Message::CatalogueRuleNotEditable.text(lang).to_owned());
+                    }
+                    AxisDraft {
+                        key: axis.key().to_string(),
+                        ty: axis.ty(),
+                        domain: Domain::Steps,
+                        values: String::new(),
+                        min: shown_number(*min, axis.ty()),
+                        max: shown_number(*max, axis.ty()),
+                        step: shown_number(*step, axis.ty()),
+                    }
+                }
+                AxisDomain::Range { .. } => {
+                    return Err(Message::CatalogueRuleNotEditable.text(lang).to_owned());
+                }
+            };
+            axes.push(draft);
+        }
+        let mut draft = Self {
+            id: table.id().to_string(),
+            label: table.label().to_owned(),
+            family: table.family(),
+            rule: table.rule().to_string(),
+            owner: table.owner().clone(),
+            package,
+            axes,
+            fields: table
+                .fields()
+                .iter()
+                .map(|field| FieldDraft {
+                    key: field.key().to_string(),
+                    ty: field.ty(),
+                    required: field.required(),
+                    options: field.values().iter().map(ToString::to_string).collect::<Vec<_>>().join(", "),
+                })
+                .collect(),
+            cells: Vec::new(),
+            is_new: false,
+        };
+        let positions = draft.positions()?;
+        let total = combinations(&positions);
+        if total > MAX_CELLS {
+            return Err(Message::CatalogueRuleNotEditable.text(lang).to_owned());
+        }
+        let fields = draft.fields.clone();
+        let mut cells: Vec<Option<CellDraft>> = vec![None; total];
+        for cell in table.cells() {
+            let mut ordinal = 0usize;
+            for (at, axis) in positions.iter().enumerate() {
+                let Some(AxisKey::Point(value)) = cell.keys().get(at) else {
+                    return Err(Message::CatalogueRuleNotEditable.text(lang).to_owned());
+                };
+                let Some(index) = axis.index_of(value) else {
+                    return Err(Message::CatalogueRuleNotEditable.text(lang).to_owned());
+                };
+                ordinal = ordinal.saturating_mul(axis.count()).saturating_add(index);
+            }
+            if ordinal >= total || cells.get(ordinal).is_some_and(Option::is_some) {
+                return Err(Message::CatalogueRuleNotEditable.text(lang).to_owned());
+            }
+            let values = fields
+                .iter()
+                .map(|field| {
+                    let key = Slug::new(field.key.as_str()).ok();
+                    let value = key.as_ref().and_then(|key| cell.value(key));
+                    RuleValueDraft::of(field, value)
+                })
+                .collect();
+            if let Some(slot) = cells.get_mut(ordinal) {
+                *slot = Some(CellDraft { values });
+            }
+        }
+        if cells.iter().any(Option::is_none) {
+            return Err(Message::CatalogueRuleNotEditable.text(lang).to_owned());
+        }
+        draft.cells = cells.into_iter().flatten().collect();
+        Ok(draft)
+    }
+
+    /// The answers the axes name, in their own order.
+    fn positions(&self) -> Result<Vec<Positions>, String> {
+        self.axes.iter().map(AxisDraft::positions).collect()
+    }
+
+    /// Grows and shrinks the answer rows to the combinations the axes name, and gives every value the
+    /// type its field declares, so a field whose type changed never writes the old type's value.
+    fn resize(&mut self, total: usize) {
+        self.cells.resize_with(total, CellDraft::default);
+        let types: Vec<(FieldType, String)> =
+            self.fields.iter().map(|field| (field.ty, field.options.clone())).collect();
+        for cell in &mut self.cells {
+            cell.values.resize_with(types.len(), RuleValueDraft::default);
+            for (value, (ty, options)) in cell.values.iter_mut().zip(&types) {
+                if value.ty() != *ty {
+                    *value = RuleValueDraft::default_for(*ty, options);
+                }
+            }
+        }
+    }
+
+    /// The table this draft writes, or the sentence that says why it cannot be one.
+    fn table(&mut self, lang: Lang) -> Result<RuleTable, String> {
+        let axes = self.axes.iter().map(AxisDraft::to_axis).collect::<Result<Vec<_>, _>>()?;
+        let fields = self.fields.iter().map(FieldDraft::to_field).collect::<Result<Vec<_>, _>>()?;
+        let positions = self.positions()?;
+        let total = combinations(&positions);
+        if total > MAX_CELLS {
+            return Err(Message::CatalogueRuleTooLarge.with(lang, [total, MAX_CELLS]));
+        }
+        self.resize(total);
+        let keys: Vec<Slug> = fields.iter().map(|field| field.key().clone()).collect();
+        let mut cells = Vec::with_capacity(total);
+        for ordinal in 0..total {
+            let mut axis_keys = Vec::with_capacity(positions.len());
+            for at in 0..positions.len() {
+                let value = component(ordinal, &positions, at);
+                let Some(axis) = positions.get(at) else { continue };
+                let Some(key) = axis.key(value) else {
+                    return Err(format!("an axis holds no position {value}"));
+                };
+                axis_keys.push(key);
+            }
+            let mut values = BTreeMap::new();
+            for (column, key) in keys.iter().enumerate() {
+                let Some(value) = self.cells.get(ordinal).and_then(|cell| cell.values.get(column)) else {
+                    return Err("an answer row is missing".to_owned());
+                };
+                // A blank word or a blank record id is no answer at all: a word has no zero, so an
+                // optional field left untouched is omitted rather than written as an empty slug.
+                let blank =
+                    matches!(value, RuleValueDraft::Slug(text) | RuleValueDraft::Item(text) if text.trim().is_empty());
+                let required = self.fields.get(column).is_some_and(|field| field.required);
+                if blank && !required {
+                    continue;
+                }
+                values.insert(key.clone(), value.to_value()?);
+            }
+            cells.push(RuleCell::new(axis_keys, values));
+        }
+        let table = RuleTableParts {
+            id: Slug::new(self.id.trim()).map_err(|error| error.to_string())?,
+            label: self.label.clone(),
+            family: self.family,
+            rule: Slug::new(self.rule.trim()).map_err(|error| error.to_string())?,
+            owner: self.owner.clone(),
+            axes,
+            fields,
+            cells,
+        };
+        RuleTable::new(table).map_err(|error| error.to_string())
+    }
+
+    /// The table's head: its identity, its family, the rule it answers and where it is written.
+    fn head(&mut self, ui: &mut Ui, lang: Lang) {
+        ui.horizontal(|ui| {
+            ui.small(Message::CatalogueIdentifier.text(lang));
+            if self.is_new {
+                ui.add(TextEdit::singleline(&mut self.id).desired_width(140.0));
+            } else {
+                ui.monospace(self.id.as_str());
+            }
+            ui.separator();
+            ui.small(Message::CatalogueRuleFamily.text(lang));
+            let mut family = self.family;
+            egui::ComboBox::from_id_salt("rule-family").selected_text(family_name(family, lang)).width(150.0).show_ui(
+                ui,
+                |ui| {
+                    for option in RuleFamily::ALL {
+                        ui.selectable_value(&mut family, option, family_name(option, lang));
+                    }
+                },
+            );
+            self.family = family;
+        });
+        ui.horizontal(|ui| {
+            ui.small(Message::CatalogueRuleName.text(lang));
+            ui.add(TextEdit::singleline(&mut self.rule).desired_width(160.0));
+        });
+        ui.horizontal(|ui| {
+            ui.small(Message::CatalogueName.text(lang));
+            ui.add(TextEdit::singleline(&mut self.label).desired_width(180.0));
+        });
+        ui.horizontal(|ui| {
+            ui.small(Message::CatalogueRuleOwner.text(lang));
+            ui.label(owner_name(&self.owner, lang));
+            ui.separator();
+            ui.small(Message::CataloguePackage.text(lang));
+            ui.monospace(self.package.as_str());
+        });
+    }
+
+    /// The axes: the quantities a cell keys on, in the order a cell writes its keys.
+    fn axes_ui(&mut self, ui: &mut Ui, lang: Lang) {
+        let mut add = false;
+        ui.horizontal(|ui| {
+            ui.strong(Message::CatalogueRuleAxes.text(lang));
+            if self.axes.len() < MAX_AXES && ui.button(Message::CatalogueAddAxis.text(lang)).clicked() {
+                add = true;
+            }
+        });
+        let mut remove = None;
+        for (index, axis) in self.axes.iter_mut().enumerate() {
+            ui.horizontal(|ui| {
+                if ui.button(Message::CatalogueRemove.text(lang)).clicked() {
+                    remove = Some(index);
+                }
+            });
+            axis.show(ui, index, lang);
+        }
+        if add {
+            self.axes.push(AxisDraft::blank());
+        }
+        if let Some(index) = remove {
+            self.axes.remove(index);
+        }
+    }
+
+    /// The result fields: what each answer of the table carries.
+    fn fields_ui(&mut self, ui: &mut Ui, lang: Lang) {
+        let mut add = false;
+        ui.horizontal(|ui| {
+            ui.strong(Message::CatalogueRuleFields.text(lang));
+            if self.fields.len() < MAX_FIELDS && ui.button(Message::CatalogueAddField.text(lang)).clicked() {
+                add = true;
+            }
+        });
+        let mut remove = None;
+        for (index, field) in self.fields.iter_mut().enumerate() {
+            ui.horizontal(|ui| {
+                if ui.button(Message::CatalogueRemove.text(lang)).clicked() {
+                    remove = Some(index);
+                }
+            });
+            field.show(ui, index, lang);
+        }
+        if add {
+            self.fields.push(FieldDraft::new("length", FieldType::Length, false));
+        }
+        if let Some(index) = remove {
+            self.fields.remove(index);
+        }
+    }
+
+    /// One answer per combination of the axes, in the axes' own order.
+    fn answers_ui(&mut self, ui: &mut Ui, lang: Lang) {
+        ui.strong(Message::CatalogueRuleAnswers.text(lang));
+        let positions = match self.positions() {
+            Ok(positions) => positions,
+            Err(sentence) => {
+                ui.small(sentence);
+                return;
+            }
+        };
+        let total = combinations(&positions);
+        if total > MAX_CELLS {
+            ui.small(Message::CatalogueRuleTooLarge.with(lang, [total, MAX_CELLS]));
+            return;
+        }
+        if self.axes.is_empty() || self.fields.is_empty() {
+            return;
+        }
+        self.resize(total);
+        let headers: Vec<String> = self
+            .axes
+            .iter()
+            .map(|axis| axis.key.clone())
+            .chain(self.fields.iter().map(|field| field.key.clone()))
+            .collect();
+        let fields = self.fields.clone();
+        let cells = &mut self.cells;
+        egui::Grid::new("catalogue-rule-answers").num_columns(headers.len()).striped(true).show(ui, |ui| {
+            for header in &headers {
+                ui.strong(header.as_str());
+            }
+            ui.end_row();
+            for ordinal in 0..total {
+                for at in 0..positions.len() {
+                    let index = component(ordinal, &positions, at);
+                    ui.monospace(positions.get(at).map_or_else(String::new, |axis| axis.label(index)));
+                }
+                if let Some(cell) = cells.get_mut(ordinal) {
+                    for (column, field) in fields.iter().enumerate() {
+                        if let Some(value) = cell.values.get_mut(column) {
+                            // A grid cell itself refuses the spacing a scrub field puts beside its
+                            // unit, so every cell draws in a row of its own.
+                            ui.horizontal(|ui| value.show(ui, field, lang, ordinal, column));
+                        }
+                    }
+                }
+                ui.end_row();
+            }
+        });
+    }
+}
+
+/// A stored base integer as the number a field shows: a length in millimetres, a number as itself.
+fn shown_number(base: i64, ty: AxisType) -> f64 {
+    match ty {
+        AxisType::Length => base as f64 / 1_000.0,
+        AxisType::Number | AxisType::Slug => base as f64,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::expect_used)]
@@ -1113,7 +2906,7 @@ mod tests {
         let mut editor = CatalogueEditor::open(&root);
         assert!(editor.catalogue().is_some(), "the folder reads: {:?}", editor.refusal());
 
-        editor.new_item();
+        editor.new_item(Lang::En);
         let draft = editor.draft.as_mut().expect("a new record");
         draft.name = "Oak shelf".to_owned();
         draft.slug = slug_of(&draft.name);
@@ -1300,7 +3093,7 @@ mod tests {
         let root = folder("catalogue-refused");
         let before: Revision = FolderSource::at(&root).revision().expect("a stamp");
         let mut editor = CatalogueEditor::open(&root);
-        editor.new_item();
+        editor.new_item(Lang::En);
         let draft = editor.draft.as_mut().expect("a new record");
         draft.name = "Too thick".to_owned();
         draft.slug = "too-thick".to_owned();
@@ -1316,7 +3109,7 @@ mod tests {
         // the frame's own shapes, so the screen is checked without taking the person's display.
         let root = folder("catalogue-draws");
         let mut editor = CatalogueEditor::open(&root);
-        editor.new_item();
+        editor.new_item(Lang::En);
         let draft = editor.draft.as_mut().expect("a new record");
         draft.name = "White melamine".to_owned();
         draft.slug = "white-melamine".to_owned();
@@ -1366,27 +3159,27 @@ mod tests {
     }
 
     #[test]
-    fn the_screen_comes_back_from_the_registry() {
-        // X140: the two view selectors were drawn by the items view alone, so choosing *Registry*
-        // left a window with no way back. Both views now carry the switch.
+    fn the_tabs_come_back_from_the_registries() {
+        // X140: a selector drawn by the view it leaves is a window with no way back. The tabs are
+        // the window's, so every surface carries the way back (ADR 0257).
         let root = folder("catalogue-registry-back");
         let mut editor = CatalogueEditor::open(&root);
         let context = egui::Context::default();
         crate::set_language(&context, Lang::Ru);
         let first = frame(&context, &mut editor, Vec::new());
-        assert!(words(&first).iter().any(|text| text == "Реестр"), "the switch is up: {:?}", words(&first));
+        assert!(words(&first).iter().any(|text| text == "Реестры"), "the tab is up: {:?}", words(&first));
 
-        click(&context, &mut editor, &first, "Реестр");
-        assert_eq!(editor.view, View::Registry, "the registry opened");
+        click(&context, &mut editor, &first, "Реестры");
+        assert_eq!(editor.tab, Tab::Registries, "the registries opened");
         let registry = frame(&context, &mut editor, Vec::new());
         assert!(
-            words(&registry).iter().any(|text| text == "Предметы"),
+            words(&registry).iter().any(|text| text == "Библиотека"),
             "and the way back is drawn: {:?}",
             words(&registry)
         );
 
-        click(&context, &mut editor, &registry, "Предметы");
-        assert_eq!(editor.view, View::Items, "the items came back");
+        click(&context, &mut editor, &registry, "Библиотека");
+        assert_eq!(editor.tab, Tab::Library, "the library came back");
     }
 
     #[test]
@@ -1434,8 +3227,8 @@ mod tests {
         // be typed into — and a save would have filed a fastener carrying a sheet's properties.
         let root = folder("catalogue-kind-change");
         let mut editor = CatalogueEditor::open(&root);
-        editor.catalogue = Some(catalog::default_catalogue().expect("the starter package"));
-        editor.new_item();
+        editor.catalogue = Some(Arc::new(catalog::default_catalogue().expect("the starter package")));
+        editor.new_item(Lang::En);
         let mut draft = editor.draft.take().expect("a new record");
         let catalogue = editor.catalogue.as_ref().expect("the starter package");
         let decor = catalogue.properties().by_slug("color").expect("the starter names a decor").code();
@@ -1482,8 +3275,8 @@ mod tests {
         // window spoke English for the rows we ship ourselves.
         let root = folder("catalogue-kind-labels");
         let mut editor = CatalogueEditor::open(&root);
-        editor.catalogue = Some(catalog::default_catalogue().expect("the starter package"));
-        editor.new_item();
+        editor.catalogue = Some(Arc::new(catalog::default_catalogue().expect("the starter package")));
+        editor.new_item(Lang::En);
         let mut draft = editor.draft.take().expect("a new record");
         let catalogue = editor.catalogue.as_ref().expect("the starter package");
         let fastener = catalogue
@@ -1513,12 +3306,27 @@ mod tests {
         assert_eq!(property_label("bore", "Bohrung", Lang::Ru), "Bohrung");
     }
 
+    /// Answers the query the window asked for, the way the shell's worker does but without a thread.
+    ///
+    /// The window never runs a query itself: it hands the shell one query and draws the answer it
+    /// holds, so a headless frame answers exactly what the worker would have answered before it.
+    fn answer(editor: &mut CatalogueEditor) {
+        while let Some(query) = editor.take_query() {
+            let Some(catalogue) = editor.catalogue_shared() else { return };
+            let answer = catalogue.query(&query);
+            editor.set_answer(query, answer);
+        }
+    }
+
     /// One headless frame of the screen, as every text it painted and where it landed.
     fn frame(
         context: &egui::Context,
         editor: &mut CatalogueEditor,
         events: Vec<egui::Event>,
     ) -> Vec<(String, egui::Rect)> {
+        // What the worker handed over before this frame: the window draws it and asks for the next
+        // one at the end of the frame, which is the order the shell runs in (ADR 0257).
+        answer(editor);
         let input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 600.0))),
             events,
@@ -1601,9 +3409,378 @@ mod tests {
         }
     }
 
+    /// A directory of `count` boards, each with its own name, from the starter's own package.
+    fn many_records(count: u32) -> Catalogue {
+        let thickness = Length::from_micrometres(18_000);
+        let mut starter = catalog::Starter::new();
+        for serial in 1..=count {
+            starter = starter.board("chipboard", serial, &format!("board {serial:06}"), "white", thickness);
+        }
+        starter.catalogue().expect("a generated package")
+    }
+
+    /// The names the table painted, which is what a viewport of it can hold.
+    fn rows_of(frame: &[(String, egui::Rect)]) -> Vec<String> {
+        frame.iter().map(|(text, _)| text.clone()).filter(|text| text.starts_with("board ")).collect()
+    }
+
+    #[test]
+    fn a_table_of_a_hundred_thousand_records_draws_only_the_rows_inside_the_viewport() {
+        // A million rows are navigated, not scrolled: the answer holds every match, and the frame
+        // draws the slice a 600-pixel window shows (ADR 0257).
+        let root = folder("catalogue-viewport");
+        let mut editor = CatalogueEditor::open(&root);
+        editor.catalogue = Some(Arc::new(many_records(100_000)));
+        let context = egui::Context::default();
+        crate::set_language(&context, Lang::En);
+        let _ = frame(&context, &mut editor, Vec::new());
+        let drawn = frame(&context, &mut editor, Vec::new());
+        assert_eq!(editor.answer.as_ref().map(|(_, answer)| answer.len()), Some(100_000), "the answer holds them all");
+        let rows = rows_of(&drawn);
+        assert!(!rows.is_empty(), "the table drew its viewport");
+        assert!(rows.len() < 60, "and not the other 99 940 rows: {}", rows.len());
+    }
+
+    #[test]
+    #[ignore = "builds a hundred thousand records; run it deliberately with `cargo test -p ui --lib a_frame_of_the_table -- --ignored --nocapture`"]
+    fn a_frame_of_the_table_costs_the_viewport_and_not_the_answer() {
+        // ADR 0257: a frame draws the slice of one answer its viewport shows, so the cost of a
+        // hundred thousand matches is the cost of ten rows' worth of widgets.
+        let root = folder("catalogue-frame-cost");
+        let mut editor = CatalogueEditor::open(&root);
+        editor.catalogue = Some(Arc::new(many_records(100_000)));
+        let context = egui::Context::default();
+        crate::set_language(&context, Lang::En);
+        let _ = frame(&context, &mut editor, Vec::new());
+        let _ = frame(&context, &mut editor, Vec::new());
+        let time = |editor: &mut CatalogueEditor| {
+            let started = std::time::Instant::now();
+            for _ in 0..10 {
+                let _ = frame(&context, editor, Vec::new());
+            }
+            started.elapsed() / 10
+        };
+        let many = time(&mut editor);
+        editor.filter = "board 0000".to_owned();
+        let _ = frame(&context, &mut editor, Vec::new());
+        let _ = frame(&context, &mut editor, Vec::new());
+        let held = editor.answer.as_ref().map_or(0, |(_, answer)| answer.len());
+        let few = time(&mut editor);
+        println!("catalog window: a frame costs {many:.0?} over a 100 000-row answer and {few:.0?} over {held} rows");
+        assert!(held < 100, "the filter narrowed the answer to ten rows");
+    }
+
+    #[test]
+    fn a_keystroke_goes_to_the_worker_and_the_frame_keeps_the_last_answer() {
+        // A keystroke costs the worker, not the frame: the filter writes view state, the frame draws
+        // the answer it holds, and the shell is handed the question to run (ADR 0257).
+        let root = folder("catalogue-worker");
+        let mut editor = CatalogueEditor::open(&root);
+        editor.catalogue = Some(Arc::new(testkit::sample_catalog()));
+        editor.filter = "board".to_owned();
+        let context = egui::Context::default();
+        crate::set_language(&context, Lang::En);
+        let _ = frame(&context, &mut editor, Vec::new());
+        let drawn = frame(&context, &mut editor, Vec::new());
+        assert!(words(&drawn).iter().any(|text| text == "Chipboard"), "the filter answered the sample board");
+        assert_eq!(editor.answer.as_ref().map(|(_, answer)| answer.len()), Some(1));
+        let held = editor.answer.as_ref().map(|(_, answer)| answer.len());
+
+        let typed = egui::Event::Text("nothing matches this".to_owned());
+        let _ = frame(&context, &mut editor, vec![typed]);
+        assert_eq!(editor.answer.as_ref().map(|(_, answer)| answer.len()), held, "the frame drew what it held");
+        assert!(editor.take_query().is_none(), "the filter is unchanged, so nothing is asked");
+        editor.filter = "nothing matches this".to_owned();
+        let _ = frame(&context, &mut editor, Vec::new());
+        let asked = editor.take_query().expect("the shell is handed the new question");
+        assert_eq!(asked.text, "nothing matches this", "and it carries the keystroke");
+    }
+
+    #[test]
+    fn a_tab_switch_keeps_the_filter_the_kind_and_the_open_folder() {
+        let root = folder("catalogue-keeps-place");
+        let mut editor = CatalogueEditor::open(&root);
+        editor.catalogue = Some(Arc::new(testkit::sample_catalog()));
+        editor.filter = "chip".to_owned();
+        editor.kind = Some(KindCode::new(1).expect("a kind code"));
+        let context = egui::Context::default();
+        crate::set_language(&context, Lang::En);
+        let _ = frame(&context, &mut editor, Vec::new());
+        let drawn = frame(&context, &mut editor, Vec::new());
+        assert!(words(&drawn).iter().any(|text| text == "Chipboard"), "the filter and the kind answered the board");
+        editor.folder = FolderFilter::Unfiled;
+
+        click(&context, &mut editor, &drawn, "Registries");
+        let registries = frame(&context, &mut editor, Vec::new());
+        click(&context, &mut editor, &registries, "Library");
+        let _ = frame(&context, &mut editor, Vec::new());
+        assert_eq!(editor.filter, "chip", "the filter survived the switch");
+        assert_eq!(editor.kind.map(|kind| kind.get()), Some(1), "and so did the kind");
+        assert_eq!(editor.folder, FolderFilter::Unfiled, "and the open folder");
+        assert_eq!(
+            editor.answer.as_ref().map(|(_, answer)| answer.len()),
+            Some(0),
+            "the sample board is filed, so nothing is unfiled"
+        );
+    }
+
+    #[test]
+    fn the_keyboard_walks_the_table_and_enter_opens_the_card() {
+        let root = folder("catalogue-keyboard");
+        let mut editor = CatalogueEditor::open(&root);
+        editor.catalogue = Some(Arc::new(many_records(3)));
+        let context = egui::Context::default();
+        crate::set_language(&context, Lang::En);
+        let _ = frame(&context, &mut editor, Vec::new());
+        let _ = frame(&context, &mut editor, Vec::new());
+        let ids: Vec<ItemId> = editor.answer.as_ref().expect("an answer").1.ids().to_vec();
+        assert_eq!(ids.len(), 3);
+
+        let key = |key| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let _ = frame(&context, &mut editor, vec![key(egui::Key::ArrowDown)]);
+        let _ = frame(&context, &mut editor, vec![key(egui::Key::ArrowDown)]);
+        assert_eq!(editor.cursor, Some(1), "the second row is the one the keyboard walked to");
+        let _ = frame(&context, &mut editor, vec![key(egui::Key::Enter)]);
+        assert_eq!(editor.open_item(), Some(ids[1]), "and Enter opened it in the card");
+    }
+
     #[test]
     fn a_slug_follows_a_name_until_the_person_types_their_own() {
         assert_eq!(slug_of("White melamine 18 mm"), "white-melamine-18-mm");
         assert_eq!(slug_of("  Oak / veneer  "), "oak-veneer");
+    }
+
+    /// A package that carries one rule answered over a continuous range, as a supplier's table is.
+    fn range_folder(name: &str) -> PathBuf {
+        let root = folder(name);
+        let package = root.join("packages").join("starter");
+        std::fs::create_dir_all(package.join("rules")).expect("the rules folder");
+        std::fs::write(
+            package.join("rules").join("overlay-table.json"),
+            json!({
+                "version": 1,
+                "id": "overlay-table",
+                "rule": "overlay",
+                "label": "Overlay table",
+                "family": "hardware",
+                "owner": { "kind": "standard" },
+                "axes": [{ "kind": "range", "key": "overlay", "type": "length", "min": 0, "max": 24000 }],
+                "result": [{ "key": "length", "type": "length", "required": true }],
+                "cells": [{
+                    "keys": [{ "from": 0, "to": 24000 }],
+                    "result": { "length": 12000 }
+                }]
+            })
+            .to_string(),
+        )
+        .expect("the rule table");
+        let mut manifest = ManifestWire::new(1, "Starter");
+        manifest.rules.push("overlay-table".to_owned());
+        std::fs::write(package.join("manifest.json"), serde_json::to_string(&manifest).expect("a manifest"))
+            .expect("the manifest");
+        root
+    }
+
+    #[test]
+    fn a_rule_authored_in_the_registries_tab_is_saved_and_read_back() {
+        // O44's Done: a rule is created in the window with its axes and its result, saved, reloaded.
+        let root = folder("catalogue-rule-save");
+        let before = FolderSource::at(&root).revision().expect("a stamp");
+        let mut editor = CatalogueEditor::open(&root);
+        assert!(!editor.read_only(), "a connected package is writable");
+        editor.new_rule(Lang::En);
+        let draft = editor.rule.as_mut().expect("a new fastener rule");
+        assert_eq!(draft.axes.len(), 1, "a fastener family keys on the thickness");
+        assert_eq!(draft.fields.len(), 4, "and answers its three results and the length");
+        draft.id = "shop-side".to_owned();
+        draft.label = "Shop row".to_owned();
+        let saved = editor.save_rule(Lang::En).expect("the save");
+        assert_eq!(saved, Message::CatalogueRuleSaved.text(Lang::En));
+        assert_eq!(editor.status(), Some(saved.as_str()), "the sentence is the status line");
+
+        let catalogue = editor.catalogue().expect("read back");
+        let table = catalogue.rule("shop-side").expect("the rule the window wrote");
+        assert_eq!(table.label(), "Shop row");
+        assert_eq!(table.rule().as_str(), "side-panel-pattern");
+        assert_eq!(table.cells().len(), 1, "one thickness, one answer");
+        assert_eq!(editor.open_rule(), Some("shop-side"), "the editor keeps the table it saved");
+        assert!(editor.rule.as_ref().is_some_and(|draft| !draft.is_new), "and it is no longer new");
+        assert_ne!(FolderSource::at(&root).revision().expect("a stamp"), before, "the revision moved");
+        let manifest = FolderSource::at(&root).manifest("starter").expect("the manifest");
+        assert_eq!(manifest.rules, vec!["shop-side".to_owned()], "the package names the table");
+    }
+
+    #[test]
+    fn a_wider_axis_answers_a_row_per_position_before_it_is_saved() {
+        let root = folder("catalogue-rule-grid");
+        let mut editor = CatalogueEditor::open(&root);
+        editor.new_rule(Lang::En);
+        let draft = editor.rule.as_mut().expect("a new rule");
+        draft.id = "shop-side".to_owned();
+        draft.axes.first_mut().expect("the thickness axis").max = 20.0;
+        let saved = editor.save_rule(Lang::En).expect("the save");
+        assert_eq!(saved, Message::CatalogueRuleSaved.text(Lang::En));
+        let table = editor.catalogue().and_then(|catalogue| catalogue.rule("shop-side")).expect("the table");
+        assert_eq!(table.cells().len(), 3, "16, 18 and 20 mm are three answers, drawn from the axis");
+        // The cell the draft started on keeps the starter's numbers; the two rows the wider axis
+        // added are the person's to fill, and the table is complete without inventing numbers.
+        let engagement = table.fields().iter().find(|field| field.key().as_str() == "engagement").expect("the field");
+        let values: Vec<Option<&catalog::RuleValue>> =
+            table.cells().iter().map(|cell| cell.value(engagement.key())).collect();
+        assert_eq!(
+            values.first().and_then(|value| *value),
+            Some(&catalog::RuleValue::Length(Length::from_micrometres(12_000))),
+            "the row the draft was created on keeps its number"
+        );
+        assert!(values.iter().all(Option::is_some), "every answer carries the required field");
+    }
+
+    #[test]
+    fn a_table_the_reader_refuses_is_a_sentence_and_leaves_the_folder_alone() {
+        let root = folder("catalogue-rule-refused");
+        let before = FolderSource::at(&root).revision().expect("a stamp");
+        let mut editor = CatalogueEditor::open(&root);
+        editor.new_rule(Lang::En);
+        editor.rule.as_mut().expect("a new rule").fields.clear();
+        let refusal = editor.save_rule(Lang::En).expect_err("a table with no result is refused");
+        assert!(refusal.contains("no result"), "{refusal}");
+        assert_eq!(editor.status(), Some(refusal.as_str()));
+        assert_eq!(FolderSource::at(&root).revision().expect("a stamp"), before, "nothing was written");
+        assert!(!root.join("packages").join("starter").join("rules").exists(), "and no folder was made");
+    }
+
+    #[test]
+    fn a_range_table_is_listed_but_the_window_says_it_does_not_edit_it() {
+        // A supplier's hardware table is answered in bands; the window draws a grid of points, so it
+        // reads the table and refuses the edit with a sentence rather than rewriting its spans.
+        let root = range_folder("catalogue-rule-range");
+        let mut editor = CatalogueEditor::open(&root);
+        assert!(editor.catalogue().is_some_and(|catalogue| catalogue.rule("overlay-table").is_some()), "it loads");
+        editor.select_rule("overlay-table", Lang::En);
+        assert!(editor.rule.is_none(), "the window opens no draft over spans");
+        assert_eq!(editor.status(), Some(Message::CatalogueRuleNotEditable.text(Lang::En)));
+    }
+
+    #[test]
+    fn the_registries_tab_lists_a_rule_with_its_axes_and_its_result() {
+        let root = folder("catalogue-rule-listed");
+        let mut editor = CatalogueEditor::open(&root);
+        editor.new_rule(Lang::En);
+        let draft = editor.rule.as_mut().expect("a new rule");
+        draft.id = "shop-side".to_owned();
+        draft.label = "Shop row".to_owned();
+        editor.save_rule(Lang::En).expect("the save");
+
+        let context = egui::Context::default();
+        crate::set_language(&context, Lang::En);
+        let _ = frame(&context, &mut editor, Vec::new());
+        let drawn = frame(&context, &mut editor, Vec::new());
+        click(&context, &mut editor, &drawn, "Registries");
+        let directory = frame(&context, &mut editor, Vec::new());
+        let listed = words(&directory);
+        assert!(listed.iter().any(|text| text.contains("Shop row")), "the row: {listed:?}");
+        assert!(listed.iter().any(|text| text.contains("thickness")), "its axes: {listed:?}");
+        assert!(listed.iter().any(|text| text.contains("min-wall")), "its result fields: {listed:?}");
+
+        // The row opens the table, whose axes and fields the editor draws as its own headings.
+        editor.select_rule("shop-side", Lang::En);
+        let opened = frame(&context, &mut editor, Vec::new());
+        let drawn_words = words(&opened);
+        for word in ["thickness", "length", "pattern", "min-wall", "engagement", "Shop row"] {
+            assert!(drawn_words.iter().any(|text| text == word), "the editor draws `{word}`: {drawn_words:?}");
+        }
+    }
+
+    #[test]
+    fn the_starter_package_is_read_only_and_the_window_says_so() {
+        // Nomenclature §13: a folder that lists no package is the starter package; ADR 0148 makes the
+        // bundled default read-only, so the first-run window lists its rule and writes nothing.
+        let root = testkit::scratch_dir("catalogue-starter-read-only");
+        let mut editor = CatalogueEditor::open(&root);
+        assert!(editor.read_only(), "the bundled package is read-only");
+        assert_eq!(editor.catalogue().map(|catalogue| catalogue.rules().len()), Some(1), "it lists its own rule");
+        editor.new_rule(Lang::En);
+        assert_eq!(editor.status(), Some(Message::CatalogueStarterReadOnly.text(Lang::En)));
+        assert!(editor.rule.is_none(), "no draft is opened to be lost");
+        assert!(!root.join("lock").exists(), "the window never takes the lock of a package it cannot write");
+        editor.new_item(Lang::En);
+        assert_eq!(editor.status(), Some(Message::CatalogueStarterReadOnly.text(Lang::En)));
+    }
+
+    #[test]
+    fn a_rule_answered_in_bands_is_authored_and_read_back() {
+        // A continuous range is authored as bands: one cell per band, and the last band ends on the
+        // range's own end, which is the half-open span a `Range` axis tiles with.
+        let root = folder("catalogue-rule-bands");
+        let mut editor = CatalogueEditor::open(&root);
+        editor.new_rule(Lang::En);
+        {
+            let draft = editor.rule.as_mut().expect("a new rule");
+            draft.id = "overlay-bands".to_owned();
+            draft.rule = "overlay".to_owned();
+            draft.family = RuleFamily::Hardware;
+            draft.fields = vec![FieldDraft::new("length", FieldType::Length, true)];
+            let axis = draft.axes.first_mut().expect("an axis");
+            axis.key = "overlay".to_owned();
+            axis.ty = AxisType::Length;
+            axis.domain = Domain::Range;
+            axis.min = 0.0;
+            axis.max = 24.0;
+            axis.step = 6.0;
+            draft.cells = vec![CellDraft::default(); 4];
+            for cell in &mut draft.cells {
+                cell.values = vec![RuleValueDraft::Length(2.0)];
+            }
+        }
+        editor.save_rule(Lang::En).expect("the save");
+        let table = editor.catalogue().and_then(|catalogue| catalogue.rule("overlay-bands")).expect("the table");
+        assert_eq!(table.cells().len(), 4, "0-6, 6-12, 12-18 and 18-24 mm");
+        let last = table.cells().last().and_then(|cell| cell.keys().first().cloned());
+        assert_eq!(
+            last,
+            Some(AxisKey::span(
+                AxisValue::Length(Length::from_micrometres(18_000)),
+                AxisValue::Length(Length::from_micrometres(24_000))
+            )),
+            "the last band ends on the range's own end"
+        );
+    }
+
+    #[test]
+    fn a_new_rule_cannot_take_the_id_of_a_table_the_directory_holds() {
+        let root = folder("catalogue-rule-duplicate");
+        let mut editor = CatalogueEditor::open(&root);
+        editor.new_rule(Lang::En);
+        editor.rule.as_mut().expect("a new rule").id = "shop-side".to_owned();
+        editor.save_rule(Lang::En).expect("the first save");
+        editor.new_rule(Lang::En);
+        editor.rule.as_mut().expect("a second rule").id = "shop-side".to_owned();
+        let refusal = editor.save_rule(Lang::En).expect_err("the id is taken");
+        assert_eq!(refusal, Message::CatalogueRuleExists.with(Lang::En, ["shop-side"]));
+        assert_eq!(
+            editor.catalogue().and_then(|catalogue| catalogue.rule("shop-side")).map(|t| t.label()),
+            Some("Shop pattern")
+        );
+    }
+
+    #[test]
+    fn the_shared_save_button_saves_the_tab_the_person_is_looking_at() {
+        // One Save key: it writes the record the Library tab edits and the rule the Registries tab
+        // edits, because the tab is a place and the person's press means what is on the screen.
+        let root = folder("catalogue-save-tab");
+        let mut editor = CatalogueEditor::open(&root);
+        editor.new_rule(Lang::En);
+        editor.rule.as_mut().expect("a new rule").id = "shop-side".to_owned();
+        editor.tab = Tab::Registries;
+        editor.save_active(Lang::En).expect("the registries tab saves its rule");
+        assert!(editor.catalogue().is_some_and(|catalogue| catalogue.rule("shop-side").is_some()));
+        editor.tab = Tab::Library;
+        assert!(editor.save_active(Lang::En).is_err(), "the library tab has no record open to write");
     }
 }
