@@ -696,6 +696,29 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Done
 
+- `[x]` **X154** an import no longer dies on an operation a class refuses, and the bar counts what it dropped
+  Why: The owner's report, 2026-12-13: importing 81_1.k3 stops with «panel.machining.add is not
+   allowed for this object: the class admits no cutouts» and the objects the import had already
+   made disappear from the scene. Observed: the hole loop in Document::create_panel dispatches
+   panel.machining.add without asking the command first, while bands and machining go through
+   dispatch_imported, which asks. A refusal ends the import's one planned edit (K18), so a
+   kitchen that was already drawn is taken back out. Measured on the file: three boards state
+   one through hole each — «Цоколь» 342 x 410 mm at (931, 89) and two «Полотно фасада» 596 x
+   177 mm — and their classes, 101100 horizontal panel and 101200 back panel, admit Contour and
+   EdgeBand and no Cutout.
+  Shape: Route every operation of the import through the one guarded door: the hole loop and
+   the K11 band loop ask the command's own enabled before the write, the board keeps its whole
+   surface, the file still lands, and a count of what the document refused joins the reader's
+   own count in the bar's not-carried sentence. The class table itself is not touched: whether
+   a back panel or a shelf admits a cutout is the owner's domain question and goes to
+   plan/questions.md.
+  Done: The hole loop and the band loop ask the command first, a board of a class that admits
+   no cutout lands whole with the import finishing, and the bar's sentence counts the operation
+   it did not carry; a regression test builds a planned back-panel board with one hole and
+   proves the panel lands, keeps no machining and the dropped count is 1; 81_1.k3 imports its 7
+   931 nodes with three operations dropped; cargo xtask ci is green.
+  `files: app/src/document.rs,crates/engine/src/panel_cmds/machining.rs,plan/questions.md` — `51ceb8a`
+
 - `[x]` **U133** every armed tool says in the status bar what to do next, and what the keys do
   Why: The owner's request, 2026-12-08: «Не хватает подсказок, что надо делать, когда ты выбрал
    какой-то инструмент.» A tool is armed and the interface says nothing about the next step:
