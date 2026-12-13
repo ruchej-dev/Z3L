@@ -384,27 +384,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    carries article or price is refused at load, and a record without axes answers the same
    queries with the empty key
   `files: crates/catalog/src/overlay.rs, crates/catalog/src/wire.rs, crates/catalog/src/property.rs, crates/catalog/src/view.rs, crates/catalog/src/starter.rs, crates/catalog/src/catalogue.rs, crates/catalog/src/import.rs, crates/catalog/src/select.rs, docs/domain/nomenclature.md`
-- `[ ]` **U133** every armed tool says in the status bar what to do next, and what the keys do
-  Why: The owner's request, 2026-12-08: «Не хватает подсказок, что надо делать, когда ты выбрал
-   какой-то инструмент.» A tool is armed and the interface says nothing about the next step:
-   the drill wants a mouth and then an axis, the ruler wants two places, a polyline wants a
-   point or a close, and a maker learns each from a manual or from a mistake. K3 names the step
-   in the command line of its own window; ours has a status bar that carries the selection and
-   the snap but never the armed tool's next move.
-  Shape: One sentence per step, owned by the tool's own draft: the armed tool answers «what
-   now» and the shell prints it in the status bar's hint slot, with the keys it accepts (Shift
-   for an axis, Alt to take the pointer as it is, Enter to commit, Esc to drop) and the refusal
-   of the last click when there is one. The sentence changes with the draft's state — a mouth
-   placed asks for a direction, a finished draft asks for the commit — so the hint is read from
-   the tool, never a second state machine beside it. A tool that shows a card keeps its numbers
-   on the card and its words in the bar: the hint never covers the model and never repeats a
-   label the card already prints.
-  Done: A frame test arms each tool of the ribbon that has steps, runs the clicks it needs and
-   asserts the bar's sentence after each one, in the language of the interface; a tool with a
-   refusal prints the refusal where the step was, and Escape restores the idle sentence. The
-   hint of every armed tool is a Message, so a missing one fails the gate rather than printing
-   an empty bar.
-  `files: app/src/status_bar.rs,crates/ui/src/drilling.rs,crates/text/src/messages.rs`
 - `[ ]` **O41** the catalogue card attaches a record's model: choose the file, copy it into the package and write its path and hash
   Why: The owner's request, 2026-12-09: «редактировать: выбрать файл модели в карточке и
    записать path + посчитать hash. Каталог же руками будет наполняться.» The record's part is
@@ -654,8 +633,46 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    record with no article and a document with no matching record are each reported by name; the
    import is one undo entry; `cargo xtask ci` is green.
   `files: crates/catalog/src/import.rs,crates/catalog/src/catalogue.rs,crates/catalog/src/overlay.rs,crates/catalog/src/write.rs,docs/research/fr3d`
+- `[ ]` **U160** a tool whose steps are its card says in the bar what the card asks for and what it refused
+  Why: U133 gave every tool of the viewport one sentence per step, read from its own draft. The
+   tools whose steps are their card are still silent: a boolean armed on a body says nothing in
+   the bar while it waits for its second operand, and a pick it refuses lands nowhere a glance
+   reads.
+  Shape: The shape U133 landed, over the tools whose steps are rows instead of clicks: the arm
+   answers its own sentence and the bar prints it beside the card, and the refusal of the last
+   pick is the arm's own Message. The boolean arm is the first — bodies and rings, the two
+   operand kinds the same gesture shares — and the joint's card the second, whose own rows
+   already name what they edit.
+  Done: A frame test arms the boolean on a body, picks a second operand and asserts the bar's
+   sentence in the language of the interface, then cancels it and asserts the idle sentence; a
+   refused pick prints its reason where the step was; and the hint of each such arm is a
+   Message, so a missing one fails the gate rather than printing an empty bar. cargo xtask ci
+   is green.
+  `files: crates/ui/src/editor/boolean.rs,app/src/status_bar.rs,crates/text/src/messages.rs`
 
 ## Done
+
+- `[x]` **U133** every armed tool says in the status bar what to do next, and what the keys do
+  Why: The owner's request, 2026-12-08: «Не хватает подсказок, что надо делать, когда ты выбрал
+   какой-то инструмент.» A tool is armed and the interface says nothing about the next step:
+   the drill wants a mouth and then an axis, the ruler wants two places, a polyline wants a
+   point or a close, and a maker learns each from a manual or from a mistake. K3 names the step
+   in the command line of its own window; ours has a status bar that carries the selection and
+   the snap but never the armed tool's next move.
+  Shape: One sentence per step, owned by the tool's own draft: the armed tool answers «what
+   now» and the shell prints it in the status bar's hint slot, with the keys it accepts (Shift
+   for an axis, Alt to take the pointer as it is, Enter to commit, Esc to drop) and the refusal
+   of the last click when there is one. The sentence changes with the draft's state — a mouth
+   placed asks for a direction, a finished draft asks for the commit — so the hint is read from
+   the tool, never a second state machine beside it. A tool that shows a card keeps its numbers
+   on the card and its words in the bar: the hint never covers the model and never repeats a
+   label the card already prints.
+  Done: A frame test arms each tool of the ribbon that has steps, runs the clicks it needs and
+   asserts the bar's sentence after each one, in the language of the interface; a tool with a
+   refusal prints the refusal where the step was, and Escape restores the idle sentence. The
+   hint of every armed tool is a Message, so a missing one fails the gate rather than printing
+   an empty bar.
+  `files: app/src/status_bar.rs,crates/ui/src/drilling.rs,crates/text/src/messages.rs` — `14a0a5c`
 
 - `[x]` **K15** an object whose K3 class we do not carry arrives as the primitive its shape is, or as a counted mesh
   Why: The owner's rule, 2026-12-05, recorded as ADR 0270: «если у нас нет класса
