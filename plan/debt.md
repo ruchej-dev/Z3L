@@ -842,3 +842,10 @@ module size, layer arrows and duplicated knowledge, `[plan]` the plan tool and i
   (`body::fitted`, ADR 0270). Wants a circle swept on Z as a primitive or a constructive body from a
   circle path, and then one arm in the fit; until then a dowel, a rail or a leg the file draws as a
   block arrives as triangles (K15).
+
+- `[import]` A K3 body whose every face is degenerate arrives as an object that draws nothing: the
+  reader's `build` keeps a one-triangle body (`81_1.k3` has two, which the element list names as no
+  part), `object_mesh` drops the zero-area face on purpose, and since X155 the frame carries no
+  drawable for it — so the node stands in the tree with no surface and no shadow and the log says
+  nothing. What lands it: `body::build` drops a zero-area triangle where it makes one, and a body left
+  with no triangle is counted in `Skipped` and named in the log instead of becoming an object.

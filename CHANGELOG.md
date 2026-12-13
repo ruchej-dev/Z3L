@@ -463,6 +463,11 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Fixed
 
+- A scene that holds a body with no surface — a part whose every face has zero area, which a project
+  imported from K3 can carry — no longer leaves the viewport on the last picture it drew, with a
+  shadow under nothing: such a body draws nothing and casts nothing, and the rest of the scene is
+  drawn as it is (X155).
+
 - Importing a K3-Mebelshchik project no longer ends on an operation a board's class refuses: a hole
   that a shelf or a back panel may not carry leaves the board whole, the rest of the file still lands,
   and the bar's *not carried* number counts what the import dropped instead of taking the whole scene
