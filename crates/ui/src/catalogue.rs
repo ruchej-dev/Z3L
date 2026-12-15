@@ -944,6 +944,7 @@ impl CatalogueEditor {
     /// records no branch holds under *Unfiled*.
     fn folder_tree(&mut self, ui: &mut Ui, lang: Lang, catalogue: &Catalogue, answer: Option<&Answer>) {
         let every = answer.map_or(0, Answer::len);
+        let mut drop_on: Option<(ItemId, Option<FolderCode>)> = None;
         ui.horizontal(|ui| {
             if ui.selectable_label(self.folder == FolderFilter::Any, Message::CatalogueAllFolders.text(lang)).clicked()
             {
@@ -977,8 +978,12 @@ impl CatalogueEditor {
                         }
                     }
                 }
-                if ui.selectable_label(self.folder == FolderFilter::Filed(code), folder.label()).clicked() {
+                let response = ui.selectable_label(self.folder == FolderFilter::Filed(code), folder.label());
+                if response.clicked() {
                     self.folder = FolderFilter::Filed(code);
+                }
+                if let Some(id) = response.dnd_release_payload::<ItemId>() {
+                    drop_on = Some((*id, Some(code)));
                 }
                 ui.small(count.to_string());
             });
@@ -990,12 +995,148 @@ impl CatalogueEditor {
         }
         let unfiled = answer.map_or(0, Answer::unfiled);
         ui.horizontal(|ui| {
-            if ui.selectable_label(self.folder == FolderFilter::Unfiled, Message::CatalogueUnfiled.text(lang)).clicked()
-            {
+            let response =
+                ui.selectable_label(self.folder == FolderFilter::Unfiled, Message::CatalogueUnfiled.text(lang));
+            if response.clicked() {
                 self.folder = FolderFilter::Unfiled;
+            }
+            if let Some(id) = response.dnd_release_payload::<ItemId>() {
+                drop_on = Some((*id, None));
             }
             ui.small(unfiled.to_string());
         });
+        if let Some((id, folder)) = drop_on {
+            let _ = self.file_record(id, folder, lang);
+        }
+        if let FolderFilter::Filed(code) = self.folder
+            && let Some(folder) = catalogue.folders().get(code)
+        {
+            ui.separator();
+            ui.small(folder.label());
+            if self.read_only {
+                ui.small(Message::CatalogueStarterReadOnly.text(lang));
+            } else {
+                ui.horizontal_wrapped(|ui| {
+                    if ui.button(Message::CatalogueNewSubfolder.text(lang)).clicked() {
+                        self.open_new_subfolder(code);
+                    }
+                    if ui.button(Message::CatalogueEditFolder.text(lang)).clicked() {
+                        self.open_registry_row(RegistryRow::Folder(code.get()));
+                    }
+                    if ui.button(Message::CatalogueDeleteFolder.text(lang)).clicked() {
+                        let _ = self.delete_folder(code, lang);
+                    }
+                });
+            }
+        }
+    }
+
+    /// Files one record into `folder` (or unfiled) as one write and one revision.
+    pub fn file_record(&mut self, id: ItemId, folder: Option<FolderCode>, lang: Lang) -> Result<(), String> {
+        if self.read_only {
+            let sentence = self.refuse_read_only(lang);
+            return Err(sentence);
+        }
+        let Some(catalogue) = self.catalogue.clone() else {
+            return Err(Message::CatalogueEmpty.text(lang).to_owned());
+        };
+        let Some(item) = catalogue.item(id).cloned() else {
+            return Err(format!("no record `{id}`"));
+        };
+        let Some(package) = self.packages.iter().find(|package| package.id == id.package()).cloned() else {
+            return Err(format!("no connected package carries the id prefix {}", id.package()));
+        };
+        if package.read_only {
+            let sentence = Message::CataloguePackageReadOnly.with(lang, [package.folder.clone()]);
+            self.status = Some(sentence.clone());
+            return Err(sentence);
+        }
+        let item = match folder {
+            Some(code) => item.filed_in(code),
+            None => item.unfiled(),
+        };
+        let mut writer = match FolderWriter::open(&self.root) {
+            Ok(writer) => writer,
+            Err(error) => {
+                let sentence = error.to_string();
+                self.status = Some(sentence.clone());
+                return Err(sentence);
+            }
+        };
+        if let Err(error) = writer.save_item(&package.folder, &item) {
+            let sentence = error.to_string();
+            self.status = Some(sentence.clone());
+            return Err(sentence);
+        }
+        writer.close();
+        self.reload();
+        self.select(id);
+        let sentence = Message::CatalogueRecordFiled.text(lang).to_owned();
+        self.status = Some(sentence);
+        Ok(())
+    }
+
+    /// Opens a new subfolder draft under `parent` in the package that declares it.
+    fn open_new_subfolder(&mut self, parent: FolderCode) {
+        let Some(package) = self
+            .packages
+            .iter()
+            .find(|package| package.registry.folders.iter().any(|folder| folder.code == parent.get()))
+            .cloned()
+        else {
+            return;
+        };
+        let next = package.registry.folders.iter().map(|folder| folder.code).max().unwrap_or(0).saturating_add(1);
+        let fields = RegistryFields::Folder {
+            code: next.to_string(),
+            slug: String::new(),
+            label: String::new(),
+            parent: parent.get().to_string(),
+        };
+        self.registry_edit = Some(RegistryEdit { package: package.folder, row: None, fields });
+        self.rule = None;
+        self.status = None;
+    }
+
+    /// Removes a folder row from its package: the writer refuses a folder that still has a child or a
+    /// record, naming both, and leaves the folder untouched.
+    fn delete_folder(&mut self, code: FolderCode, lang: Lang) -> Result<(), String> {
+        let Some(package) = self
+            .packages
+            .iter()
+            .find(|package| package.registry.folders.iter().any(|folder| folder.code == code.get()))
+            .cloned()
+        else {
+            return Err(format!("no package declares folder {}", code.get()));
+        };
+        if package.read_only {
+            let sentence = Message::CataloguePackageReadOnly.with(lang, [package.folder.clone()]);
+            self.status = Some(sentence.clone());
+            return Err(sentence);
+        }
+        let mut registry = package.registry.clone();
+        registry.folders.retain(|folder| folder.code != code.get());
+        let mut writer = match FolderWriter::open(&self.root) {
+            Ok(writer) => writer,
+            Err(error) => {
+                let sentence = error.to_string();
+                self.status = Some(sentence.clone());
+                return Err(sentence);
+            }
+        };
+        if let Err(error) = writer.save_registry(&package.folder, &registry) {
+            let sentence = error.to_string();
+            self.status = Some(sentence.clone());
+            return Err(sentence);
+        }
+        writer.close();
+        self.reload();
+        if self.folder == FolderFilter::Filed(code) {
+            self.folder = FolderFilter::Any;
+        }
+        let sentence = Message::CatalogueFolderDeleted.text(lang).to_owned();
+        self.status = Some(sentence);
+        Ok(())
     }
 
     /// The kinds the packages declare, each with the count it holds.
@@ -1049,7 +1190,7 @@ impl CatalogueEditor {
         TableBuilder::new(ui)
             .id_salt("catalogue-table")
             .striped(true)
-            .sense(egui::Sense::click())
+            .sense(egui::Sense::click_and_drag())
             .column(TableColumn::remainder().at_least(120.0).clip(true))
             .column(TableColumn::initial(110.0).at_least(60.0).clip(true))
             .column(TableColumn::initial(80.0).at_least(50.0).clip(true))
@@ -1080,10 +1221,16 @@ impl CatalogueEditor {
                     row.set_selected(selected);
                     for column in HEADERS {
                         row.col(|ui| {
-                            ui.add(egui::Label::new(cell(&catalogue, item, column, lang)).truncate());
+                            let cell_response = ui.add(
+                                egui::Label::new(cell(&catalogue, item, column, lang))
+                                    .truncate()
+                                    .sense(egui::Sense::click_and_drag()),
+                            );
+                            cell_response.dnd_set_drag_payload(id);
                         });
                     }
-                    if row.response().clicked() {
+                    let response = row.response();
+                    if response.clicked() {
                         opened = Some((id, index));
                     }
                 });
@@ -1425,7 +1572,7 @@ impl CatalogueEditor {
             let label =
                 egui::Label::new(if open { egui::RichText::new(text).strong() } else { egui::RichText::new(text) })
                     .truncate()
-                    .sense(egui::Sense::click());
+                    .sense(egui::Sense::click_and_drag());
             if ui.add(label).clicked() {
                 self.open_registry_row(RegistryRow::Kind(kind.code().get()));
             }
@@ -1449,7 +1596,7 @@ impl CatalogueEditor {
             let label =
                 egui::Label::new(if open { egui::RichText::new(text).strong() } else { egui::RichText::new(text) })
                     .truncate()
-                    .sense(egui::Sense::click());
+                    .sense(egui::Sense::click_and_drag());
             if ui.add(label).clicked() {
                 self.open_registry_row(RegistryRow::Set(set.code().get()));
             }
@@ -1470,7 +1617,7 @@ impl CatalogueEditor {
             let label =
                 egui::Label::new(if open { egui::RichText::new(text).strong() } else { egui::RichText::new(text) })
                     .truncate()
-                    .sense(egui::Sense::click());
+                    .sense(egui::Sense::click_and_drag());
             if ui.add(label).clicked() {
                 self.open_registry_row(RegistryRow::Property(row.code().get()));
             }
@@ -1488,7 +1635,7 @@ impl CatalogueEditor {
             let label =
                 egui::Label::new(if open { egui::RichText::new(text).strong() } else { egui::RichText::new(text) })
                     .truncate()
-                    .sense(egui::Sense::click());
+                    .sense(egui::Sense::click_and_drag());
             if ui.add(label).clicked() {
                 self.open_registry_row(RegistryRow::Unit(unit.code().get()));
             }
@@ -1508,7 +1655,7 @@ impl CatalogueEditor {
             let label =
                 egui::Label::new(if open { egui::RichText::new(text).strong() } else { egui::RichText::new(text) })
                     .truncate()
-                    .sense(egui::Sense::click());
+                    .sense(egui::Sense::click_and_drag());
             if ui.add(label).clicked() {
                 self.open_registry_row(RegistryRow::Folder(folder.code().get()));
             }
@@ -1524,7 +1671,7 @@ impl CatalogueEditor {
             let label =
                 egui::Label::new(if open { egui::RichText::new(text).strong() } else { egui::RichText::new(text) })
                     .truncate()
-                    .sense(egui::Sense::click());
+                    .sense(egui::Sense::click_and_drag());
             if ui.add(label).clicked() {
                 self.select_rule(table.id().as_str(), lang);
             }
@@ -4905,5 +5052,106 @@ mod tests {
         let folder = catalogue.folders().by_slug("edge").expect("the folder read back");
         assert_eq!(folder.code().get(), 7);
         assert_eq!(folder.label(), "Edge");
+    }
+
+    #[test]
+    fn a_record_is_filed_by_dragging_it_onto_a_folder() {
+        let root = folder("catalogue-drag");
+        let mut editor = CatalogueEditor::open(&root);
+        let package = editor.packages[0].clone();
+        let mut registry = package.registry.clone();
+        registry.folders.push(catalog::FolderWire {
+            code: 1,
+            slug: "sheets".to_owned(),
+            label: "Sheets".to_owned(),
+            parent: None,
+        });
+        editor.save_registry_from_wire("starter", &registry, Lang::En).expect("the folder lands");
+        editor.new_item(Lang::En);
+        let draft = editor.draft.as_mut().expect("a new record");
+        draft.name = "Oak shelf".to_owned();
+        draft.slug = "oak-shelf".to_owned();
+        draft.values.insert(PropertyCode::new(1).expect("a code"), ValueDraft::Number(18.0));
+        draft.values.insert(PropertyCode::new(2).expect("a code"), ValueDraft::Text("oak".to_owned()));
+        let id = editor.save(Lang::En).expect("the record lands unfiled");
+        assert_eq!(editor.catalogue().and_then(|c| c.item(id)).and_then(NomenclatureItem::folder), None);
+
+        let context = egui::Context::default();
+        crate::set_language(&context, Lang::En);
+        let first = frame(&context, &mut editor, Vec::new());
+        let _ = frame(&context, &mut editor, Vec::new());
+        let from = first
+            .iter()
+            .find(|(text, _)| text == "Oak shelf")
+            .map(|(_, rect)| rect.center())
+            .expect("the table draws the record");
+        let to = first
+            .iter()
+            .find(|(text, _)| text == "Sheets")
+            .map(|(_, rect)| rect.center())
+            .expect("the navigator draws the folder");
+        let pointer = |pos, pressed| {
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::default(),
+                },
+            ]
+        };
+        let _ = frame(&context, &mut editor, pointer(from, true));
+        let _ = frame(&context, &mut editor, vec![egui::Event::PointerMoved(to)]);
+        let _ = frame(&context, &mut editor, vec![egui::Event::PointerMoved(to)]);
+        let _ = frame(&context, &mut editor, pointer(to, false));
+        assert_eq!(
+            editor.catalogue().and_then(|c| c.item(id)).and_then(NomenclatureItem::folder),
+            Some(FolderCode::new(1).expect("a code")),
+            "the drop filed the record: {:?}",
+            editor.status()
+        );
+    }
+
+    #[test]
+    fn a_new_subfolder_is_drawn_at_once_and_a_delete_with_a_child_is_refused() {
+        let root = folder("catalogue-subfolder");
+        let mut editor = CatalogueEditor::open(&root);
+        let package = editor.packages[0].clone();
+        let mut registry = package.registry.clone();
+        registry.folders.push(catalog::FolderWire {
+            code: 1,
+            slug: "materials".to_owned(),
+            label: "Materials".to_owned(),
+            parent: None,
+        });
+        editor.save_registry_from_wire("starter", &registry, Lang::En).expect("the folder lands");
+        editor.folder = FolderFilter::Filed(FolderCode::new(1).expect("a code"));
+        editor.open_new_subfolder(FolderCode::new(1).expect("a code"));
+        let mut edit = editor.registry_edit.clone().expect("a subfolder draft");
+        if let RegistryFields::Folder { slug, label, .. } = &mut edit.fields {
+            *slug = "sheets".to_owned();
+            *label = "Sheets".to_owned();
+        }
+        editor.registry_edit = Some(edit);
+        editor.save_registry_edit(Lang::En).expect("the subfolder saves");
+        let context = egui::Context::default();
+        crate::set_language(&context, Lang::En);
+        let drawn = frame(&context, &mut editor, Vec::new());
+        assert!(words(&drawn).iter().any(|text| text == "Materials"), "the parent is still drawn");
+        // Expand the parent so the child row is drawn: open it through the frame button is fragile,
+        // so the window state holds the branch open the way a press would.
+        editor.open.insert(FolderCode::new(1).expect("a code"));
+        let drawn = frame(&context, &mut editor, Vec::new());
+        assert!(
+            words(&drawn).iter().any(|text| text == "Sheets"),
+            "the new subfolder is drawn at once: {:?}",
+            words(&drawn)
+        );
+
+        // Deleting the parent while it still has the child is refused and names it in the status line.
+        let refusal = editor.delete_folder(FolderCode::new(1).expect("a code"), Lang::En).expect_err("the child stays");
+        assert!(refusal.contains("folder") && refusal.contains("2"), "{refusal}");
+        assert!(editor.status().is_some_and(|text| text.contains("folder")), "{:?}", editor.status());
     }
 }

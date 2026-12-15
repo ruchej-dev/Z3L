@@ -1428,4 +1428,41 @@ mod tests {
         let sentence = refusal.to_string();
         assert!(sentence.contains("erp-prices") && sentence.contains("erp-again"), "{sentence}");
     }
+
+    #[test]
+    fn deleting_a_folder_with_a_child_or_a_record_is_refused_naming_it() {
+        let temp = TempDir::new("folder-delete");
+        let package = package_folder(temp.path());
+        let mut writer = FolderWriter::open(temp.path()).expect("the lock");
+        let mut registry: RegistryWire = read_json(&package.join(REGISTRY_FILE)).expect("the registry");
+        registry.folders = vec![
+            crate::wire::FolderWire {
+                code: 1,
+                slug: "materials".to_owned(),
+                label: "Materials".to_owned(),
+                parent: None,
+            },
+            crate::wire::FolderWire { code: 2, slug: "sheets".to_owned(), label: "Sheets".to_owned(), parent: Some(1) },
+            crate::wire::FolderWire { code: 3, slug: "edges".to_owned(), label: "Edges".to_owned(), parent: None },
+        ];
+        writer.save_registry("starter", &registry).expect("three folders land");
+        let item = an_item(1, "Oak shelf", 18_000).filed_in(crate::folder::FolderCode::new(3).expect("a code"));
+        writer.save_item("starter", &item).expect("the filed record lands");
+
+        // A folder that still holds a child is refused and the child is named.
+        let mut with_child = registry.clone();
+        with_child.folders.retain(|folder| folder.code != 1);
+        let refusal = writer.save_registry("starter", &with_child).expect_err("the child stays");
+        let sentence = refusal.to_string();
+        assert!(sentence.contains("folder `2`") || sentence.contains("2"), "{sentence}");
+        assert_eq!(writer.snapshot().expect("read back").folders().len(), 3, "the folder stays whole");
+
+        // A folder a record is filed in is refused and the record is named.
+        let mut with_record = registry.clone();
+        with_record.folders.retain(|folder| folder.code != 3);
+        let refusal = writer.save_registry("starter", &with_record).expect_err("the record stays");
+        let sentence = refusal.to_string();
+        assert!(sentence.contains("1-1") && sentence.contains("edges"), "{sentence}");
+        assert_eq!(writer.snapshot().expect("read back").folders().len(), 3, "the folder stays whole");
+    }
 }

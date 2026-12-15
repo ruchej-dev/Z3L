@@ -194,6 +194,12 @@ impl NomenclatureItem {
         self
     }
 
+    /// The same record with no folder: an unfiled record is listed, not hidden.
+    pub const fn unfiled(mut self) -> Self {
+        self.folder = None;
+        self
+    }
+
     /// The unit the record's stock count is read in, when it names one.
     pub const fn unit(&self) -> Option<crate::unit::UnitCode> {
         self.unit

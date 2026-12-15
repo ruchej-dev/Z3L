@@ -1500,6 +1500,11 @@ messages! {
     CatalogueWhereToBuy = ["Where to buy", "Где купить"],
     CatalogueStockOnHand = ["On hand", "На складе"],
     CatalogueQuotes = ["Quotes", "Цены поставщиков"],
+    CatalogueNewSubfolder = ["New subfolder", "Новая подпапка"],
+    CatalogueEditFolder = ["Rename or move", "Переименовать или переместить"],
+    CatalogueDeleteFolder = ["Delete folder", "Удалить папку"],
+    CatalogueFolderDeleted = ["Folder deleted, and the revision moved", "Папка удалена, ревизия сменилась"],
+    CatalogueRecordFiled = ["Record filed, and the revision moved", "Запись перемещена, ревизия сменилась"],
 
     // ── The words a package brings ────────────────────────────────────────
     // The starter rows are shipped with this build, so their words are ours; any other slug keeps
