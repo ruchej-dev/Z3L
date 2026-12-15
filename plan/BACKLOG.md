@@ -48,30 +48,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
 
-- `[~]` **K29** a node is named the way the file named it, from the tables the file carries
-  Why: The owner's report, 2026-12-13, on 81_1.k3: «Почему в сцене есть Part ... без названий
-   взятых из данных к3? По-любому в исходнике есть атрибуты какие-то». Measured on that file:
-   the import names 12 of 2 382 bodies and 88 of 127 panels, because the only naming rule is a
-   size match against ElemName's 2 230 entries, each consumed once. The file carries the
-   binding: ElemName (2 230) with DetailPos/CommonPos, UnitName (22: «Варочная поверхность
-   bo_210rc…», «Стул кухонный») with UnitPos (2 934) and ParentPos (1 549), beside
-   TopParentPos, LevelPos, UnitCode and Article. The prototype table is not one of them:
-   $ProtoInfo holds the shop's nine layers (Shkaf.ptl) and their id/value pairs, so a
-   prototype's own name is not a field this build can take (plan/notes/K29.md).
-  Shape: Decode the position arrays and bind a name to a node through them: ElemName[i] names
-   the element whose positions are DetailPos/CommonPos at i, UnitName[j] names the unit whose
-   positions are UnitPos/ ParentPos at j, and a node of the stream is found by its own
-   position. The plan's node takes the name that binding gives it and keeps the size match only
-   as the fallback it is today, with the reader still counting what it cannot name. $ProtoInfo
-   is a layer table and is not read for names. The framing of each array and the proof of the
-   alignment go to docs/domain/k3-file.md and plan/notes/K29.md.
-  Done: A node the file names arrives with that name, not Part 12: the units of 81_1.k3 wear
-   their UnitName («Стул кухонный», «Варочная поверхность…»), a panel keeps the part name the
-   element list gives it, and the number the log reports as unnamed falls from 2 370 bodies to
-   the parts the file truly does not name; the fixtures keep their own counts; cargo xtask ci
-   is green.
-  `files: crates/import/src/k3/container.rs,crates/import/src/k3/scene.rs,crates/import/src/k3/element.rs,app/src/document.rs`
-
 ## Bugs
 
 ## Next
@@ -396,6 +372,30 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/import/src/k3/plan.rs,crates/import/src/plan.rs,app/src/document.rs,docs/domain/k3-file.md`
 
 ## Done
+
+- `[x]` **K29** a node is named the way the file named it, from the tables the file carries
+  Why: The owner's report, 2026-12-13, on 81_1.k3: «Почему в сцене есть Part ... без названий
+   взятых из данных к3? По-любому в исходнике есть атрибуты какие-то». Measured on that file:
+   the import names 12 of 2 382 bodies and 88 of 127 panels, because the only naming rule is a
+   size match against ElemName's 2 230 entries, each consumed once. The file carries the
+   binding: ElemName (2 230) with DetailPos/CommonPos, UnitName (22: «Варочная поверхность
+   bo_210rc…», «Стул кухонный») with UnitPos (2 934) and ParentPos (1 549), beside
+   TopParentPos, LevelPos, UnitCode and Article. The prototype table is not one of them:
+   $ProtoInfo holds the shop's nine layers (Shkaf.ptl) and their id/value pairs, so a
+   prototype's own name is not a field this build can take (plan/notes/K29.md).
+  Shape: Decode the position arrays and bind a name to a node through them: ElemName[i] names
+   the element whose positions are DetailPos/CommonPos at i, UnitName[j] names the unit whose
+   positions are UnitPos/ ParentPos at j, and a node of the stream is found by its own
+   position. The plan's node takes the name that binding gives it and keeps the size match only
+   as the fallback it is today, with the reader still counting what it cannot name. $ProtoInfo
+   is a layer table and is not read for names. The framing of each array and the proof of the
+   alignment go to docs/domain/k3-file.md and plan/notes/K29.md.
+  Done: A node the file names arrives with that name, not Part 12: the units of 81_1.k3 wear
+   their UnitName («Стул кухонный», «Варочная поверхность…»), a panel keeps the part name the
+   element list gives it, and the number the log reports as unnamed falls from 2 370 bodies to
+   the parts the file truly does not name; the fixtures keep their own counts; cargo xtask ci
+   is green.
+  `files: crates/import/src/k3/container.rs,crates/import/src/k3/scene.rs,crates/import/src/k3/element.rs,app/src/document.rs` — `fc1859f`
 
 - `[x]` **O42** a shop's hardware set becomes catalogue records joined by their article
   Why: The whole of the entry I7 as it was written, which the owner's ruling of 2026-12-14

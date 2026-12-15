@@ -214,18 +214,3 @@ this file only when a task touches the question.
   never stated, while taking the ring as the outline loses the machining. Default: the cut is counted
   and the panel keeps its ring (I6).
 - A fastener type's **details** — a connector's screw and nut, a rod and a dowel — are prose in `docs/domain/fasteners.md` §1 and not catalogue records, so a joint cannot choose per detail and the order package writes one row per joint where the domain asks for one per part. Does the catalogue gain details (a kind's parts with a series and a shift) before the application carries the choice, or does the joint keep to its type until a workshop needs a variation? K13 filed it as debt (`plan/debt.md`, `[panel]`) with the default of waiting for the catalogue.
-
-- K29, K3 names: the element columns of a database-linked project (`81_1.k3`) carry no key back to a
-  scene node, so a node's name cannot be proved from the file as this build reads it. Measured: 2 933
-  element rows, 2 230 names, 626 boxes; `UnitPos` is a plain `1 … 2933` row counter, so the entry's
-  `UnitName[j]`-at-`UnitPos[j]` pairing is impossible (22 names against 2 933 numbers); and the
-  columns are sparse — `ElemName[i]` pairs with `XUnit[i]` exactly in `214.k3` (7 of 7 blanks, 12 of
-  12 bands) and drops to chance in `1.k3`, `3.k3`, `80_7.k3` and `81_1.k3` (26 of 47), which also
-  means the sizes this build attaches to a name are not that element's in the large files. `Posit` is
-  the only column with `UnitName`'s count (22, ascending), but nothing maps a position to a node: the
-  file numbers 2 933 units with 29 top parents where the tree we read has 47 roots. Options: (a) name
-  only what the block rule proves, guard the index pairing so a mispaired list never names a part, and
-  count the rest; (b) number the tree's units depth-first and take `Posit`/`UnitName`, accepting that
-  a part may be mislabelled; (c) settle it with a controlled experiment — the owner renames one unit
-  in a small K3 project, saves it twice, and the diff names the field a name or a position lives in.
-  The session's default is (c), then (a).
