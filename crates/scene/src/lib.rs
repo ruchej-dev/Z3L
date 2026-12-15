@@ -46,7 +46,9 @@ pub use camera::{
     Camera, CameraError, DEFAULT_FOV_Y, MAX_DISTANCE_MM, MAX_PITCH, MIN_DISTANCE_MM, MIN_PITCH, POLE_TOLERANCE,
     Projection, ProjectionToggle, canonical_up,
 };
-pub use decor::{Decor, DecorError, DecorId, DecorImage, DecorMapping, Faced, MAX_DECOR_SIDE, Turns};
+pub use decor::{
+    Decor, DecorError, DecorId, DecorImage, DecorMapping, DecorProjection, Faced, MAX_DECOR_SIDE, NormalMap, Turns,
+};
 pub use ray::{LINE_PICK_RADIUS_POINTS, Ray, ray_segment, ray_triangle};
 
 /// Gamma-space colour of a selected line chain.
@@ -476,14 +478,41 @@ pub struct Surface {
     pub transmission: f32,
     /// Beer-Lambert extinction inside the material, per millimetre, linear RGB.
     pub absorption: [f32; 3],
+    /// Dielectric specular level, `0..=1`; zero keeps the diffuse board the older frames drew.
+    pub specular: f32,
+    /// Linear RGB emission colour.
+    pub emission: [f32; 3],
+    /// Emission multiplier, `0..=1000`.
+    pub emission_strength: f32,
+    /// Sheen layer weight, `0..=1`.
+    pub sheen: f32,
+    /// Sheen layer roughness, `0..=1`.
+    pub sheen_roughness: f32,
+    /// Sheen layer tint, linear RGB.
+    pub sheen_tint: [f32; 3],
+    /// Bump strength read from the decor's luminance, `0..=1`.
+    pub bump: f32,
     /// The clear layer over the base, or [`Coat::NONE`] for a surface that is its base alone.
     pub coat: Coat,
 }
 
 impl Surface {
     /// Painted or veneered board: diffuse, opaque, dielectric, no finish over it.
-    pub const MATTE: Self =
-        Self { roughness: 1.0, metallic: 0.0, ior: 1.5, transmission: 0.0, absorption: [0.0; 3], coat: Coat::NONE };
+    pub const MATTE: Self = Self {
+        roughness: 1.0,
+        metallic: 0.0,
+        ior: 1.5,
+        transmission: 0.0,
+        absorption: [0.0; 3],
+        specular: 0.0,
+        emission: [0.0; 3],
+        emission_strength: 0.0,
+        sheen: 0.0,
+        sheen_roughness: 0.5,
+        sheen_tint: [1.0; 3],
+        bump: 0.0,
+        coat: Coat::NONE,
+    };
 }
 
 /// The clear dielectric layer over a base: a lacquer, a melamine face, a gloss acrylic front.
@@ -503,6 +532,8 @@ pub struct Coat {
     pub alpha: f32,
     /// The layer's own index of refraction.
     pub ior: f32,
+    /// The layer's linear RGB tint.
+    pub tint: [f32; 3],
 }
 
 impl Coat {
@@ -510,7 +541,7 @@ impl Coat {
     pub const IOR: f32 = 1.5;
 
     /// No layer: the surface is its base alone, which is exactly a picture without a coat.
-    pub const NONE: Self = Self { weight: 0.0, alpha: 1.0, ior: Self::IOR };
+    pub const NONE: Self = Self { weight: 0.0, alpha: 1.0, ior: Self::IOR, tint: [1.0; 3] };
 
     /// A layer covering `weight` of the surface, glossed `gloss` percent, with its own `ior`.
     ///
@@ -523,7 +554,13 @@ impl Coat {
         let gloss = if gloss.is_finite() { gloss.clamp(0.0, 100.0) } else { 0.0 };
         let ior = if ior.is_finite() { ior.max(1.0) } else { Self::IOR };
         let roughness = 1.0 - gloss / 100.0;
-        Self { weight, alpha: roughness * roughness, ior }
+        Self { weight, alpha: roughness * roughness, ior, tint: [1.0; 3] }
+    }
+
+    /// The same layer with its tint in linear RGB.
+    pub fn tinted(mut self, tint: [f32; 3]) -> Self {
+        self.tint = tint.map(|channel| if channel.is_finite() { channel.clamp(0.0, 1.0) } else { 1.0 });
+        self
     }
 }
 
@@ -583,6 +620,8 @@ pub struct Drawable {
     /// value — the viewport samples it in its fragment and the tracer carries it into its own
     /// shader — because a material the two disagree about is two materials.
     pub decor: Option<Decor>,
+    /// The tangent-space normal map sampled at the same decor coordinate, or `None`.
+    pub normal_map: Option<NormalMap>,
     /// Where this drawable puts that picture on itself, or `None` for the record's own numbers.
     ///
     /// The document's mapping, carried beside the picture so the coordinate is computed once by
@@ -631,6 +670,7 @@ impl Drawable {
             color,
             surface: Surface::MATTE,
             decor: None,
+            normal_map: None,
             decor_mapping: None,
             local_bounds,
             faces: FaceShading::Lit,
@@ -654,6 +694,12 @@ impl Drawable {
     /// The same drawable faced with `decor`, which is the board a panel is cut from.
     pub fn with_decor(mut self, decor: Decor) -> Self {
         self.decor = Some(decor);
+        self
+    }
+
+    /// The same drawable with a tangent-space normal map sampled at its decor coordinate.
+    pub fn with_normal_map(mut self, normal_map: NormalMap) -> Self {
+        self.normal_map = Some(normal_map);
         self
     }
 
@@ -683,6 +729,15 @@ impl Drawable {
     pub fn uv(&self, local: DVec2) -> [f32; 2] {
         match self.faced() {
             Some(faced) => faced.uv(local),
+            None => [0.0, 0.0],
+        }
+    }
+
+    /// The texture coordinate of a local point with the face normal, so a box projection chooses the
+    /// two axes perpendicular to the face.
+    pub fn uv3(&self, local: DVec3, normal: DVec3) -> [f32; 2] {
+        match self.faced() {
+            Some(faced) => faced.uv3(local, normal),
             None => [0.0, 0.0],
         }
     }

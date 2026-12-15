@@ -27,6 +27,38 @@ pub const MAX_IOR: f32 = 4.0;
 /// the number describes nothing a picture could show.
 pub const MAX_ABSORPTION: f32 = 4096.0;
 
+/// The strongest emission a record may name.
+///
+/// Emission is a radiance multiplier added to the surface's outgoing light. A number past this is a
+/// lamp rather than a material and is refused where the record is built.
+pub const MAX_EMISSION_STRENGTH: f32 = 1000.0;
+
+/// The largest strength a normal map may name.
+///
+/// Blender's Normal Map strength is a multiplier of the tangent-space XY; two is a strong bump and
+/// past it a flat board turns into noise, so the record refuses the outer end.
+pub const MAX_NORMAL_STRENGTH: f32 = 2.0;
+
+/// The largest width or height one decor tile may span: a hundred metres of board.
+///
+/// A tile bigger than that is a picture nobody can read and a number that would overflow a frame's
+/// coordinate range; the record refuses it rather than letting a hostile file carry it into a render.
+pub const MAX_DECOR_SIZE: Length = Length::from_micrometres(100_000_000);
+
+/// How a decor picture is projected onto a surface.
+///
+/// `Planar` projects it onto the surface's own `XY` plane, which is the panel frame a board is cut
+/// in. `Box` picks the two axes perpendicular to the face, so a sphere, a cube and the side faces of
+/// a panel read the picture without collapsing to a line.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum DecorProjection {
+    /// Project onto the surface's local `XY` plane.
+    #[default]
+    Planar,
+    /// Project along the dominant axis of the face normal.
+    Box,
+}
+
 /// Why a record, or a library of them, was refused.
 #[derive(Clone, Debug, PartialEq, thiserror::Error)]
 pub enum MaterialError {
@@ -182,8 +214,11 @@ impl Turns {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Decor {
     picture: String,
-    covers: Length,
+    width: Length,
+    height: Length,
+    offset: [Length; 2],
     turns: Turns,
+    projection: DecorProjection,
 }
 
 impl Decor {
@@ -194,6 +229,23 @@ impl Decor {
     /// file itself is read when a frame first asks for the decor ([`crate::Store::picture`]), so a
     /// person replaces a scan without touching the library.
     pub fn new(picture: impl Into<String>, covers: Length, turns: Turns) -> Result<Self, MaterialError> {
+        Self::mapped(picture, covers, covers, [Length::ZERO; 2], turns, DecorProjection::Planar)
+    }
+
+    /// A decor picture with its tile size, offset, turn and projection stated.
+    ///
+    /// `width` is how many millimetres of board one image width spans and `height` how many one
+    /// image height spans. `offset` shifts the picture along the surface's own X and Y in millimetres
+    /// of board. A width or height past [`MAX_DECOR_SIZE`] is refused like a zero one.
+    #[allow(clippy::too_many_arguments)]
+    pub fn mapped(
+        picture: impl Into<String>,
+        width: Length,
+        height: Length,
+        offset: [Length; 2],
+        turns: Turns,
+        projection: DecorProjection,
+    ) -> Result<Self, MaterialError> {
         let picture = picture.into();
         let trimmed = picture.trim();
         if trimmed.is_empty() {
@@ -210,10 +262,17 @@ impl Decor {
         {
             return Err(MaterialError::PictureOutside { picture });
         }
-        if covers.micrometres() <= 0 {
-            return Err(MaterialError::Covers { covers });
+        for size in [width, height] {
+            if size.micrometres() <= 0 || size > MAX_DECOR_SIZE {
+                return Err(MaterialError::Covers { covers: size });
+            }
         }
-        Ok(Self { picture, covers, turns })
+        for shift in offset {
+            if shift.micrometres().unsigned_abs() > MAX_DECOR_SIZE.micrometres().unsigned_abs() {
+                return Err(MaterialError::Covers { covers: shift });
+            }
+        }
+        Ok(Self { picture, width, height, offset, turns, projection })
     }
 
     /// The picture, as a path relative to the library's folder.
@@ -222,13 +281,85 @@ impl Decor {
     }
 
     /// How many millimetres of board one image width spans.
+    pub const fn width(&self) -> Length {
+        self.width
+    }
+
+    /// How many millimetres of board one image height spans.
+    pub const fn height(&self) -> Length {
+        self.height
+    }
+
+    /// The width of one image tile, kept as the older name for [`Self::width`].
     pub const fn covers(&self) -> Length {
-        self.covers
+        self.width
+    }
+
+    /// The shift of the picture along the surface's own X and Y, in millimetres of board.
+    pub const fn offset(&self) -> [Length; 2] {
+        self.offset
     }
 
     /// The quarter turns the picture is turned by.
     pub const fn turns(&self) -> Turns {
         self.turns
+    }
+
+    /// How the picture is projected onto a surface.
+    pub const fn projection(&self) -> DecorProjection {
+        self.projection
+    }
+}
+
+/// The tangent-space normal map a surface is faced with, and how strongly it bends the normal.
+///
+/// The picture is a PNG beside the library, named by the same relative path rule a decor uses. Its
+/// RGB channels are the standard tangent-space normal: `x` along the surface's U, `y` along V with
+/// `+Y` up (OpenGL convention), and `z` out of the surface, remapped from `-1..=1` to `0..=1`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NormalMap {
+    picture: String,
+    strength: f32,
+}
+
+impl NormalMap {
+    /// The normal map `picture` with its bend `strength` in `0..=2`.
+    pub fn new(picture: impl Into<String>, strength: f32) -> Result<Self, MaterialError> {
+        let picture = picture.into();
+        let trimmed = picture.trim();
+        if trimmed.is_empty() {
+            return Err(MaterialError::PictureEmpty);
+        }
+        if trimmed.chars().count() > MAX_PICTURE_CHARS {
+            return Err(MaterialError::PictureTooLong { picture });
+        }
+        let path = std::path::Path::new(trimmed);
+        if path.is_absolute()
+            || path
+                .components()
+                .any(|part| !matches!(part, std::path::Component::Normal(_) | std::path::Component::CurDir))
+        {
+            return Err(MaterialError::PictureOutside { picture });
+        }
+        if !strength.is_finite() || !(0.0..=MAX_NORMAL_STRENGTH).contains(&strength) {
+            return Err(MaterialError::Field {
+                field: "normal strength",
+                value: strength,
+                min: 0.0,
+                max: MAX_NORMAL_STRENGTH,
+            });
+        }
+        Ok(Self { picture, strength })
+    }
+
+    /// The picture, as a path relative to the library's folder.
+    pub fn picture(&self) -> &str {
+        &self.picture
+    }
+
+    /// How strongly the map bends the surface normal.
+    pub const fn strength(&self) -> f32 {
+        self.strength
     }
 }
 
@@ -242,6 +373,14 @@ pub struct Base {
     ior: f32,
     transmission: f32,
     absorption: [f32; 3],
+    specular: f32,
+    emission: [f32; 3],
+    emission_strength: f32,
+    sheen: f32,
+    sheen_roughness: f32,
+    sheen_tint: [f32; 3],
+    bump: f32,
+    normal: Option<NormalMap>,
 }
 
 impl Base {
@@ -267,7 +406,48 @@ impl Base {
             ior: channel("base ior", ior, 1.0, MAX_IOR)?,
             transmission: channel("base transmission", transmission, 0.0, 1.0)?,
             absorption: channels("base absorption", absorption, 0.0, MAX_ABSORPTION)?,
+            specular: 0.0,
+            emission: [0.0; 3],
+            emission_strength: 0.0,
+            sheen: 0.0,
+            sheen_roughness: 0.5,
+            sheen_tint: [1.0; 3],
+            bump: 0.0,
+            normal: None,
         })
+    }
+
+    /// The same base with its dielectric specular level, `0..=1`.
+    pub fn with_specular(mut self, specular: f32) -> Result<Self, MaterialError> {
+        self.specular = channel("base specular", specular, 0.0, 1.0)?;
+        Ok(self)
+    }
+
+    /// The same base with an emission colour and strength.
+    pub fn with_emission(mut self, colour: [f32; 3], strength: f32) -> Result<Self, MaterialError> {
+        self.emission = channels("base emission", colour, 0.0, 1.0)?;
+        self.emission_strength = channel("base emission strength", strength, 0.0, MAX_EMISSION_STRENGTH)?;
+        Ok(self)
+    }
+
+    /// The same base with a sheen layer: weight, roughness and tint.
+    pub fn with_sheen(mut self, weight: f32, roughness: f32, tint: [f32; 3]) -> Result<Self, MaterialError> {
+        self.sheen = channel("base sheen", weight, 0.0, 1.0)?;
+        self.sheen_roughness = channel("base sheen roughness", roughness, 0.0, 1.0)?;
+        self.sheen_tint = channels("base sheen tint", tint, 0.0, 1.0)?;
+        Ok(self)
+    }
+
+    /// The same base with a bump strength, `0..=1`, read from the decor's luminance.
+    pub fn with_bump(mut self, strength: f32) -> Result<Self, MaterialError> {
+        self.bump = channel("base bump", strength, 0.0, 1.0)?;
+        Ok(self)
+    }
+
+    /// The same base faced with a tangent-space normal map.
+    pub fn with_normal_map(mut self, picture: impl Into<String>, strength: f32) -> Result<Self, MaterialError> {
+        self.normal = Some(NormalMap::new(picture, strength)?);
+        Ok(self)
     }
 
     /// Painted or veneered board: opaque, dielectric, as rough as a sample gets.
@@ -313,6 +493,46 @@ impl Base {
     pub const fn absorption(&self) -> [f32; 3] {
         self.absorption
     }
+
+    /// Dielectric specular level, `0..=1`.
+    pub const fn specular(&self) -> f32 {
+        self.specular
+    }
+
+    /// The linear RGB colour the surface emits.
+    pub const fn emission(&self) -> [f32; 3] {
+        self.emission
+    }
+
+    /// The multiplier on [`Self::emission`], `0..=1000`.
+    pub const fn emission_strength(&self) -> f32 {
+        self.emission_strength
+    }
+
+    /// Sheen layer weight, `0..=1`.
+    pub const fn sheen(&self) -> f32 {
+        self.sheen
+    }
+
+    /// Sheen layer roughness, `0..=1`.
+    pub const fn sheen_roughness(&self) -> f32 {
+        self.sheen_roughness
+    }
+
+    /// Sheen layer tint, linear RGB.
+    pub const fn sheen_tint(&self) -> [f32; 3] {
+        self.sheen_tint
+    }
+
+    /// Bump strength read from the decor's luminance, `0..=1`.
+    pub const fn bump(&self) -> f32 {
+        self.bump
+    }
+
+    /// The tangent-space normal map, when the base names one.
+    pub const fn normal_map(&self) -> Option<&NormalMap> {
+        self.normal.as_ref()
+    }
 }
 
 /// The coat: one clear dielectric layer over the base, which is what a lacquer is (ADR 0243).
@@ -321,6 +541,7 @@ pub struct Coat {
     weight: f32,
     gloss: f32,
     ior: f32,
+    tint: [f32; 3],
 }
 
 impl Coat {
@@ -337,7 +558,14 @@ impl Coat {
             weight: channel("coat weight", weight, 0.0, 1.0)?,
             gloss: channel("coat gloss", gloss, 0.0, 100.0)?,
             ior: channel("coat ior", ior, 1.0, MAX_IOR)?,
+            tint: [1.0; 3],
         })
+    }
+
+    /// The same coat with its tint in linear RGB, `0..=1` per channel.
+    pub fn with_tint(mut self, tint: [f32; 3]) -> Result<Self, MaterialError> {
+        self.tint = channels("coat tint", tint, 0.0, 1.0)?;
+        Ok(self)
     }
 
     /// A full coat at `gloss` percent and the default index.
@@ -358,6 +586,11 @@ impl Coat {
     /// The coat's own index of refraction.
     pub const fn ior(&self) -> f32 {
         self.ior
+    }
+
+    /// The coat's linear RGB tint.
+    pub const fn tint(&self) -> [f32; 3] {
+        self.tint
     }
 }
 

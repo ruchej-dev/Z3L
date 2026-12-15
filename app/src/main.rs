@@ -50,6 +50,7 @@ mod hardware_set;
 mod header;
 mod insert_gizmo;
 mod logging;
+mod material_preview;
 mod materials_watch;
 mod measure_gizmo;
 mod mesh_boolean;
@@ -398,6 +399,10 @@ struct App {
     material_use_key: Vec<(u64, u64)>,
     /// The decor picture of the record the window edits, decoded once per record and path.
     material_preview: Option<(materials::MaterialId, String, egui::ColorImage)>,
+    /// The 3D preview worker and its newest picture.
+    material_preview_3d: material_preview::Preview,
+    /// Whether the picture picker in flight is asking for a normal map rather than a decor.
+    pick_normal: bool,
 }
 
 impl App {
@@ -577,6 +582,8 @@ impl App {
             material_use: ui::material_window::Use::default(),
             material_use_key: Vec::new(),
             material_preview: None,
+            material_preview_3d: material_preview::Preview::new(),
+            pick_normal: false,
         })
     }
 
@@ -624,22 +631,38 @@ impl App {
         if !self.material_window.is_open() {
             return;
         }
+        self.material_preview_3d.poll();
         let library = self.tabs.active().session.materials_shared();
         self.refresh_material_use(&library);
         self.refresh_material_preview(&library);
-        let preview = self.material_preview.as_ref().map(|(material, picture, image)| ui::material_window::Preview {
-            material: *material,
-            picture,
-            image,
-        });
+        let render = self.material_preview_3d.shown();
+        let preview = match (self.material_preview.as_ref(), render) {
+            (Some((material, picture, image)), render) => Some(ui::material_window::Preview {
+                material: *material,
+                picture,
+                image: Some(image),
+                render: render.map(|(token, image)| ui::material_window::PreviewRender { token, image }),
+            }),
+            (None, Some(render)) => self.material_window.editing().map(|material| ui::material_window::Preview {
+                material,
+                picture: "",
+                image: None,
+                render: Some(ui::material_window::PreviewRender { token: render.0, image: render.1 }),
+            }),
+            (None, None) => None,
+        };
         let act =
             ui::material_window::show(ctx, &mut self.material_window, library.as_ref(), &self.material_use, preview);
         match act {
             Some(ui::material_window::Act::Set(material)) => self.file_material(*material),
             Some(ui::material_window::Act::Remove(material)) => self.remove_material(material),
-            Some(ui::material_window::Act::Pick(_)) => self.ask_for_picture(ctx),
+            Some(ui::material_window::Act::Pick(_)) => self.ask_for_picture(ctx, false),
+            Some(ui::material_window::Act::PickNormal(_)) => self.ask_for_picture(ctx, true),
             None => {}
         }
+        let draft = self.material_window.draft();
+        let store = self.settings_store.materials();
+        self.material_preview_3d.request(ctx, self.render_state.as_ref(), draft.as_ref(), store.as_ref());
     }
 
     /// Rebuilds what the documents say about the library, when a revision or a snapshot moved.
@@ -777,10 +800,11 @@ impl App {
     }
 
     /// Asks the system file manager for a decor picture, starting in the library's own folder.
-    fn ask_for_picture(&mut self, ctx: &egui::Context) {
+    fn ask_for_picture(&mut self, ctx: &egui::Context, normal: bool) {
         let lang = ui::language(ctx);
         let folder = self.settings_store.materials().map(|store| store.textures());
         let order = file_picker::Order { mode: PickMode::Picture, folder, name: None, lang };
+        self.pick_normal = normal;
         if let Err(error) = self.picker.start(ctx, order) {
             self.material_window.refused(error);
         }
@@ -793,8 +817,12 @@ impl App {
         };
         match store.import_picture(&path) {
             Ok(named) => {
-                self.material_preview = None;
-                self.material_window.picture(named);
+                if std::mem::take(&mut self.pick_normal) {
+                    self.material_window.normal_picture(named);
+                } else {
+                    self.material_preview = None;
+                    self.material_window.picture(named);
+                }
             }
             Err(refusal) => self.material_window.refused(refusal.to_string()),
         }
@@ -2314,6 +2342,7 @@ impl App {
                     }
                 }
                 crate::render_menu::RenderMenuAction::Image => self.render_scene_now(ui.ctx()),
+                crate::render_menu::RenderMenuAction::Materials => self.material_window.open(),
             }
         }
         if let Some(action) = header_action {

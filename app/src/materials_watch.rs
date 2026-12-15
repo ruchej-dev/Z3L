@@ -1,7 +1,7 @@
 //! The workshop's material library, read again when a person changes it by hand.
 //!
-//! The library has no editor yet: it is one file and a folder of pictures a shop edits with a text
-//! editor and a paint program (`crate::materials`, ADR 0243). The editor therefore depends on a
+//! The library is one file and a folder of pictures a shop edits with the material window, a text
+//! editor or a paint program (`crate::materials`, ADR 0243). The editor therefore depends on a
 //! revision it does not own, and it watches it exactly the way it watches the nomenclature
 //! directory: **off the frame path**, on a worker that polls the stamp, reads and validates a new
 //! library when the stamp moved, and hands it over. A replaced decor picture moves the stamp too, so

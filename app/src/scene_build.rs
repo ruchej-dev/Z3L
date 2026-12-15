@@ -29,7 +29,7 @@ use model::{CutoutDepth, CutoutShape, EdgeBanding, EdgeId, FaceSide, PanelNomina
 use scene::decor::{Decors, Picture};
 use scene::{
     AreaLight, Camera, DEFAULT_FOV_Y, Decor, DecorImage, Drawable, Lighting, MAX_AREA_LIGHTS, MAX_POINT_LIGHTS,
-    PointLight, Polyline, ProductEnvelope, ProductEnvelopeState, Projection, SceneFrame, Surface, Turns,
+    NormalMap, PointLight, Polyline, ProductEnvelope, ProductEnvelopeState, Projection, SceneFrame, Surface, Turns,
 };
 #[cfg(test)]
 use std::f64::consts::FRAC_PI_2;
@@ -114,9 +114,9 @@ impl<'a> FrameMaterials<'a> {
         let base = composition.base();
         let [red, green, blue] = base.colour();
         // The gloss a finish stores becomes the width the tracer reads here, once (ADR 0243).
-        let coat = composition
-            .coat()
-            .map_or(scene::Coat::NONE, |coat| scene::Coat::glossed(coat.weight(), coat.gloss(), coat.ior()));
+        let coat = composition.coat().map_or(scene::Coat::NONE, |coat| {
+            scene::Coat::glossed(coat.weight(), coat.gloss(), coat.ior()).tinted(coat.tint())
+        });
         Ok(Some(Paint {
             color: [red, green, blue, 1.0],
             surface: Surface {
@@ -125,6 +125,13 @@ impl<'a> FrameMaterials<'a> {
                 ior: base.ior(),
                 transmission: base.transmission(),
                 absorption: base.absorption(),
+                specular: base.specular(),
+                emission: base.emission(),
+                emission_strength: base.emission_strength(),
+                sheen: base.sheen(),
+                sheen_roughness: base.sheen_roughness(),
+                sheen_tint: base.sheen_tint(),
+                bump: base.bump(),
                 coat,
             },
         }))
@@ -149,8 +156,37 @@ impl<'a> FrameMaterials<'a> {
             }
         };
         let image = DecorImage::from_rgba8(picture.width(), picture.height(), picture.rgba8()).ok()?;
-        let frame_picture = Picture::new(Arc::new(image), decor.covers(), Turns::new(decor.turns().get()));
+        let projection = match decor.projection() {
+            materials::DecorProjection::Planar => scene::DecorProjection::Planar,
+            materials::DecorProjection::Box => scene::DecorProjection::Box,
+        };
+        let frame_picture = Picture::sized(
+            Arc::new(image),
+            decor.width(),
+            decor.height(),
+            decor.offset(),
+            Turns::new(decor.turns().get()),
+            projection,
+        );
         self.decors.decor(u64::from(reference.get()), || Some(frame_picture)).cloned()
+    }
+
+    /// The normal map a node's material names, decoded once per library revision.
+    fn normal_of(&mut self, reference: Option<MaterialRef>) -> Option<NormalMap> {
+        let reference = reference?;
+        let record = self.record(reference)?;
+        let normal = record.base()?.normal_map()?;
+        let pictures = self.pictures?;
+        let picture = match pictures.normal_picture(record) {
+            Ok(picture) => picture?,
+            Err(refusal) => {
+                log::warn!("the normal map of material {reference} could not be read: {refusal}");
+                return None;
+            }
+        };
+        let image = Arc::new(DecorImage::from_rgba8(picture.width(), picture.height(), picture.rgba8()).ok()?);
+        let strength = normal.strength();
+        self.decors.normal(u64::from(reference.get()), || Some((image, strength)))
     }
 }
 
@@ -1159,6 +1195,7 @@ impl<'a> Evaluation<'a> {
         let surface = paint.map_or(Surface::MATTE, |paint| paint.surface);
         let band_color = paint.map_or(EDGE_BAND_COLOR, |paint| paint.color);
         let decor = self.materials.decor_of(reference);
+        let normal = self.materials.normal_of(reference);
         let mapping = panel.decor();
         let mut bounds = Bounds::empty();
         if let Some(body) = evaluated.body() {
@@ -1172,6 +1209,10 @@ impl<'a> Evaluation<'a> {
             let drawable = Drawable::with_box(pick, Arc::clone(body), transform, color, evaluated.body_bounds())
                 .with_surface(surface);
             let drawable = faced(drawable, decor.as_ref(), mapping);
+            let drawable = match normal.as_ref() {
+                Some(normal) => drawable.with_normal_map(normal.clone()),
+                None => drawable,
+            };
             self.frame.push(with_cached_edges(drawable, evaluated.body_edges(), evaluated.body_all_edges()));
         }
         for (index, mesh) in evaluated.bands().iter().enumerate() {
@@ -1183,6 +1224,10 @@ impl<'a> Evaluation<'a> {
             let drawable =
                 Drawable::with_box(pick, Arc::clone(mesh), transform, band_color, band_bounds).with_surface(surface);
             let drawable = faced(drawable, decor.as_ref(), mapping);
+            let drawable = match normal.as_ref() {
+                Some(normal) => drawable.with_normal_map(normal.clone()),
+                None => drawable,
+            };
             self.frame.push(with_cached_edges(
                 drawable,
                 evaluated.band_edges().get(index),
@@ -1258,9 +1303,14 @@ impl<'a> Evaluation<'a> {
             let color = paint.map_or(OBJECT_COLOR, |paint| paint.color);
             let surface = paint.map_or(Surface::MATTE, |paint| paint.surface);
             let decor = self.materials.decor_of(object.render_material());
+            let normal = self.materials.normal_of(object.render_material());
             let drawable = Drawable::with_box(pick, Arc::clone(mesh), transform, color, evaluated.body_bounds())
                 .with_surface(surface);
             let drawable = faced(drawable, decor.as_ref(), object.decor());
+            let drawable = match normal {
+                Some(normal) => drawable.with_normal_map(normal),
+                None => drawable,
+            };
             self.frame.push(with_cached_edges(drawable, evaluated.body_edges(), evaluated.body_all_edges()));
             return Ok(bounds);
         }

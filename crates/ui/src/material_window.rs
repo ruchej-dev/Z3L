@@ -1,11 +1,11 @@
 //! The material window: the workshop's render materials, and the one record being edited.
 //!
 //! A material editor is a tool a person keeps open beside the picture, not a page of the workspace
-//! settings: the window is opened from the render place, it floats over the work, and it can be moved
-//! out of the way of the model a decor is chosen for (ADR 0251). The material editors of the
-//! renderers a shop knows set the bar — the materials listed on the left, the chosen record's
-//! channels on the right, a swatch that shows the decor at its own scale and turn — and nothing of
-//! their look is copied (`AGENTS.md` §4.6).
+//! settings: the window is opened from the render place or the Render menu, it floats over the work,
+//! and it can be moved out of the way of the model a decor is chosen for (ADR 0251). The material
+//! editors of the renderers a shop knows set the bar — the materials listed on the left, the chosen
+//! record's channels on the right, a 3D preview traced with the draft — and nothing of their look is
+//! copied (`AGENTS.md` §4.6).
 //!
 //! The window is a view of one library and a draft of one record. It writes no file and mutates no
 //! document: a settled edit becomes one [`Act`] the shell performs — the atomic write of
@@ -13,69 +13,57 @@
 //! frame from (`app/src/materials_watch.rs`). The numbers are the crate's own: `Scrub` offers the
 //! ranges `materials` validates, so the page cannot build a record the crate refuses except by the
 //! one rule a pair of switches states — a record with neither a base nor a coat is no surface at all.
-//!
-//! Deleting is allowed even when objects name the record: they keep the reference, the frame draws
-//! them with the default material, and the id they still name is listed in the danger ink so a shop
-//! can put a record back under it (ADR 0251).
-//!
-//! Changes when: what a record is made of changes (ADR 0243), or where a material is edited moves.
 
 use std::collections::{BTreeMap, HashMap};
 use std::ops::RangeInclusive;
 
 use egui::{Align2, Color32, Context, FontId, Id, Rect, Response, RichText, Sense, Stroke, StrokeKind, TextureHandle};
 use egui::{Ui, Window, pos2};
-use materials::{Base, Coat, Decor, Library, MAX_ABSORPTION, MAX_IOR, Material, MaterialError, MaterialId, Turns};
+use materials::{
+    Base, Coat, Decor, DecorProjection, Library, MAX_ABSORPTION, MAX_EMISSION_STRENGTH, MAX_IOR, MAX_NORMAL_STRENGTH,
+    Material, MaterialError, MaterialId, Turns,
+};
 use text::{Lang, Message};
 use units::Length;
 
 use crate::scrub::Scrub;
 use crate::theme;
 
-/// The window's first width in points: the list, the fields and room for a number.
-pub const WIDTH: f32 = 760.0;
+/// The window's first width in points: the list, the preview and room for the fields.
+pub const WIDTH: f32 = 920.0;
 
 /// The window's first height in points.
-pub const HEIGHT: f32 = 600.0;
+pub const HEIGHT: f32 = 760.0;
 
 /// The narrowest the window may be dragged, so a field keeps its unit beside it.
-pub const MIN_WIDTH: f32 = 620.0;
+pub const MIN_WIDTH: f32 = 720.0;
 
 /// The list column's width, in points: a name and the record's number.
-const LIST_WIDTH: f32 = 200.0;
+const LIST_WIDTH: f32 = 210.0;
 
 /// One row of the list, in points.
 const ROW_HEIGHT: f32 = 20.0;
 
-/// The swatch's size in points, where a decor's scale and turn are read.
-const SWATCH: egui::Vec2 = egui::vec2(240.0, 150.0);
+/// The preview's size in points, where the draft material is seen on its 3D scene.
+const SWATCH: egui::Vec2 = egui::vec2(360.0, 250.0);
 
-/// How many millimetres of board the swatch shows, so a decor's coverage has a scale to be seen at.
-///
-/// A door is about 300 mm wide, which is the size a maker reads a grain at; the number belongs to the
-/// swatch and is never a document value.
+/// How many millimetres of board the fallback swatch shows, so a decor's coverage has a scale.
 const SWATCH_MM: f32 = 300.0;
 
 /// How long a settled edit waits before it is written, in seconds.
-///
-/// The same pause the one number field waits for (ADR 0092): a dragged roughness is one write when
-/// the hand stops rather than forty while it moves, and a name typed letter by letter is one record.
 pub const COMMIT_SECONDS: f64 = 0.4;
 
-/// The smallest coverage a decor may name, in millimetres.
+/// The smallest tile side a decor may name, in millimetres.
 pub const MIN_COVERS_MM: u32 = 1;
 
-/// The largest coverage a decor may name, in millimetres.
-///
-/// A picture repeating over ten metres is a picture nobody reads, and a field needs two ends.
-pub const MAX_COVERS_MM: u32 = 10_000;
+/// The largest tile side a decor may name, in millimetres.
+pub const MAX_COVERS_MM: u32 = 100_000;
 
-/// The coverage a record starts from, in millimetres: a board's own repeat, which is where a shop
-/// starts before it measures a scan.
+/// The tile side a record starts from, in millimetres.
 pub const DEFAULT_COVERS_MM: u32 = 600;
 
-/// The one number field's width inside the window, in points: three of them share a row.
-const FIELD_WIDTH: f32 = 52.0;
+/// The one number field's width inside the window, in points.
+const FIELD_WIDTH: f32 = 58.0;
 
 /// What the window asks the shell to do, once per act.
 #[derive(Clone, Debug, PartialEq)]
@@ -87,27 +75,34 @@ pub enum Act {
     /// Ask the person for a decor picture; the shell copies it beside the library and answers with
     /// the path a record carries.
     Pick(MaterialId),
+    /// Ask the person for a normal map picture, copied into the same library folder.
+    PickNormal(MaterialId),
 }
 
 /// The picture the record being edited is faced with, as the shell decoded it.
-///
-/// `ui` never touches a path: the shell reads the PNG through `materials::Store` and hands its texels
-/// here, where the swatch tiles them at the record's own coverage and turn.
 #[derive(Clone, Copy)]
 pub struct Preview<'a> {
     /// The record the picture belongs to.
     pub material: MaterialId,
     /// The decor's path, so a scan a person replaced is a new picture rather than a cached one.
     pub picture: &'a str,
-    /// The texels, row-major from the top, eight-bit RGBA.
+    /// The texels, row-major from the top, eight-bit RGBA, when the record has a decor picture.
+    pub image: Option<&'a egui::ColorImage>,
+    /// The 3D preview the shell traced with the draft material, when one is ready.
+    pub render: Option<PreviewRender<'a>>,
+}
+
+/// One finished 3D preview: the token that says which draft it was traced from and the pixels.
+#[derive(Clone, Copy)]
+pub struct PreviewRender<'a> {
+    /// Changes when the draft or the render changed, so the UI uploads a new texture once.
+    pub token: u64,
+    /// The traced picture, row-major RGBA8.
     pub image: &'a egui::ColorImage,
 }
 
 /// What the open documents say about the library: who names each record, and which ids they name
 /// that the library no longer holds.
-///
-/// The shell derives it from the documents and refreshes it when a revision moves, because a frame
-/// never walks a tree (`AGENTS.md` §2). `ui` reads it and changes nothing.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Use {
     /// The node names that carry each record, in tree order, tab by tab.
@@ -137,8 +132,10 @@ pub struct MaterialWindow {
     touched: Option<f64>,
     /// Whether the next act is written at once, without waiting for the pause (a switch, a picture).
     commit_now: bool,
-    /// The pictures uploaded for the swatch, keyed by the record and the path they were read from.
+    /// The pictures uploaded for the fallback swatch, keyed by the record and the path.
     textures: HashMap<(u32, String), TextureHandle>,
+    /// The texture of the last 3D preview the shell handed over.
+    render_texture: Option<(u64, TextureHandle)>,
 }
 
 impl MaterialWindow {
@@ -183,15 +180,22 @@ impl MaterialWindow {
     }
 
     /// The picture the shell copied into the library's folder, named as the record carries it.
-    ///
-    /// The decor is switched on with it: a person who chose a scan means the record to be faced with
-    /// it, and the act that names it is written at once.
     pub fn picture(&mut self, path: impl Into<String>) {
         let Some(editing) = self.editing.as_mut() else {
             return;
         };
         editing.picture = path.into();
         editing.decor = true;
+        self.dirty = true;
+        self.commit_now = true;
+    }
+
+    /// The normal map picture the shell copied into the library's folder.
+    pub fn normal_picture(&mut self, path: impl Into<String>) {
+        let Some(editing) = self.editing.as_mut() else {
+            return;
+        };
+        editing.normal_picture = path.into();
         self.dirty = true;
         self.commit_now = true;
     }
@@ -208,6 +212,11 @@ impl MaterialWindow {
     /// The record the fields hold, if any, so a shell test can name what is on screen.
     pub fn editing(&self) -> Option<MaterialId> {
         self.editing.as_ref().map(|editing| editing.id)
+    }
+
+    /// The draft record the fields currently describe, for the shell's 3D preview and for tests.
+    pub fn draft(&self) -> Option<Material> {
+        self.editing.as_ref().and_then(|editing| editing.record().ok())
     }
 
     /// The act the settled draft is worth, if it is due.
@@ -229,21 +238,37 @@ impl MaterialWindow {
         }
     }
 
-    /// The texture the swatch draws, uploading the picture the first time it is shown.
+    /// The texture the fallback swatch draws, uploading the picture the first time it is shown.
     fn texture(&mut self, ctx: &Context, preview: Option<Preview<'_>>) -> Option<TextureHandle> {
         let preview = preview?;
         let key = (preview.material.get(), preview.picture.to_owned());
         if let Some(texture) = self.textures.get(&key) {
             return Some(texture.clone());
         }
+        let image = preview.image?;
         let texture = ctx.load_texture(
             format!("decor-{}-{}", preview.material.get(), preview.picture),
-            preview.image.clone(),
+            image.clone(),
             egui::TextureOptions::LINEAR_REPEAT,
         );
-        // One picture per record, and a replaced scan takes its own key: a session that edits thirty
-        // materials holds thirty pictures, and the list is dropped when the window closes.
         self.textures.insert(key, texture.clone());
+        Some(texture)
+    }
+
+    /// The texture of the 3D preview the shell handed over, uploaded once per token.
+    fn render_texture(&mut self, ctx: &Context, preview: Option<Preview<'_>>) -> Option<TextureHandle> {
+        let render = preview?.render?;
+        if let Some((token, texture)) = self.render_texture.as_ref()
+            && *token == render.token
+        {
+            return Some(texture.clone());
+        }
+        let texture = ctx.load_texture(
+            format!("material-preview-{}", render.token),
+            render.image.clone(),
+            egui::TextureOptions::LINEAR,
+        );
+        self.render_texture = Some((render.token, texture.clone()));
         Some(texture)
     }
 
@@ -283,10 +308,6 @@ impl Flags {
 }
 
 /// Draws the window and returns the one act it is due, if any.
-///
-/// The shell performs the act after this frame's drawing: it writes the library through its store,
-/// swaps the snapshot into every tab and answers a picture request. Nothing here reads a path or
-/// writes a file.
 pub fn show(
     ctx: &Context,
     window: &mut MaterialWindow,
@@ -298,7 +319,6 @@ pub fn show(
         return None;
     }
     let lang = crate::language(ctx);
-    // A record removed while the window was closed leaves nothing to edit.
     if let Some(editing) = window.editing.as_ref()
         && !editing.fresh
         && library.get(editing.id).is_none()
@@ -327,15 +347,14 @@ pub fn show(
         });
     window.open = open;
     if !window.open {
-        // A closed window holds no picture: the textures go with the screen that drew them.
         window.textures.clear();
+        window.render_texture = None;
         return None;
     }
     let now = ctx.input(|input| input.time);
     let force = std::mem::take(&mut window.commit_now);
     let act = act.or_else(|| window.settle(now, force));
     if window.dirty {
-        // The pause has to end without the pointer moving, or a typed name is never written.
         let waited = now - window.touched.unwrap_or(now);
         let left = (COMMIT_SECONDS - waited).max(0.0);
         ctx.request_repaint_after(std::time::Duration::from_secs_f64(left));
@@ -377,9 +396,6 @@ fn list(ui: &mut Ui, window: &mut MaterialWindow, library: &Library, used: &Use,
         for record in library.records() {
             row(ui, window, record, used, act);
         }
-        // A record the documents still name and the library no longer holds: the object keeps the
-        // reference and the frame draws the default material, so the id stands here in the danger
-        // ink rather than being forgotten (ADR 0251).
         for &missing in &used.missing {
             if library.get(missing).is_some() {
                 continue;
@@ -429,8 +445,6 @@ fn row(ui: &mut Ui, window: &mut MaterialWindow, record: &Material, used: &Use, 
         names => Message::MaterialNamedBy.with(lang, [names.join(", ")]),
     };
     if response.on_hover_text(hint).clicked() {
-        // A pending edit is written before another record takes the fields, so a click never eats a
-        // number the person has just typed.
         if let Some(settled) = window.settle(ui.input(|input| input.time), true) {
             *act = Some(settled);
         }
@@ -441,7 +455,7 @@ fn row(ui: &mut Ui, window: &mut MaterialWindow, record: &Material, used: &Use, 
     }
 }
 
-/// The right column: the record's name, its swatch and every channel, base and coat.
+/// The right column: the record's name, its 3D preview and every channel, base and coat.
 fn editor(
     ui: &mut Ui,
     window: &mut MaterialWindow,
@@ -452,138 +466,281 @@ fn editor(
 ) {
     let lang = crate::language(ui.ctx());
     if window.editing.is_none() && !library.is_empty() {
-        // The window opens on a record: an editor with no fields would leave a person looking for a
-        // row with nothing on screen saying what a row is.
         window.editing = library.records().next().map(Editing::of);
     }
-    // The record is taken out of the window while it is drawn, so the fields and the window are two
-    // borrows and not one; the flags carry back what the fields changed.
     let Some(mut editing) = window.editing.take() else {
         ui.label(RichText::new(Message::MaterialsEmpty.text(lang)).color(theme::text_dim(ui)));
         return;
     };
     let texture = window.texture(ui.ctx(), preview);
+    let render_texture = window.render_texture(ui.ctx(), preview);
     let mut flags = Flags::default();
     ui.horizontal(|ui| {
         ui.label(Message::MaterialName.text(lang));
-        if ui.add(egui::TextEdit::singleline(&mut editing.name).desired_width(200.0)).changed() {
+        if ui.add(egui::TextEdit::singleline(&mut editing.name).desired_width(220.0)).changed() {
             flags.typed(ui);
         }
     });
     ui.label(RichText::new(Message::MaterialId.with(lang, [editing.id.get()])).small().color(theme::text_dim(ui)));
     ui.add_space(theme::STEP);
-    swatch(ui, &editing, texture.as_ref());
+    preview_caption(ui, lang);
+    swatch(ui, &editing, render_texture.as_ref(), texture.as_ref());
     if !used.of(editing.id).is_empty() {
         let names = used.of(editing.id).join(", ");
         ui.label(RichText::new(Message::MaterialNamedBy.with(lang, [names])).small().color(theme::text_dim(ui)));
     }
-
     ui.add_space(theme::STEP);
-    if ui.checkbox(&mut editing.base, Message::MaterialBase.text(lang)).changed() {
-        flags.switched(ui);
-    }
-    if editing.base {
-        egui::Grid::new("material.base").num_columns(2).spacing([theme::STEP * 3.0, theme::STEP]).show(ui, |ui| {
-            ui.label(Message::MaterialColour.text(lang));
-            ui.horizontal(|ui| {
-                for channel in &mut editing.colour {
-                    if number(ui, channel, 0.0..=1.0, "").changed() {
-                        flags.typed(ui);
-                    }
-                }
-            });
-            ui.end_row();
-            let mut dragged = |ui: &mut Ui, name: Message, value: &mut f32, range: RangeInclusive<f32>| {
-                ui.label(name.text(lang));
-                // The field and its unit are one horizontal: the field draws the air before the
-                // unit, and a grid cell cannot take that space (X139).
+    egui::ScrollArea::vertical().id_salt("material.fields").auto_shrink([false, false]).show(ui, |ui| {
+        if ui.checkbox(&mut editing.base, Message::MaterialBase.text(lang)).changed() {
+            flags.switched(ui);
+        }
+        if editing.base {
+            egui::Grid::new("material.base").num_columns(2).spacing([theme::STEP * 3.0, theme::STEP]).show(ui, |ui| {
+                ui.label(Message::MaterialColour.text(lang));
                 ui.horizontal(|ui| {
-                    if number(ui, value, range, "").changed() {
-                        flags.typed(ui);
+                    for channel in &mut editing.colour {
+                        if number(ui, channel, 0.0..=1.0, "").changed() {
+                            flags.typed(ui);
+                        }
                     }
                 });
                 ui.end_row();
-            };
-            dragged(ui, Message::MaterialRoughness, &mut editing.roughness, 0.0..=1.0);
-            dragged(ui, Message::MaterialMetallic, &mut editing.metallic, 0.0..=1.0);
-            dragged(ui, Message::MaterialIor, &mut editing.ior, 1.0..=MAX_IOR);
-            dragged(ui, Message::MaterialTransmission, &mut editing.transmission, 0.0..=1.0);
-            ui.label(Message::MaterialAbsorption.text(lang));
-            ui.horizontal(|ui| {
-                for channel in &mut editing.absorption {
-                    if number(ui, channel, 0.0..=MAX_ABSORPTION, "").changed() {
-                        flags.typed(ui);
+                field_row(ui, &mut flags, lang, Message::MaterialRoughness, &mut editing.roughness, 0.0..=1.0, "");
+                field_row(ui, &mut flags, lang, Message::MaterialMetallic, &mut editing.metallic, 0.0..=1.0, "");
+                field_row(ui, &mut flags, lang, Message::MaterialIor, &mut editing.ior, 1.0..=MAX_IOR, "");
+                field_row(
+                    ui,
+                    &mut flags,
+                    lang,
+                    Message::MaterialTransmission,
+                    &mut editing.transmission,
+                    0.0..=1.0,
+                    "",
+                );
+                field_row(ui, &mut flags, lang, Message::MaterialSpecular, &mut editing.specular, 0.0..=1.0, "");
+                field_row(ui, &mut flags, lang, Message::MaterialBump, &mut editing.bump, 0.0..=1.0, "");
+                ui.label(Message::MaterialAbsorption.text(lang));
+                ui.horizontal(|ui| {
+                    for channel in &mut editing.absorption {
+                        if number(ui, channel, 0.0..=MAX_ABSORPTION, "").changed() {
+                            flags.typed(ui);
+                        }
                     }
+                });
+                ui.end_row();
+                ui.label(Message::MaterialEmissionColour.text(lang));
+                ui.horizontal(|ui| {
+                    for channel in &mut editing.emission {
+                        if number(ui, channel, 0.0..=1.0, "").changed() {
+                            flags.typed(ui);
+                        }
+                    }
+                });
+                ui.end_row();
+                field_row(
+                    ui,
+                    &mut flags,
+                    lang,
+                    Message::MaterialEmissionStrength,
+                    &mut editing.emission_strength,
+                    0.0..=MAX_EMISSION_STRENGTH,
+                    "",
+                );
+                field_row(ui, &mut flags, lang, Message::MaterialSheen, &mut editing.sheen, 0.0..=1.0, "");
+                field_row(
+                    ui,
+                    &mut flags,
+                    lang,
+                    Message::MaterialSheenRoughness,
+                    &mut editing.sheen_roughness,
+                    0.0..=1.0,
+                    "",
+                );
+                ui.label(Message::MaterialSheenTint.text(lang));
+                ui.horizontal(|ui| {
+                    for channel in &mut editing.sheen_tint {
+                        if number(ui, channel, 0.0..=1.0, "").changed() {
+                            flags.typed(ui);
+                        }
+                    }
+                });
+                ui.end_row();
+            });
+            ui.add_space(theme::STEP);
+            ui.horizontal(|ui| {
+                if ui.checkbox(&mut editing.decor, Message::MaterialDecor.text(lang)).changed() {
+                    flags.switched(ui);
+                }
+                if ui.add_enabled(editing.decor, egui::Button::new(Message::MaterialPicture.text(lang))).clicked() {
+                    *act = Some(Act::Pick(editing.id));
+                }
+                if editing.decor && editing.picture.trim().is_empty() {
+                    ui.label(RichText::new(Message::MaterialPictureNone.text(lang)).color(theme::text_dim(ui)));
+                } else if editing.decor {
+                    ui.label(RichText::new(editing.picture.as_str()).color(theme::text_dim(ui)));
                 }
             });
-            ui.end_row();
-        });
-        ui.horizontal(|ui| {
-            if ui.checkbox(&mut editing.decor, Message::MaterialDecor.text(lang)).changed() {
-                flags.switched(ui);
+            if editing.decor {
+                egui::Grid::new("material.decor").num_columns(2).spacing([theme::STEP * 3.0, theme::STEP]).show(
+                    ui,
+                    |ui| {
+                        length_row(
+                            ui,
+                            &mut flags,
+                            lang,
+                            Message::MaterialCovers,
+                            &mut editing.tile_width_mm,
+                            1.0..=10_000.0,
+                        );
+                        length_row(
+                            ui,
+                            &mut flags,
+                            lang,
+                            Message::MaterialTileHeight,
+                            &mut editing.tile_height_mm,
+                            1.0..=10_000.0,
+                        );
+                        length_row(
+                            ui,
+                            &mut flags,
+                            lang,
+                            Message::MaterialOffsetX,
+                            &mut editing.offset_x_mm,
+                            -10_000.0..=10_000.0,
+                        );
+                        length_row(
+                            ui,
+                            &mut flags,
+                            lang,
+                            Message::MaterialOffsetY,
+                            &mut editing.offset_y_mm,
+                            -10_000.0..=10_000.0,
+                        );
+                        ui.label(Message::MaterialProjection.text(lang));
+                        ui.horizontal(|ui| {
+                            for (label, projection) in [
+                                (Message::MaterialProjectionPlanar, DecorProjection::Planar),
+                                (Message::MaterialProjectionBox, DecorProjection::Box),
+                            ] {
+                                if ui.selectable_label(editing.projection == projection, label.text(lang)).clicked() {
+                                    editing.projection = projection;
+                                    flags.switched(ui);
+                                }
+                            }
+                        });
+                        ui.end_row();
+                        ui.label(Message::MaterialTurns.text(lang));
+                        ui.horizontal(|ui| {
+                            for quarter in 0..4u8 {
+                                let label = Message::MaterialTurn.with(lang, [u32::from(quarter) * 90]);
+                                if ui.radio_value(&mut editing.turns, quarter, label).changed() {
+                                    flags.switched(ui);
+                                }
+                            }
+                        });
+                        ui.end_row();
+                    },
+                );
             }
-            // The picture is chosen, never typed: a decor is a file the library copies beside itself
-            // and names by a relative path (`materials::Decor`), so the picker is the only door.
-            if ui.add_enabled(editing.decor, egui::Button::new(Message::MaterialPicture.text(lang))).clicked() {
-                *act = Some(Act::Pick(editing.id));
-            }
-            if editing.decor && editing.picture.trim().is_empty() {
-                ui.label(RichText::new(Message::MaterialPictureNone.text(lang)).color(theme::text_dim(ui)));
-            } else if editing.decor {
-                ui.label(RichText::new(editing.picture.as_str()).color(theme::text_dim(ui)));
-            }
-        });
-        if editing.decor {
+            ui.add_space(theme::STEP);
             ui.horizontal(|ui| {
-                ui.label(Message::MaterialCovers.text(lang));
-                let mut covers = editing.covers_mm;
-                let field =
-                    Scrub::new(&mut covers).decimals(0).speed(1.0).range(MIN_COVERS_MM..=MAX_COVERS_MM).unit("mm");
-                if ui.add(field).changed() {
-                    editing.covers_mm = covers;
-                    flags.typed(ui);
+                ui.label(Message::MaterialNormalMap.text(lang));
+                if ui.button(Message::MaterialNormalPicture.text(lang)).clicked() {
+                    *act = Some(Act::PickNormal(editing.id));
                 }
-                ui.label(Message::MaterialTurns.text(lang));
-                let mut turns = editing.turns;
-                for quarter in 0..4u8 {
-                    let label = Message::MaterialTurn.with(lang, [u32::from(quarter) * 90]);
-                    if ui.radio_value(&mut turns, quarter, label).changed() {
-                        editing.turns = turns;
-                        flags.switched(ui);
+                if !editing.normal_picture.trim().is_empty()
+                    && ui.button(Message::MaterialNormalClear.text(lang)).clicked()
+                {
+                    editing.normal_picture.clear();
+                    flags.switched(ui);
+                }
+                if editing.normal_picture.trim().is_empty() {
+                    ui.label(RichText::new(Message::MaterialNormalNone.text(lang)).color(theme::text_dim(ui)));
+                } else {
+                    ui.label(RichText::new(editing.normal_picture.as_str()).color(theme::text_dim(ui)));
+                }
+            });
+            if !editing.normal_picture.trim().is_empty() {
+                egui::Grid::new("material.normal").num_columns(2).spacing([theme::STEP * 3.0, theme::STEP]).show(
+                    ui,
+                    |ui| {
+                        field_row(
+                            ui,
+                            &mut flags,
+                            lang,
+                            Message::MaterialNormalStrength,
+                            &mut editing.normal_strength,
+                            0.0..=MAX_NORMAL_STRENGTH,
+                            "",
+                        );
+                    },
+                );
+            }
+        }
+        ui.add_space(theme::STEP);
+        if ui.checkbox(&mut editing.coat, Message::MaterialCoat.text(lang)).changed() {
+            flags.switched(ui);
+        }
+        if editing.coat {
+            egui::Grid::new("material.coat").num_columns(2).spacing([theme::STEP * 3.0, theme::STEP]).show(ui, |ui| {
+                field_row(ui, &mut flags, lang, Message::MaterialWeight, &mut editing.weight, 0.0..=1.0, "");
+                field_row(ui, &mut flags, lang, Message::MaterialGloss, &mut editing.gloss, 0.0..=100.0, "%");
+                field_row(ui, &mut flags, lang, Message::MaterialCoatIor, &mut editing.coat_ior, 1.0..=MAX_IOR, "");
+                ui.label(Message::MaterialCoatTint.text(lang));
+                ui.horizontal(|ui| {
+                    for channel in &mut editing.coat_tint {
+                        if number(ui, channel, 0.0..=1.0, "").changed() {
+                            flags.typed(ui);
+                        }
                     }
-                }
+                });
+                ui.end_row();
             });
         }
-    }
-
-    ui.add_space(theme::STEP);
-    if ui.checkbox(&mut editing.coat, Message::MaterialCoat.text(lang)).changed() {
-        flags.switched(ui);
-    }
-    if editing.coat {
-        egui::Grid::new("material.coat").num_columns(2).spacing([theme::STEP * 3.0, theme::STEP]).show(ui, |ui| {
-            let mut dragged = |ui: &mut Ui, name: Message, value: &mut f32, range: RangeInclusive<f32>, unit: &str| {
-                ui.label(name.text(lang));
-                // The gloss is the one channel with a unit, and the field draws the air before it:
-                // the field and its unit share this cell's horizontal, never the grid's row (X139).
-                ui.horizontal(|ui| {
-                    if number(ui, value, range, unit).changed() {
-                        flags.typed(ui);
-                    }
-                });
-                ui.end_row();
-            };
-            dragged(ui, Message::MaterialWeight, &mut editing.weight, 0.0..=1.0, "");
-            dragged(ui, Message::MaterialGloss, &mut editing.gloss, 0.0..=100.0, "%");
-            dragged(ui, Message::MaterialCoatIor, &mut editing.coat_ior, 1.0..=MAX_IOR, "");
-        });
-    }
-    if let Some(notice) = window.notice.as_deref() {
-        ui.add_space(theme::STEP);
-        ui.label(RichText::new(notice).color(theme::danger(ui)));
-    }
+        if let Some(notice) = window.notice.as_deref() {
+            ui.add_space(theme::STEP);
+            ui.label(RichText::new(notice).color(theme::danger(ui)));
+        }
+    });
     window.absorbed(flags);
     window.editing = Some(editing);
+}
+
+/// One labelled number row in a two-column grid.
+fn field_row(
+    ui: &mut Ui,
+    flags: &mut Flags,
+    lang: Lang,
+    name: Message,
+    value: &mut f32,
+    range: RangeInclusive<f32>,
+    unit: &str,
+) {
+    ui.label(name.text(lang));
+    ui.horizontal(|ui| {
+        if number(ui, value, range, unit).changed() {
+            flags.typed(ui);
+        }
+    });
+    ui.end_row();
+}
+
+/// One labelled physical-size row in millimetres, with a fractional part allowed.
+fn length_row(ui: &mut Ui, flags: &mut Flags, lang: Lang, name: Message, value: &mut f64, range: RangeInclusive<f64>) {
+    ui.label(name.text(lang));
+    ui.horizontal(|ui| {
+        let field = Scrub::new(value).decimals(1).speed(1.0).range(range).width(FIELD_WIDTH).unit("mm");
+        if ui.add(field).changed() {
+            flags.typed(ui);
+        }
+    });
+    ui.end_row();
+}
+
+/// The caption over the preview: what the 3D scene shows.
+fn preview_caption(ui: &mut Ui, lang: Lang) {
+    ui.label(RichText::new(Message::MaterialsPreview.text(lang)).small().color(theme::text_dim(ui)))
+        .on_hover_text(Message::MaterialsPreviewHint.text(lang));
 }
 
 /// One number of the record: the one scrubbing field, with its unit outside the box.
@@ -595,25 +752,32 @@ fn number(ui: &mut Ui, value: &mut f32, range: RangeInclusive<f32>, unit: &str) 
     ui.add(field)
 }
 
-/// The swatch: the base's colour, with the decor tiled at its own coverage and turn.
-fn swatch(ui: &mut Ui, editing: &Editing, texture: Option<&TextureHandle>) {
+/// The preview: the shell's 3D trace when one is ready, else the flat swatch fallback.
+fn swatch(ui: &mut Ui, editing: &Editing, render: Option<&TextureHandle>, texture: Option<&TextureHandle>) {
     let (rect, _) = ui.allocate_exact_size(SWATCH, Sense::hover());
     let painter = ui.painter_at(rect);
-    painter.rect_filled(rect, theme::RADIUS, ink(editing.colour));
+    painter.rect_filled(rect, theme::RADIUS, theme::control(ui));
     let outline = Stroke::new(1.0, theme::line(ui));
+    if let Some(render) = render {
+        let size = render.size_vec2();
+        if size.x > 0.0 && size.y > 0.0 {
+            let scale = (rect.width() / size.x).min(rect.height() / size.y);
+            let target = Rect::from_center_size(rect.center(), size * scale);
+            painter.image(render.id(), target, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), theme::picture(ui));
+        }
+        painter.rect_stroke(rect, theme::RADIUS, outline, StrokeKind::Inside);
+        return;
+    }
+    painter.rect_filled(rect, theme::RADIUS, ink(editing.colour));
     painter.rect_stroke(rect, 0, outline, StrokeKind::Inside);
     let picture = match (texture, editing.decor) {
         (Some(texture), true) if !editing.picture.trim().is_empty() => texture,
         _ => return,
     };
-    // The swatch shows `SWATCH_MM` of board and one tile is `covers` millimetres of it, so the quad's
-    // uv runs that many repeats across and down; the texture repeats, so one quad is every tile.
-    let across = SWATCH_MM / (editing.covers_mm as f32).max(1.0);
-    let down = across * SWATCH.y / SWATCH.x;
+    let across = SWATCH_MM / (editing.tile_width_mm as f32).max(1.0);
+    let down = SWATCH_MM * SWATCH.y / SWATCH.x / (editing.tile_height_mm as f32).max(1.0);
     let corners = [rect.left_top(), rect.right_top(), rect.right_bottom(), rect.left_bottom()];
     let tile = [pos2(0.0, 0.0), pos2(across, 0.0), pos2(across, down), pos2(0.0, down)];
-    // A quarter turn moves the picture's top-left corner to the next corner of the swatch, so the
-    // uv a corner takes steps back by the turn.
     let start = usize::from((4 - editing.turns % 4) % 4);
     let mut mesh = egui::Mesh::with_texture(picture.id());
     for (index, corner) in corners.into_iter().enumerate() {
@@ -629,17 +793,11 @@ fn swatch(ui: &mut Ui, editing: &Editing, texture: Option<&TextureHandle>) {
 }
 
 /// A record's colour as the ink the list's chip draws.
-///
-/// A record with no base is a finish — a lacquer on its own — and it has no albedo to show: its chip
-/// stays the control's ink, which reads as an empty swatch beside the boards' colours.
 fn record_ink(ui: &Ui, record: &Material) -> Color32 {
     record.base().map_or_else(|| theme::control(ui), |base| ink(base.colour()))
 }
 
 /// A linear-RGB albedo as the eight-bit ink the chrome draws.
-///
-/// The tracer's colour is linear and `egui` paints gamma-space bytes, so the swatch and the chip apply
-/// the sRGB transfer once here instead of showing a board darker than the render will draw it.
 fn ink(colour: [f32; 3]) -> Color32 {
     let channel = |value: f32| {
         let clamped = value.clamp(0.0, 1.0);
@@ -649,15 +807,18 @@ fn ink(colour: [f32; 3]) -> Color32 {
     Color32::from_rgb(channel(colour[0]), channel(colour[1]), channel(colour[2]))
 }
 
+/// Convert a millimetres field into a length, rounded to the micrometre the file stores.
+fn length_of_millimetres(value: f64) -> Option<Length> {
+    if !value.is_finite() || value.abs() > 1_000_000.0 {
+        return None;
+    }
+    Some(Length::from_micrometres((value * 1_000.0).round() as i64))
+}
+
 /// The record as the fields hold it, before the crate validates it.
-///
-/// Every switch, number and picture the window offers is here and nowhere else: the record is built
-/// from these fields and a refusal names the channel the crate refused, so the window never restates
-/// a range a record owns.
 #[derive(Clone, Debug)]
 struct Editing {
     id: MaterialId,
-    /// True while the fields make a record the library does not hold yet.
     fresh: bool,
     name: String,
     base: bool,
@@ -667,19 +828,31 @@ struct Editing {
     ior: f32,
     transmission: f32,
     absorption: [f32; 3],
+    specular: f32,
+    emission: [f32; 3],
+    emission_strength: f32,
+    sheen: f32,
+    sheen_roughness: f32,
+    sheen_tint: [f32; 3],
+    bump: f32,
     decor: bool,
     picture: String,
-    covers_mm: u32,
+    tile_width_mm: f64,
+    tile_height_mm: f64,
+    offset_x_mm: f64,
+    offset_y_mm: f64,
     turns: u8,
+    projection: DecorProjection,
+    normal_picture: String,
+    normal_strength: f32,
     coat: bool,
     weight: f32,
     gloss: f32,
     coat_ior: f32,
+    coat_tint: [f32; 3],
 }
 
 impl Editing {
-    /// The fields a fresh record starts from: a matte board, so a person sees a material the moment
-    /// they press *New material*.
     fn new(id: MaterialId, lang: Lang) -> Self {
         Self {
             id,
@@ -692,22 +865,37 @@ impl Editing {
             ior: 1.5,
             transmission: 0.0,
             absorption: [0.0; 3],
+            specular: 0.0,
+            emission: [0.0; 3],
+            emission_strength: 0.0,
+            sheen: 0.0,
+            sheen_roughness: 0.5,
+            sheen_tint: [1.0; 3],
+            bump: 0.0,
             decor: false,
             picture: String::new(),
-            covers_mm: DEFAULT_COVERS_MM,
+            tile_width_mm: f64::from(DEFAULT_COVERS_MM),
+            tile_height_mm: f64::from(DEFAULT_COVERS_MM),
+            offset_x_mm: 0.0,
+            offset_y_mm: 0.0,
             turns: 0,
+            projection: DecorProjection::Planar,
+            normal_picture: String::new(),
+            normal_strength: 1.0,
             coat: false,
             weight: 1.0,
             gloss: 70.0,
             coat_ior: Coat::IOR,
+            coat_tint: [1.0; 3],
         }
     }
 
-    /// The fields of `record`.
     fn of(record: &Material) -> Self {
         let base = record.base();
         let decor = base.and_then(Base::decor);
+        let normal = base.and_then(Base::normal_map);
         let coat = record.coat();
+        let mm = |length: Length| length.millimetres_f64();
         Self {
             id: record.id(),
             fresh: false,
@@ -719,30 +907,51 @@ impl Editing {
             ior: base.map_or(1.5, Base::ior),
             transmission: base.map_or(0.0, Base::transmission),
             absorption: base.map_or([0.0; 3], Base::absorption),
+            specular: base.map_or(0.0, Base::specular),
+            emission: base.map_or([0.0; 3], Base::emission),
+            emission_strength: base.map_or(0.0, Base::emission_strength),
+            sheen: base.map_or(0.0, Base::sheen),
+            sheen_roughness: base.map_or(0.5, Base::sheen_roughness),
+            sheen_tint: base.map_or([1.0; 3], Base::sheen_tint),
+            bump: base.map_or(0.0, Base::bump),
             decor: decor.is_some(),
             picture: decor.map_or_else(String::new, |decor| decor.picture().to_owned()),
-            covers_mm: decor.map_or(DEFAULT_COVERS_MM, |decor| covers_of(decor.covers())),
+            tile_width_mm: decor.map_or(f64::from(DEFAULT_COVERS_MM), |decor| mm(decor.width())),
+            tile_height_mm: decor.map_or(f64::from(DEFAULT_COVERS_MM), |decor| mm(decor.height())),
+            offset_x_mm: decor.map_or(0.0, |decor| mm(decor.offset()[0])),
+            offset_y_mm: decor.map_or(0.0, |decor| mm(decor.offset()[1])),
             turns: decor.map_or(0, |decor| decor.turns().get()),
+            projection: decor.map_or(DecorProjection::Planar, Decor::projection),
+            normal_picture: normal.map_or_else(String::new, |normal| normal.picture().to_owned()),
+            normal_strength: normal.map_or(1.0, |normal| normal.strength()),
             coat: coat.is_some(),
             weight: coat.map_or(1.0, Coat::weight),
             gloss: coat.map_or(70.0, Coat::gloss),
             coat_ior: coat.map_or(Coat::IOR, Coat::ior),
+            coat_tint: coat.map_or([1.0; 3], Coat::tint),
         }
     }
 
-    /// The record the fields describe, or the crate's sentence naming what is wrong with it.
     fn record(&self) -> Result<Material, MaterialError> {
         let base = if self.base {
             let decor = match (self.decor, self.picture.trim()) {
                 (true, picture) if !picture.is_empty() => {
-                    let covers = Length::from_millimetres(i64::from(self.covers_mm))
+                    let width = length_of_millimetres(self.tile_width_mm)
                         .ok_or(MaterialError::Covers { covers: Length::ZERO })?;
+                    let height = length_of_millimetres(self.tile_height_mm)
+                        .ok_or(MaterialError::Covers { covers: Length::ZERO })?;
+                    let offset = [
+                        length_of_millimetres(self.offset_x_mm)
+                            .ok_or(MaterialError::Covers { covers: Length::ZERO })?,
+                        length_of_millimetres(self.offset_y_mm)
+                            .ok_or(MaterialError::Covers { covers: Length::ZERO })?,
+                    ];
                     let turns = Turns::new(self.turns).ok_or(MaterialError::Turns { turns: self.turns })?;
-                    Some(Decor::new(picture, covers, turns)?)
+                    Some(Decor::mapped(picture, width, height, offset, turns, self.projection)?)
                 }
                 _ => None,
             };
-            Some(Base::new(
+            let mut built = Base::new(
                 self.colour,
                 decor,
                 self.roughness,
@@ -750,19 +959,25 @@ impl Editing {
                 self.ior,
                 self.transmission,
                 self.absorption,
-            )?)
+            )?
+            .with_specular(self.specular)?
+            .with_emission(self.emission, self.emission_strength)?
+            .with_sheen(self.sheen, self.sheen_roughness, self.sheen_tint)?
+            .with_bump(self.bump)?;
+            if !self.normal_picture.trim().is_empty() {
+                built = built.with_normal_map(self.normal_picture.clone(), self.normal_strength)?;
+            }
+            Some(built)
         } else {
             None
         };
-        let coat = if self.coat { Some(Coat::new(self.weight, self.gloss, self.coat_ior)?) } else { None };
+        let coat = if self.coat {
+            Some(Coat::new(self.weight, self.gloss, self.coat_ior)?.with_tint(self.coat_tint)?)
+        } else {
+            None
+        };
         Material::new(self.id, self.name.clone(), base, coat)
     }
-}
-
-/// A decor's coverage in whole millimetres, inside the ends the field offers.
-fn covers_of(covers: Length) -> u32 {
-    let millimetres = covers.micrometres() / 1_000;
-    u32::try_from(millimetres).unwrap_or(MAX_COVERS_MM).clamp(MIN_COVERS_MM, MAX_COVERS_MM)
 }
 
 #[cfg(test)]
@@ -820,7 +1035,7 @@ mod tests {
         fields.roughness = 1.0;
         fields.decor = true;
         fields.picture = "textures/oak.png".to_owned();
-        fields.covers_mm = 0;
+        fields.tile_width_mm = 0.0;
         assert!(matches!(fields.record(), Err(MaterialError::Covers { .. })), "a decor covering nothing");
     }
 
@@ -868,10 +1083,54 @@ mod tests {
         let coat = Coat::new(0.75, 70.0, 1.62).expect("a coat");
         let record = Material::new(id(7), "Oak", Some(base), Some(coat)).expect("a record");
         let fields = Editing::of(&record);
-        assert_eq!(fields.covers_mm, 900);
+        assert_eq!(fields.tile_width_mm, 900.0);
         assert_eq!(fields.turns, Turns::ACROSS.get());
         let rebuilt = fields.record().expect("the fields describe the record they came from");
         assert_eq!(rebuilt, record, "a record the window opened and wrote back is the same record");
+    }
+
+    #[test]
+    fn a_fractional_tile_size_and_coat_ior_survive_the_fields() {
+        // A board is measured in fractions of a millimetre: the tile fields must not truncate at a
+        // whole millimetre, and the coat's index must keep its fractional part.
+        let mut fields = editing();
+        fields.decor = true;
+        fields.picture = "textures/oak.png".to_owned();
+        fields.tile_width_mm = 599.5;
+        fields.tile_height_mm = 2799.25;
+        fields.offset_x_mm = -12.25;
+        fields.offset_y_mm = 7.5;
+        fields.turns = 1;
+        fields.projection = DecorProjection::Box;
+        fields.coat = true;
+        fields.weight = 0.75;
+        fields.gloss = 82.5;
+        fields.coat_ior = 1.62;
+        fields.coat_tint = [0.9, 0.8, 0.7];
+        fields.normal_picture = "textures/normal.png".to_owned();
+        fields.normal_strength = 0.85;
+        fields.bump = 0.4;
+        fields.sheen = 0.3;
+        fields.sheen_tint = [0.9, 0.85, 0.8];
+        let record = fields.record().expect("the fields describe a valid record");
+        let base = record.base().expect("a base");
+        let decor = base.decor().expect("a decor");
+        assert_eq!(decor.width().micrometres(), 599_500);
+        assert_eq!(decor.height().micrometres(), 2_799_250);
+        assert_eq!(decor.offset()[0].micrometres(), -12_250);
+        assert_eq!(decor.offset()[1].micrometres(), 7_500);
+        assert_eq!(decor.projection(), DecorProjection::Box);
+        assert_eq!(decor.turns(), Turns::ACROSS);
+        let coat = record.coat().expect("a coat");
+        assert!((coat.ior() - 1.62).abs() < 1.0e-6, "the coat keeps its fraction: {}", coat.ior());
+        assert_eq!(coat.tint(), [0.9, 0.8, 0.7]);
+        let normal = base.normal_map().expect("a normal map");
+        assert_eq!(normal.picture(), "textures/normal.png");
+        assert!((normal.strength() - 0.85).abs() < 1.0e-6);
+        let rebuilt = Editing::of(&record);
+        assert!((rebuilt.tile_width_mm - 599.5).abs() < 1.0e-9);
+        assert!((rebuilt.tile_height_mm - 2799.25).abs() < 1.0e-9);
+        assert!((rebuilt.coat_ior - 1.62).abs() < 1.0e-6);
     }
 
     /// The text shapes a frame drew, nested vectors included.

@@ -60,10 +60,19 @@ pub(crate) struct GpuFace {
     pub(crate) tint: [f32; 4],
     /// The decor's coordinate at the first two corners: `xy` the first, `zw` the second.
     pub(crate) uv_a: [f32; 4],
-    /// The third corner's coordinate in `xy`, the coat's index of refraction in `z`, and `w` unused.
+    /// The third corner's coordinate in `xy`, the coat's index of refraction in `z`, the dielectric
+    /// specular level in `w`.
     pub(crate) uv_b: [f32; 4],
     /// `x` is the picture's index plus one, or zero for a surface with no decor.
     pub(crate) decor: [u32; 4],
+    /// Linear RGB emission colour and its strength in `w`.
+    pub(crate) emission: [f32; 4],
+    /// `x` sheen weight, `y` sheen roughness, `z` bump strength, `w` unused.
+    pub(crate) sheen: [f32; 4],
+    /// Linear RGB sheen tint.
+    pub(crate) sheen_tint: [f32; 4],
+    /// Linear RGB coat tint.
+    pub(crate) coat_tint: [f32; 4],
 }
 
 /// One picture as the shader reads it: where its texels start, and how many there are.
@@ -286,9 +295,19 @@ pub(crate) fn faces(bvh: &Bvh) -> Result<Vec<GpuFace>, FinalError> {
             finish: [surface.roughness, surface.metallic, surface.ior, surface.transmission],
             tint: [surface.absorption[0], surface.absorption[1], surface.absorption[2], surface.coat.alpha],
             uv_a: [uv[0][0], uv[0][1], uv[1][0], uv[1][1]],
-            uv_b: [uv[2][0], uv[2][1], surface.coat.ior, 0.0],
-            // One-based, so zero — the value a cleared slot holds — is "no picture".
-            decor: [face.decor.map_or(0, |index| index.saturating_add(1)), 0, 0, 0],
+            uv_b: [uv[2][0], uv[2][1], surface.coat.ior, surface.specular],
+            // One-based, so zero — the value a cleared slot holds — is "no picture". `y` names the
+            // normal map's picture, if the face has one.
+            decor: [
+                face.decor.map_or(0, |index| index.saturating_add(1)),
+                face.normal_map.map_or(0, |index| index.saturating_add(1)),
+                0,
+                0,
+            ],
+            emission: [surface.emission[0], surface.emission[1], surface.emission[2], surface.emission_strength],
+            sheen: [surface.sheen, surface.sheen_roughness, surface.bump, face.normal_strength],
+            sheen_tint: [surface.sheen_tint[0], surface.sheen_tint[1], surface.sheen_tint[2], 0.0],
+            coat_tint: [surface.coat.tint[0], surface.coat.tint[1], surface.coat.tint[2], 0.0],
         });
     }
     Ok(faces)
@@ -625,8 +644,8 @@ mod tests {
         assert_eq!(faces[0].tint[3], coat.alpha, "its GGX width in the tint's");
         assert_eq!(faces[0].uv_b[2], coat.ior, "and its index in the third corner's");
         assert!((coat.alpha - 0.01).abs() < 1.0e-6, "90 % gloss is a hundredth of a width: {}", coat.alpha);
-        // Three vec4s carry the corner normals (U165); the coat still costs the face no byte of its own.
-        assert_eq!(std::mem::size_of::<GpuFace>(), 192, "the coat costs the face no bytes");
+        // The face carries its normals, the coat, the emission, the sheen and the both tints.
+        assert_eq!(std::mem::size_of::<GpuFace>(), 256, "the face layout is twelve vec4s, then sixteen");
         // No coat at all is a zero in the two weights, so the shader reads a surface it always had.
         assert_eq!(surface.coat.weight, 1.0);
         assert_eq!(scene::Coat::NONE.alpha, 1.0);

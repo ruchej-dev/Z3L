@@ -25,7 +25,7 @@
 //! or a new reason to refuse a mesh.
 
 use bytemuck::{Pod, Zeroable};
-use geom::{DMat4, DVec2, DVec3, MeshData};
+use geom::{DMat4, DVec3, MeshData};
 use scene::{Faced, Grid, Polyline, ProductEnvelope, ProductEnvelopeState};
 
 use crate::RenderError;
@@ -436,16 +436,17 @@ pub(crate) fn world_vertices(
     let mut vertices = Vec::with_capacity(mesh.positions.len());
     for (position, normal) in mesh.positions.iter().zip(&mesh.normals) {
         let local = vector(*position);
+        let local_normal = vector(*normal);
         let position = transform.transform_point3(local);
         if !position.is_finite() {
             return Err(RenderError::InvalidMesh { index });
         }
-        let normal = transform.transform_vector3(vector(*normal)).try_normalize().unwrap_or(DVec3::Z);
+        let normal = transform.transform_vector3(local_normal).try_normalize().unwrap_or(DVec3::Z);
         vertices.push(FaceVertex {
             position: to_array(position),
             normal: to_array(normal),
             color,
-            uv: face_uv(faced, local),
+            uv: face_uv(faced, local, local_normal),
         });
     }
     Ok((vertices, mesh.indices.clone()))
@@ -479,6 +480,7 @@ fn flat_vertices(
         if !a.is_finite() || !b.is_finite() || !c.is_finite() {
             return Err(RenderError::InvalidMesh { index });
         }
+        let local_normal = (b_local - a_local).cross(c_local - a_local).try_normalize().unwrap_or(DVec3::Z);
         let normal = (b - a).cross(c - a).try_normalize().unwrap_or(DVec3::Z);
         let base = u32::try_from(vertices.len()).map_err(|_| RenderError::MeshTooLarge { index })?;
         for (position, local) in [(a, a_local), (b, b_local), (c, c_local)] {
@@ -486,7 +488,7 @@ fn flat_vertices(
                 position: to_array(position),
                 normal: to_array(normal),
                 color,
-                uv: face_uv(faced, local),
+                uv: face_uv(faced, local, local_normal),
             });
         }
         indices.extend_from_slice(&[base, base + 1, base + 2]);
@@ -500,9 +502,9 @@ fn flat_vertices(
 /// with the same value everywhere: the fragment multiplies its colour by that texel and the picture
 /// changes nothing. Keeping the coordinate finite is what a shader requires; the projection itself
 /// belongs to [`Decor::uv`], where the grain, the size and the node's own placement live (Y15).
-fn face_uv(faced: Option<Faced<'_>>, local: DVec3) -> [f32; 2] {
+fn face_uv(faced: Option<Faced<'_>>, local: DVec3, normal: DVec3) -> [f32; 2] {
     match faced {
-        Some(faced) => faced.uv(DVec2::new(local.x, local.y)),
+        Some(faced) => faced.uv3(local, normal),
         None => [0.0, 0.0],
     }
 }

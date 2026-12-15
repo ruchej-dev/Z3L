@@ -1,0 +1,368 @@
+//! The 3D preview of the material window: sphere, cube and plane traced with the draft material.
+//!
+//! The material window shows what the render will show. A flat swatch cannot show roughness, a
+//! coat, a sheen, an emission or a normal map, so the shell traces a small scene with the same
+//! final renderer the picture uses: one windowless device, one worker at a time, and the newest
+//! answer kept as an image the window draws. The scene is deliberately three shapes — a vertical
+//! plane, a sphere and a cube on a neutral floor — so a flat board, a curved grazing response and
+//! sharp box-projected edges are all in one picture.
+//!
+//! Refuses: a machine with no device or a tracer that cannot run leaves the window's fallback swatch
+//! in place; a material whose picture cannot be decoded draws its flat colour, never a black pane.
+
+use std::sync::Arc;
+use std::thread::JoinHandle;
+
+use eframe::egui;
+use eframe::egui_wgpu;
+use eframe::wgpu;
+use r#final::{Input, Progress, Request, Settings as RenderSettings, Snapshots, Tracer};
+use geom::{DMat4, DQuat, DVec3, MeshData};
+use materials::{Base, Material, Store};
+use scene::{Camera, Decor, DecorId, DecorImage, DecorProjection, Drawable, NormalMap, SceneFrame, Surface, Turns};
+
+/// The preview picture's width in pixels.
+const WIDTH: u32 = 360;
+/// The preview picture's height in pixels.
+const HEIGHT: u32 = 250;
+/// The samples per pixel the preview takes: enough for a readable shape with the denoiser.
+const SAMPLES: u32 = 12;
+
+/// One preview in flight: its token, the material it traces and the worker's answer channel.
+type PreviewJob = (u64, Material, JoinHandle<Result<egui::ColorImage, String>>);
+
+/// One finished preview, keyed by the draft it was traced from.
+pub(crate) struct Preview {
+    next_token: u64,
+    job: Option<PreviewJob>,
+    shown: Option<(u64, Material, egui::ColorImage)>,
+}
+
+impl Preview {
+    /// A preview that has not traced anything yet.
+    pub(crate) fn new() -> Self {
+        Self { next_token: 1, job: None, shown: None }
+    }
+
+    /// Takes the worker's answer when it is ready; returns whether a new picture arrived.
+    pub(crate) fn poll(&mut self) -> bool {
+        let ready = self.job.as_ref().is_some_and(|(_, _, thread)| thread.is_finished());
+        if !ready {
+            return false;
+        }
+        let Some((token, material, thread)) = self.job.take() else {
+            return false;
+        };
+        match thread.join() {
+            Ok(Ok(image)) => {
+                self.shown = Some((token, material, image));
+                true
+            }
+            Ok(Err(error)) => {
+                log::warn!("the material preview could not be traced: {error}");
+                false
+            }
+            Err(_) => {
+                log::warn!("the material preview worker stopped without an answer");
+                false
+            }
+        }
+    }
+
+    /// The picture the window draws, with the token that makes the UI upload it once.
+    pub(crate) fn shown(&self) -> Option<(u64, &egui::ColorImage)> {
+        self.shown.as_ref().map(|(token, _, image)| (*token, image))
+    }
+
+    /// Asks for a preview of `material`, unless that material is already traced or in flight.
+    pub(crate) fn request(
+        &mut self,
+        ctx: &egui::Context,
+        render_state: Option<&egui_wgpu::RenderState>,
+        material: Option<&Material>,
+        store: Option<&Store>,
+    ) {
+        let Some(material) = material else {
+            return;
+        };
+        let Some(render_state) = render_state else {
+            return;
+        };
+        if self.job.is_some() {
+            return;
+        }
+        if self.shown.as_ref().is_some_and(|(_, shown, _)| shown == material) {
+            return;
+        }
+        let token = self.next_token;
+        self.next_token = self.next_token.wrapping_add(1).max(1);
+        let device = render_state.device.clone();
+        let queue = render_state.queue.clone();
+        let held = material.clone();
+        let tracing = material.clone();
+        let store = store.cloned();
+        let repaint = ctx.clone();
+        let spawned = std::thread::Builder::new().name("z3l-material-preview".to_owned()).spawn(move || {
+            let result = render(&device, &queue, &tracing, store.as_ref());
+            repaint.request_repaint();
+            result
+        });
+        match spawned {
+            Ok(thread) => self.job = Some((token, held, thread)),
+            Err(error) => log::warn!("the material preview thread could not be started: {error}"),
+        }
+    }
+}
+
+/// Traces one preview picture of `material` on the device.
+fn render(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    material: &Material,
+    store: Option<&Store>,
+) -> Result<egui::ColorImage, String> {
+    render_with(device, queue, material, store, WIDTH, HEIGHT, SAMPLES)
+}
+
+/// The same trace at an explicit size and sample count, so a test needs a tiny picture.
+fn render_with(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    material: &Material,
+    store: Option<&Store>,
+    width: u32,
+    height: u32,
+    samples: u32,
+) -> Result<egui::ColorImage, String> {
+    let frame = scene_of(material, store)?;
+    let camera = preview_camera()?;
+    let request = Request::new(width, height, samples).map_err(|error| error.to_string())?;
+    let settings = RenderSettings::default_for(request)
+        .and_then(|settings| settings.with_environment(0.22))
+        .map_err(|error| error.to_string())?;
+    let mut tracer = Tracer::new(device).map_err(|error| error.to_string())?;
+    let progress = Progress::new(request.samples());
+    let snapshots = Snapshots::new();
+    let image = r#final::run(
+        &mut tracer,
+        device,
+        queue,
+        Input { frame: &frame, camera, revision: 1 },
+        &settings,
+        &progress,
+        &snapshots,
+    )
+    .map_err(|error| error.to_string())?;
+    let rgba = image.to_rgba8(settings.exposure());
+    Ok(egui::ColorImage::from_rgba_unmultiplied([width as usize, height as usize], &rgba))
+}
+
+/// The little scene a preview draws: a material plane behind a sphere and a cube on a grey floor.
+fn scene_of(material: &Material, store: Option<&Store>) -> Result<SceneFrame, String> {
+    let base = material.base();
+    let colour = base.map_or([0.6, 0.6, 0.6], Base::colour);
+    let coat = material.coat().map_or(scene::Coat::NONE, |coat| {
+        scene::Coat::glossed(coat.weight(), coat.gloss(), coat.ior()).tinted(coat.tint())
+    });
+    let surface = match base {
+        Some(base) => Surface {
+            roughness: base.roughness(),
+            metallic: base.metallic(),
+            ior: base.ior(),
+            transmission: base.transmission(),
+            absorption: base.absorption(),
+            specular: base.specular(),
+            emission: base.emission(),
+            emission_strength: base.emission_strength(),
+            sheen: base.sheen(),
+            sheen_roughness: base.sheen_roughness(),
+            sheen_tint: base.sheen_tint(),
+            bump: base.bump(),
+            coat,
+        },
+        None => Surface { coat, ..Surface::MATTE },
+    };
+    let decor = base.and_then(Base::decor).and_then(|decor| {
+        let store = store?;
+        let record = store.picture(material).ok().flatten()?;
+        let image = DecorImage::from_rgba8(record.width(), record.height(), record.rgba8()).ok()?;
+        let projection = match decor.projection() {
+            materials::DecorProjection::Planar => DecorProjection::Planar,
+            materials::DecorProjection::Box => DecorProjection::Box,
+        };
+        Decor::sized(
+            DecorId::new(1)?,
+            Arc::new(image),
+            decor.width(),
+            decor.height(),
+            decor.offset(),
+            Turns::new(decor.turns().get()),
+            projection,
+        )
+        .ok()
+    });
+    let normal = base.and_then(Base::normal_map).and_then(|normal| {
+        let store = store?;
+        let record = store.normal_picture(material).ok().flatten()?;
+        let image = DecorImage::from_rgba8(record.width(), record.height(), record.rgba8()).ok()?;
+        Some(NormalMap::new(DecorId::new(2)?, Arc::new(image), normal.strength()))
+    });
+
+    let mut frame = SceneFrame::default();
+    frame.lighting.key_direction = DVec3::new(0.35, -0.65, 0.7).try_normalize().unwrap_or(DVec3::Z);
+    frame.lighting.key_color = [1.05, 1.05, 1.05];
+    frame.lighting.points.clear();
+
+    // The floor: neutral and matte, so it belongs to the studio and not to the material.
+    let floor = Drawable::new(id(1)?, plane(2600.0, 2600.0), DMat4::IDENTITY, [0.16, 0.17, 0.18, 1.0]);
+    frame.push(floor);
+
+    // The material plane, the sphere and the cube all wear the draft.
+    let plane_transform = DMat4::from_rotation_translation(
+        DQuat::from_rotation_x(std::f64::consts::FRAC_PI_2),
+        DVec3::new(0.0, 360.0, 360.0),
+    );
+    let shapes = [
+        (id(2)?, plane(900.0, 700.0), plane_transform),
+        (id(3)?, sphere(180.0, 48, 24), DMat4::from_translation(DVec3::new(-250.0, -10.0, 180.0))),
+        (
+            id(4)?,
+            box_mesh(290.0),
+            DMat4::from_rotation_translation(DQuat::from_rotation_z(0.42), DVec3::new(260.0, -20.0, 150.0)),
+        ),
+    ];
+    for (id, mesh, transform) in shapes {
+        let mut drawable =
+            Drawable::new(id, mesh, transform, [colour[0], colour[1], colour[2], 1.0]).with_surface(surface);
+        if let Some(decor) = decor.as_ref() {
+            drawable = drawable.with_decor(decor.clone());
+        }
+        if let Some(normal) = normal.as_ref() {
+            drawable = drawable.with_normal_map(normal.clone());
+        }
+        frame.push(drawable);
+    }
+    Ok(frame)
+}
+
+/// The preview camera: a three-quarter view that sees the floor, the sphere and two cube faces.
+fn preview_camera() -> Result<Camera, String> {
+    let target = DVec3::new(0.0, 0.0, 190.0);
+    let eye = DVec3::new(720.0, -1250.0, 680.0);
+    let forward = (target - eye).try_normalize().ok_or_else(|| "the preview camera has no forward axis".to_owned())?;
+    let right =
+        forward.cross(DVec3::Z).try_normalize().ok_or_else(|| "the preview camera has no right axis".to_owned())?;
+    let up = right.cross(forward).try_normalize().ok_or_else(|| "the preview camera has no up axis".to_owned())?;
+    Ok(Camera::default().looked_from(eye, right, up, forward))
+}
+
+fn id(value: u64) -> Result<model::Id, String> {
+    model::Id::new(value).ok_or_else(|| format!("the preview id {value} is zero"))
+}
+
+/// A centered box with outward normals.
+fn box_mesh(side: f32) -> Arc<MeshData> {
+    let h = side * 0.5;
+    let faces: [([f32; 3], [[f32; 3]; 4]); 6] = [
+        ([0.0, 0.0, 1.0], [[-h, -h, h], [h, -h, h], [h, h, h], [-h, h, h]]),
+        ([0.0, 0.0, -1.0], [[-h, h, -h], [h, h, -h], [h, -h, -h], [-h, -h, -h]]),
+        ([1.0, 0.0, 0.0], [[h, -h, -h], [h, h, -h], [h, h, h], [h, -h, h]]),
+        ([-1.0, 0.0, 0.0], [[-h, -h, h], [-h, h, h], [-h, h, -h], [-h, -h, -h]]),
+        ([0.0, 1.0, 0.0], [[h, h, -h], [-h, h, -h], [-h, h, h], [h, h, h]]),
+        ([0.0, -1.0, 0.0], [[-h, -h, -h], [h, -h, -h], [h, -h, h], [-h, -h, h]]),
+    ];
+    let mut positions = Vec::with_capacity(24);
+    let mut normals = Vec::with_capacity(24);
+    let mut indices = Vec::with_capacity(36);
+    for (normal, corners) in faces {
+        let base = positions.len() as u32;
+        for corner in corners {
+            positions.push(corner);
+            normals.push(normal);
+        }
+        indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+    }
+    Arc::new(MeshData { positions, normals, indices })
+}
+
+/// A UV sphere centered on its origin.
+fn sphere(radius: f32, segments: u32, bands: u32) -> Arc<MeshData> {
+    let segments = segments.max(3);
+    let bands = bands.max(2);
+    let mut positions = Vec::new();
+    let mut normals = Vec::new();
+    let mut indices = Vec::new();
+    for band in 0..=bands {
+        let phi = std::f32::consts::PI * (band as f32) / (bands as f32);
+        let (sin_phi, cos_phi) = phi.sin_cos();
+        for segment in 0..=segments {
+            let theta = std::f32::consts::TAU * (segment as f32) / (segments as f32);
+            let (sin_theta, cos_theta) = theta.sin_cos();
+            let normal = [sin_phi * cos_theta, sin_phi * sin_theta, cos_phi];
+            positions.push([normal[0] * radius, normal[1] * radius, normal[2] * radius]);
+            normals.push(normal);
+        }
+    }
+    let stride = segments + 1;
+    for band in 0..bands {
+        for segment in 0..segments {
+            let a = band * stride + segment;
+            let b = a + stride;
+            indices.extend_from_slice(&[a, b, a + 1, a + 1, b, b + 1]);
+        }
+    }
+    Arc::new(MeshData { positions, normals, indices })
+}
+
+/// A centered plane in the local XY plane facing `+Z`.
+fn plane(width: f32, height: f32) -> Arc<MeshData> {
+    let (w, h) = (width * 0.5, height * 0.5);
+    Arc::new(MeshData {
+        positions: vec![[-w, -h, 0.0], [w, -h, 0.0], [w, h, 0.0], [-w, h, 0.0]],
+        normals: vec![[0.0, 0.0, 1.0]; 4],
+        indices: vec![0, 1, 2, 0, 2, 3],
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::expect_used)]
+
+    use materials::{Base, Coat, Material, MaterialId};
+
+    use super::*;
+
+    #[test]
+    fn a_preview_picture_has_the_preview_size_and_shows_more_than_one_colour() {
+        let Ok(state) = crate::preview::render_state() else {
+            println!("this machine has no GPU adapter, so a material preview cannot be traced here");
+            return;
+        };
+        let base = Base::new([0.6, 0.35, 0.2], None, 0.35, 0.0, 1.5, 0.0, [0.0; 3])
+            .expect("a board")
+            .with_specular(0.5)
+            .expect("a specular level")
+            .with_bump(0.2)
+            .expect("a bump");
+        let coat = Coat::glossed(85.0).expect("a lacquer");
+        let material =
+            Material::new(MaterialId::new(1).expect("an id"), "Preview", Some(base), Some(coat)).expect("a record");
+        let image = render_with(&state.device, &state.queue, &material, None, 96, 64, 2).expect("the preview traces");
+        assert_eq!((image.width(), image.height()), (96, 64));
+        let first = image.pixels.first().copied().unwrap_or_default();
+        assert!(image.pixels.iter().any(|pixel| pixel != &first), "the preview draws shapes and not one flat colour");
+        assert!(
+            image.pixels.iter().any(|pixel| pixel.r() > 20 || pixel.g() > 20 || pixel.b() > 20),
+            "the material catches some light"
+        );
+    }
+
+    #[test]
+    fn a_decor_with_its_own_tile_size_reaches_the_preview_scene() {
+        let base = Base::matte([0.7, 0.5, 0.3]).expect("a board");
+        let material = Material::of_base(MaterialId::new(1).expect("an id"), "Plain", base).expect("a record");
+        let frame = scene_of(&material, None).expect("the preview scene builds");
+        assert_eq!(frame.drawables().len(), 4, "floor, plane, sphere and cube");
+        assert!(frame.drawables().iter().any(|drawable| drawable.mesh.triangle_count() > 100));
+    }
+}

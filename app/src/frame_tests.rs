@@ -10620,6 +10620,19 @@ fn panel_colour(harness: &Harness, panel: Id) -> [f32; 4] {
 }
 
 #[test]
+fn the_render_menu_opens_the_material_window() {
+    // The Render menu carries the third door to the material window, beside the render itself and
+    // the render place's rail.
+    let mut harness = Harness::new("frame-render-menu-materials");
+    harness.settle();
+    harness.click(drawn_point(&harness, Message::Render.text(Lang::En)), egui::PointerButton::Primary);
+    harness.settle();
+    harness.click(drawn_point(&harness, Message::MaterialsOpen.text(Lang::En)), egui::PointerButton::Primary);
+    harness.settle();
+    assert!(harness.app.material_window.is_open(), "Render > Materials opens the material window");
+}
+
+#[test]
 fn the_render_place_opens_the_material_window_and_a_new_record_lands_in_the_library() {
     // The place is where a person says "this board is wrong", so its rail is the window's only door
     // (ADR 0251). A record made in it is one atomic write of `library.json` and the snapshot every

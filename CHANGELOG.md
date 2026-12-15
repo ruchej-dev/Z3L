@@ -22,6 +22,16 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Added
 
+- The Render menu opens the material window, and the window is a full surface editor with a 3D
+  preview traced with the draft on a plane, sphere and cube: a decor tile has independent width and
+  height in millimetres, offset, projection and turn; a base has specular, emission, sheen and bump;
+  a normal map and a coat tint are authored beside them; and the tile and coat IOR fields keep
+  their fractional parts (U169, ADR 0251, ADR 0243).
+
+- The material library schema is now 2: `library.json` decor tiles carry `width_um`, `height_um`,
+  `offset_um` and `projection`, and a base may name a tangent-space normal map; library files of
+  schema 1 no longer open (U169, ADR 0096).
+
 - The render place is a picture viewer with a camera mode, a card rail and a Render menu beside File
   (also `F12`): the picture pans and zooms by default with Fit and 1:1, Camera mode turns the scene
   with an immediate draft preview and redraws the full image on release, and the ready sizes now

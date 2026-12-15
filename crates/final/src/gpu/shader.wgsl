@@ -86,6 +86,14 @@ struct Face {
     uv_b: vec4<f32>,
     // x: the picture's index plus one, or zero for a surface with no decor.
     decor: vec4<u32>,
+    // rgb: emission colour; w: emission strength.
+    emission: vec4<f32>,
+    // x: sheen weight, y: sheen roughness, z: bump strength, w: unused.
+    sheen: vec4<f32>,
+    // rgb: sheen tint.
+    sheen_tint: vec4<f32>,
+    // rgb: coat tint.
+    coat_tint: vec4<f32>,
 };
 
 // One picture: where its texels start in `decor_texels`, and how many wide and high it is.
@@ -204,10 +212,21 @@ struct Material {
     ior: f32,
     transmission: f32,
     absorption: vec3<f32>,
-    // The clear layer over the base (ADR 0243): its coverage, its GGX alpha and its own index.
+    // The opaque dielectric's specular level, the sheen layer and the emission.
+    specular: f32,
+    emission: vec3<f32>,
+    sheen: f32,
+    sheen_roughness: f32,
+    sheen_tint: vec3<f32>,
+    bump: f32,
+    // The normal map's picture index plus one, or zero, and its strength.
+    normal_map: u32,
+    normal_strength: f32,
+    // The clear layer over the base (ADR 0243): its coverage, its GGX alpha, its own index and tint.
     coat_weight: f32,
     coat_alpha: f32,
     coat_ior: f32,
+    coat_tint: vec3<f32>,
 };
 
 // The probability each lobe of one scattering event is drawn with, which adds up to one.
@@ -215,6 +234,8 @@ struct Probabilities {
     diffuse: f32,
     specular: f32,
     completion: f32,
+    dielectric: f32,
+    sheen: f32,
     coat: f32,
     transmitted: f32,
 };
@@ -528,6 +549,41 @@ fn decor_sample(index: u32, uv: vec2<f32>) -> vec3<f32> {
     return mix(upper, lower, fy);
 }
 
+// One texel of a picture as raw bytes in 0..=1, without the sRGB transfer: a normal map stores
+// vectors in its channels and must not be decoded as colour.
+fn decor_texel_raw(entry: Decor, x: u32, y: u32) -> vec3<f32> {
+    let width = max(entry.info.y, 1u);
+    let height = max(entry.info.z, 1u);
+    let packed = decor_texels[entry.info.x + (y % height) * width + (x % width)];
+    let red = f32(packed & 255u) / 255.0;
+    let green = f32((packed >> 8u) & 255u) / 255.0;
+    let blue = f32((packed >> 16u) & 255u) / 255.0;
+    return vec3<f32>(red, green, blue);
+}
+
+// The picture at `uv`, filtered bilinearly and repeated, as raw bytes in 0..=1.
+fn decor_sample_raw(index: u32, uv: vec2<f32>) -> vec3<f32> {
+    if (index >= arrayLength(&decor_entries)) {
+        return vec3<f32>(0.5, 0.5, 1.0);
+    }
+    let entry = decor_entries[index];
+    let width = max(entry.info.y, 1u);
+    let height = max(entry.info.z, 1u);
+    let across = uv.x * f32(width) - 0.5;
+    let down = uv.y * f32(height) - 0.5;
+    let x = floor(across);
+    let y = floor(down);
+    let fx = across - x;
+    let fy = down - y;
+    let left = wrapped(i32(x), i32(width));
+    let right = wrapped(i32(x) + 1, i32(width));
+    let top = wrapped(i32(y), i32(height));
+    let bottom = wrapped(i32(y) + 1, i32(height));
+    let upper = mix(decor_texel_raw(entry, left, top), decor_texel_raw(entry, right, top), fx);
+    let lower = mix(decor_texel_raw(entry, left, bottom), decor_texel_raw(entry, right, bottom), fx);
+    return mix(upper, lower, fy);
+}
+
 // The corner coordinates interpolated where the ray met the face.
 //
 // The three corners' coordinates are projected from the panel's own frame and carried on the face,
@@ -551,6 +607,60 @@ fn decor_uv(face: Face, point: vec3<f32>) -> vec2<f32> {
     let third = (d00 * d21 - d01 * d20) / denominator;
     let first = 1.0 - second - third;
     return first * face.uv_a.xy + second * face.uv_a.zw + third * face.uv_b.xy;
+}
+
+// The shading normal of a hit: the geometric or interpolated normal bent by the material's normal
+// map and bump. Both read the same decor coordinate and the tangent frame derived from the triangle
+// and its UVs, so a normal map is tangent-space and a bump is the decor's own luminance gradient.
+fn shading_normal(face: Face, point: vec3<f32>, normal: vec3<f32>, material: Material) -> vec3<f32> {
+    let base = safe_normalize(normal);
+    let wants_map = material.normal_map > 0u && material.normal_strength > 0.0;
+    let wants_bump = material.bump > 0.0 && face.decor.x > 0u;
+    if ((!wants_map && !wants_bump) || face.decor.x == 0u) {
+        return base;
+    }
+    let a = face.a.xyz;
+    let b = face.b.xyz;
+    let c = face.c.xyz;
+    let uv0 = face.uv_a.xy;
+    let uv1 = face.uv_a.zw;
+    let uv2 = face.uv_b.xy;
+    let edge1 = b - a;
+    let edge2 = c - a;
+    let duv1 = uv1 - uv0;
+    let duv2 = uv2 - uv0;
+    let det = duv1.x * duv2.y - duv1.y * duv2.x;
+    if (abs(det) < 1.0e-12) {
+        return base;
+    }
+    var tangent = (edge1 * duv2.y - edge2 * duv1.y) / det;
+    var bitangent = (edge2 * duv1.x - edge1 * duv2.x) / det;
+    tangent = tangent - base * dot(tangent, base);
+    bitangent = bitangent - base * dot(bitangent, base) - tangent * dot(bitangent, tangent);
+    let tangent_length = length(tangent);
+    let bitangent_length = length(bitangent);
+    if (tangent_length < 1.0e-9 || bitangent_length < 1.0e-9) {
+        return base;
+    }
+    tangent = tangent / tangent_length;
+    bitangent = bitangent / bitangent_length;
+    let uv = decor_uv(face, point);
+    var result = base;
+    if (wants_map) {
+        let raw = decor_sample_raw(material.normal_map - 1u, uv) * 2.0 - vec3<f32>(1.0);
+        let mapped = vec3<f32>(raw.x * material.normal_strength, raw.y * material.normal_strength, max(raw.z, 0.05));
+        result = safe_normalize(tangent * mapped.x + bitangent * mapped.y + base * mapped.z);
+    }
+    if (wants_bump) {
+        let step = 0.001;
+        let decor = face.decor.x - 1u;
+        let h0 = luminance(decor_sample(decor, uv));
+        let hu = luminance(decor_sample(decor, uv + vec2<f32>(step, 0.0)));
+        let hv = luminance(decor_sample(decor, uv + vec2<f32>(0.0, step)));
+        let scale = material.bump * 0.1 / step;
+        result = safe_normalize(result - (tangent * (hu - h0) + bitangent * (hv - h0)) * scale);
+    }
+    return result;
 }
 
 // The surface's own colour where the ray met it: the picture multiplies the colour, which is what
@@ -577,6 +687,15 @@ fn material_of(face: Face, point: vec3<f32>) -> Material {
     material.coat_weight = clamp(face.colour.w, 0.0, 1.0);
     material.coat_alpha = clamp(face.tint.w, 0.0, 1.0);
     material.coat_ior = max(face.uv_b.z, 1.0);
+    material.coat_tint = clamp(face.coat_tint.rgb, vec3<f32>(0.0), vec3<f32>(1.0));
+    material.specular = clamp(face.uv_b.w, 0.0, 1.0);
+    material.emission = clamp(face.emission.rgb, vec3<f32>(0.0), vec3<f32>(1.0)) * max(face.emission.w, 0.0);
+    material.sheen = clamp(face.sheen.x, 0.0, 1.0);
+    material.sheen_roughness = clamp(face.sheen.y, 0.0, 1.0);
+    material.sheen_tint = clamp(face.sheen_tint.rgb, vec3<f32>(0.0), vec3<f32>(1.0));
+    material.bump = clamp(face.sheen.z, 0.0, 1.0);
+    material.normal_map = face.decor.y;
+    material.normal_strength = clamp(face.sheen.w, 0.0, 2.0);
     return material;
 }
 
@@ -595,6 +714,34 @@ fn coat_reflectance(material: Material, cos: f32) -> f32 {
 // The share of the base's light the coat passes at `cos`, `1 - weight * F`, as `Material::transmittance`.
 fn coat_transmittance(material: Material, cos: f32) -> f32 {
     return clamp(1.0 - coat_reflectance(material, cos), 0.0, 1.0);
+}
+
+fn coat_reflectance_rgb(material: Material, cos: f32) -> vec3<f32> {
+    return material.coat_tint * coat_reflectance(material, cos);
+}
+
+// The opaque dielectric's normal-incidence reflectance share, which is `Material::dielectric_specular`.
+fn dielectric_specular(material: Material) -> f32 {
+    if (material.metallic > 0.0 || is_pane(material)) {
+        return 0.0;
+    }
+    let ior = max(material.ior, 1.0);
+    let f0 = ((ior - 1.0) / (ior + 1.0)) * ((ior - 1.0) / (ior + 1.0));
+    return clamp(material.specular * f0, 0.0, 1.0);
+}
+
+// The share of a non-metal base the sheen layer covers.
+fn sheen_share(material: Material) -> f32 {
+    if (material.metallic >= 1.0) {
+        return 0.0;
+    }
+    return clamp(material.sheen, 0.0, 1.0);
+}
+
+// The grazing weight of the sheen layer at `cos`.
+fn sheen_weight(material: Material, cos: f32) -> f32 {
+    let exponent = 1.0 + 4.0 * (1.0 - clamp(material.sheen_roughness, 0.0, 1.0));
+    return pow(1.0 - clamp(cos, 0.0, 1.0), exponent);
 }
 
 fn alpha_of(material: Material) -> f32 {
@@ -882,6 +1029,9 @@ fn probabilities_of(material: Material, wo: vec3<f32>, inside: bool) -> Probabil
     probabilities.diffuse = 0.0;
     probabilities.specular = 0.0;
     probabilities.completion = 0.0;
+    probabilities.dielectric = 0.0;
+    probabilities.sheen = 0.0;
+    probabilities.coat = 0.0;
     probabilities.transmitted = 0.0;
     if (is_pane(material)) {
         // A pane is its own interface and is never a coat (ADR 0243): what is not reflected is crossed,
@@ -899,9 +1049,15 @@ fn probabilities_of(material: Material, wo: vec3<f32>, inside: bool) -> Probabil
     // The coat takes the share of the draws its own reflectance names and leaves the base the rest.
     let coat = coat_reflectance(material, wo.z);
     let base = 1.0 - coat;
-    probabilities.diffuse = (1.0 - metal) * base;
+    let nonmetal = (1.0 - metal) * base;
+    let spec_share = dielectric_specular(material);
+    let after_spec = 1.0 - spec_share;
+    let sheen = clamp(sheen_share(material), 0.0, 1.0);
+    probabilities.diffuse = nonmetal * after_spec * (1.0 - sheen);
     probabilities.specular = metal * (1.0 - multiple) * base;
     probabilities.completion = metal * multiple * base;
+    probabilities.dielectric = nonmetal * spec_share;
+    probabilities.sheen = nonmetal * after_spec * sheen;
     probabilities.coat = coat;
     return probabilities;
 }
@@ -917,17 +1073,28 @@ fn bsdf_eval(material: Material, wo: vec3<f32>, wi: vec3<f32>, inside: bool) -> 
     let metal = material.metallic;
     // The base is seen through the coat, so every base term carries the layer's transmittance.
     let transmittance = coat_transmittance(material, wo.z);
+    let nonmetal = (1.0 - metal) * transmittance;
+    let spec_share = dielectric_specular(material);
+    let after_spec = 1.0 - spec_share;
+    let sheen = clamp(sheen_share(material), 0.0, 1.0);
     var total = vec3<f32>(0.0);
     if (metal > 0.0) {
         total = total + ggx_eval(wo, wi, alpha, material.albedo) * (metal * transmittance);
         total = total + multiple_scatter_eval(material.albedo, wo.z, wi.z, material.roughness) * (metal * transmittance);
     }
     if (metal < 1.0) {
-        total = total + material.albedo * ((1.0 - metal) * transmittance / PI);
+        total = total + material.albedo * (nonmetal * after_spec * (1.0 - sheen) / PI);
+        if (spec_share > 0.0) {
+            total = total + ggx_eval_dielectric(wo, wi, alpha, material.ior) * material.specular * nonmetal;
+        }
+        if (sheen > 0.0) {
+            let weight = sheen_weight(material, wo.z) * sheen_weight(material, wi.z);
+            total = total + material.sheen_tint * (sheen * weight * nonmetal / PI);
+        }
     }
     // The coat's own reflection, at its own width and with one Fresnel for the whole event.
     if (material.coat_weight > 0.0) {
-        let reflectance = vec3<f32>(coat_reflectance(material, wo.z));
+        let reflectance = coat_reflectance_rgb(material, wo.z);
         total = total + ggx_eval_constant(wo, wi, coat_alpha_of(material), reflectance);
     }
     return total;
@@ -945,9 +1112,9 @@ fn bsdf_pdf(material: Material, wo: vec3<f32>, wi: vec3<f32>, inside: bool) -> f
     }
     let alpha = alpha_of(material);
     let probabilities = probabilities_of(material, wo, inside);
-    let cosine = (probabilities.diffuse + probabilities.completion) * wi.z / PI;
-    // The coat's lobe has its own width, so its density is not the conductor's.
-    let density = probabilities.specular * ggx_pdf(wo, wi, alpha)
+    let cosine = (probabilities.diffuse + probabilities.completion + probabilities.sheen) * wi.z / PI;
+    // The dielectric lobe shares the base's roughness; the coat has its own width.
+    let density = (probabilities.specular + probabilities.dielectric) * ggx_pdf(wo, wi, alpha)
         + probabilities.coat * ggx_pdf(wo, wi, coat_alpha_of(material))
         + cosine;
     if (!(density > 0.0)) {
@@ -1041,6 +1208,7 @@ fn sample_bsdf(material: Material, wo: vec3<f32>, u: vec2<f32>, pick: f32, insid
     if (metal > 0.0) {
         multiple = multiple_scatter_probability(material.albedo, material.roughness);
     }
+    let after_spec = max(1.0 - dielectric_specular(material), 1.0e-9);
     if (pick < probabilities.diffuse) {
         let wi = sample_cosine(u);
         scatter.valid = true;
@@ -1059,7 +1227,39 @@ fn sample_bsdf(material: Material, wo: vec3<f32>, u: vec2<f32>, pick: f32, insid
         scatter.pdf = probabilities.completion * wi.z / PI;
         return scatter;
     }
-    let coat_turn = probabilities.diffuse + probabilities.completion + probabilities.specular;
+    if (pick < probabilities.diffuse + probabilities.completion + probabilities.sheen) {
+        let wi = sample_cosine(u);
+        let weight = sheen_weight(material, wo.z) * sheen_weight(material, wi.z);
+        scatter.valid = true;
+        scatter.direction = wi;
+        scatter.weight = material.sheen_tint * (weight / after_spec);
+        scatter.pdf = probabilities.sheen * wi.z / PI;
+        return scatter;
+    }
+    if (pick < probabilities.diffuse + probabilities.completion + probabilities.sheen + probabilities.dielectric) {
+        let h = sample_visible_normal(wo, alpha, u);
+        let dot_oh = dot(wo, h);
+        if (dot_oh <= 0.0) {
+            return scatter;
+        }
+        let wi = h * (2.0 * dot_oh) - wo;
+        if (wi.z <= 0.0) {
+            return scatter;
+        }
+        let fresnel = fresnel_dielectric(clamp(dot_oh, 0.0, 1.0), max(material.ior, 1.0)) * material.specular;
+        let keep = masking(wo.z, wi.z, alpha) * (1.0 + lambda_(wo.z, alpha));
+        let share = max(dielectric_specular(material), 1.0e-9);
+        scatter.valid = true;
+        scatter.direction = wi;
+        scatter.weight = vec3<f32>(fresnel * keep / share);
+        scatter.pdf = probabilities.dielectric * ggx_pdf(wo, wi, alpha);
+        return scatter;
+    }
+    let coat_turn = probabilities.diffuse
+        + probabilities.completion
+        + probabilities.sheen
+        + probabilities.dielectric
+        + probabilities.specular;
     if (probabilities.coat > 0.0 && pick >= coat_turn) {
         // The layer's own reflection, at its own width: the same visible-normal draw and the same
         // masking the conductor uses, weighted by the layer's Fresnel and the share it covers.
@@ -1074,10 +1274,10 @@ fn sample_bsdf(material: Material, wo: vec3<f32>, u: vec2<f32>, pick: f32, insid
             return scatter;
         }
         let keep = masking(wo.z, wi.z, coat_alpha) * (1.0 + lambda_(wo.z, coat_alpha));
-        let reflectance = coat_reflectance(material, wo.z);
+        let reflectance = coat_reflectance_rgb(material, wo.z);
         scatter.valid = true;
         scatter.direction = wi;
-        scatter.weight = vec3<f32>(reflectance * keep / max(probabilities.coat, 1.0e-9));
+        scatter.weight = reflectance * (keep / max(probabilities.coat, 1.0e-9));
         scatter.pdf = probabilities.coat * ggx_pdf(wo, wi, coat_alpha);
         return scatter;
     }
@@ -1543,7 +1743,9 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         let face = faces[hit.face];
         let position = ray.origin + ray.direction * hit.t;
         let material = material_of(face, position);
-        let frame = frame_of(hit.normal);
+        radiance = radiance + throughput * material.emission;
+        let shading = shading_normal(face, position, hit.normal, material);
+        let frame = frame_of(shading);
         let wo = to_local(frame, -ray.direction);
         if (wo.z <= 0.0) {
             break;

@@ -20,7 +20,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::Arc;
 
-use geom::DVec2;
+use geom::{DVec2, DVec3};
 use units::Length;
 
 /// The longest side one decor may have, and therefore the most texels it may hold.
@@ -94,6 +94,17 @@ impl fmt::Display for DecorId {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(formatter, "decor {}", self.0)
     }
+}
+
+/// How a decor picture is projected onto a surface: onto its own `XY` plane or along the dominant
+/// axis of the face normal.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum DecorProjection {
+    /// Project flat onto the surface's local `XY` plane.
+    #[default]
+    Planar,
+    /// Project along the dominant axis of the face normal, so every face of a solid reads the picture.
+    Box,
 }
 
 /// Quarter turns the picture is turned by around the surface's normal, `0..=3`.
@@ -199,6 +210,11 @@ impl<'a> Faced<'a> {
     pub fn uv(&self, local: DVec2) -> [f32; 2] {
         self.decor.uv(local, self.mapping)
     }
+
+    /// The texture coordinate of a local point with its face normal, for a box projection.
+    pub fn uv3(&self, local: DVec3, normal: DVec3) -> [f32; 2] {
+        self.decor.uv3(local, normal, self.mapping)
+    }
 }
 
 /// The texels of one decor image, eight-bit sRGB RGBA, row-major from the top.
@@ -273,22 +289,45 @@ impl DecorImage {
 pub struct Decor {
     id: DecorId,
     image: std::sync::Arc<DecorImage>,
-    covers: Length,
+    width: Length,
+    height: Length,
+    offset: [Length; 2],
     turns: Turns,
+    projection: DecorProjection,
 }
 
 impl Decor {
-    /// The decor `id` of `image`, repeating every `covers` millimetres, turned by `turns`.
+    /// The decor `id` of `image`, repeating every `covers` millimetres across, with its height
+    /// following the image's own aspect, turned by `turns`.
     pub fn new(
         id: DecorId,
         image: std::sync::Arc<DecorImage>,
         covers: Length,
         turns: Turns,
     ) -> Result<Self, DecorError> {
-        if covers.millimetres_f64() <= 0.0 {
-            return Err(DecorError::Covers { covers });
+        let aspect = f64::from(image.height()) / f64::from(image.width().max(1));
+        let millimetres = covers.millimetres_f64() * aspect;
+        let height = Length::from_micrometres((millimetres * 1_000.0).round() as i64);
+        Self::sized(id, image, covers, height, [Length::ZERO; 2], turns, DecorProjection::Planar)
+    }
+
+    /// The decor `id` of `image` with its tile width and height, offset, turn and projection stated.
+    #[allow(clippy::too_many_arguments)]
+    pub fn sized(
+        id: DecorId,
+        image: std::sync::Arc<DecorImage>,
+        width: Length,
+        height: Length,
+        offset: [Length; 2],
+        turns: Turns,
+        projection: DecorProjection,
+    ) -> Result<Self, DecorError> {
+        for size in [width, height] {
+            if size.millimetres_f64() <= 0.0 {
+                return Err(DecorError::Covers { covers: size });
+            }
         }
-        Ok(Self { id, image, covers, turns })
+        Ok(Self { id, image, width, height, offset, turns, projection })
     }
 
     /// The decor's stable name.
@@ -302,8 +341,23 @@ impl Decor {
     }
 
     /// How many millimetres of board one image width spans.
+    pub const fn width(&self) -> Length {
+        self.width
+    }
+
+    /// How many millimetres of board one image height spans.
+    pub const fn height(&self) -> Length {
+        self.height
+    }
+
+    /// The width of one image tile, kept as the older name for [`Self::width`].
     pub const fn covers(&self) -> Length {
-        self.covers
+        self.width
+    }
+
+    /// The shift of the picture along the surface's local X and Y, in millimetres of board.
+    pub const fn offset(&self) -> [Length; 2] {
+        self.offset
     }
 
     /// The quarter turns the picture is turned by.
@@ -311,49 +365,80 @@ impl Decor {
         self.turns
     }
 
+    /// How the picture is projected onto a surface.
+    pub const fn projection(&self) -> DecorProjection {
+        self.projection
+    }
+
     /// The texture coordinate of `local`, a point in the drawable's own frame in millimetres.
     ///
     /// The picture is projected flat onto the drawable's own `XY` plane, which is the panel's frame
     /// (`ADR 0004`: the zero corner at the minimum, faces `A` and `B` at `z = thickness` and `z = 0`).
-    /// Texels are square: `covers` spans the image's width, and its height follows from the aspect, so
-    /// a grain drawn in the picture keeps its proportions on the board.
+    /// The record's width spans the image's width and its height spans the image's height, so a
+    /// square pixel scan keeps its proportions and a stretched tile is the person's own choice.
     ///
-    /// With a `mapping`, the node's own scale replaces `covers`, its offset shifts the picture along
-    /// the drawable's `X` and `Y`, and its turns are added to the record's. One projection, one
-    /// division: a node that says nothing is the record's numbers and nothing else (Y15).
+    /// With a `mapping`, the node's own scale replaces the record's width, its offset shifts the
+    /// picture along the drawable's `X` and `Y`, and its turns are added to the record's. One
+    /// projection, one division: a node that says nothing is the record's numbers and nothing else
+    /// (Y15).
     ///
     /// A coordinate past the picture is not clamped: the renderer's sampler repeats the image, which
     /// is what a board's decor does — a sample is a window onto a repeating print.
     pub fn uv(&self, local: DVec2, mapping: Option<DecorMapping>) -> [f32; 2] {
-        let (scale, offset, turns) = match mapping {
+        self.uv3(DVec3::new(local.x, local.y, 0.0), DVec3::Z, mapping)
+    }
+
+    /// The texture coordinate of `local` with the face's normal, choosing the projection the record
+    /// names: planar `XY` or box along the dominant normal axis.
+    pub fn uv3(&self, local: DVec3, normal: DVec3, mapping: Option<DecorMapping>) -> [f32; 2] {
+        let (width, height, offset, turns) = match mapping {
             Some(mapping) => {
-                (mapping.scale, mapping.offset, Turns::new(self.turns.get().wrapping_add(mapping.turns.get())))
+                let width = mapping.scale;
+                let ratio = self.height.millimetres_f64() / self.width.millimetres_f64().max(1.0e-9);
+                let height = Length::from_micrometres((width.millimetres_f64() * ratio * 1_000.0).round() as i64);
+                (width, height, mapping.offset, Turns::new(self.turns.get().wrapping_add(mapping.turns.get())))
             }
-            None => (self.covers, [Length::ZERO; 2], self.turns),
+            None => (self.width, self.height, self.offset, self.turns),
         };
-        let width = f64::from(self.image.width());
-        let height = f64::from(self.image.height());
-        let covered = scale.millimetres_f64();
-        let across = covered;
-        let down = covered * height / width;
-        let x = local.x - offset[0].millimetres_f64();
-        let y = local.y - offset[1].millimetres_f64();
+        let across = width.millimetres_f64();
+        let down = height.millimetres_f64();
+        if across <= 0.0 || down <= 0.0 {
+            return [0.0, 0.0];
+        }
+        let (u, v) = match self.projection {
+            DecorProjection::Planar => (local.x, local.y),
+            DecorProjection::Box => {
+                let n = if normal.is_finite() { normal } else { DVec3::Z };
+                let absolute = DVec3::new(n.x.abs(), n.y.abs(), n.z.abs());
+                if absolute.x >= absolute.y && absolute.x >= absolute.z {
+                    (local.y, local.z)
+                } else if absolute.y >= absolute.x && absolute.y >= absolute.z {
+                    (local.x, local.z)
+                } else {
+                    (local.x, local.y)
+                }
+            }
+        };
+        let x = u - offset[0].millimetres_f64();
+        let y = v - offset[1].millimetres_f64();
         let (x, y) = match turns.get() {
             1 => (y, -x),
             2 => (-x, -y),
             3 => (-y, x),
             _ => (x, y),
         };
-        if across <= 0.0 || down <= 0.0 {
-            return [0.0, 0.0];
-        }
         [(x / across) as f32, (y / down) as f32]
     }
 }
 
 impl PartialEq for Decor {
     fn eq(&self, other: &Self) -> bool {
-        self.id == other.id && self.covers == other.covers && self.turns == other.turns
+        self.id == other.id
+            && self.width == other.width
+            && self.height == other.height
+            && self.offset == other.offset
+            && self.turns == other.turns
+            && self.projection == other.projection
     }
 }
 
@@ -365,14 +450,32 @@ impl PartialEq for Decor {
 #[derive(Clone, Debug)]
 pub struct Picture {
     image: Arc<DecorImage>,
-    covers: Length,
+    width: Length,
+    height: Length,
+    offset: [Length; 2],
     turns: Turns,
+    projection: DecorProjection,
 }
 
 impl Picture {
-    /// The picture `image` repeating every `covers` millimetres, turned by `turns`.
+    /// The picture `image` repeating every `covers` millimetres across, its height following the
+    /// image's aspect, turned by `turns`.
     pub fn new(image: Arc<DecorImage>, covers: Length, turns: Turns) -> Self {
-        Self { image, covers, turns }
+        let aspect = f64::from(image.height()) / f64::from(image.width().max(1));
+        let height = Length::from_micrometres((covers.millimetres_f64() * aspect * 1_000.0).round() as i64);
+        Self::sized(image, covers, height, [Length::ZERO; 2], turns, DecorProjection::Planar)
+    }
+
+    /// The picture with its tile width and height, offset, turn and projection stated.
+    pub fn sized(
+        image: Arc<DecorImage>,
+        width: Length,
+        height: Length,
+        offset: [Length; 2],
+        turns: Turns,
+        projection: DecorProjection,
+    ) -> Self {
+        Self { image, width, height, offset, turns, projection }
     }
 
     /// The texels, shared with every drawable faced with this decor.
@@ -381,13 +484,74 @@ impl Picture {
     }
 
     /// How many millimetres of board one image width spans.
+    pub const fn width(&self) -> Length {
+        self.width
+    }
+
+    /// How many millimetres of board one image height spans.
+    pub const fn height(&self) -> Length {
+        self.height
+    }
+
+    /// How many millimetres of board one image width spans.
     pub const fn covers(&self) -> Length {
-        self.covers
+        self.width
+    }
+
+    /// The shift of the picture along the surface's own X and Y.
+    pub const fn offset(&self) -> [Length; 2] {
+        self.offset
     }
 
     /// The quarter turns the picture is turned by.
     pub const fn turns(&self) -> Turns {
         self.turns
+    }
+
+    /// How the picture is projected onto a surface.
+    pub const fn projection(&self) -> DecorProjection {
+        self.projection
+    }
+}
+
+/// The tangent-space normal map a drawable is faced with, beside its picture.
+///
+/// A normal map is a second picture sampled at the same decor coordinate: its RGB channels bend the
+/// surface normal in the tangent frame. Its strength is a multiplier, `0..=2`, and the picture's id
+/// is a stable name in the same space as a decor's so a device uploads it once.
+#[derive(Clone, Debug)]
+pub struct NormalMap {
+    id: DecorId,
+    image: Arc<DecorImage>,
+    strength: f32,
+}
+
+impl NormalMap {
+    /// The normal map `id` of `image`, bending the surface normal by `strength`.
+    pub fn new(id: DecorId, image: Arc<DecorImage>, strength: f32) -> Self {
+        let strength = if strength.is_finite() { strength.clamp(0.0, 2.0) } else { 0.0 };
+        Self { id, image, strength }
+    }
+
+    /// The stable name the device keeps the picture under.
+    pub const fn id(&self) -> DecorId {
+        self.id
+    }
+
+    /// The picture's texels.
+    pub fn image(&self) -> &DecorImage {
+        &self.image
+    }
+
+    /// How strongly the map bends the normal.
+    pub const fn strength(&self) -> f32 {
+        self.strength
+    }
+}
+
+impl PartialEq for NormalMap {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id && self.strength.to_bits() == other.strength.to_bits()
     }
 }
 
@@ -410,6 +574,8 @@ pub struct Decors {
     next: u64,
     /// One entry per material: its decor, or `None` when the record names none.
     entries: BTreeMap<u64, Option<Arc<Decor>>>,
+    /// One entry per material: its normal map, or `None` when the record names none.
+    normals: BTreeMap<u64, Option<NormalMap>>,
 }
 
 impl Decors {
@@ -430,6 +596,7 @@ impl Decors {
         }
         self.generation = generation;
         self.entries.clear();
+        self.normals.clear();
     }
 
     /// The decor the material `key` names, reading it with `load` the first time it is asked for.
@@ -442,12 +609,34 @@ impl Decors {
             let entry = load().and_then(|picture| {
                 self.next = self.next.wrapping_add(1);
                 let id = DecorId::new(self.next)?;
-                let decor = Decor::new(id, picture.image, picture.covers, picture.turns).ok()?;
+                let decor = Decor::sized(
+                    id,
+                    picture.image,
+                    picture.width,
+                    picture.height,
+                    picture.offset,
+                    picture.turns,
+                    picture.projection,
+                )
+                .ok()?;
                 Some(Arc::new(decor))
             });
             self.entries.insert(key, entry);
         }
         self.entries.get(&key).and_then(|entry| entry.as_deref())
+    }
+
+    /// The normal map the material `key` names, reading it with `load` the first time it is asked.
+    pub fn normal(&mut self, key: u64, load: impl FnOnce() -> Option<(Arc<DecorImage>, f32)>) -> Option<NormalMap> {
+        if !self.normals.contains_key(&key) {
+            let entry = load().and_then(|(image, strength)| {
+                self.next = self.next.wrapping_add(1);
+                let id = DecorId::new(self.next)?;
+                Some(NormalMap::new(id, image, strength))
+            });
+            self.normals.insert(key, entry);
+        }
+        self.normals.get(&key).and_then(Clone::clone)
     }
 
     /// How many records this set has answered.

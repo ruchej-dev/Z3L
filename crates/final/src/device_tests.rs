@@ -864,14 +864,7 @@ fn a_pane_displaces_the_floor_it_covers_by_the_angle_it_refracts() {
     for drawable in slab(
         100.0,
         400.0,
-        scene::Surface {
-            roughness: 0.0,
-            metallic: 0.0,
-            ior: 1.5,
-            transmission: 1.0,
-            absorption: [0.0; 3],
-            coat: scene::Coat::NONE,
-        },
+        scene::Surface { roughness: 0.0, ior: 1.5, transmission: 1.0, absorption: [0.0; 3], ..scene::Surface::MATTE },
     ) {
         glazed.push(drawable);
     }
@@ -953,11 +946,10 @@ fn a_pane_darkens_what_is_behind_it_by_the_tint_and_the_path_it_travels_inside()
         frame.lighting.environment = [1.0, 1.0, 1.0];
         let surface = scene::Surface {
             roughness: 0.0,
-            metallic: 0.0,
             ior: ior as f32,
             transmission: 1.0,
             absorption: tint,
-            coat: scene::Coat::NONE,
+            ..scene::Surface::MATTE
         };
         for drawable in slab(100.0, thickness as f32, surface) {
             frame.push(drawable);
@@ -1018,18 +1010,7 @@ fn a_frosted_pane_spreads_the_bar_behind_it_and_the_clear_one_does_not() {
         frame.lighting.environment = [1.0, 1.0, 1.0];
     };
     let pane = |roughness: f32| -> Vec<Drawable> {
-        slab(
-            100.0,
-            400.0,
-            scene::Surface {
-                roughness,
-                metallic: 0.0,
-                ior: 1.5,
-                transmission: 1.0,
-                absorption: [0.0; 3],
-                coat: scene::Coat::NONE,
-            },
-        )
+        slab(100.0, 400.0, scene::Surface { roughness, ior: 1.5, transmission: 1.0, ..scene::Surface::MATTE })
     };
     let size = Request::new(96, 72, 1).expect("a small image");
     let request = |samples: u32| Request::new(size.width(), size.height(), samples).expect("a sample count");
@@ -1674,4 +1655,63 @@ fn a_shallow_focus_reaches_the_reference_noise_level_at_its_own_sample_count() {
         relative < 0.02,
         "256 samples through a lens are within two percent of 4096: {relative} (rmse {rmse}, rms {rms})"
     );
+}
+
+#[test]
+fn an_emitting_surface_adds_its_own_radiance_to_the_picture() {
+    let Some((device, queue)) = gpu_device() else {
+        println!("this machine has no GPU adapter to render an emission with");
+        return;
+    };
+    let mut frame = SceneFrame::default();
+    let mut surface = scene::Surface::MATTE;
+    surface.emission = [1.0, 0.2, 0.1];
+    surface.emission_strength = 2.0;
+    frame.push(
+        Drawable::new(id(1), board(1000.0), DMat4::from_translation(DVec3::new(-500.0, -500.0, 0.0)), [0.0; 4])
+            .with_surface(surface),
+    );
+    frame.lighting.key_color = [0.0; 3];
+    frame.lighting.points.clear();
+    frame.lighting.environment = [0.0; 3];
+    let camera = Camera::default().looked_from(DVec3::new(0.0, 0.0, 1200.0), DVec3::X, DVec3::Y, -DVec3::Z);
+    let request = Request::new(16, 16, 4).expect("a tiny render");
+    let linear = linear_of(&trace_linear(&device, &queue, &frame, camera, request));
+    let centre = linear.get(8 * 16 + 8).copied().expect("the centre pixel");
+    assert!(centre[0] > 1.5 && centre[1] > 0.3 && centre[2] > 0.15, "the emission reaches the film: {centre:?}");
+    assert!(centre[0] > centre[1] * 3.0, "and keeps its colour: {centre:?}");
+}
+
+#[test]
+fn a_normal_map_tilts_the_shading_normal_toward_the_light() {
+    let Some((device, queue)) = gpu_device() else {
+        println!("this machine has no GPU adapter to shade a normal map on");
+        return;
+    };
+    let camera = Camera::default().looked_from(DVec3::new(0.0, 0.0, 1500.0), DVec3::X, DVec3::Y, -DVec3::Z);
+    let request = Request::new(16, 16, 8).expect("a tiny render");
+    let light = DVec3::new(0.8, 0.0, 0.6).try_normalize().unwrap_or(DVec3::Z);
+    let frame = |normal: bool| {
+        let mut frame = SceneFrame::default();
+        let decor = two_tone(2000, Turns::ALONG);
+        let mut drawable =
+            Drawable::new(id(1), board(1000.0), DMat4::from_translation(DVec3::new(-500.0, -500.0, 0.0)), [1.0; 4])
+                .with_decor(decor);
+        if normal {
+            let image = Arc::new(DecorImage::new(2, 2, vec![[230, 128, 179, 255]; 4]).expect("a flat map"));
+            let map = scene::NormalMap::new(DecorId::new(2).expect("a picture"), image, 1.0);
+            drawable = drawable.with_normal_map(map);
+        }
+        frame.push(drawable);
+        frame.lighting.key_direction = light;
+        frame.lighting.key_color = [1.0, 1.0, 1.0];
+        frame.lighting.points.clear();
+        frame.lighting.environment = [0.0; 3];
+        frame
+    };
+    let plain = linear_of(&trace_linear(&device, &queue, &frame(false), camera, request));
+    let mapped = linear_of(&trace_linear(&device, &queue, &frame(true), camera, request));
+    let centre = |pixels: &[[f32; 3]]| pixels.get(8 * 16 + 8).copied().unwrap_or([0.0; 3]);
+    let (a, b) = (centre(&plain), centre(&mapped));
+    assert!(b[0] > a[0] * 1.1, "the tilted normal faces the light: plain {a:?}, mapped {b:?}");
 }

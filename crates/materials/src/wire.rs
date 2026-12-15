@@ -19,11 +19,11 @@ use units::Length;
 
 use crate::id::MaterialId;
 use crate::library::Library;
-use crate::material::{Base, Coat, Decor, Material, MaterialError, Turns};
+use crate::material::{Base, Coat, Decor, DecorProjection, Material, MaterialError, Turns};
 use crate::store::LoadError;
 
 /// The schema of `library.json` this build writes and reads.
-pub const LIBRARY_VERSION: u32 = 1;
+pub const LIBRARY_VERSION: u32 = 2;
 
 /// The roughness a record that names none is: the tracer's matte, not a number invented here.
 const MATTE_ROUGHNESS: f32 = 1.0;
@@ -82,6 +82,41 @@ pub(crate) struct BaseWire {
     /// Beer-Lambert extinction per millimetre, linear RGB.
     #[serde(default)]
     pub(crate) absorption: [f32; 3],
+    /// Dielectric specular level, `0..=1`; zero is the diffuse board the older records were.
+    #[serde(default)]
+    pub(crate) specular: f32,
+    /// Linear RGB emission colour.
+    #[serde(default)]
+    pub(crate) emission: [f32; 3],
+    /// Emission multiplier, `0..=1000`.
+    #[serde(default)]
+    pub(crate) emission_strength: f32,
+    /// Sheen layer weight, `0..=1`.
+    #[serde(default)]
+    pub(crate) sheen: f32,
+    /// Sheen layer roughness, `0..=1`.
+    #[serde(default = "sheen_roughness")]
+    pub(crate) sheen_roughness: f32,
+    /// Sheen layer tint, linear RGB.
+    #[serde(default = "white")]
+    pub(crate) sheen_tint: [f32; 3],
+    /// Bump strength read from the decor's luminance, `0..=1`.
+    #[serde(default)]
+    pub(crate) bump: f32,
+    /// The tangent-space normal map, when the base names one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) normal: Option<NormalWire>,
+}
+
+/// A normal map, as the file holds it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct NormalWire {
+    /// The picture, as a path relative to the library's folder.
+    pub(crate) picture: String,
+    /// How strongly it bends the normal, `0..=2`.
+    #[serde(default = "unit_strength")]
+    pub(crate) strength: f32,
 }
 
 /// A decor, as its file holds it.
@@ -91,10 +126,18 @@ pub(crate) struct DecorWire {
     /// The picture, as a path relative to the library's folder.
     pub(crate) picture: String,
     /// How many micrometres of board one image width spans.
-    pub(crate) covers_um: i64,
+    pub(crate) width_um: i64,
+    /// How many micrometres of board one image height spans.
+    pub(crate) height_um: i64,
+    /// Shift along the surface's own X and Y, in micrometres.
+    #[serde(default)]
+    pub(crate) offset_um: [i64; 2],
     /// Quarter turns of the grain, `0..=3`.
     #[serde(default)]
     pub(crate) turns: u8,
+    /// Projection: `planar` or `box`.
+    #[serde(default)]
+    pub(crate) projection: ProjectionWire,
 }
 
 /// A coat, as its file holds it.
@@ -108,6 +151,38 @@ pub(crate) struct CoatWire {
     /// The coat's own index of refraction.
     #[serde(default = "glass_ior")]
     pub(crate) ior: f32,
+    /// The coat's linear RGB tint.
+    #[serde(default = "white")]
+    pub(crate) tint: [f32; 3],
+}
+
+/// How a decor is projected onto a surface, as the file spells it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ProjectionWire {
+    /// Local XY projection.
+    #[default]
+    Planar,
+    /// Dominant-axis box projection.
+    Box,
+}
+
+impl From<ProjectionWire> for DecorProjection {
+    fn from(value: ProjectionWire) -> Self {
+        match value {
+            ProjectionWire::Planar => Self::Planar,
+            ProjectionWire::Box => Self::Box,
+        }
+    }
+}
+
+impl From<DecorProjection> for ProjectionWire {
+    fn from(value: DecorProjection) -> Self {
+        match value {
+            DecorProjection::Planar => Self::Planar,
+            DecorProjection::Box => Self::Box,
+        }
+    }
 }
 
 fn matte_roughness() -> f32 {
@@ -116,6 +191,18 @@ fn matte_roughness() -> f32 {
 
 fn glass_ior() -> f32 {
     GLASS_IOR
+}
+
+fn sheen_roughness() -> f32 {
+    0.5
+}
+
+fn white() -> [f32; 3] {
+    [1.0; 3]
+}
+
+fn unit_strength() -> f32 {
+    1.0
 }
 
 impl LibraryWire {
@@ -144,11 +231,6 @@ impl Library {
     pub(crate) fn to_wire(&self) -> LibraryWire {
         LibraryWire { version: LIBRARY_VERSION, materials: self.records().map(Material::to_wire).collect() }
     }
-
-    /// The pictures the records name, relative to the library's folder, in id order.
-    pub(crate) fn pictures(&self) -> impl Iterator<Item = (&Material, &Decor)> {
-        self.records().filter_map(|material| material.base()?.decor().map(|decor| (material, decor)))
-    }
 }
 
 impl MaterialWire {
@@ -175,7 +257,16 @@ impl Material {
 impl BaseWire {
     fn into_base(self) -> Result<Base, MaterialError> {
         let decor = self.decor.map(DecorWire::into_decor).transpose()?;
-        Base::new(self.colour, decor, self.roughness, self.metallic, self.ior, self.transmission, self.absorption)
+        let base =
+            Base::new(self.colour, decor, self.roughness, self.metallic, self.ior, self.transmission, self.absorption)?
+                .with_specular(self.specular)?
+                .with_emission(self.emission, self.emission_strength)?
+                .with_sheen(self.sheen, self.sheen_roughness, self.sheen_tint)?
+                .with_bump(self.bump)?;
+        match self.normal {
+            Some(normal) => base.with_normal_map(normal.picture, normal.strength),
+            None => Ok(base),
+        }
     }
 
     fn of(base: &Base) -> Self {
@@ -187,6 +278,16 @@ impl BaseWire {
             ior: base.ior(),
             transmission: base.transmission(),
             absorption: base.absorption(),
+            specular: base.specular(),
+            emission: base.emission(),
+            emission_strength: base.emission_strength(),
+            sheen: base.sheen(),
+            sheen_roughness: base.sheen_roughness(),
+            sheen_tint: base.sheen_tint(),
+            bump: base.bump(),
+            normal: base
+                .normal_map()
+                .map(|normal| NormalWire { picture: normal.picture().to_owned(), strength: normal.strength() }),
         }
     }
 }
@@ -194,25 +295,36 @@ impl BaseWire {
 impl DecorWire {
     fn into_decor(self) -> Result<Decor, MaterialError> {
         let turns = Turns::new(self.turns).ok_or(MaterialError::Turns { turns: self.turns })?;
-        Decor::new(self.picture, Length::from_micrometres(self.covers_um), turns)
+        Decor::mapped(
+            self.picture,
+            Length::from_micrometres(self.width_um),
+            Length::from_micrometres(self.height_um),
+            [Length::from_micrometres(self.offset_um[0]), Length::from_micrometres(self.offset_um[1])],
+            turns,
+            self.projection.into(),
+        )
     }
 
     fn of(decor: &Decor) -> Self {
+        let offset = decor.offset();
         Self {
             picture: decor.picture().to_owned(),
-            covers_um: decor.covers().micrometres(),
+            width_um: decor.width().micrometres(),
+            height_um: decor.height().micrometres(),
+            offset_um: [offset[0].micrometres(), offset[1].micrometres()],
             turns: decor.turns().get(),
+            projection: decor.projection().into(),
         }
     }
 }
 
 impl CoatWire {
     fn into_coat(self) -> Result<Coat, MaterialError> {
-        Coat::new(self.weight, self.gloss, self.ior)
+        Coat::new(self.weight, self.gloss, self.ior)?.with_tint(self.tint)
     }
 
     fn of(coat: &Coat) -> Self {
-        Self { weight: coat.weight(), gloss: coat.gloss(), ior: coat.ior() }
+        Self { weight: coat.weight(), gloss: coat.gloss(), ior: coat.ior(), tint: coat.tint() }
     }
 }
 
@@ -228,10 +340,23 @@ mod tests {
 
     /// A record with every channel away from its default, so the round trip proves each one.
     fn full() -> Material {
-        let decor = Decor::new("textures/oak.png", Length::from_millimetres(600).expect("600 mm"), Turns::ACROSS)
-            .expect("a decor");
-        let base = Base::new([0.62, 0.42, 0.22], Some(decor), 0.7, 1.0, 1.9, 0.4, [0.5, 1.5, 2.5]).expect("a metal");
-        let coat = Coat::new(0.75, 70.0, 1.62).expect("a coat");
+        let mm = |value: i64| Length::from_millimetres(value).expect("a length");
+        let decor =
+            Decor::mapped("textures/oak.png", mm(600), mm(300), [mm(12), mm(-7)], Turns::ACROSS, DecorProjection::Box)
+                .expect("a decor");
+        let base = Base::new([0.62, 0.42, 0.22], Some(decor), 0.7, 1.0, 1.9, 0.4, [0.5, 1.5, 2.5])
+            .expect("a metal")
+            .with_specular(0.35)
+            .expect("a specular level")
+            .with_emission([0.2, 0.3, 0.4], 3.5)
+            .expect("an emission")
+            .with_sheen(0.4, 0.3, [0.9, 0.8, 0.7])
+            .expect("a sheen")
+            .with_bump(0.25)
+            .expect("a bump")
+            .with_normal_map("textures/oak-normal.png", 0.8)
+            .expect("a normal map");
+        let coat = Coat::new(0.75, 70.0, 1.62).expect("a coat").with_tint([0.9, 0.8, 0.7]).expect("a tint");
         Material::new(id(3), "Oak, 70 % lacquer", Some(base), Some(coat)).expect("a record")
     }
 
@@ -242,8 +367,10 @@ mod tests {
         let read: MaterialWire = serde_json::from_str(&text).expect("parse");
         assert_eq!(read.into_material().expect("a record"), material);
         // The file writes a length in micrometres and a turn as its count, not as a newtype.
-        assert!(text.contains("\"covers_um\":600000"), "{text}");
+        assert!(text.contains("\"width_um\":600000"), "{text}");
+        assert!(text.contains("\"height_um\":300000"), "{text}");
         assert!(text.contains("\"turns\":1"), "{text}");
+        assert!(text.contains("\"projection\":\"box\""), "{text}");
     }
 
     #[test]
@@ -259,6 +386,14 @@ mod tests {
                 ior: GLASS_IOR,
                 transmission: 0.0,
                 absorption: [0.0; 3],
+                specular: 0.0,
+                emission: [0.0; 3],
+                emission_strength: 0.0,
+                sheen: 0.0,
+                sheen_roughness: 0.5,
+                sheen_tint: [1.0; 3],
+                bump: 0.0,
+                normal: None,
             }),
             coat: None,
         })
@@ -266,7 +401,7 @@ mod tests {
         let base = material.base().expect("a base");
         assert_eq!((base.roughness(), base.metallic(), base.ior()), (1.0, 0.0, 1.5));
         let text =
-            r#"{ "version": 1, "materials": [ { "id": 1, "name": "White", "base": { "colour": [0.9, 0.9, 0.9] } } ] }"#;
+            r#"{ "version": 2, "materials": [ { "id": 1, "name": "White", "base": { "colour": [0.9, 0.9, 0.9] } } ] }"#;
         let wire: LibraryWire = serde_json::from_str(text).expect("the omitted channels are the defaults");
         let library = wire.into_library(Path::new("library.json")).expect("a library");
         assert_eq!(library.get(id(1)).and_then(Material::base).map(Base::roughness), Some(1.0));
@@ -274,13 +409,13 @@ mod tests {
 
     #[test]
     fn an_unknown_key_and_a_past_turn_are_refused() {
-        let unknown = r#"{ "version": 1, "materials": [ { "id": 1, "name": "Oak", "shininess": 4 } ] }"#;
+        let unknown = r#"{ "version": 2, "materials": [ { "id": 1, "name": "Oak", "shininess": 4 } ] }"#;
         assert!(serde_json::from_str::<LibraryWire>(unknown).is_err(), "an unknown channel is a mistake");
-        let turns = r#"{ "version": 1, "materials": [ { "id": 1, "name": "Oak", "base": { "colour": [0.5, 0.4, 0.3], "decor": { "picture": "textures/oak.png", "covers_um": 600000, "turns": 7 } } } ] }"#;
+        let turns = r#"{ "version": 2, "materials": [ { "id": 1, "name": "Oak", "base": { "colour": [0.5, 0.4, 0.3], "decor": { "picture": "textures/oak.png", "width_um": 600000, "height_um": 600000, "turns": 7 } } } ] }"#;
         let wire: LibraryWire = serde_json::from_str(turns).expect("the file parses");
         let refusal = wire.into_library(Path::new("library.json")).expect_err("seven quarter turns");
         assert!(refusal.to_string().contains("material 1") && refusal.to_string().contains("7"), "{refusal}");
-        let zero = r#"{ "version": 1, "materials": [ { "id": 0, "name": "Oak" } ] }"#;
+        let zero = r#"{ "version": 2, "materials": [ { "id": 0, "name": "Oak" } ] }"#;
         assert!(serde_json::from_str::<LibraryWire>(zero).is_err(), "zero names no material");
     }
 }

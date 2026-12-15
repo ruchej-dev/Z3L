@@ -19,6 +19,8 @@ pub(crate) enum RenderMenuAction {
     Image,
     /// Open the render place without starting a run.
     Place,
+    /// Open the material window: the records the render draws with.
+    Materials,
 }
 
 /// Draws the Render menu button on the header row and returns what the person pressed.
@@ -38,6 +40,13 @@ pub(crate) fn show(ui: &mut Ui, lang: Lang) -> Option<RenderMenuAction> {
         if place.clicked() {
             ui.close();
             action = Some(RenderMenuAction::Place);
+        }
+        ui.separator();
+        let materials =
+            ui.button(Message::MaterialsOpen.text(lang)).on_hover_text(Message::MaterialsOpenHint.text(lang));
+        if materials.clicked() {
+            ui.close();
+            action = Some(RenderMenuAction::Materials);
         }
     });
     action

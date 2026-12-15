@@ -196,14 +196,28 @@ impl Store {
     /// decode thirty megabytes to open a window. A picture that cannot be decoded is a refusal when
     /// a frame asks for it ([`Store::picture`]), which names the record the same way.
     fn check_pictures(&self, library: &Library, path: &Path) -> Result<(), LoadError> {
-        for (material, decor) in library.pictures() {
-            let picture = self.root.join(decor.picture());
+        let mut picture_names: Vec<(MaterialId, String)> = library
+            .records()
+            .flat_map(|material| {
+                let decor =
+                    material.base().and_then(Base::decor).map(|decor| (material.id(), decor.picture().to_owned()));
+                let normal = material
+                    .base()
+                    .and_then(Base::normal_map)
+                    .map(|normal| (material.id(), normal.picture().to_owned()));
+                decor.into_iter().chain(normal)
+            })
+            .collect();
+        picture_names.sort();
+        picture_names.dedup();
+        for (material, name) in picture_names {
+            let picture = self.root.join(&name);
             match fs::metadata(&picture) {
                 Ok(metadata) if metadata.is_file() => {}
                 Ok(_) => {
                     return Err(LoadError::Picture {
                         path: path.to_path_buf(),
-                        material: material.id(),
+                        material,
                         picture,
                         reason: "is a folder, not a picture".to_owned(),
                     });
@@ -211,7 +225,7 @@ impl Store {
                 Err(error) => {
                     return Err(LoadError::Picture {
                         path: path.to_path_buf(),
-                        material: material.id(),
+                        material,
                         picture,
                         reason: error.to_string(),
                     });
@@ -244,12 +258,19 @@ impl Store {
             && let Ok(wire) = serde_json::from_str::<LibraryWire>(&text)
         {
             for material in &wire.materials {
-                let Some(decor) = material.base.as_ref().and_then(|base| base.decor.as_ref()) else {
+                let Some(base) = material.base.as_ref() else {
                     continue;
                 };
-                let picture = self.root.join(&decor.picture);
-                picture.hash(&mut hasher);
-                stamp(&picture)?.hash(&mut hasher);
+                if let Some(decor) = base.decor.as_ref() {
+                    let picture = self.root.join(&decor.picture);
+                    picture.hash(&mut hasher);
+                    stamp(&picture)?.hash(&mut hasher);
+                }
+                if let Some(normal) = base.normal.as_ref() {
+                    let picture = self.root.join(&normal.picture);
+                    picture.hash(&mut hasher);
+                    stamp(&picture)?.hash(&mut hasher);
+                }
             }
         }
         Ok(Revision(hasher.finish()))
@@ -264,10 +285,23 @@ impl Store {
         let Some(decor) = material.base().and_then(Base::decor) else {
             return Ok(None);
         };
-        let picture = self.root.join(decor.picture());
+        self.read_picture(material.id(), decor.picture())
+    }
+
+    /// The normal map picture `material`'s base names, or `None` when it has none.
+    pub fn normal_picture(&self, material: &Material) -> Result<Option<Picture>, LoadError> {
+        let Some(normal) = material.base().and_then(Base::normal_map) else {
+            return Ok(None);
+        };
+        self.read_picture(material.id(), normal.picture())
+    }
+
+    /// Reads one named picture beside the library, with a refusal naming the record and the file.
+    fn read_picture(&self, material: MaterialId, name: &str) -> Result<Option<Picture>, LoadError> {
+        let picture = self.root.join(name);
         Picture::read(&picture).map(Some).map_err(|error: PictureError| LoadError::Picture {
             path: self.library_path(),
-            material: material.id(),
+            material,
             picture,
             reason: error.to_string(),
         })
@@ -417,8 +451,19 @@ mod tests {
     /// A record with every channel away from its default.
     fn full() -> Material {
         let decor = Decor::new("textures/oak.png", millimetres(600), Turns::ACROSS).expect("a decor");
-        let base = Base::new([0.62, 0.42, 0.22], Some(decor), 0.7, 0.0, 1.9, 0.3, [0.5, 1.5, 2.5]).expect("a board");
-        let coat = Coat::new(0.75, 70.0, 1.62).expect("a coat");
+        let base = Base::new([0.62, 0.42, 0.22], Some(decor), 0.7, 0.0, 1.9, 0.3, [0.5, 1.5, 2.5])
+            .expect("a board")
+            .with_specular(0.35)
+            .expect("a specular level")
+            .with_emission([0.2, 0.3, 0.4], 3.5)
+            .expect("an emission")
+            .with_sheen(0.4, 0.3, [0.9, 0.8, 0.7])
+            .expect("a sheen")
+            .with_bump(0.25)
+            .expect("a bump")
+            .with_normal_map("textures/oak-normal.png", 0.8)
+            .expect("a normal map");
+        let coat = Coat::new(0.75, 70.0, 1.62).expect("a coat").with_tint([0.9, 0.8, 0.7]).expect("a tint");
         Material::new(id(1), "Oak, 70 % lacquer", Some(base), Some(coat)).expect("a record")
     }
 
@@ -426,6 +471,7 @@ mod tests {
     fn a_library_round_trips_through_its_file_with_every_channel() {
         let store = scratch("round-trip");
         write_png(&store.textures().join("oak.png"), &[[10, 20, 30, 255]]);
+        write_png(&store.textures().join("oak-normal.png"), &[[128, 128, 255, 255]]);
         let library = Library::new([full()]).expect("one record");
         store.write(&library).expect("the write");
         assert!(store.library_path().exists(), "the file is the folder's own name");
@@ -438,6 +484,7 @@ mod tests {
         assert_eq!(base.colour(), [0.62, 0.42, 0.22]);
         assert_eq!((base.roughness(), base.metallic(), base.ior()), (0.7, 0.0, 1.9));
         assert_eq!((base.transmission(), base.absorption()), (0.3, [0.5, 1.5, 2.5]));
+        assert_eq!((base.specular(), base.emission_strength(), base.bump()), (0.35, 3.5, 0.25));
         let decor = base.decor().expect("the decor");
         assert_eq!(
             (decor.picture(), decor.covers(), decor.turns()),
@@ -445,6 +492,9 @@ mod tests {
         );
         let coat = material.coat().expect("the coat");
         assert_eq!((coat.weight(), coat.gloss(), coat.ior()), (0.75, 70.0, 1.62));
+        assert_eq!(coat.tint(), [0.9, 0.8, 0.7]);
+        let normal = base.normal_map().expect("the normal map");
+        assert_eq!((normal.picture(), normal.strength()), ("textures/oak-normal.png", 0.8));
     }
 
     #[test]
@@ -466,7 +516,7 @@ mod tests {
         let store = scratch("duplicate");
         let error = refusal(
             &store,
-            r#"{ "version": 1, "materials": [
+            r#"{ "version": 2, "materials": [
                  { "id": 4, "name": "Oak", "base": { "colour": [0.5, 0.4, 0.3] } },
                  { "id": 4, "name": "Beech", "base": { "colour": [0.5, 0.4, 0.3] } } ] }"#,
         );
@@ -480,13 +530,13 @@ mod tests {
         let store = scratch("records");
         let nameless = refusal(
             &store,
-            r#"{ "version": 1, "materials": [ { "id": 2, "name": "  ", "base": { "colour": [0.5, 0.4, 0.3] } } ] }"#,
+            r#"{ "version": 2, "materials": [ { "id": 2, "name": "  ", "base": { "colour": [0.5, 0.4, 0.3] } } ] }"#,
         );
         assert!(nameless.to_string().contains("no name"), "{nameless}");
         let coverless = refusal(
             &store,
-            r#"{ "version": 1, "materials": [ { "id": 3, "name": "Oak", "base": { "colour": [0.5, 0.4, 0.3],
-                 "decor": { "picture": "textures/oak.png", "covers_um": 0 } } } ] }"#,
+            r#"{ "version": 2, "materials": [ { "id": 3, "name": "Oak", "base": { "colour": [0.5, 0.4, 0.3],
+                 "decor": { "picture": "textures/oak.png", "width_um": 0, "height_um": 600000 } } } ] }"#,
         );
         assert!(coverless.to_string().contains("more than nothing"), "{coverless}");
     }
@@ -496,8 +546,8 @@ mod tests {
         let store = scratch("missing-picture");
         let error = refusal(
             &store,
-            r#"{ "version": 1, "materials": [ { "id": 6, "name": "Oak", "base": { "colour": [0.5, 0.4, 0.3],
-                 "decor": { "picture": "textures/oak.png", "covers_um": 600000 } } } ] }"#,
+            r#"{ "version": 2, "materials": [ { "id": 6, "name": "Oak", "base": { "colour": [0.5, 0.4, 0.3],
+                 "decor": { "picture": "textures/oak.png", "width_um": 600000, "height_um": 600000 } } } ] }"#,
         );
         let text = error.to_string();
         assert!(text.contains("material 6") && text.contains("oak.png"), "{text}");
@@ -509,7 +559,7 @@ mod tests {
         let store = scratch("version");
         let error = refusal(&store, r#"{ "version": 99, "materials": [] }"#);
         assert_eq!(error, LoadError::Version { path: store.library_path(), found: 99, expected: LIBRARY_VERSION });
-        assert!(error.to_string().contains("99") && error.to_string().contains("1"));
+        assert!(error.to_string().contains("99") && error.to_string().contains(&LIBRARY_VERSION.to_string()));
     }
 
     #[test]
@@ -517,6 +567,7 @@ mod tests {
         let store = scratch("replaced");
         let picture = store.textures().join("oak.png");
         write_png(&picture, &[[255, 0, 0, 255]]);
+        write_png(&store.textures().join("oak-normal.png"), &[[128, 128, 255, 255]]);
         let library = Library::new([full()]).expect("one record");
         store.write(&library).expect("the write");
         let material = library.get(id(1)).expect("the record");
