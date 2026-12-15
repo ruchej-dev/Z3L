@@ -46,6 +46,7 @@ mod fill_gizmo;
 mod frame_tests;
 mod gizmo;
 mod gizmo_math;
+mod hardware_set;
 mod header;
 mod insert_gizmo;
 mod logging;
@@ -57,6 +58,7 @@ mod model_list;
 mod open_frame;
 /// The on-screen display: the diagnostic block in the free corner (U106).
 mod osd;
+mod part_convert;
 /// Reading a record's part document out of the package folder (O13).
 mod part_source;
 mod points_gizmo;
@@ -897,7 +899,11 @@ impl App {
             // without one becomes a file the next *Open* can see.
             PickMode::Save => FileAction::Save(scene_file(path)),
             // The editor never asks for a price list: that pick belongs to the directory application.
-            PickMode::Prices | PickMode::Image | PickMode::Picture | PickMode::CatalogueModel => {
+            PickMode::Prices
+            | PickMode::Image
+            | PickMode::Picture
+            | PickMode::CatalogueModel
+            | PickMode::CatalogueSet => {
                 // Both are answered before this point: the price list belongs to the directory
                 // application, and an image to the render place.
                 log::warn!("a pick that is not a scene reached the tab that asked for it");

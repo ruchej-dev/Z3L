@@ -260,6 +260,8 @@ pub struct CatalogueEditor {
     import_requested: bool,
     /// Whether the person asked to choose a part model file for the open record (O41).
     model_requested: bool,
+    /// Whether the person asked to import a hardware set folder (O42).
+    set_requested: bool,
     /// Whether the directory is the bundled starter package, which the window never writes.
     read_only: bool,
     /// The rule table the Registries tab is editing.
@@ -328,6 +330,7 @@ impl CatalogueEditor {
             status: None,
             import_requested: false,
             model_requested: false,
+            set_requested: false,
             read_only: false,
             rule: None,
             registry_edit: None,
@@ -727,6 +730,11 @@ impl CatalogueEditor {
         std::mem::take(&mut self.model_requested)
     }
 
+    /// Whether the person pressed *Import hardware set*, as a request the shell performs.
+    pub fn take_set_request(&mut self) -> bool {
+        std::mem::take(&mut self.set_requested)
+    }
+
     /// Records the card's request for a model file; the card itself opens no dialog (ADR 0182).
     pub fn request_model(&mut self) {
         self.model_requested = true;
@@ -952,6 +960,10 @@ impl CatalogueEditor {
             if ui.button(Message::CatalogueImportPrices.text(lang)).clicked() {
                 // The shell owns the system file manager, so the press becomes a request it takes.
                 self.import_requested = true;
+            }
+            if ui.button(Message::CatalogueImportSet.text(lang)).clicked() {
+                // The shell walks the folder and converts its documents; the window only asks.
+                self.set_requested = true;
             }
         });
     }
@@ -4595,6 +4607,25 @@ mod tests {
         let drawn = texts(&output.shapes);
         output.drop_without_applying_deltas();
         drawn
+    }
+
+    #[test]
+    fn the_toolbar_asks_the_shell_for_a_hardware_set_folder() {
+        let root = folder("catalogue-set-request");
+        let mut editor = CatalogueEditor::open(&root);
+        let context = egui::Context::default();
+        crate::set_language(&context, Lang::En);
+        answer(&mut editor);
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1500.0, 600.0))),
+            ..Default::default()
+        };
+        let output = context.run_ui(input, |ui| editor.show(ui));
+        let drawn = placed(&output.shapes);
+        output.drop_without_applying_deltas();
+        click(&context, &mut editor, &drawn, "Import hardware set");
+        assert!(editor.take_set_request(), "the press becomes one request for the shell");
+        assert!(!editor.take_set_request(), "and the request is taken once");
     }
 
     #[test]

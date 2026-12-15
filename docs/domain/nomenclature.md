@@ -379,6 +379,22 @@ then the writer hashes the bytes, copies the file into the package's `parts/` un
 name, reuses an identical file already there by its hash and never overwrites a different one, and
 writes the record's part (path and hash, no measured box) with one manifest bump (O41).
 
+**A downloaded set becomes a package.** A workshop's downloaded hardware set is a folder tree of
+Basis-Mebelshchik `.fr3d`/`.f3d` documents and an XML nomenclature base (O42). The import reads every
+`Material` row of the base into one record carrying `article`, `thickness`, `color` and `picture` as
+its typed properties, the group path as the folder tree, `NoAvailable` as the archived flag, and the
+six measured `Unit_Measure` spellings as four unit rows (piece, set, metre, square metre). Each
+document joins its record **by the article inside the document** (`Header.Article.Code`), never by
+its file name; it is converted through `crates/import` into our own scene file before it becomes the
+record's `PartRef`, and its thumbnail is copied into the package's `assets/` as the record's picture.
+A foreign container is never copied into a package. The supplier's `Price` is a quote in one price
+overlay with the set's system and the workshop's currency, never the record's own price; a row with
+no article, a refused row, a document matching no record and a second document for one article are
+each reported by name rather than guessed at. The package is authored and connected in one write, so
+a reader sees one revision, and a package installed beside a shop package takes codes and slugs the
+shop's registry does not already claim (`SetBatch::plan_with`). A `.config` descriptor's numbers
+still stay in the file's table until a hardware rule table has fields that can hold them.
+
 ## 9. Instances in the scene
 
 ### 9.1. The node
@@ -569,6 +585,9 @@ resolves through live inside those packages, so one version names them all.
   would remain, so a package another one requires cannot be withdrawn silently;
 - **export / import** — a package travels as a folder: the manifest, its records, its part documents,
   its rule tables; a workshop extends its catalogue by importing a package and exporting its own;
+- **a supplier's set authors its package** — one folder of XML base and converted documents becomes
+  one connected package in one write (`§8`), and the writer refuses a claimed number or name before
+  it creates a folder;
 - **conflicts refuse**: an id claimed twice, a package whose `requires` cannot be satisfied, a part
   document breaking the contract, a rule table that is incomplete or overlapping — each is a refusal
   naming the package and the row; no merge, no precedence by load order;
@@ -796,7 +815,7 @@ and the order cost. Our model is set beside it; each row states what we keep, im
 waste coefficients live (a standards package, a price-report setting, or nowhere yet); whether
 services (cutting, edge-banding, assembly) are order rows; whether the prior art's "cut by opening"
 length may also size an inserted rail from the niche without a typed length (partly O31's niche
-clamp); whether a supplier's naming groups should import as folders or stay a flat set of records.
+clamp). A supplier's naming groups import as folders (`§8`, O42).
 
 ## 19. Open questions
 

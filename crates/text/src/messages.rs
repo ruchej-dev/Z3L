@@ -1417,6 +1417,8 @@ messages! {
     CatalogueReadOnly = ["read-only", "только чтение"],
     CatalogueEmpty = ["The catalogue carries no package", "В справочнике нет ни одного пакета"],
     CatalogueImportPrices = ["Import prices", "Импорт цен"],
+    CatalogueImportSet = ["Import hardware set", "Импорт набора фурнитуры"],
+    CatalogueSetTitle = ["Choose a hardware set folder", "Выберите папку набора фурнитуры"],
     CatalogueNoRegistry = ["The catalogue declares no kind", "В справочнике не объявлено ни одного вида"],
     CatalogueKinds = ["Kinds", "Виды"],
     CatalogueSets = ["Sets", "Наборы"],
