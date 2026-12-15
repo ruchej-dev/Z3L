@@ -343,30 +343,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    the card is chrome; the section no longer draws an add menu with one item; the shot is
    looked at in both themes; cargo xtask ci is green.
   `files: crates/ui/src,crates/ui/src/machining/fasten.rs,crates/ui/src/machining/mod.rs,crates/ui/src/panel_card.rs,app/src/main.rs,xtask/src/ui_rules.rs,crates/text/src/messages.rs`
-- `[ ]` **O42** a shop's hardware set becomes catalogue records joined by their article
-  Why: The whole of the entry I7 as it was written, which the owner's ruling of 2026-12-14
-   moved here: a shop brings its own library — a folder tree of models, an XML nomenclature
-   base and sometimes a `.config` descriptor, measured in I1 — and the join between a record
-   and a model is the article inside the document (`Header.Article.Code`, a `Name` or `Mat`
-   after `\r`), never the file name, which carries the article in 98 of 6 811 files. Measured
-   for it: 3 927 rows in 7 bases, 2 096 of 2 098 document articles joined, two documents
-   matching no row, 1 762 base rows no document names, six spellings of a unit, a `Group_Name`
-   path of 0–5 segments, 34 rows with no article, and no row stating a currency.
-   `crates/catalog` has records, overlays and the package envelope, but no `create_package`, so
-   the package the import authors is part of the work.
-  Shape: Read a folder and its XML base into records (article, name, `Group_Name` as the
-   catalogue path, unit, price, thickness, colour, `NoAvailable`), each `.fr3d` or `.f3d` as
-   the record's part document and its thumbnail as the picture, joined by the article; one
-   overlay per batch, one undo entry; a record without an article is reported; a `.config`
-   descriptor's numbers stay in the file's table until the hinge rule (O32) decides where they
-   live. No paid sample enters the tree: the test builds a small XML base and a small document
-   in memory. What a record may point at — a part document that is not our scene file — and
-   where the picture lives (O25) are the two shapes the earlier session could not settle alone;
-   its options and their costs are in `plan/notes/I7.md`.
-  Done: A synthetic set of two records and one document joins by article into one overlay; a
-   record with no article and a document with no matching record are each reported by name; the
-   import is one undo entry; `cargo xtask ci` is green.
-  `files: crates/catalog/src/import.rs,crates/catalog/src/catalogue.rs,crates/catalog/src/overlay.rs,crates/catalog/src/write.rs,docs/research/fr3d`
 - `[ ]` **U160** a tool whose steps are its card says in the bar what the card asks for and what it refused
   Why: U133 gave every tool of the viewport one sentence per step, read from its own draft. The
    tools whose steps are their card are still silent: a boolean armed on a body says nothing in
@@ -420,6 +396,31 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/import/src/k3/plan.rs,crates/import/src/plan.rs,app/src/document.rs,docs/domain/k3-file.md`
 
 ## Done
+
+- `[x]` **O42** a shop's hardware set becomes catalogue records joined by their article
+  Why: The whole of the entry I7 as it was written, which the owner's ruling of 2026-12-14
+   moved here: a shop brings its own library — a folder tree of models, an XML nomenclature
+   base and sometimes a `.config` descriptor, measured in I1 — and the join between a record
+   and a model is the article inside the document (`Header.Article.Code`, a `Name` or `Mat`
+   after `\r`), never the file name, which carries the article in 98 of 6 811 files. Measured
+   for it: 3 927 rows in 7 bases, 2 096 of 2 098 document articles joined, two documents
+   matching no row, 1 762 base rows no document names, six spellings of a unit, a `Group_Name`
+   path of 0–5 segments, 34 rows with no article, and no row stating a currency.
+   `crates/catalog` has records, overlays and the package envelope, but no `create_package`, so
+   the package the import authors is part of the work.
+  Shape: Read a folder and its XML base into records (article, name, `Group_Name` as the
+   catalogue path, unit, price, thickness, colour, `NoAvailable`), each `.fr3d` or `.f3d` as
+   the record's part document and its thumbnail as the picture, joined by the article; one
+   overlay per batch, one undo entry; a record without an article is reported; a `.config`
+   descriptor's numbers stay in the file's table until the hinge rule (O32) decides where they
+   live. No paid sample enters the tree: the test builds a small XML base and a small document
+   in memory. What a record may point at — a part document that is not our scene file — and
+   where the picture lives (O25) are the two shapes the earlier session could not settle alone;
+   its options and their costs are in `plan/notes/I7.md`.
+  Done: A synthetic set of two records and one document joins by article into one overlay; a
+   record with no article and a document with no matching record are each reported by name; the
+   import is one undo entry; `cargo xtask ci` is green.
+  `files: crates/catalog/src/import.rs,crates/catalog/src/catalogue.rs,crates/catalog/src/overlay.rs,crates/catalog/src/write.rs,docs/research/fr3d` — `2e9677b`
 
 - `[x]` **O41** the catalogue card attaches a record's model: choose the file, copy it into the package and write its path and hash
   Why: The owner's request, 2026-12-09: «редактировать: выбрать файл модели в карточке и

@@ -60,6 +60,11 @@ already says what happened; history before this file is `git log --oneline`.
 
 - The catalogue card attaches a record's model: choose a scene file, and it is copied into the
   package's parts folder, hashed, and linked to the record in one revision (O41, ADR 0149).
+- The catalogue imports a downloaded hardware set folder as one package: its XML nomenclature base
+  becomes records filed under the group paths, each Basis `.fr3d`/`.f3d` document is converted into
+  our own part scene file and linked by its article, its thumbnail becomes the record's picture, and
+  supplier prices land as quotes in one overlay (O42).
+
 
 - A part's surface is assembled from a base material and an optional finish chosen as two library
   records — a veneer and a lacquer — that compose into one surface; a finish named without a base is
