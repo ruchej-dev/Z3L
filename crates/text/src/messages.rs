@@ -816,6 +816,7 @@ messages! {
     ClassLightProfile = ["Light profile", "Профиль подсветки"],
     ClassAccessory = ["Accessory", "Аксессуар"],
     ClassSupport = ["Support", "Опора"],
+    ClassInsetFoot = ["Inset foot", "Подпятник"],
     ClassSlidingSystem = ["Sliding door system", "Система раздвижных дверей"],
     ClassFastener = ["Fastener", "Крепёж"],
     ClassSink = ["Sink", "Мойка"],
@@ -2067,6 +2068,19 @@ messages! {
     InsertRecordHint = ["Choose a record, then click where it goes", "Выберите запись и укажите место"],
     InsertStatus = ["Placing {}", "Ставится {}"],
     InsertNothingToPlace = ["Choose a record of the catalogue first", "Сначала выберите запись каталога"],
+    AttachFace = ["face", "плоскости"],
+    AttachEdge = ["edge", "торцу"],
+    AttachNiche = ["niche", "нише"],
+    AttachUnderside = ["underside", "нижней грани"],
+    AttachFree = ["free placement", "свободное место"],
+    InsertWrongSurface = [
+        "This fitting attaches to a {}, not to a {}; point at a {}",
+        "Эта фурнитура крепится к {}, а не к {}; укажите {}"
+    ],
+    InsertNoNicheWalls = [
+        "A niche fitting needs an opening with two walls",
+        "Фурнитуре ниши нужен проём с двумя стенками"
+    ],
     CmdPlace = ["Place", "Разместить"],
     CmdPlaceAtWorldZero = ["Place at world zero", "На начало мира"],
     CmdPlaceSelection = ["Place selection", "Разместить выделение"],

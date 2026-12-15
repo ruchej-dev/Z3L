@@ -40,7 +40,7 @@ use crate::view_flags::ViewFlags;
 pub use self::boolean::{BooleanArm, BooleanOperand};
 pub use self::creation::PanelShape;
 pub use self::fill::{FILL_CLASSES, FillArm, FillSpread, PanelBuild};
-pub use self::insert::InsertArm;
+pub use self::insert::{InsertArm, InsertPreview, InsertRefusal, InsertSurface};
 pub use self::selection::{BandRule, BandView, SelectionBand};
 mod area;
 mod boolean;

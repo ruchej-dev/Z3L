@@ -3473,3 +3473,76 @@ fn escape_drops_the_drill_and_leaves_no_node_and_no_revision() {
     assert_eq!(session.project().root().children().len(), before, "no node");
     assert!(session.project().drillings().is_empty(), "and no segment");
 }
+
+#[test]
+fn a_support_previews_on_a_panel_face_slides_and_is_refused_on_an_edge() {
+    // O31: the class names the surface; the arm clings to it, follows the pointer along it, and
+    // refuses a surface the class does not name in words.
+    let mut editor = Editor::new();
+    editor.arm_insertion();
+    let item = model::ItemId::new(2, 7).expect("a record");
+    editor.set_insert_item(item);
+    editor.set_insert_attach(model::Attach::Face);
+    let face = crate::InsertSurface {
+        attach: model::Attach::Face,
+        point: DVec3::new(100.0, 50.0, 18.0),
+        normal: DVec3::Z,
+        walls: None,
+    };
+    assert!(editor.offer_insert_surface(face), "a support takes a panel face");
+    let first = editor.insert_preview().expect("a preview");
+    assert_eq!(first.anchor, DVec3::new(100.0, 50.0, 18.0));
+    assert_eq!(editor.insert_refusal(crate::Lang::En), None);
+
+    let slid = crate::InsertSurface { point: DVec3::new(220.0, 130.0, 18.0), ..face };
+    assert!(editor.offer_insert_surface(slid), "the next point slides along the same face");
+    assert_eq!(editor.insert_preview().map(|preview| preview.anchor), Some(DVec3::new(220.0, 130.0, 18.0)));
+
+    let edge = crate::InsertSurface { attach: model::Attach::Edge, point: DVec3::new(0.0, 0.0, 0.0), ..face };
+    assert!(!editor.offer_insert_surface(edge), "a panel edge refuses a support");
+    assert!(editor.insert_preview().is_none(), "and draws no preview");
+    let refusal = editor.insert_refusal(crate::Lang::En).expect("a refusal in words");
+    assert!(refusal.contains("face") && refusal.contains("edge"), "{refusal}");
+    let russian = editor.insert_refusal(crate::Lang::Ru).expect("the refusal speaks the language");
+    assert!(russian.contains("плоскости") && russian.contains("торцу"), "{russian}");
+}
+
+#[test]
+fn an_inset_foot_previews_on_an_edge_a_rail_spans_a_niche_and_a_free_class_goes_anywhere() {
+    let mut editor = Editor::new();
+    editor.arm_insertion();
+    let item = model::ItemId::new(2, 7).expect("a record");
+    editor.set_insert_item(item);
+
+    editor.set_insert_attach(model::Attach::Edge);
+    let edge = crate::InsertSurface {
+        attach: model::Attach::Edge,
+        point: DVec3::new(0.0, 40.0, 10.0),
+        normal: DVec3::X,
+        walls: None,
+    };
+    assert!(editor.offer_insert_surface(edge), "an inset foot takes an edge");
+    assert_eq!(editor.insert_preview().map(|preview| preview.anchor), Some(DVec3::new(0.0, 40.0, 10.0)));
+
+    editor.set_insert_attach(model::Attach::Niche);
+    let no_walls = crate::InsertSurface { attach: model::Attach::Niche, walls: None, ..edge };
+    assert!(!editor.offer_insert_surface(no_walls), "a niche fitting needs an opening");
+    assert!(editor.insert_refusal(crate::Lang::En).is_some_and(|text| text.contains("walls")));
+    let left = DVec3::new(0.0, 0.0, 500.0);
+    let right = DVec3::new(800.0, 0.0, 500.0);
+    let niche = crate::InsertSurface {
+        attach: model::Attach::Niche,
+        point: DVec3::new(400.0, 0.0, 500.0),
+        normal: DVec3::Y,
+        walls: Some((left, right)),
+    };
+    assert!(editor.offer_insert_surface(niche), "a rail clings to the two side walls");
+    let preview = editor.insert_preview().expect("a rail preview");
+    assert_eq!(preview.walls, Some((left, right)), "the preview spans the two walls");
+    assert_eq!(preview.anchor, DVec3::new(400.0, 0.0, 500.0), "and stands at their midpoint");
+
+    editor.set_insert_attach(model::Attach::Free);
+    let anywhere = crate::InsertSurface { attach: model::Attach::Edge, ..edge };
+    assert!(editor.offer_insert_surface(anywhere), "a class naming no surface stays free");
+    assert_eq!(editor.insert_preview().map(|preview| preview.attach), Some(model::Attach::Free));
+}

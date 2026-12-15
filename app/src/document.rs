@@ -3822,9 +3822,21 @@ impl Document {
             return;
         };
         let parent = self.editor.creation_target(self.session.project());
-        let record = arm.item.and_then(|item| {
-            self.session.catalogue().item(item).map(|record| (item, record.part().and_then(|part| part.bounds())))
+        let bounds = arm.item.and_then(|item| {
+            self.session.catalogue().item(item).and_then(|record| record.part().and_then(|part| part.bounds()))
         });
+        // The class names the surface a fitting clings to (O31); a record with no class stays free.
+        let attach = arm
+            .item
+            .and_then(|item| self.session.catalogue().item(item))
+            .and_then(|record| record.class())
+            .map(|class| class.attach())
+            .unwrap_or(model::Attach::Free);
+        self.editor.set_insert_attach(attach);
+        let Some(mut arm_copy) = self.editor.insert_arm() else {
+            self.insert_gizmo.reset();
+            return;
+        };
         let input = InsertInput { contact: self.session.contact(), pointer_over_widget };
         let sight = self.editor.flags().sight();
         let clicked = self.insert_gizmo.update(
@@ -3834,10 +3846,12 @@ impl Document {
             self.scene.camera,
             self.session.project(),
             parent,
-            record,
+            &mut arm_copy,
+            bounds,
             input,
             sight,
         );
+        self.editor.set_insert_arm(arm_copy);
         // A click with no record chosen is the card's own question, not a refusal from the engine:
         // the person picks a record and clicks again, and nothing is written meanwhile.
         if arm.item.is_none() && response.clicked() {
@@ -4355,7 +4369,7 @@ impl Document {
                 rows: Vec::new(),
                 toggle: None,
                 commit: ui::ToolCommit::Gesture,
-                note: None,
+                note: self.editor.insert_refusal(lang),
             });
         }
         if let Some(draft) = self.editor.drawing() {
@@ -4491,7 +4505,7 @@ impl Document {
                 rows: Vec::new(),
                 toggle: None,
                 commit: ui::ToolCommit::Gesture,
-                note: None,
+                note: self.editor.insert_refusal(lang),
             });
         }
         if self.editor.fill_arm().is_some() {
