@@ -123,24 +123,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    whose runner record is missing is refused with both names; a new prototype is authored from
    the window and used without a code change; `cargo xtask ci` is green.
   `files: docs/domain/prototypes.md,docs/domain/classes.md,crates/model/src/class.rs,crates/catalog/src`
-- `[ ]` **U138** a number field is a calculator
-  Why: The owner, 2026-12-11: every numeric field in every card must be a calculator — any
-   computable expression typed into it is evaluated — because a maker adds a gap to a board or
-   halves a span without leaving the field.
-  Shape: Scrub::parse is the one place a typed string becomes a number, so the evaluator lives
-   beside it: a small recursive-descent arithmetic parser (integers, decimals, + - * /,
-   parentheses, unary minus) that answers f64, and a division by zero or an overflow a readable
-   refusal in both languages. Every field passes its unit parser through the same evaluator, so
-   millimetres, degrees, counts and angles all accept an expression; the shared field, the tool
-   card and the inspector gain it without a private copy. No dependency: the grammar is a few
-   dozen lines. After Enter the field shows the evaluated number and the unit stays outside the
-   box.
-  Done: Typing 1000/2-18 into an X field writes 482 mm; (12+8)*2 into a trim field writes 40;
-   3/0 and 2+ are refused with a sentence and write nothing; the parser is tested on
-   precedence, parentheses, unary minus and a hostile 1e308*10; the shared field, a tool card
-   field and a placement field each take an expression in a headless test; cargo xtask ci is
-   green.
-  `files: crates/ui/src/scrub.rs,crates/text/src/messages.rs,app/src/frame_tests.rs`
 - `[ ]` **U139** a panel's angles are read against its type, so a post is born at zero
   Why: The owner, 2026-12-11: a post is created with Y = -90 although every panel type should
    read 0/0/0 at birth. The owner's second answer closes the reading: a panel is not a shelf
@@ -282,6 +264,25 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/import/src/k3/plan.rs,crates/import/src/plan.rs,app/src/document.rs,docs/domain/k3-file.md`
 
 ## Done
+
+- `[x]` **U138** a number field is a calculator
+  Why: The owner, 2026-12-11: every numeric field in every card must be a calculator — any
+   computable expression typed into it is evaluated — because a maker adds a gap to a board or
+   halves a span without leaving the field.
+  Shape: Scrub::parse is the one place a typed string becomes a number, so the evaluator lives
+   beside it: a small recursive-descent arithmetic parser (integers, decimals, + - * /,
+   parentheses, unary minus) that answers f64, and a division by zero or an overflow a readable
+   refusal in both languages. Every field passes its unit parser through the same evaluator, so
+   millimetres, degrees, counts and angles all accept an expression; the shared field, the tool
+   card and the inspector gain it without a private copy. No dependency: the grammar is a few
+   dozen lines. After Enter the field shows the evaluated number and the unit stays outside the
+   box.
+  Done: Typing 1000/2-18 into an X field writes 482 mm; (12+8)*2 into a trim field writes 40;
+   3/0 and 2+ are refused with a sentence and write nothing; the parser is tested on
+   precedence, parentheses, unary minus and a hostile 1e308*10; the shared field, a tool card
+   field and a placement field each take an expression in a headless test; cargo xtask ci is
+   green.
+  `files: crates/ui/src/scrub.rs,crates/text/src/messages.rs,app/src/frame_tests.rs` — `6ac5410`
 
 - `[x]` **K30** a K3 segment that states drilling parameters becomes a hole, not a guide
   Why: Measured on 81_1.k3, 2026-12-13: 3 107 lines arrive as guide paths named Part N, and 3

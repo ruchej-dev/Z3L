@@ -1,6 +1,6 @@
 # Status
 
-STATE: milestone=M7 phase=T task=- state=idle base=369e7f3 updated=2026-12-15
+STATE: milestone=M7 phase=T task=- state=idle base=6ac5410 updated=2026-12-15
 STREAMS: agent=J catalog=O prototypes=Q render=Y,L import=I
 
 Read this file first; the two commands print the state and one task, `AGENTS.md` §1.1 orders a broken plan.
@@ -56,7 +56,7 @@ its marker into the backlog after the merge (P34, ADR 0285).
 
 ## Next
 
-Nothing is scheduled: 13 open tasks wait in `## Next`.
+Nothing is scheduled: 12 open tasks wait in `## Next`.
 
 ## Index
 
