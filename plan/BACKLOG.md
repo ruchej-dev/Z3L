@@ -48,29 +48,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
 
-- `[ ]` **U147** a fastener line is one row and a parameter card, and the section adds with a plus
-  Why: The owner, 2026-12-11: the fastener section offers a menu with one item, "add a fastener
-   line", which reads badly and cannot grow; and the inline editor (record, span mode, end,
-   inset, run) is already too wide for the card and will grow. The rule for the panel card is
-   short information plus a button that opens the parameter card, and the fastener line is the
-   second consumer of the operation window U146 builds.
-  Shape: The fastener section stops being an inline editor. In the main card a line is one row:
-   the end it runs along, a button carrying the fastener record's name, and a delete button; no
-   numbers and no combos. The name button opens the fastener's parameter card (the window host
-   U146 builds) with the record, the end, the span mode, the inset and the run or clearance;
-   confirm writes the same `machining.set` the row writes today, one undo entry, Escape
-   cancels. A `+` button in the section header opens the same card blank and appends a line on
-   confirm; the single-item "add a fastener line" menu goes. The card's fields are the ones
-   `fasten::show` draws now, moved into the window; the row keeps the diagnostics bound to the
-   line. No command and no document field changes; the row's delete stays the record removal.
-  Done: A headless test shows a bolted panel: the section draws one row per line with the end,
-   the record's name and the delete, and no inset or run fields; pressing the name opens the
-   card with the line's four values; pressing `+` opens a blank card and confirm appends a
-   line; the delete removes it; each is one undo entry; Escape closes a card without a write;
-   the card is chrome; the section no longer draws an add menu with one item; the shot is
-   looked at in both themes; cargo xtask ci is green.
-  `files: crates/ui/src,crates/ui/src/machining/fasten.rs,crates/ui/src/machining/mod.rs,crates/ui/src/panel_card.rs,app/src/main.rs,xtask/src/ui_rules.rs,crates/text/src/messages.rs`
-
 ## Bugs
 
 ## Next
@@ -229,6 +206,28 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    crosses carry the holes, a degenerate prototype is counted and named, and cargo xtask ci is
    green with a test for each of the three.
   `files: crates/import/src/k3/plan.rs,crates/import/src/plan.rs,app/src/document.rs,docs/domain/k3-file.md`
+- `[ ]` **U147** a fastener line is one row and a parameter card, and the section adds with a plus
+  Why: The owner, 2026-12-11: the fastener section offers a menu with one item, "add a fastener
+   line", which reads badly and cannot grow; and the inline editor (record, span mode, end,
+   inset, run) is already too wide for the card and will grow. The rule for the panel card is
+   short information plus a button that opens the parameter card, and the fastener line is the
+   second consumer of the operation window U146 builds.
+  Shape: The fastener section stops being an inline editor. In the main card a line is one row:
+   the end it runs along, a button carrying the fastener record's name, and a delete button; no
+   numbers and no combos. The name button opens the fastener's parameter card (the window host
+   U146 builds) with the record, the end, the span mode, the inset and the run or clearance;
+   confirm writes the same `machining.set` the row writes today, one undo entry, Escape
+   cancels. A `+` button in the section header opens the same card blank and appends a line on
+   confirm; the single-item "add a fastener line" menu goes. The card's fields are the ones
+   `fasten::show` draws now, moved into the window; the row keeps the diagnostics bound to the
+   line. No command and no document field changes; the row's delete stays the record removal.
+  Done: A headless test shows a bolted panel: the section draws one row per line with the end,
+   the record's name and the delete, and no inset or run fields; pressing the name opens the
+   card with the line's four values; pressing `+` opens a blank card and confirm appends a
+   line; the delete removes it; each is one undo entry; Escape closes a card without a write;
+   the card is chrome; the section no longer draws an add menu with one item; the shot is
+   looked at in both themes; cargo xtask ci is green.
+  `files: crates/ui/src,crates/ui/src/machining/fasten.rs,crates/ui/src/machining/mod.rs,crates/ui/src/panel_card.rs,app/src/main.rs,xtask/src/ui_rules.rs,crates/text/src/messages.rs`
 
 ## Done
 
