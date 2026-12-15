@@ -47,6 +47,68 @@ been reproduced. Taking it moves the line into `## Now` at its place in the work
 name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
+- `[ ]` **U140** a panel end is named in the product's words, per panel type
+  Why: The owner, 2026-12-11: the end-trim section and the naming of the ends in general are
+   wrong — on a post the bottom trim is physically the rear and the right trim is physically
+   the top — and the same words are used by the band picker and the corner rows. The owner then
+   fixed the direction of the count: a shelf is read from above counter-clockwise from the
+   rear, a post from the left clockwise, a wall frontally counter-clockwise, and the words
+   follow the product frame and not the panel's local axes.
+  Shape: The owner, 2026-12-11, asks whether the ends should keep their numbers rather than
+   carry physical names, because a panel that is not a rectangle has more than four ends and
+   only numbers can name them. The decision is numbers for every panel, one name for the four
+   ends of a rectangle as the field's hover: edge 1 rear, 2 left, 3 front, 4 right for a shelf;
+   1 rear, 2 top, 3 front, 4 bottom for a post; 1 right, 2 top, 3 left, 4 bottom for a wall.
+   The labels are the stable ids the document already uses, so a contour segment needs nothing
+   invented; the hover carries the word a maker knows. The mapping is one table in
+   model::panel_type (RectEdge to a Message) read by the trim rows, the band picker and the
+   corner rows. U139 lands first: a panel's type is document data there, and the class code is
+   only the fallback.
+  Done: A headless test draws the four trim rows and reads the numbers 1 to 4 for a shelf, a
+   post and a wall; each row's hover carries the owner's word (a post's edge 1 rear and edge 2
+   top, which is the report); a contour panel's segment rows print their ids and no name; the
+   band picker and the corner rows print the same labels; cargo xtask ci is green.
+  `files: crates/model/src/panel_type.rs,crates/model/src/panel/geometry.rs,crates/ui/src/panel_card.rs,crates/text/src/messages.rs,crates/model/src/class.rs`
+- `[ ]` **U141** the material is chosen in a browser window, not a combo box
+  Why: The owner, 2026-12-11: the panel's material is a combo box and must be a button that
+   opens a modal picker, because a material or a fitting is later chosen by group and by
+   filter, not from one long list.
+  Shape: One module in ui owns a picker window: an area on Order::Middle over the scene,
+   declared to Chrome and to one HOST_OWNERS row, with the catalogue's families on the left, a
+   search field and a preview on the right, and the rows the directory already holds (boards,
+   items, edge bands) and nothing invented. The panel's material row becomes a button naming
+   the current record, and choosing a row dispatches the same panel.material.set as today;
+   hardware and edge banding reach the same surface later. MaterialWindow (the render library)
+   is not reused: it edits records, this one chooses one. A search and a family filter ship in
+   the first version, because the future list is the reason for the window. An ADR and an
+   inventory row for the capability land with it.
+  Done: A headless test opens the panel card, presses the material button, sees the picker,
+   filters it and picks a record; the document holds the new material and the card names it;
+   Escape closes without a write; the window is chrome, so a click on it picks nothing in the
+   scene; an offscreen shot is looked at in both themes; cargo xtask ci is green.
+  `files: app/src/main.rs,app/src/side_panels.rs,crates/ui/src,xtask/src/ui_rules.rs,crates/ui/src/inventory.rs,docs/decisions`
+- `[ ]` **U147** a fastener line is one row and a parameter card, and the section adds with a plus
+  Why: The owner, 2026-12-11: the fastener section offers a menu with one item, "add a fastener
+   line", which reads badly and cannot grow; and the inline editor (record, span mode, end,
+   inset, run) is already too wide for the card and will grow. The rule for the panel card is
+   short information plus a button that opens the parameter card, and the fastener line is the
+   second consumer of the operation window U146 builds.
+  Shape: The fastener section stops being an inline editor. In the main card a line is one row:
+   the end it runs along, a button carrying the fastener record's name, and a delete button; no
+   numbers and no combos. The name button opens the fastener's parameter card (the window host
+   U146 builds) with the record, the end, the span mode, the inset and the run or clearance;
+   confirm writes the same `machining.set` the row writes today, one undo entry, Escape
+   cancels. A `+` button in the section header opens the same card blank and appends a line on
+   confirm; the single-item "add a fastener line" menu goes. The card's fields are the ones
+   `fasten::show` draws now, moved into the window; the row keeps the diagnostics bound to the
+   line. No command and no document field changes; the row's delete stays the record removal.
+  Done: A headless test shows a bolted panel: the section draws one row per line with the end,
+   the record's name and the delete, and no inset or run fields; pressing the name opens the
+   card with the line's four values; pressing `+` opens a blank card and confirm appends a
+   line; the delete removes it; each is one undo entry; Escape closes a card without a write;
+   the card is chrome; the section no longer draws an add menu with one item; the shot is
+   looked at in both themes; cargo xtask ci is green.
+  `files: crates/ui/src,crates/ui/src/machining/fasten.rs,crates/ui/src/machining/mod.rs,crates/ui/src/panel_card.rs,app/src/main.rs,xtask/src/ui_rules.rs,crates/text/src/messages.rs`
 
 ## Bugs
 
@@ -123,7 +185,28 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    whose runner record is missing is refused with both names; a new prototype is authored from
    the window and used without a code change; `cargo xtask ci` is green.
   `files: docs/domain/prototypes.md,docs/domain/classes.md,crates/model/src/class.rs,crates/catalog/src`
-- `[ ]` **U139** a panel's angles are read against its type, so a post is born at zero
+- `[ ]` **K31** a fixing arrives as the joint and the drilling it is, never as two 3.5 mm bodies
+  Why: Measured on 81_1.k3, 2026-12-13: 1 303 units are fasteners (kind 69/70/71) and 70
+   hinges, each a group holding a drilling segment and one or two instances whose bodies are
+   symbols of 0,75…3,5 mm — 2 128 of the 2 344 bodies the import creates are under 70 mm on
+   every side, and about 180 prototypes are a single degenerate triangle of a few microns. In
+   our document a fastener is not a body: it is a Connection (K13) — a catalogue record and a
+   line that derives the bores and one row of the order — so a K3 fixing should arrive as that,
+   with its drilling, and its symbol should not become an object.
+  Shape: A fixing unit becomes the joint it is: the record its unit names (or the placeholder
+   the class table gives), the drilling its segment states (K30), and no mesh for the symbol; a
+   prototype whose surface has no area is counted in Skipped and named in the log instead of
+   becoming an object. The nesting the file states is kept where a fixing holds several parts,
+   and a fitting the workshop buys is named rather than invented.
+  Done: A K3 kitchen's fasteners arrive as joints with their bores and no symbol bodies: the
+   count of imported objects falls by the symbols, 81_1.k3 still imports whole, the panels it
+   crosses carry the holes, a degenerate prototype is counted and named, and cargo xtask ci is
+   green with a test for each of the three.
+  `files: crates/import/src/k3/plan.rs,crates/import/src/plan.rs,app/src/document.rs,docs/domain/k3-file.md`
+
+## Done
+
+- `[x]` **U139** a panel's angles are read against its type, so a post is born at zero
   Why: The owner, 2026-12-11: a post is created with Y = -90 although every panel type should
    read 0/0/0 at birth. The owner's second answer closes the reading: a panel is not a shelf
    turned into a post — each type is built in its own plane, so the placement of a fresh part
@@ -147,89 +230,7 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    schema sentence and the changelog carries that line; a test compares the world geometry of a
    type built both ways; typing 90 in Y writes the placement quaternion directly and undo
    restores it; cargo xtask ci is green.
-  `files: crates/model/src/panel_type.rs,crates/model/src/panel/mod.rs,crates/model/src/project/wire.rs,crates/model/src/project/panel_cmds.rs,crates/model/src/class.rs,crates/engine/src/panel_cmds/panel.rs,crates/param/src/lib.rs,crates/ui/src/placement_card.rs,app/src/frame_tests.rs,docs/decisions`
-- `[ ]` **U140** a panel end is named in the product's words, per panel type
-  Why: The owner, 2026-12-11: the end-trim section and the naming of the ends in general are
-   wrong — on a post the bottom trim is physically the rear and the right trim is physically
-   the top — and the same words are used by the band picker and the corner rows. The owner then
-   fixed the direction of the count: a shelf is read from above counter-clockwise from the
-   rear, a post from the left clockwise, a wall frontally counter-clockwise, and the words
-   follow the product frame and not the panel's local axes.
-  Shape: The owner, 2026-12-11, asks whether the ends should keep their numbers rather than
-   carry physical names, because a panel that is not a rectangle has more than four ends and
-   only numbers can name them. The decision is numbers for every panel, one name for the four
-   ends of a rectangle as the field's hover: edge 1 rear, 2 left, 3 front, 4 right for a shelf;
-   1 rear, 2 top, 3 front, 4 bottom for a post; 1 right, 2 top, 3 left, 4 bottom for a wall.
-   The labels are the stable ids the document already uses, so a contour segment needs nothing
-   invented; the hover carries the word a maker knows. The mapping is one table in
-   model::panel_type (RectEdge to a Message) read by the trim rows, the band picker and the
-   corner rows. U139 lands first: a panel's type is document data there, and the class code is
-   only the fallback.
-  Done: A headless test draws the four trim rows and reads the numbers 1 to 4 for a shelf, a
-   post and a wall; each row's hover carries the owner's word (a post's edge 1 rear and edge 2
-   top, which is the report); a contour panel's segment rows print their ids and no name; the
-   band picker and the corner rows print the same labels; cargo xtask ci is green.
-  `files: crates/model/src/panel_type.rs,crates/model/src/panel/geometry.rs,crates/ui/src/panel_card.rs,crates/text/src/messages.rs,crates/model/src/class.rs`
-- `[ ]` **U141** the material is chosen in a browser window, not a combo box
-  Why: The owner, 2026-12-11: the panel's material is a combo box and must be a button that
-   opens a modal picker, because a material or a fitting is later chosen by group and by
-   filter, not from one long list.
-  Shape: One module in ui owns a picker window: an area on Order::Middle over the scene,
-   declared to Chrome and to one HOST_OWNERS row, with the catalogue's families on the left, a
-   search field and a preview on the right, and the rows the directory already holds (boards,
-   items, edge bands) and nothing invented. The panel's material row becomes a button naming
-   the current record, and choosing a row dispatches the same panel.material.set as today;
-   hardware and edge banding reach the same surface later. MaterialWindow (the render library)
-   is not reused: it edits records, this one chooses one. A search and a family filter ship in
-   the first version, because the future list is the reason for the window. An ADR and an
-   inventory row for the capability land with it.
-  Done: A headless test opens the panel card, presses the material button, sees the picker,
-   filters it and picks a record; the document holds the new material and the card names it;
-   Escape closes without a write; the window is chrome, so a click on it picks nothing in the
-   scene; an offscreen shot is looked at in both themes; cargo xtask ci is green.
-  `files: app/src/main.rs,app/src/side_panels.rs,crates/ui/src,xtask/src/ui_rules.rs,crates/ui/src/inventory.rs,docs/decisions`
-- `[ ]` **K31** a fixing arrives as the joint and the drilling it is, never as two 3.5 mm bodies
-  Why: Measured on 81_1.k3, 2026-12-13: 1 303 units are fasteners (kind 69/70/71) and 70
-   hinges, each a group holding a drilling segment and one or two instances whose bodies are
-   symbols of 0,75…3,5 mm — 2 128 of the 2 344 bodies the import creates are under 70 mm on
-   every side, and about 180 prototypes are a single degenerate triangle of a few microns. In
-   our document a fastener is not a body: it is a Connection (K13) — a catalogue record and a
-   line that derives the bores and one row of the order — so a K3 fixing should arrive as that,
-   with its drilling, and its symbol should not become an object.
-  Shape: A fixing unit becomes the joint it is: the record its unit names (or the placeholder
-   the class table gives), the drilling its segment states (K30), and no mesh for the symbol; a
-   prototype whose surface has no area is counted in Skipped and named in the log instead of
-   becoming an object. The nesting the file states is kept where a fixing holds several parts,
-   and a fitting the workshop buys is named rather than invented.
-  Done: A K3 kitchen's fasteners arrive as joints with their bores and no symbol bodies: the
-   count of imported objects falls by the symbols, 81_1.k3 still imports whole, the panels it
-   crosses carry the holes, a degenerate prototype is counted and named, and cargo xtask ci is
-   green with a test for each of the three.
-  `files: crates/import/src/k3/plan.rs,crates/import/src/plan.rs,app/src/document.rs,docs/domain/k3-file.md`
-- `[ ]` **U147** a fastener line is one row and a parameter card, and the section adds with a plus
-  Why: The owner, 2026-12-11: the fastener section offers a menu with one item, "add a fastener
-   line", which reads badly and cannot grow; and the inline editor (record, span mode, end,
-   inset, run) is already too wide for the card and will grow. The rule for the panel card is
-   short information plus a button that opens the parameter card, and the fastener line is the
-   second consumer of the operation window U146 builds.
-  Shape: The fastener section stops being an inline editor. In the main card a line is one row:
-   the end it runs along, a button carrying the fastener record's name, and a delete button; no
-   numbers and no combos. The name button opens the fastener's parameter card (the window host
-   U146 builds) with the record, the end, the span mode, the inset and the run or clearance;
-   confirm writes the same `machining.set` the row writes today, one undo entry, Escape
-   cancels. A `+` button in the section header opens the same card blank and appends a line on
-   confirm; the single-item "add a fastener line" menu goes. The card's fields are the ones
-   `fasten::show` draws now, moved into the window; the row keeps the diagnostics bound to the
-   line. No command and no document field changes; the row's delete stays the record removal.
-  Done: A headless test shows a bolted panel: the section draws one row per line with the end,
-   the record's name and the delete, and no inset or run fields; pressing the name opens the
-   card with the line's four values; pressing `+` opens a blank card and confirm appends a
-   line; the delete removes it; each is one undo entry; Escape closes a card without a write;
-   the card is chrome; the section no longer draws an add menu with one item; the shot is
-   looked at in both themes; cargo xtask ci is green.
-  `files: crates/ui/src,crates/ui/src/machining/fasten.rs,crates/ui/src/machining/mod.rs,crates/ui/src/panel_card.rs,app/src/main.rs,xtask/src/ui_rules.rs,crates/text/src/messages.rs`
-
-## Done
+  `files: crates/model/src/panel_type.rs,crates/model/src/panel/mod.rs,crates/model/src/project/wire.rs,crates/model/src/project/panel_cmds.rs,crates/model/src/class.rs,crates/engine/src/panel_cmds/panel.rs,crates/param/src/lib.rs,crates/ui/src/placement_card.rs,app/src/frame_tests.rs,docs/decisions` — `0c9a408`
 
 - `[x]` **U160** a tool whose steps are its card says in the bar what the card asks for and what it refused
   Why: U133 gave every tool of the viewport one sentence per step, read from its own draft. The
