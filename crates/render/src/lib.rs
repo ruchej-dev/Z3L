@@ -1340,6 +1340,25 @@ mod tests {
     use model::Id;
     use scene::{Decor, Drawable, Grid, Polyline, ProductEnvelope, ProductEnvelopeState, SceneColors};
 
+    #[test]
+    fn the_light_exposure_in_the_shader_is_the_scenes_own() {
+        // The two shaders read one exposure constant, and this crate cannot import it: the value is
+        // written into WGSL beside `scene::LIGHT_EXPOSURE`, so a drift is a sentence here rather than
+        // a viewport and a final render that disagree about how bright a lamp is (U161).
+        let source = include_str!("scene.wgsl");
+        let line = source
+            .lines()
+            .find(|line| line.trim_start().starts_with("const POINT_EXPOSURE"))
+            .expect("the shader names its exposure");
+        let value: f32 = line
+            .split('=')
+            .nth(1)
+            .and_then(|value| value.trim().trim_end_matches(';').trim().parse().ok())
+            .expect("the exposure is a number");
+        assert!((value - scene::LIGHT_EXPOSURE).abs() < f32::EPSILON, "{value} is not `scene::LIGHT_EXPOSURE`");
+        assert!(source.contains("metres_squared"), "a lamp's falloff is in the unit watts are defined in");
+    }
+
     fn triangle() -> MeshData {
         MeshData {
             positions: vec![[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [0.0, 10.0, 0.0]],

@@ -300,6 +300,20 @@ impl Default for ContactShadows {
 /// the viewport.
 pub const MAX_POINT_LIGHTS: usize = 8;
 
+/// The exposure that turns a lamp's watts into the key light's own units.
+///
+/// The viewport and the final render both read a world in millimetres and a lamp's power in watts,
+/// while the key light is an irradiance multiplier with no physical unit. This constant is the one
+/// bridge between them: a thousand-watt point light one metre from a surface gives about `0.48` of a
+/// key light of intensity one, and the same number is written into `crates/render/src/scene.wgsl`
+/// and `crates/final/src/gpu/shader.wgsl`. Without it a lamp would be a millionth of the key light in
+/// the viewport and a rival of the sun in the tracer, which is what made every authored light look
+/// broken (`plan/notes/U161.md`).
+///
+/// A test in `crates/render` and `crates/final` reads the shader source and fails when one of the two
+/// copies drifts from this value.
+pub const LIGHT_EXPOSURE: f32 = 0.006;
+
 /// A point light in world space.
 ///
 /// The power is in watts, following Blender's point-light unit: a light of 1000 W at one metre

@@ -58,6 +58,11 @@ const ENERGY_STEPS: u32 = 16u;
 const MIN_ROUGHNESS: f32 = 1.0e-3;
 // The light index that means "no point light", which the alias table never produces.
 const NO_LIGHT: u32 = 4294967295u;
+// The exposure that turns a lamp's watts into the key light's own units, the value
+// `scene::LIGHT_EXPOSURE` carries. The world is millimetres and watts are defined in metres, so both
+// the point lights and the rectangular faces multiply their physical radiance by this one number:
+// 1000 W at one metre is about half a key light of intensity one, in the viewport and here alike.
+const LIGHT_EXPOSURE: f32 = 0.006;
 
 struct Face {
     a: vec4<f32>,
@@ -1197,12 +1202,17 @@ fn area_pdf(index: u32, point: vec3<f32>, seen_from: vec3<f32>) -> f32 {
     return distance_squared / (area * cosine);
 }
 
-// The distance to the face of rectangle `index` along `ray`, or -1 for no hit or a point outside it.
+// The distance to the face of rectangle `index` along `ray`, or -1 for no hit, a point outside it, or
+// a ray that meets its back.
+//
+// A rectangle emits from one side only (ADR 0247). From behind it is not a dark obstacle but a hole in
+// the wall: the camera sees the scene through it, and a path never ends on it. This is the one place
+// that decides both, because the guide, the shadow rays and the path all read this intersection.
 fn intersect_area(ray: Ray, index: u32, t_max: f32) -> f32 {
     let origin = camera.area_origin[index].xyz;
     let normal = area_normal(index);
     let denominator = dot(normal, ray.direction);
-    if (abs(denominator) <= 1.0e-9) {
+    if (abs(denominator) <= 1.0e-9 || denominator >= 0.0) {
         return -1.0;
     }
     let t = dot(origin - ray.origin, normal) / denominator;
@@ -1278,6 +1288,10 @@ fn direct_light(
                 // A point light's radiant power is watts: the irradiance it gives a surface is
                 // `power / (4 PI d^2)`, and it is never cut off at a range (ADR 0039).
                 let irradiance = camera.point_colour[picked].a / (4.0 * PI * distance_squared);
+                // The distance is in millimetres and the power in watts over square metres: the
+                // exposure converts one square metre to a million square millimetres and brings the
+                // key light and the lamps to one scale (`scene::LIGHT_EXPOSURE`).
+                let irradiance = LIGHT_EXPOSURE * irradiance * 1.0e6;
                 let mis = balance(1.0 / share, 0.0);
                 radiance = radiance + value * local.z * camera.point_colour[picked].rgb * irradiance * (mis / share);
             }
@@ -1333,7 +1347,7 @@ fn area_light(
     let value = bsdf_eval(material, wo, local, inside);
     let pdf = share * density;
     let mis = balance(pdf, bsdf_pdf(material, wo, local, inside));
-    return value * local.z * camera.area_radiance[picked].rgb * (mis / pdf);
+    return value * local.z * camera.area_radiance[picked].rgb * LIGHT_EXPOSURE * (mis / pdf);
 }
 
 // ---------------------------------------------------------------------------------------------------
@@ -1431,11 +1445,10 @@ fn write_guide(pixel: u32, guide_ray: Ray) {
         let index = u32(face_of_light);
         let distance = intersect_area(guide_ray, index, FAR_AWAY);
         let normal = area_normal(index);
-        let emitting = dot(normal, guide_ray.direction) < 0.0;
         // The guide faces the ray, exactly as a body's hit normal does, so the filter compares two
-        // normals written the same way.
+        // normals written the same way. A back face never reaches here: it is not a surface.
         pixels[pixel].albedo = vec4<f32>(camera.area_radiance[index].rgb, distance);
-        pixels[pixel].normal = vec4<f32>(select(-normal, normal, emitting), 0.0);
+        pixels[pixel].normal = vec4<f32>(-normal, 0.0);
         return;
     }
     if (hit.t > 0.0) {
@@ -1496,20 +1509,17 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         let hit = trace(ray, FAR_AWAY);
         let face_of_light = trace_area(ray, select(FAR_AWAY, hit.t, hit.t > 0.0));
         if (face_of_light >= 0) {
-            // A rectangle is opaque and emits from one side: a ray that walks into its back is black,
-            // and one that walks into its front ends the path with the face's radiance.
+            // A rectangle is one-sided and emits from the side it faces: `intersect_area` has already
+            // refused its back, so a ray that arrives here is in front of it and the path ends with
+            // the face's radiance. A ray behind it passes through as if the pane were not there.
             let index = u32(face_of_light);
             let distance = intersect_area(ray, index, FAR_AWAY);
             let point = ray.origin + ray.direction * distance;
-            let normal = area_normal(index);
-            let emitting = dot(normal, ray.direction) < 0.0;
-            if (emitting) {
-                // What a light sample would have paid for this path: the face's own density times the
-                // share the alias table gave it, so the two strategies share one path exactly.
-                let light_pdf = area_share_of(index) * area_pdf(index, point, ray.origin);
-                let weight = select(1.0, balance(previous_pdf, light_pdf), bounce > 0u);
-                radiance = radiance + throughput * camera.area_radiance[index].rgb * weight;
-            }
+            // What a light sample would have paid for this path: the face's own density times the
+            // share the alias table gave it, so the two strategies share one path exactly.
+            let light_pdf = area_share_of(index) * area_pdf(index, point, ray.origin);
+            let weight = select(1.0, balance(previous_pdf, light_pdf), bounce > 0u);
+            radiance = radiance + throughput * camera.area_radiance[index].rgb * LIGHT_EXPOSURE * weight;
             break;
         }
         if (hit.t <= 0.0) {

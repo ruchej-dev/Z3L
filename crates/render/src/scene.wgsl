@@ -3,6 +3,9 @@ const PI: f32 = 3.141592653589793;
 
 // Fixed viewport exposure: a 1000 W point light at one metre shades a white surface at about half
 // intensity. A scene exposure control can replace this constant without touching the light data.
+//
+// The world is in millimetres, so the square of a distance is converted to metres here: without it
+// this constant would make a lamp a millionth of the light it names (`scene::LIGHT_EXPOSURE`).
 const POINT_EXPOSURE: f32 = 0.006;
 
 struct Camera {
@@ -102,7 +105,10 @@ fn point_lighting(normal: vec3<f32>, world_position: vec3<f32>, view_direction: 
         let offset = camera.point_position[index].xyz - world_position;
         let distance_squared = max(dot(offset, offset), 1.0);
         let direction = offset * inverseSqrt(distance_squared);
-        let attenuation = POINT_EXPOSURE / (4.0 * PI * distance_squared);
+        // The falloff is the inverse square in metres, the unit watts are defined in; the world is in
+        // millimetres, so one square millimetre is a millionth of a square metre.
+        let metres_squared = max(distance_squared * 1.0e-6, 1.0e-6);
+        let attenuation = POINT_EXPOSURE / (4.0 * PI * metres_squared);
         let power = camera.point_color[index].a;
         let diffuse = max(dot(normal, direction), 0.0);
         let half_vector = safe_normalize(direction + view_direction);
@@ -276,8 +282,15 @@ fn fs_mesh_translucent(fragment: MeshIn) -> @location(0) vec4<f32> {
 
 // The face of a source: a window is what gives the light, so no light falls on it. Its colour is drawn
 // as it stands and blended over the model at the opacity it carries (L2).
+//
+// A rectangle emits from one side (ADR 0247): seen from behind it is a hole in the wall, not a dark
+// pane, so the face is discarded there. The outline still reads where the light is, because the ring
+// is a line of its own.
 @fragment
 fn fs_mesh_source(fragment: MeshIn) -> @location(0) vec4<f32> {
+    if (!fragment.front_facing) {
+        discard;
+    }
     return vec4<f32>(gamma_encode(albedo_of(fragment.color, fragment.uv)), fragment.color.a);
 }
 

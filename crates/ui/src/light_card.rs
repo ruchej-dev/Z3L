@@ -28,6 +28,9 @@ const DEFAULT_POINT_POWER: f32 = 1000.0;
 /// A sun intensity below this reads as a multiplier, not as a wattage.
 const SUN_TO_POINT_THRESHOLD: f32 = 100.0;
 
+/// The dimmest sun a switched lamp becomes: a five-watt lamp is still a light, not a zero.
+const MIN_SUN_INTENSITY: f32 = 0.05;
+
 /// Persistent state of the light card.
 #[derive(Debug, Default)]
 pub(crate) struct LightCard {
@@ -82,6 +85,7 @@ impl LightCard {
         // One token per frame for the colour and intensity fields: the edit that takes it is one
         // undo entry.
         let fresh = session.edit_scope();
+        let previous_kind = draft.kind;
         let mut switched = false;
         let mut commit = None;
         let mut cancelled = Vec::new();
@@ -95,8 +99,10 @@ impl LightCard {
             });
             // A radiated kind is measured in watts, so a sun multiplier becomes a lamp-sized power:
             // the two that radiate from a place spread it over a face or a sphere (ADR 0039, 0247).
-            if switched && draft.kind != LightKind::Sun {
-                draft.intensity = power_for_point_switch(draft.intensity);
+            // The conversion is both ways, because a lamp that becomes a sun again is still the light
+            // it was: a power kept as a sun multiplier would blow the scene out.
+            if switched {
+                draft.intensity = converted_intensity(previous_kind, draft.kind, draft.intensity);
             }
             for (component, value) in ["R", "G", "B"].into_iter().zip(draft.color.iter_mut()) {
                 ui.horizontal(|ui| {
@@ -213,6 +219,23 @@ fn side_field(
         cancelled.extend(outcome.cancelled);
     });
     (commit, error, cancelled)
+}
+
+/// The intensity a light takes when its kind changes.
+///
+/// A sun is a multiplier and a lamp is watts, and the two are not the same number: a sun of one
+/// becomes a thousand-watt lamp, and a thousand-watt lamp becomes a sun of one again. A value already
+/// in the target unit is kept (a lamp of 250 W switched to a window is still a lamp of 250 W), and a
+/// lamp too dim to describe a sun becomes the dimmest sun rather than a zero.
+fn converted_intensity(from: LightKind, to: LightKind, intensity: f32) -> f32 {
+    if from == to {
+        return intensity;
+    }
+    match (from, to) {
+        (LightKind::Sun, _) => power_for_point_switch(intensity),
+        (_, LightKind::Sun) => (intensity / DEFAULT_POINT_POWER).max(MIN_SUN_INTENSITY),
+        (_, _) => intensity,
+    }
 }
 
 /// A sun intensity is a small multiplier; a point light needs a lamp-sized power in watts.
@@ -340,6 +363,20 @@ mod tests {
         assert_eq!(power_for_point_switch(2.5), DEFAULT_POINT_POWER);
         assert_eq!(power_for_point_switch(250.0), 250.0, "a value already in watts is kept");
         assert_eq!(power_for_point_switch(1000.0), 1000.0);
+    }
+
+    #[test]
+    fn a_kind_switch_round_trips_through_the_units_both_ways() {
+        // A sun of one is a lamp of a thousand watts, and back again: the same light, not a scene
+        // blown out by a wattage read as a multiplier.
+        let lamp = converted_intensity(LightKind::Sun, LightKind::Point, 1.0);
+        assert_eq!(lamp, DEFAULT_POINT_POWER);
+        assert_eq!(converted_intensity(LightKind::Point, LightKind::Sun, lamp), 1.0);
+        // A window and a point light share their unit, so a switch between them keeps the watts.
+        assert_eq!(converted_intensity(LightKind::Point, LightKind::Area, 250.0), 250.0);
+        assert_eq!(converted_intensity(LightKind::Area, LightKind::Point, 250.0), 250.0);
+        // A lamp too dim to describe a sun still becomes a light rather than a zero.
+        assert_eq!(converted_intensity(LightKind::Point, LightKind::Sun, 1.0), MIN_SUN_INTENSITY);
     }
 
     #[test]

@@ -1430,7 +1430,7 @@ fn a_window_lights_the_plate_under_it_by_the_irradiance_a_rectangle_gives() {
                 + f64::from(narrow.radiance()[0])
                     * irradiance_of_parallel_rectangle(narrow.origin, (300.0, 450.0), point);
             measured += value;
-            expected += 0.8 / std::f64::consts::PI * irradiance;
+            expected += 0.8 / std::f64::consts::PI * irradiance * f64::from(scene::LIGHT_EXPOSURE);
             counted += 1.0;
         }
     }
@@ -1451,6 +1451,61 @@ fn a_window_lights_the_plate_under_it_by_the_irradiance_a_rectangle_gives() {
     unlit.lighting.areas = vec![scene::AreaLight { power: 0.0, ..window }];
     let unlit = linear_of(&trace_linear(&device, &queue, &unlit, camera, Request::new(24, 24, 16).expect("small")));
     assert!(unlit.iter().flatten().all(|channel| *channel <= 0.0), "a window of no power lights nothing");
+}
+
+#[test]
+fn a_window_is_transparent_when_the_camera_stands_behind_it() {
+    // The clause the defect filed after the still life: a window is a hole in the wall, not a dark
+    // obstacle. A rectangle that emits upwards and stands between the camera and a lit plate must
+    // leave the picture exactly as it was, because its back face is not geometry.
+    let Some((device, queue)) = gpu_device() else {
+        println!("this machine has no GPU adapter to look through a window from behind");
+        return;
+    };
+    let mut frame = SceneFrame::default();
+    frame.push(Drawable::new(
+        id(1),
+        plate(-2_000.0, -2_000.0, 2_000.0, 2_000.0, 0.0),
+        DMat4::IDENTITY,
+        [0.8, 0.8, 0.8, 1.0],
+    ));
+    frame.lighting.key_color = [0.0; 3];
+    frame.lighting.environment = [0.0; 3];
+    // The lighting rectangle the plate reads, high above it and facing down.
+    frame.lighting.areas.push(scene::AreaLight {
+        origin: DVec3::new(0.0, 0.0, 1_000.0),
+        half_width: DVec3::new(200.0, 0.0, 0.0),
+        half_height: DVec3::new(0.0, 200.0, 0.0),
+        color: [1.0; 3],
+        power: 400.0,
+    });
+    // A second rectangle between the camera and the plate, turned the other way round: the camera
+    // looks at its back. It neither lights the plate nor hides it.
+    let mut blocked = frame.clone();
+    blocked.lighting.areas.push(scene::AreaLight {
+        origin: DVec3::new(0.0, 0.0, 300.0),
+        half_width: DVec3::new(1_500.0, 0.0, 0.0),
+        half_height: DVec3::new(0.0, -1_500.0, 0.0),
+        color: [0.0; 3],
+        power: 1.0,
+    });
+    let eye = DVec3::new(0.0, -3_000.0, 400.0);
+    let forward = (-eye).try_normalize().unwrap_or(DVec3::Z);
+    let right = forward.cross(DVec3::Z).try_normalize().unwrap_or(DVec3::X);
+    let up = right.cross(forward).try_normalize().unwrap_or(DVec3::Z);
+    let camera = Camera::default().looked_from(eye, right, up, forward);
+    let request = Request::new(24, 24, 64).expect("a small render");
+    let seeing = linear_of(&trace_linear(&device, &queue, &frame, camera, request));
+    let through = linear_of(&trace_linear(&device, &queue, &blocked, camera, request));
+    assert_eq!(through.len(), seeing.len());
+    for (index, (clear, pane)) in seeing.iter().zip(through.iter()).enumerate() {
+        for channel in 0..3 {
+            assert!(
+                (clear[channel] - pane[channel]).abs() <= 1.0e-6,
+                "pixel {index} channel {channel} changed behind a window: {clear:?} against {pane:?}"
+            );
+        }
+    }
 }
 
 #[test]

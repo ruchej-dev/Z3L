@@ -547,6 +547,17 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Fixed
 
+- A rectangular light is a window and not an obstacle: seen from behind it is transparent in the
+  viewport and in the final render, so the cabinet behind it is drawn instead of a dark pane (U161).
+
+- A lamp is as bright as its watts say: a thousand-watt point light one metre away now reads about
+  half of a key light of intensity one in both the viewport and the final render, instead of a
+  millionth of it in one and a rival of the sun in the other (U161).
+
+- Switching a light's kind converts its number both ways — a sun of one becomes a thousand-watt lamp
+  and a thousand-watt lamp becomes a sun of one again — so a switched light no longer blows a scene
+  out (U161).
+
 - An armed boolean now says in the status bar what it waits for and why its last pick was refused,
   the same one-sentence-per-step shape the draft tools have (U160).
 
