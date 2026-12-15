@@ -258,6 +258,8 @@ pub struct CatalogueEditor {
     status: Option<String>,
     /// Whether the person asked for a price list this frame; the shell takes it and asks for a file.
     import_requested: bool,
+    /// Whether the person asked to choose a part model file for the open record (O41).
+    model_requested: bool,
     /// Whether the directory is the bundled starter package, which the window never writes.
     read_only: bool,
     /// The rule table the Registries tab is editing.
@@ -325,6 +327,7 @@ impl CatalogueEditor {
             pending: None,
             status: None,
             import_requested: false,
+            model_requested: false,
             read_only: false,
             rule: None,
             registry_edit: None,
@@ -717,6 +720,80 @@ impl CatalogueEditor {
     /// this flag is the one word between them.
     pub fn take_import_request(&mut self) -> bool {
         std::mem::take(&mut self.import_requested)
+    }
+
+    /// Whether the person pressed *Choose a model file…*, as a request the shell performs.
+    pub fn take_model_request(&mut self) -> bool {
+        std::mem::take(&mut self.model_requested)
+    }
+
+    /// Records the card's request for a model file; the card itself opens no dialog (ADR 0182).
+    pub fn request_model(&mut self) {
+        self.model_requested = true;
+    }
+
+    /// The sentence the shell reports through the status line.
+    pub fn set_status(&mut self, sentence: String) {
+        self.status = Some(sentence);
+    }
+
+    /// Attaches `bytes` (the chosen file `source`) as the open record's part model in one write.
+    pub fn attach_model(&mut self, source: &Path, bytes: &[u8], lang: Lang) -> Result<ItemId, String> {
+        if self.read_only {
+            return Err(self.refuse_read_only(lang));
+        }
+        let Some(catalogue) = self.catalogue.as_ref() else {
+            let sentence = Message::CatalogueEmpty.text(lang).to_owned();
+            self.status = Some(sentence.clone());
+            return Err(sentence);
+        };
+        let Some(draft) = self.draft.as_ref() else {
+            let sentence = Message::CataloguePickItem.text(lang).to_owned();
+            self.status = Some(sentence.clone());
+            return Err(sentence);
+        };
+        if draft.is_new {
+            let sentence = "save the record before attaching its model".to_owned();
+            self.status = Some(sentence.clone());
+            return Err(sentence);
+        }
+        let item = match draft.to_item(catalogue) {
+            Ok(item) => item,
+            Err(sentence) => {
+                self.status = Some(sentence.clone());
+                return Err(sentence);
+            }
+        };
+        let id = item.id();
+        let Some(package) = self.packages.iter().find(|package| package.id == id.package()).cloned() else {
+            let sentence = format!("no connected package carries the id {}", id.serial());
+            self.status = Some(sentence.clone());
+            return Err(sentence);
+        };
+        if package.read_only {
+            let sentence = Message::CataloguePackageReadOnly.with(lang, [package.folder.clone()]);
+            self.status = Some(sentence.clone());
+            return Err(sentence);
+        }
+        let mut writer = match FolderWriter::open(&self.root) {
+            Ok(writer) => writer,
+            Err(error) => {
+                let sentence = error.to_string();
+                self.status = Some(sentence.clone());
+                return Err(sentence);
+            }
+        };
+        if let Err(error) = writer.attach_part(&package.folder, &item, source, bytes) {
+            let sentence = error.to_string();
+            self.status = Some(sentence.clone());
+            return Err(sentence);
+        }
+        writer.close();
+        self.reload();
+        self.select(id);
+        let sentence = Message::CatalogueModelAttached.text(lang).to_owned();
+        self.status = Some(sentence);
+        Ok(id)
     }
 
     /// Reads a supplier's price list and writes every row it applies as one revision per package.
@@ -2101,6 +2178,36 @@ impl CatalogueEditor {
                 }
             });
         });
+        ui.separator();
+        ui.strong(Message::CatalogueModel.text(lang));
+        let existing = catalogue.item(draft.id);
+        match existing.and_then(|item| item.part()) {
+            Some(part) => {
+                ui.small(part.path().as_str());
+                let file = self
+                    .packages
+                    .iter()
+                    .find(|package| package.id == draft.id.package())
+                    .map(|package| self.root.join("packages").join(&package.folder).join(part.path().as_str()));
+                let state = match file.as_ref().map(std::fs::read) {
+                    Some(Ok(bytes)) => {
+                        if &catalog::ContentHash::of_bytes(&bytes) == part.hash() {
+                            Message::CatalogueModelLinked
+                        } else {
+                            Message::CatalogueModelChanged
+                        }
+                    }
+                    _ => Message::CatalogueModelGone,
+                };
+                ui.small(state.text(lang));
+            }
+            None => {
+                ui.small(Message::CatalogueNoModel.text(lang));
+            }
+        }
+        if ui.button(Message::CatalogueChooseModelFile.text(lang)).clicked() {
+            self.model_requested = true;
+        }
         ui.separator();
 
         let mut quotes: Vec<&catalog::Quote> = catalogue.quotes(draft.id).collect();

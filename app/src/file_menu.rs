@@ -298,6 +298,7 @@ impl FileMenu {
                 | PickMode::Prices
                 | PickMode::Picture
                 | PickMode::Model
+                | PickMode::CatalogueModel
                 | PickMode::Project
                 | PickMode::Basis => None,
                 // The render place builds its own order: the image's name comes from the scene's.

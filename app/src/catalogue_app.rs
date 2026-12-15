@@ -187,6 +187,40 @@ impl CatalogueWindow {
         }
     }
 
+    /// Turns the card's *Choose a model file…* press into a request to the system file manager.
+    fn ask_for_model(&mut self, ctx: &egui::Context) {
+        let lang = ui::language(ctx);
+        let order =
+            Order { mode: PickMode::CatalogueModel, folder: folder_of(Some(self.editor.root())), name: None, lang };
+        match self.picker.start(ctx, order) {
+            Ok(Started::Asked | Started::Busy) => {}
+            Err(reason) => log::warn!("the system file manager could not be opened: {reason}"),
+        }
+    }
+
+    /// Reads and validates the chosen scene, then hands it to the editor to attach as the record's part.
+    fn attach_chosen(&mut self, path: &std::path::Path, lang: ui::Lang) -> Result<(), String> {
+        let bytes = std::fs::read(path).map_err(|error| error.to_string())?;
+        let name = path.file_name().map(std::path::PathBuf::from).unwrap_or_default();
+        if let Err(error) = project::parse_part(&bytes, &name) {
+            let sentence = error.to_string();
+            self.editor.set_status(sentence.clone());
+            return Err(sentence);
+        }
+        self.editor.attach_model(path, &bytes, lang).map(|_| ())
+    }
+
+    /// Takes the model file the person chose, once its answer has landed.
+    fn take_model(&mut self, ctx: &egui::Context) {
+        let Some((order, answer)) = self.picker.take() else { return };
+        if order.mode != PickMode::CatalogueModel {
+            return;
+        }
+        let Some(path) = answer else { return };
+        let lang = ui::language(ctx);
+        let _ = self.attach_chosen(&path, lang);
+    }
+
     /// Hands the window's question to the worker, or answers it here when there is no worker.
     fn ask(&mut self, query: Query) {
         let Some(catalogue) = self.editor.catalogue_shared() else { return };
@@ -224,6 +258,10 @@ impl eframe::App for CatalogueWindow {
         self.take_prices(ui.ctx());
         if self.editor.take_import_request() {
             self.ask_for_prices(ui.ctx());
+        }
+        self.take_model(ui.ctx());
+        if self.editor.take_model_request() {
+            self.ask_for_model(ui.ctx());
         }
         if ui.input(|input| input.key_pressed(egui::Key::S) && input.modifiers.command) {
             let lang = ui::language(ui.ctx());
@@ -308,5 +346,145 @@ mod tests {
         let root = default_root_of(&store);
         assert_eq!(root.file_name().and_then(|name| name.to_str()), Some(crate::catalogue_watch::CATALOGUE_DIR));
         assert_eq!(root.parent(), store.path().and_then(std::path::Path::parent));
+    }
+
+    #[test]
+    fn a_chosen_scene_is_copied_into_the_package_linked_and_one_revision_moves() {
+        let root = testkit::scratch_dir("catalogue-model-attach");
+        let package = root.join("packages").join("starter");
+        std::fs::create_dir_all(package.join("items")).expect("the package folder");
+        std::fs::write(
+            root.join("directory.json"),
+            serde_json::json!({ "version": 1, "packages": ["starter"] }).to_string(),
+        )
+        .expect("the listing");
+        std::fs::write(
+            package.join("manifest.json"),
+            serde_json::to_string(&catalog::ManifestWire::new(1, "Starter")).expect("a manifest"),
+        )
+        .expect("the manifest");
+        std::fs::write(
+            package.join("registry.json"),
+            serde_json::json!({
+                "version": catalog::REGISTRY_VERSION,
+                "properties": [
+                    { "code": 1, "slug": "thickness", "label": "Thickness", "type": "length", "min_um": 1000, "max_um": 40000 },
+                    { "code": 2, "slug": "decor", "label": "Decor", "type": "text", "max_chars": 48 }
+                ],
+                "kinds": [{ "code": 1, "slug": "sheet-material", "label": "Sheet material", "accepts": [1, 2], "required": [1] }]
+            })
+            .to_string(),
+        )
+        .expect("the registry");
+        std::fs::write(
+            package.join("items").join("sheet-material-1.json"),
+            serde_json::json!({
+                "id": "1-1", "kind": "sheet-material", "name": "Oak shelf", "slug": "oak-shelf",
+                "props": { "thickness": { "type": "length", "value": 18000 } }
+            })
+            .to_string(),
+        )
+        .expect("the record");
+
+        // A valid scene outside the package.
+        let outside = testkit::scratch_dir("catalogue-model-source");
+        let scene = outside.join("drawer.z3l");
+        let empty = model::Project::new(model::Container::new(
+            model::Id::new(1).expect("a document id"),
+            "Part",
+            model::Placement::IDENTITY,
+            Vec::new(),
+        ))
+        .expect("a document");
+        project::SceneFile::new(empty).write(&scene).expect("the scene writes");
+        let bytes = std::fs::read(&scene).expect("the scene reads back");
+
+        let ctx = egui::Context::default();
+        ui::set_language(&ctx, ui::Lang::En);
+        let mut window = CatalogueWindow::new(root.clone(), &ctx);
+        let id = model::ItemId::new(1, 1).expect("an id");
+        window.editor.select(id);
+        let before = catalog::FolderSource::at(&root).manifest("starter").expect("manifest").package_version;
+        window.attach_chosen(&scene, ui::Lang::En).expect("the scene attaches");
+        let part = window
+            .editor
+            .catalogue()
+            .and_then(|catalogue| catalogue.item(id))
+            .and_then(catalog::NomenclatureItem::part)
+            .expect("the record carries its part");
+        assert_eq!(part.path().as_str(), "parts/drawer.z3l");
+        assert_eq!(part.hash(), &catalog::ContentHash::of_bytes(&bytes));
+        assert_eq!(std::fs::read(package.join("parts").join("drawer.z3l")).expect("the copied file"), bytes);
+        assert_eq!(
+            catalog::FolderSource::at(&root).manifest("starter").expect("manifest").package_version,
+            before + 1,
+            "one write moves the manifest once"
+        );
+        assert_eq!(window.editor.status(), Some(ui::Message::CatalogueModelAttached.text(ui::Lang::En)));
+    }
+
+    #[test]
+    fn a_file_this_build_cannot_open_as_a_scene_is_refused_and_writes_nothing() {
+        let root = testkit::scratch_dir("catalogue-model-refused");
+        let package = root.join("packages").join("starter");
+        std::fs::create_dir_all(package.join("items")).expect("the package folder");
+        std::fs::write(
+            root.join("directory.json"),
+            serde_json::json!({ "version": 1, "packages": ["starter"] }).to_string(),
+        )
+        .expect("the listing");
+        std::fs::write(
+            package.join("manifest.json"),
+            serde_json::to_string(&catalog::ManifestWire::new(1, "Starter")).expect("a manifest"),
+        )
+        .expect("the manifest");
+        std::fs::write(
+            package.join("registry.json"),
+            serde_json::json!({
+                "version": catalog::REGISTRY_VERSION,
+                "properties": [{ "code": 1, "slug": "thickness", "label": "Thickness", "type": "length", "min_um": 1000, "max_um": 40000 }],
+                "kinds": [{ "code": 1, "slug": "sheet-material", "label": "Sheet material", "accepts": [1], "required": [1] }]
+            })
+            .to_string(),
+        )
+        .expect("the registry");
+        std::fs::write(
+            package.join("items").join("sheet-material-1.json"),
+            serde_json::json!({
+                "id": "1-1", "kind": "sheet-material", "name": "Oak shelf", "slug": "oak-shelf",
+                "props": { "thickness": { "type": "length", "value": 18000 } }
+            })
+            .to_string(),
+        )
+        .expect("the record");
+        let outside = testkit::scratch_dir("catalogue-model-broken");
+        let bad = outside.join("drawer.z3l");
+        std::fs::write(&bad, b"this is not a scene").expect("the broken file");
+        let before = catalog::FolderSource::at(&root).manifest("starter").expect("manifest").package_version;
+        let ctx = egui::Context::default();
+        ui::set_language(&ctx, ui::Lang::En);
+        let mut window = CatalogueWindow::new(root.clone(), &ctx);
+        window.editor.select(model::ItemId::new(1, 1).expect("an id"));
+        let refusal = window.attach_chosen(&bad, ui::Lang::En).expect_err("not a scene");
+        assert!(!refusal.is_empty(), "the sentence names why: {refusal}");
+        assert_eq!(window.editor.status(), Some(refusal.as_str()));
+        assert_eq!(
+            catalog::FolderSource::at(&root).manifest("starter").expect("manifest").package_version,
+            before,
+            "nothing was written"
+        );
+        assert!(!package.join("parts").exists(), "no part file was copied");
+    }
+
+    #[test]
+    fn the_cards_model_request_reaches_the_shell_which_owns_the_dialog() {
+        let root = testkit::scratch_dir("catalogue-model-request");
+        let ctx = egui::Context::default();
+        ui::set_language(&ctx, ui::Lang::En);
+        let mut window = CatalogueWindow::new(root, &ctx);
+        window.editor.request_model();
+        assert!(window.editor.take_model_request());
+        window.ask_for_model(&ctx);
+        assert_eq!(window.picker.produced(), 1, "the shell asked the system file manager");
     }
 }

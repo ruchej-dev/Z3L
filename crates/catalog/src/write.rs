@@ -73,6 +73,9 @@ pub enum WriteError {
         /// The reason the operating system gave.
         reason: String,
     },
+    /// A part document path or hash is not one a package may carry.
+    #[error("{0}")]
+    Part(#[from] crate::part::PartError),
     /// The package the write names is not one this directory carries.
     #[error("{path}: no package folder `{package}`")]
     MissingPackage {
@@ -308,6 +311,89 @@ impl FolderWriter {
         manifest.package_version = manifest.package_version.saturating_add(1);
         write_json(&manifest_path, &manifest)?;
         Ok(path)
+    }
+
+    /// Attaches `bytes` (the file `source`) as `item`'s part document in one write (`§8`, O41).
+    ///
+    /// The file is copied into the package's `parts/` under a free relative name, an identical file
+    /// already there is reused by its hash, and an existing different file is never overwritten. The
+    /// record's part stores the relative path, the hash and no box (the resolver measures it), and
+    /// the manifest moves once. The candidate directory is validated before a byte is written, so a
+    /// refused record leaves the folder exactly as it was.
+    pub fn attach_part(
+        &mut self,
+        package: &str,
+        item: &NomenclatureItem,
+        source: &Path,
+        bytes: &[u8],
+    ) -> Result<NomenclatureItem, WriteError> {
+        self.refuse_read_only(package)?;
+        let folder = self.package_folder(package)?;
+        let hash = crate::part::ContentHash::of_bytes(bytes);
+        let parts_dir = folder.join("parts");
+        // An identical file already in the package is reused by its hash.
+        let mut reused: Option<String> = None;
+        if let Ok(entries) = fs::read_dir(&parts_dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if !path.is_file() {
+                    continue;
+                }
+                if let Ok(existing) = fs::read(&path)
+                    && crate::part::ContentHash::of_bytes(&existing) == hash
+                    && let Some(name) = path.file_name().and_then(|name| name.to_str())
+                {
+                    let candidate = format!("parts/{name}");
+                    if crate::part::PartPath::new(candidate.clone()).is_ok() {
+                        reused = Some(candidate);
+                        break;
+                    }
+                }
+            }
+        }
+        let relative = match reused {
+            Some(path) => path,
+            None => {
+                let file_name = source
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .ok_or_else(|| WriteError::BadName { name: source.display().to_string() })?;
+                let (stem, extension) = match file_name.rsplit_once('.') {
+                    Some((stem, extension)) => (stem, format!(".{extension}")),
+                    None => (file_name, String::new()),
+                };
+                let mut candidate = crate::part::PartPath::new(format!("parts/{file_name}"))?;
+                let mut suffix = 0u32;
+                while parts_dir.join(candidate.as_str().trim_start_matches("parts/")).exists() {
+                    suffix = suffix.saturating_add(1);
+                    candidate = crate::part::PartPath::new(format!("parts/{stem}-{suffix}{extension}"))?;
+                }
+                candidate.as_str().to_owned()
+            }
+        };
+        let path = crate::part::PartPath::new(relative)?;
+        let updated = item.clone().with_part(crate::part::PartRef::new(path.clone(), hash, None));
+        // Validate the candidate directory before writing anything at all.
+        let snapshot = self.snapshot()?;
+        let registries = crate::catalogue::Registries {
+            kinds: snapshot.kinds().clone(),
+            properties: snapshot.properties().clone(),
+            families: snapshot.families().clone(),
+            systems: snapshot.systems().clone(),
+            sets: snapshot.sets().clone(),
+            units: snapshot.units().clone(),
+            folders: snapshot.folders().clone(),
+            axes: snapshot.axes().clone(),
+        };
+        let mut records: Vec<NomenclatureItem> =
+            snapshot.items().filter(|record| record.id() != item.id()).cloned().collect();
+        records.push(updated.clone());
+        crate::catalogue::Catalogue::new(records, registries)?;
+        // The bytes land first under their free name; then the record and the manifest move once.
+        let target = folder.join(path.as_str());
+        write_atomically(&target, bytes)?;
+        self.save_items(package, std::slice::from_ref(&updated))?;
+        Ok(updated)
     }
 
     /// Writes one overlay file into `package` and moves the revision once.
@@ -1574,5 +1660,46 @@ mod tests {
         let refusal = writer.snapshot().expect_err("the index names a missing record");
         let sentence = refusal.to_string();
         assert!(sentence.contains("sheet-material-1.json") && sentence.contains("index.json"), "{sentence}");
+    }
+
+    #[test]
+    fn a_part_file_is_copied_into_the_package_and_linked_in_one_write() {
+        let temp = TempDir::new("attach-part");
+        let package = package_folder(temp.path());
+        let mut writer = FolderWriter::open(temp.path()).expect("the lock");
+        let item = an_item(1, "Oak shelf", 18_000);
+        writer.save_item("starter", &item).expect("the record lands");
+        let version = || read_json::<ManifestWire>(&package.join(MANIFEST_FILE)).expect("the manifest").package_version;
+        let before = version();
+        let source = temp.path().join("drawer.z3l");
+        let bytes = b"a scene document";
+        let updated = writer.attach_part("starter", &item, &source, bytes).expect("the part attaches");
+        let relative = updated.part().expect("a part").path().as_str().to_owned();
+        assert_eq!(relative, "parts/drawer.z3l");
+        assert_eq!(updated.part().expect("a part").hash(), &crate::part::ContentHash::of_bytes(bytes));
+        assert!(updated.part().expect("a part").bounds().is_none(), "the box is measured by the resolver");
+        assert_eq!(fs::read(package.join(&relative)).expect("the copied bytes"), bytes);
+        assert_eq!(version(), before + 1, "one write, one revision");
+        let read = writer.snapshot().expect("read back").item(item.id()).expect("the record").clone();
+        assert_eq!(read.part().expect("the part").path().as_str(), relative);
+
+        // The same bytes chosen twice reuse the one copy.
+        let again = writer.attach_part("starter", &updated, &source, bytes).expect("attached again");
+        assert_eq!(again.part().expect("a part").path().as_str(), relative);
+        let files: Vec<_> = fs::read_dir(package.join("parts"))
+            .expect("parts")
+            .flatten()
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(files, vec!["drawer.z3l".to_owned()], "one copy, reused by its hash");
+
+        // A different file with the same name never overwrites the first.
+        let other = b"another scene document";
+        let changed = writer.attach_part("starter", &again, &source, other).expect("the second file lands");
+        let second = changed.part().expect("a part").path().as_str().to_owned();
+        assert_ne!(second, relative);
+        assert_eq!(second, "parts/drawer-1.z3l");
+        assert_eq!(fs::read(package.join(&relative)).expect("the first copy stays"), bytes);
+        assert_eq!(fs::read(package.join(&second)).expect("the second copy"), other);
     }
 }

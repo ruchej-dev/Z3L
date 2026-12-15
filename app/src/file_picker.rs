@@ -39,6 +39,8 @@ pub(crate) enum PickMode {
     Picture,
     /// Read a model a person has: an STL or a binary glTF, imported into the open document.
     Model,
+    /// Choose a scene document to attach to a catalogue record as its part model (O41).
+    CatalogueModel,
     /// Read a K3-Mebel project: a whole furniture project, imported into the open document.
     Project,
     /// Read a Basis-Mebelshchik document: a product, a fitting or a fragment, imported the same way.
@@ -75,6 +77,7 @@ impl Order {
             PickMode::Image => Message::SaveImageAsTitle,
             PickMode::Picture => Message::ChoosePictureTitle,
             PickMode::Model => Message::ImportModelTitle,
+            PickMode::CatalogueModel => Message::CatalogueChooseModelFile,
             PickMode::Project => Message::ImportProjectTitle,
             PickMode::Basis => Message::ImportBasisTitle,
         }
@@ -89,7 +92,7 @@ impl Order {
             PickMode::Model => Message::ModelFiles,
             PickMode::Project => Message::ProjectFiles,
             PickMode::Basis => Message::BasisFiles,
-            PickMode::Open | PickMode::Save => Message::SceneFiles,
+            PickMode::Open | PickMode::Save | PickMode::CatalogueModel => Message::SceneFiles,
         }
         .text(self.lang)
     }
@@ -105,7 +108,7 @@ impl Order {
             PickMode::Model => import::EXTENSIONS,
             PickMode::Project => import::k3::EXTENSIONS,
             PickMode::Basis => import::basis::EXTENSIONS,
-            PickMode::Open | PickMode::Save => &[EXTENSION],
+            PickMode::Open | PickMode::Save | PickMode::CatalogueModel => &[EXTENSION],
         }
     }
 }
@@ -263,6 +266,7 @@ fn ask(order: &Order) -> Option<PathBuf> {
         | PickMode::Prices
         | PickMode::Picture
         | PickMode::Model
+        | PickMode::CatalogueModel
         | PickMode::Project
         | PickMode::Basis => pollster::block_on(dialog.pick_file()),
         PickMode::Save | PickMode::Image => pollster::block_on(dialog.save_file()),

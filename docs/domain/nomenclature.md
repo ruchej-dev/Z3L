@@ -371,6 +371,14 @@ The hash is the version: a part document that changes is a new version, the item
 was linked against, and a changed file is reported to a person as "accept the new version", never
 applied silently — a moved cup bore changes the holes the shop drills.
 
+**The window attaches a model.** A record's card draws a Model section: the current part's path and
+whether the file is linked, gone, or changed since the hash was written, and one *Choose a model
+file…* request row. The card opens no dialog (ADR 0182): the shell runs the file manager, reads the
+chosen file as a scene and refuses one this build cannot open with its sentence and nothing written;
+then the writer hashes the bytes, copies the file into the package's `parts/` under a free relative
+name, reuses an identical file already there by its hash and never overwrites a different one, and
+writes the record's part (path and hash, no measured box) with one manifest bump (O41).
+
 ## 9. Instances in the scene
 
 ### 9.1. The node

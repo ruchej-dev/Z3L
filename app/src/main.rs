@@ -897,7 +897,7 @@ impl App {
             // without one becomes a file the next *Open* can see.
             PickMode::Save => FileAction::Save(scene_file(path)),
             // The editor never asks for a price list: that pick belongs to the directory application.
-            PickMode::Prices | PickMode::Image | PickMode::Picture => {
+            PickMode::Prices | PickMode::Image | PickMode::Picture | PickMode::CatalogueModel => {
                 // Both are answered before this point: the price list belongs to the directory
                 // application, and an image to the render place.
                 log::warn!("a pick that is not a scene reached the tab that asked for it");
