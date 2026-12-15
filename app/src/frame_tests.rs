@@ -3113,6 +3113,52 @@ fn a_click_inside_an_open_product_selects_the_part_under_the_pointer() {
 }
 
 #[test]
+fn a_post_created_by_its_type_is_picked_where_its_board_stands() {
+    // U139: the typed post stores an identity placement and its stance stands the board, so the
+    // world box, the drawable and the pick agree and a click on the board selects it.
+    let mm = testkit::millimetres;
+    let root = model::Container::new(Id::new(1).expect("an id"), "Root", model::Placement::IDENTITY, Vec::new());
+    let mut project = model::Project::new(root).expect("an empty project");
+    let envelope = Envelope::new(mm(800), mm(600), mm(800)).expect("a box");
+    let product = project
+        .add_product(project.root().id(), "Cabinet", ClassCode::GENERAL_PRODUCT, envelope, model::Placement::IDENTITY)
+        .expect("a product");
+    let size = model::PanelNominalSize::new(mm(600), mm(400)).expect("a panel size");
+    let placement =
+        model::Placement::new(geom::DVec3::new(100.0, 100.0, 100.0), geom::DQuat::IDENTITY).expect("a placement");
+    let post = project
+        .add_panel_of_kind(product, "Post", size, None, mm(18), placement, model::PanelType::Post)
+        .expect("a post inside the product");
+    let mut session = engine::Session::with_directory(project, testkit::sample_catalog());
+    assert!(session.open_product(product), "the fixture product opens");
+    let mut harness = Harness::with_session("frame-post-pick", session);
+    harness.settle();
+    harness.app.tabs.active_mut().frame_all();
+    harness.settle();
+
+    let at = {
+        let document = harness.app.tabs.active_mut();
+        let world = document.session.project().world_placement(post).expect("a post has a frame");
+        let (low, high) = document.session.project().world_box(post).expect("a post has a box");
+        let centre = (low + high) * 0.5;
+        assert!(
+            world.transform_point(geom::DVec3::new(0.0, 0.0, 0.0)).distance(centre) > 0.0,
+            "the frame is not a point"
+        );
+        let rect = document.scene_rect().expect("a settled frame gives the scene a rectangle");
+        let at = gizmo_math::screen_point(document.camera(), rect, centre).expect("the post is on screen");
+        assert!(rect.contains(at), "the press lands on the scene: {at:?} in {rect:?}");
+        at
+    };
+    harness.click(at, egui::PointerButton::Primary);
+
+    assert_eq!(harness.selected(), vec![post], "a click lands on the upright board");
+    let panel = harness.app.tabs.active().session.project().panel(post).expect("the post");
+    assert_eq!(panel.kind(), model::PanelType::Post, "the board kept its type");
+    assert_eq!(panel.placement().rotation(), geom::DQuat::IDENTITY, "and its placement reads zero");
+}
+
+#[test]
 fn a_right_click_opens_the_actions_of_the_panel_under_the_pointer_and_writes_nothing() {
     // U92: the tree row menu was the only context menu in the program, so the actions of the piece
     // under the hand were three clicks away. A right click over the scene now opens the same list,
@@ -4191,7 +4237,9 @@ fn the_wall_cell_creates_the_frontal_board_in_one_undo_step() {
         // The wall is the niche's height by its width, and its material runs along the depth.
         assert_eq!(panel.nominal_size().length(), envelope_size.2, "the length is the niche's height");
         assert_eq!(panel.nominal_size().width(), envelope_size.0, "the width is the niche's width");
-        let rotation = panel.placement().rotation();
+        assert_eq!(panel.kind(), model::PanelType::Wall, "the filled board carries its type");
+        assert_eq!(panel.placement().rotation(), geom::DQuat::IDENTITY, "a fresh wall is born at zero");
+        let rotation = panel.frame_placement().expect("the wall's frame").rotation();
         let close = |first: geom::DVec3, second: geom::DVec3| (first - second).length() <= 1.0e-9;
         assert!(close(rotation.mul_vec3(geom::DVec3::X), geom::DVec3::Z), "the length runs up the case");
         assert!(close(rotation.mul_vec3(geom::DVec3::Y), geom::DVec3::X), "the width runs across the front");
@@ -11043,6 +11091,211 @@ fn a_frame_of_a_selected_kitchen_costs_the_selection_and_not_the_document() {
 }
 
 #[test]
+fn a_fastener_line_is_one_row_and_its_parameter_card_writes_one_undo_entry() {
+    // U147: the fastener section is a row per line — the end, the record's name button and the delete
+    // — and the numbers live in the parameter card over the scene. The section adds a blank card
+    // from the header's `+`, Escape cancels without a write, and every confirmed act is one undo.
+    let catalogue = catalog::default_catalogue().expect("the starter catalogue");
+    let mut session = engine::Session::with_directory(testkit::sample_project(), catalogue);
+    let panel = model::Id::new(2).expect("the shelf");
+    let fastener = model::ItemId::new(1, 302).expect("the dowel");
+    let anchor = model::MachiningAnchor::edge(model::EdgeRef::Rect { edge: model::EdgeId::new(1).expect("edge 1") });
+    let bounded = model::FastenSpan::Bounded {
+        from: model::FastenEnd::Start,
+        inset: testkit::millimetres(37),
+        length: testkit::millimetres(200),
+    };
+    let params = model::MachiningParams::Fasten(model::Fastening::new(fastener, bounded));
+    let request = engine::PanelMachiningAdd { panel, anchor, params };
+    let line = session
+        .dispatch(engine::panel_cmds::MACHINING_ADD_ID, &serde_json::to_value(request).expect("params"))
+        .expect("seed the fastener line")
+        .created_machining_id()
+        .expect("a record id");
+
+    let mut harness = Harness::with_session("frame-fastener-card", session);
+    let chrome = harness.settle();
+    // Select the shelf from the tree so the inspector is the panel's card.
+    let shelf_row = harness.tree_row(&chrome, "Shelf");
+    harness.click(shelf_row, egui::PointerButton::Primary);
+    harness.settle();
+    let header = harness.face(Message::SectionFasteners.text(Lang::En)).expect("the Fasteners header");
+    harness.click(header, egui::PointerButton::Primary);
+    harness.settle();
+
+    // The main card has one row per line: its end and the record's name, with no numbers or combos.
+    for text in ["End Rear", "Dowel 8 x 30"] {
+        assert!(harness.drew(text), "the fastener row draws `{text}`: {:?}", harness.drawn);
+    }
+    for gone in ["Inset", "Length", "Measured from", "Add a fastener line"] {
+        assert!(!harness.drew(gone), "the row is not the inline editor and has no add menu: `{gone}`");
+    }
+    let line_points =
+        harness.faces.iter().filter(|(role, name, _)| *role == egui::accesskit::Role::Button && name == "−").count();
+    assert_eq!(line_points, 1, "one delete button for the one line");
+
+    // The name button opens the parameter card with the line's four values.
+    let button = harness.control(egui::accesskit::Role::Button, "Dowel 8 x 30").expect("the name button");
+    harness.click(button, egui::PointerButton::Primary);
+    let chrome = harness.settle();
+    assert!(harness.app.tabs.active().operation_card_is_open(), "the name button opens the card");
+    let card = chrome.operation.expect("the open card is chrome");
+    assert!(chrome.covers(card.center()), "the card is chrome over the scene");
+    for text in ["Fastener line", "Dowel 8 x 30", "A length", "37", "200"] {
+        assert!(harness.drew(text), "the card draws `{text}`: {:?}", harness.drawn);
+    }
+
+    // Escape closes the card without writing anything.
+    let revision = harness.revision();
+    let before = harness.app.tabs.active().session.project().panel(panel).expect("the shelf").clone();
+    harness.press(egui::Key::Escape, egui::Modifiers::NONE);
+    assert!(!harness.app.tabs.active().operation_card_is_open(), "Escape closes the card");
+    assert_eq!(harness.revision(), revision, "and writes nothing");
+    assert_eq!(harness.app.tabs.active().session.project().panel(panel), Some(&before));
+
+    // The `+` in the section header opens the same card blank; Apply appends one line in one undo.
+    let plus = harness
+        .control(egui::accesskit::Role::Button, Message::AddFastenerLine.text(Lang::En))
+        .expect("the Fasteners header draws the `+` button");
+    harness.click(plus, egui::PointerButton::Primary);
+    let chrome = harness.settle();
+    assert!(harness.app.tabs.active().operation_card_is_open(), "`+` opens the blank card");
+    let card = chrome.operation.expect("the blank card is chrome");
+    assert!(chrome.covers(card.center()), "and is chrome too");
+    let apply =
+        harness.control(egui::accesskit::Role::Button, Message::Apply.text(Lang::En)).expect("the card draws Apply");
+    let before_count = harness.app.tabs.active().session.project().panel(panel).expect("the shelf").machining().len();
+    harness.click(apply, egui::PointerButton::Primary);
+    harness.settle();
+    assert!(!harness.app.tabs.active().operation_card_is_open(), "Apply closes the card");
+    let after_count = harness.app.tabs.active().session.project().panel(panel).expect("the shelf").machining().len();
+    assert_eq!(after_count, before_count + 1, "Apply appends one line");
+    harness.press(egui::Key::Z, egui::Modifiers::CTRL);
+    assert_eq!(
+        harness.app.tabs.active().session.project().panel(panel).expect("the shelf").machining().len(),
+        before_count,
+        "one undo takes the appended line back"
+    );
+
+    // The delete button removes one line, and one undo brings it back.
+    let row_before = harness.app.tabs.active().session.project().panel(panel).expect("the shelf").clone();
+    assert!(row_before.machining().iter().any(|record| record.id() == line));
+    let deletes: Vec<egui::Pos2> = harness
+        .faces
+        .iter()
+        .filter(|(role, name, _)| *role == egui::accesskit::Role::Button && name == "−")
+        .map(|(_, _, rect)| rect.center())
+        .collect();
+    assert_eq!(deletes.len(), 1, "one delete button for the one line");
+    harness.click(deletes[0], egui::PointerButton::Primary);
+    harness.settle();
+    assert!(
+        harness.app.tabs.active().session.project().panel(panel).is_some_and(|panel| panel.machining().is_empty()),
+        "the delete removes the line"
+    );
+    harness.press(egui::Key::Z, egui::Modifiers::CTRL);
+    assert!(
+        harness
+            .app
+            .tabs
+            .active()
+            .session
+            .project()
+            .panel(panel)
+            .is_some_and(|panel| panel.machining().iter().any(|record| record.id() == line)),
+        "one undo brings the line back"
+    );
+}
+
+#[test]
+fn the_panel_material_is_chosen_in_a_browser_window_that_owns_the_pointer() {
+    // U141: the panel's material row is a button that opens a browser over the scene; the family
+    // list and search narrow the rows the directory holds, Escape closes without a write, a press
+    // on the browser is chrome and selecting a row writes one `panel.material.set`.
+    let mut harness = Harness::new("frame-material-picker");
+    let chrome = harness.settle();
+    // The demo session's loose shelf carries the white board; select it from the tree.
+    let shelf = harness.tree_row(&chrome, "Loose shelf");
+    harness.click(shelf, egui::PointerButton::Primary);
+    let panel = harness.selected().first().copied().expect("the shelf is selected");
+    let current = harness.app.tabs.active().session.project().panel(panel).expect("a panel");
+    let current_name = current
+        .material()
+        .and_then(|id| harness.app.tabs.active().session.catalogue().board(id))
+        .map(|board| board.name)
+        .expect("the shelf's material resolves");
+    // The Material section starts folded (U143), so its header is the first press.
+    harness.settle();
+    let header = harness.face(Message::SectionMaterial.text(Lang::En)).expect("the Material header is drawn");
+    harness.click(header, egui::PointerButton::Primary);
+    harness.settle();
+
+    let button = harness
+        .control(egui::accesskit::Role::Button, &current_name)
+        .unwrap_or_else(|| panic!("the material row is a button named `{current_name}`: {:?}", harness.drawn));
+    harness.click(button, egui::PointerButton::Primary);
+    let chrome = harness.settle();
+    assert!(harness.app.tabs.active().material_picker_is_open(), "the material button opens the browser");
+    let picker = chrome.picker.expect("the open browser is chrome");
+    assert!(chrome.covers(picker.center()), "the browser is chrome over the scene");
+    for word in [
+        Message::MaterialPickerTitle.text(Lang::En),
+        Message::MaterialPickerAll.text(Lang::En),
+        "Oak veneered chipboard",
+    ] {
+        assert!(harness.drew(word), "the browser draws `{word}`: {:?}", harness.drawn);
+    }
+
+    // A press inside the browser picks nothing from the scene and writes nothing.
+    let before = harness.revision();
+    let selected = harness.selected();
+    let camera = harness.camera();
+    harness.click(picker.left_top() + egui::vec2(14.0, 14.0), egui::PointerButton::Primary);
+    assert_eq!(harness.selected(), selected, "a press on the browser picks nothing");
+    assert_eq!(harness.camera(), camera, "and starts no camera gesture");
+    assert_eq!(harness.revision(), before, "and writes no revision");
+
+    // Search narrows the rows to the matching board; a board that does not match is no longer drawn
+    // inside the browser. The field takes the text, then the row is one press.
+    let search = harness.text_rect(Message::MaterialPickerSearch.text(Lang::En)).center();
+    harness.click(search, egui::PointerButton::Primary);
+    harness.settle();
+    type_text(&mut harness, "oak");
+    harness.settle();
+    assert!(
+        !harness.drawn_rects.iter().any(|(rect, text)| picker.contains_rect(*rect) && text == "HDF back sheet"),
+        "the search hides a non-matching board: {:?}",
+        harness.drawn
+    );
+    let row = harness
+        .control(egui::accesskit::Role::Button, "Oak veneered chipboard")
+        .expect("the filtered row is a button in the browser");
+    harness.click(row, egui::PointerButton::Primary);
+    harness.settle();
+    assert!(!harness.app.tabs.active().material_picker_is_open(), "choosing a row closes the browser");
+    let project = harness.app.tabs.active().session.project();
+    assert_eq!(
+        project.panel(panel).expect("the shelf").material(),
+        Some(model::ItemId::new(1, 1).expect("the oak board")),
+        "the row wrote the board it names"
+    );
+    assert!(harness.drew("Oak veneered chipboard"), "the card names the new material: {:?}", harness.drawn);
+    assert!(harness.app.tabs.active().can_undo(), "the pick is one undo entry");
+
+    // Reopening and pressing Escape closes the browser without writing anything.
+    let button = harness
+        .control(egui::accesskit::Role::Button, "Oak veneered chipboard")
+        .expect("the material row names the new record");
+    harness.click(button, egui::PointerButton::Primary);
+    harness.settle();
+    assert!(harness.app.tabs.active().material_picker_is_open(), "the browser opens again");
+    let revision = harness.revision();
+    harness.press(egui::Key::Escape, egui::Modifiers::NONE);
+    assert!(!harness.app.tabs.active().material_picker_is_open(), "Escape closes the browser");
+    assert_eq!(harness.revision(), revision, "and writes nothing");
+}
+
+#[test]
 fn the_corner_parameter_card_floats_over_the_scene_as_chrome() {
     // U146: the corner's treatment list and its numbers live in a card over the scene. The card is
     // chrome, so a press on it is never a pick, and Escape closes it without a write.
@@ -11052,8 +11305,7 @@ fn the_corner_parameter_card_floats_over_the_scene_as_chrome() {
     let shape = harness.face(Message::SectionShape.text(Lang::En)).expect("the inspector draws the Shape header");
     harness.click(shape, egui::PointerButton::Primary);
     harness.settle();
-    let corner =
-        harness.control(egui::accesskit::Role::Button, "Corner 1").expect("the outline row draws its corner button");
+    let corner = harness.control(egui::accesskit::Role::Button, "1").expect("the outline row draws its corner button");
     harness.click(corner, egui::PointerButton::Primary);
     let chrome = harness.settle();
     assert!(harness.app.tabs.active().operation_card_is_open(), "the press opens the parameter card");
@@ -11357,4 +11609,134 @@ fn a_record_with_a_part_document_draws_no_missing_model_warning() {
         "no warning row or sentence is drawn: {:?}",
         harness.drawn
     );
+}
+
+/// K22: how long the click, a drag frame and the drop of one imported part cost.
+#[test]
+#[ignore = "the owner's scene: run with Z3L_SCENE or local/scenes/72.z3l, in release"]
+fn a_drag_of_one_part_in_the_imported_kitchen_holds_the_frame_budget() {
+    use std::time::Instant;
+    const SCENE: &str = "../local/scenes/72.z3l";
+    let path = match std::env::var("Z3L_SCENE") {
+        Ok(path) => path,
+        Err(_) if std::path::Path::new(SCENE).is_file() => SCENE.to_owned(),
+        Err(_) => return,
+    };
+    let scene = project::SceneFile::read(std::path::Path::new(&path)).expect("the owner's scene reads");
+    let session = engine::Session::with_directory(scene.into_document(), testkit::sample_catalog())
+        .with_contact(crate::scene_build::contact_engine())
+        .with_mesh_boolean(crate::mesh_boolean::mesh_boolean_engine());
+    let mut harness = Harness::in_folder("frame-drag-kitchen", session, |_| {});
+    harness.settle();
+    let ctx = harness.ctx.clone();
+    let time = |harness: &mut Harness, events: Vec<egui::Event>| -> f64 {
+        let started = Instant::now();
+        let mut output =
+            ctx.run_ui(egui::RawInput { screen_rect: Some(screen()), events, ..Default::default() }, |ui| {
+                harness.app.frame(ui);
+            });
+        output.textures_delta.clear();
+        started.elapsed().as_secs_f64() * 1000.0
+    };
+    let part = {
+        let document = harness.app.tabs.active();
+        let project = document.session.project();
+        let names: Vec<(model::Id, String)> = project
+            .query(&model::NodeQuery::any())
+            .into_iter()
+            .filter(|id| project.panel(*id).is_some())
+            .map(|id| (id, project.node(id).map(|node| node.name().to_owned()).unwrap_or_default()))
+            .collect();
+        names
+            .iter()
+            .find(|(_, name)| name.contains("Стойка"))
+            .or_else(|| names.first())
+            .map(|(id, _)| *id)
+            .expect("the kitchen holds a board")
+    };
+    let count = harness.app.tabs.active().session.project().query(&model::NodeQuery::any()).len();
+    harness.app.tabs.active_mut().frame_all();
+    let _ = time(&mut harness, Vec::new());
+    // Best of five, as every probe here reads a machine.
+    let idle = (0..5).map(|_| time(&mut harness, Vec::new())).fold(f64::MAX, f64::min);
+    let button = |pos: egui::Pos2, pressed: bool| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    // The click that selects the part, as a hand makes it: pointer, press, release, then the frame
+    // that draws its handles. Five cycles, best of five.
+    let at = harness.node_point(part);
+    let mut clicks = Vec::new();
+    let mut picked = Vec::new();
+    for _ in 0..5 {
+        harness.app.tabs.active_mut().editor.select_nodes(Vec::new());
+        let _ = time(&mut harness, Vec::new());
+        let start = Instant::now();
+        let _ = time(&mut harness, vec![egui::Event::PointerMoved(at)]);
+        let _ = time(&mut harness, vec![button(at, true)]);
+        let _ = time(&mut harness, vec![button(at, false)]);
+        let _ = time(&mut harness, Vec::new());
+        clicks.push(start.elapsed().as_secs_f64() * 1000.0);
+        picked = harness.selected();
+    }
+    let click = clicks.iter().copied().fold(f64::MAX, f64::min);
+    if !picked.contains(&part) {
+        harness.app.tabs.active_mut().editor.select_nodes(vec![part]);
+        let _ = time(&mut harness, Vec::new());
+    }
+    // The selection frame itself, best of five selections.
+    let mut selections = Vec::new();
+    for _ in 0..5 {
+        harness.app.tabs.active_mut().editor.select_nodes(Vec::new());
+        let _ = time(&mut harness, Vec::new());
+        harness.app.tabs.active_mut().editor.select_nodes(vec![part]);
+        selections.push(time(&mut harness, Vec::new()));
+    }
+    let selected = selections.iter().copied().fold(f64::MAX, f64::min);
+    // A drag of the X arrow: press, pointer moves and the release. The press is repeated with no
+    // movement and released at the same point, so its `measure_move` is measured without writing.
+    harness.app.shell.mode = TransformMode::Move;
+    let _ = time(&mut harness, Vec::new());
+    let (handle, direction) = handle_point_on(&harness, part, gizmo_math::ALL_AXES, Some(gizmo_math::Axis::X))
+        .expect("the part draws an X handle");
+    let _ = time(&mut harness, vec![egui::Event::PointerMoved(handle)]);
+    let mut presses = Vec::new();
+    for _ in 0..5 {
+        presses.push(time(&mut harness, vec![button(handle, true)]));
+        let _ = time(&mut harness, vec![button(handle, false)]);
+        let _ = time(&mut harness, Vec::new());
+    }
+    let press = presses.iter().copied().fold(f64::MAX, f64::min);
+    let _ = time(&mut harness, vec![button(handle, true)]);
+    let mut drags = Vec::new();
+    for step in 1..=8 {
+        let point = handle + direction * (step as f32 * 6.0);
+        drags.push(time(&mut harness, vec![egui::Event::PointerMoved(point)]));
+    }
+    let drop_at = handle + direction * 48.0;
+    let before = harness.revision();
+    let before_at = harness.app.tabs.active().session.project().node(part).map(|node| node.placement());
+    let drop = time(&mut harness, vec![button(drop_at, false)]);
+    let _ = time(&mut harness, Vec::new());
+    let after = harness.revision();
+    let after_at = harness.app.tabs.active().session.project().node(part).map(|node| node.placement());
+    let moved = after.get() > before.get() && after_at != before_at;
+    let drag_best = drags.iter().copied().fold(f64::MAX, f64::min);
+    let drag_worst = drags.iter().copied().fold(0.0_f64, f64::max);
+    println!(
+        "{path}: {count} nodes, idle {idle:.1} ms, click {click:.1} ms (picked {picked:?}), \
+         selection frame {selected:.1} ms, press {press:.1} ms, drag frames best {drag_best:.1} ms \
+         worst {drag_worst:.1} ms {drags:?}, drop {drop:.1} ms, moved {moved}"
+    );
+    if !cfg!(debug_assertions) {
+        assert!(click < 100.0, "the click that selects a part cost {click:.1} ms");
+        assert!(selected < 100.0, "the selection frame cost {selected:.1} ms");
+        assert!(
+            drag_best <= idle + 8.0,
+            "a drag frame cost {drag_best:.1} ms against a still frame's {idle:.1} ms: {drags:?}"
+        );
+        assert!(drag_best < 16.7, "a drag frame cost {drag_best:.1} ms: {drags:?}");
+    }
 }

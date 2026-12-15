@@ -99,7 +99,7 @@ fn create_node(project: &mut Project, parent: Id, name: String, node: &Planned) 
             }
             panel
         }
-        PlannedKind::Drilling { spec, drill_mode } => {
+        PlannedKind::Drilling { spec, drill_mode, .. } => {
             let id = project
                 .add_drilling(parent, name, node.placement, copy_spec(spec))
                 .map_err(|error| error.to_string())?;

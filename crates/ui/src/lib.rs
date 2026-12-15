@@ -41,6 +41,7 @@ pub mod inventory;
 mod joints;
 mod light_card;
 mod machining;
+mod material_picker;
 mod material_slot;
 pub mod material_window;
 mod measure;

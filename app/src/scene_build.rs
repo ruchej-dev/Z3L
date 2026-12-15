@@ -1131,7 +1131,8 @@ impl<'a> Evaluation<'a> {
         pick: Id,
     ) -> Result<Bounds, String> {
         let session = self.session;
-        let world = Placement::compose(parent, panel.placement()).map_err(describe)?;
+        let frame = panel.frame_placement().map_err(describe)?;
+        let world = Placement::compose(parent, frame).map_err(describe)?;
         let geometry = session.panel_geometry_of(document, panel.id()).map_err(describe)?;
         let revision = document.revision();
         // The drilling objects that reach a panel come from the hardware instances that drill it;

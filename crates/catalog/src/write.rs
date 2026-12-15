@@ -227,7 +227,7 @@ impl PackageDraft {
         if title.trim().is_empty() {
             return Err(WriteError::Refused(CatalogError::Empty { row: "a package name" }));
         }
-        if id == 0 || id == model::ItemId::BUILT_IN_PACKAGE {
+        if id == 0 || model::ItemId::is_reserved_package(id) {
             return Err(WriteError::Refused(CatalogError::Empty { row: "a package number" }));
         }
         Ok(Self { folder, id, title, registry, items: Vec::new(), overlays: Vec::new(), files: Vec::new() })

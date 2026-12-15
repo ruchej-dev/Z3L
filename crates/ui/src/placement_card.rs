@@ -474,6 +474,57 @@ mod tests {
     }
 
     #[test]
+    fn a_post_reads_zero_and_typing_ninety_in_y_writes_the_placement_directly() {
+        // U139: a post is born with an identity placement and its type stands its stance, so the
+        // card reads 0/0/0; typing 90 in Y writes the stored quaternion itself, and undo restores it.
+        let mut project = model::Project::new(model::Container::new(
+            Id::new(1).expect("a root id"),
+            "Root",
+            Placement::IDENTITY,
+            Vec::new(),
+        ))
+        .expect("an empty project");
+        let root = project.root().id();
+        let size = model::PanelNominalSize::new(
+            Length::from_millimetres(600).expect("a length"),
+            Length::from_millimetres(400).expect("a width"),
+        )
+        .expect("a size");
+        let post = project
+            .add_panel_of_kind(
+                root,
+                "Post",
+                size,
+                None,
+                Length::from_millimetres(18).expect("a thickness"),
+                Placement::IDENTITY,
+                model::PanelType::Post,
+            )
+            .expect("a post");
+        let mut session = Session::with_directory(project, sample_catalog());
+        let stored = session.project().panel(post).expect("the post").placement();
+        let draft = Draft::new(post, stored).expect("representable translation");
+        assert_eq!((draft.rx, draft.ry, draft.rz), (0.0, 0.0, 0.0), "a fresh post reads 0/0/0");
+        assert_eq!(stored.rotation(), Placement::IDENTITY.rotation(), "and stores no turn");
+
+        let scope = session.edit_scope();
+        apply_axis(&mut session, post, stored, Axis::Ry, 90.0, scope, Lang::En).expect("turn the post");
+        session.end_edit();
+        let after = session.project().panel(post).expect("the post").placement();
+        assert_eq!(after.translation(), stored.translation(), "the turn keeps the translation");
+        assert_eq!(after.rotation_euler().y, Degrees::from_millidegrees(90_000), "the stored placement reads 90 in Y");
+        let expected = geom::DQuat::from_rotation_y(std::f64::consts::FRAC_PI_2);
+        assert!(
+            after.rotation().dot(expected).abs() > 1.0 - 1.0e-9,
+            "the field writes the stored quaternion directly: {:?}",
+            after.rotation()
+        );
+
+        session.undo().expect("one undo restores it");
+        assert_eq!(session.project().panel(post).expect("the post").placement(), stored);
+    }
+
+    #[test]
     fn an_unchanged_value_does_not_touch_history() {
         let mut session = Session::with_directory(sample_project(), sample_catalog());
         let panel = Id::new(2).expect("panel id");

@@ -90,6 +90,8 @@ pub struct FillRowCreate {
     pub trims: PanelTrims,
     /// The furniture class the parts play.
     pub class: Option<ClassCode>,
+    /// The standard type every board of the row is born as (U139).
+    pub kind: model::PanelType,
     /// The first board's placement in the parent frame.
     pub placement: Placement,
     /// The parent axis the row repeats along: the panel's own thickness axis.
@@ -918,6 +920,7 @@ impl Session {
             bevels,
             trims,
             class,
+            kind,
             placement,
             axis,
             pitch,
@@ -942,6 +945,7 @@ impl Session {
                 name: board,
                 nominal_size,
                 material,
+                kind,
                 placement,
                 class,
                 outline: outline.clone(),
@@ -1192,6 +1196,7 @@ mod tests {
             name: name.to_owned(),
             nominal_size: sample_panel_nominal_size(),
             material: sample_material_id(),
+            kind: model::PanelType::Shelf,
             placement: Placement::IDENTITY,
             class: None,
             outline: None,
@@ -1418,6 +1423,7 @@ mod tests {
             name: "Shelf".to_owned(),
             nominal_size: size,
             material: sample_material_id(),
+            kind: model::PanelType::Shelf,
             placement: Placement::IDENTITY
                 .with_translation(millimetres_length(100), Length::ZERO, millimetres_length(350))
                 .expect("a placement"),
@@ -1474,6 +1480,7 @@ mod tests {
             name: "Shelf".to_owned(),
             nominal_size: PanelNominalSize::new(mm(400), mm(560)).expect("a size"),
             material: sample_material_id(),
+            kind: model::PanelType::Shelf,
             placement: Placement::IDENTITY,
             class: None,
             outline: Some(PanelOutline::Contour { contour: ring }),
@@ -1514,6 +1521,7 @@ mod tests {
             name: "Shelf".to_owned(),
             nominal_size: size,
             material: sample_material_id(),
+            kind: model::PanelType::Shelf,
             placement: Placement::IDENTITY,
             class: None,
             outline: Some(PanelOutline::Rect { corner_features: vec![feature], edge_bows: Vec::new() }),
@@ -1560,6 +1568,7 @@ mod tests {
             name: "Shelf".to_owned(),
             nominal_size: size,
             material: sample_material_id(),
+            kind: model::PanelType::Shelf,
             placement: Placement::IDENTITY,
             class: None,
             outline: Some(PanelOutline::Rect { corner_features: features, edge_bows: Vec::new() }),
@@ -2122,6 +2131,7 @@ mod tests {
             bevels: Vec::new(),
             trims: model::PanelTrims::ZERO,
             class: None,
+            kind: model::PanelType::Shelf,
             placement: Placement::IDENTITY,
             axis: 2,
             pitch: 120.0,
@@ -2170,6 +2180,7 @@ mod tests {
             bevels: Vec::new(),
             trims: model::PanelTrims::ZERO,
             class: None,
+            kind: model::PanelType::Shelf,
             placement: Placement::IDENTITY,
             axis: 3,
             pitch: 120.0,
@@ -3004,6 +3015,7 @@ mod tests {
             name: "Narrow".to_owned(),
             nominal_size: PanelNominalSize::new(mm(700), mm(220)).expect("a size"),
             material: sample_material_id(),
+            kind: model::PanelType::Shelf,
             placement: Placement::IDENTITY,
             class: None,
             outline: Some(PanelOutline::Contour { contour: ring }),

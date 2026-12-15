@@ -6,6 +6,7 @@
 //! document. The key is explicit so two cards that happen to use the same title do not share a fold
 //! state by accident.
 
+use egui::collapsing_header::CollapsingState;
 use egui::{CollapsingHeader, RichText, Ui};
 
 /// Draws a collapsible section and runs `body` only while it is open.
@@ -20,6 +21,41 @@ pub(crate) fn section<R>(
     body: impl FnOnce(&mut Ui) -> R,
 ) -> Option<R> {
     CollapsingHeader::new(title.into().strong()).id_salt(key).default_open(default_open).show(ui, body).body_returned
+}
+
+/// Draws one collapsible section with a control in its header row, beside the title (U147).
+///
+/// The title stays a disclosure header in the accessibility tree, so a screen reader and a test
+/// open it the same way as the plain sections; `action` draws the header's own button before the
+/// body runs. It is the one place a section's header carries a control of its own.
+pub(crate) fn section_action<R>(
+    ui: &mut Ui,
+    key: impl std::hash::Hash + std::fmt::Debug,
+    title: impl Into<RichText>,
+    default_open: bool,
+    action: impl FnOnce(&mut Ui),
+    body: impl FnOnce(&mut Ui) -> R,
+) -> Option<R> {
+    let title = title.into();
+    let label_text = title.text().to_owned();
+    let id = ui.make_persistent_id(key);
+    let mut state = CollapsingState::load_with_default_open(ui.ctx(), id, default_open);
+    let open = state.is_open();
+    let header = ui.horizontal(|ui| {
+        let toggle = state.show_toggle_button(ui, egui::collapsing_header::paint_default_icon);
+        let label = ui.add(egui::Label::new(title.strong()).sense(egui::Sense::click()));
+        label.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::accesskit::Role::DisclosureTriangle, ui.is_enabled(), label_text.clone())
+        });
+        ui.ctx().accesskit_node_builder(label.id, |node| node.set_expanded(open));
+        if label.clicked() {
+            state.toggle(ui);
+        }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| action(ui));
+        toggle
+    });
+    state.store(ui.ctx());
+    state.show_body_indented(&header.response, ui, body).map(|inner| inner.inner)
 }
 
 /// Test support: a section starts folded (U143), so a test that reads a body presses its disclosure

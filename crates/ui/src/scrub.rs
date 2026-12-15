@@ -586,27 +586,147 @@ fn number_text(value: f64, decimals: usize) -> String {
     if trimmed == "-0" { "0".to_owned() } else { trimmed.to_owned() }
 }
 
-/// Reads a typed number, taking a comma for the decimal point.
+/// Reads a typed number or a computable expression in it (K10, U138).
+///
+/// The evaluator is a small recursive-descent parser: numbers (with a comma for the decimal point),
+/// `+ - * /`, parentheses and unary minus, with the usual precedence. Division by zero and an
+/// overflow are refusals a person can read, never a NaN or an infinity.
 fn parse_number(text: &str) -> Result<f64, Message> {
-    text.trim().replace(',', ".").parse::<f64>().ok().filter(|value| value.is_finite()).ok_or(Message::NumberInvalid)
+    let source = text.replace(',', ".");
+    let bytes = source.as_bytes();
+    let mut at = 0usize;
+    let value = expression(&source, &mut at, bytes)?;
+    skip_space(bytes, &mut at);
+    if at != bytes.len() {
+        return Err(Message::NumberInvalid);
+    }
+    finite(value)
 }
 
-/// The text a number field keeps: digits, one decimal point and a leading minus.
+fn finite(value: f64) -> Result<f64, Message> {
+    if value.is_finite() { Ok(value) } else { Err(Message::NumberOverflow) }
+}
+
+fn skip_space(bytes: &[u8], at: &mut usize) {
+    while bytes.get(*at).is_some_and(|byte| byte.is_ascii_whitespace()) {
+        *at = at.saturating_add(1);
+    }
+}
+
+fn expression(text: &str, at: &mut usize, bytes: &[u8]) -> Result<f64, Message> {
+    let mut left = term(text, at, bytes)?;
+    loop {
+        skip_space(bytes, at);
+        match bytes.get(*at).copied() {
+            Some(b'+') => {
+                *at += 1;
+                left = finite(left + term(text, at, bytes)?)?;
+            }
+            Some(b'-') => {
+                *at += 1;
+                left = finite(left - term(text, at, bytes)?)?;
+            }
+            _ => return Ok(left),
+        }
+    }
+}
+
+fn term(text: &str, at: &mut usize, bytes: &[u8]) -> Result<f64, Message> {
+    let mut left = factor(text, at, bytes)?;
+    loop {
+        skip_space(bytes, at);
+        match bytes.get(*at).copied() {
+            Some(b'*') => {
+                *at += 1;
+                left = finite(left * factor(text, at, bytes)?)?;
+            }
+            Some(b'/') => {
+                *at += 1;
+                let right = factor(text, at, bytes)?;
+                if right == 0.0 {
+                    return Err(Message::NumberDivideByZero);
+                }
+                left = finite(left / right)?;
+            }
+            _ => return Ok(left),
+        }
+    }
+}
+
+fn factor(text: &str, at: &mut usize, bytes: &[u8]) -> Result<f64, Message> {
+    skip_space(bytes, at);
+    match bytes.get(*at).copied() {
+        Some(b'+') => {
+            *at += 1;
+            factor(text, at, bytes)
+        }
+        Some(b'-') => {
+            *at += 1;
+            Ok(-factor(text, at, bytes)?)
+        }
+        Some(b'(') => {
+            *at += 1;
+            let value = expression(text, at, bytes)?;
+            skip_space(bytes, at);
+            if bytes.get(*at) != Some(&b')') {
+                return Err(Message::NumberInvalid);
+            }
+            *at += 1;
+            Ok(value)
+        }
+        _ => number(text, at, bytes),
+    }
+}
+
+fn number(text: &str, at: &mut usize, bytes: &[u8]) -> Result<f64, Message> {
+    skip_space(bytes, at);
+    let start = *at;
+    let mut digits = false;
+    while bytes.get(*at).is_some_and(u8::is_ascii_digit) {
+        digits = true;
+        *at += 1;
+    }
+    if bytes.get(*at) == Some(&b'.') {
+        *at += 1;
+        while bytes.get(*at).is_some_and(u8::is_ascii_digit) {
+            digits = true;
+            *at += 1;
+        }
+    }
+    if !digits {
+        return Err(Message::NumberInvalid);
+    }
+    if matches!(bytes.get(*at), Some(b'e' | b'E')) {
+        let mark = *at;
+        *at += 1;
+        if matches!(bytes.get(*at), Some(b'+' | b'-')) {
+            *at += 1;
+        }
+        let exponent = *at;
+        while bytes.get(*at).is_some_and(u8::is_ascii_digit) {
+            *at += 1;
+        }
+        if *at == exponent {
+            *at = mark;
+        }
+    }
+    text.get(start..*at)
+        .and_then(|token| token.parse::<f64>().ok())
+        .filter(|value| value.is_finite())
+        .ok_or(Message::NumberOverflow)
+}
+
+/// The text a number field keeps: digits, the calculator operators, parentheses and a decimal point.
 ///
 /// A comma becomes the point, because a keyboard that writes the decimal separator that way should
 /// not need a second thought. Everything else is dropped as it arrives, so the field never holds a
 /// character the parser would reject.
 fn numeric_text(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
-    let mut point = false;
-    for (index, character) in text.chars().enumerate() {
+    for character in text.chars() {
         match character {
-            '0'..='9' => out.push(character),
-            '.' | ',' if !point => {
-                out.push('.');
-                point = true;
-            }
-            '-' if index == 0 => out.push('-'),
+            '0'..='9' | '.' | '+' | '-' | '*' | '/' | '(' | ')' | 'e' | 'E' => out.push(character),
+            ',' => out.push('.'),
             _ => {}
         }
     }
@@ -615,7 +735,34 @@ fn numeric_text(text: &str) -> String {
 
 /// Reads millimetres, refusing more precision than a micrometre stores.
 pub(crate) fn parse_millimetres(text: &str) -> Result<f64, Message> {
-    units::Length::parse_millimetres(text).map(units::Length::millimetres_f64).map_err(crate::length_error)
+    let expression = strip_unit(text, &["mm", "мм"]);
+    let value = parse_number(expression)?;
+    check_length(value)
+}
+
+fn strip_unit<'a>(text: &'a str, units: &[&str]) -> &'a str {
+    let trimmed = text.trim();
+    for unit in units {
+        if let Some(start) = trimmed.len().checked_sub(unit.len())
+            && trimmed.is_char_boundary(start)
+            && trimmed[start..].eq_ignore_ascii_case(unit)
+        {
+            return trimmed[..start].trim_end();
+        }
+    }
+    trimmed
+}
+
+fn check_length(value: f64) -> Result<f64, Message> {
+    let micrometres = value * 1_000.0;
+    if !micrometres.is_finite() {
+        return Err(Message::NumberOverflow);
+    }
+    if (micrometres - micrometres.round()).abs() > 1.0e-6 {
+        return Err(Message::LengthErrorTooPrecise);
+    }
+    let text = number_text(value, 3);
+    units::Length::parse_millimetres(&text).map(units::Length::millimetres_f64).map_err(crate::length_error)
 }
 
 /// A number of millimetres as a length, rounded to the micrometre the document stores.
@@ -648,7 +795,17 @@ pub(crate) fn degrees(value: f64) -> Option<units::Degrees> {
 
 /// Reads degrees, refusing more precision than a millidegree stores.
 pub(crate) fn parse_degrees(text: &str) -> Result<f64, Message> {
-    units::Degrees::parse_degrees(text).map(units::Degrees::degrees_f64).map_err(crate::degrees_error)
+    let expression = strip_unit(text, &["°", "deg"]);
+    let value = parse_number(expression)?;
+    let millidegrees = value * 1_000.0;
+    if !millidegrees.is_finite() {
+        return Err(Message::NumberOverflow);
+    }
+    if (millidegrees - millidegrees.round()).abs() > 1.0e-6 {
+        return Err(Message::DegreesErrorTooPrecise);
+    }
+    let text = number_text(value, 3);
+    units::Degrees::parse_degrees(&text).map(units::Degrees::degrees_f64).map_err(crate::degrees_error)
 }
 
 /// Rounds a dragged value the same way the field shows it.
@@ -1121,12 +1278,27 @@ mod tests {
     }
 
     #[test]
-    fn a_number_field_keeps_only_digits_one_point_and_a_leading_minus() {
+    fn an_expression_is_a_number_and_bad_arithmetic_is_refused() {
+        // U138: a maker types the arithmetic in the field and gets the number it names.
+        assert_eq!(parse_number("1000/2-18"), Ok(482.0));
+        assert_eq!(parse_number("(12+8)*2"), Ok(40.0));
+        assert_eq!(parse_number("2*(3+4)-5"), Ok(9.0));
+        assert_eq!(parse_number("-(1.5+2.5)"), Ok(-4.0));
+        assert_eq!(parse_number("1+2*3"), Ok(7.0), "multiplication binds before addition");
+        assert_eq!(parse_number("3/0"), Err(Message::NumberDivideByZero));
+        assert_eq!(parse_number("2+"), Err(Message::NumberInvalid));
+        assert_eq!(parse_number("1e308*10"), Err(Message::NumberOverflow));
+        assert_eq!(parse_millimetres("(12+8)*2"), Ok(40.0));
+        assert_eq!(parse_degrees("(10+5)*2"), Ok(30.0));
+    }
+
+    #[test]
+    fn a_number_field_keeps_only_numbers_and_the_calculator_operators() {
         assert_eq!(numeric_text("12a3"), "123");
         assert_eq!(numeric_text("1,5"), "1.5", "a comma is the decimal point");
-        assert_eq!(numeric_text("1.2.3"), "1.23", "one decimal point");
         assert_eq!(numeric_text("-40"), "-40");
-        assert_eq!(numeric_text("4-0"), "40", "a minus belongs in front of the number only");
+        assert_eq!(numeric_text("4-0"), "4-0", "a minus is an operator now");
+        assert_eq!(numeric_text("(12+8)*2"), "(12+8)*2");
         assert_eq!(numeric_text("mm"), "");
     }
 

@@ -485,6 +485,7 @@ fn params_for(id: &str, session: &Session, context: &PaletteContext, lang: Lang)
                 name: Message::ToolPanel.text(lang).to_owned(),
                 nominal_size: PanelCreate::default_nominal_size().map_err(|error| error.to_string())?,
                 material,
+                kind: model::PanelType::Shelf,
                 placement: Placement::IDENTITY,
                 class: None,
                 outline: None,

@@ -45,7 +45,8 @@ use crate::panel::geometry::validate_dimension;
 use crate::panel_features::{CornerFeature, EdgeBevel, EdgeBow, PanelTrims, validate_contour_features};
 use crate::{
     Appearance, Contour, ContourError, ContourSegmentError, ContourSegmentId, DecorMapping, EdgeId, Id, ItemId,
-    MachiningId, MaterialRef, PivotLocal, Placement, ProjectError, Properties, PropertyError, PropertyValue, VertexId,
+    MachiningId, MaterialRef, PanelType, PivotLocal, Placement, ProjectError, Properties, PropertyError, PropertyValue,
+    VertexId,
 };
 
 /// Where a panel's outline comes from: one source for the whole panel.
@@ -121,6 +122,8 @@ impl PanelOutline {
 pub struct Panel {
     id: Id,
     name: String,
+    /// The standard type the board is: its stance stands the panel-local frame in the product (U139).
+    kind: PanelType,
     nominal_size: PanelNominalSize,
     outline: PanelOutline,
     material: Option<ItemId>,
@@ -182,6 +185,7 @@ impl Panel {
         Ok(Self {
             id,
             name: name.into(),
+            kind: PanelType::Shelf,
             nominal_size,
             outline: PanelOutline::default(),
             material,
@@ -219,6 +223,7 @@ impl Panel {
         Ok(Self {
             id,
             name: name.into(),
+            kind: PanelType::Shelf,
             nominal_size,
             outline: PanelOutline::Contour { contour },
             material,
@@ -303,6 +308,26 @@ impl Panel {
     /// The user-visible name.
     pub fn name(&self) -> &str {
         &self.name
+    }
+
+    /// The standard type the board is born as: shelf, post or wall (U139).
+    pub const fn kind(&self) -> PanelType {
+        self.kind
+    }
+
+    /// Replaces the declared type; a caller that changes the build of a part sets the type the new
+    /// build's class names in the same revision.
+    pub(crate) fn set_kind(&mut self, kind: PanelType) {
+        self.kind = kind;
+    }
+
+    /// The frame the panel's local geometry stands in, relative to the parent container.
+    ///
+    /// The stored placement carries the node origin and any turn the maker gave the part; the
+    /// type's stance is composed after it, so a fresh post at identity reads 0/0/0 and still stands
+    /// upright (U139).
+    pub fn frame_placement(&self) -> Result<Placement, crate::PlacementError> {
+        self.kind.frame_placement(self.placement)
     }
 
     /// The nominal panel length and width.
@@ -814,7 +839,8 @@ impl Panel {
         let x = Length::from_micrometres(min[0]);
         let y = Length::from_micrometres(min[1]);
         let offset = DVec3::new(x.millimetres_f64(), y.millimetres_f64(), 0.0);
-        let translation = self.placement.translation() + self.placement.rotation() * offset;
+        let frame = self.frame_placement().map_err(|_| ProjectError::PanelOutlineFrame { panel: self.id })?;
+        let translation = self.placement.translation() + frame.rotation() * offset;
         let placement = Placement::new(translation, self.placement.rotation())
             .map_err(|_| ProjectError::PanelOutlineFrame { panel: self.id })?;
         // Build the shifted machining beside the old one so a refusal leaves the panel untouched.
@@ -1028,6 +1054,7 @@ pub enum PanelError {
 pub(crate) struct PanelWire {
     id: Id,
     name: String,
+    kind: PanelType,
     nominal_size: PanelNominalSize,
     #[serde(default)]
     outline: PanelOutline,
@@ -1087,6 +1114,7 @@ impl TryFrom<PanelWire> for Panel {
         }
         let mut panel =
             Self::new(wire.id, wire.name, wire.nominal_size, wire.material, wire.last_known_thickness, wire.placement)?;
+        panel.set_kind(wire.kind);
         validate_machining_records(&wire.machining)?;
         panel.outline = outline;
         panel.pivot_local = wire.pivot_local;

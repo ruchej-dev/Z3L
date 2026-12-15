@@ -511,6 +511,7 @@ mod tests {
                 "name": "Root",
                 "placement": {"translation": [0.0, 0.0, 0.0], "rotation": [0.0, 0.0, 0.0, 1.0]},
                 "children": [{"panel": {
+                    "kind": "shelf",
                     "id": 2,
                     "name": "Broken",
                     "nominal_size": {"length": 700000, "width": 500000},
@@ -545,6 +546,7 @@ mod tests {
                 "name": "Root",
                 "placement": {"translation": [0.0, 0.0, 0.0], "rotation": [0.0, 0.0, 0.0, 1.0]},
                 "children": [{"panel": {
+                    "kind": "shelf",
                     "id": 2,
                     "name": "Panel",
                     "nominal_size": {"length": 700000, "width": 500000},
@@ -584,6 +586,7 @@ mod tests {
                 "name": "Root",
                 "placement": {"translation": [0.0, 0.0, 0.0], "rotation": [0.0, 0.0, 0.0, 1.0]},
                 "children": [{"panel": {
+                    "kind": "shelf",
                     "id": 2,
                     "name": "Panel",
                     "nominal_size": {"length": 700000, "width": 500000},
@@ -629,6 +632,7 @@ mod tests {
                 "name": "Root",
                 "placement": {"translation": [0.0, 0.0, 0.0], "rotation": [0.0, 0.0, 0.0, 1.0]},
                 "children": [{"panel": {
+                    "kind": "shelf",
                     "id": 2,
                     "name": "Panel",
                     "nominal_size": {"length": 700000, "width": 500000},

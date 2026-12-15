@@ -7,23 +7,25 @@
 //! chamfer lengths — is one button here and a parameter card over the scene (`operation_card`), which
 //! writes its one command when it is confirmed (U146, ADR 0292).
 
-use egui::{ComboBox, RichText, TextEdit, Ui};
+use egui::{Button, ComboBox, RichText, TextEdit, Ui};
 use engine::node_cmds::NODE_MATERIAL_SET_ID;
 use engine::panel_cmds::{
     BEVEL_CLEAR_ID, BEVEL_SET_ID, BOW_CLEAR_ID, BOW_SET_ID, CORNER_BANDING_CLEAR_ID, CORNER_BANDING_SET_ID,
-    CORNER_CLEAR_ID, CORNER_SET_ID, EDGE_BANDING_CLEAR_ID, EDGE_BANDING_SET_ID, MATERIAL_SET_ID, OUTLINE_CONTOUR_ID,
-    RESIZE_ID, RING_BANDING_CLEAR_ID, RING_BANDING_SET_ID, THICKNESS_SET_ID, TRIM_SET_ID,
+    CORNER_CLEAR_ID, CORNER_SET_ID, EDGE_BANDING_CLEAR_ID, EDGE_BANDING_SET_ID, MACHINING_ADD_ID, MACHINING_UPDATE_ID,
+    MATERIAL_SET_ID, OUTLINE_CONTOUR_ID, RESIZE_ID, RING_BANDING_CLEAR_ID, RING_BANDING_SET_ID, THICKNESS_SET_ID,
+    TRIM_SET_ID,
 };
 use engine::{
-    Dimension, EditScope, NodeMaterialSet, NodeRules, PanelBevelClear, PanelBevelSet, PanelBowClear, PanelBowSet,
-    PanelCornerBandingClear, PanelCornerBandingSet, PanelCornerClear, PanelCornerSet, PanelDiagnostic,
-    PanelEdgeBandingClear, PanelEdgeBandingSet, PanelMaterialSet, PanelOutlineToContour, PanelResize,
-    PanelRingBandingClear, PanelRingBandingSet, PanelThicknessSet, PanelTrimSet, Session,
+    CONNECTION_JOIN_ID, ConnectionJoin, Dimension, EditScope, NodeMaterialSet, NodeRules, PanelBevelClear,
+    PanelBevelSet, PanelBowClear, PanelBowSet, PanelCornerBandingClear, PanelCornerBandingSet, PanelCornerClear,
+    PanelCornerSet, PanelDiagnostic, PanelEdgeBandingClear, PanelEdgeBandingSet, PanelMachiningAdd,
+    PanelMachiningUpdate, PanelMaterialSet, PanelOutlineToContour, PanelResize, PanelRingBandingClear,
+    PanelRingBandingSet, PanelThicknessSet, PanelTrimSet, Session,
 };
 use model::{
     ContourSegmentId, CornerBanding, CornerFeature, CornerFeatureKind, EdgeBanding, EdgeId, EdgeRef, Extent, Id,
-    ItemId, MAX_BEVEL_ANGLE, MachiningId, MaterialRef, Operation, Panel, PanelNominalSize, RectCorner, RectEdge,
-    RingBanding, SegmentSource, VertexId,
+    ItemId, MAX_BEVEL_ANGLE, MachiningAnchor, MachiningId, MachiningKind, MachiningParams, MaterialRef, Operation,
+    Panel, PanelNominalSize, PanelType, RectCorner, RectEdge, RingBanding, SegmentSource, VertexId,
 };
 use serde_json::Value;
 use text::Message;
@@ -31,8 +33,10 @@ use units::{Degrees, Length};
 
 use crate::command::{dispatch as dispatch_command, json};
 use crate::contour_edit::{ContourEntry, ContourTarget};
-use crate::form::labeled;
+use crate::form::{labeled, labeled_hover};
+use crate::machining::fasten::{self, FastenDraft};
 use crate::machining::{Group, MachiningAction, MachiningSection, diagnostic_machining};
+use crate::material_picker::MaterialPicker;
 use crate::operation_card::{OperationCard, Outcome};
 use crate::scrub::{self, CommitPolicy, Scrub};
 use crate::section::section;
@@ -58,6 +62,8 @@ pub(crate) struct PanelCard {
     machining: MachiningSection,
     /// The treatment card one corner's button opened, or `None`.
     corner_window: Option<CornerWindow>,
+    /// The parameter card a fastener row's name button or the section's `+` opened (U147).
+    fasten_window: Option<FastenWindow>,
     /// The joint a person named, so its own row answers the card.
     ///
     /// A joint is a record of the document and not a node, so the selection names it beside the node
@@ -68,6 +74,11 @@ pub(crate) struct PanelCard {
     /// it. `None` until `show` is handed one, which is how a test that draws one section directly
     /// falls back to the button's own edge.
     panel_rect: Option<egui::Rect>,
+    /// The panel type whose product words the rows print this frame (U140): the document's kind,
+    /// with the class code as the fallback. `show` sets it from the selected panel.
+    kind: PanelType,
+    /// The catalogue material browser this card's material button opens (U141).
+    material_picker: MaterialPicker,
 }
 
 /// The parameter card of one corner treatment.
@@ -265,6 +276,124 @@ impl MaterialDraft {
     }
 }
 
+/// The parameter card of one fastener line: its record, end, span mode and numbers.
+///
+/// The card is a draft like a corner's: nothing is written until *Apply*, one command (or one
+/// `connection.join` after the update, in one edit scope) carries the draft, and Escape or the close
+/// leaves the line as it was (U147, ADR 0292).
+#[derive(Debug)]
+struct FastenWindow {
+    /// The panel the line belongs to.
+    panel: Id,
+    /// The line being edited, or `None` while the `+` card is still blank.
+    machining: Option<MachiningId>,
+    /// The end the line is anchored to.
+    anchor: MachiningAnchor,
+    /// The record and the stretch the fields edit.
+    draft: FastenDraft,
+    /// The shared host: title, close, confirm and Escape.
+    card: OperationCard,
+    /// A refused confirm, shown inside the card.
+    error: Option<String>,
+}
+
+impl FastenWindow {
+    /// Reads one line (or a blank line) into a fresh card anchored at `anchor`.
+    fn open(session: &Session, panel: Id, machining: Option<MachiningId>, anchor: egui::Rect) -> Option<Self> {
+        let board = session.project().panel(panel)?;
+        let (anchor_edge, draft) = match machining {
+            Some(id) => {
+                let record = board.machining_by_id(id)?;
+                (record.anchor(), FastenDraft::of(record.fastening()?))
+            }
+            None => (
+                crate::machining::default_anchor(MachiningKind::Fasten, board)?,
+                FastenDraft::blank(session.catalogue()),
+            ),
+        };
+        let mut card = OperationCard::default();
+        card.open_at(anchor);
+        Some(Self { panel, machining, anchor: anchor_edge, draft, card, error: None })
+    }
+
+    /// Draws the card's rows: the end, record, against board, span mode, inset and run or clearance.
+    fn fields(&mut self, ui: &mut Ui, panel: &Panel, project: &model::Project, catalogue: &catalog::Catalogue) {
+        if let Some(error) = &self.error {
+            ui.colored_label(theme::danger(ui), error);
+        }
+        let salt = self.machining.map_or(self.panel.get().rotate_left(8), MachiningId::get);
+        fasten::fields(
+            ui,
+            fasten::FastenFields {
+                panel_id: self.panel,
+                salt,
+                anchor: &mut self.anchor,
+                panel,
+                project,
+                catalogue,
+                draft: &mut self.draft,
+            },
+        );
+    }
+
+    /// Writes the draft as one command (or add), or nothing when it names the stored line already.
+    fn commit(&self, session: &mut Session, lang: crate::Lang) -> Result<(), String> {
+        let params = MachiningParams::Fasten(self.draft.fastening());
+        let anchor = self.anchor;
+        let second = self.draft.join;
+        if let Some(id) = self.machining {
+            let Some(record) = session.project().panel(self.panel).and_then(|panel| panel.machining_by_id(id)) else {
+                return Err(Message::FastenerLineGone.text(lang).to_owned());
+            };
+            let changed = record.anchor() != anchor || record.params() != &params;
+            if second.is_none() && !changed {
+                return Ok(());
+            }
+            if let Some(second) = second {
+                let scope = session.edit_scope();
+                let result = (|| -> Result<(), String> {
+                    if changed {
+                        let request = PanelMachiningUpdate { panel: self.panel, machining: id, anchor, params };
+                        dispatch_in(session, scope, MACHINING_UPDATE_ID, &json(&request)?)?;
+                    }
+                    let join = ConnectionJoin { panel: self.panel, machining: id, second };
+                    dispatch_in(session, scope, CONNECTION_JOIN_ID, &json(&join)?)?;
+                    Ok(())
+                })();
+                if let Err(error) = result {
+                    session.cancel_edit(scope);
+                    return Err(error);
+                }
+                session.end_edit();
+                return Ok(());
+            }
+            let request = PanelMachiningUpdate { panel: self.panel, machining: id, anchor, params };
+            return dispatch_command(session, MACHINING_UPDATE_ID, &json(&request)?).map(|_| ());
+        }
+        let add = PanelMachiningAdd { panel: self.panel, anchor, params };
+        if let Some(second) = second {
+            let scope = session.edit_scope();
+            let result = (|| -> Result<(), String> {
+                let outcome =
+                    session.dispatch_in(scope, MACHINING_ADD_ID, &json(&add)?).map_err(|error| error.to_string())?;
+                let Some(created) = outcome.created_machining_id() else {
+                    return Err(Message::FastenerLineGone.text(lang).to_owned());
+                };
+                let join = ConnectionJoin { panel: self.panel, machining: created, second };
+                dispatch_in(session, scope, CONNECTION_JOIN_ID, &json(&join)?)?;
+                Ok(())
+            })();
+            if let Err(error) = result {
+                session.cancel_edit(scope);
+                return Err(error);
+            }
+            session.end_edit();
+            return Ok(());
+        }
+        dispatch_command(session, MACHINING_ADD_ID, &json(&add)?).map(|_| ())
+    }
+}
+
 /// One command the card wants to dispatch after the immutable UI borrow ends.
 #[derive(Clone, Debug)]
 enum Action {
@@ -273,9 +402,11 @@ enum Action {
         nominal_size: PanelNominalSize,
         scope: EditScope,
     },
-    SetMaterial {
+    /// Opens the catalogue browser over the scene; the row a person picks in it writes the same
+    /// `panel.material.set` this card wrote from its combo before (U141).
+    OpenMaterialPicker {
         panel: Id,
-        material: ItemId,
+        material: Option<ItemId>,
     },
     /// Writes a thickness the maker typed and clears the catalogue record (D8).
     ///
@@ -447,9 +578,14 @@ impl PanelCard {
         let Some(panel_id) = selected else {
             self.draft = None;
             self.error = None;
+            self.material_picker.close();
             ui.label(Message::SelectNodeInTree.text(lang));
             return PanelAction::None;
         };
+        // A picker belongs to the panel that opened it: another selection closes it unwritten.
+        if self.material_picker.panel().is_some_and(|picker_panel| picker_panel != panel_id) {
+            self.material_picker.close();
+        }
 
         if self.draft.as_ref().is_none_or(|draft| draft.panel != panel_id) {
             self.error = None;
@@ -482,6 +618,9 @@ impl PanelCard {
         // Every section reads the class through this one value, so the size fields, the shape, the
         // banding and the machining menu cannot disagree about what the same row allows.
         let rules = NodeRules::of(session.project(), panel_id);
+        // The panel's own type names its ends; the class code is the fallback for a raw-created or
+        // imported board that still carries the default shelf kind (U140).
+        self.kind = PanelType::of_panel(panel, session.project().class(panel_id));
 
         let mut actions = Vec::new();
         let mut machining_actions: Vec<MachiningAction> = Vec::new();
@@ -591,19 +730,42 @@ impl PanelCard {
         // A fastener line drills through the board it names, so the lines a panel carries are read
         // beside its bands and above the shape they cross (U150); the cuts stay below the shape.
         ui.separator();
-        section(ui, "panel.fasteners", Message::SectionFasteners.text(lang), false, |ui| {
-            // The joints that name this board come first: a joint is the record behind a run, and a
-            // row of fasteners a person authored sits under it (K13, `docs/domain/fasteners.md` §5).
-            let joints = crate::joints::rows(session, panel_id, lang);
-            if !joints.is_empty() {
-                if let Some(named) = crate::joints::show(ui, lang, &joints, self.joint, &mut joint_actions) {
-                    self.joint = Some(named);
-                    named_joint = Some(named);
+        let mut add_fastener = None;
+        crate::section::section_action(
+            ui,
+            "panel.fasteners",
+            Message::SectionFasteners.text(lang),
+            false,
+            |ui| {
+                let response =
+                    crate::icons::icon_button(ui, crate::icons::actions::ADD, Message::AddFastenerLine.text(lang));
+                if response.clicked() {
+                    add_fastener = Some(response.rect);
                 }
-                ui.add_space(4.0);
-            }
-            self.machining.show(ui, &context, &mut machining_actions, Group::Fasteners);
+            },
+            |ui| {
+                // The joints that name this board come first: a joint is the record behind a run, and
+                // a row of fasteners a person authored sits under it (K13, `docs/domain/fasteners.md` §5).
+                let joints = crate::joints::rows(session, panel_id, lang);
+                if !joints.is_empty() {
+                    if let Some(named) = crate::joints::show(ui, lang, &joints, self.joint, &mut joint_actions) {
+                        self.joint = Some(named);
+                        named_joint = Some(named);
+                    }
+                    ui.add_space(4.0);
+                }
+                self.machining.show(ui, &context, &mut machining_actions, Group::Fasteners);
+            },
+        );
+        let fastener_request = self.machining.take_fastener_open().or_else(|| {
+            add_fastener.map(|anchor| crate::machining::FastenerOpen { panel: panel_id, machining: None, anchor })
         });
+        if let Some(request) = fastener_request
+            && let Some(window) = FastenWindow::open(session, request.panel, request.machining, request.anchor)
+        {
+            self.corner_window = None;
+            self.fasten_window = Some(window);
+        }
         ui.separator();
         section(ui, "panel.shape", Message::SectionShape.text(lang), false, |ui| {
             contour_request = self.show_shape(ui, panel_id, panel, panel_entry, rules, &mut actions);
@@ -631,6 +793,10 @@ impl PanelCard {
         if !actions.is_empty() {
             self.error = None;
             for action in actions {
+                if let Action::OpenMaterialPicker { panel, material } = action {
+                    self.material_picker.open(panel, material);
+                    continue;
+                }
                 if let Err(error) = run_action(session, &action) {
                     self.error = Some(error);
                     break;
@@ -672,6 +838,42 @@ impl PanelCard {
             return PanelAction::SelectJoint(joint);
         }
         contour_request
+    }
+
+    /// Opens the material picker for `panel`, on its current material (used by a shot that opens the
+    /// browser without a pointer).
+    pub(crate) fn open_material_picker(&mut self, panel: Id, material: Option<ItemId>) {
+        self.material_picker.open(panel, material);
+    }
+
+    /// Draws the open material picker over the scene and writes the one command its choice asks for.
+    ///
+    /// The picker is chrome drawn after the workspace, like the parameter card (ADR 0292): its
+    /// rectangle reaches `Chrome::covers` through the shell, and a selected row dispatches the same
+    /// `panel.material.set` the card has always dispatched (U141).
+    pub(crate) fn show_material_picker(&mut self, ctx: &egui::Context, session: &mut Session, scene: egui::Rect) {
+        if let Some(panel) = self.material_picker.panel()
+            && session.project().panel(panel).is_none()
+        {
+            self.material_picker.close();
+            return;
+        }
+        if let Some((panel, material)) = self.material_picker.show(ctx, session.catalogue(), scene) {
+            let result = json(&PanelMaterialSet { panel, material }).and_then(|params| {
+                dispatch_command(session, MATERIAL_SET_ID, &params).map_err(|error| error.to_string())
+            });
+            self.error = result.err();
+        }
+    }
+
+    /// The rectangle the material picker covered last frame, for `Chrome::covers`.
+    pub(crate) fn material_picker_rect(&self) -> Option<egui::Rect> {
+        self.material_picker.rect()
+    }
+
+    /// Whether the material picker is up, so the window keeps the keys for it.
+    pub(crate) fn material_picker_is_open(&self) -> bool {
+        self.material_picker.is_open()
     }
 
     /// Mirrors the joint the selection names, so the row it belongs to answers the card.
@@ -750,6 +952,7 @@ impl PanelCard {
     /// A contour panel has no rectangle ends, so its card says where the numbers live instead.
     fn show_end_trims(&self, ui: &mut Ui, panel_id: Id, panel: &Panel, actions: &mut Vec<Action>) {
         let lang = crate::language(ui.ctx());
+        let kind = self.kind;
         ui.add_space(theme::STEP * 2.0);
         ui.label(RichText::new(Message::SectionEndTrims.text(lang)).color(theme::text_dim(ui)));
         if panel.is_contour() {
@@ -760,7 +963,8 @@ impl PanelCard {
             let edge_id = edge.id();
             let current = panel.trims().get(edge_id);
             let mut trim = None;
-            labeled(ui, edge_label(edge_id.get()).text(lang), |ui| {
+            let hover = kind.rect_edge_name(edge).text(lang).to_owned();
+            labeled_hover(ui, edge_label(edge_id.get()), Some(hover), |ui| {
                 let (committed, _) = millimetre_field(ui, current, -MAX_TRIM_MM..=MAX_TRIM_MM);
                 trim = committed.and_then(signed_length);
             });
@@ -779,9 +983,16 @@ impl PanelCard {
     /// *Clear* button, so an unset edge needs no second control.
     fn show_bevels(&self, ui: &mut Ui, panel_id: Id, panel: &Panel, actions: &mut Vec<Action>) {
         let lang = crate::language(ui.ctx());
-        for (source, label) in bevel_sources(panel, lang) {
+        let kind = self.kind;
+        for (source, label) in bevel_sources(panel) {
             let current = panel.bevel_at(source);
-            labeled(ui, label, |ui| {
+            let hover = match source {
+                EdgeRef::Rect { edge } => {
+                    rect_edge_of(edge).map(|edge| kind.rect_edge_name(edge).text(lang).to_owned())
+                }
+                EdgeRef::Ring { .. } => None,
+            };
+            labeled_hover(ui, label, hover, |ui| {
                 let (committed, _) = degrees_field(
                     ui,
                     current.map_or(Degrees::ZERO, |bevel| bevel.angle()),
@@ -818,7 +1029,7 @@ impl PanelCard {
                 CornerFeatureKind::Chamfer { .. } => CornerMode::Chamfer,
             });
             ui.horizontal(|ui| {
-                ui.label(Message::CornerWith.with(lang, [corner.label()]));
+                ui.label(corner.label());
                 let response = ui.button(mode.label().text(lang));
                 // The row's label names the numbers the treatment holds, so a maker reads them
                 // without opening the card; a corner with no treatment holds none.
@@ -840,6 +1051,7 @@ impl PanelCard {
                         egui::pos2(edge, response.rect.top()),
                         egui::pos2(edge, response.rect.bottom()),
                     );
+                    self.fasten_window = None;
                     self.corner_window = Some(CornerWindow::open(panel_id, corner_id, current, anchor));
                 }
             });
@@ -848,12 +1060,16 @@ impl PanelCard {
 
     /// The rectangle the open operation card covered last frame, for `Chrome::covers`.
     pub(crate) fn operation_rect(&self) -> Option<egui::Rect> {
-        self.corner_window.as_ref().and_then(|window| window.card.rect())
+        self.corner_window
+            .as_ref()
+            .and_then(|window| window.card.rect())
+            .or_else(|| self.fasten_window.as_ref().and_then(|window| window.card.rect()))
     }
 
     /// Whether an operation card is up, so the window keeps the keys for it.
     pub(crate) fn operation_is_open(&self) -> bool {
         self.corner_window.as_ref().is_some_and(|window| window.card.is_open())
+            || self.fasten_window.as_ref().is_some_and(|window| window.card.is_open())
     }
 
     /// Draws the open corner parameter card and dispatches the one command its confirm asks for.
@@ -862,15 +1078,54 @@ impl PanelCard {
     /// panel it was opened from and `Chrome::covers` can name the rectangle it took (ADR 0080). The
     /// card is never drawn from inside the panel's scroller: it floats over the scene.
     pub(crate) fn show_corner_card(&mut self, ctx: &egui::Context, session: &mut Session, viewport: egui::Rect) {
-        let Some(mut window) = self.corner_window.take() else { return };
-        // A panel that is no longer in the document closes its card: there is nothing left to treat.
-        if session.project().panel(window.panel).is_none() {
+        if let Some(mut window) = self.corner_window.take() {
+            // A panel that is no longer in the document closes its card: there is nothing left to treat.
+            if session.project().panel(window.panel).is_some() {
+                let lang = crate::language(ctx);
+                let title = Message::CornerWith.with(lang, [corner_name(window.corner, lang).as_str()]);
+                let mut card = std::mem::take(&mut window.card);
+                let outcome = card.show(ctx, viewport, title, |ui| window.fields(ui, lang));
+                window.card = card;
+                let keep = match outcome {
+                    Outcome::Confirmed => match window.commit(session, lang) {
+                        Ok(()) => false,
+                        Err(sentence) => {
+                            window.error = Some(sentence);
+                            true
+                        }
+                    },
+                    Outcome::Cancelled => false,
+                    Outcome::None => true,
+                };
+                if keep {
+                    self.corner_window = Some(window);
+                }
+            }
+        }
+        self.show_fasten_card(ctx, session, viewport);
+    }
+
+    /// Draws the open fastener parameter card and writes its one command on confirm (U147).
+    fn show_fasten_card(&mut self, ctx: &egui::Context, session: &mut Session, viewport: egui::Rect) {
+        let Some(mut window) = self.fasten_window.take() else { return };
+        let exists = session
+            .project()
+            .panel(window.panel)
+            .is_some_and(|panel| window.machining.is_none_or(|id| panel.machining_by_id(id).is_some()));
+        if !exists {
             return;
         }
         let lang = crate::language(ctx);
-        let title = Message::CornerWith.with(lang, [corner_name(window.corner, lang).as_str()]);
+        let title = Message::MachiningFasten.text(lang).to_owned();
         let mut card = std::mem::take(&mut window.card);
-        let outcome = card.show(ctx, viewport, title, |ui| window.fields(ui, lang));
+        let outcome = match session.project().panel(window.panel) {
+            Some(panel) => {
+                let project = session.project();
+                let catalogue = session.catalogue();
+                card.show(ctx, viewport, title, |ui| window.fields(ui, panel, project, catalogue))
+            }
+            None => Outcome::Cancelled,
+        };
         window.card = card;
         let keep = match outcome {
             Outcome::Confirmed => match window.commit(session, lang) {
@@ -884,16 +1139,18 @@ impl PanelCard {
             Outcome::None => true,
         };
         if keep {
-            self.corner_window = Some(window);
+            self.fasten_window = Some(window);
         }
     }
 
     fn show_bowed_edges(&self, ui: &mut Ui, panel_id: Id, panel: &Panel, actions: &mut Vec<Action>) {
         let lang = crate::language(ui.ctx());
+        let kind = self.kind;
         for edge in RectEdge::ALL {
             let edge_id = edge.id();
             let current = panel.edge_bow(edge_id);
-            labeled(ui, edge_label(edge_id.get()).text(lang), |ui| {
+            let hover = kind.rect_edge_name(edge).text(lang).to_owned();
+            labeled_hover(ui, edge_label(edge_id.get()), Some(hover), |ui| {
                 let current_sagitta = current.map_or(Length::ZERO, |bow| bow.sagitta());
                 let (committed, _) = millimetre_field(ui, current_sagitta, -1_000.0..=1_000.0);
                 if let Some(sagitta) = committed.and_then(signed_length) {
@@ -922,12 +1179,13 @@ impl PanelCard {
         actions: &mut Vec<Action>,
     ) {
         let lang = crate::language(ui.ctx());
+        let kind = self.kind;
         let listed = listed_band_sources(panel);
         for source in &listed {
             match *source {
                 SegmentSource::Edge(edge) => {
                     if let Some(band) = panel.edge_banding().iter().find(|band| band.edge() == edge) {
-                        show_edge_band_row(ui, session, panel_id, edge, band, actions);
+                        show_edge_band_row(ui, session, panel_id, kind, edge, band, actions);
                     }
                 }
                 SegmentSource::Corner(corner) => {
@@ -965,7 +1223,15 @@ impl PanelCard {
                 .selected_text(Message::ChooseSegment.text(lang))
                 .show_ui(ui, |ui| {
                     for source in &available {
-                        if ui.selectable_label(false, segment_label(panel, *source, lang)).clicked() {
+                        let response = ui.selectable_label(false, segment_label(panel, *source, lang));
+                        let response = match source {
+                            SegmentSource::Edge(edge) => match rect_edge_of(*edge) {
+                                Some(edge) => response.on_hover_text(kind.rect_edge_name(edge).text(lang)),
+                                None => response,
+                            },
+                            _ => response,
+                        };
+                        if response.clicked() {
                             match source {
                                 SegmentSource::Edge(edge) => actions.push(Action::SetBand {
                                     panel: panel_id,
@@ -1075,20 +1341,17 @@ fn show_material(
             Some(id) => record_name.clone().unwrap_or_else(|| Message::MissingMaterial.with(lang, [id])),
             None => Message::NoMaterial.text(lang).to_owned(),
         };
-        // The row fills the column and truncates the selected text, so a record named as long as a
-        // workshop stocks one neither widens the card nor wraps onto a second line.
-        ComboBox::from_id_salt(("panel_material", panel.id().get()))
-            .width(ui.available_width())
-            .truncate()
-            .selected_text(selected_text)
-            .show_ui(ui, |ui| {
-                for board in session.catalogue().boards().collect::<Vec<_>>() {
-                    let selected = material == Some(board.id);
-                    if ui.selectable_label(selected, board.name).clicked() && !selected {
-                        actions.push(Action::SetMaterial { panel: panel.id(), material: board.id });
-                    }
-                }
-            });
+        // The row is a button naming the current record, and the catalogue browser opens from it
+        // (U141): a record named as long as a workshop stocks one neither widens the card nor wraps
+        // onto a second line.
+        let response = ui.add(
+            Button::new(RichText::new(selected_text))
+                .truncate()
+                .min_size(egui::vec2(ui.available_width(), crate::scrub::FIELD_HEIGHT)),
+        );
+        if response.on_hover_text(Message::MaterialPickerTitle.text(lang)).clicked() {
+            actions.push(Action::OpenMaterialPicker { panel: panel.id(), material });
+        }
     }
 
     // The record's name is the picker's own text, so the Material side draws no second copy of it:
@@ -1158,10 +1421,7 @@ fn run_action(session: &mut Session, action: &Action) -> Result<(), String> {
             let params = json(&PanelResize { panel: *panel, nominal_size: *nominal_size })?;
             dispatch_in(session, *scope, RESIZE_ID, &params)
         }
-        Action::SetMaterial { panel, material } => {
-            let params = json(&PanelMaterialSet { panel: *panel, material: *material })?;
-            dispatch(session, MATERIAL_SET_ID, &params)
-        }
+        Action::OpenMaterialPicker { .. } => Ok(()),
         Action::SetThickness { panel, thickness, name, scope } => {
             let params = json(&PanelThicknessSet { panel: *panel, thickness: *thickness, name: name.clone() })?;
             match scope {
@@ -1262,14 +1522,14 @@ fn dispatch_in(session: &mut Session, scope: EditScope, id: &str, params: &Value
     session.dispatch_in(scope, id, params).map(|_| ()).map_err(|error| error.to_string())
 }
 
-pub(crate) fn edge_label(edge: u32) -> Message {
-    match edge {
-        1 => Message::EdgeBottom,
-        2 => Message::EdgeRight,
-        3 => Message::EdgeTop,
-        4 => Message::EdgeLeft,
-        _ => Message::EdgeGeneric,
-    }
+/// The visible label of one rectangle edge: its stable number, never a product word (U140).
+pub(crate) fn edge_label(edge: u32) -> String {
+    edge.to_string()
+}
+
+/// The rectangle edge one stable id names, when the outline has the four rectangle edges.
+fn rect_edge_of(edge: EdgeId) -> Option<RectEdge> {
+    RectEdge::ALL.iter().copied().find(|candidate| candidate.id() == edge)
 }
 
 /// The sentence the corner row's hover shows: the numbers the treatment holds, if it holds any.
@@ -1287,11 +1547,11 @@ fn corner_hover(feature: Option<CornerFeature>, lang: crate::Lang) -> Option<Str
 }
 
 /// The corner's number as a person reads it in the row, the card's title and the accessible name.
-fn corner_name(corner: VertexId, lang: crate::Lang) -> String {
+fn corner_name(corner: VertexId, _lang: crate::Lang) -> String {
     RectCorner::ALL
         .iter()
         .find(|candidate| candidate.id() == corner)
-        .map_or_else(|| Message::CornerGeneric.text(lang).to_owned(), |candidate| candidate.label().to_owned())
+        .map_or_else(|| corner.get().to_string(), |candidate| candidate.label().to_owned())
 }
 
 /// A millimetre number of an operation's draft, drawn by the shared field with the unit outside.
@@ -1379,22 +1639,19 @@ pub(crate) fn degrees_field(
 ///
 /// A rectangle names its four edges, except one that carries a bow: a bowed edge is drawn as an arc,
 /// and an arc has no plane end face. A contour ring names its straight segments for the same reason.
-fn bevel_sources(panel: &Panel, lang: crate::Lang) -> Vec<(EdgeRef, String)> {
+fn bevel_sources(panel: &Panel) -> Vec<(EdgeRef, String)> {
     if let Some(contour) = panel.outline_contour() {
         return contour
             .entries()
             .iter()
             .filter(|entry| !entry.segment().is_arc())
-            .map(|entry| {
-                let label = Message::SegmentWith.with(lang, [entry.id().get()]);
-                (EdgeRef::Ring { segment: entry.id() }, label)
-            })
+            .map(|entry| (EdgeRef::Ring { segment: entry.id() }, entry.id().get().to_string()))
             .collect();
     }
     RectEdge::ALL
         .iter()
         .filter(|edge| panel.edge_bow(edge.id()).is_none())
-        .map(|edge| (EdgeRef::Rect { edge: edge.id() }, edge_label(edge.id().get()).text(lang).to_owned()))
+        .map(|edge| (EdgeRef::Rect { edge: edge.id() }, edge_label(edge.id().get())))
         .collect()
 }
 
@@ -1496,21 +1753,11 @@ fn available_band_segments(panel: &Panel) -> Vec<SegmentSource> {
     available
 }
 
-fn segment_label(panel: &Panel, source: SegmentSource, lang: crate::Lang) -> String {
+fn segment_label(panel: &Panel, source: SegmentSource, _lang: crate::Lang) -> String {
     match source {
-        SegmentSource::Edge(edge) => edge_label(edge.get()).text(lang).to_owned(),
-        SegmentSource::Corner(corner) => corner_segment_label(panel, corner, lang),
-        SegmentSource::Ring(segment) => {
-            let arc = panel
-                .outline_contour()
-                .and_then(|contour| contour.segment(segment))
-                .is_some_and(|segment| segment.is_arc());
-            if arc {
-                Message::SegmentWithArc.with(lang, [segment.get()])
-            } else {
-                Message::SegmentWith.with(lang, [segment.get()])
-            }
-        }
+        SegmentSource::Edge(edge) => edge_label(edge.get()),
+        SegmentSource::Corner(corner) => corner_segment_label(panel, corner, _lang),
+        SegmentSource::Ring(segment) => segment.get().to_string(),
     }
 }
 
@@ -1532,23 +1779,30 @@ fn band_key(source: SegmentSource) -> u64 {
 }
 
 fn material_name(session: &Session, material: ItemId, lang: crate::Lang) -> String {
-    session
-        .catalogue()
-        .banding(material)
-        .map_or_else(|| Message::MissingMaterial.with(lang, [material]), |material| material.name.to_owned())
+    match session.catalogue().banding(material) {
+        Some(band) if band.temporary => {
+            Message::TemporaryBanding.with(lang, [band.thickness.millimetres_text(), band.width.millimetres_text()])
+        }
+        Some(band) => band.name,
+        None => Message::MissingMaterial.with(lang, [material]),
+    }
 }
 
 fn show_edge_band_row(
     ui: &mut Ui,
     session: &Session,
     panel_id: Id,
+    kind: PanelType,
     edge: EdgeId,
     band: &EdgeBanding,
     actions: &mut Vec<Action>,
 ) {
     let lang = crate::language(ui.ctx());
     ui.horizontal(|ui| {
-        ui.label(edge_label(edge.get()).text(lang));
+        let label = ui.label(edge_label(edge.get()));
+        if let Some(edge) = rect_edge_of(edge) {
+            label.on_hover_text(kind.rect_edge_name(edge).text(lang));
+        }
         ComboBox::from_id_salt(("band_material", panel_id.get(), band_key(SegmentSource::Edge(edge))))
             .selected_text(material_name(session, band.material(), lang))
             .show_ui(ui, |ui| {
@@ -1626,7 +1880,7 @@ fn show_corner_band_row(
 fn show_ring_band_row(
     ui: &mut Ui,
     session: &Session,
-    panel: &Panel,
+    _panel: &Panel,
     panel_id: Id,
     segment: ContourSegmentId,
     band: &RingBanding,
@@ -1634,7 +1888,7 @@ fn show_ring_band_row(
 ) {
     let lang = crate::language(ui.ctx());
     ui.horizontal(|ui| {
-        ui.label(segment_label(panel, SegmentSource::Ring(segment), lang));
+        ui.label(segment.get().to_string());
         ComboBox::from_id_salt(("band_material", panel_id.get(), band_key(SegmentSource::Ring(segment))))
             .selected_text(material_name(session, band.material(), lang))
             .show_ui(ui, |ui| {
@@ -1852,12 +2106,138 @@ mod tests {
         assert!(!session.project().panel(panel_id).expect("panel").is_contour());
     }
 
+    /// Draws only the trim rows of one panel type and hands back the texts and rectangles drawn.
+    fn trim_rows(
+        context: &egui::Context,
+        panel_id: Id,
+        panel: &Panel,
+        kind: PanelType,
+        events: Vec<egui::Event>,
+        time: f64,
+    ) -> Vec<(String, egui::Rect)> {
+        let mut output = context.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(320.0, 400.0))),
+                time: Some(time),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                ui.set_max_width(300.0);
+                let mut actions = Vec::new();
+                let card = PanelCard { kind, ..Default::default() };
+                card.show_end_trims(ui, panel_id, panel, &mut actions);
+            },
+        );
+        output.textures_delta.clear();
+        use egui::epaint::Shape;
+        fn walk(shape: &Shape, rows: &mut Vec<(String, egui::Rect)>) {
+            match shape {
+                Shape::Text(text) => {
+                    rows.push((text.galley.text().to_owned(), egui::Rect::from_min_size(text.pos, text.galley.size())));
+                }
+                Shape::Vec(shapes) => {
+                    for shape in shapes {
+                        walk(shape, rows);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut rows = Vec::new();
+        for clipped in &output.shapes {
+            walk(&clipped.shape, &mut rows);
+        }
+        rows
+    }
+
+    #[test]
+    fn the_trim_rows_read_numbers_and_carry_the_products_words_in_the_hover() {
+        // U140, the owner's report: a post's edge 1 is the rear and edge 2 the top; the row labels
+        // are the stable ids 1..4 and each label's hover carries the maker's word.
+        let context = egui::Context::default();
+        crate::theme::install(&context);
+        crate::set_language(&context, crate::Lang::En);
+        context.all_styles_mut(|style| style.interaction.tooltip_delay = 0.0);
+        let cases = [
+            (PanelType::Shelf, ["Rear", "Left", "Front", "Right"]),
+            (PanelType::Post, ["Rear", "Top", "Front", "Bottom"]),
+            (PanelType::Wall, ["Right", "Top", "Left", "Bottom"]),
+        ];
+        let mut clock = 0.0;
+        for (kind, words) in cases {
+            let mut project = testkit::sample_project();
+            let panel_id = Id::new(2).expect("panel id");
+            project.set_panel_kind(panel_id, kind).expect("set the type");
+            let panel = project.panel(panel_id).expect("panel").clone();
+            clock += 0.1;
+            let rows = trim_rows(&context, panel_id, &panel, kind, Vec::new(), clock);
+            for number in ["1", "2", "3", "4"] {
+                assert!(
+                    rows.iter().any(|(text, _)| text == number),
+                    "{}: `{number}` is a trim row: {rows:?}",
+                    kind.word()
+                );
+            }
+            for (index, word) in words.into_iter().enumerate() {
+                let number = (index + 1).to_string();
+                let at = rows
+                    .iter()
+                    .find(|(text, _)| text == &number)
+                    .map(|(_, rect)| rect.center())
+                    .unwrap_or_else(|| panic!("{}: row {number} is drawn", kind.word()));
+                clock += 0.1;
+                trim_rows(&context, panel_id, &panel, kind, vec![egui::Event::PointerMoved(at)], clock);
+                let mut found = false;
+                let mut hovered = Vec::new();
+                for _ in 0..5 {
+                    clock += 0.1;
+                    hovered = trim_rows(&context, panel_id, &panel, kind, Vec::new(), clock);
+                    if hovered.iter().any(|(text, _)| text == word) {
+                        found = true;
+                        break;
+                    }
+                }
+                assert!(found, "{}: edge {number}'s hover carries `{word}`: {hovered:?}", kind.word());
+            }
+        }
+    }
+
+    #[test]
+    fn a_contour_panels_segment_rows_print_ids_and_no_name_and_the_picker_prints_the_numbers() {
+        // U140: contour segments print their own ids and invent no word; the band picker and the
+        // corner rows print the same numeric labels as the trim rows.
+        let (session, panel_id) = contour_session();
+        let panel = session.project().panel(panel_id).expect("panel");
+        let segment = panel
+            .outline_contour()
+            .and_then(|contour| contour.entries().first().map(|entry| entry.id()))
+            .expect("a ring segment");
+        assert_eq!(segment_label(panel, SegmentSource::Ring(segment), crate::Lang::En), segment.get().to_string());
+        for (_, label) in bevel_sources(panel) {
+            assert!(label.chars().all(|character| character.is_ascii_digit()), "a ring row prints its id: {label:?}");
+        }
+        let mut project = testkit::sample_project();
+        let panel_id = Id::new(2).expect("panel id");
+        project.set_panel_kind(panel_id, PanelType::Post).expect("set the type");
+        let panel = project.panel(panel_id).expect("panel").clone();
+        for edge in RectEdge::ALL {
+            assert_eq!(edge_label(edge.id().get()), edge.label());
+            assert_eq!(segment_label(&panel, SegmentSource::Edge(edge.id()), crate::Lang::En), edge.label());
+            let drawn = panel.kind().rect_edge_name(edge).text(crate::Lang::En);
+            assert!(!drawn.is_empty(), "every edge has a maker's word");
+        }
+        for corner in RectCorner::ALL {
+            assert_eq!(corner_name(corner.id(), crate::Lang::En), corner.label());
+            assert!(
+                segment_label(&panel, SegmentSource::Corner(corner.id()), crate::Lang::En).starts_with(corner.label())
+            );
+        }
+    }
+
     #[test]
     fn edge_labels_match_the_documented_numbering() {
-        assert_eq!(
-            [edge_label(1), edge_label(2), edge_label(3), edge_label(4)],
-            [Message::EdgeBottom, Message::EdgeRight, Message::EdgeTop, Message::EdgeLeft]
-        );
+        assert_eq!([edge_label(1), edge_label(2), edge_label(3), edge_label(4)], ["1", "2", "3", "4"]);
     }
 
     #[test]
@@ -1866,7 +2246,13 @@ mod tests {
         let panel_id = Id::new(2).expect("panel id");
 
         let material = testkit::sample_material_id();
-        run_action(&mut session, &Action::SetMaterial { panel: panel_id, material }).expect("set material");
+        let request = PanelMaterialSet { panel: panel_id, material };
+        crate::command::dispatch(
+            &mut session,
+            MATERIAL_SET_ID,
+            &crate::command::json(&request).expect("material parameters"),
+        )
+        .expect("set material");
         assert_eq!(session.project().panel(panel_id).expect("panel").material(), Some(material));
 
         let edge = EdgeId::new(1).expect("edge");
@@ -1962,8 +2348,11 @@ mod tests {
             },
             |ui| {
                 let panel = session.project().panel(panel_id).expect("panel");
-                let mut card = PanelCard::default();
                 let rules = NodeRules::of(session.project(), panel_id);
+                let mut card = PanelCard {
+                    kind: PanelType::of_panel(panel, session.project().class(panel_id)),
+                    ..Default::default()
+                };
                 let _ = card.show_shape(ui, panel_id, panel, ContourEntry::Ready, rules, &mut actions);
             },
         );
@@ -2105,8 +2494,8 @@ mod tests {
         let panel_id = Id::new(2).expect("panel id");
         let texts = drawn_texts(&context, &mut session, panel_id);
         assert!(texts.iter().any(|text| text == Message::SectionEndTrims.text(crate::Lang::En)), "{texts:?}");
-        for label in [Message::EdgeBottom, Message::EdgeRight, Message::EdgeTop, Message::EdgeLeft] {
-            assert!(texts.iter().any(|text| text == label.text(crate::Lang::En)), "`{label:?}` is on the card");
+        for label in ["1", "2", "3", "4"] {
+            assert!(texts.iter().any(|text| text == label), "`{label}` is on the card");
         }
 
         // The card states what the numbers make of the board, beside the fields that make it (N31):
@@ -2175,7 +2564,7 @@ mod tests {
         let panel_id = Id::new(2).expect("panel id");
         let panel = session.project().panel(panel_id).expect("panel");
         assert_eq!(
-            bevel_sources(panel, crate::Lang::En).iter().map(|(source, _)| *source).collect::<Vec<_>>(),
+            bevel_sources(panel).iter().map(|(source, _)| *source).collect::<Vec<_>>(),
             vec![
                 EdgeRef::Rect { edge: RectEdge::Bottom.id() },
                 EdgeRef::Rect { edge: RectEdge::Right.id() },
@@ -2196,9 +2585,7 @@ mod tests {
         .expect("bow the right edge");
         let panel = session.project().panel(panel_id).expect("panel");
         assert!(
-            !bevel_sources(panel, crate::Lang::En)
-                .iter()
-                .any(|(source, _)| *source == EdgeRef::Rect { edge: RectEdge::Right.id() })
+            !bevel_sources(panel).iter().any(|(source, _)| *source == EdgeRef::Rect { edge: RectEdge::Right.id() })
         );
     }
 
@@ -2218,7 +2605,11 @@ mod tests {
             },
             |ui| {
                 if let Some(panel) = session.project().panel(panel_id) {
-                    PanelCard::default().show_bevels(ui, panel_id, panel, &mut actions);
+                    let card = PanelCard {
+                        kind: PanelType::of_panel(panel, session.project().class(panel_id)),
+                        ..Default::default()
+                    };
+                    card.show_bevels(ui, panel_id, panel, &mut actions);
                 }
             },
         );
@@ -2524,7 +2915,10 @@ mod tests {
             },
             |ui| {
                 if let Some(panel) = session.project().panel(panel_id) {
-                    let card = PanelCard::default();
+                    let card = PanelCard {
+                        kind: PanelType::of_panel(panel, session.project().class(panel_id)),
+                        ..Default::default()
+                    };
                     card.show_bowed_edges(ui, panel_id, panel, &mut actions);
                 }
             },
@@ -2786,15 +3180,17 @@ mod tests {
         let bows = top("End bows").expect("the bows caption");
         assert!(shape < outline && outline < trims, "the trims follow the outline: {shape} {outline} {trims}");
         assert!(trims < bows, "and stand before the bows: {trims} {bows}");
-        let ends = ["Bottom", "Right", "Top", "Left"];
+        let ends = ["1", "2", "3", "4"];
         let drawn_trims = rows
             .iter()
             .filter(|(text, rect)| ends.contains(&text.as_str()) && rect.top() > trims && rect.top() < bows)
             .count();
         assert_eq!(drawn_trims, 4, "one signed number per end, inside the shape: {rows:?}");
 
-        // The fasteners section moved out of the machining block and still offers its action.
-        assert!(top("Add a fastener line").is_some(), "the fasteners section draws its row: {rows:?}");
+        // The fasteners section moved out of the machining block and adds from its header `+`, not
+        // from a one-item menu in the body (U147).
+        assert!(top("Fasteners").is_some(), "the fasteners header is in the maker's order: {rows:?}");
+        assert!(!top("Add a fastener line").is_some(), "the one-item add menu is gone: {rows:?}");
     }
 
     #[test]
@@ -2999,5 +3395,111 @@ mod tests {
         assert!(texts.iter().any(|text| text == "Birch"), "the board's own name is the row: {texts:?}");
         assert!(texts.iter().any(|text| text == "15.8"), "and its number is the field: {texts:?}");
         assert!(texts.iter().any(|text| text == "Material") && texts.iter().any(|text| text == "Thickness"));
+    }
+    /// A panel with one bounded fastener line on its first end, in a directory with fasteners.
+    fn fastener_session() -> (Session, Id, MachiningId) {
+        let catalogue = catalog::default_catalogue().expect("the starter catalogue");
+        let mut session = Session::with_directory(testkit::sample_project(), catalogue);
+        let panel = Id::new(2).expect("panel id");
+        let fastener = model::ItemId::new(1, 302).expect("the dowel");
+        let anchor = MachiningAnchor::edge(model::EdgeRef::Rect { edge: EdgeId::new(1).expect("edge") });
+        let span = model::FastenSpan::Bounded { from: model::FastenEnd::Start, inset: mm(37), length: mm(200) };
+        let params = MachiningParams::Fasten(model::Fastening::new(fastener, span));
+        let request = PanelMachiningAdd { panel, anchor, params };
+        let id = session
+            .dispatch(MACHINING_ADD_ID, &json(&request).expect("params"))
+            .expect("seed the line")
+            .created_machining_id()
+            .expect("a record id");
+        (session, panel, id)
+    }
+
+    #[test]
+    fn a_fastener_card_confirm_writes_one_update_and_one_undo() {
+        let (mut session, panel, line) = fastener_session();
+        let anchor = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(60.0, 20.0));
+        let mut window = FastenWindow::open(&session, panel, Some(line), anchor).expect("the card opens");
+        assert_eq!(window.draft.inset, mm(37), "the card reads the line's inset");
+        assert_eq!(window.draft.run, mm(200), "and its run");
+        window.draft.inset = mm(50);
+        let before = session.project().revision();
+        window.commit(&mut session, crate::Lang::En).expect("the confirm writes");
+        let record = session.project().panel(panel).expect("panel").machining_by_id(line).expect("record").clone();
+        assert_eq!(
+            record.fastening().map(|fastening| fastening.span()),
+            Some(model::FastenSpan::Bounded { from: model::FastenEnd::Start, inset: mm(50), length: mm(200) }),
+            "the confirm writes the draft's number"
+        );
+        assert_eq!(session.project().revision().get(), before.get() + 1, "one revision");
+        session.undo().expect("one undo");
+        let restored = session.project().panel(panel).expect("panel").machining_by_id(line).expect("record").clone();
+        assert_eq!(
+            restored.fastening().map(|fastening| fastening.span()),
+            Some(model::FastenSpan::Bounded { from: model::FastenEnd::Start, inset: mm(37), length: mm(200) }),
+            "and one undo puts the line back"
+        );
+        session.undo().expect("the seed is the only older entry");
+        assert!(!session.can_undo(), "the confirm was exactly one undo entry");
+    }
+
+    #[test]
+    fn a_fastener_card_confirm_on_a_second_board_authors_the_joint_in_one_undo() {
+        let catalogue = catalog::default_catalogue().expect("the starter catalogue");
+        let mut session = Session::with_directory(testkit::sample_project(), catalogue);
+        let panel = Id::new(2).expect("panel id");
+        let front = Id::new(4).expect("the fixture's front");
+        let anchor = MachiningAnchor::edge(model::EdgeRef::Rect { edge: EdgeId::new(2).expect("edge") });
+        let params = MachiningParams::Fasten(model::Fastening::new(
+            model::ItemId::new(1, 302).expect("the dowel"),
+            model::FastenSpan::Whole,
+        ));
+        let request = PanelMachiningAdd { panel, anchor, params };
+        let line = session
+            .dispatch(MACHINING_ADD_ID, &json(&request).expect("params"))
+            .expect("seed the line")
+            .created_machining_id()
+            .expect("a record id");
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(60.0, 20.0));
+        let mut window = FastenWindow::open(&session, panel, Some(line), rect).expect("the card opens");
+        window.draft.join = Some(front);
+        window.commit(&mut session, crate::Lang::En).expect("the confirm joins the line");
+        assert_eq!(session.project().connections().len(), 1, "the joint arrives");
+        assert!(
+            session.project().panel(panel).is_some_and(|panel| panel.machining_by_id(line).is_none()),
+            "the line becomes the joint"
+        );
+        session.undo().expect("one undo");
+        assert!(session.project().connections().is_empty(), "the joint goes back");
+        assert!(
+            session.project().panel(panel).is_some_and(|panel| panel.machining_by_id(line).is_some()),
+            "and the line returns"
+        );
+        session.undo().expect("the seed is the only older entry");
+        assert!(!session.can_undo(), "the join was one undo entry");
+    }
+
+    #[test]
+    fn a_blank_fastener_card_appends_one_line_in_one_undo() {
+        let (mut session, panel, _line) = fastener_session();
+        let before = session.project().panel(panel).expect("panel").machining().len();
+        let revision = session.project().revision();
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(60.0, 20.0));
+        let window = FastenWindow::open(&session, panel, None, rect).expect("a blank card opens");
+        window.commit(&mut session, crate::Lang::En).expect("the blank card appends a line");
+        assert_eq!(session.project().panel(panel).expect("panel").machining().len(), before + 1, "one line added");
+        assert_eq!(session.project().revision().get(), revision.get() + 1, "one revision");
+        session.undo().expect("one undo");
+        assert_eq!(session.project().panel(panel).expect("panel").machining().len(), before, "and one line removed");
+        session.undo().expect("the seed is the only older entry");
+        assert!(!session.can_undo(), "the append was one undo entry");
+    }
+
+    #[test]
+    fn a_temporary_band_is_named_as_temporary_in_both_languages() {
+        // K21: a band record the import made from a file's numbers is named as temporary on the card.
+        let session = Session::with_directory(testkit::sample_project(), testkit::sample_catalog());
+        let id = catalog::temporary_banding_id(Length::from_micrometres(500), mm(16)).expect("a temporary band");
+        assert_eq!(material_name(&session, id, crate::Lang::En), "Temporary 0.5 × 16 mm edge band");
+        assert_eq!(material_name(&session, id, crate::Lang::Ru), "Временная кромка 0.5 × 16 мм");
     }
 }

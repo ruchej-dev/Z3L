@@ -309,7 +309,7 @@ pub(crate) fn locate(section: &[u8]) -> Result<Pool, ImportError> {
     }
     Err(match deepest {
         Some(fault) if fault.records > 0 => fault.error,
-        _ => malformed(0, "section 6 holds no run of mesh records that frames from any offset"),
+        _ => malformed(0, "section 6 carries no geometry: no run of mesh records frames from any offset"),
     })
 }
 

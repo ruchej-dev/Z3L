@@ -95,7 +95,7 @@ pub use unit::{MAX_DECIMALS, Quantity, Unit, UnitCode, UnitRegistry};
 pub use view::{
     BandingView, BoardView, COLOR_SLUG, CUT_MULTIPLE_SLUG, CUTTING_LENGTH_SLUG, DEPTH_SLUG, DIAMETER_SLUG, GrooveCut,
     KERF_SLUG, LENGTH_SLUG, ProfileView, SHEET_LENGTH_SLUG, SHEET_WIDTH_SLUG, SheetView, StockView, THICKNESS_SLUG,
-    ToolClass, ToolView, WIDTH_SLUG,
+    ToolClass, ToolView, WIDTH_SLUG, temporary_banding, temporary_banding_id,
 };
 pub use wire::{
     CATALOGUE_VERSION, FamilyWire, FolderWire, INDEX_VERSION, IndexRowWire, IndexWire, ItemWire, KindWire,

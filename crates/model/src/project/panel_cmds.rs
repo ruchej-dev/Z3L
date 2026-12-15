@@ -744,6 +744,17 @@ impl Project {
         Ok(())
     }
 
+    /// Replaces the panel's declared standard type and bumps the revision once (U139).
+    pub fn set_panel_kind(&mut self, id: Id, kind: PanelType) -> Result<Revision, ProjectError> {
+        let next_revision = self.next_revision()?;
+        let Some((_depth, panel)) = self.panel_mut(id) else {
+            return Err(ProjectError::PanelNotFound { id });
+        };
+        panel.set_kind(kind);
+        self.revision = next_revision;
+        Ok(next_revision)
+    }
+
     /// Adds a panel to an existing container and bumps the revision once.
     ///
     /// Panels may live in any container, whether an ordinary group or a furniture component; a
@@ -758,12 +769,29 @@ impl Project {
         last_known_thickness: Length,
         placement: Placement,
     ) -> Result<Id, ProjectError> {
+        self.add_panel_of_kind(parent, name, nominal_size, material, last_known_thickness, placement, PanelType::Shelf)
+    }
+
+    /// Adds a panel of a declared standard type; the stored placement is the node's own frame and
+    /// the type's stance is composed after it (U139).
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_panel_of_kind(
+        &mut self,
+        parent: Id,
+        name: impl Into<String>,
+        nominal_size: PanelNominalSize,
+        material: Option<ItemId>,
+        last_known_thickness: Length,
+        placement: Placement,
+        kind: PanelType,
+    ) -> Result<Id, ProjectError> {
         if !self.is_container(parent) {
             return Err(ProjectError::ContainerNotFound { id: parent });
         }
         let next_revision = self.next_revision()?;
         let id = self.allocate_id()?;
-        let panel = Panel::new(id, name, nominal_size, material, last_known_thickness, placement)?;
+        let mut panel = Panel::new(id, name, nominal_size, material, last_known_thickness, placement)?;
+        panel.set_kind(kind);
         if self.attach(parent, None, Node::Panel(panel)).is_none() {
             return Err(ProjectError::ContainerNotFound { id: parent });
         }
@@ -792,9 +820,36 @@ impl Project {
         last_known_thickness: Length,
         placement: Placement,
     ) -> Result<Id, ProjectError> {
+        self.add_panel_with_outline_of_kind(
+            parent,
+            name,
+            nominal_size,
+            outline,
+            bevels,
+            material,
+            last_known_thickness,
+            placement,
+            PanelType::Shelf,
+        )
+    }
+
+    /// Adds a panel with the outline a tool measured, in one revision, of a declared type (U139).
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_panel_with_outline_of_kind(
+        &mut self,
+        parent: Id,
+        name: impl Into<String>,
+        nominal_size: PanelNominalSize,
+        outline: PanelOutline,
+        bevels: &[EdgeBevel],
+        material: Option<ItemId>,
+        last_known_thickness: Length,
+        placement: Placement,
+        kind: PanelType,
+    ) -> Result<Id, ProjectError> {
         let outline = match outline {
             PanelOutline::Contour { contour } => {
-                return self.add_panel_contour_with_bevels(
+                return self.add_panel_contour_with_bevels_of_kind(
                     parent,
                     name,
                     &contour,
@@ -802,6 +857,7 @@ impl Project {
                     material,
                     last_known_thickness,
                     placement,
+                    kind,
                 );
             }
             outline => outline,
@@ -812,6 +868,7 @@ impl Project {
         let next_revision = self.next_revision()?;
         let id = self.allocate_id()?;
         let mut panel = Panel::new(id, name, nominal_size, material, last_known_thickness, placement)?;
+        panel.set_kind(kind);
         panel.set_outline(outline);
         panel.nominal_contour()?;
         panel.set_bevels(bevels.to_vec());
@@ -849,6 +906,30 @@ impl Project {
         self.add_panel_contour_with_bevels(parent, name, contour, &[], material, last_known_thickness, placement)
     }
 
+    /// Adds a contour panel of a declared standard type, in one revision (U139).
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_panel_contour_of_kind(
+        &mut self,
+        parent: Id,
+        name: impl Into<String>,
+        contour: &Contour,
+        material: Option<ItemId>,
+        last_known_thickness: Length,
+        placement: Placement,
+        kind: PanelType,
+    ) -> Result<Id, ProjectError> {
+        self.add_panel_contour_with_bevels_of_kind(
+            parent,
+            name,
+            contour,
+            &[],
+            material,
+            last_known_thickness,
+            placement,
+            kind,
+        )
+    }
+
     /// Adds a contour panel with the end bevels a shaped fill measured, in one revision.
     ///
     /// The bevels name ring segments of the contour it is born with, so the record and the outline
@@ -864,15 +945,45 @@ impl Project {
         last_known_thickness: Length,
         placement: Placement,
     ) -> Result<Id, ProjectError> {
+        self.add_panel_contour_with_bevels_of_kind(
+            parent,
+            name,
+            contour,
+            bevels,
+            material,
+            last_known_thickness,
+            placement,
+            PanelType::Shelf,
+        )
+    }
+
+    /// Adds a contour panel with the end bevels a shaped fill measured, in one revision, of a
+    /// declared standard type (U139).
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_panel_contour_with_bevels_of_kind(
+        &mut self,
+        parent: Id,
+        name: impl Into<String>,
+        contour: &Contour,
+        bevels: &[EdgeBevel],
+        material: Option<ItemId>,
+        last_known_thickness: Length,
+        placement: Placement,
+        kind: PanelType,
+    ) -> Result<Id, ProjectError> {
         if !self.is_container(parent) {
             return Err(ProjectError::ContainerNotFound { id: parent });
         }
         let next_revision = self.next_revision()?;
         let id = self.allocate_id()?;
-        let rebased = rebase_origin_at(contour.clone(), placement, FrameAnchor::BASE_CORNER)
+        // The ring is in the panel-local frame, so the anchor's shift turns by the effective frame
+        // the type's stance gives the stored placement (U139).
+        let frame = kind.frame_placement(placement).map_err(|_| ProjectError::CreationFrame { id })?;
+        let rebased = rebase_origin_at(contour.clone(), frame, FrameAnchor::BASE_CORNER)
             .map_err(|_| ProjectError::CreationFrame { id })?;
-        let mut panel =
-            Panel::new_contour(id, name, rebased.content, material, last_known_thickness, rebased.placement)?;
+        let stored = kind.stored_placement(rebased.placement).map_err(|_| ProjectError::CreationFrame { id })?;
+        let mut panel = Panel::new_contour(id, name, rebased.content, material, last_known_thickness, stored)?;
+        panel.set_kind(kind);
         panel.set_bevels(bevels.to_vec());
         panel.validate_bevels()?;
         if !bevels.is_empty() {

@@ -249,11 +249,11 @@ messages! {
         "Piece in hand: the pointer moves it, a click puts it down, Esc puts it back",
         "Деталь в руке: указатель её двигает, щелчок ставит, Esc возвращает"
     ],
-    RotateHint = ["Turn the selection about its pivot", "Поворачивать выделение вокруг пивота"],
+    RotateHint = ["Turn the selection about its pivot", "Поворачивать выделение вокруг точки вращения"],
     ObjectRotate = ["Turn", "Поворот"],
     ObjectRotateHint = [
         "Turn a body about its pivot: the ring stops where another body stops it",
-        "Поворачивать тело вокруг пивота: кольцо останавливается там, где его останавливает другое тело"
+        "Поворачивать тело вокруг точки вращения: кольцо останавливается там, где его останавливает другое тело"
     ],
     // The axes the free handles and rings follow (U152). The words say «axes» and not
     // «orientation», which the corner cube already owns (`ShowOrientationWidget`).
@@ -419,6 +419,8 @@ messages! {
     EndRight = ["Right", "Правый"],
     EndTop = ["Top", "Верхний"],
     EndLeft = ["Left", "Левый"],
+    EndRear = ["Rear", "Задний"],
+    EndFront = ["Front", "Передний"],
     AnchorWith = ["Anchor  {}", "Привязка: {}"],
     Entry = ["Entry", "Вход"],
     Through = ["Through", "Насквозь"],
@@ -545,6 +547,17 @@ messages! {
     WidthField = ["Width: {}", "Ширина: {}"],
     SectionMaterial = ["Material", "Материал"],
     PanelBoardByThickness = ["Plain {} mm board", "Плита {} мм"],
+    TemporaryBanding = ["Temporary {} × {} mm edge band", "Временная кромка {} × {} мм"],
+    MaterialPickerTitle = ["Choose material", "Выбрать материал"],
+    MaterialPickerSearch = ["Search materials", "Поиск материалов"],
+    MaterialPickerAll = ["All materials", "Все материалы"],
+    MaterialPickerNoMatch = ["No material matches.", "Подходящих материалов нет."],
+    MaterialPickerKind = ["Kind", "Вид"],
+    MaterialPickerSheet = ["Sheet", "Лист"],
+    MaterialPickerSheetSize = ["{} × {}", "{} × {}"],
+    MaterialPickerBuiltIn = ["Plain board", "Плита без записи"],
+    MaterialPickerNoBoards = ["The catalogue holds no board for a panel.", "В каталоге нет плиты для панели."],
+    MaterialPickerPreview = ["Preview", "Предпросмотр"],
     SectionSurface = ["Surface", "Поверхность"],
     SectionShape = ["Shape", "Форма"],
     SectionBanding = ["Banding", "Кромка"],
@@ -718,7 +731,7 @@ messages! {
     CornerGeneric = ["Corner", "Угол"],
     CornerRadiusSuffix = [" (radius)", " (радиус)"],
     CornerChamferSuffix = [" (chamfer)", " (фаска)"],
-    CornerWithShape = ["Corner {}{}", "Угол {}{}"],
+    CornerWithShape = ["{}{}", "{}{}"],
     Included = ["Included", "Включено"],
     RemoveBanding = ["Remove banding", "Убрать кромку"],
 
@@ -961,8 +974,10 @@ messages! {
     ],
     DegreesErrorOutOfRange = ["angle is outside the supported range", "угол выходит за поддерживаемый диапазон"],
     NumberInvalid = ["enter a number", "введите число"],
-    Pivot = ["Pivot", "Пивот"],
-    PivotNotEditable = ["The stored pivot is not editable.", "Сохранённый пивот нельзя редактировать."],
+    NumberDivideByZero = ["cannot divide by zero", "деление на ноль невозможно"],
+    NumberOverflow = ["the result is too large", "результат слишком велик"],
+    Pivot = ["Pivot", "Точка вращения"],
+    PivotNotEditable = ["The stored pivot is not editable.", "Сохранённую точку вращения нельзя редактировать."],
     Center = ["Center", "Центр"],
 
     // ── Exact-distance fields ───────────────────────────────────────────────
@@ -1257,6 +1272,18 @@ messages! {
     BooleanPick = ["Contours picked: {}", "Выбрано контуров: {}"],
     BooleanPickBody = ["Bodies picked: {}", "Выбрано тел: {}"],
     BooleanBase = ["Base: {}", "База: {}"],
+    BooleanStepRing = [
+        "Pick a second contour for the boolean, or Esc to cancel",
+        "Выберите второй контур для булевой операции или Esc, чтобы отменить"
+    ],
+    BooleanStepBody = [
+        "Pick the tool body for the boolean, or Esc to cancel",
+        "Выберите тело-инструмент для булевой операции или Esc, чтобы отменить"
+    ],
+    BooleanNotBuilt = [
+        "The boolean could not be built from these operands",
+        "Булеву операцию из этих операндов построить не удалось"
+    ],
     ToolFillet = ["Fillet", "Скругление"],
     ToolChamfer = ["Chamfer", "Фаска"],
     ToolShell = ["Shell", "Оболочка"],
@@ -1997,6 +2024,14 @@ messages! {
     DrillingLineLength = ["Line length", "Длина линии"],
     DrillingPitch = ["Pitch", "Шаг"],
     FastenerNone = ["The directory carries no fastener records.", "В каталоге нет записей крепежа."],
+    FastenerLineGone = [
+        "The fastener line is no longer on the panel.",
+        "Линии крепежа больше нет на панели."
+    ],
+    FastenerNotCreated = [
+        "The fastener line could not be created.",
+        "Не удалось создать линию крепежа."
+    ],
     CmdApplyDrilling = ["Apply drilling", "Сверлить"],
     CmdRemoveDrilling = ["Remove drilling", "Удалить сверловку"],
     // ── Fastener joints (K13) ───────────────────────────────────────────────
@@ -2104,10 +2139,10 @@ messages! {
     CmdPlace = ["Place", "Разместить"],
     CmdPlaceAtWorldZero = ["Place at world zero", "На начало мира"],
     CmdPlaceSelection = ["Place selection", "Разместить выделение"],
-    CmdSetPivot = ["Set pivot", "Задать пивот"],
+    CmdSetPivot = ["Set pivot", "Задать точку вращения"],
     CmdSetDecor = ["Place the material's picture", "Задать раскладку декора"],
     CmdSetMaterial = ["Assign material", "Назначить материал"],
-    CmdCenterPivot = ["Center pivot", "Центрировать пивот"],
+    CmdCenterPivot = ["Center pivot", "Центрировать точку вращения"],
     CmdRebaseOrigin = ["Rebase origin", "Переякорить начало"],
     CmdSetProperty = ["Set property", "Задать свойство"],
     CmdSetProperties = ["Set properties", "Задать свойства"],
@@ -2170,5 +2205,20 @@ impl Message {
     /// "1 point / 2 points / 5 points", a counted message the tests exercise.
     pub const fn test_points(n: usize) -> crate::Counted {
         Self::counted(n, Self::TestPointOne, Self::TestPointFew, Self::TestPointMany)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_russian_table_names_the_pivot_point_and_never_the_old_word() {
+        for message in Message::ALL {
+            let russian = message.text(Lang::Ru);
+            assert!(!russian.to_lowercase().contains("пивот"), "{message:?}: {russian}");
+        }
+        assert_eq!(Message::Pivot.text(Lang::Ru), "Точка вращения");
+        assert_eq!(Message::Pivot.text(Lang::En), "Pivot");
     }
 }

@@ -60,6 +60,11 @@ already says what happened; history before this file is `git log --oneline`.
 
 - The catalogue card attaches a record's model: choose a scene file, and it is copied into the
   package's parts folder, hashed, and linked to the record in one revision (O41, ADR 0149).
+- The catalogue imports a downloaded hardware set folder as one package: its XML nomenclature base
+  becomes records filed under the group paths, each Basis `.fr3d`/`.f3d` document is converted into
+  our own part scene file and linked by its article, its thumbnail becomes the record's picture, and
+  supplier prices land as quotes in one overlay (O42).
+
 
 - A part's surface is assembled from a base material and an optional finish chosen as two library
   records — a veneer and a lacquer — that compose into one surface; a finish named without a base is
@@ -94,7 +99,27 @@ already says what happened; history before this file is `git log --oneline`.
   plug it wears, so a shop reading the package is told how many connectors hold two boards together
   instead of only what a single panel is drilled with (K13, ADR 0150).
 
+- A panel's material is chosen in a browser window over the scene: the catalogue's sheet families on
+  the left, a search field and the rows the directory holds in the middle, and a preview on the
+  right; the panel's material row is a button naming its current record, and the pick is one undo
+  entry (U141, ADR 0297).
+
+- A panel's fastener section is one short row per line — the end it runs along, a button carrying the
+  record's name and the delete button — and the `+` in its header opens the same parameter card the
+  name opens; confirming writes one undo entry and Escape cancels without a write (U147).
+
 ### Changed
+
+- A panel's ends are labelled by their number, with the product word in the hover — a post's edge 1
+  is the rear and edge 2 the top — in the trim rows, the band picker, the corner rows and the
+  machining end picker (U140).
+
+- A saved scene's schema moves to 49, so a `.z3l` file written by an earlier build stops opening:
+  a panel now stores its type and an identity placement instead of carrying the quarter turn in the
+  quaternion (U139, ADR 0296).
+
+- A fresh shelf, post or wall is born with placement 0/0/0 and the inspector reads zero; the panel's
+  type stands it in the product, and a typed turn writes the placement directly (U139, ADR 0296).
 
 - A saved scene's schema moves to 48, so a `.z3l` file written by an earlier build stops opening: a
   node's render material is now written as its base and optional finish (O18, ADR 0096).
@@ -521,6 +546,41 @@ already says what happened; history before this file is `git log --oneline`.
   record's numbers stay (O2, ADR 0259).
 
 ### Fixed
+
+- An armed boolean now says in the status bar what it waits for and why its last pick was refused,
+  the same one-sentence-per-step shape the draft tools have (U160).
+
+- Every number field is a calculator: an expression such as `1000/2-18` or `(12+8)*2` is evaluated
+  on Enter and shown as its number, and a division by zero, an overflow or a broken expression is
+  refused with a readable sentence in both languages (U138).
+
+- A K3-Mebelshchik fixing unit arrives as the joint and the drilling it states, never as its tiny
+  symbol bodies: the boards it crosses keep their holes, the joint is written with them, and a
+  prototype whose surface has no area is counted and named instead of becoming an empty object (K31).
+
+- A K3-Mebelshchik fixing segment that states drilling parameters now arrives as a drilling line with
+  its two bores, instead of a guide path, so the boards it crosses derive their holes; a segment that
+  states no parameters stays a guide (K30).
+
+- An imported board named «Стойка» is an upright and one named «Полка» is a shelf, whichever order
+  the shop stored its element list in, so a shelf no longer wears a side panel's name and a side
+  panel a shelf's (K23).
+
+- Selecting and dragging one part of an imported kitchen holds the frame budget: a click answers in
+  9 ms, and a drag frame costs 2.7 ms because the preview copies the scene once instead of twice per
+  pointer move (K22, K19).
+
+- An imported K3-Mebelshchik board wears the edge band its file draws, 0.4–1 mm thick and as wide as
+  the strip, instead of a catalogue record's 2 mm guess: a matching catalogue record names the
+  material, and a band no record carries keeps the file's numbers as a temporary record named on the
+  card (K21).
+
+- A K3-Mebelshchik project whose geometry lives in a separate file is refused with a sentence saying
+  it carries no geometry, instead of a byte offset that names no fault a person can act on (K17).
+
+- Importing a K3-Mebelshchik project no longer names a part after an element size its file does not pair
+  with the part: a ragged size column claims no size at all, a board keeps the name its product's
+  element block gives it, and the log says how many placed parts still carry the shell's own name (K29).
 
 - A new record's card draws the rows its kind accepts the moment another kind is chosen, instead of
   a row of em dashes nothing can be typed into, and the card's labels are the registry's in both

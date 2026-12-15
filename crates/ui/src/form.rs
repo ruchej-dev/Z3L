@@ -26,6 +26,16 @@ pub(crate) const LABEL_WIDTH: f32 = 96.0;
 /// The label is left aligned and vertically centred, and the control after it starts at the same x
 /// on every row.
 pub(crate) fn labeled<R>(ui: &mut Ui, label: impl Into<egui::WidgetText>, add: impl FnOnce(&mut Ui) -> R) -> R {
+    labeled_hover(ui, label, None, add)
+}
+
+/// Draws one row whose label carries a hover word, such as a panel end's product name (U140).
+pub(crate) fn labeled_hover<R>(
+    ui: &mut Ui,
+    label: impl Into<egui::WidgetText>,
+    hover: Option<String>,
+    add: impl FnOnce(&mut Ui) -> R,
+) -> R {
     ui.horizontal(|ui| {
         // The label takes the whole column even though its word is shorter: a reserved box is what
         // puts every control on one x, and the box is what the next row measures from.
@@ -34,7 +44,10 @@ pub(crate) fn labeled<R>(ui: &mut Ui, label: impl Into<egui::WidgetText>, add: i
         // owner saw (U136, U145). The word itself stands on the column's left edge.
         let used = ui
             .allocate_ui_with_layout(vec2(LABEL_WIDTH, FIELD_HEIGHT), Layout::left_to_right(Align::Center), |ui| {
-                ui.add(Label::new(label).wrap_mode(TextWrapMode::Truncate).halign(Align::LEFT));
+                let response = ui.add(Label::new(label).wrap_mode(TextWrapMode::Truncate).halign(Align::LEFT));
+                if let Some(hover) = hover {
+                    response.on_hover_text(hover);
+                }
             })
             .response
             .rect

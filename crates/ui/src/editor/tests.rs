@@ -3191,6 +3191,42 @@ fn the_three_point_cell_cuts_a_standard_board_and_one_undo_takes_it_back() {
 }
 
 #[test]
+fn a_board_drawn_by_points_stores_its_type_and_is_born_at_zero() {
+    // U139: each standard type drawn through the by-points path stores the type and an identity
+    // placement, so a post or a wall reads 0/0/0 and its stance stands the board in the product.
+    let cases = [
+        (model::PanelType::Shelf, world(0, 0, 0), world(600, 0, 0), world(0, 400, 0), ClassCode::HORIZONTAL_PANEL),
+        (model::PanelType::Post, world(0, 0, 0), world(0, 0, 600), world(0, 400, 0), ClassCode::VERTICAL_PANEL),
+        (model::PanelType::Wall, world(0, 0, 0), world(0, 0, 600), world(600, 0, 0), ClassCode::BACK_PANEL),
+    ];
+    for (kind, first, second, third, class) in cases {
+        let (mut session, mut editor, _product) = points_session();
+        editor.start_points(crate::PanelPoints::Three);
+        for point in [first, second, third] {
+            editor.points_push(point).expect("a point of the board");
+        }
+        let board = editor.commit_points(&mut session, crate::Lang::En).expect("the board commits");
+        let panel = session.project().panel(board).expect("a panel");
+        assert_eq!(panel.kind(), kind, "{}: the type is stored", kind.word());
+        assert_eq!(panel.placement(), Placement::IDENTITY, "{}: identity placement", kind.word());
+        let angles = panel.placement().rotation_euler();
+        assert_eq!(
+            (angles.x, angles.y, angles.z),
+            (Degrees::ZERO, Degrees::ZERO, Degrees::ZERO),
+            "{}: the inspector reads 0/0/0",
+            kind.word()
+        );
+        assert_eq!(session.project().class(board), Some(class), "{}: the plane's role stays", kind.word());
+        let frame = session.project().world_placement(board).expect("a world frame");
+        assert!(
+            frame.same_transform(Placement::new(DVec3::ZERO, kind.rotation()).expect("the stance")),
+            "{}: the world frame is the type's stance",
+            kind.word()
+        );
+    }
+}
+
+#[test]
 fn the_ring_cell_takes_n_points_and_only_its_finish_commits() {
     // U126: the first three points fix the plane, every later point is projected onto it, and a
     // count above four reaches the document through the finish alone.

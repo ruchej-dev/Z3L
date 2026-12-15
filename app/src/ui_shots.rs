@@ -1020,6 +1020,159 @@ fn the_product_card_is_painted_offscreen() {
     }
 }
 
+/// Draws the catalogue material picker in both theme variants: its families, search, rows and
+/// preview over the scene.
+///
+/// The picture answers what the rectangles cannot: the two floating surfaces share one opaque fill
+/// and one hairline in both variants, a long record name is truncated inside its column instead of
+/// widening the browser, and the three columns read as one list and one preview (U141).
+#[test]
+#[ignore = "needs a GPU adapter; writes target/ui-shots/material-picker-{dark,light}.png"]
+fn the_material_picker_is_painted_offscreen_in_both_themes() {
+    let render_state = match render_state() {
+        Ok(render_state) => render_state,
+        Err(reason) => {
+            println!("{reason}");
+            return;
+        }
+    };
+    let directory = testkit::ui_shots_dir().expect("the shots directory is created");
+    let catalogue = catalog::default_catalogue().expect("the starter catalogue");
+    for variant in VARIANTS {
+        let ctx = egui::Context::default();
+        let workspace = testkit::scratch_dir("ui-shots").join("material-picker-workspace.json");
+        let session = engine::Session::with_directory(testkit::sample_project(), catalogue.clone());
+        let mut settings = Settings::default();
+        settings.appearance.theme = variant;
+        let mut app = App::test_app(&ctx, Some(render_state.clone()), workspace, settings, session)
+            .expect("the application builds");
+        ctx.all_styles_mut(|style| style.animation_time = 0.0);
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, WINDOW);
+        let _ = settle(&mut app, &ctx, &render_state, screen);
+        let panel = model::Id::new(2).expect("the sample panel");
+        let document = app.tabs.active_mut();
+        document.editor.select_nodes(vec![panel]);
+        document
+            .editor
+            .open_material_picker(panel, document.session.project().panel(panel).and_then(model::Panel::material));
+        let jobs = settle(&mut app, &ctx, &render_state, screen);
+        assert!(app.tabs.active().material_picker_is_open(), "the picker is up");
+        let pixels_per_point = ctx.pixels_per_point();
+        let size = [
+            (WINDOW.x * pixels_per_point).round().max(1.0) as u32,
+            (WINDOW.y * pixels_per_point).round().max(1.0) as u32,
+        ];
+        let rgba = paint(&render_state, &jobs, size, pixels_per_point).expect("the picker paints");
+        let name = match variant {
+            ThemeChoice::Light => "material-picker-light.png",
+            ThemeChoice::Dark | ThemeChoice::System => "material-picker-dark.png",
+        };
+        let path = directory.join(name);
+        testkit::write_png(&path, size[0], size[1], &rgba).expect("the picture is written");
+        app.tabs.active_mut().release_target();
+        let picture = Picture { width: size[0], height: size[1], rgba };
+        assert!(!picture.is_flat(), "{} draws less than one colour", path.display());
+        println!("the material picker is in {}", path.display());
+    }
+}
+
+/// Draws the fastener section and its parameter card in both theme variants.
+///
+/// The picture answers what rectangles cannot: the main card is one short row per line and the
+/// numbers sit in an opaque card over the scene; the light variant keeps the panel's dim captions
+/// readable beside the combos and fields (U147).
+#[test]
+#[ignore = "needs a GPU adapter; writes target/ui-shots/fastener-card-{dark,light}.png"]
+fn the_fastener_card_is_painted_offscreen_in_both_themes() {
+    let render_state = match render_state() {
+        Ok(render_state) => render_state,
+        Err(reason) => {
+            println!("{reason}");
+            return;
+        }
+    };
+    let directory = testkit::ui_shots_dir().expect("the shots directory is created");
+    let catalogue = catalog::default_catalogue().expect("the starter catalogue");
+    for variant in VARIANTS {
+        let ctx = egui::Context::default();
+        let workspace = testkit::scratch_dir("ui-shots").join("fastener-card-workspace.json");
+        let mut session = engine::Session::with_directory(testkit::sample_project(), catalogue.clone());
+        let panel = model::Id::new(2).expect("the shelf");
+        let fastener = model::ItemId::new(1, 302).expect("the dowel");
+        let anchor =
+            model::MachiningAnchor::edge(model::EdgeRef::Rect { edge: model::EdgeId::new(1).expect("edge 1") });
+        let span = model::FastenSpan::Bounded {
+            from: model::FastenEnd::Start,
+            inset: testkit::millimetres(37),
+            length: testkit::millimetres(200),
+        };
+        let request = engine::PanelMachiningAdd {
+            panel,
+            anchor,
+            params: model::MachiningParams::Fasten(model::Fastening::new(fastener, span)),
+        };
+        session
+            .dispatch(engine::panel_cmds::MACHINING_ADD_ID, &serde_json::to_value(request).expect("params"))
+            .expect("seed the fastener line");
+        let mut settings = Settings::default();
+        settings.appearance.theme = variant;
+        let mut app = App::test_app(&ctx, Some(render_state.clone()), workspace, settings, session)
+            .expect("the application builds");
+        ctx.all_styles_mut(|style| style.animation_time = 0.0);
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, WINDOW);
+        let _ = settle(&mut app, &ctx, &render_state, screen);
+        app.tabs.active_mut().editor.select_nodes(vec![panel]);
+        let _ = settle(&mut app, &ctx, &render_state, screen);
+
+        // Open the folded Fasteners section and then the line's card, through the real frame.
+        let find = |app: &mut App, ctx: &egui::Context, text: &str| {
+            let mut output = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
+                app.frame(ui);
+            });
+            output.textures_delta.clear();
+            crate::test_support::drawn_text_rects(&output.shapes)
+                .into_iter()
+                .find(|(_, drawn)| drawn == text)
+                .map(|(rect, _)| rect.center())
+                .unwrap_or_else(|| panic!("the frame drew no `{text}`"))
+        };
+        let header = find(&mut app, &ctx, text::Message::SectionFasteners.text(text::Lang::En));
+        let click = |app: &mut App, ctx: &egui::Context, render_state: &egui_wgpu::RenderState, at: egui::Pos2| {
+            let button = |pressed| egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            let _ = run_frame(app, ctx, render_state, screen, vec![egui::Event::PointerMoved(at)]);
+            let _ = run_frame(app, ctx, render_state, screen, vec![button(true)]);
+            let _ = run_frame(app, ctx, render_state, screen, vec![button(false)]);
+        };
+        click(&mut app, &ctx, &render_state, header);
+        let _ = settle(&mut app, &ctx, &render_state, screen);
+        let name = find(&mut app, &ctx, "Dowel 8 x 30");
+        click(&mut app, &ctx, &render_state, name);
+        let jobs = settle(&mut app, &ctx, &render_state, screen);
+        assert!(app.tabs.active().operation_card_is_open(), "the fastener card is up");
+        let pixels_per_point = ctx.pixels_per_point();
+        let size = [
+            (WINDOW.x * pixels_per_point).round().max(1.0) as u32,
+            (WINDOW.y * pixels_per_point).round().max(1.0) as u32,
+        ];
+        let rgba = paint(&render_state, &jobs, size, pixels_per_point).expect("the card paints");
+        let name = match variant {
+            ThemeChoice::Light => "fastener-card-light.png",
+            ThemeChoice::Dark | ThemeChoice::System => "fastener-card-dark.png",
+        };
+        let path = directory.join(name);
+        testkit::write_png(&path, size[0], size[1], &rgba).expect("the picture is written");
+        app.tabs.active_mut().release_target();
+        let picture = Picture { width: size[0], height: size[1], rgba };
+        assert!(!picture.is_flat(), "{} draws less than one colour", path.display());
+        println!("the fastener card is in {}", path.display());
+    }
+}
+
 /// Draws a cone's base round and its pull card into one picture.
 ///
 /// The cone cell draws the base circle and hands the pointer to the pull, whose card carries the

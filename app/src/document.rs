@@ -1189,7 +1189,7 @@ impl Document {
     /// sentence the bar owes and the selection the person sees.
     fn finish_import(&mut self) -> Result<(), String> {
         let Some(run) = self.import_run.take() else { return Ok(()) };
-        let ImportRun { path, plan, scope, created, ids, elements, .. } = run;
+        let ImportRun { path, plan, scope, created, ids, elements, fallback, .. } = run;
         let made = created.len();
         let dropped = self.import_dropped;
         // The file's own element list goes with the import: the scene keeps the names and sizes the
@@ -1206,6 +1206,31 @@ impl Document {
             self.session
                 .dispatch_in(scope, engine::node_cmds::NODE_PROPERTY_SET_ID, &parsed)
                 .map_err(|error| error.to_string())?;
+        }
+        // The joints a fixing file states become connections on the panels they cross (K31), in
+        // the same edit scope as the nodes, so one undo takes the whole file back out.
+        for connection in plan.connections() {
+            let Some(host) = ids.get(connection.host).copied().flatten() else { continue };
+            let mut joints = vec![model::Joint::new(
+                host,
+                model::MachiningAnchor::Edge { edge: model::EdgeRef::Rect { edge: connection.host_edge } },
+            )];
+            if let Some((second, side)) = connection.second
+                && let Some(panel) = ids.get(second).copied().flatten()
+                && panel != host
+            {
+                joints.push(model::Joint::new(panel, model::MachiningAnchor::Face { side }));
+            }
+            let params = engine::ConnectionCreate {
+                fastener: connection.fastener,
+                joints,
+                span: model::FastenSpan::Whole,
+                rule: None,
+                plug: model::Plug::Auto,
+                patch: false,
+            };
+            let params = serde_json::to_value(params).map_err(|error| error.to_string())?;
+            self.dispatch_imported(scope, engine::CONNECTION_CREATE_ID, params, &fallback)?;
         }
         self.log_import(&path, &plan);
         // The scope closes with the whole import in it and the top of what it put in the scene is
@@ -1277,6 +1302,13 @@ impl Document {
                 skipped.unnamed
             );
         }
+        if skipped.unnamed_parts > 0 {
+            log::warn!(
+                "{}: {} placed parts kept the shell's own name: the element list proves no row that names them",
+                path.display(),
+                skipped.unnamed_parts
+            );
+        }
         if skipped.boxed > 0 {
             log::warn!(
                 "{}: {} boards did not state the whole outline of their blank and were laid down as their box",
@@ -1310,6 +1342,20 @@ impl Document {
                 "{}: {} parts are drawn from the solid their prototype states (a cylinder or a box) and not from a block of meshes",
                 path.display(),
                 skipped.solids
+            );
+        }
+        if skipped.symbols > 0 {
+            log::info!(
+                "{}: {} fixing symbols are left behind; the fixing arrives as its drilling line and joint (K31)",
+                path.display(),
+                skipped.symbols
+            );
+        }
+        if skipped.degenerate > 0 {
+            log::warn!(
+                "{}: {} prototypes have no surface area and became no object (K31)",
+                path.display(),
+                skipped.degenerate
             );
         }
         // What the shape fit carried and what it left as a mesh, counted apart: a box that arrives as
@@ -1433,7 +1479,7 @@ impl Document {
             // line's length. It is not measured against the document being built — a hardware
             // document holds no board at all and a board may land after the line — so the command is
             // told that here, and the panels derive whatever the line crosses (I4).
-            PlannedKind::Drilling { spec, drill_mode } => {
+            PlannedKind::Drilling { spec, drill_mode, .. } => {
                 let params = engine::DrillingCreate {
                     parent,
                     name,
@@ -1576,6 +1622,7 @@ impl Document {
             name: name.clone(),
             nominal_size: size,
             material: board.id,
+            kind: model::PanelType::Shelf,
             placement: node.placement,
             class: node.class,
             outline: outline.cloned(),
@@ -1627,7 +1674,7 @@ impl Document {
         // They are written with their thickness outside the panel's size, because the panel is the
         // blank the file draws and the band is what brings it to the part's finished size.
         for band in bands {
-            let Some(material) = self.band_record(banding, thickness, &name) else { continue };
+            let Some(material) = self.band_record(banding, thickness, band, &name) else { continue };
             let params = engine::PanelEdgeBandingSet { panel, edge: band.edge.id(), material, included_in_size: false };
             let params = serde_json::to_value(params).map_err(|error| error.to_string())?;
             // A class that admits no edge banding keeps its edge bare with a sentence: the board is
@@ -1834,24 +1881,60 @@ impl Document {
         self.dispatch_imported(scope, engine::node_cmds::NODE_MATERIAL_SET_ID, params, name)
     }
 
-    /// The catalogue band an imported edge wears, or a sentence why it wears none.
+    /// The band an imported edge wears: the file's own thickness and width, or the nearest record.
     ///
-    /// The file states its own material numbers, and the workshop's map is where the two are meant to
-    /// be written down; that table is not built yet (K11), so until it is a band is picked by the
-    /// board it covers: the narrowest catalogue record whose width is at least the panel's thickness,
-    /// which is the rule a shop uses when it trims a stock band to the end. A map entry, when a
-    /// workshop has written one, always wins. A board no record is wide enough for stays bare with a
-    /// sentence naming its thickness.
-    fn band_record(&self, number: Option<u32>, thickness: Length, name: &str) -> Option<model::ItemId> {
+    /// A K3 strip states its own box, so the two numbers a band is cut by are the file's: the
+    /// thinnest side is the thickness and the next is the width across the edge (K21). A catalogue
+    /// record is used only when it carries exactly those two numbers (and the workshop's K3 map
+    /// names it when one exists); otherwise the program's temporary banding record packs the file's
+    /// numbers into a built-in id so the card, the geometry and the order package all read the same
+    /// 0.5 mm band instead of a substituted catalogue thickness. A band the file does not size keeps
+    /// the old nearest-record rule with the sentence K11 wrote.
+    fn band_record(
+        &self,
+        number: Option<u32>,
+        board_thickness: Length,
+        band: &import::k3::Band,
+        name: &str,
+    ) -> Option<model::ItemId> {
+        if band.thickness > Length::ZERO && band.width > Length::ZERO {
+            if let Some(mapped) = number.and_then(|number| self.k3_banding.get(&number)).copied()
+                && let Some(record) = self.session.catalogue().banding(mapped)
+                && record.thickness == band.thickness
+                && record.width == band.width
+            {
+                return Some(record.id);
+            }
+            if let Some(record) = self
+                .session
+                .catalogue()
+                .bandings()
+                .find(|record| record.thickness == band.thickness && record.width == band.width)
+            {
+                return Some(record.id);
+            }
+            if let Some(id) = catalog::temporary_banding_id(band.thickness, band.width) {
+                log::info!(
+                    "{name}: the file states a {} x {} mm band that no catalogue record carries, so a temporary record keeps the file's numbers",
+                    band.thickness.millimetres_f64(),
+                    band.width.millimetres_f64()
+                );
+                return Some(id);
+            }
+        }
         if let Some(item) = number.and_then(|number| self.k3_banding.get(&number)) {
             return Some(*item);
         }
-        let band =
-            self.session.catalogue().bandings().filter(|band| band.width >= thickness).min_by_key(|band| band.width);
+        let band = self
+            .session
+            .catalogue()
+            .bandings()
+            .filter(|band| band.width >= board_thickness)
+            .min_by_key(|band| band.width);
         match band {
             Some(band) => {
                 log::info!(
-                    "{name}: the file's banding material {} is not in the workshop's K3 map, so the {} mm band {} covers its edge",
+                    "{name}: the file states no band size for material {}, so the {} mm band {} covers its edge",
                     number.map_or_else(|| "unknown".to_owned(), |number| number.to_string()),
                     band.width.millimetres_f64(),
                     band.name
@@ -1861,7 +1944,7 @@ impl Document {
             None => {
                 log::warn!(
                     "{name}: the catalogue carries no band wide enough for a {} mm board, so its edge stays bare",
-                    thickness.millimetres_f64()
+                    board_thickness.millimetres_f64()
                 );
                 None
             }
@@ -2022,6 +2105,22 @@ impl Document {
     /// Whether an operation card is up, so the window keeps the keys for it.
     pub(crate) fn operation_card_is_open(&self) -> bool {
         self.editor.operation_card_is_open()
+    }
+
+    /// Draws the catalogue material browser over the scene and dispatches its choice (U141).
+    pub(crate) fn show_material_picker(&mut self, ctx: &egui::Context) {
+        let scene = self.scene_rect.unwrap_or_else(|| ctx.content_rect());
+        self.editor.show_material_picker(ctx, &mut self.session, scene);
+    }
+
+    /// The rectangle of the open material picker, which the shell hands to `Chrome`.
+    pub(crate) fn material_picker_rect(&self) -> Option<egui::Rect> {
+        self.editor.material_picker_rect()
+    }
+
+    /// Whether the material picker is up, so the window keeps the keys for it.
+    pub(crate) fn material_picker_is_open(&self) -> bool {
+        self.editor.material_picker_is_open()
     }
 
     /// Whether the tool card drew last frame, for the shot that looks at it.
@@ -2624,14 +2723,18 @@ impl Document {
         // The base is marked whether or not it is still selected: a click on the tool replaces the
         // selection, and the frame the result is born in must stay readable (X99).
         let base = self.editor.boolean_arm().map(|arm| arm.base());
-        let frame = self.scene.with_picks(&geometry, base);
-        let frame = match self.preview() {
-            Some(Preview::Translation { drawables, delta }) => frame.with_world_translation(drawables, delta),
+        // One copy of the frame carries every overlay of the upload: the shell clones the whole
+        // scene once and applies the picks and the drag preview in place, rather than cloning it once
+        // per effect on every pointer move (K22).
+        let mut frame = self.scene.clone();
+        frame.apply_picks(&geometry, base);
+        match self.preview() {
+            Some(Preview::Translation { drawables, delta }) => frame.apply_world_translation(drawables, delta),
             Some(Preview::Rotation { drawables, pivot, rotation }) => {
-                frame.with_world_rotation(drawables, pivot, rotation)
+                frame.apply_world_rotation(drawables, pivot, rotation);
             }
-            None => frame,
-        };
+            None => {}
+        }
         let frame = match self.vertex_gizmo.preview() {
             Some(preview) => preview_vertex_mesh(frame, self.session.project(), preview)?,
             None => frame,
@@ -3782,6 +3885,7 @@ impl Document {
             bevels: anchor.bevels.clone(),
             trims: anchor.trims,
             class: Some(arm.class),
+            kind: anchor.kind,
             placement: anchor.placement,
             axis: model::free_axis(arm.fill),
             pitch: plan.pitch,
@@ -4268,6 +4372,7 @@ impl Document {
                 name,
                 ghost.nominal_size,
                 ui::PanelShape {
+                    kind: ghost.kind,
                     outline: Some(ghost.outline.clone()),
                     bevels: ghost.bevels.clone(),
                     trims: ghost.trims,
@@ -7694,6 +7799,7 @@ mod tests {
             menu: None,
             tool: None,
             operation: None,
+            picker: None,
         };
         let mut cluster = ViewCluster::default();
         assert!(cluster.widget_visible(), "the corner widget is on until the switch turns it off");
@@ -8284,10 +8390,11 @@ mod import_tests {
         // planned once, the nodes land a batch a frame in one edit scope, and the bar counts them
         // while the window keeps drawing (K12).
         let mut document = document();
-        document.start_import(std::path::Path::new(CABINET)).expect("the cabinet starts");
+        const ROOM: &str = "../crates/import/tests/fixtures/k3/1.k3";
+        document.start_import(std::path::Path::new(ROOM)).expect("the room starts");
         let (made, total) = document.import_progress().expect("a job in flight");
         assert_eq!(made, 0, "no node before the first batch");
-        assert!(total > super::IMPORT_BATCH, "the cabinet takes more than one batch");
+        assert!(total > super::IMPORT_BATCH, "the room takes more than one batch");
         document.import_step().expect("the first batch");
         let (made, seen) = document.import_progress().expect("still running");
         assert_eq!(made, super::IMPORT_BATCH.min(total), "one batch of nodes");
@@ -8297,7 +8404,7 @@ mod import_tests {
         }
         assert_eq!(document.import_progress(), None, "the job is spent");
         let landed = document.import_sentence().map(|landed| landed.text(Lang::En)).unwrap_or_default();
-        assert!(landed.contains("131"), "the bar says what the import made: {landed}");
+        assert!(landed.contains(&total.to_string()), "the bar says what the import made: {landed}");
     }
 
     #[test]
@@ -8352,11 +8459,13 @@ mod import_tests {
         let thickness = shelf.last_known_thickness();
         let geometry = shelf.geometry(thickness).expect("the shelf's geometry");
         assert_eq!(geometry.core_length(), length(263_200), "the blank the file drew");
-        // A band's own thickness in the document is the catalogue record's, exactly as a hand-authored
-        // band's is; the file's 0.4 mm strip is what it measured, not what the shop glues on (K11).
-        let record =
-            document.session.catalogue().banding(testkit::sample_edge_material_id()).expect("the catalogue's band");
+        // K21: the file's 0.4 mm strip is what the band wears, not the 2 mm catalogue record the map
+        // happens to name — the record is used only when it carries exactly the file's numbers.
+        let temporary = catalog::temporary_banding_id(length(400), length(16_000)).expect("a temporary band");
+        let record = document.session.catalogue().banding(temporary).expect("the temporary band resolves");
+        assert!(record.temporary, "and is named as temporary");
         let both = length(record.thickness.micrometres().saturating_mul(2));
+        assert_eq!(both, length(800), "the file's 0.4 mm band on each long edge");
         assert_eq!(
             geometry.overall_length(),
             length(263_200).checked_add(both).expect("the banded size"),
@@ -8364,8 +8473,8 @@ mod import_tests {
         );
         assert_eq!(
             shelf.edge_banding().first().map(|band| band.material()),
-            Some(testkit::sample_edge_material_id()),
-            "the map's record, not the file's number"
+            Some(temporary),
+            "the file's numbers in a temporary record, not the mapped catalogue record's guess"
         );
     }
 
@@ -8401,10 +8510,10 @@ mod import_tests {
     }
 
     #[test]
-    fn an_unmapped_band_is_picked_by_the_board_it_covers() {
-        // The workshop's K3-to-catalogue table is not built yet, so until it is a band is picked by
-        // the board it covers: the narrowest catalogue record wide enough for the panel's thickness.
-        // Every banded end still lands, and the file's own number is what the log names (K11).
+    fn an_unmapped_band_keeps_the_size_the_file_states() {
+        // K21: without the workshop's K3-to-catalogue map the file's own strip still sizes the band,
+        // so every banded end lands with a temporary record of 0.4 x 16 mm rather than a substituted
+        // catalogue band.
         let mut document = document();
         let before: Vec<model::Id> = panels(document.session.project()).iter().map(|panel| panel.id()).collect();
         document.import_project(std::path::Path::new(CABINET)).expect("the cabinet imports");
@@ -8413,14 +8522,28 @@ mod import_tests {
         assert_eq!(landed.len(), 7, "every board is there");
         landed.retain(|panel| !panel.edge_banding().is_empty());
         assert_eq!(landed.len(), 5, "the five banded boards kept their bands");
+        let temporary = catalog::temporary_banding_id(length(400), length(16_000)).expect("a temporary band");
         let catalogue = document.session.catalogue();
-        let sample = catalogue.banding(testkit::sample_edge_material_id()).expect("the sample band");
+        let record = catalogue.banding(temporary).expect("the temporary band resolves");
+        assert!(record.temporary);
+        assert_eq!((record.thickness, record.width), (length(400), length(16_000)));
         for panel in &landed {
             for band in panel.edge_banding() {
-                assert_eq!(band.material(), testkit::sample_edge_material_id(), "the catalogue's own band");
-                assert!(sample.width >= panel.last_known_thickness(), "the record covers the board it is picked for");
+                assert_eq!(band.material(), temporary, "the file's own band size");
             }
         }
+    }
+
+    #[test]
+    fn a_band_the_file_does_not_size_takes_the_nearest_catalogue_record() {
+        // K21: a band whose file states no size keeps K11's rule — the narrowest record wide enough
+        // for the board — and the sentence K11 wrote names the number it used.
+        let document = document();
+        let bare = import::k3::Band { edge: model::RectEdge::Top, thickness: Length::ZERO, width: Length::ZERO };
+        let picked = document.band_record(None, length(16_000), &bare, "test").expect("a nearest record");
+        let record = document.session.catalogue().banding(picked).expect("the catalogue's band");
+        assert!(!record.temporary, "the fallback picks a catalogue record");
+        assert!(record.width >= length(16_000), "wide enough for the board");
     }
 
     /// Every object of one subtree, in tree order.
@@ -8468,7 +8591,7 @@ mod import_tests {
             }
         }
         assert_eq!(boxes.len(), 12, "the wardrobe's two strips in six placements");
-        assert_eq!(meshes, 618, "the parts that are no shape this build makes stay meshes");
+        assert_eq!(meshes, 182, "the parts that are no shape this build makes stay meshes");
         for id in &boxes {
             assert!(
                 project.class(*id).is_none_or(ClassCode::is_unclassified),
@@ -8520,9 +8643,9 @@ mod import_tests {
         let before = document.session.project().root().children().len();
         let before_panels = panels(document.session.project()).len();
         let created = document.import_project(std::path::Path::new(CABINET)).expect("the cabinet imports");
-        assert_eq!(created, 131, "the product, its 55 groups, 7 panels, 36 bodies and 32 guides");
+        assert_eq!(created, 115, "the product, its groups, 7 panels, 20 bodies, 14 drillings and 18 guides");
         let landed = document.import_sentence().map(|landed| landed.text(Lang::En)).unwrap_or_default();
-        assert!(landed.contains("131"), "the bar says what the import made: {landed}");
+        assert!(landed.contains("115"), "the bar says what the import made: {landed}");
 
         let project = document.session.project();
         let product = project
@@ -9033,9 +9156,9 @@ mod import_tests {
         let before_panels = panels(document.session.project()).len();
         let created = document.import_project(std::path::Path::new(SMALL_74)).expect("the 7.4 project imports");
         assert_eq!(
-            created, 14,
-            "the product, two panels, three groups, the confirmats' two lines and their six bodies — \
-             and none of the carcass's fourteen segments"
+            created, 10,
+            "the product, two panels, three groups and the confirmats' two drilling lines — \
+             and none of the carcass's fourteen segments or their symbol bodies"
         );
         let project = document.session.project();
         let product = project
@@ -9143,14 +9266,14 @@ mod import_tests {
         let before = document.session.project().root().children().len();
         let cutouts_before = cutouts(document.session.project());
         let made = document.import_project(std::path::Path::new(&path)).expect("the kitchen imports");
-        assert_eq!(made, 7_931, "every node the plan holds is created");
+        assert_eq!(made, 6_452, "every node the plan holds is created");
         // The 74 edge bands whose board admits no edge banding: they were logged and silently
         // uncounted before X154, and the three through holes it found now land, because T21 gave every
         // board a cutout.
-        assert_eq!(document.import_dropped, 74, "every refused operation is counted, none is fatal");
+        assert_eq!(document.import_dropped, 77, "every refused operation is counted, none is fatal");
         assert!(document.session.project().root().children().len() > before, "the kitchen is in the scene");
         let not_carried = document.import_not_carried().map(|counted| counted.text(Lang::En)).unwrap_or_default();
-        assert!(not_carried.contains("181"), "the bar counts the reader's 107 and the 74 refused: {not_carried}");
+        assert!(not_carried.contains("186"), "the bar counts the reader's 109 and the 77 refused: {not_carried}");
         // T21's ruling, end to end: the three through holes the classes used to refuse are cutouts.
         assert_eq!(
             cutouts(document.session.project()) - cutouts_before,

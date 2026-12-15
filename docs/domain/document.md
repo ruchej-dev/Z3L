@@ -101,7 +101,9 @@ starts with a zero offset, so it turns about its base corner; any container is b
 origin; a group puts the centre of its children's union into the translation while its pivot offset
 stays zero. The root always has a zero pivot offset and cannot be edited. `node.pivot.set` and
 `node.pivot.center` are the only ways to author the offset, and the inspector exposes X/Y/Z and
-Center. `node.origin.rebase` re-anchors a node with an authored pivot and keeps both the world
+Center. The interface calls this point the **turning point** («Точка вращения») rather than the
+internal word pivot (U142): it is the point a container, object, camera or light turns and moves
+about, separate from its origin, and a panel has none of its own. `node.origin.rebase` re-anchors a node with an authored pivot and keeps both the world
 vertices and `pivot_world`; `node.placement.world_zero` clears only the translation. Each drag
 previews the frame and one `node.placement.set` is dispatched on release, so the drag is one undo
 entry. Move and Rotate are one active gizmo at a time. The root container defines the world frame and

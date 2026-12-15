@@ -1190,24 +1190,30 @@ impl SceneFrame {
     /// (X99).
     pub fn with_picks(&self, selected: &[Id], base: Option<Id>) -> Self {
         let mut frame = self.clone();
+        frame.apply_picks(selected, base);
+        frame
+    }
+
+    /// Applies the picks to this frame in place, for the shell that already holds a working copy.
+    pub fn apply_picks(&mut self, selected: &[Id], base: Option<Id>) {
         if selected.is_empty() && base.is_none() {
-            return frame;
+            return;
         }
-        for drawable in &mut frame.drawables {
+        let boolean_base = self.boolean_base;
+        for drawable in &mut self.drawables {
             if Some(drawable.id) == base {
-                tint(&mut drawable.color, frame.boolean_base, SELECTION_MIX);
+                tint(&mut drawable.color, boolean_base, SELECTION_MIX);
             } else if selected.contains(&drawable.id) {
                 tint(&mut drawable.color, SELECTION_TINT, SELECTION_MIX);
             }
         }
-        for polyline in &mut frame.polylines {
+        for polyline in &mut self.polylines {
             if Some(polyline.id) == base {
-                polyline.color = Some(frame.boolean_base);
+                polyline.color = Some(boolean_base);
             } else if selected.contains(&polyline.id) {
                 polyline.color = Some(SELECTION_LINE_COLOR);
             }
         }
-        frame
     }
 
     /// A copy of the frame with the given drawables and line chains shifted by a world-space
@@ -1218,26 +1224,32 @@ impl SceneFrame {
     /// leaves the frame unchanged.
     pub fn with_world_translation(&self, ids: &[Id], delta: DVec3) -> Self {
         let mut frame = self.clone();
+        frame.apply_world_translation(ids, delta);
+        frame
+    }
+
+    /// Applies a drag translation to this frame in place, so the shell copies the frame once per
+    /// preview frame instead of once per effect (K22).
+    pub fn apply_world_translation(&mut self, ids: &[Id], delta: DVec3) {
         if ids.is_empty() || !delta.is_finite() {
-            return frame;
+            return;
         }
         let translation = DMat4::from_translation(delta);
-        for drawable in &mut frame.drawables {
+        for drawable in &mut self.drawables {
             if ids.contains(&drawable.id) {
                 drawable.world_transform = translation * drawable.world_transform;
             }
         }
-        for polyline in &mut frame.polylines {
+        for polyline in &mut self.polylines {
             if ids.contains(&polyline.id) {
                 polyline.world_transform = translation * polyline.world_transform;
             }
         }
-        for envelope in &mut frame.product_envelopes {
+        for envelope in &mut self.product_envelopes {
             if ids.contains(&envelope.id) {
                 envelope.world_transform = translation * envelope.world_transform;
             }
         }
-        frame
     }
 
     /// A copy of the frame with the given drawables and line chains rotated about a world-space
@@ -1248,26 +1260,31 @@ impl SceneFrame {
     /// finite unit quaternion and the pivot finite; anything else leaves the frame unchanged.
     pub fn with_world_rotation(&self, ids: &[Id], pivot: DVec3, rotation: DQuat) -> Self {
         let mut frame = self.clone();
+        frame.apply_world_rotation(ids, pivot, rotation);
+        frame
+    }
+
+    /// Applies a drag rotation to this frame in place.
+    pub fn apply_world_rotation(&mut self, ids: &[Id], pivot: DVec3, rotation: DQuat) {
         if ids.is_empty() || !pivot.is_finite() || !rotation.is_finite() || (rotation.length() - 1.0).abs() > 1.0e-9 {
-            return frame;
+            return;
         }
         let about_pivot = DMat4::from_translation(pivot) * DMat4::from_quat(rotation) * DMat4::from_translation(-pivot);
-        for drawable in &mut frame.drawables {
+        for drawable in &mut self.drawables {
             if ids.contains(&drawable.id) {
                 drawable.world_transform = about_pivot * drawable.world_transform;
             }
         }
-        for polyline in &mut frame.polylines {
+        for polyline in &mut self.polylines {
             if ids.contains(&polyline.id) {
                 polyline.world_transform = about_pivot * polyline.world_transform;
             }
         }
-        for envelope in &mut frame.product_envelopes {
+        for envelope in &mut self.product_envelopes {
             if ids.contains(&envelope.id) {
                 envelope.world_transform = about_pivot * envelope.world_transform;
             }
         }
-        frame
     }
 
     /// A copy of the frame with one drawable's local mesh replaced.

@@ -232,6 +232,7 @@ mod tests {
         let sentence = read(&bytes).expect_err("no geometry pool").to_string();
         assert!(sentence.contains(title), "the refusal names the file's own title: {sentence}");
         assert!(sentence.contains("mesh records"), "and says what it could not find: {sentence}");
+        assert!(sentence.contains("carries no geometry"), "and says the file carries none: {sentence}");
     }
 
     /// A K3 container of this build's shape, made by hand around a given title and section six.
@@ -664,6 +665,14 @@ mod tests {
         assert_eq!(panels.iter().filter(|node| node.name.is_some()).count(), 88, "the boards it names");
         assert_eq!(plan.skipped().unnamed, 39, "the boards the list leaves unnamed");
         assert_eq!(plan.skipped().solids, 946, "the parts drawn from parameters");
+        // K29: the kitchen's 2 230 names stand beside 626 sizes whose rows carry no binding to a
+        // node, so no placed part is named from them; the 2 382 stay the shell's `Part N` and are
+        // counted rather than wearing a shifted row's name.
+        assert_eq!(plan.skipped().unnamed_parts, 903, "the placed parts with no provable name");
+        assert!(
+            project.elements().iter().all(|element| element.size.is_none()),
+            "a ragged size column claims no size to name or show"
+        );
     }
 
     #[test]

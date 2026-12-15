@@ -192,6 +192,7 @@ impl Project {
         let path = chain(&self.parents, self.root.id(), id)?;
         let mut world = root_world;
         let mut level: Option<&Container> = None;
+        let mut last: Option<&Node> = None;
         for step in path.as_slice().iter().skip(1) {
             let children = level.map_or_else(|| self.root.children(), Container::children);
             let node = children.iter().find(|child| child.id() == *step)?;
@@ -200,7 +201,14 @@ impl Project {
                 .find(|(node_id, _)| node_id == step)
                 .map_or_else(|| node.placement(), |(_, placement)| *placement);
             world = Placement::compose(world, own).ok()?;
+            last = Some(node);
             level = node.as_container();
+        }
+        // A panel's stored placement stands the node's own frame; the declared type's stance turns
+        // the panel-local frame into it, so the world frame of the panel's geometry composes the
+        // stance last (U139).
+        if let Some(Node::Panel(panel)) = last {
+            world = Placement::compose(world, panel.kind().stance()).ok()?;
         }
         Some(world)
     }

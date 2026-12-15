@@ -524,6 +524,15 @@ pub const ROWS: &[Row] = &[
         icon: None,
     },
     Row {
+        // The browser is the mechanism the panel card opens to choose one board; it writes no
+        // document itself, so it is an atom of its own (U141, ADR 0297).
+        id: "panel.material.pick",
+        label: Message::MaterialPickerTitle,
+        places: &[Place::Card],
+        applies: Applies::Context(ActsOn::Panel),
+        icon: None,
+    },
+    Row {
         id: "panel.thickness.set",
         label: Message::CmdSetPanelThickness,
         places: &[Place::Card],
@@ -1184,8 +1193,14 @@ pub fn row(id: &str) -> Option<&'static Row> {
 /// An atom is a mechanism two tools need — the snap resolver, the probe, the measure — and it gets
 /// its own row here when its first surface lands (U98, U99). The gate accepts an atom id as a key
 /// only because it is written down here, so a typo in a command id is still a failure.
-pub const ATOMS: &[&str] =
-    &["sketch.measure.length", "probe.void", "snap.scene", "view.display.shadows", "view.display.decor_grid"];
+pub const ATOMS: &[&str] = &[
+    "sketch.measure.length",
+    "probe.void",
+    "snap.scene",
+    "view.display.shadows",
+    "view.display.decor_grid",
+    "panel.material.pick",
+];
 
 /// Every row that appears in `place`.
 pub fn in_place(place: Place) -> impl Iterator<Item = &'static Row> {

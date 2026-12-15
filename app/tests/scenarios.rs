@@ -459,7 +459,9 @@ fn the_cabinet_is_made_nine_hundred_wide_and_its_parts_follow() {
     let steps = json!({"steps": [
         {"command": "product.envelope.set", "params": {"node": 2, "envelope": {"x": 900000, "y": 460000, "z": 2200000}}},
         place("Дверь левая", [451.0, 442.0, 50.0], wall()),
-        place("Стойка левая", [900.0, 4.0, 68.0], post()),
+        // The upright side is kind `post`: its stance is composed after the stored placement, so the
+        // node itself stays at zero and the move writes no turn (U139).
+        place("Стойка левая", [900.0, 4.0, 68.0], [0.0, 0.0, 0.0, 1.0]),
         place("Ножка 2", [810.0, 34.0, 0.0], [0.0, 0.0, 0.0, 1.0]),
         place("Ножка 4", [810.0, 352.0, 0.0], [0.0, 0.0, 0.0, 1.0]),
         resize("Дно опорное", 900_000, 438_000),
