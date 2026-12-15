@@ -607,23 +607,28 @@ carries. The conversion makes a panel of it (`crates/import/src/k3/board.rs`):
   own prefix also states what it is — its second byte is `1` for a blank, `3` or `4` for a band (the
   value differs between the samples) and something else for a hinge, a rail or any other part — so
   blank-versus-band is the file's word and the millimetre rule is only its fallback.
-- **A band names its edge by its box.** The file places each band as a part of the solid with its own
-  local box; the strip is 0.4 mm thick on one of the blank's in-plane axes and lies against the
-  blank's box on that axis, so which end it covers is geometry and not a length to match. The shelf
-  of `214.k3` carries four such strips (both ends of both axes), an upright three (its bottom is
-  bare), the top and bottom one, and the door and the back none. The band's own thickness in the
-  document is the catalogue record's, as a hand-authored band's is.
+- **A band names its edge by its box, and carries its own size there (K21).** The file places each
+  band as a part of the solid with its own local box; the strip is 0.4 mm thick on one of the blank's
+  in-plane axes and lies against the blank's box on that axis, so which end it covers is geometry and
+  not a length to match. The shelf of `214.k3` carries four such strips (both ends of both axes), an
+  upright three (its bottom is bare), the top and bottom one, and the door and the back none. The
+  strip's box is the band's own size: its thinnest side is the thickness and the next thinnest is the
+  width across the edge — 0.4 × 16 mm on `214.k3`, 0.5 × 16 mm on `72.k3` and `3.k3`, 1 × 16 or
+  1 × 22 mm on `81_1.k3`, 0.1 × 16.5 mm on `1-74.k3`. The element list's size columns are not that
+  number (K29 showed they are shifted), so the strip's geometry is what a band wears. A catalogue
+  record is used only when it carries exactly those two numbers, and otherwise the program's
+  temporary banding record keeps the file's numbers (nomenclature §7).
 - **A band's material is a parameter string.** The scene's parameter area — the bytes between the
   geometry pool and the tree, which declare no length — holds one `material#colour#mask#width` string
   per banding type (`7230#260#9#16` in `214.k3`, `9323#259#9#16` and `9323#259#8#16` in `1.k3`). The
   mask is `setpan6par`'s `arr[4]`: bit 0 says the band is inside the panel's declared size and bit 3
   that it covers the front edge. The strings are found by their own shape, exactly as a chunk name is,
   because that area has no framing of its own. The number is K3's, not ours: the workshop's settings
-  carry the map that turns it into a catalogue band record (`Settings.files.k3_banding`), and until a
-  workshop writes that table a band is picked by the board it covers — the narrowest catalogue record
-  whose width is at least the panel's thickness, which is how a shop trims a stock band to an end.
-  A board whose class admits no edge banding keeps its edge bare with a sentence, and so does a board
-  no catalogue record is wide enough for.
+  carry the map that turns it into a catalogue band record (`Settings.files.k3_banding`); the map names
+  the material only when its record carries the strip's exact thickness and width (K21). A band the
+  file does not size at all falls back to the narrowest catalogue record wide enough for the panel's
+  thickness, with a sentence naming the number, and a board whose class admits no edge banding keeps
+  its edge bare with a sentence, as does a board no catalogue record is wide enough for.
 - **The frame is the blank's.** A panel's zero corner is its outline's base corner (ADR 0083), so the
   placement is the blank's own matrix moved to that corner and turned by the axes its cap was read
   in; no world matrix enters the document and the panel is a rigid turn of the board the file drew.

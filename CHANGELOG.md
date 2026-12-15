@@ -527,6 +527,11 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Fixed
 
+- An imported K3-Mebelshchik board wears the edge band its file draws, 0.4–1 mm thick and as wide as
+  the strip, instead of a catalogue record's 2 mm guess: a matching catalogue record names the
+  material, and a band no record carries keeps the file's numbers as a temporary record named on the
+  card (K21).
+
 - A K3-Mebelshchik project whose geometry lives in a separate file is refused with a sentence saying
   it carries no geometry, instead of a byte offset that names no fault a person can act on (K17).
 

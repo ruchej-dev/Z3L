@@ -545,6 +545,7 @@ messages! {
     WidthField = ["Width: {}", "Ширина: {}"],
     SectionMaterial = ["Material", "Материал"],
     PanelBoardByThickness = ["Plain {} mm board", "Плита {} мм"],
+    TemporaryBanding = ["Temporary {} × {} mm edge band", "Временная кромка {} × {} мм"],
     SectionSurface = ["Surface", "Поверхность"],
     SectionShape = ["Shape", "Форма"],
     SectionBanding = ["Banding", "Кромка"],

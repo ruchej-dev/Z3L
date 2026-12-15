@@ -1634,7 +1634,7 @@ impl Document {
         // They are written with their thickness outside the panel's size, because the panel is the
         // blank the file draws and the band is what brings it to the part's finished size.
         for band in bands {
-            let Some(material) = self.band_record(banding, thickness, &name) else { continue };
+            let Some(material) = self.band_record(banding, thickness, band, &name) else { continue };
             let params = engine::PanelEdgeBandingSet { panel, edge: band.edge.id(), material, included_in_size: false };
             let params = serde_json::to_value(params).map_err(|error| error.to_string())?;
             // A class that admits no edge banding keeps its edge bare with a sentence: the board is
@@ -1841,24 +1841,60 @@ impl Document {
         self.dispatch_imported(scope, engine::node_cmds::NODE_MATERIAL_SET_ID, params, name)
     }
 
-    /// The catalogue band an imported edge wears, or a sentence why it wears none.
+    /// The band an imported edge wears: the file's own thickness and width, or the nearest record.
     ///
-    /// The file states its own material numbers, and the workshop's map is where the two are meant to
-    /// be written down; that table is not built yet (K11), so until it is a band is picked by the
-    /// board it covers: the narrowest catalogue record whose width is at least the panel's thickness,
-    /// which is the rule a shop uses when it trims a stock band to the end. A map entry, when a
-    /// workshop has written one, always wins. A board no record is wide enough for stays bare with a
-    /// sentence naming its thickness.
-    fn band_record(&self, number: Option<u32>, thickness: Length, name: &str) -> Option<model::ItemId> {
+    /// A K3 strip states its own box, so the two numbers a band is cut by are the file's: the
+    /// thinnest side is the thickness and the next is the width across the edge (K21). A catalogue
+    /// record is used only when it carries exactly those two numbers (and the workshop's K3 map
+    /// names it when one exists); otherwise the program's temporary banding record packs the file's
+    /// numbers into a built-in id so the card, the geometry and the order package all read the same
+    /// 0.5 mm band instead of a substituted catalogue thickness. A band the file does not size keeps
+    /// the old nearest-record rule with the sentence K11 wrote.
+    fn band_record(
+        &self,
+        number: Option<u32>,
+        board_thickness: Length,
+        band: &import::k3::Band,
+        name: &str,
+    ) -> Option<model::ItemId> {
+        if band.thickness > Length::ZERO && band.width > Length::ZERO {
+            if let Some(mapped) = number.and_then(|number| self.k3_banding.get(&number)).copied()
+                && let Some(record) = self.session.catalogue().banding(mapped)
+                && record.thickness == band.thickness
+                && record.width == band.width
+            {
+                return Some(record.id);
+            }
+            if let Some(record) = self
+                .session
+                .catalogue()
+                .bandings()
+                .find(|record| record.thickness == band.thickness && record.width == band.width)
+            {
+                return Some(record.id);
+            }
+            if let Some(id) = catalog::temporary_banding_id(band.thickness, band.width) {
+                log::info!(
+                    "{name}: the file states a {} x {} mm band that no catalogue record carries, so a temporary record keeps the file's numbers",
+                    band.thickness.millimetres_f64(),
+                    band.width.millimetres_f64()
+                );
+                return Some(id);
+            }
+        }
         if let Some(item) = number.and_then(|number| self.k3_banding.get(&number)) {
             return Some(*item);
         }
-        let band =
-            self.session.catalogue().bandings().filter(|band| band.width >= thickness).min_by_key(|band| band.width);
+        let band = self
+            .session
+            .catalogue()
+            .bandings()
+            .filter(|band| band.width >= board_thickness)
+            .min_by_key(|band| band.width);
         match band {
             Some(band) => {
                 log::info!(
-                    "{name}: the file's banding material {} is not in the workshop's K3 map, so the {} mm band {} covers its edge",
+                    "{name}: the file states no band size for material {}, so the {} mm band {} covers its edge",
                     number.map_or_else(|| "unknown".to_owned(), |number| number.to_string()),
                     band.width.millimetres_f64(),
                     band.name
@@ -1868,7 +1904,7 @@ impl Document {
             None => {
                 log::warn!(
                     "{name}: the catalogue carries no band wide enough for a {} mm board, so its edge stays bare",
-                    thickness.millimetres_f64()
+                    board_thickness.millimetres_f64()
                 );
                 None
             }
@@ -8359,11 +8395,13 @@ mod import_tests {
         let thickness = shelf.last_known_thickness();
         let geometry = shelf.geometry(thickness).expect("the shelf's geometry");
         assert_eq!(geometry.core_length(), length(263_200), "the blank the file drew");
-        // A band's own thickness in the document is the catalogue record's, exactly as a hand-authored
-        // band's is; the file's 0.4 mm strip is what it measured, not what the shop glues on (K11).
-        let record =
-            document.session.catalogue().banding(testkit::sample_edge_material_id()).expect("the catalogue's band");
+        // K21: the file's 0.4 mm strip is what the band wears, not the 2 mm catalogue record the map
+        // happens to name — the record is used only when it carries exactly the file's numbers.
+        let temporary = catalog::temporary_banding_id(length(400), length(16_000)).expect("a temporary band");
+        let record = document.session.catalogue().banding(temporary).expect("the temporary band resolves");
+        assert!(record.temporary, "and is named as temporary");
         let both = length(record.thickness.micrometres().saturating_mul(2));
+        assert_eq!(both, length(800), "the file's 0.4 mm band on each long edge");
         assert_eq!(
             geometry.overall_length(),
             length(263_200).checked_add(both).expect("the banded size"),
@@ -8371,8 +8409,8 @@ mod import_tests {
         );
         assert_eq!(
             shelf.edge_banding().first().map(|band| band.material()),
-            Some(testkit::sample_edge_material_id()),
-            "the map's record, not the file's number"
+            Some(temporary),
+            "the file's numbers in a temporary record, not the mapped catalogue record's guess"
         );
     }
 
@@ -8408,10 +8446,10 @@ mod import_tests {
     }
 
     #[test]
-    fn an_unmapped_band_is_picked_by_the_board_it_covers() {
-        // The workshop's K3-to-catalogue table is not built yet, so until it is a band is picked by
-        // the board it covers: the narrowest catalogue record wide enough for the panel's thickness.
-        // Every banded end still lands, and the file's own number is what the log names (K11).
+    fn an_unmapped_band_keeps_the_size_the_file_states() {
+        // K21: without the workshop's K3-to-catalogue map the file's own strip still sizes the band,
+        // so every banded end lands with a temporary record of 0.4 x 16 mm rather than a substituted
+        // catalogue band.
         let mut document = document();
         let before: Vec<model::Id> = panels(document.session.project()).iter().map(|panel| panel.id()).collect();
         document.import_project(std::path::Path::new(CABINET)).expect("the cabinet imports");
@@ -8420,14 +8458,28 @@ mod import_tests {
         assert_eq!(landed.len(), 7, "every board is there");
         landed.retain(|panel| !panel.edge_banding().is_empty());
         assert_eq!(landed.len(), 5, "the five banded boards kept their bands");
+        let temporary = catalog::temporary_banding_id(length(400), length(16_000)).expect("a temporary band");
         let catalogue = document.session.catalogue();
-        let sample = catalogue.banding(testkit::sample_edge_material_id()).expect("the sample band");
+        let record = catalogue.banding(temporary).expect("the temporary band resolves");
+        assert!(record.temporary);
+        assert_eq!((record.thickness, record.width), (length(400), length(16_000)));
         for panel in &landed {
             for band in panel.edge_banding() {
-                assert_eq!(band.material(), testkit::sample_edge_material_id(), "the catalogue's own band");
-                assert!(sample.width >= panel.last_known_thickness(), "the record covers the board it is picked for");
+                assert_eq!(band.material(), temporary, "the file's own band size");
             }
         }
+    }
+
+    #[test]
+    fn a_band_the_file_does_not_size_takes_the_nearest_catalogue_record() {
+        // K21: a band whose file states no size keeps K11's rule — the narrowest record wide enough
+        // for the board — and the sentence K11 wrote names the number it used.
+        let document = document();
+        let bare = import::k3::Band { edge: model::RectEdge::Top, thickness: Length::ZERO, width: Length::ZERO };
+        let picked = document.band_record(None, length(16_000), &bare, "test").expect("a nearest record");
+        let record = document.session.catalogue().banding(picked).expect("the catalogue's band");
+        assert!(!record.temporary, "the fallback picks a catalogue record");
+        assert!(record.width >= length(16_000), "wide enough for the board");
     }
 
     /// Every object of one subtree, in tree order.

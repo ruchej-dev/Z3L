@@ -526,7 +526,7 @@ fn load_inner(
         }
         // The program's own plain boards live in a package number no folder may claim, so a workshop
         // record and a built-in one can never share an id (O36).
-        if manifest.id == model::ItemId::BUILT_IN_PACKAGE {
+        if model::ItemId::is_reserved_package(manifest.id) {
             return Err(LoadError::ReservedPackage { package, path: manifest_path, id: manifest.id });
         }
         let owner = manifest.id;

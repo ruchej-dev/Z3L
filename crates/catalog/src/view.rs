@@ -104,6 +104,46 @@ pub struct BandingView {
     pub width: Length,
     /// The band's own name for its decor, when the record says.
     pub color: Option<String>,
+    /// Whether the record is a temporary one built from an imported file's numbers (K21).
+    pub temporary: bool,
+}
+
+/// The highest thickness or width a temporary banding record can carry, in micrometres.
+///
+/// The document's own ceiling for a panel's third side is one metre, so the 26 free bits of the
+/// package and serial hold either number with room to spare.
+const TEMPORARY_LIMIT_UM: u32 = 1_000_000;
+
+/// The top nibble that marks a temporary banding id's package.
+const TEMPORARY_PACKAGE_TAG: u32 = 0xF000_0000;
+
+/// The id of a temporary banding record stating `thickness` and `width`, or `None` for a value the
+/// document cannot hold.
+///
+/// An imported file can state a band that no catalogue record carries, and substituting another
+/// record's thickness would put a guess on the panel (K21). The program therefore owns a built-in
+/// banding record whose id packs the two numbers: the width in the low bits of the package and the
+/// thickness in the serial. A scene that names one still resolves it with no catalogue beside it,
+/// and the record is named as temporary wherever a person reads it.
+pub fn temporary_banding_id(thickness: Length, width: Length) -> Option<ItemId> {
+    let thickness =
+        u32::try_from(thickness.micrometres()).ok().filter(|value| *value > 0 && *value <= TEMPORARY_LIMIT_UM)?;
+    let width = u32::try_from(width.micrometres()).ok().filter(|value| *value > 0 && *value <= TEMPORARY_LIMIT_UM)?;
+    ItemId::new(TEMPORARY_PACKAGE_TAG | width, thickness)
+}
+
+/// The thickness and width a temporary banding id packs, or `None` when `id` is not one.
+pub fn temporary_banding(id: ItemId) -> Option<(Length, Length)> {
+    let package = id.package();
+    if package & 0xF000_0000 != TEMPORARY_PACKAGE_TAG {
+        return None;
+    }
+    let width = package & 0x0FFF_FFFF;
+    let thickness = id.serial();
+    if width == 0 || width > TEMPORARY_LIMIT_UM || thickness == 0 || thickness > TEMPORARY_LIMIT_UM {
+        return None;
+    }
+    Some((Length::from_micrometres(i64::from(thickness)), Length::from_micrometres(i64::from(width))))
 }
 
 /// A profile, seen the way a moulding or a bar is bought by the metre and cut.
@@ -275,6 +315,11 @@ impl Catalogue {
 
     /// The edge band with `id`, when the record is of a banded kind that is not a sheet.
     pub fn banding(&self, id: ItemId) -> Option<BandingView> {
+        if let Some((thickness, width)) = temporary_banding(id) {
+            let name = text::Message::TemporaryBanding
+                .with(text::Lang::En, [thickness.millimetres_text(), width.millimetres_text()]);
+            return Some(BandingView { id, name, thickness, width, color: None, temporary: true });
+        }
         let item = self.item(id)?;
         let kind = self.kinds().get(item.kind())?;
         if !kind.has(Trait::Banded) || kind.has(Trait::Sheet) {
@@ -286,6 +331,7 @@ impl Catalogue {
             thickness: self.length(item, THICKNESS_SLUG)?,
             width: self.length(item, WIDTH_SLUG)?,
             color: self.text(item, COLOR_SLUG).map(str::to_owned),
+            temporary: false,
         })
     }
 
@@ -949,5 +995,28 @@ mod tests {
         let pipe = directory.item(ItemId::new(1, 104).expect("an item id")).expect("the pipe");
         let box_ = directory.footprint(pipe).expect("a bar has a length and a diameter");
         assert_eq!(box_.max(), [millimetres(25), millimetres(25), millimetres(2_000)], "a bar's section is round");
+    }
+    #[test]
+    fn a_temporary_banding_id_packs_and_resolves_the_file_s_numbers() {
+        // K21: an imported file's band that no catalogue record carries is a built-in record whose id
+        // packs the thickness and width, so the card, the geometry and the order package resolve the
+        // same numbers with no catalogue beside them.
+        let mm = |value: i64| Length::from_micrometres(value * 1_000);
+        let id = temporary_banding_id(mm(1), mm(16)).expect("a valid temporary band");
+        assert!(id.is_built_in(), "the record belongs to the build");
+        assert_eq!(temporary_banding(id), Some((mm(1), mm(16))));
+        assert!(id != temporary_banding_id(mm(1), mm(22)).expect("another width"));
+        let directory = Catalogue::default();
+        let band = directory.banding(id).expect("a temporary band resolves with no catalogue");
+        assert!(band.temporary, "and is named as temporary");
+        assert_eq!(band.thickness, mm(1));
+        assert_eq!(band.width, mm(16));
+        assert!(band.name.contains("Temporary"), "the name says what it is: {}", band.name);
+        assert!(temporary_banding_id(Length::ZERO, mm(16)).is_none(), "a zero thickness is no band");
+        assert!(temporary_banding_id(mm(1001), mm(16)).is_none(), "past the document ceiling is no band");
+        assert!(
+            temporary_banding(ItemId::new(ItemId::BUILT_IN_PACKAGE, 5).expect("a plain board")).is_none(),
+            "a plain board is not a temporary band"
+        );
     }
 }

@@ -1232,6 +1232,23 @@ mod tests {
             vec![vec![], vec![], vec![1, 2, 3, 4], vec![2, 3, 4], vec![2, 3, 4], vec![3], vec![3]],
             "the shelf's four ends, the uprights' three, the top and bottom one, and the door and back none"
         );
+        // K21: a strip's own box carries the band's thickness and width, not the catalogue record's.
+        let band_sizes: Vec<(i64, i64)> = plan
+            .nodes()
+            .iter()
+            .filter_map(|node| match &node.kind {
+                PlannedKind::Panel { bands, .. } => {
+                    Some(bands.iter().map(|band| (band.thickness.micrometres(), band.width.micrometres())))
+                }
+                _ => None,
+            })
+            .flatten()
+            .collect();
+        assert!(!band_sizes.is_empty(), "the cabinet carries bands");
+        assert!(
+            band_sizes.iter().all(|(thickness, width)| *thickness == 400 && *width == 16_000),
+            "every strip states 0.4 mm thick and 16 mm wide: {band_sizes:?}"
+        );
         let skipped = plan.skipped();
         assert_eq!(skipped.panels, 7, "seven parametric solids became panels");
         assert_eq!(skipped.bands, 0, "every band the file drew names an edge of its board");

@@ -1532,10 +1532,13 @@ fn band_key(source: SegmentSource) -> u64 {
 }
 
 fn material_name(session: &Session, material: ItemId, lang: crate::Lang) -> String {
-    session
-        .catalogue()
-        .banding(material)
-        .map_or_else(|| Message::MissingMaterial.with(lang, [material]), |material| material.name.to_owned())
+    match session.catalogue().banding(material) {
+        Some(band) if band.temporary => {
+            Message::TemporaryBanding.with(lang, [band.thickness.millimetres_text(), band.width.millimetres_text()])
+        }
+        Some(band) => band.name,
+        None => Message::MissingMaterial.with(lang, [material]),
+    }
 }
 
 fn show_edge_band_row(
@@ -2999,5 +3002,13 @@ mod tests {
         assert!(texts.iter().any(|text| text == "Birch"), "the board's own name is the row: {texts:?}");
         assert!(texts.iter().any(|text| text == "15.8"), "and its number is the field: {texts:?}");
         assert!(texts.iter().any(|text| text == "Material") && texts.iter().any(|text| text == "Thickness"));
+    }
+    #[test]
+    fn a_temporary_band_is_named_as_temporary_in_both_languages() {
+        // K21: a band record the import made from a file's numbers is named as temporary on the card.
+        let session = Session::with_directory(testkit::sample_project(), testkit::sample_catalog());
+        let id = catalog::temporary_banding_id(Length::from_micrometres(500), mm(16)).expect("a temporary band");
+        assert_eq!(material_name(&session, id, crate::Lang::En), "Temporary 0.5 × 16 mm edge band");
+        assert_eq!(material_name(&session, id, crate::Lang::Ru), "Временная кромка 0.5 × 16 мм");
     }
 }

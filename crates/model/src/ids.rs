@@ -230,6 +230,14 @@ impl ItemId {
     /// whose manifest claims it is refused when the directory loads (O36).
     pub const BUILT_IN_PACKAGE: u32 = u32::MAX;
 
+    /// The first package number the program reserves for its own records.
+    ///
+    /// The whole top nibble `0xF000_0000..=0xFFFF_FFFF` belongs to the build: the plain boards use
+    /// the last value, and a temporary edge band of an imported file packs its width into the low
+    /// bits of a package in this range (K21). A workshop manifest claiming a number here is refused
+    /// the same way the plain boards' package is (O36).
+    pub const RESERVED_PACKAGE_BASE: u32 = 0xF000_0000;
+
     /// Creates an id from a package number and a serial inside that package.
     ///
     /// Both are non-zero: a package is registered with a number of its own and its records start
@@ -253,7 +261,12 @@ impl ItemId {
 
     /// Whether the record is the program's own rather than a package's row (O36).
     pub const fn is_built_in(self) -> bool {
-        self.package == Self::BUILT_IN_PACKAGE
+        self.package >= Self::RESERVED_PACKAGE_BASE
+    }
+
+    /// Whether a package number belongs to the build rather than to a workshop.
+    pub const fn is_reserved_package(package: u32) -> bool {
+        package >= Self::RESERVED_PACKAGE_BASE
     }
 }
 

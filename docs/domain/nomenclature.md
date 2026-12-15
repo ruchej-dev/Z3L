@@ -350,6 +350,17 @@ The two may disagree on purpose: a white board (`render_material`) with a matte 
 (`Finish`) is a normal record, not a data error. A face that is a veneer and then a lacquer names
 two library records and composes them where the record becomes a frame (O18).
 
+### 7.1 Temporary banding records
+
+A workshop's directory carries the bands it buys; an imported project can state a band no record
+carries (K21). The program therefore owns one kind of built-in banding record beside the plain
+boards (O36): `temporary_banding_id` packs the file's thickness and width into an item id of the
+reserved package range, and `Catalogue::banding` resolves that id with no catalogue beside it,
+marking the view `temporary`. The card names it in the interface's language ("Temporary 0.5 × 16 mm
+edge band"), the panel's geometry and the order package read its two numbers, and the id survives a
+save because it encodes them. It is never listed by the catalogue window, priced or written into a
+package, and a workshop manifest claiming the reserved range is refused.
+
 ## 8. Part documents
 
 An item may carry a part document: our own scene file, stored in the package, referenced by a
