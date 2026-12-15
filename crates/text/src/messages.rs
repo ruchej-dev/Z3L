@@ -1003,6 +1003,16 @@ messages! {
     RenderScene = ["Scene: {}", "Сцена: {}"],
     RenderCameraLine = ["Camera: {}", "Камера: {}"],
     RenderViewCamera = ["the view in front", "вид на экране"],
+    RenderCameraFree = ["Free orbit", "Свободная орбита"],
+    RenderCameraReset = ["Reset to scene camera", "Сбросить к камере сцены"],
+    RenderCameraResetHint = [
+        "Return to the scene's own camera; the picture is redrawn from it",
+        "Вернуться к камере сцены; изображение перерисуется с неё"
+    ],
+    RenderCameraHint = [
+        "Drag to turn the scene, right-drag to pan, wheel to zoom; releasing redraws the picture",
+        "Тяните, чтобы повернуть сцену, правой — сдвинуть, колесом — приблизить; после отпускания изображение перерисуется"
+    ],
     RenderBack = ["Back to the scene", "Вернуться в сцену"],
     RenderAtmosphere = ["Atmosphere", "Атмосфера"],
     RenderAtmosphereNone = ["None", "Нет"],

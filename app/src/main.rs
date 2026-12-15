@@ -1865,7 +1865,14 @@ impl App {
     /// image under it (ADR 0210, ADR 0211).
     fn render_page(&mut self, ui: &mut egui::Ui) {
         let lang = ui::language(ui.ctx());
-        let camera = {
+        let document_camera = {
+            let document = self.tabs.active();
+            crate::scene_build::scene_camera(document.session.project(), document.camera())
+        };
+        let camera_free = self.tabs.active().render_place.is_free_camera();
+        let camera = if camera_free {
+            text::Message::RenderCameraFree.text(lang).to_owned()
+        } else {
             let project = self.tabs.active().session.project();
             project
                 .active_camera()
@@ -1885,6 +1892,7 @@ impl App {
             ui::render_page::Page {
                 scene: &scene,
                 camera: &camera,
+                camera_free,
                 settings,
                 bounds: render_place::RenderPlace::bounds(),
                 stage: &stage,
@@ -1898,6 +1906,21 @@ impl App {
             Some(ui::render_page::Action::Cancel) => self.tabs.active_mut().render_place.cancel(),
             Some(ui::render_page::Action::Save) => self.ask_for_image(ui.ctx()),
             Some(ui::render_page::Action::Materials) => self.material_window.open(),
+            Some(ui::render_page::Action::Camera(movement)) => {
+                let place = &mut self.tabs.active_mut().render_place;
+                match movement {
+                    ui::render_page::CameraMove::Orbit { dx, dy } => place.orbit(document_camera, dx, dy),
+                    ui::render_page::CameraMove::Pan { dx, dy, height } => {
+                        place.pan(document_camera, dx, dy, height);
+                    }
+                    ui::render_page::CameraMove::Zoom { points } => {
+                        place.zoom(document_camera, points);
+                        place.settle_zoom();
+                    }
+                    ui::render_page::CameraMove::Settled => place.settle_camera(),
+                }
+            }
+            Some(ui::render_page::Action::ResetCamera) => self.tabs.active_mut().render_place.reset_camera(),
             Some(ui::render_page::Action::Close) => self.tabs.active_mut().render_open = false,
             None => {}
         }
@@ -1908,8 +1931,10 @@ impl App {
         let document = self.tabs.active_mut();
         let frame = document.drawn_frame().clone();
         // The image is the document's camera when it has one — with that camera's lens — and the view's
-        // own camera otherwise, which is exactly what the viewport draws through (Y11).
-        let camera = crate::scene_build::scene_camera(document.session.project(), document.camera());
+        // own camera otherwise, which is exactly what the viewport draws through (Y11). A camera the
+        // person turned in the place wins over both until it is reset (U163).
+        let document_camera = crate::scene_build::scene_camera(document.session.project(), document.camera());
+        let camera = document.render_place.camera_for(document_camera);
         let revision = document.session.project().revision().get();
         let state = self.render_state.clone();
         if let Err(reason) = document.render_place.start(ctx, state.as_ref(), frame, camera, revision) {
@@ -2047,6 +2072,15 @@ impl App {
         let mut animating = false;
         for (_, document) in self.tabs.iter_mut() {
             animating |= document.render_place.poll(ui.ctx(), state.as_ref()) || document.render_place.is_running();
+        }
+        // A camera gesture in the place asks for its own redraw: a drag at once when it lets go, the
+        // wheel after its notches pause. A run of the old camera is cancelled first and the new one
+        // starts on the frame the old worker has answered (U163).
+        if self.tabs.active_mut().render_place.take_due_re_render(std::time::Instant::now()) {
+            self.start_render(ui.ctx());
+        }
+        if self.tabs.active().render_place.has_pending_re_render() {
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(30));
         }
         if animating {
             ui.ctx().request_repaint();

@@ -282,6 +282,8 @@ pub struct Page<'a> {
     pub scene: &'a str,
     /// The camera the image will be seen from, by the name the person knows it by.
     pub camera: &'a str,
+    /// Whether the place holds a free orbit camera of its own rather than the scene's own.
+    pub camera_free: bool,
     /// The numbers, edited in place.
     pub settings: &'a mut Settings,
     /// The limits the numbers are kept inside.
@@ -305,6 +307,34 @@ pub enum Saved {
     Refused(String),
 }
 
+/// One mouse gesture over the picture, which moves the render's own camera (U163).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum CameraMove {
+    /// Turn the scene about the camera's target: `dx` and `dy` are the drag in screen points.
+    Orbit {
+        /// Horizontal drag in points.
+        dx: f32,
+        /// Vertical drag in points.
+        dy: f32,
+    },
+    /// Slide the view across the picture: `dx`, `dy` in points over a picture `height` tall.
+    Pan {
+        /// Horizontal drag in points.
+        dx: f32,
+        /// Vertical drag in points.
+        dy: f32,
+        /// The height of the picture's room in points, which scales the pan to the view.
+        height: f32,
+    },
+    /// Scale the view by the wheel: positive points zoom in.
+    Zoom {
+        /// Scroll points, positive towards the viewer.
+        points: f32,
+    },
+    /// The hand let go of a drag, so the shell may redraw from the settled camera.
+    Settled,
+}
+
 /// What the page asked the shell to do.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Action {
@@ -316,6 +346,10 @@ pub enum Action {
     Save,
     /// Open the material window: the records this render draws with (Y14).
     Materials,
+    /// Move the render's own camera, or report that a gesture settled.
+    Camera(CameraMove),
+    /// Drop the free camera and return to the scene's own.
+    ResetCamera,
     /// Leave the place and go back to the document.
     Close,
 }
@@ -329,17 +363,32 @@ pub enum Action {
 pub fn show(ui: &mut Ui, page: Page<'_>) -> Option<Action> {
     let lang = crate::language(ui.ctx());
     let mut action = None;
-    let Page { scene, camera, settings, bounds, stage, picture, has_image, saved } = page;
+    let Page { scene, camera, camera_free, settings, bounds, stage, picture, has_image, saved } = page;
     settings.clamp(bounds);
     let area = ui.available_rect_before_wrap().intersect(ui.clip_rect());
     egui::Frame::new().fill(theme::panel(ui)).show(ui, |ui| {
         ui.set_min_size(area.size());
         let room = picture_room(area);
         let rail = egui::Rect::from_min_max(egui::pos2(room.right() + GAP, area.top()), area.max);
-        paint_picture(ui, room, picture, lang);
+        if let Some(rect) = paint_picture(ui, room, picture, lang)
+            && let Some(gesture) = picture_navigation(ui, rect, lang)
+        {
+            action = Some(Action::Camera(gesture));
+        }
         status_row(ui, status_rect(area), stage, settings, &mut action, lang);
         ui.scope_builder(egui::UiBuilder::new().max_rect(rail.shrink2(egui::vec2(GAP, GAP))), |ui| {
-            let mut rail = Rail { scene, camera, settings, bounds, stage, has_image, saved, action: &mut action, lang };
+            let mut rail = Rail {
+                scene,
+                camera,
+                camera_free,
+                settings,
+                bounds,
+                stage,
+                has_image,
+                saved,
+                action: &mut action,
+                lang,
+            };
             rail_content(ui, &mut rail);
         });
     });
@@ -393,8 +442,9 @@ pub(crate) fn fitted(room: egui::Rect, width: u32, height: u32) -> egui::Rect {
     egui::Rect::from_center_size(room.center(), size)
 }
 
-/// Paints the picture in its room, or the word that says there is none yet.
-fn paint_picture(ui: &Ui, room: egui::Rect, picture: Option<Picture>, lang: text::Lang) {
+/// Paints the picture in its room, or the word that says there is none yet, and returns the
+/// rectangle the picture occupies.
+fn paint_picture(ui: &Ui, room: egui::Rect, picture: Option<Picture>, lang: text::Lang) -> Option<egui::Rect> {
     let Some(picture) = picture else {
         ui.painter().text(
             room.center(),
@@ -403,11 +453,48 @@ fn paint_picture(ui: &Ui, room: egui::Rect, picture: Option<Picture>, lang: text
             egui::FontId::proportional(14.0),
             theme::text_dim(ui),
         );
-        return;
+        return None;
     };
     let rect = fitted(room, picture.width, picture.height);
     let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
     ui.painter().image(picture.texture, rect, uv, theme::picture(ui));
+    Some(rect)
+}
+
+/// The mouse gestures over the picture: drag to turn, right-drag or Shift-drag to pan, wheel to zoom.
+///
+/// The gesture reads the picture the way the viewport reads the scene — primary drag turns because
+/// nothing here picks a part, right drag pans, and the wheel zooms — and returns the one move this
+/// frame asked for. The release is its own answer, so the shell redraws *after* the hand settles
+/// instead of at every pointer frame (U163).
+fn picture_navigation(ui: &mut Ui, rect: egui::Rect, lang: text::Lang) -> Option<CameraMove> {
+    let response = ui.interact(rect, ui.make_persistent_id("render.page.picture"), egui::Sense::click_and_drag());
+    let response = response.on_hover_text(Message::RenderCameraHint.text(lang));
+    if response.dragged() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+    } else if response.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
+    }
+    let delta = response.drag_delta();
+    let shift = ui.input(|input| input.modifiers.shift);
+    let pan = |delta: egui::Vec2| CameraMove::Pan { dx: delta.x, dy: delta.y, height: rect.height().max(1.0) };
+    if response.dragged_by(egui::PointerButton::Primary) {
+        return Some(if shift { pan(delta) } else { CameraMove::Orbit { dx: delta.x, dy: delta.y } });
+    }
+    if response.dragged_by(egui::PointerButton::Middle) {
+        return Some(pan(delta));
+    }
+    if response.dragged_by(egui::PointerButton::Secondary) {
+        return Some(pan(delta));
+    }
+    if response.drag_stopped() {
+        return Some(CameraMove::Settled);
+    }
+    let scroll = ui.input(|input| input.smooth_scroll_delta.y);
+    if response.hovered() && scroll != 0.0 {
+        return Some(CameraMove::Zoom { points: scroll });
+    }
+    None
 }
 
 /// The row under the picture: the bar while a run is in flight, and the numbers the run is.
@@ -495,6 +582,7 @@ fn clock(elapsed: Duration) -> String {
 struct Rail<'a> {
     scene: &'a str,
     camera: &'a str,
+    camera_free: bool,
     settings: &'a mut Settings,
     bounds: Bounds,
     stage: &'a Stage,
@@ -536,7 +624,20 @@ fn rail_content(ui: &mut Ui, rail: &mut Rail<'_>) {
             });
         });
         ui.label(RichText::new(Message::RenderScene.with(lang, [rail.scene])).color(theme::text_dim(ui)));
-        ui.label(RichText::new(Message::RenderCameraLine.with(lang, [rail.camera])).color(theme::text_dim(ui)));
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(Message::RenderCameraLine.with(lang, [rail.camera])).color(theme::text_dim(ui)));
+            if rail.camera_free {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui
+                        .button(Message::RenderCameraReset.text(lang))
+                        .on_hover_text(Message::RenderCameraResetHint.text(lang))
+                        .clicked()
+                    {
+                        *rail.action = Some(Action::ResetCamera);
+                    }
+                });
+            }
+        });
         ui.add_space(theme::STEP * 2.0);
         // The one primary action, where a rail begins: Render while nothing runs, Cancel while it
         // does. It never hides below a scroll (U161).
@@ -766,6 +867,7 @@ mod tests {
                     Page {
                         scene: "Cabinet",
                         camera: "View",
+                        camera_free: false,
                         settings: &mut self.settings,
                         bounds: bounds(),
                         stage: &self.stage,
@@ -965,6 +1067,7 @@ mod tests {
                     Page {
                         scene: "Cabinet",
                         camera: "View",
+                        camera_free: false,
                         settings: &mut settings,
                         bounds: bounds(),
                         stage: &stage,
@@ -1009,6 +1112,7 @@ mod tests {
                         Page {
                             scene: "Cabinet",
                             camera: "View",
+                            camera_free: false,
                             settings: &mut settings,
                             bounds: bounds(),
                             stage: &stage,
@@ -1021,5 +1125,38 @@ mod tests {
                 });
             }
         }
+    }
+
+    #[test]
+    fn a_drag_over_the_picture_turns_the_scene_and_its_release_settles() {
+        // U163: the picture is the handle of the render's own camera — a primary drag asks to turn
+        // the scene, and letting go is its own answer so the shell redraws once instead of on every
+        // pointer frame.
+        let mut page = PageRun::new(Stage::Done(run(4, 4)), true);
+        let start = egui::pos2(380.0, 300.0);
+        let middle = egui::pos2(396.0, 311.0);
+        let end = egui::pos2(414.0, 322.0);
+        let press = |pressed: bool, pos: egui::Pos2| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let _ = page.frame(vec![egui::Event::PointerMoved(start)]);
+        let _ = page.frame(vec![press(true, start)]);
+        let (first, _) = page.frame(vec![egui::Event::PointerMoved(middle)]);
+        let (second, _) = page.frame(vec![egui::Event::PointerMoved(end)]);
+        let turn = [first, second].into_iter().find_map(|action| match action {
+            Some(Action::Camera(moving @ CameraMove::Orbit { .. })) => Some(moving),
+            _ => None,
+        });
+        match turn {
+            Some(CameraMove::Orbit { dx, dy }) => {
+                assert!(dx > 0.0 && dy > 0.0, "the drag asks to turn the scene: {dx}, {dy}");
+            }
+            other => panic!("a drag over the picture asked for {other:?}"),
+        }
+        let (released, _) = page.frame(vec![press(false, end)]);
+        assert_eq!(released, Some(Action::Camera(CameraMove::Settled)), "letting go settles the camera");
     }
 }

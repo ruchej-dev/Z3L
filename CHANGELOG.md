@@ -22,6 +22,11 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Added
 
+- The picture in the render place can be turned: drag to orbit the scene, right-drag or Shift-drag
+  to pan and the wheel to zoom, with a `Free orbit` camera and `Reset to scene camera` in the rail; a
+  settled gesture redraws the picture from the new camera and never changes the document (U163,
+  ADR 0300).
+
 - A studio still life ships as a recipe: a 1400 × 800 × 40 mm oak board carrying three blocks, a
   brass ball, a glass ball and a walnut vase on a grey floor, seen by an authored camera under a key,
   a fill and a rim; `app/tests/recipes/studio/` carries the scene and the workshop library it names,

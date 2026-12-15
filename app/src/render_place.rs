@@ -87,6 +87,14 @@ pub(crate) struct RenderPlace {
     image: Option<Image>,
     /// Where the last save of that image landed, or why it could not (Y12).
     saved: Option<Saved>,
+    /// The render's own camera, when a gesture in the place detached it from the scene's own.
+    ///
+    /// It is view state of this place and never document data: the scene's camera stays what the
+    /// document says, and a reset returns to it (U163).
+    free_camera: Option<scene::Camera>,
+    /// When the settled camera asks for a redraw, if it does: a drag asks at once and the wheel
+    /// waits a moment so a run of notches is one render instead of one per notch.
+    pending: Option<Instant>,
 }
 
 impl RenderPlace {
@@ -100,6 +108,116 @@ impl RenderPlace {
             shown: None,
             image: None,
             saved: None,
+            free_camera: None,
+            pending: None,
+        }
+    }
+
+    /// Whether the place holds a free camera of its own, detached from the scene's.
+    pub(crate) fn is_free_camera(&self) -> bool {
+        self.free_camera.is_some()
+    }
+
+    /// The camera a run would use: the place's free one when it has one, the scene's own otherwise.
+    pub(crate) fn camera_for(&self, document: scene::Camera) -> scene::Camera {
+        self.free_camera.unwrap_or(document)
+    }
+
+    /// Detaches the place's camera from the scene's, starting from the camera the scene shows.
+    ///
+    /// An authored camera is pinned to an explicit basis and refuses orbit, pan and zoom; the free
+    /// copy is an orbit camera around the same target with the same eye, projection and lens, so the
+    /// first drag turns the picture from where the authored camera stood instead of jumping.
+    fn ensure_free(&mut self, document: scene::Camera) {
+        if self.free_camera.is_some() {
+            return;
+        }
+        let target = document.target();
+        let offset = document.eye() - target;
+        let distance = offset.length();
+        let Some(distance) = distance.is_finite().then_some(distance).filter(|distance| *distance > 0.0) else {
+            return;
+        };
+        let Ok(mut camera) = scene::Camera::new(target, distance) else {
+            return;
+        };
+        camera.look_from(offset);
+        let mut camera = camera.with_projection(document.projection());
+        if let Ok(lensed) = camera.with_lens(document.aperture(), document.focus()) {
+            camera = lensed;
+        }
+        self.free_camera = Some(camera);
+    }
+
+    /// Turns the free camera: `dx` and `dy` are the drag in screen points.
+    pub(crate) fn orbit(&mut self, document: scene::Camera, dx: f32, dy: f32) {
+        self.ensure_free(document);
+        if let Some(camera) = self.free_camera.as_mut() {
+            camera.orbit(-f64::from(dx) * ORBIT_RADIANS_PER_POINT, -f64::from(dy) * ORBIT_RADIANS_PER_POINT);
+        }
+    }
+
+    /// Slides the free camera across the picture.
+    pub(crate) fn pan(&mut self, document: scene::Camera, dx: f32, dy: f32, height: f32) {
+        self.ensure_free(document);
+        if let Some(camera) = self.free_camera.as_mut() {
+            camera.pan_pixels(f64::from(dx), f64::from(dy), f64::from(height));
+        }
+    }
+
+    /// Scales the free camera by the wheel: positive points bring the scene closer.
+    pub(crate) fn zoom(&mut self, document: scene::Camera, points: f32) {
+        self.ensure_free(document);
+        if let Some(camera) = self.free_camera.as_mut() {
+            camera.zoom((-f64::from(points) * ZOOM_PER_SCROLL_POINT).exp());
+        }
+    }
+
+    /// Drops the free camera and returns to the scene's own, redrawing if a picture is held.
+    pub(crate) fn reset_camera(&mut self) {
+        if self.free_camera.take().is_some() {
+            self.schedule(Duration::ZERO);
+        }
+    }
+
+    /// A drag ended: redraw from the settled camera when the place already holds a picture or a run.
+    pub(crate) fn settle_camera(&mut self) {
+        if self.free_camera.is_some() {
+            self.schedule(Duration::ZERO);
+        }
+    }
+
+    /// The wheel moved: redraw once the notches pause, unless a drag is still pending.
+    pub(crate) fn settle_zoom(&mut self) {
+        if self.free_camera.is_some() {
+            self.schedule(ZOOM_SETTLE);
+        }
+    }
+
+    /// Whether a redraw the camera asked for is still waiting.
+    pub(crate) fn has_pending_re_render(&self) -> bool {
+        self.pending.is_some()
+    }
+
+    /// Takes the due camera redraw, if it is time and no run is in flight.
+    pub(crate) fn take_due_re_render(&mut self, now: Instant) -> bool {
+        match self.pending {
+            Some(at) if now >= at && self.job.is_none() => {
+                self.pending = None;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Schedules a redraw from the settled camera, cancelling a run of the old camera if one is live.
+    fn schedule(&mut self, delay: Duration) {
+        if self.image.is_none() && self.job.is_none() {
+            return;
+        }
+        self.pending = Some(Instant::now() + delay);
+        if let Some(job) = &self.job {
+            job.progress.cancel();
         }
     }
 
@@ -304,6 +422,7 @@ impl RenderPlace {
         if self.job.is_some() {
             return Err("a render is already running".to_owned());
         }
+        self.pending = None;
         let Some(render_state) = render_state else {
             return Err("this machine has no device to render with".to_owned());
         };
@@ -371,6 +490,15 @@ impl RenderPlace {
         self.poll(ctx, render_state);
     }
 }
+
+/// Orbit sensitivity in radians per screen point, the viewport's own.
+const ORBIT_RADIANS_PER_POINT: f64 = 0.008;
+
+/// Zoom sensitivity per scroll point, the viewport's fine share.
+const ZOOM_PER_SCROLL_POINT: f64 = 0.004;
+
+/// How long the wheel waits before a settled camera redraws, so a run of notches is one render.
+const ZOOM_SETTLE: Duration = Duration::from_millis(250);
 
 /// The longest estimate the status row prints: a day.
 ///
@@ -652,5 +780,48 @@ mod tests {
             None,
             "a week of rendering is not an estimate a person acts on"
         );
+    }
+
+    #[test]
+    fn a_gesture_detaches_the_camera_and_a_settled_one_asks_for_a_redraw() {
+        use geom::DVec3;
+
+        let mut place = RenderPlace::new();
+        let pinned = scene::Camera::new(DVec3::ZERO, 2_000.0).expect("a camera").looked_from(
+            DVec3::new(0.0, -2_000.0, 800.0),
+            DVec3::X,
+            DVec3::Z,
+            DVec3::Y,
+        );
+        assert!(!place.is_free_camera(), "a fresh place follows the scene's camera");
+        assert_eq!(place.camera_for(pinned), pinned, "and renders through it");
+
+        // A fresh place has no picture to redraw: turning it detaches the camera and asks for nothing.
+        place.orbit(pinned, 20.0, 5.0);
+        assert!(place.is_free_camera(), "the gesture detaches a free camera");
+        let turned = place.camera_for(pinned);
+        assert_ne!(turned.eye(), pinned.eye(), "the free camera turned about the same target");
+        assert_eq!(turned.aperture(), pinned.aperture(), "and kept the lens");
+        place.settle_camera();
+        assert!(!place.has_pending_re_render(), "nothing to redraw before the first run");
+
+        // Once the place holds a picture, a settled gesture asks for a redraw of the new camera and
+        // the redraw is taken when it is due and no run is in flight.
+        place.image = Some(Image::new(8, 8).expect("a small image"));
+        place.settle_camera();
+        assert!(place.has_pending_re_render());
+        assert!(place.take_due_re_render(Instant::now()), "a settled drag is due at once");
+        assert!(!place.has_pending_re_render(), "and is taken once");
+
+        // The wheel waits a moment, so a run of notches is one render rather than one per notch.
+        place.zoom(pinned, 10.0);
+        place.settle_zoom();
+        assert!(place.has_pending_re_render());
+        assert!(!place.take_due_re_render(Instant::now()), "the wheel waits for its notches to pause");
+
+        // Reset drops the free camera and asks for the scene's own picture again.
+        place.reset_camera();
+        assert!(!place.is_free_camera());
+        assert_eq!(place.camera_for(pinned), pinned);
     }
 }
