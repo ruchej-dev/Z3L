@@ -144,6 +144,23 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Done
 
+- `[x]` **U167** the render place is a picture viewer with a camera mode, ready sizes and scene cameras
+  Why: The owner audited the render place: the right rail clipped its buttons, Render sat in
+   the window cluster, orbiting the picture was the default and re-rendered without feedback, a
+   scene could not choose its camera, the render had only two sizes, a camera had no frame size
+   of its own, and wheel zoom stopped at a hard ceiling.
+  Shape: Render moves into a Render menu beside File and F12; the place becomes a picture
+   viewer with Fit/1:1 and a separate Camera mode carrying a denoised draft preview; the rail
+   becomes clipped cards with one primary action; the camera selector lists every scene camera
+   by id without changing the document; nine size presets cover screens and 300 dpi plates; a
+   camera stores a validated pixel frame edited on its card, reset from the render place;
+   picture zoom reaches 4096x and render zoom dollies to 10 micrometres.
+  Done: The rail never draws past the narrowest window, the Render menu and F12 open and start
+   a render, View mode pans and zooms without redrawing, Camera mode previews a draft and
+   redraws on release, the camera selector and size presets work, CameraSize is schema 50 with
+   camera.size.set and the camera card, and cargo xtask ci is green.
+  `files: crates/ui/src/render_page.rs,app/src/render_place.rs,app/src/render_menu.rs,app/src/main.rs,app/src/header.rs,crates/ui/src/camera_card.rs,crates/model/src/camera.rs,crates/engine/src/scene_cmds.rs,crates/scene/src/camera.rs` — `c96a13e`
+
 - `[x]` **U166** the reflection keeps its edge and the print plate takes 512 samples
   Why: Compared with Blender Cycles, the owner saw Z3L's sphere highlights as blurry like a
    small picture stretched: the filter averaged a reflected softbox into glass because its
