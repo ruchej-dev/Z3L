@@ -1465,4 +1465,36 @@ mod tests {
         assert!(sentence.contains("1-1") && sentence.contains("edges"), "{sentence}");
         assert_eq!(writer.snapshot().expect("read back").folders().len(), 3, "the folder stays whole");
     }
+
+    #[test]
+    fn a_hundred_records_take_one_price_and_one_revision() {
+        let temp = TempDir::new("bulk");
+        let package = package_folder(temp.path());
+        let mut writer = FolderWriter::open(temp.path()).expect("the lock");
+        let items: Vec<NomenclatureItem> =
+            (1..=100).map(|serial| an_item(serial, &format!("Board {serial:03}"), 18_000)).collect();
+        let before = writer.snapshot().expect("snapshot").len();
+        assert_eq!(before, 0);
+        let initial = read_json::<ManifestWire>(&package.join(MANIFEST_FILE)).expect("the manifest").package_version;
+        writer.save_items("starter", &items).expect("the hundred land in one write");
+        assert_eq!(writer.snapshot().expect("snapshot").len(), 100);
+        let version = read_json::<ManifestWire>(&package.join(MANIFEST_FILE)).expect("the manifest").package_version;
+        assert_eq!(version, initial + 1, "the manifest moved once for the whole batch");
+        let changed: Vec<NomenclatureItem> = items
+            .iter()
+            .map(|item| {
+                item.clone().with_prop(
+                    PropertyCode::new(1).expect("a code"),
+                    PropertyValue::Length(units::Length::from_micrometres(22_000)),
+                )
+            })
+            .collect();
+        writer.save_items("starter", &changed).expect("the price edit lands in one write");
+        let version = read_json::<ManifestWire>(&package.join(MANIFEST_FILE)).expect("the manifest").package_version;
+        assert_eq!(version, initial + 2, "one revision for a hundred records");
+        assert!(
+            writer.snapshot().expect("snapshot").items().all(|item| item.prop(PropertyCode::new(1).expect("a code"))
+                == Some(&PropertyValue::Length(units::Length::from_micrometres(22_000))))
+        );
+    }
 }

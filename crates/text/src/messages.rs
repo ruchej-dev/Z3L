@@ -1505,6 +1505,15 @@ messages! {
     CatalogueDeleteFolder = ["Delete folder", "Удалить папку"],
     CatalogueFolderDeleted = ["Folder deleted, and the revision moved", "Папка удалена, ревизия сменилась"],
     CatalogueRecordFiled = ["Record filed, and the revision moved", "Запись перемещена, ревизия сменилась"],
+    CatalogueSelected = ["{} selected", "{} выбрано"],
+    CatalogueBulkApply = ["Apply to selected", "Применить к выбранным"],
+    CatalogueBulkSaved = ["{} records written as one revision", "{} записей записано одной ревизией"],
+    CatalogueArchiveSelected = ["Archive selected", "Снять с производства выбранные"],
+    CatalogueConfirmArchive = [
+        "Archive {} records? They leave the live list.",
+        "Снять с производства {} записей? Они уйдут из активного списка."
+    ],
+    CatalogueConfirm = ["Confirm", "Подтвердить"],
 
     // ── The words a package brings ────────────────────────────────────────
     // The starter rows are shipped with this build, so their words are ours; any other slug keeps
