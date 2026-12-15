@@ -143,8 +143,9 @@ impl Preset {
             // 1920 by 1080 with 32 samples: the frame the screen shows, and enough samples that the
             // filter has an error bar instead of replacing every pixel whole (U161).
             Self::Draft => (1920, 1080, 32),
-            // A4 at 300 dpi, 256 samples: a catalogue plate.
-            Self::Print => (2480, 3508, 256),
+            // A4 at 300 dpi, 512 samples: a catalogue plate. The higher count is what keeps a sharp
+            // reflection on glass clean once the filter has done its work (U166).
+            Self::Print => (2480, 3508, 512),
         }
     }
 
@@ -997,7 +998,7 @@ mod tests {
         settings.exposure = 2.0;
         settings.studio = 40.0;
         settings.apply(Preset::Print);
-        assert_eq!((settings.width, settings.height, settings.samples), (2480, 3508, 256));
+        assert_eq!((settings.width, settings.height, settings.samples), (2480, 3508, 512));
         assert_eq!(settings.exposure, 2.0, "a preset is not an exposure");
         assert_eq!(settings.studio, 40.0, "and it is not a studio");
     }

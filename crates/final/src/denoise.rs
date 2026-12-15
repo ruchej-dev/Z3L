@@ -124,6 +124,21 @@ const FIREFLY_RATIO: f32 = 4.0;
 /// The dimmest light a firefly is judged against, so noise in a black corner is not medalled.
 const FIREFLY_FLOOR: f32 = 0.02;
 
+/// How much a neighbour's brightness may differ from the centre's before the tap is down-weighted.
+///
+/// The three geometric guides know a board from the air and a face from a fold; they know nothing of
+/// a small bright reflection on a smooth glass ball, whose albedo and normal vary as slowly as the
+/// glass around it. Without a stop on the signal itself the filter averaged a softbox's reflection
+/// into the glass like so much noise — the blurred, low-resolution look the owner saw beside
+/// Cycles' crisp highlight (U166). The stop is relative to the brighter of the two, so it is the
+/// same on a lamp-lit board and in a dark corner, and it is wide enough that ordinary sample noise
+/// still passes through the filter.
+pub const SIGMA_RADIANCE: f32 = 0.35;
+
+/// The radiance below which the signal stop does not judge a relative difference, so a dark pixel's
+/// small absolute noise is not mistaken for an edge.
+const RADIANCE_FLOOR: f32 = 0.02;
+
 /// B3-spline weights of one tap, the kernel of the à-trous pass; they sum to one.
 const KERNEL: [f32; 5] = [1.0 / 16.0, 1.0 / 4.0, 3.0 / 8.0, 1.0 / 4.0, 1.0 / 16.0];
 
@@ -370,6 +385,7 @@ impl Frame {
                 // sixteenths.
                 let mut weight = kernel_x * kernel_y;
                 let other_at = row.saturating_add(column);
+                let value = source.get(other_at).copied().unwrap_or([0.0; 3]);
                 if offset_x != 0 || offset_y != 0 {
                     let other = self.guides.get(other_at).copied().unwrap_or_default();
                     let other_normal = normals.get(other_at).copied().unwrap_or([0.0, 0.0, 1.0]);
@@ -380,12 +396,18 @@ impl Frame {
                         (offset_x, offset_y),
                         tolerance,
                     );
+                    // The brightness stop: a neighbour on the other side of a reflection's edge does
+                    // not average into the reflection, while two noisy samples of one surface do.
+                    let centre_light = luminance(raw);
+                    let other_light = luminance(value);
+                    let scale = centre_light.max(other_light).max(RADIANCE_FLOOR);
+                    let step = (other_light - centre_light).abs() / (scale * SIGMA_RADIANCE);
+                    weight *= 1.0 / (1.0 + step * step);
                 }
                 // A weight that is zero or not a number is a tap that is not there.
                 if !weight.is_finite() || weight <= 0.0 {
                     continue;
                 }
-                let value = source.get(other_at).copied().unwrap_or([0.0; 3]);
                 sum[0] += value[0] * weight;
                 sum[1] += value[1] * weight;
                 sum[2] += value[2] * weight;
@@ -876,5 +898,34 @@ mod tests {
         let raw: Vec<f32> = frame.pixels().iter().map(|pixel| pixel.mean[0]).collect();
         let moved = raw.iter().zip(&denoised).map(|(raw, denoised)| (raw - denoised[0]).abs()).fold(0.0f32, f32::max);
         assert_eq!(moved, 0.0, "a frame with no variance carried is not touched at all");
+    }
+
+    #[test]
+    fn a_small_bright_reflection_keeps_its_edge_in_the_filter() {
+        // A glass ball reflects a softbox as a small bright square on a surface whose albedo, normal
+        // and distance vary as slowly as the glass around it. Without the signal stop the filter
+        // averaged it into the glass like noise; this fixture is that square over a noisy flat field
+        // and the measurement is how much of its brightness and edge the filtered picture keeps.
+        let (width, height) = (32u32, 32u32);
+        let mut seed = 0x9e37_79b9u64;
+        let mut pixels = Vec::new();
+        let mut guides = Vec::new();
+        for y in 0..height {
+            for x in 0..width {
+                guides.push(flat(0.5, 2000.0));
+                let centre = (14..18).contains(&x) && (14..18).contains(&y);
+                let base = if centre { 1.0 } else { 0.2 };
+                pixels.push(Sample { mean: [base + 0.01 * noise(&mut seed); 3], variance: [4.0e-4; 3], count: 128 });
+            }
+        }
+        let frame = Frame::new(width, height, pixels, guides).expect("a bound frame");
+        let denoised = frame.denoise();
+        let at = |x: u32, y: u32| -> f32 { denoised.get((y * width + x) as usize).map_or(0.0, |pixel| pixel[0]) };
+        let bright = (15..17).flat_map(|y| (15..17).map(move |x| (x, y))).map(|(x, y)| at(x, y)).sum::<f32>() / 4.0;
+        let near = [at(12, 16), at(20, 16), at(16, 12), at(16, 20)];
+        let dark = near.iter().sum::<f32>() / near.len() as f32;
+        assert!(bright > 0.70, "the reflection keeps its brightness: {bright}");
+        assert!(dark < 0.32, "and the glass beside it stays dark: {dark}");
+        assert!(bright - dark > 0.5, "the reflection's edge survives the filter: {bright} against {dark}");
     }
 }
