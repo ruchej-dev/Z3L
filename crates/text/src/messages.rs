@@ -1027,6 +1027,7 @@ messages! {
     RenderPreviewActual = ["1:1", "1:1"],
     RenderPreset = ["{} — {}", "{} — {}"],
     RenderPresetDraft = ["Draft", "Черновик"],
+    RenderPresetWindow = ["window", "окно"],
     RenderPresetPrint = ["Print A4", "Печать A4"],
     RenderWidth = ["Width", "Ширина"],
     RenderHeight = ["Height", "Высота"],

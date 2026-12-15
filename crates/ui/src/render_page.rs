@@ -72,6 +72,32 @@ const SOFT_STUDIO_PERCENT: f32 = 30.0;
 const NO_STUDIO_PERCENT: f32 = 0.0;
 const DAYLIGHT_STUDIO_PERCENT: f32 = 60.0;
 
+/// The longest side a window-following draft takes, so a very large display still renders in seconds
+/// and the picture is shown one pixel per pixel rather than stretched (`fitted` never enlarges it).
+const AUTO_DRAFT_LONG_SIDE: u32 = 2560;
+
+/// Fits a draft that follows the window to the picture's room in physical pixels.
+///
+/// The field numbers are what a run uses, so they are updated to the room's own size: the preview is
+/// then exactly one pixel per pixel and no scaling blurs it. The long side is capped and the bounds
+/// are applied, so a large display or a strange window can never ask for an image the tracer refuses.
+fn fit_draft_to_room(settings: &mut Settings, room: egui::Rect, pixels_per_point: f32, bounds: Bounds) {
+    if !settings.auto_size || !pixels_per_point.is_finite() || pixels_per_point <= 0.0 {
+        return;
+    }
+    let encoded = |points: f32| (points * pixels_per_point).round().max(1.0) as u32;
+    let (mut width, mut height) = (encoded(room.width()), encoded(room.height()));
+    let longest = width.max(height);
+    if longest > AUTO_DRAFT_LONG_SIDE {
+        let scale = AUTO_DRAFT_LONG_SIDE as f32 / longest as f32;
+        width = ((width as f32 * scale).round() as u32).max(1);
+        height = ((height as f32 * scale).round() as u32).max(1);
+    }
+    settings.width = width;
+    settings.height = height;
+    settings.clamp(bounds);
+}
+
 /// The limits a render's numbers are kept inside.
 ///
 /// They are handed in by the shell from the final render's own constants (`final::MIN_SIDE` and its
@@ -151,21 +177,29 @@ pub struct Settings {
     /// Whether the noise is filtered out of the finished image. Off, the samples are shown as they
     /// are: a draft at a few thousand samples is a grain a person may prefer to a filter's softness.
     pub denoise: bool,
+    /// Whether the draft's size follows the picture's room on the display instead of standing at a
+    /// fixed number. A draft that matches the window is shown one pixel per pixel and can never be a
+    /// small picture stretched across a large screen; editing a size or choosing Print turns it off.
+    pub auto_size: bool,
 }
 
 impl Settings {
     /// The settings a page opens with: a draft, one stop and a soft studio.
     pub fn draft() -> Self {
         let (width, height, samples) = Preset::Draft.values();
-        Self { width, height, samples, exposure: 1.0, studio: SOFT_STUDIO_PERCENT, denoise: true }
+        Self { width, height, samples, exposure: 1.0, studio: SOFT_STUDIO_PERCENT, denoise: true, auto_size: true }
     }
 
     /// Sets the numbers of `preset`, keeping the exposure, the studio and the denoise switch.
+    ///
+    /// The draft follows the window again, because that is what a draft is for; the print plate
+    /// stands at A4's own size and turns the following off.
     pub fn apply(&mut self, preset: Preset) {
         let (width, height, samples) = preset.values();
         self.width = width;
         self.height = height;
         self.samples = samples;
+        self.auto_size = matches!(preset, Preset::Draft);
     }
 
     /// Keeps every number inside `bounds`, so the page can never ask for an image the tracer refuses.
@@ -370,7 +404,14 @@ pub fn show(ui: &mut Ui, page: Page<'_>) -> Option<Action> {
         ui.set_min_size(area.size());
         let room = picture_room(area);
         let rail = egui::Rect::from_min_max(egui::pos2(room.right() + GAP, area.top()), area.max);
-        if let Some(rect) = paint_picture(ui, room, picture, lang)
+        // A window-following draft takes the room's own physical size before its numbers are drawn:
+        // the field and the picture say the same thing, and the picture is never a small render
+        // stretched over a big room (U164).
+        if !stage.is_running() {
+            fit_draft_to_room(settings, room, ui.ctx().pixels_per_point(), bounds);
+        }
+        let pixels_per_point = ui.ctx().pixels_per_point();
+        if let Some(rect) = paint_picture(ui, room, picture, lang, pixels_per_point)
             && let Some(gesture) = picture_navigation(ui, rect, lang)
         {
             action = Some(Action::Camera(gesture));
@@ -442,9 +483,29 @@ pub(crate) fn fitted(room: egui::Rect, width: u32, height: u32) -> egui::Rect {
     egui::Rect::from_center_size(room.center(), size)
 }
 
+/// The rectangle the picture occupies in `room`: fitted by its aspect, and never larger than one
+/// point per picture pixel at the display's scale.
+///
+/// A render shown one pixel per pixel is the picture that was drawn; enlarged past that it is a small
+/// image stretched across the place, which is what the owner called a low resolution stretched over
+/// a big size (U164). A picture still shrinks to fit a room smaller than itself.
+fn native_window(room: egui::Rect, width: u32, height: u32, pixels_per_point: f32) -> egui::Rect {
+    let rect = fitted(room, width, height);
+    let scale = pixels_per_point.max(f32::EPSILON);
+    let native = egui::vec2(width.max(1) as f32 / scale, height.max(1) as f32 / scale);
+    let shrink = (native.x / rect.width().max(f32::EPSILON)).min(native.y / rect.height().max(f32::EPSILON)).min(1.0);
+    if shrink < 1.0 { egui::Rect::from_center_size(rect.center(), rect.size() * shrink) } else { rect }
+}
+
 /// Paints the picture in its room, or the word that says there is none yet, and returns the
 /// rectangle the picture occupies.
-fn paint_picture(ui: &Ui, room: egui::Rect, picture: Option<Picture>, lang: text::Lang) -> Option<egui::Rect> {
+fn paint_picture(
+    ui: &Ui,
+    room: egui::Rect,
+    picture: Option<Picture>,
+    lang: text::Lang,
+    pixels_per_point: f32,
+) -> Option<egui::Rect> {
     let Some(picture) = picture else {
         ui.painter().text(
             room.center(),
@@ -455,7 +516,7 @@ fn paint_picture(ui: &Ui, room: egui::Rect, picture: Option<Picture>, lang: text
         );
         return None;
     };
-    let rect = fitted(room, picture.width, picture.height);
+    let rect = native_window(room, picture.width, picture.height, pixels_per_point);
     let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
     ui.painter().image(picture.texture, rect, uv, theme::picture(ui));
     Some(rect)
@@ -662,14 +723,18 @@ fn numbers_column(ui: &mut Ui, settings: &mut Settings, bounds: Bounds, stage: &
     ui.horizontal(|ui| {
         for preset in [Preset::Draft, Preset::Print] {
             let (width, height, _samples) = preset.values();
-            let size = format!("{width} × {height}");
-            let label = Message::RenderPreset.with(lang, [preset.label().text(lang), size.as_str()]);
+            let detail = match preset {
+                Preset::Draft => Message::RenderPresetWindow.text(lang).to_owned(),
+                Preset::Print => format!("{width} × {height}"),
+            };
+            let label = Message::RenderPreset.with(lang, [preset.label().text(lang), detail.as_str()]);
             if ui.add_enabled(!stage.is_running(), egui::Button::new(label)).clicked() {
                 settings.apply(preset);
             }
         }
     });
     ui.add_space(theme::STEP * 2.0);
+    let typed_before = (settings.width, settings.height);
     egui::Grid::new("render.numbers").num_columns(2).spacing([theme::STEP * 3.0, theme::STEP]).show(ui, |ui| {
         // The field sits in its own row inside the cell: the field draws the air before its unit,
         // and a grid refuses air (its rows are the spacing).
@@ -713,6 +778,10 @@ fn numbers_column(ui: &mut Ui, settings: &mut Settings, bounds: Bounds, stage: &
         });
         ui.end_row();
     });
+    // A size a person typed is theirs: the draft stops following the window.
+    if (settings.width, settings.height) != typed_before {
+        settings.auto_size = false;
+    }
     ui.add_space(theme::STEP * 2.0);
     // The atmosphere: three rooms, so a scene with no geometry around it still has light behind it.
     ui.label(Message::RenderAtmosphere.text(lang));
@@ -942,6 +1011,7 @@ mod tests {
             exposure: 0.0,
             studio: f32::NAN,
             denoise: true,
+            auto_size: false,
         };
         settings.clamp(bounds());
         assert_eq!(settings.width, 8192);
@@ -1133,6 +1203,8 @@ mod tests {
         // the scene, and letting go is its own answer so the shell redraws once instead of on every
         // pointer frame.
         let mut page = PageRun::new(Stage::Done(run(4, 4)), true);
+        // A picture big enough to fill the room at one pixel per pixel, so the drag lands on it.
+        page.picture = Some(Picture { texture: egui::TextureId::Managed(7), width: 1_200, height: 800 });
         let start = egui::pos2(380.0, 300.0);
         let middle = egui::pos2(396.0, 311.0);
         let end = egui::pos2(414.0, 322.0);
@@ -1158,5 +1230,44 @@ mod tests {
         }
         let (released, _) = page.frame(vec![press(false, end)]);
         assert_eq!(released, Some(Action::Camera(CameraMove::Settled)), "letting go settles the camera");
+    }
+
+    #[test]
+    fn a_draft_follows_the_window_and_the_picture_is_never_stretched_past_its_pixels() {
+        // U164: the draft's size is the room's own physical size while it follows the window, so the
+        // picture is one pixel per pixel; a size a person typed or the print plate stops that, and a
+        // picture is never enlarged past the pixels it was rendered with.
+        let room = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(943.0, 530.0));
+        let mut settings = Settings::draft();
+        fit_draft_to_room(&mut settings, room, 1.0, bounds());
+        assert_eq!((settings.width, settings.height), (943, 530), "the draft is the room's own pixels");
+
+        fit_draft_to_room(&mut settings, room, 2.0, bounds());
+        assert_eq!((settings.width, settings.height), (1886, 1060), "and scales with the display's pixels");
+
+        // A huge room is capped and stays inside the tracer's bounds.
+        let huge = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(8_000.0, 4_500.0));
+        fit_draft_to_room(&mut settings, huge, 1.0, bounds());
+        assert_eq!(settings.width.max(settings.height), AUTO_DRAFT_LONG_SIDE);
+        assert!(u64::from(settings.width) * u64::from(settings.height) <= bounds().max_pixels);
+
+        // Print fixes A4 and stops following; a draft follows again.
+        settings.apply(Preset::Print);
+        assert!(!settings.auto_size);
+        let print = (settings.width, settings.height);
+        fit_draft_to_room(&mut settings, room, 1.0, bounds());
+        assert_eq!((settings.width, settings.height), print, "a print plate does not follow the window");
+        settings.apply(Preset::Draft);
+        assert!(settings.auto_size);
+
+        // A picture larger than its native pixels is not enlarged: at a device scale of two a
+        // hundred-pixel picture occupies a hundred points.
+        let native =
+            native_window(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 400.0)), 200, 100, 2.0);
+        assert_eq!(native.size(), egui::vec2(100.0, 50.0), "never enlarged past its pixels");
+        // A small picture still shrinks to fit a room it is too large for.
+        let fitted =
+            native_window(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(100.0, 100.0)), 800, 400, 1.0);
+        assert_eq!(fitted.size(), egui::vec2(100.0, 50.0));
     }
 }

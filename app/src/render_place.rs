@@ -301,7 +301,13 @@ impl RenderPlace {
         let mut changed = self.take_finished();
         let Some(state) = render_state else { return changed };
         if let Some(snapshot) = self.snapshots.as_ref().and_then(|snapshots| snapshots.take()) {
-            changed |= self.show(&snapshot, state);
+            // The checkpoints of a run are the raw accumulator, noisy until the filter runs at the end.
+            // While a redraw of a camera the person turned is in flight and the place already holds a
+            // finished picture, keep that picture instead of flashing raw samples over it; the first
+            // run has nothing to keep and shows its checkpoints as it goes (U164).
+            if self.job.is_none() || self.image.is_none() {
+                changed |= self.show(&snapshot, state);
+            }
         }
         changed | self.retone(state)
     }
