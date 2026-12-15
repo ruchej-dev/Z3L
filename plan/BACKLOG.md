@@ -47,24 +47,6 @@ been reproduced. Taking it moves the line into `## Now` at its place in the work
 name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
-- `[ ]` **U141** the material is chosen in a browser window, not a combo box
-  Why: The owner, 2026-12-11: the panel's material is a combo box and must be a button that
-   opens a modal picker, because a material or a fitting is later chosen by group and by
-   filter, not from one long list.
-  Shape: One module in ui owns a picker window: an area on Order::Middle over the scene,
-   declared to Chrome and to one HOST_OWNERS row, with the catalogue's families on the left, a
-   search field and a preview on the right, and the rows the directory already holds (boards,
-   items, edge bands) and nothing invented. The panel's material row becomes a button naming
-   the current record, and choosing a row dispatches the same panel.material.set as today;
-   hardware and edge banding reach the same surface later. MaterialWindow (the render library)
-   is not reused: it edits records, this one chooses one. A search and a family filter ship in
-   the first version, because the future list is the reason for the window. An ADR and an
-   inventory row for the capability land with it.
-  Done: A headless test opens the panel card, presses the material button, sees the picker,
-   filters it and picks a record; the document holds the new material and the card names it;
-   Escape closes without a write; the window is chrome, so a click on it picks nothing in the
-   scene; an offscreen shot is looked at in both themes; cargo xtask ci is green.
-  `files: app/src/main.rs,app/src/side_panels.rs,crates/ui/src,xtask/src/ui_rules.rs,crates/ui/src/inventory.rs,docs/decisions`
 - `[ ]` **U147** a fastener line is one row and a parameter card, and the section adds with a plus
   Why: The owner, 2026-12-11: the fastener section offers a menu with one item, "add a fastener
    line", which reads badly and cannot grow; and the inline editor (record, span mode, end,
@@ -183,6 +165,25 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/import/src/k3/plan.rs,crates/import/src/plan.rs,app/src/document.rs,docs/domain/k3-file.md`
 
 ## Done
+
+- `[x]` **U141** the material is chosen in a browser window, not a combo box
+  Why: The owner, 2026-12-11: the panel's material is a combo box and must be a button that
+   opens a modal picker, because a material or a fitting is later chosen by group and by
+   filter, not from one long list.
+  Shape: One module in ui owns a picker window: an area on Order::Middle over the scene,
+   declared to Chrome and to one HOST_OWNERS row, with the catalogue's families on the left, a
+   search field and a preview on the right, and the rows the directory already holds (boards,
+   items, edge bands) and nothing invented. The panel's material row becomes a button naming
+   the current record, and choosing a row dispatches the same panel.material.set as today;
+   hardware and edge banding reach the same surface later. MaterialWindow (the render library)
+   is not reused: it edits records, this one chooses one. A search and a family filter ship in
+   the first version, because the future list is the reason for the window. An ADR and an
+   inventory row for the capability land with it.
+  Done: A headless test opens the panel card, presses the material button, sees the picker,
+   filters it and picks a record; the document holds the new material and the card names it;
+   Escape closes without a write; the window is chrome, so a click on it picks nothing in the
+   scene; an offscreen shot is looked at in both themes; cargo xtask ci is green.
+  `files: app/src/main.rs,app/src/side_panels.rs,crates/ui/src,xtask/src/ui_rules.rs,crates/ui/src/inventory.rs,docs/decisions` — `e41839a`
 
 - `[x]` **U140** a panel end is named in the product's words, per panel type
   Why: The owner, 2026-12-11: the end-trim section and the naming of the ends in general are
