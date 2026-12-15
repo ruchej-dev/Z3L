@@ -26,10 +26,10 @@ use std::sync::Arc;
 
 use catalog::{
     Answer, AxisDomain, AxisKey, AxisType, AxisValue, Catalogue, CatalogueSource, Column as CatalogueColumn, Currency,
-    FieldType, FolderCode, FolderFilter, FolderSource, FolderWriter, KindCode, MAX_AXES, MAX_CELLS, MAX_FIELDS, Money,
-    NomenclatureItem, Pattern, PatternAlign, PatternCount, Price, Property, PropertyCode, PropertyType, PropertyValue,
-    Query, RuleAxis, RuleCell, RuleFamily, RuleField, RuleOwner, RuleTable, RuleTableParts, RuleValue, Slug, Sort,
-    Unit,
+    FieldType, FolderCode, FolderFilter, FolderSource, FolderWire, FolderWriter, KindCode, KindWire, MAX_AXES,
+    MAX_CELLS, MAX_FIELDS, Money, NomenclatureItem, Pattern, PatternAlign, PatternCount, Price, Property, PropertyCode,
+    PropertyType, PropertyTypeWire, PropertyValue, PropertyWire, Query, RegistryWire, RuleAxis, RuleCell, RuleFamily,
+    RuleField, RuleOwner, RuleTable, RuleTableParts, RuleValue, SetEntryWire, SetWire, Slug, Sort, Unit, UnitWire,
 };
 use egui::{Align, Layout, TextEdit, Ui, vec2};
 use egui_extras::{Column as TableColumn, TableBuilder};
@@ -83,13 +83,17 @@ struct PackageInfo {
     label: String,
     /// The rule tables the package's manifest declares, so the window knows where one is written.
     rules: Vec<String>,
+    /// Whether the directory's own list marks the package read-only (ADR 0255).
+    read_only: bool,
+    /// The registry rows the package declares, as its file holds them.
+    registry: catalog::RegistryWire,
 }
 
 /// A property's value while the person is typing it.
 ///
 /// A length is held in millimetres because that is what the field shows and what the maker types; the
 /// conversion to micrometres happens once, when the draft becomes a record (`AGENTS.md` §4.3).
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 enum ValueDraft {
     /// A length in millimetres or a count.
     Number(f64),
@@ -121,12 +125,94 @@ struct Draft {
     name: String,
     slug: String,
     archived: bool,
+    /// The folder the record is filed in, when it is filed.
+    folder: Option<FolderCode>,
     /// Whether the slug follows the name: a new record derives one until the person types their own.
     slug_follows_name: bool,
     /// One value per property the kind accepts.
     values: BTreeMap<PropertyCode, ValueDraft>,
     /// Whether the record is not in the folder yet.
     is_new: bool,
+}
+
+/// Which registry row the Registries tab has open, by its package and code.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum RegistryRow {
+    Kind(u16),
+    Set(u16),
+    Property(u16),
+    Unit(u16),
+    Folder(u16),
+}
+
+/// The row fields the registry editor is typing.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum RegistryFields {
+    Kind { code: String, slug: String, label: String, accepts: String, required: String, sets: String, traits: String },
+    Set { code: String, slug: String, label: String, entries: String },
+    Property { code: String, slug: String, label: String, ty: String, params: String },
+    Unit { code: String, slug: String, label: String, quantity: String, scale: String, decimals: String },
+    Folder { code: String, slug: String, label: String, parent: String },
+}
+
+/// The registry row the Registries tab is editing, and the package it is written into.
+#[derive(Clone, Debug)]
+struct RegistryEdit {
+    package: String,
+    row: Option<RegistryRow>,
+    fields: RegistryFields,
+}
+
+impl RegistryFields {
+    fn kind(code: u16) -> Self {
+        Self::Kind {
+            code: code.to_string(),
+            slug: String::new(),
+            label: String::new(),
+            accepts: String::new(),
+            required: String::new(),
+            sets: String::new(),
+            traits: String::new(),
+        }
+    }
+
+    fn set(code: u16) -> Self {
+        Self::Set { code: code.to_string(), slug: String::new(), label: String::new(), entries: String::new() }
+    }
+
+    fn property(code: u16) -> Self {
+        Self::Property {
+            code: code.to_string(),
+            slug: String::new(),
+            label: String::new(),
+            ty: "length".to_owned(),
+            params: "1,40".to_owned(),
+        }
+    }
+
+    fn unit(code: u16) -> Self {
+        Self::Unit {
+            code: code.to_string(),
+            slug: String::new(),
+            label: String::new(),
+            quantity: "length".to_owned(),
+            scale: "1".to_owned(),
+            decimals: "0".to_owned(),
+        }
+    }
+
+    fn folder(code: u16) -> Self {
+        Self::Folder { code: code.to_string(), slug: String::new(), label: String::new(), parent: String::new() }
+    }
+}
+
+/// A destructive bulk edit waiting for one confirmation.
+#[derive(Clone, Debug)]
+enum BulkConfirm {
+    /// Archive every selected record.
+    Archive,
+    /// Write these property changes into every selected record.
+    Values(Vec<(PropertyCode, PropertyValue)>),
 }
 
 /// The catalogue application's state and its one screen.
@@ -172,10 +258,24 @@ pub struct CatalogueEditor {
     status: Option<String>,
     /// Whether the person asked for a price list this frame; the shell takes it and asks for a file.
     import_requested: bool,
+    /// Whether the person asked to choose a part model file for the open record (O41).
+    model_requested: bool,
     /// Whether the directory is the bundled starter package, which the window never writes.
     read_only: bool,
     /// The rule table the Registries tab is editing.
     rule: Option<RuleDraft>,
+    /// The registry row the Registries tab is editing, when one is open.
+    registry_edit: Option<RegistryEdit>,
+    /// The records the table has selected for a bulk edit, and the row a shift-click ranges from.
+    selected: BTreeSet<ItemId>,
+    anchor: Option<usize>,
+    /// The common fields of the current selection, their drafts, and which drafts were touched.
+    bulk_drafts: BTreeMap<PropertyCode, ValueDraft>,
+    bulk_dirty: BTreeSet<PropertyCode>,
+    /// The destructive bulk edit waiting for one confirmation, and how many records it touches.
+    bulk_confirm: Option<(BulkConfirm, usize)>,
+    /// The preferred source the card lists first, read from the workspace settings (O24).
+    preferred_source: Option<String>,
     /// Today, and the age past which a price is called stale, as the shell supplies them.
     ///
     /// The catalogue has no clock: the day a card judges a price against is the shell's, and the limit
@@ -227,8 +327,16 @@ impl CatalogueEditor {
             pending: None,
             status: None,
             import_requested: false,
+            model_requested: false,
             read_only: false,
             rule: None,
+            registry_edit: None,
+            selected: BTreeSet::new(),
+            anchor: None,
+            bulk_drafts: BTreeMap::new(),
+            bulk_dirty: BTreeSet::new(),
+            bulk_confirm: None,
+            preferred_source: None,
             price_aging: PriceAging::default(),
         };
         editor.reload();
@@ -317,16 +425,31 @@ impl CatalogueEditor {
         self.catalogue = None;
         self.refusal = None;
         self.read_only = false;
+        let read_only = match self.source.read_only_packages() {
+            Ok(names) => names,
+            Err(error) => {
+                self.refusal = Some(error.to_string());
+                return;
+            }
+        };
         match self.source.packages() {
             Ok(names) => {
                 for folder in names {
                     match self.source.manifest(&folder) {
-                        Ok(manifest) => self.packages.push(PackageInfo {
-                            folder,
-                            id: manifest.id,
-                            label: manifest.name,
-                            rules: manifest.rules,
-                        }),
+                        Ok(manifest) => match self.source.registry(&folder) {
+                            Ok(registry) => self.packages.push(PackageInfo {
+                                read_only: read_only.iter().any(|name| name == &folder),
+                                folder,
+                                id: manifest.id,
+                                label: manifest.name,
+                                rules: manifest.rules,
+                                registry,
+                            }),
+                            Err(error) => {
+                                self.refusal = Some(error.to_string());
+                                return;
+                            }
+                        },
                         Err(error) => {
                             self.refusal = Some(error.to_string());
                             return;
@@ -359,6 +482,12 @@ impl CatalogueEditor {
             self.selection = None;
             self.draft = None;
         }
+        if let Some(catalogue) = self.catalogue.clone() {
+            self.selected.retain(|id| catalogue.item(*id).is_some());
+        } else {
+            self.selected.clear();
+        }
+        self.sync_bulk_drafts();
         if let Some(draft) = self.rule.as_ref()
             && self.catalogue.as_ref().is_none_or(|catalogue| catalogue.rule(&draft.id).is_none())
         {
@@ -427,8 +556,14 @@ impl CatalogueEditor {
             .packages
             .iter()
             .find(|package| package.id == id.package())
-            .map(|package| package.folder.clone())
+            .map(|package| (package.folder.clone(), package.read_only))
             .ok_or_else(|| format!("no connected package carries the id {}", id.serial()))?;
+        if package.1 {
+            let sentence = Message::CataloguePackageReadOnly.with(lang, [package.0.clone()]);
+            self.status = Some(sentence.clone());
+            return Err(sentence);
+        }
+        let package = package.0;
         let mut writer = FolderWriter::open(&self.root).map_err(|error| error.to_string())?;
         if let Err(refusal) = writer.save_item(&package, &item) {
             let sentence = refusal.to_string();
@@ -490,6 +625,7 @@ impl CatalogueEditor {
     fn select_rule(&mut self, id: &str, lang: Lang) {
         let Some(catalogue) = self.catalogue.as_ref() else { return };
         let Some(table) = catalogue.rule(id) else { return };
+        self.registry_edit = None;
         let package = self.rule_package(id).unwrap_or_default().to_owned();
         match RuleDraft::of(table, package, lang) {
             Ok(draft) => {
@@ -537,6 +673,11 @@ impl CatalogueEditor {
             }
         };
         let package = draft.package.clone();
+        if self.packages.iter().any(|info| info.folder == package && info.read_only) {
+            let sentence = Message::CataloguePackageReadOnly.with(lang, [package]);
+            self.status = Some(sentence.clone());
+            return Err(sentence);
+        }
         let mut writer = match FolderWriter::open(&self.root) {
             Ok(writer) => writer,
             Err(error) => {
@@ -563,6 +704,11 @@ impl CatalogueEditor {
     ///
     /// `None` in either half means "no verdict": a price is shown with its date and nothing is said
     /// about its age, because a rule the shell did not supply is not the card's to invent.
+    /// Sets the source the card lists first in its *Where to buy* block.
+    pub fn set_preferred_source(&mut self, source: Option<String>) {
+        self.preferred_source = source;
+    }
+
     pub fn set_price_aging(&mut self, today: Option<catalog::Date>, max_age_days: Option<u32>) {
         self.price_aging = PriceAging { today, max_age_days };
     }
@@ -574,6 +720,80 @@ impl CatalogueEditor {
     /// this flag is the one word between them.
     pub fn take_import_request(&mut self) -> bool {
         std::mem::take(&mut self.import_requested)
+    }
+
+    /// Whether the person pressed *Choose a model file…*, as a request the shell performs.
+    pub fn take_model_request(&mut self) -> bool {
+        std::mem::take(&mut self.model_requested)
+    }
+
+    /// Records the card's request for a model file; the card itself opens no dialog (ADR 0182).
+    pub fn request_model(&mut self) {
+        self.model_requested = true;
+    }
+
+    /// The sentence the shell reports through the status line.
+    pub fn set_status(&mut self, sentence: String) {
+        self.status = Some(sentence);
+    }
+
+    /// Attaches `bytes` (the chosen file `source`) as the open record's part model in one write.
+    pub fn attach_model(&mut self, source: &Path, bytes: &[u8], lang: Lang) -> Result<ItemId, String> {
+        if self.read_only {
+            return Err(self.refuse_read_only(lang));
+        }
+        let Some(catalogue) = self.catalogue.as_ref() else {
+            let sentence = Message::CatalogueEmpty.text(lang).to_owned();
+            self.status = Some(sentence.clone());
+            return Err(sentence);
+        };
+        let Some(draft) = self.draft.as_ref() else {
+            let sentence = Message::CataloguePickItem.text(lang).to_owned();
+            self.status = Some(sentence.clone());
+            return Err(sentence);
+        };
+        if draft.is_new {
+            let sentence = "save the record before attaching its model".to_owned();
+            self.status = Some(sentence.clone());
+            return Err(sentence);
+        }
+        let item = match draft.to_item(catalogue) {
+            Ok(item) => item,
+            Err(sentence) => {
+                self.status = Some(sentence.clone());
+                return Err(sentence);
+            }
+        };
+        let id = item.id();
+        let Some(package) = self.packages.iter().find(|package| package.id == id.package()).cloned() else {
+            let sentence = format!("no connected package carries the id {}", id.serial());
+            self.status = Some(sentence.clone());
+            return Err(sentence);
+        };
+        if package.read_only {
+            let sentence = Message::CataloguePackageReadOnly.with(lang, [package.folder.clone()]);
+            self.status = Some(sentence.clone());
+            return Err(sentence);
+        }
+        let mut writer = match FolderWriter::open(&self.root) {
+            Ok(writer) => writer,
+            Err(error) => {
+                let sentence = error.to_string();
+                self.status = Some(sentence.clone());
+                return Err(sentence);
+            }
+        };
+        if let Err(error) = writer.attach_part(&package.folder, &item, source, bytes) {
+            let sentence = error.to_string();
+            self.status = Some(sentence.clone());
+            return Err(sentence);
+        }
+        writer.close();
+        self.reload();
+        self.select(id);
+        let sentence = Message::CatalogueModelAttached.text(lang).to_owned();
+        self.status = Some(sentence);
+        Ok(id)
     }
 
     /// Reads a supplier's price list and writes every row it applies as one revision per package.
@@ -589,32 +809,37 @@ impl CatalogueEditor {
         let batch = catalog::PriceBatch::read(&text, catalogue);
         let refused: Vec<String> =
             batch.refused().take(REFUSALS_SHOWN).map(|(line, reason)| format!("{line}: {reason}")).collect();
-        let records = batch.records(catalogue);
-        if records.is_empty() {
+        let Some((first_id, first_price)) = batch.applied().next() else {
             let sentence = batch.sentence();
             let shown = if refused.is_empty() { String::new() } else { format!(" — {}", refused.join("; ")) };
             self.status = Some(format!("{sentence}{shown}"));
             return Err(sentence);
-        }
-        // One package, one revision: the batch is grouped because a package's manifest is its own
-        // history, and a list may price records of several packages.
-        let mut by_package: BTreeMap<u32, Vec<NomenclatureItem>> = BTreeMap::new();
-        for record in records {
-            by_package.entry(record.id().package()).or_default().push(record);
+        };
+        let source = first_price.source().system().map(|system| system.as_str().to_owned()).unwrap_or_default();
+        let name = format!("prices-{source}");
+        let Some(overlay) = batch.overlay(&name) else {
+            let sentence = batch.sentence();
+            self.status = Some(sentence.clone());
+            return Err(sentence);
+        };
+        // One overlay, one write, one revision: the file lands in the package of the first record it
+        // prices, and the manifest moves once after every row is in place.
+        let folder = self
+            .packages
+            .iter()
+            .find(|info| info.id == first_id.package())
+            .map(|info| info.folder.clone())
+            .ok_or_else(|| format!("no connected package carries the id prefix {}", first_id.package()))?;
+        if self.packages.iter().any(|info| info.folder == folder && info.read_only) {
+            let sentence = Message::CataloguePackageReadOnly.with(lang, [folder]);
+            self.status = Some(sentence.clone());
+            return Err(sentence);
         }
         let mut writer = FolderWriter::open(&self.root).map_err(|error| error.to_string())?;
-        for (package, records) in &by_package {
-            let folder = self
-                .packages
-                .iter()
-                .find(|info| info.id == *package)
-                .map(|info| info.folder.clone())
-                .ok_or_else(|| format!("no connected package carries the id prefix {package}"))?;
-            if let Err(error) = writer.save_items(&folder, records) {
-                let sentence = error.to_string();
-                self.status = Some(sentence.clone());
-                return Err(sentence);
-            }
+        if let Err(error) = writer.save_overlay(&folder, &catalog::Overlay::Prices(overlay)) {
+            let sentence = error.to_string();
+            self.status = Some(sentence.clone());
+            return Err(sentence);
         }
         writer.close();
         self.reload();
@@ -658,13 +883,21 @@ impl CatalogueEditor {
         if self.tab != Tab::Library || ui.ctx().memory(|memory| memory.focused().is_some()) {
             return;
         }
-        let (up, down, enter) = ui.input(|input| {
+        let (up, down, enter, select_all) = ui.input(|input| {
             (
                 input.key_pressed(egui::Key::ArrowUp),
                 input.key_pressed(egui::Key::ArrowDown),
                 input.key_pressed(egui::Key::Enter),
+                input.key_pressed(egui::Key::A) && (input.modifiers.command || input.modifiers.ctrl),
             )
         });
+        if select_all {
+            if let Some((_, answer)) = self.answer.as_ref() {
+                let ids: Vec<ItemId> = answer.ids().to_vec();
+                self.select_records(ids);
+            }
+            return;
+        }
         if !(up || down || enter) {
             return;
         }
@@ -755,7 +988,10 @@ impl CatalogueEditor {
             });
             ui.separator();
             ui.allocate_ui_with_layout(vec2(card, body), Layout::top_down(Align::Min), |ui| {
-                egui::ScrollArea::vertical().id_salt("catalogue-card").show(ui, |ui| self.card(ui, lang));
+                egui::ScrollArea::vertical().id_salt("catalogue-card").show(ui, |ui| {
+                    self.bulk_bar(ui, lang);
+                    self.card(ui, lang);
+                });
             });
         });
         self.answer = answer;
@@ -824,6 +1060,7 @@ impl CatalogueEditor {
     /// records no branch holds under *Unfiled*.
     fn folder_tree(&mut self, ui: &mut Ui, lang: Lang, catalogue: &Catalogue, answer: Option<&Answer>) {
         let every = answer.map_or(0, Answer::len);
+        let mut drop_on: Option<(ItemId, Option<FolderCode>)> = None;
         ui.horizontal(|ui| {
             if ui.selectable_label(self.folder == FolderFilter::Any, Message::CatalogueAllFolders.text(lang)).clicked()
             {
@@ -857,8 +1094,12 @@ impl CatalogueEditor {
                         }
                     }
                 }
-                if ui.selectable_label(self.folder == FolderFilter::Filed(code), folder.label()).clicked() {
+                let response = ui.selectable_label(self.folder == FolderFilter::Filed(code), folder.label());
+                if response.clicked() {
                     self.folder = FolderFilter::Filed(code);
+                }
+                if let Some(id) = response.dnd_release_payload::<ItemId>() {
+                    drop_on = Some((*id, Some(code)));
                 }
                 ui.small(count.to_string());
             });
@@ -870,12 +1111,148 @@ impl CatalogueEditor {
         }
         let unfiled = answer.map_or(0, Answer::unfiled);
         ui.horizontal(|ui| {
-            if ui.selectable_label(self.folder == FolderFilter::Unfiled, Message::CatalogueUnfiled.text(lang)).clicked()
-            {
+            let response =
+                ui.selectable_label(self.folder == FolderFilter::Unfiled, Message::CatalogueUnfiled.text(lang));
+            if response.clicked() {
                 self.folder = FolderFilter::Unfiled;
+            }
+            if let Some(id) = response.dnd_release_payload::<ItemId>() {
+                drop_on = Some((*id, None));
             }
             ui.small(unfiled.to_string());
         });
+        if let Some((id, folder)) = drop_on {
+            let _ = self.file_record(id, folder, lang);
+        }
+        if let FolderFilter::Filed(code) = self.folder
+            && let Some(folder) = catalogue.folders().get(code)
+        {
+            ui.separator();
+            ui.small(folder.label());
+            if self.read_only {
+                ui.small(Message::CatalogueStarterReadOnly.text(lang));
+            } else {
+                ui.horizontal_wrapped(|ui| {
+                    if ui.button(Message::CatalogueNewSubfolder.text(lang)).clicked() {
+                        self.open_new_subfolder(code);
+                    }
+                    if ui.button(Message::CatalogueEditFolder.text(lang)).clicked() {
+                        self.open_registry_row(RegistryRow::Folder(code.get()));
+                    }
+                    if ui.button(Message::CatalogueDeleteFolder.text(lang)).clicked() {
+                        let _ = self.delete_folder(code, lang);
+                    }
+                });
+            }
+        }
+    }
+
+    /// Files one record into `folder` (or unfiled) as one write and one revision.
+    pub fn file_record(&mut self, id: ItemId, folder: Option<FolderCode>, lang: Lang) -> Result<(), String> {
+        if self.read_only {
+            let sentence = self.refuse_read_only(lang);
+            return Err(sentence);
+        }
+        let Some(catalogue) = self.catalogue.clone() else {
+            return Err(Message::CatalogueEmpty.text(lang).to_owned());
+        };
+        let Some(item) = catalogue.item(id).cloned() else {
+            return Err(format!("no record `{id}`"));
+        };
+        let Some(package) = self.packages.iter().find(|package| package.id == id.package()).cloned() else {
+            return Err(format!("no connected package carries the id prefix {}", id.package()));
+        };
+        if package.read_only {
+            let sentence = Message::CataloguePackageReadOnly.with(lang, [package.folder.clone()]);
+            self.status = Some(sentence.clone());
+            return Err(sentence);
+        }
+        let item = match folder {
+            Some(code) => item.filed_in(code),
+            None => item.unfiled(),
+        };
+        let mut writer = match FolderWriter::open(&self.root) {
+            Ok(writer) => writer,
+            Err(error) => {
+                let sentence = error.to_string();
+                self.status = Some(sentence.clone());
+                return Err(sentence);
+            }
+        };
+        if let Err(error) = writer.save_item(&package.folder, &item) {
+            let sentence = error.to_string();
+            self.status = Some(sentence.clone());
+            return Err(sentence);
+        }
+        writer.close();
+        self.reload();
+        self.select(id);
+        let sentence = Message::CatalogueRecordFiled.text(lang).to_owned();
+        self.status = Some(sentence);
+        Ok(())
+    }
+
+    /// Opens a new subfolder draft under `parent` in the package that declares it.
+    fn open_new_subfolder(&mut self, parent: FolderCode) {
+        let Some(package) = self
+            .packages
+            .iter()
+            .find(|package| package.registry.folders.iter().any(|folder| folder.code == parent.get()))
+            .cloned()
+        else {
+            return;
+        };
+        let next = package.registry.folders.iter().map(|folder| folder.code).max().unwrap_or(0).saturating_add(1);
+        let fields = RegistryFields::Folder {
+            code: next.to_string(),
+            slug: String::new(),
+            label: String::new(),
+            parent: parent.get().to_string(),
+        };
+        self.registry_edit = Some(RegistryEdit { package: package.folder, row: None, fields });
+        self.rule = None;
+        self.status = None;
+    }
+
+    /// Removes a folder row from its package: the writer refuses a folder that still has a child or a
+    /// record, naming both, and leaves the folder untouched.
+    fn delete_folder(&mut self, code: FolderCode, lang: Lang) -> Result<(), String> {
+        let Some(package) = self
+            .packages
+            .iter()
+            .find(|package| package.registry.folders.iter().any(|folder| folder.code == code.get()))
+            .cloned()
+        else {
+            return Err(format!("no package declares folder {}", code.get()));
+        };
+        if package.read_only {
+            let sentence = Message::CataloguePackageReadOnly.with(lang, [package.folder.clone()]);
+            self.status = Some(sentence.clone());
+            return Err(sentence);
+        }
+        let mut registry = package.registry.clone();
+        registry.folders.retain(|folder| folder.code != code.get());
+        let mut writer = match FolderWriter::open(&self.root) {
+            Ok(writer) => writer,
+            Err(error) => {
+                let sentence = error.to_string();
+                self.status = Some(sentence.clone());
+                return Err(sentence);
+            }
+        };
+        if let Err(error) = writer.save_registry(&package.folder, &registry) {
+            let sentence = error.to_string();
+            self.status = Some(sentence.clone());
+            return Err(sentence);
+        }
+        writer.close();
+        self.reload();
+        if self.folder == FolderFilter::Filed(code) {
+            self.folder = FolderFilter::Any;
+        }
+        let sentence = Message::CatalogueFolderDeleted.text(lang).to_owned();
+        self.status = Some(sentence);
+        Ok(())
     }
 
     /// The kinds the packages declare, each with the count it holds.
@@ -926,10 +1303,11 @@ impl CatalogueEditor {
         ];
         let mut sort = self.sort;
         let mut opened = None;
+        let modifiers = ui.input(|input| input.modifiers);
         TableBuilder::new(ui)
             .id_salt("catalogue-table")
             .striped(true)
-            .sense(egui::Sense::click())
+            .sense(egui::Sense::click_and_drag())
             .column(TableColumn::remainder().at_least(120.0).clip(true))
             .column(TableColumn::initial(110.0).at_least(60.0).clip(true))
             .column(TableColumn::initial(80.0).at_least(50.0).clip(true))
@@ -955,26 +1333,303 @@ impl CatalogueEditor {
                     let index = row.index();
                     let Some(id) = answer.ids().get(index).copied() else { return };
                     let Some(item) = catalogue.item(id) else { return };
-                    let selected =
-                        self.cursor == Some(index) || self.draft.as_ref().is_some_and(|draft| draft.id == id);
+                    let selected = self.cursor == Some(index)
+                        || self.selected.contains(&id)
+                        || self.draft.as_ref().is_some_and(|draft| draft.id == id);
                     row.set_selected(selected);
                     for column in HEADERS {
                         row.col(|ui| {
-                            ui.add(egui::Label::new(cell(&catalogue, item, column, lang)).truncate());
+                            let cell_response = ui.add(
+                                egui::Label::new(cell(&catalogue, item, column, lang))
+                                    .truncate()
+                                    .sense(egui::Sense::click_and_drag()),
+                            );
+                            cell_response.dnd_set_drag_payload(id);
                         });
                     }
-                    if row.response().clicked() {
-                        opened = Some((id, index));
+                    let response = row.response();
+                    if response.clicked() {
+                        opened = Some((id, index, modifiers));
                     }
                 });
             });
         if sort != self.sort {
             self.sort = sort;
         }
-        if let Some((id, index)) = opened {
+        if let Some((id, index, modifiers)) = opened {
+            let ids: Vec<ItemId> = answer.ids().to_vec();
             self.cursor = Some(index);
+            self.handle_row_click(id, index, &ids, modifiers);
             self.select(id);
         }
+    }
+
+    /// Click, shift-click and ctrl-click on a table row, as the selection the bulk bar edits.
+    fn handle_row_click(&mut self, id: ItemId, index: usize, ids: &[ItemId], modifiers: egui::Modifiers) {
+        if modifiers.ctrl || modifiers.command {
+            if !self.selected.remove(&id) {
+                self.selected.insert(id);
+            }
+            self.anchor = Some(index);
+        } else if modifiers.shift
+            && let Some(anchor) = self.anchor
+        {
+            let (from, to) = if anchor <= index { (anchor, index) } else { (index, anchor) };
+            self.selected.clear();
+            for id in ids.iter().skip(from).take(to.saturating_sub(from).saturating_add(1)) {
+                self.selected.insert(*id);
+            }
+        } else {
+            self.selected.clear();
+            self.selected.insert(id);
+            self.anchor = Some(index);
+        }
+        self.sync_bulk_drafts();
+    }
+
+    /// Replaces the selection with `ids`, as ctrl-A over the current query result does.
+    pub fn select_records(&mut self, ids: impl IntoIterator<Item = ItemId>) {
+        self.selected = ids.into_iter().collect();
+        self.sync_bulk_drafts();
+    }
+
+    /// How many records are selected.
+    pub fn selected_count(&self) -> usize {
+        self.selected.len()
+    }
+
+    /// The property fields every selected kind accepts, in code order.
+    pub fn bulk_fields(&self) -> Vec<PropertyCode> {
+        let Some(catalogue) = self.catalogue.as_ref() else { return Vec::new() };
+        self.bulk_codes(catalogue)
+    }
+
+    fn bulk_codes(&self, catalogue: &Catalogue) -> Vec<PropertyCode> {
+        let mut common: Option<BTreeSet<PropertyCode>> = None;
+        for id in &self.selected {
+            let Some(item) = catalogue.item(*id) else { continue };
+            let Some(kind) = catalogue.kinds().get(item.kind()) else { continue };
+            let codes: BTreeSet<PropertyCode> = kind.accepts().iter().copied().collect();
+            common = Some(match common {
+                Some(held) => held.intersection(&codes).copied().collect(),
+                None => codes,
+            });
+        }
+        common.unwrap_or_default().into_iter().collect()
+    }
+
+    /// Keeps the bulk drafts to the common fields of the current selection, seeding a draft from
+    /// the first selected record or the property's default.
+    fn sync_bulk_drafts(&mut self) {
+        let Some(catalogue) = self.catalogue.clone() else {
+            self.bulk_drafts.clear();
+            self.bulk_dirty.clear();
+            return;
+        };
+        let codes = self.bulk_codes(&catalogue);
+        let first = self.selected.iter().next().and_then(|id| catalogue.item(*id));
+        let mut drafts = BTreeMap::new();
+        for code in &codes {
+            let Some(property) = catalogue.properties().get(*code) else { continue };
+            let unit = number_unit(&catalogue, property.ty());
+            let draft = self.bulk_drafts.get(code).cloned().unwrap_or_else(|| {
+                first.and_then(|item| item.prop(*code)).map_or_else(
+                    || ValueDraft::default_for(property.ty(), catalogue.currency(), unit),
+                    |value| ValueDraft::of(property.ty(), value, unit),
+                )
+            });
+            drafts.insert(*code, draft);
+        }
+        self.bulk_drafts = drafts;
+        self.bulk_dirty.retain(|code| codes.contains(code));
+    }
+
+    /// Draws the count of selected records, the common fields and the apply/archive actions.
+    fn bulk_bar(&mut self, ui: &mut Ui, lang: Lang) {
+        let count = self.selected.len();
+        if count == 0 {
+            return;
+        }
+        let Some(catalogue) = self.catalogue.clone() else { return };
+        ui.strong(Message::CatalogueSelected.with(lang, [count]));
+        if let Some((confirm, touched)) = self.bulk_confirm.clone() {
+            let sentence = match &confirm {
+                BulkConfirm::Archive => Message::CatalogueConfirmArchive.with(lang, [touched]),
+                BulkConfirm::Values(_) => Message::CatalogueConfirmArchive.with(lang, [touched]),
+            };
+            ui.small(sentence);
+            ui.horizontal(|ui| {
+                if ui.button(Message::CatalogueConfirm.text(lang)).clicked() {
+                    let _ = self.confirm_bulk(lang);
+                }
+                if ui.button(Message::Cancel.text(lang)).clicked() {
+                    self.bulk_confirm = None;
+                }
+            });
+            ui.separator();
+            return;
+        }
+        let codes = self.bulk_codes(&catalogue);
+        let first_id = self.selected.iter().next().copied();
+        egui::Grid::new("catalogue-bulk").num_columns(2).spacing([12.0, 4.0]).show(ui, |ui| {
+            for code in &codes {
+                let Some(row) = catalogue.properties().get(*code) else { continue };
+                let name = property_label(row.slug().as_str(), row.label(), lang);
+                ui.label(name);
+                let value = self.bulk_drafts.get(code).cloned();
+                let mut written = None;
+                let rules = match row.ty() {
+                    PropertyType::Rule { family } => {
+                        first_id.map_or_else(Vec::new, |id| catalogue.rules_for(*family, id))
+                    }
+                    _ => Vec::new(),
+                };
+                let context = FieldContext {
+                    aging: self.price_aging,
+                    lang,
+                    unit: number_unit(&catalogue, row.ty()),
+                    rules: &rules,
+                    code: *code,
+                };
+                ui.horizontal(|ui| written = field(ui, row.ty(), value, &context));
+                if let Some(new_value) = written
+                    && self.bulk_drafts.get(code) != Some(&new_value)
+                {
+                    self.bulk_drafts.insert(*code, new_value);
+                    self.bulk_dirty.insert(*code);
+                }
+                ui.end_row();
+            }
+        });
+        ui.horizontal(|ui| {
+            if ui.button(Message::CatalogueBulkApply.text(lang)).clicked() {
+                let _ = self.apply_bulk_drafts(lang);
+            }
+            if ui.button(Message::CatalogueArchiveSelected.text(lang)).clicked() {
+                self.bulk_confirm = Some((BulkConfirm::Archive, count));
+            }
+        });
+        ui.separator();
+    }
+
+    /// Turns the touched bulk drafts into one write across the selection.
+    fn apply_bulk_drafts(&mut self, lang: Lang) -> Result<String, String> {
+        let Some(catalogue) = self.catalogue.clone() else {
+            return Err(Message::CatalogueEmpty.text(lang).to_owned());
+        };
+        let codes: Vec<PropertyCode> = self.bulk_dirty.iter().copied().collect();
+        if codes.is_empty() {
+            let sentence = "no bulk field was changed".to_owned();
+            self.status = Some(sentence.clone());
+            return Err(sentence);
+        }
+        let mut changes = Vec::new();
+        for code in codes {
+            let Some(row) = catalogue.properties().get(code) else { continue };
+            let Some(draft) = self.bulk_drafts.get(&code) else { continue };
+            match draft.to_value(row.ty(), number_unit(&catalogue, row.ty())) {
+                Ok(value) => changes.push((code, value)),
+                Err(sentence) => {
+                    self.status = Some(sentence.clone());
+                    return Err(sentence);
+                }
+            }
+        }
+        self.bulk_confirm = Some((BulkConfirm::Values(changes), self.selected.len()));
+        Ok(String::new())
+    }
+
+    /// The one confirmation: writes the pending destructive change or the touched fields.
+    pub fn confirm_bulk(&mut self, lang: Lang) -> Result<String, String> {
+        let Some((confirm, _)) = self.bulk_confirm.take() else {
+            return Err("nothing is waiting for confirmation".to_owned());
+        };
+        match confirm {
+            BulkConfirm::Archive => self.write_bulk(&[], true, lang),
+            BulkConfirm::Values(changes) => self.write_bulk(&changes, false, lang),
+        }
+    }
+
+    /// Writes `changes` (and optionally archives) every selected record in one `save_items` call.
+    pub fn apply_bulk_values(
+        &mut self,
+        changes: &[(PropertyCode, PropertyValue)],
+        lang: Lang,
+    ) -> Result<String, String> {
+        self.write_bulk(changes, false, lang)
+    }
+
+    fn write_bulk(
+        &mut self,
+        changes: &[(PropertyCode, PropertyValue)],
+        archive: bool,
+        lang: Lang,
+    ) -> Result<String, String> {
+        if self.read_only {
+            let sentence = self.refuse_read_only(lang);
+            return Err(sentence);
+        }
+        let Some(catalogue) = self.catalogue.clone() else {
+            return Err(Message::CatalogueEmpty.text(lang).to_owned());
+        };
+        if self.selected.is_empty() {
+            let sentence = Message::CataloguePickItem.text(lang).to_owned();
+            self.status = Some(sentence.clone());
+            return Err(sentence);
+        }
+        let mut by_package: BTreeMap<u32, Vec<NomenclatureItem>> = BTreeMap::new();
+        let count = self.selected.len();
+        for id in &self.selected {
+            let Some(item) = catalogue.item(*id) else { continue };
+            let Some(kind) = catalogue.kinds().get(item.kind()) else { continue };
+            let mut written = item.clone();
+            for (code, value) in changes {
+                if !kind.accepts().contains(code) {
+                    let sentence = format!("record `{id}` does not accept `{code}`");
+                    self.status = Some(sentence.clone());
+                    return Err(sentence);
+                }
+                written = written.with_prop(*code, value.clone());
+            }
+            if archive {
+                written = written.archived();
+            }
+            by_package.entry(id.package()).or_default().push(written);
+        }
+        let mut writer = match FolderWriter::open(&self.root) {
+            Ok(writer) => writer,
+            Err(error) => {
+                let sentence = error.to_string();
+                self.status = Some(sentence.clone());
+                return Err(sentence);
+            }
+        };
+        for (package, items) in &by_package {
+            let Some(info) = self.packages.iter().find(|info| info.id == *package).cloned() else {
+                let sentence = format!("no connected package carries the id prefix {package}");
+                self.status = Some(sentence.clone());
+                return Err(sentence);
+            };
+            if info.read_only {
+                let sentence = Message::CataloguePackageReadOnly.with(lang, [info.folder.clone()]);
+                self.status = Some(sentence.clone());
+                return Err(sentence);
+            }
+            if let Err(error) = writer.save_items(&info.folder, items) {
+                let sentence = error.to_string();
+                self.status = Some(sentence.clone());
+                return Err(sentence);
+            }
+        }
+        writer.close();
+        self.reload();
+        self.selected.clear();
+        self.bulk_dirty.clear();
+        self.bulk_confirm = None;
+        self.sync_bulk_drafts();
+        let sentence = Message::CatalogueBulkSaved.with(lang, [count]);
+        self.status = Some(sentence.clone());
+        Ok(sentence)
     }
 
     /// The packages the directory connects: what each is called, its number and its folder.
@@ -992,8 +1647,273 @@ impl CatalogueEditor {
                 ui.strong(package.label.as_str());
                 ui.monospace(format!("{} {}", Message::CataloguePackage.text(lang), package.id));
                 ui.small(package.folder.as_str());
+                if package.read_only {
+                    ui.small(format!("({})", Message::CatalogueReadOnly.text(lang)));
+                }
             });
         }
+    }
+
+    /// Opens the registry row named by `row` in the editor, pre-filled from its package's wire.
+    fn open_registry_row(&mut self, row: RegistryRow) {
+        let Some(package) = self.packages.iter().find(|package| has_registry_row(&package.registry, &row)).cloned()
+        else {
+            return;
+        };
+        let fields = registry_fields(&package.registry, &row);
+        self.registry_edit = Some(RegistryEdit { package: package.folder, row: Some(row), fields });
+        self.rule = None;
+        self.status = None;
+    }
+
+    /// Opens a blank editor for a new registry row in the package the toolbar names.
+    fn new_registry_row(&mut self, fields: RegistryFields) {
+        let Some(package) = self.packages.get(self.new_package.min(self.packages.len().saturating_sub(1))).cloned()
+        else {
+            return;
+        };
+        let next = |codes: Vec<u16>| codes.into_iter().max().unwrap_or(0).saturating_add(1);
+        let filled = match fields {
+            RegistryFields::Kind { .. } => {
+                let codes = package.registry.kinds.iter().map(|row| row.code).collect();
+                RegistryFields::kind(next(codes))
+            }
+            RegistryFields::Set { .. } => {
+                let codes = package.registry.sets.iter().map(|row| row.code).collect();
+                RegistryFields::set(next(codes))
+            }
+            RegistryFields::Property { .. } => {
+                let codes = package.registry.properties.iter().map(|row| row.code).collect();
+                RegistryFields::property(next(codes))
+            }
+            RegistryFields::Unit { .. } => {
+                let codes = package.registry.units.iter().map(|row| row.code).collect();
+                RegistryFields::unit(next(codes))
+            }
+            RegistryFields::Folder { .. } => {
+                let codes = package.registry.folders.iter().map(|row| row.code).collect();
+                RegistryFields::folder(next(codes))
+            }
+        };
+        self.registry_edit = Some(RegistryEdit { package: package.folder, row: None, fields: filled });
+        self.rule = None;
+        self.status = None;
+    }
+
+    /// The right column of the Registries tab: the registry row when one is open, the rule otherwise.
+    fn registry_panel(&mut self, ui: &mut Ui, lang: Lang) {
+        if self.registry_edit.is_some() {
+            self.registry_editor(ui, lang);
+        } else {
+            self.rule_editor(ui, lang);
+        }
+    }
+
+    /// The registry row editor: its fields and the one save that writes its package's registry.
+    fn registry_editor(&mut self, ui: &mut Ui, lang: Lang) {
+        let Some(mut edit) = self.registry_edit.take() else {
+            return;
+        };
+        ui.small(format!("{}: {}", Message::CataloguePackage.text(lang), edit.package));
+        match &mut edit.fields {
+            RegistryFields::Kind { code, slug, label, accepts, required, sets, traits } => {
+                ui.horizontal(|ui| {
+                    ui.small(Message::CatalogueCode.text(lang));
+                    ui.add(TextEdit::singleline(code).desired_width(50.0));
+                    ui.small(Message::CatalogueSlug.text(lang));
+                    ui.add(TextEdit::singleline(slug).desired_width(120.0));
+                });
+                ui.horizontal(|ui| {
+                    ui.small(Message::CatalogueLabel.text(lang));
+                    ui.add(TextEdit::singleline(label).desired_width(200.0));
+                });
+                ui.horizontal(|ui| {
+                    ui.small(Message::CatalogueProperties.text(lang));
+                    ui.add(TextEdit::singleline(accepts).desired_width(140.0));
+                });
+                ui.horizontal(|ui| {
+                    ui.small(Message::CatalogueRequired.text(lang));
+                    ui.add(TextEdit::singleline(required).desired_width(140.0));
+                });
+                ui.horizontal(|ui| {
+                    ui.small(Message::CatalogueSets.text(lang));
+                    ui.add(TextEdit::singleline(sets).desired_width(200.0));
+                });
+                ui.horizontal(|ui| {
+                    ui.small(Message::CatalogueTraits.text(lang));
+                    ui.add(TextEdit::singleline(traits).desired_width(240.0));
+                });
+            }
+            RegistryFields::Set { code, slug, label, entries } => {
+                ui.horizontal(|ui| {
+                    ui.small(Message::CatalogueCode.text(lang));
+                    ui.add(TextEdit::singleline(code).desired_width(50.0));
+                    ui.small(Message::CatalogueSlug.text(lang));
+                    ui.add(TextEdit::singleline(slug).desired_width(120.0));
+                });
+                ui.horizontal(|ui| {
+                    ui.small(Message::CatalogueLabel.text(lang));
+                    ui.add(TextEdit::singleline(label).desired_width(200.0));
+                });
+                ui.horizontal(|ui| {
+                    ui.small(Message::CatalogueEntries.text(lang));
+                    ui.add(TextEdit::singleline(entries).desired_width(240.0));
+                });
+            }
+            RegistryFields::Property { code, slug, label, ty, params } => {
+                ui.horizontal(|ui| {
+                    ui.small(Message::CatalogueCode.text(lang));
+                    ui.add(TextEdit::singleline(code).desired_width(50.0));
+                    ui.small(Message::CatalogueSlug.text(lang));
+                    ui.add(TextEdit::singleline(slug).desired_width(120.0));
+                });
+                ui.horizontal(|ui| {
+                    ui.small(Message::CatalogueLabel.text(lang));
+                    ui.add(TextEdit::singleline(label).desired_width(200.0));
+                });
+                ui.horizontal(|ui| {
+                    ui.small(Message::CatalogueType.text(lang));
+                    egui::ComboBox::from_id_salt("catalogue-registry-property-type").selected_text(ty.clone()).show_ui(
+                        ui,
+                        |ui| {
+                            for name in [
+                                "length", "number", "count", "text", "enum", "bool", "money", "ref", "date", "color",
+                                "asset",
+                            ] {
+                                ui.selectable_value(ty, name.to_owned(), name);
+                            }
+                        },
+                    );
+                });
+                ui.horizontal(|ui| {
+                    ui.small(Message::CatalogueParams.text(lang));
+                    ui.add(TextEdit::singleline(params).desired_width(200.0));
+                });
+            }
+            RegistryFields::Unit { code, slug, label, quantity, scale, decimals } => {
+                ui.horizontal(|ui| {
+                    ui.small(Message::CatalogueCode.text(lang));
+                    ui.add(TextEdit::singleline(code).desired_width(50.0));
+                    ui.small(Message::CatalogueSlug.text(lang));
+                    ui.add(TextEdit::singleline(slug).desired_width(120.0));
+                });
+                ui.horizontal(|ui| {
+                    ui.small(Message::CatalogueLabel.text(lang));
+                    ui.add(TextEdit::singleline(label).desired_width(200.0));
+                });
+                ui.horizontal(|ui| {
+                    ui.small(Message::CatalogueQuantity.text(lang));
+                    egui::ComboBox::from_id_salt("catalogue-registry-unit-quantity")
+                        .selected_text(quantity.clone())
+                        .show_ui(ui, |ui| {
+                            for row in catalog::Quantity::ALL {
+                                ui.selectable_value(quantity, row.slug().to_owned(), row.slug());
+                            }
+                        });
+                });
+                ui.horizontal(|ui| {
+                    ui.small(Message::CatalogueScale.text(lang));
+                    ui.add(TextEdit::singleline(scale).desired_width(70.0));
+                    ui.small(Message::CatalogueDecimals.text(lang));
+                    ui.add(TextEdit::singleline(decimals).desired_width(40.0));
+                });
+            }
+            RegistryFields::Folder { code, slug, label, parent } => {
+                ui.horizontal(|ui| {
+                    ui.small(Message::CatalogueCode.text(lang));
+                    ui.add(TextEdit::singleline(code).desired_width(50.0));
+                    ui.small(Message::CatalogueSlug.text(lang));
+                    ui.add(TextEdit::singleline(slug).desired_width(120.0));
+                });
+                ui.horizontal(|ui| {
+                    ui.small(Message::CatalogueLabel.text(lang));
+                    ui.add(TextEdit::singleline(label).desired_width(200.0));
+                });
+                ui.horizontal(|ui| {
+                    ui.small(Message::CatalogueParent.text(lang));
+                    ui.add(TextEdit::singleline(parent).desired_width(70.0));
+                });
+            }
+        }
+        ui.separator();
+        let mut save = false;
+        ui.horizontal(|ui| {
+            if self.read_only {
+                ui.small(Message::CatalogueStarterReadOnly.text(lang));
+            } else if ui.button(Message::CatalogueSaveRegistry.text(lang)).clicked() {
+                save = true;
+            }
+        });
+        self.registry_edit = Some(edit);
+        if save {
+            let _ = self.save_registry_edit(lang);
+        }
+    }
+
+    /// Whether any connected package is marked read-only in the directory's list.
+    #[cfg(test)]
+    fn read_only_packages(&self) -> bool {
+        self.packages.iter().any(|package| package.read_only)
+    }
+
+    /// Saves a whole registry wire into `package`, used by tests that set up rows through the writer.
+    #[cfg(test)]
+    fn save_registry_from_wire(&mut self, package: &str, registry: &RegistryWire, lang: Lang) -> Result<(), String> {
+        let mut writer = FolderWriter::open(&self.root).map_err(|error| error.to_string())?;
+        writer.save_registry(package, registry).map_err(|error| error.to_string())?;
+        writer.close();
+        self.reload();
+        if self.read_only {
+            return Err(self.refuse_read_only(lang));
+        }
+        Ok(())
+    }
+
+    /// Writes the open registry row into its package, and reads the directory again.
+    pub fn save_registry_edit(&mut self, lang: Lang) -> Result<(), String> {
+        if self.read_only {
+            let sentence = Message::CatalogueStarterReadOnly.text(lang).to_owned();
+            self.status = Some(sentence.clone());
+            return Err(sentence);
+        }
+        let Some(edit) = self.registry_edit.clone() else {
+            return Err(Message::CataloguePickRow.text(lang).to_owned());
+        };
+        let Some(catalogue) = self.catalogue.clone() else {
+            return Err(Message::CatalogueEmpty.text(lang).to_owned());
+        };
+        let Some(package) = self.packages.iter().find(|package| package.folder == edit.package).cloned() else {
+            return Err(format!("no package `{}`", edit.package));
+        };
+        if package.read_only {
+            let sentence = Message::CataloguePackageReadOnly.with(lang, [package.folder.clone()]);
+            self.status = Some(sentence.clone());
+            return Err(sentence);
+        }
+        let mut registry = package.registry.clone();
+        if let Err(sentence) = apply_registry_edit(&mut registry, &edit, &catalogue) {
+            self.status = Some(sentence.clone());
+            return Err(sentence);
+        }
+        let mut writer = match FolderWriter::open(&self.root) {
+            Ok(writer) => writer,
+            Err(error) => {
+                let sentence = error.to_string();
+                self.status = Some(sentence.clone());
+                return Err(sentence);
+            }
+        };
+        if let Err(refusal) = writer.save_registry(&package.folder, &registry) {
+            let sentence = refusal.to_string();
+            self.status = Some(sentence.clone());
+            return Err(sentence);
+        }
+        writer.close();
+        self.reload();
+        self.registry_edit = None;
+        let sentence = Message::CatalogueRegistrySaved.text(lang).to_owned();
+        self.status = Some(sentence);
+        Ok(())
     }
 
     /// The registries tab: the directory on the left, the rule it opens on the right.
@@ -1017,7 +1937,7 @@ impl CatalogueEditor {
             });
             ui.separator();
             ui.allocate_ui_with_layout(vec2(editor, body), Layout::top_down(Align::Min), |ui| {
-                egui::ScrollArea::vertical().id_salt("catalogue-rule").show(ui, |ui| self.rule_editor(ui, lang));
+                egui::ScrollArea::vertical().id_salt("catalogue-rule").show(ui, |ui| self.registry_panel(ui, lang));
             });
         });
     }
@@ -1034,7 +1954,16 @@ impl CatalogueEditor {
         }
         for kind in catalogue.kinds().iter() {
             let name = kind_label(kind.slug().as_str(), kind.label(), lang);
-            ui.add(egui::Label::new(format!("{name}  ({})", kind.slug())).truncate());
+            let open =
+                self.registry_edit.as_ref().is_some_and(|edit| edit.row == Some(RegistryRow::Kind(kind.code().get())));
+            let text = format!("{name}  ({})", kind.slug());
+            let label =
+                egui::Label::new(if open { egui::RichText::new(text).strong() } else { egui::RichText::new(text) })
+                    .truncate()
+                    .sense(egui::Sense::click_and_drag());
+            if ui.add(label).clicked() {
+                self.open_registry_row(RegistryRow::Kind(kind.code().get()));
+            }
             ui.small(format!(
                 "{} {} · {} {}",
                 kind.accepts().len(),
@@ -1043,29 +1972,84 @@ impl CatalogueEditor {
                 Message::CatalogueSets.text(lang)
             ));
         }
+        if ui.button(Message::CatalogueNewKind.text(lang)).clicked() {
+            self.new_registry_row(RegistryFields::kind(0));
+        }
 
         registry_section(ui, Message::CatalogueSets, lang, catalogue.sets().len());
         for set in catalogue.sets().iter() {
-            ui.add(egui::Label::new(format!("{}  ({})", set.label(), set.slug())).truncate());
+            let open =
+                self.registry_edit.as_ref().is_some_and(|edit| edit.row == Some(RegistryRow::Set(set.code().get())));
+            let text = format!("{}  ({})", set.label(), set.slug());
+            let label =
+                egui::Label::new(if open { egui::RichText::new(text).strong() } else { egui::RichText::new(text) })
+                    .truncate()
+                    .sense(egui::Sense::click_and_drag());
+            if ui.add(label).clicked() {
+                self.open_registry_row(RegistryRow::Set(set.code().get()));
+            }
             ui.small(format!("{} {}", set.entries().len(), Message::CatalogueProperties.text(lang)));
+        }
+        if ui.button(Message::CatalogueNewSet.text(lang)).clicked() {
+            self.new_registry_row(RegistryFields::set(0));
         }
 
         registry_section(ui, Message::CatalogueProperties, lang, catalogue.properties().len());
         for row in catalogue.properties().iter() {
             let name = property_label(row.slug().as_str(), row.label(), lang);
-            ui.add(egui::Label::new(format!("{name}  ({})", row.slug())).truncate());
+            let open = self
+                .registry_edit
+                .as_ref()
+                .is_some_and(|edit| edit.row == Some(RegistryRow::Property(row.code().get())));
+            let text = format!("{name}  ({})", row.slug());
+            let label =
+                egui::Label::new(if open { egui::RichText::new(text).strong() } else { egui::RichText::new(text) })
+                    .truncate()
+                    .sense(egui::Sense::click_and_drag());
+            if ui.add(label).clicked() {
+                self.open_registry_row(RegistryRow::Property(row.code().get()));
+            }
             ui.small(type_name(row.ty(), lang, number_unit(catalogue, row.ty())));
+        }
+        if ui.button(Message::CatalogueNewProperty.text(lang)).clicked() {
+            self.new_registry_row(RegistryFields::property(0));
         }
 
         registry_section(ui, Message::CatalogueUnits, lang, catalogue.units().len());
         for unit in catalogue.units().iter() {
-            ui.add(egui::Label::new(format!("{}  ({})", unit.label(), unit.slug())).truncate());
+            let open =
+                self.registry_edit.as_ref().is_some_and(|edit| edit.row == Some(RegistryRow::Unit(unit.code().get())));
+            let text = format!("{}  ({})", unit.label(), unit.slug());
+            let label =
+                egui::Label::new(if open { egui::RichText::new(text).strong() } else { egui::RichText::new(text) })
+                    .truncate()
+                    .sense(egui::Sense::click_and_drag());
+            if ui.add(label).clicked() {
+                self.open_registry_row(RegistryRow::Unit(unit.code().get()));
+            }
             ui.small(format!("×{}", unit.scale()));
+        }
+        if ui.button(Message::CatalogueNewUnit.text(lang)).clicked() {
+            self.new_registry_row(RegistryFields::unit(0));
         }
 
         registry_section(ui, Message::CatalogueFolders, lang, catalogue.folders().len());
         for folder in catalogue.folders().iter() {
-            ui.add(egui::Label::new(format!("{}  ({})", folder.label(), folder.slug())).truncate());
+            let open = self
+                .registry_edit
+                .as_ref()
+                .is_some_and(|edit| edit.row == Some(RegistryRow::Folder(folder.code().get())));
+            let text = format!("{}  ({})", folder.label(), folder.slug());
+            let label =
+                egui::Label::new(if open { egui::RichText::new(text).strong() } else { egui::RichText::new(text) })
+                    .truncate()
+                    .sense(egui::Sense::click_and_drag());
+            if ui.add(label).clicked() {
+                self.open_registry_row(RegistryRow::Folder(folder.code().get()));
+            }
+        }
+        if ui.button(Message::CatalogueNewFolder.text(lang)).clicked() {
+            self.new_registry_row(RegistryFields::folder(0));
         }
 
         registry_section(ui, Message::CatalogueRules, lang, catalogue.rules().len());
@@ -1075,7 +2059,7 @@ impl CatalogueEditor {
             let label =
                 egui::Label::new(if open { egui::RichText::new(text).strong() } else { egui::RichText::new(text) })
                     .truncate()
-                    .sense(egui::Sense::click());
+                    .sense(egui::Sense::click_and_drag());
             if ui.add(label).clicked() {
                 self.select_rule(table.id().as_str(), lang);
             }
@@ -1181,7 +2165,80 @@ impl CatalogueEditor {
             }
         });
         ui.checkbox(&mut draft.archived, Message::CatalogueArchived.text(lang));
+        ui.horizontal(|ui| {
+            ui.small(Message::CatalogueFolders.text(lang));
+            let selected = draft
+                .folder
+                .and_then(|code| catalogue.folders().get(code))
+                .map_or_else(|| Message::CatalogueUnfiled.text(lang).to_owned(), |folder| folder.label().to_owned());
+            egui::ComboBox::from_id_salt("catalogue-item-folder").selected_text(selected).show_ui(ui, |ui| {
+                ui.selectable_value(&mut draft.folder, None, Message::CatalogueUnfiled.text(lang));
+                for folder in catalogue.folders().iter() {
+                    ui.selectable_value(&mut draft.folder, Some(folder.code()), folder.label());
+                }
+            });
+        });
         ui.separator();
+        ui.strong(Message::CatalogueModel.text(lang));
+        let existing = catalogue.item(draft.id);
+        match existing.and_then(|item| item.part()) {
+            Some(part) => {
+                ui.small(part.path().as_str());
+                let file = self
+                    .packages
+                    .iter()
+                    .find(|package| package.id == draft.id.package())
+                    .map(|package| self.root.join("packages").join(&package.folder).join(part.path().as_str()));
+                let state = match file.as_ref().map(std::fs::read) {
+                    Some(Ok(bytes)) => {
+                        if &catalog::ContentHash::of_bytes(&bytes) == part.hash() {
+                            Message::CatalogueModelLinked
+                        } else {
+                            Message::CatalogueModelChanged
+                        }
+                    }
+                    _ => Message::CatalogueModelGone,
+                };
+                ui.small(state.text(lang));
+            }
+            None => {
+                ui.small(Message::CatalogueNoModel.text(lang));
+            }
+        }
+        if ui.button(Message::CatalogueChooseModelFile.text(lang)).clicked() {
+            self.model_requested = true;
+        }
+        ui.separator();
+
+        let mut quotes: Vec<&catalog::Quote> = catalogue.quotes(draft.id).collect();
+        let mut stocks: Vec<&catalog::OnHand> = catalogue.stocks(draft.id).collect();
+        if !quotes.is_empty() || !stocks.is_empty() {
+            let preferred = self.preferred_source.as_deref();
+            let rank = |source: &str| if Some(source) == preferred { 0 } else { 1 };
+            quotes.sort_by_key(|quote| (rank(quote.source().as_str()), quote.source().as_str().to_owned()));
+            stocks.sort_by_key(|stock| (rank(stock.source().as_str()), stock.source().as_str().to_owned()));
+            ui.strong(Message::CatalogueWhereToBuy.text(lang));
+            if !quotes.is_empty() {
+                ui.small(Message::CatalogueQuotes.text(lang));
+                for quote in quotes {
+                    ui.small(format!(
+                        "{}: {} {} · {} · {}",
+                        quote.source().as_str(),
+                        quote.amount().minor(),
+                        quote.currency().code(),
+                        date_text(quote.date()),
+                        quote.overlay()
+                    ));
+                }
+            }
+            if !stocks.is_empty() {
+                ui.small(Message::CatalogueStockOnHand.text(lang));
+                for stock in stocks {
+                    ui.small(format!("{}: {} · {}", stock.source().as_str(), stock.count(), date_text(stock.date())));
+                }
+            }
+            ui.separator();
+        }
 
         ui.strong(Message::CatalogueProperties.text(lang));
         if let Some(kind) = catalogue.kinds().get(draft.kind) {
@@ -1239,6 +2296,26 @@ impl CatalogueEditor {
     }
 }
 
+/// A catalogue date in the shape a person reads it.
+fn date_text(date: catalog::Date) -> String {
+    format!("{}-{:02}-{:02}", date.year(), date.month(), date.day())
+}
+
+/// The default a kind's cited sets name for `code`, when one does (ADR 0255: a default is copied).
+fn set_default<'a>(catalogue: &'a Catalogue, kind: &catalog::Kind, code: PropertyCode) -> Option<&'a PropertyValue> {
+    for slug in kind.sets() {
+        let Some(set) = catalogue.sets().by_slug(slug.as_str()) else { continue };
+        for entry in set.entries() {
+            if entry.property() == code
+                && let Some(default) = entry.default()
+            {
+                return Some(default);
+            }
+        }
+    }
+    None
+}
+
 impl Draft {
     /// A record that is not in the folder yet, with one field per property its kind accepts.
     fn new(id: ItemId, kind: KindCode, catalogue: &Catalogue) -> Self {
@@ -1248,6 +2325,7 @@ impl Draft {
             name: String::new(),
             slug: String::new(),
             archived: false,
+            folder: None,
             slug_follows_name: true,
             values: Self::values_for(kind, catalogue, &BTreeMap::new()),
             is_new: true,
@@ -1267,9 +2345,14 @@ impl Draft {
             let Some(property) = catalogue.properties().get(*code) else { continue };
             let value = match held.get(code) {
                 Some(value) => value.clone(),
-                None => {
-                    ValueDraft::default_for(property.ty(), catalogue.currency(), number_unit(catalogue, property.ty()))
-                }
+                None => match set_default(catalogue, row, *code) {
+                    Some(default) => ValueDraft::of(property.ty(), default, number_unit(catalogue, property.ty())),
+                    None => ValueDraft::default_for(
+                        property.ty(),
+                        catalogue.currency(),
+                        number_unit(catalogue, property.ty()),
+                    ),
+                },
             };
             values.insert(*code, value);
         }
@@ -1305,6 +2388,7 @@ impl Draft {
             name: item.name().to_owned(),
             slug: item.slug().as_str().to_owned(),
             archived: item.is_archived(),
+            folder: item.folder(),
             slug_follows_name: false,
             values,
             is_new,
@@ -1332,6 +2416,9 @@ impl Draft {
             .map_err(|error| error.to_string())?;
         if self.archived {
             item = item.archived();
+        }
+        if let Some(folder) = self.folder {
+            item = item.filed_in(folder);
         }
         Ok(item)
     }
@@ -1421,6 +2508,311 @@ impl ValueDraft {
             (_, Self::Kept(value)) => Ok(value.clone()),
             _ => Err("this row's value is not the type its registry declares".to_owned()),
         }
+    }
+}
+
+/// Whether a package's registry wire carries the row the editor names.
+fn has_registry_row(registry: &RegistryWire, row: &RegistryRow) -> bool {
+    match row {
+        RegistryRow::Kind(code) => registry.kinds.iter().any(|entry| entry.code == *code),
+        RegistryRow::Set(code) => registry.sets.iter().any(|entry| entry.code == *code),
+        RegistryRow::Property(code) => registry.properties.iter().any(|entry| entry.code == *code),
+        RegistryRow::Unit(code) => registry.units.iter().any(|entry| entry.code == *code),
+        RegistryRow::Folder(code) => registry.folders.iter().any(|entry| entry.code == *code),
+    }
+}
+
+/// The editor fields of one registry row, read from its package's wire.
+fn registry_fields(registry: &RegistryWire, row: &RegistryRow) -> RegistryFields {
+    match row {
+        RegistryRow::Kind(code) => match registry.kinds.iter().find(|entry| entry.code == *code) {
+            Some(kind) => RegistryFields::Kind {
+                code: kind.code.to_string(),
+                slug: kind.slug.clone(),
+                label: kind.label.clone(),
+                accepts: kind.accepts.iter().map(u16::to_string).collect::<Vec<_>>().join(", "),
+                required: kind.required.iter().map(u16::to_string).collect::<Vec<_>>().join(", "),
+                sets: kind.sets.join(", "),
+                traits: kind
+                    .traits
+                    .iter()
+                    .filter_map(|trait_name| serde_json::to_string(trait_name).ok())
+                    .map(|text| text.trim_matches('"').to_owned())
+                    .collect::<Vec<_>>()
+                    .join(", "),
+            },
+            None => RegistryFields::kind(*code),
+        },
+        RegistryRow::Set(code) => match registry.sets.iter().find(|entry| entry.code == *code) {
+            Some(set) => RegistryFields::Set {
+                code: set.code.to_string(),
+                slug: set.slug.clone(),
+                label: set.label.clone(),
+                entries: set
+                    .entries
+                    .iter()
+                    .map(|entry| {
+                        let mut text = entry.property.to_string();
+                        if entry.required {
+                            text.push('!');
+                        }
+                        if let Some(default) = &entry.default
+                            && let Some(value) = default_text(default)
+                        {
+                            text.push('=');
+                            text.push_str(&value);
+                        }
+                        text
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", "),
+            },
+            None => RegistryFields::set(*code),
+        },
+        RegistryRow::Property(code) => match registry.properties.iter().find(|entry| entry.code == *code) {
+            Some(row) => {
+                let (ty, params) = property_type_fields(&row.ty);
+                RegistryFields::Property {
+                    code: row.code.to_string(),
+                    slug: row.slug.clone(),
+                    label: row.label.clone(),
+                    ty,
+                    params,
+                }
+            }
+            None => RegistryFields::property(*code),
+        },
+        RegistryRow::Unit(code) => match registry.units.iter().find(|entry| entry.code == *code) {
+            Some(unit) => RegistryFields::Unit {
+                code: unit.code.to_string(),
+                slug: unit.slug.clone(),
+                label: unit.label.clone(),
+                quantity: unit.quantity.slug().to_owned(),
+                scale: unit.scale.to_string(),
+                decimals: unit.decimals.to_string(),
+            },
+            None => RegistryFields::unit(*code),
+        },
+        RegistryRow::Folder(code) => match registry.folders.iter().find(|entry| entry.code == *code) {
+            Some(folder) => RegistryFields::Folder {
+                code: folder.code.to_string(),
+                slug: folder.slug.clone(),
+                label: folder.label.clone(),
+                parent: folder.parent.map(|parent| parent.to_string()).unwrap_or_default(),
+            },
+            None => RegistryFields::folder(*code),
+        },
+    }
+}
+
+/// A written default value as the short text a set entry edits it in.
+fn default_text(value: &PropertyValue) -> Option<String> {
+    Some(match value {
+        PropertyValue::Length(length) => format!("{}", length.micrometres() as f64 / 1_000.0),
+        PropertyValue::Count(count) => count.to_string(),
+        PropertyValue::Number(number) => number.to_string(),
+        PropertyValue::Text(text) => text.clone(),
+        PropertyValue::Enum(slug) => slug.clone(),
+        _ => return None,
+    })
+}
+
+/// The type name and the parameters text of a property type row.
+fn property_type_fields(ty: &PropertyTypeWire) -> (String, String) {
+    match ty {
+        PropertyTypeWire::Length { min_um, max_um } => {
+            ("length".to_owned(), format!("{},{}", *min_um as f64 / 1_000.0, *max_um as f64 / 1_000.0))
+        }
+        PropertyTypeWire::Number { unit, min, max } => ("number".to_owned(), format!("{unit},{min},{max}")),
+        PropertyTypeWire::Count { max } => ("count".to_owned(), max.to_string()),
+        PropertyTypeWire::Text { max_chars } => ("text".to_owned(), max_chars.to_string()),
+        PropertyTypeWire::Enum { values } => ("enum".to_owned(), values.join(", ")),
+        PropertyTypeWire::Bool => ("bool".to_owned(), String::new()),
+        PropertyTypeWire::Asset => ("asset".to_owned(), String::new()),
+        PropertyTypeWire::Money => ("money".to_owned(), String::new()),
+        PropertyTypeWire::Ref => ("ref".to_owned(), String::new()),
+        PropertyTypeWire::Date => ("date".to_owned(), String::new()),
+        PropertyTypeWire::Color => ("color".to_owned(), String::new()),
+        PropertyTypeWire::Rule { family } => ("rule".to_owned(), format!("{family:?}").to_lowercase()),
+    }
+}
+
+/// Applies one registry editor draft to a package's wire, or names the field that is wrong.
+fn apply_registry_edit(registry: &mut RegistryWire, edit: &RegistryEdit, catalogue: &Catalogue) -> Result<(), String> {
+    match &edit.fields {
+        RegistryFields::Kind { code, slug, label, accepts, required, sets, traits } => {
+            let code = code_number(code)?;
+            let traits: Vec<catalog::Trait> = split_list(traits)
+                .map(|text| {
+                    serde_json::from_str::<catalog::Trait>(&format!("\"{text}\""))
+                        .map_err(|_| format!("`{text}` is not a trait"))
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            let row = KindWire {
+                code,
+                slug: slug.trim().to_owned(),
+                label: label.trim().to_owned(),
+                accepts: split_list(accepts).map(code_number).collect::<Result<Vec<_>, _>>()?,
+                required: split_list(required).map(code_number).collect::<Result<Vec<_>, _>>()?,
+                sets: split_list(sets).map(str::to_owned).collect(),
+                axes: Vec::new(),
+                traits,
+            };
+            replace_row(&mut registry.kinds, kind_matches(code), row);
+        }
+        RegistryFields::Set { code, slug, label, entries } => {
+            let code = code_number(code)?;
+            let mut rows = Vec::new();
+            for text in split_list(entries) {
+                let (head, default) = match text.split_once('=') {
+                    Some((head, default)) => (head.trim(), Some(default.trim())),
+                    None => (text.trim(), None),
+                };
+                let required = head.ends_with('!');
+                let property_text = head.trim_end_matches('!').trim();
+                let property = code_number(property_text)?;
+                let default = match default {
+                    Some(text) => {
+                        let ty = catalogue
+                            .properties()
+                            .get(PropertyCode::new(property).ok_or_else(|| "a property code is not zero".to_owned())?)
+                            .map(Property::ty);
+                        Some(parse_default(ty, text)?)
+                    }
+                    None => None,
+                };
+                rows.push(SetEntryWire { property, required, default });
+            }
+            let row = SetWire { code, slug: slug.trim().to_owned(), label: label.trim().to_owned(), entries: rows };
+            replace_row(&mut registry.sets, set_matches(code), row);
+        }
+        RegistryFields::Property { code, slug, label, ty, params } => {
+            let code = code_number(code)?;
+            let row = PropertyWire {
+                code,
+                slug: slug.trim().to_owned(),
+                label: label.trim().to_owned(),
+                mode: catalog::PropertyMode::Single,
+                ty: parse_property_type(ty.trim(), params.trim())?,
+            };
+            replace_row(&mut registry.properties, property_matches(code), row);
+        }
+        RegistryFields::Unit { code, slug, label, quantity, scale, decimals } => {
+            let code = code_number(code)?;
+            let quantity = catalog::Quantity::ALL
+                .into_iter()
+                .find(|row| row.slug() == quantity.trim())
+                .ok_or_else(|| format!("`{quantity}` is not a quantity"))?;
+            let row = UnitWire {
+                code,
+                slug: slug.trim().to_owned(),
+                label: label.trim().to_owned(),
+                quantity,
+                scale: scale.trim().parse::<u32>().map_err(|_| format!("`{scale}` is not a whole scale"))?,
+                decimals: decimals
+                    .trim()
+                    .parse::<u8>()
+                    .map_err(|_| format!("`{decimals}` is not a whole count of decimals"))?,
+            };
+            replace_row(&mut registry.units, unit_matches(code), row);
+        }
+        RegistryFields::Folder { code, slug, label, parent } => {
+            let code = code_number(code)?;
+            let parent = if parent.trim().is_empty() { None } else { Some(code_number(parent)?) };
+            let row = FolderWire { code, slug: slug.trim().to_owned(), label: label.trim().to_owned(), parent };
+            replace_row(&mut registry.folders, folder_matches(code), row);
+        }
+    }
+    Ok(())
+}
+
+fn replace_row<T>(rows: &mut Vec<T>, matches: impl Fn(&T) -> bool, row: T) {
+    if let Some(existing) = rows.iter_mut().find(|entry| matches(entry)) {
+        *existing = row;
+    } else {
+        rows.push(row);
+    }
+}
+
+fn kind_matches(code: u16) -> impl Fn(&KindWire) -> bool {
+    move |row| row.code == code
+}
+fn set_matches(code: u16) -> impl Fn(&SetWire) -> bool {
+    move |row| row.code == code
+}
+fn property_matches(code: u16) -> impl Fn(&PropertyWire) -> bool {
+    move |row| row.code == code
+}
+fn unit_matches(code: u16) -> impl Fn(&UnitWire) -> bool {
+    move |row| row.code == code
+}
+fn folder_matches(code: u16) -> impl Fn(&FolderWire) -> bool {
+    move |row| row.code == code
+}
+
+/// A non-zero u16 code from a field.
+fn code_number(text: &str) -> Result<u16, String> {
+    text.trim().parse::<u16>().map_err(|_| format!("`{text}` is not a code"))
+}
+
+/// A property type from its name and its parameters text.
+fn parse_property_type(name: &str, params: &str) -> Result<PropertyTypeWire, String> {
+    let numbers: Vec<&str> = params.split(',').map(str::trim).collect();
+    Ok(match name {
+        "length" => {
+            let min = numbers.first().and_then(|text| text.parse::<f64>().ok()).unwrap_or(f64::NAN);
+            let max = numbers.get(1).and_then(|text| text.parse::<f64>().ok()).unwrap_or(f64::NAN);
+            if !min.is_finite() || !max.is_finite() {
+                return Err("a length needs min and max in millimetres".to_owned());
+            }
+            PropertyTypeWire::Length { min_um: (min * 1_000.0).round() as i64, max_um: (max * 1_000.0).round() as i64 }
+        }
+        "number" => {
+            let unit = numbers.first().unwrap_or(&"");
+            let min = numbers.get(1).and_then(|text| text.parse::<i64>().ok());
+            let max = numbers.get(2).and_then(|text| text.parse::<i64>().ok());
+            let (Some(min), Some(max)) = (min, max) else {
+                return Err("a number needs unit, min and max".to_owned());
+            };
+            if unit.is_empty() {
+                return Err("a number names its unit".to_owned());
+            }
+            PropertyTypeWire::Number { unit: (*unit).to_owned(), min, max }
+        }
+        "count" => {
+            PropertyTypeWire::Count { max: params.parse::<u64>().map_err(|_| "a count needs its maximum".to_owned())? }
+        }
+        "text" => PropertyTypeWire::Text {
+            max_chars: params.parse::<usize>().map_err(|_| "a text needs its longest length".to_owned())?,
+        },
+        "enum" => PropertyTypeWire::Enum { values: split_list(params).map(str::to_owned).collect() },
+        "bool" => PropertyTypeWire::Bool,
+        "money" => PropertyTypeWire::Money,
+        "ref" => PropertyTypeWire::Ref,
+        "date" => PropertyTypeWire::Date,
+        "color" => PropertyTypeWire::Color,
+        "asset" => PropertyTypeWire::Asset,
+        other => return Err(format!("`{other}` is not a property type this window edits")),
+    })
+}
+
+/// A set entry's default value, read through the property's own type.
+fn parse_default(ty: Option<&PropertyType>, text: &str) -> Result<PropertyValue, String> {
+    let ty = ty.ok_or_else(|| "the set names a property the directory does not carry".to_owned())?;
+    match ty {
+        PropertyType::Length { .. } => {
+            let millimetres = text.parse::<f64>().map_err(|_| format!("`{text}` is not a length"))?;
+            Ok(PropertyValue::Length(Length::from_micrometres((millimetres * 1_000.0).round() as i64)))
+        }
+        PropertyType::Count { .. } => {
+            Ok(PropertyValue::Count(text.parse::<u64>().map_err(|_| format!("`{text}` is not a count"))?))
+        }
+        PropertyType::Number { .. } => {
+            Ok(PropertyValue::Number(text.parse::<i64>().map_err(|_| format!("`{text}` is not a number"))?))
+        }
+        PropertyType::Text { .. } => Ok(PropertyValue::Text(text.to_owned())),
+        PropertyType::Enum(_) => Ok(PropertyValue::Enum(text.to_owned())),
+        _ => Err("this property type has no default this window edits".to_owned()),
     }
 }
 
@@ -2900,6 +4292,7 @@ mod tests {
             .expect("the manifest");
         let registry = RegistryWire {
             version: REGISTRY_VERSION,
+            axes: Vec::new(),
             kinds: vec![KindWire {
                 code: 1,
                 slug: "sheet-material".to_owned(),
@@ -2907,6 +4300,7 @@ mod tests {
                 accepts: vec![1, 2],
                 required: vec![1],
                 sets: Vec::new(),
+                axes: Vec::new(),
                 traits: Vec::new(),
             }],
             properties: vec![
@@ -3060,13 +4454,18 @@ mod tests {
         );
 
         let after = FolderSource::at(&root).revision().expect("a stamp");
-        assert_ne!(before, after, "the batch moved the revision");
+        assert_ne!(before, after, "one overlay write moved the revision");
+        let versions = FolderSource::at(&root).manifest("starter").expect("the manifest").package_version;
+        assert_eq!(versions, 2, "the manifest moved once, not once per row");
         let catalogue = editor.catalogue().expect("read back");
         let id = ItemId::new(1, 1).expect("an id");
-        let price = catalogue.price(catalogue.item(id).expect("the record")).expect("the price the batch wrote");
-        assert_eq!(price.value().minor(), 320_000);
-        assert_eq!(price.currency().code(), "RUB");
-        assert_eq!(price.price.source().system().map(|system| system.as_str()), Some("erp"));
+        let quote = catalogue.quotes(id).next().expect("the quote the batch wrote into its overlay");
+        assert_eq!(quote.amount().minor(), 320_000);
+        assert_eq!(quote.currency().code(), "RUB");
+        assert_eq!(quote.source().as_str(), "erp");
+        assert_eq!(quote.date(), catalog::Date::new(2026, 11, 20).expect("a date"));
+        let record = catalogue.item(id).expect("the record");
+        assert!(catalogue.price(record).is_none(), "the record's own price is untouched: a quote is an overlay");
     }
 
     #[test]
@@ -3945,5 +5344,414 @@ mod tests {
         assert!(editor.catalogue().is_some_and(|catalogue| catalogue.rule("shop-side").is_some()));
         editor.tab = Tab::Library;
         assert!(editor.save_active(Lang::En).is_err(), "the library tab has no record open to write");
+    }
+
+    #[test]
+    fn a_record_is_filed_moved_and_listed_under_unfiled() {
+        let root = folder("catalogue-filing");
+        // Add one folder row to the package so the card can file a record.
+        let mut editor = CatalogueEditor::open(&root);
+        let package = editor.packages[0].clone();
+        let mut registry = package.registry.clone();
+        registry.folders.push(catalog::FolderWire {
+            code: 1,
+            slug: "sheets".to_owned(),
+            label: "Sheets".to_owned(),
+            parent: None,
+        });
+        registry.folders.push(catalog::FolderWire {
+            code: 2,
+            slug: "oak".to_owned(),
+            label: "Oak".to_owned(),
+            parent: None,
+        });
+        editor.save_registry_from_wire("starter", &registry, Lang::En).expect("the folder rows land");
+        assert!(editor.catalogue().is_some(), "{:?}", editor.refusal());
+
+        editor.new_item(Lang::En);
+        let draft = editor.draft.as_mut().expect("a new record");
+        draft.name = "Oak shelf".to_owned();
+        draft.slug = "oak-shelf".to_owned();
+        draft.folder = Some(FolderCode::new(1).expect("a code"));
+        draft.values.insert(PropertyCode::new(1).expect("a code"), ValueDraft::Number(18.0));
+        draft.values.insert(PropertyCode::new(2).expect("a code"), ValueDraft::Text("oak".to_owned()));
+        let id = editor.save(Lang::En).expect("save filed");
+        assert_eq!(
+            editor.catalogue().and_then(|c| c.item(id)).and_then(NomenclatureItem::folder),
+            Some(FolderCode::new(1).expect("a code"))
+        );
+
+        editor.select(id);
+        editor.draft.as_mut().expect("open").folder = Some(FolderCode::new(2).expect("a code"));
+        editor.save(Lang::En).expect("move between folders");
+        assert_eq!(
+            editor.catalogue().and_then(|c| c.item(id)).and_then(NomenclatureItem::folder),
+            Some(FolderCode::new(2).expect("a code"))
+        );
+
+        editor.select(id);
+        editor.draft.as_mut().expect("open").folder = None;
+        editor.save(Lang::En).expect("unfile");
+        assert_eq!(editor.catalogue().and_then(|c| c.item(id)).and_then(NomenclatureItem::folder), None);
+    }
+
+    #[test]
+    fn a_new_kind_with_a_set_starts_its_records_at_the_sets_default() {
+        let root = folder("catalogue-kind-set");
+        let mut editor = CatalogueEditor::open(&root);
+        let package = editor.packages[0].clone();
+        let mut registry = package.registry.clone();
+        registry.sets.push(catalog::SetWire {
+            code: 1,
+            slug: "panel".to_owned(),
+            label: "Panel".to_owned(),
+            entries: vec![catalog::SetEntryWire {
+                property: 1,
+                required: true,
+                default: Some(PropertyValue::Length(Length::from_micrometres(22_000))),
+            }],
+        });
+        registry.kinds.push(KindWire {
+            code: 2,
+            slug: "panel-blank".to_owned(),
+            label: "Panel blank".to_owned(),
+            accepts: Vec::new(),
+            required: Vec::new(),
+            sets: vec!["panel".to_owned()],
+            axes: Vec::new(),
+            traits: Vec::new(),
+        });
+        editor.save_registry_from_wire("starter", &registry, Lang::En).expect("the kind and set land");
+
+        let catalogue = editor.catalogue().expect("read").clone();
+        let id = ItemId::new(1, 9).expect("an id");
+        let draft = Draft::new(id, KindCode::new(2).expect("a code"), &catalogue);
+        match draft.values.get(&PropertyCode::new(1).expect("a code")) {
+            Some(ValueDraft::Number(millimetres)) => {
+                assert!((millimetres - 22.0).abs() < 1e-9, "the set's 22 mm default: {millimetres}")
+            }
+            other => panic!("the default was copied from the set: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_save_into_a_read_only_package_is_refused_with_a_sentence() {
+        let root = folder("catalogue-read-only");
+        // Mark the package read-only in the directory's own list.
+        std::fs::write(
+            root.join("directory.json"),
+            json!({ "version": 1, "packages": ["starter"], "read_only": ["starter"] }).to_string(),
+        )
+        .expect("the listing");
+        let before = FolderSource::at(&root).revision().expect("a stamp");
+        let mut editor = CatalogueEditor::open(&root);
+        assert!(editor.read_only_packages(), "the package is marked read-only");
+        editor.new_item(Lang::En);
+        let draft = editor.draft.as_mut().expect("new");
+        draft.name = "Blocked".to_owned();
+        draft.slug = "blocked".to_owned();
+        draft.values.insert(PropertyCode::new(1).expect("a code"), ValueDraft::Number(18.0));
+        let refusal = editor.save(Lang::En).expect_err("a read-only package refuses");
+        assert!(refusal.contains("starter") && refusal.contains("read-only"), "{refusal}");
+        assert_eq!(FolderSource::at(&root).revision().expect("a stamp"), before, "nothing was written");
+    }
+
+    #[test]
+    fn a_registry_row_is_authored_through_the_editor_and_round_trips() {
+        let root = folder("catalogue-registry-editor");
+        let mut editor = CatalogueEditor::open(&root);
+        editor.new_registry_row(RegistryFields::folder(0));
+        let mut edit = editor.registry_edit.clone().expect("an open editor");
+        edit.fields = RegistryFields::Folder {
+            code: "7".to_owned(),
+            slug: "edge".to_owned(),
+            label: "Edge".to_owned(),
+            parent: String::new(),
+        };
+        editor.registry_edit = Some(edit);
+        editor.save_registry_edit(Lang::En).expect("the folder row saves");
+        let catalogue = editor.catalogue().expect("read back");
+        let folder = catalogue.folders().by_slug("edge").expect("the folder read back");
+        assert_eq!(folder.code().get(), 7);
+        assert_eq!(folder.label(), "Edge");
+    }
+
+    #[test]
+    fn a_record_is_filed_by_dragging_it_onto_a_folder() {
+        let root = folder("catalogue-drag");
+        let mut editor = CatalogueEditor::open(&root);
+        let package = editor.packages[0].clone();
+        let mut registry = package.registry.clone();
+        registry.folders.push(catalog::FolderWire {
+            code: 1,
+            slug: "sheets".to_owned(),
+            label: "Sheets".to_owned(),
+            parent: None,
+        });
+        editor.save_registry_from_wire("starter", &registry, Lang::En).expect("the folder lands");
+        editor.new_item(Lang::En);
+        let draft = editor.draft.as_mut().expect("a new record");
+        draft.name = "Oak shelf".to_owned();
+        draft.slug = "oak-shelf".to_owned();
+        draft.values.insert(PropertyCode::new(1).expect("a code"), ValueDraft::Number(18.0));
+        draft.values.insert(PropertyCode::new(2).expect("a code"), ValueDraft::Text("oak".to_owned()));
+        let id = editor.save(Lang::En).expect("the record lands unfiled");
+        assert_eq!(editor.catalogue().and_then(|c| c.item(id)).and_then(NomenclatureItem::folder), None);
+
+        let context = egui::Context::default();
+        crate::set_language(&context, Lang::En);
+        let first = frame(&context, &mut editor, Vec::new());
+        let _ = frame(&context, &mut editor, Vec::new());
+        let from = first
+            .iter()
+            .find(|(text, _)| text == "Oak shelf")
+            .map(|(_, rect)| rect.center())
+            .expect("the table draws the record");
+        let to = first
+            .iter()
+            .find(|(text, _)| text == "Sheets")
+            .map(|(_, rect)| rect.center())
+            .expect("the navigator draws the folder");
+        let pointer = |pos, pressed| {
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::default(),
+                },
+            ]
+        };
+        let _ = frame(&context, &mut editor, pointer(from, true));
+        let _ = frame(&context, &mut editor, vec![egui::Event::PointerMoved(to)]);
+        let _ = frame(&context, &mut editor, vec![egui::Event::PointerMoved(to)]);
+        let _ = frame(&context, &mut editor, pointer(to, false));
+        assert_eq!(
+            editor.catalogue().and_then(|c| c.item(id)).and_then(NomenclatureItem::folder),
+            Some(FolderCode::new(1).expect("a code")),
+            "the drop filed the record: {:?}",
+            editor.status()
+        );
+    }
+
+    #[test]
+    fn a_new_subfolder_is_drawn_at_once_and_a_delete_with_a_child_is_refused() {
+        let root = folder("catalogue-subfolder");
+        let mut editor = CatalogueEditor::open(&root);
+        let package = editor.packages[0].clone();
+        let mut registry = package.registry.clone();
+        registry.folders.push(catalog::FolderWire {
+            code: 1,
+            slug: "materials".to_owned(),
+            label: "Materials".to_owned(),
+            parent: None,
+        });
+        editor.save_registry_from_wire("starter", &registry, Lang::En).expect("the folder lands");
+        editor.folder = FolderFilter::Filed(FolderCode::new(1).expect("a code"));
+        editor.open_new_subfolder(FolderCode::new(1).expect("a code"));
+        let mut edit = editor.registry_edit.clone().expect("a subfolder draft");
+        if let RegistryFields::Folder { slug, label, .. } = &mut edit.fields {
+            *slug = "sheets".to_owned();
+            *label = "Sheets".to_owned();
+        }
+        editor.registry_edit = Some(edit);
+        editor.save_registry_edit(Lang::En).expect("the subfolder saves");
+        let context = egui::Context::default();
+        crate::set_language(&context, Lang::En);
+        let drawn = frame(&context, &mut editor, Vec::new());
+        assert!(words(&drawn).iter().any(|text| text == "Materials"), "the parent is still drawn");
+        // Expand the parent so the child row is drawn: open it through the frame button is fragile,
+        // so the window state holds the branch open the way a press would.
+        editor.open.insert(FolderCode::new(1).expect("a code"));
+        let drawn = frame(&context, &mut editor, Vec::new());
+        assert!(
+            words(&drawn).iter().any(|text| text == "Sheets"),
+            "the new subfolder is drawn at once: {:?}",
+            words(&drawn)
+        );
+
+        // Deleting the parent while it still has the child is refused and names it in the status line.
+        let refusal = editor.delete_folder(FolderCode::new(1).expect("a code"), Lang::En).expect_err("the child stays");
+        assert!(refusal.contains("folder") && refusal.contains("2"), "{refusal}");
+        assert!(editor.status().is_some_and(|text| text.contains("folder")), "{:?}", editor.status());
+    }
+
+    #[test]
+    fn a_hundred_records_take_one_edit_and_one_revision_and_the_bar_names_them() {
+        let root = folder("catalogue-bulk-edit");
+        let mut writer = FolderWriter::open(&root).expect("the lock");
+        let package = "starter";
+        let kind = KindCode::new(1).expect("a kind code");
+        let mut items = Vec::new();
+        for serial in 1..=100u32 {
+            let props = BTreeMap::from([
+                (PropertyCode::new(1).expect("a code"), PropertyValue::Length(Length::from_micrometres(18_000))),
+                (PropertyCode::new(2).expect("a code"), PropertyValue::Text(format!("decor-{serial:03}"))),
+            ]);
+            items.push(
+                NomenclatureItem::new(
+                    ItemId::new(1, serial).expect("an id"),
+                    kind,
+                    format!("Board {serial:03}"),
+                    Slug::new(format!("board-{serial:03}")).expect("a slug"),
+                    props,
+                )
+                .expect("a record"),
+            );
+        }
+        writer.save_items(package, &items).expect("the records land");
+        writer.close();
+        let versions_before = FolderSource::at(&root).manifest(package).expect("manifest").package_version;
+
+        let mut editor = CatalogueEditor::open(&root);
+        assert!(editor.catalogue().is_some(), "{:?}", editor.refusal());
+        let ids: Vec<ItemId> = (1..=100).map(|serial| ItemId::new(1, serial).expect("an id")).collect();
+        editor.select_records(ids);
+        assert_eq!(editor.selected_count(), 100);
+        let fields = editor.bulk_fields();
+        assert!(fields.contains(&PropertyCode::new(1).expect("a code")));
+        assert!(fields.contains(&PropertyCode::new(2).expect("a code")));
+
+        let context = egui::Context::default();
+        crate::set_language(&context, Lang::En);
+        let drawn = frame(&context, &mut editor, Vec::new());
+        assert!(words(&drawn).iter().any(|text| text.contains("100 selected")), "{:?}", words(&drawn));
+
+        let sentence = editor
+            .apply_bulk_values(
+                &[(PropertyCode::new(1).expect("a code"), PropertyValue::Length(Length::from_micrometres(22_000)))],
+                Lang::En,
+            )
+            .expect("one bulk write");
+        assert!(sentence.contains("100"), "{sentence}");
+        let versions_after = FolderSource::at(&root).manifest(package).expect("manifest").package_version;
+        assert_eq!(versions_after, versions_before + 1, "one write moves the manifest once");
+        let catalogue = editor.catalogue().expect("read back");
+        assert_eq!(
+            catalogue
+                .items()
+                .filter(|item| item.prop(PropertyCode::new(1).expect("a code"))
+                    == Some(&PropertyValue::Length(Length::from_micrometres(22_000))))
+                .count(),
+            100,
+            "every selected record was written"
+        );
+    }
+
+    #[test]
+    fn a_field_no_selected_kind_accepts_is_not_offered_and_a_refusal_writes_nothing() {
+        let root = folder("catalogue-bulk-fields");
+        let mut writer = FolderWriter::open(&root).expect("the lock");
+        let package_folder = root.join("packages").join("starter");
+        let mut registry: RegistryWire =
+            serde_json::from_str(&std::fs::read_to_string(package_folder.join("registry.json")).expect("registry"))
+                .expect("a registry");
+        registry.kinds.push(KindWire {
+            code: 2,
+            slug: "decor-only".to_owned(),
+            label: "Decor only".to_owned(),
+            accepts: vec![2],
+            required: vec![2],
+            sets: Vec::new(),
+            axes: Vec::new(),
+            traits: Vec::new(),
+        });
+        writer.save_registry("starter", &registry).expect("the second kind lands");
+        let one = NomenclatureItem::new(
+            ItemId::new(1, 1).expect("an id"),
+            KindCode::new(1).expect("a kind"),
+            "Board".to_owned(),
+            Slug::new("board").expect("a slug"),
+            BTreeMap::from([
+                (PropertyCode::new(1).expect("a code"), PropertyValue::Length(Length::from_micrometres(18_000))),
+                (PropertyCode::new(2).expect("a code"), PropertyValue::Text("oak".to_owned())),
+            ]),
+        )
+        .expect("a record");
+        let two = NomenclatureItem::new(
+            ItemId::new(1, 2).expect("an id"),
+            KindCode::new(2).expect("a kind"),
+            "Decor".to_owned(),
+            Slug::new("decor").expect("a slug"),
+            BTreeMap::from([(PropertyCode::new(2).expect("a code"), PropertyValue::Text("white".to_owned()))]),
+        )
+        .expect("a record");
+        writer.save_items("starter", &[one, two]).expect("the records land");
+        writer.close();
+        let versions_before = FolderSource::at(&root).manifest("starter").expect("manifest").package_version;
+
+        let mut editor = CatalogueEditor::open(&root);
+        editor.select_records([ItemId::new(1, 1).expect("an id"), ItemId::new(1, 2).expect("an id")]);
+        let fields = editor.bulk_fields();
+        assert!(fields.contains(&PropertyCode::new(2).expect("a code")), "both kinds accept the decor");
+        assert!(!fields.contains(&PropertyCode::new(1).expect("a code")), "not every kind accepts a thickness");
+
+        // A code a selected kind refuses is a refusal naming the record, and nothing is written.
+        let refusal = editor
+            .apply_bulk_values(
+                &[(PropertyCode::new(1).expect("a code"), PropertyValue::Length(Length::from_micrometres(18_000)))],
+                Lang::En,
+            )
+            .expect_err("one kind refuses the field");
+        assert!(refusal.contains("1-2"), "{refusal}");
+        // A value outside the property's range is refused by the loader's own rules.
+        let refusal = editor
+            .apply_bulk_values(
+                &[(PropertyCode::new(2).expect("a code"), PropertyValue::Text("x".repeat(60)))],
+                Lang::En,
+            )
+            .expect_err("a 60-character decor is outside the row");
+        assert!(!refusal.is_empty());
+        assert_eq!(
+            FolderSource::at(&root).manifest("starter").expect("manifest").package_version,
+            versions_before,
+            "no refused edit moved the revision"
+        );
+    }
+
+    #[test]
+    fn a_destructive_bulk_edit_asks_once_before_it_writes() {
+        let root = folder("catalogue-bulk-archive");
+        let mut writer = FolderWriter::open(&root).expect("the lock");
+        let item = NomenclatureItem::new(
+            ItemId::new(1, 1).expect("an id"),
+            KindCode::new(1).expect("a kind"),
+            "Board".to_owned(),
+            Slug::new("board").expect("a slug"),
+            BTreeMap::from([
+                (PropertyCode::new(1).expect("a code"), PropertyValue::Length(Length::from_micrometres(18_000))),
+                (PropertyCode::new(2).expect("a code"), PropertyValue::Text("oak".to_owned())),
+            ]),
+        )
+        .expect("a record");
+        writer.save_items("starter", &[item]).expect("the record lands");
+        writer.close();
+        let versions_before = FolderSource::at(&root).manifest("starter").expect("manifest").package_version;
+        let mut editor = CatalogueEditor::open(&root);
+        editor.select_records([ItemId::new(1, 1).expect("an id")]);
+        editor.bulk_confirm = Some((BulkConfirm::Archive, 1));
+        let context = egui::Context::default();
+        crate::set_language(&context, Lang::En);
+        let drawn = frame(&context, &mut editor, Vec::new());
+        assert!(
+            words(&drawn)
+                .iter()
+                .any(|text| text.contains("confirm") || text.contains("Confirm") || text.contains("archive")),
+            "{:?}",
+            words(&drawn)
+        );
+        assert_eq!(
+            FolderSource::at(&root).manifest("starter").expect("manifest").package_version,
+            versions_before,
+            "the question itself writes nothing"
+        );
+        editor.confirm_bulk(Lang::En).expect("the confirmed archive writes");
+        assert!(
+            editor
+                .catalogue()
+                .and_then(|c| c.item(ItemId::new(1, 1).expect("an id")))
+                .is_some_and(NomenclatureItem::is_archived)
+        );
     }
 }

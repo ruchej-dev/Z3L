@@ -133,6 +133,8 @@ pub struct Kind {
     required: BTreeSet<PropertyCode>,
     traits: BTreeSet<Trait>,
     sets: Vec<Slug>,
+    /// The axes a record of this kind may use (`§11.1`, O40).
+    axes: Vec<Slug>,
 }
 
 impl Kind {
@@ -154,7 +156,16 @@ impl Kind {
         if let Some(property) = required.difference(&accepts).next().copied() {
             return Err(CatalogError::RequiredNotAccepted { kind: code, property });
         }
-        let row = Self { code, slug, label, accepts, required, traits: traits.into_iter().collect(), sets: Vec::new() };
+        let row = Self {
+            code,
+            slug,
+            label,
+            accepts,
+            required,
+            traits: traits.into_iter().collect(),
+            sets: Vec::new(),
+            axes: Vec::new(),
+        };
         // One kind buys in one unit: a second price trait would leave a price's unit to the order the
         // traits were written in, which is a coin toss in a file a person edits.
         if PriceUnit::count_of(&row) > 1 {
@@ -187,12 +198,28 @@ impl Kind {
             required,
             traits: self.traits.clone(),
             sets: self.sets.clone(),
+            axes: self.axes.clone(),
         }
     }
 
     /// The property sets the kind composes its schema from, in the order the package wrote them.
     pub fn sets(&self) -> &[Slug] {
         &self.sets
+    }
+
+    /// The same kind citing the axes its records may use (`§11.1`, O40).
+    pub fn with_axes(mut self, axes: impl IntoIterator<Item = Slug>) -> Self {
+        for axis in axes {
+            if !self.axes.contains(&axis) {
+                self.axes.push(axis);
+            }
+        }
+        self
+    }
+
+    /// The axes a record of this kind may use.
+    pub fn axes(&self) -> &[Slug] {
+        &self.axes
     }
 
     /// The row's code.

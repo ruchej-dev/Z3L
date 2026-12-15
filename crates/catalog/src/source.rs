@@ -39,6 +39,8 @@ use crate::wire::{
 const DIRECTORY_FILE: &str = "directory.json";
 /// The folder the packages live in.
 const PACKAGES_DIR: &str = "packages";
+/// The package's own index file: a projection of its record files, written last (O30).
+const INDEX_FILE: &str = "index.json";
 /// The manifest of one package.
 const MANIFEST_FILE: &str = "manifest.json";
 /// The registry rows of one package.
@@ -188,6 +190,76 @@ impl Revision {
     }
 }
 
+/// Where an asset was found and whether its bytes still match the hash the record named.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AssetState {
+    /// The file matches the hash the record declared.
+    Current,
+    /// The file changed since the record declared its hash: a new version to accept, never a swap.
+    Changed {
+        /// The hash the record declared.
+        declared: String,
+        /// The hash of the bytes on disk now.
+        found: String,
+    },
+}
+
+/// One asset resolved through the package chain.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResolvedAsset {
+    /// The package whose file won, in the chain's order.
+    pub package: String,
+    /// The file on disk.
+    pub path: PathBuf,
+    /// Whether the file still matches the declared hash.
+    pub state: AssetState,
+}
+
+/// Checks every asset a record names: the package must carry the file and the path must stay
+/// inside the package, so a copied package cannot point at another folder (`§5.5`).
+fn check_assets(folder: &Path, package: &str, item_path: &Path, wire: &crate::wire::ItemWire) -> Result<(), LoadError> {
+    fn walk(
+        value: &crate::property::PropertyValue,
+        folder: &Path,
+        package: &str,
+        item_path: &Path,
+        item: model::ItemId,
+    ) -> Result<(), LoadError> {
+        match value {
+            crate::property::PropertyValue::Asset(asset) => {
+                let file = folder.join("assets").join(asset.path());
+                let refuse = |reason: String| LoadError::File {
+                    package: package.to_owned(),
+                    path: item_path.to_path_buf(),
+                    reason,
+                };
+                let canonical = fs::canonicalize(&file).map_err(|_| {
+                    refuse(format!("item `{item}` names asset `{}`, which the package does not carry", asset.path()))
+                })?;
+                let root = fs::canonicalize(folder).map_err(|error| refuse(error.to_string()))?;
+                if !canonical.starts_with(&root) || !canonical.is_file() {
+                    return Err(refuse(format!(
+                        "item `{item}` names asset `{}`, a path that leaves the package",
+                        asset.path()
+                    )));
+                }
+                Ok(())
+            }
+            crate::property::PropertyValue::Set(values) => {
+                for element in values {
+                    walk(element, folder, package, item_path, item)?;
+                }
+                Ok(())
+            }
+            _ => Ok(()),
+        }
+    }
+    for value in wire.props.values() {
+        walk(value, folder, package, item_path, wire.id)?;
+    }
+    Ok(())
+}
+
 /// A source of directory snapshots.
 ///
 /// A reader hands over one value and never a live store (`§15`), so a consumer cannot hold half a
@@ -213,6 +285,16 @@ pub(crate) struct CatalogueWire {
     pub(crate) version: u32,
     #[serde(default)]
     pub(crate) packages: Vec<String>,
+    /// The packages the directory marks read-only: the window refuses a write into one (ADR 0255).
+    #[serde(default)]
+    pub(crate) read_only: Vec<String>,
+}
+
+impl CatalogueWire {
+    /// Whether `package` is marked read-only in this directory's list.
+    pub(crate) fn is_read_only(&self, package: &str) -> bool {
+        self.read_only.iter().any(|name| name == package)
+    }
 }
 
 /// A directory read from a folder.
@@ -258,6 +340,55 @@ impl FolderSource {
     pub fn packages(&self) -> Result<Vec<String>, LoadError> {
         connected(&self.root)
     }
+
+    /// The packages the directory's own list marks read-only.
+    pub fn read_only_packages(&self) -> Result<Vec<String>, LoadError> {
+        Ok(read_listing(&self.root)?.read_only)
+    }
+
+    /// The registry rows one connected package declares, as the file holds them.
+    pub fn registry(&self, package: &str) -> Result<RegistryWire, LoadError> {
+        let path = self.root.join(PACKAGES_DIR).join(package).join(REGISTRY_FILE);
+        read_json(&path, package)
+    }
+
+    /// Resolves an asset through the package chain: the workshop's own packages first, in the
+    /// order the directory lists them, then the package that declared the record (`§5.5`).
+    ///
+    /// A file at the same path whose hash differs from the one the record named is answered as
+    /// [`AssetState::Changed`] — a version to accept — and never silently swapped in.
+    pub fn resolve_asset(&self, declaring: &str, asset: &crate::property::Asset) -> Result<ResolvedAsset, LoadError> {
+        let listing = self.listing()?;
+        let mut order: Vec<String> =
+            listing.packages.iter().filter(|name| name.as_str() != declaring).cloned().collect();
+        if listing.packages.iter().any(|name| name == declaring) {
+            order.push(declaring.to_owned());
+        }
+        for package in order {
+            let folder = self.root.join(PACKAGES_DIR).join(&package).join("assets");
+            let path = folder.join(asset.path());
+            let Ok(canonical) = fs::canonicalize(&path) else { continue };
+            let Ok(root) = fs::canonicalize(self.root.join(PACKAGES_DIR).join(&package)) else { continue };
+            if !canonical.starts_with(&root) || !canonical.is_file() {
+                continue;
+            }
+            let bytes = fs::read(&canonical)
+                .map_err(|error| LoadError::Read { path: canonical.clone(), reason: error.to_string() })?;
+            let found = crate::part::ContentHash::of_bytes(&bytes);
+            let state = if found.as_str() == asset.hash() {
+                AssetState::Current
+            } else {
+                AssetState::Changed { declared: asset.hash().to_owned(), found: found.as_str().to_owned() }
+            };
+            return Ok(ResolvedAsset { package, path: canonical, state });
+        }
+        Err(LoadError::File {
+            package: declaring.to_owned(),
+            path: self.root.join(PACKAGES_DIR).join(declaring).join("assets").join(asset.path()),
+            reason: format!("the package carries no asset `{}`", asset.path()),
+        })
+    }
+
     /// The connected packages, and the schema of the file that lists them.
     pub(crate) fn listing(&self) -> Result<CatalogueWire, LoadError> {
         read_listing(&self.root)
@@ -276,13 +407,21 @@ impl FolderSource {
             let folder = self.root.join(PACKAGES_DIR).join(&package);
             files.push(folder.join(MANIFEST_FILE));
             files.push(folder.join(REGISTRY_FILE));
-            let items = folder.join(ITEMS_DIR);
-            let names = json_names(&items).map_err(|error| LoadError::Read {
-                path: items.clone(),
-                reason: format!("package `{package}`: {error}"),
-            })?;
-            for name in names.unwrap_or_default() {
-                files.push(items.join(name));
+            let index = folder.join(INDEX_FILE);
+            let has_index = index.is_file();
+            if has_index {
+                // A package with an index states its own stamp: one file instead of a million.
+                files.push(index);
+            }
+            if !has_index {
+                let items = folder.join(ITEMS_DIR);
+                let names = json_names(&items).map_err(|error| LoadError::Read {
+                    path: items.clone(),
+                    reason: format!("package `{package}`: {error}"),
+                })?;
+                for name in names.unwrap_or_default() {
+                    files.push(items.join(name));
+                }
             }
             // An overlay is one of the files a snapshot reads, so a supplier's new count moves the
             // stamp like a record does and a window that polls the folder reloads once (§13).
@@ -331,6 +470,26 @@ impl CatalogueSource for FolderSource {
 /// is about to write, so a connect, a disconnect and an import meet the loader's own refusals before
 /// a file is touched (`§12`).
 pub(crate) fn load(root: &Path, packages: &[String]) -> Result<Catalogue, LoadError> {
+    load_inner(root, packages, None)
+}
+
+/// Reads a chosen set of a directory's packages with one package's registry replaced by a candidate
+/// the writer is about to commit, so the loader's own rules decide whether it may be written.
+pub(crate) fn load_with_registry(
+    root: &Path,
+    packages: &[String],
+    package: &str,
+    candidate: &RegistryWire,
+) -> Result<Catalogue, LoadError> {
+    load_inner(root, packages, Some((package, candidate)))
+}
+
+fn load_inner(
+    root: &Path,
+    packages: &[String],
+    replacement: Option<(&str, &RegistryWire)>,
+) -> Result<Catalogue, LoadError> {
+    let mut axes = Vec::new();
     let mut kinds = Vec::new();
     let mut properties = Vec::new();
     let mut sets = Vec::new();
@@ -375,7 +534,10 @@ pub(crate) fn load(root: &Path, packages: &[String]) -> Result<Catalogue, LoadEr
         connected.push(Connected { package: package.clone(), path: manifest_path, manifest });
 
         let registry_path = folder.join(REGISTRY_FILE);
-        let registry: RegistryWire = read_json(&registry_path, &package)?;
+        let registry: RegistryWire = match replacement {
+            Some((replaced, candidate)) if replaced == package => candidate.clone(),
+            _ => read_json(&registry_path, &package)?,
+        };
         if registry.version != REGISTRY_VERSION {
             return Err(LoadError::Version {
                 package: package.clone(),
@@ -389,6 +551,9 @@ pub(crate) fn load(root: &Path, packages: &[String]) -> Result<Catalogue, LoadEr
             path: registry_path.clone(),
             reason: error.to_string(),
         })?;
+        for row in rows.axes {
+            axes.push(Loaded { package: package.clone(), path: registry_path.clone(), value: row });
+        }
         let (package_kinds, package_properties, package_families) = (rows.kinds, rows.properties, rows.families);
         for row in rows.systems {
             systems.push(Loaded { package: package.clone(), path: registry_path.clone(), value: row });
@@ -416,6 +581,7 @@ pub(crate) fn load(root: &Path, packages: &[String]) -> Result<Catalogue, LoadEr
         for entry in read_dir(&items_dir, &package)? {
             let path = items_dir.join(&entry);
             let wire: crate::wire::ItemWire = read_json(&path, &package)?;
+            check_assets(&folder, &package, &path, &wire)?;
             if wire.id.package() != owner {
                 return Err(LoadError::ForeignItem {
                     package: package.clone(),
@@ -425,6 +591,34 @@ pub(crate) fn load(root: &Path, packages: &[String]) -> Result<Catalogue, LoadEr
                 });
             }
             items.push(Loaded { package: package.clone(), path, value: wire });
+        }
+
+        // A package with an index names every record file it carries: an index row pointing at a
+        // record file that is not there is a readable refusal naming both, never a silent gap.
+        let index_path = folder.join(INDEX_FILE);
+        if index_path.is_file() {
+            let wire: crate::wire::IndexWire = read_json(&index_path, &package)?;
+            if wire.version != crate::wire::INDEX_VERSION {
+                return Err(LoadError::Version {
+                    package: package.clone(),
+                    path: index_path.clone(),
+                    found: wire.version,
+                    expected: crate::wire::INDEX_VERSION,
+                });
+            }
+            for row in &wire.rows {
+                let record = folder.join(ITEMS_DIR).join(&row.file);
+                if !record.is_file() {
+                    return Err(LoadError::File {
+                        package: package.clone(),
+                        path: index_path.clone(),
+                        reason: format!(
+                            "the index names record file `{}`, which the package does not carry",
+                            record.display()
+                        ),
+                    });
+                }
+            }
         }
 
         // A package without an overlay folder is complete: stock is volatile and most packages never
@@ -522,6 +716,9 @@ pub(crate) fn load(root: &Path, packages: &[String]) -> Result<Catalogue, LoadEr
         }
     }
 
+    let axes = crate::axes::AxisRegistry::new(axes.iter().map(|row| row.value.clone())).map_err(|error| {
+        LoadError::File { package: String::new(), path: PathBuf::from(REGISTRY_FILE), reason: error.to_string() }
+    })?;
     let properties = PropertyRegistry::new(properties.iter().map(|row| row.value.clone())).map_err(|error| {
         LoadError::File { package: String::new(), path: PathBuf::from(REGISTRY_FILE), reason: error.to_string() }
     })?;
@@ -562,7 +759,7 @@ pub(crate) fn load(root: &Path, packages: &[String]) -> Result<Catalogue, LoadEr
     }
     let directory = Catalogue::new(
         records,
-        crate::catalogue::Registries { kinds, properties, families, systems, sets, units, folders },
+        crate::catalogue::Registries { kinds, properties, families, systems, sets, units, folders, axes },
     )
     .map_err(|error| {
         let (package, path) = attributes(&items, &error);
@@ -602,7 +799,7 @@ fn connected(root: &Path) -> Result<Vec<String>, LoadError> {
 /// never connected a package has nothing to read (`§13`).
 fn read_listing(root: &Path) -> Result<CatalogueWire, LoadError> {
     let path = root.join(DIRECTORY_FILE);
-    let empty = CatalogueWire { version: CATALOGUE_VERSION, packages: Vec::new() };
+    let empty = CatalogueWire { version: CATALOGUE_VERSION, packages: Vec::new(), read_only: Vec::new() };
     let text = match fs::read_to_string(&path) {
         Ok(text) => text,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(empty),
@@ -958,6 +1155,7 @@ mod tests {
         fs::create_dir_all(&overlays).expect("create the overlay folder");
         let overlay = serde_json::json!({
             "version": 1,
+            "kind": "stock",
             "source": source,
             "date": { "year": 2026, "month": 11, "day": 20 },
             "rows": rows
@@ -973,14 +1171,15 @@ mod tests {
         let source = FolderSource::at(&temp.0);
         let directory = source.snapshot().expect("the package loads with its overlay");
         let id = ItemId::new(1, 1).expect("an item id");
-        let on_hand = directory.on_hand(id).expect("the overlay counts the board");
+        let erp = crate::item::ExternalSystemId::new("erp").expect("a system");
+        let on_hand = directory.on_hand(id, &erp).expect("the overlay counts the board");
         assert_eq!(on_hand.count(), 12);
         assert_eq!(on_hand.overlay(), "erp-stock");
         assert_eq!(on_hand.source().as_str(), "erp");
         assert_eq!((on_hand.date().year(), on_hand.date().month(), on_hand.date().day()), (2026, 11, 20));
         assert_eq!(directory.overlays().len(), 1);
         assert!(
-            directory.on_hand(ItemId::new(1, 101).expect("an item id")).is_none(),
+            directory.on_hand(ItemId::new(1, 101).expect("an item id"), &erp).is_none(),
             "a record the overlay does not name has no count, not a zero"
         );
         // Stock is an overlay and not a property: the record carries the two values its file wrote and
@@ -1001,7 +1200,10 @@ mod tests {
             source
                 .snapshot()
                 .expect("the snapshot")
-                .on_hand(ItemId::new(1, 1).expect("an item id"))
+                .on_hand(
+                    ItemId::new(1, 1).expect("an item id"),
+                    &crate::item::ExternalSystemId::new("erp").expect("a system"),
+                )
                 .map(|on| on.count()),
             Some(7)
         );
@@ -1024,7 +1226,7 @@ mod tests {
         with_overlay(&package, "erp-stock.json", "erp", serde_json::json!([{ "id": "1-1", "on_hand": 12 }]));
         let overlays = package.join(OVERLAYS_DIR);
         let second = serde_json::json!({
-            "version": 1, "source": "erp", "date": { "year": 2026, "month": 11, "day": 20 },
+            "version": 1, "kind": "stock", "source": "erp", "date": { "year": 2026, "month": 11, "day": 20 },
             "rows": [{ "id": "1-1", "on_hand": 4 }]
         });
         fs::write(overlays.join("counting.json"), second.to_string()).expect("write the second overlay");
@@ -1034,6 +1236,155 @@ mod tests {
             sentence.contains("1-1") && sentence.contains("erp-stock") && sentence.contains("counting"),
             "{sentence}"
         );
+    }
+
+    #[test]
+    fn two_overlays_from_different_sources_coexist_and_one_price_overlay_quotes() {
+        let temp = TempDir::new("overlay-sources");
+        let package = starter_folder(&temp.0);
+        with_overlay(&package, "erp-stock.json", "erp", serde_json::json!([{ "id": "1-1", "on_hand": 12 }]));
+        // Register a second system and write its stock and a price overlay for the same record.
+        let path = package.join(REGISTRY_FILE);
+        let mut registry: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&path).expect("the registry")).expect("a registry");
+        registry["systems"] = serde_json::json!([
+            { "id": "erp", "label": "ERP" },
+            { "id": "dealer", "label": "Dealer" }
+        ]);
+        fs::write(&path, registry.to_string()).expect("write the registry");
+        let overlays = package.join(OVERLAYS_DIR);
+        let other = serde_json::json!({
+            "version": 1, "kind": "stock", "source": "dealer",
+            "date": { "year": 2026, "month": 11, "day": 21 },
+            "rows": [{ "id": "1-1", "on_hand": 4 }]
+        });
+        fs::write(overlays.join("dealer-stock.json"), other.to_string()).expect("write the second source");
+        let prices = serde_json::json!({
+            "version": 1, "kind": "price", "source": "dealer", "currency": "RUB",
+            "date": { "year": 2026, "month": 11, "day": 21 },
+            "rows": [{ "id": "1-1", "price_minor": 320000 }]
+        });
+        fs::write(overlays.join("dealer-prices.json"), prices.to_string()).expect("write the price overlay");
+        let directory = FolderSource::at(&temp.0).snapshot().expect("two sources load");
+        let id = ItemId::new(1, 1).expect("an item id");
+        let erp = crate::item::ExternalSystemId::new("erp").expect("a system");
+        let dealer = crate::item::ExternalSystemId::new("dealer").expect("a system");
+        assert_eq!(directory.on_hand(id, &erp).map(|row| row.count()), Some(12));
+        assert_eq!(directory.on_hand(id, &dealer).map(|row| row.count()), Some(4));
+        assert_eq!(directory.stocks(id).count(), 2);
+        let quotes: Vec<_> = directory.quotes(id).collect();
+        assert_eq!(quotes.len(), 1);
+        assert_eq!(quotes[0].amount().minor(), 320_000);
+        assert_eq!(quotes[0].currency().code(), "RUB");
+        assert_eq!(quotes[0].source().as_str(), "dealer");
+        assert_eq!(directory.overlays().len(), 3);
+    }
+
+    /// Two connected packages: `shop` first and `supplier` declaring one record with an asset.
+    fn asset_packages(root: &Path, declared_hash: &str, asset_path: &str) {
+        for (name, id) in [("shop", 2u32), ("supplier", 1u32)] {
+            let package = root.join(PACKAGES_DIR).join(name);
+            fs::create_dir_all(package.join(ITEMS_DIR)).expect("the package folder");
+            fs::write(
+                package.join(MANIFEST_FILE),
+                serde_json::json!({ "version": MANIFEST_VERSION, "id": id, "name": name, "package_version": 1 })
+                    .to_string(),
+            )
+            .expect("the manifest");
+            fs::write(
+                package.join(REGISTRY_FILE),
+                serde_json::json!({ "version": 2, "properties": [], "kinds": [], "families": [] }).to_string(),
+            )
+            .expect("the registry");
+        }
+        fs::write(
+            root.join(DIRECTORY_FILE),
+            serde_json::json!({ "version": 1, "packages": ["shop", "supplier"] }).to_string(),
+        )
+        .expect("the listing");
+        let supplier = root.join(PACKAGES_DIR).join("supplier");
+        fs::write(
+            supplier.join(REGISTRY_FILE),
+            serde_json::json!({
+                "version": 2,
+                "properties": [
+                    { "code": 1, "slug": "thickness", "label": "Thickness", "type": "length", "min_um": 1000, "max_um": 1000000 },
+                    { "code": 4, "slug": "picture", "label": "Picture", "type": "asset" }
+                ],
+                "kinds": [{
+                    "code": 1, "slug": "sheet-material", "label": "Sheet material",
+                    "accepts": [1, 4], "required": [1], "traits": ["sheet"]
+                }]
+            })
+            .to_string(),
+        )
+        .expect("the registry");
+        fs::write(
+            supplier.join(ITEMS_DIR).join("sheet-1.json"),
+            serde_json::json!({
+                "id": "1-1", "kind": "sheet-material", "name": "Oak", "slug": "oak",
+                "props": {
+                    "thickness": { "type": "length", "value": 18000 },
+                    "picture": { "type": "asset", "value": { "path": asset_path, "hash": declared_hash } }
+                }
+            })
+            .to_string(),
+        )
+        .expect("the record");
+    }
+
+    fn write_asset(package: &Path, relative: &str, bytes: &[u8]) {
+        let path = package.join("assets").join(relative);
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).expect("the asset folder");
+        }
+        fs::write(path, bytes).expect("the asset");
+    }
+
+    #[test]
+    fn an_asset_is_found_in_the_workshop_package_first_and_a_change_is_a_notice() {
+        let temp = TempDir::new("asset-chain");
+        let shop_hash = crate::part::ContentHash::of_bytes(b"shop picture");
+        asset_packages(&temp.0, shop_hash.as_str(), "pictures/oak.png");
+        let shop = temp.0.join(PACKAGES_DIR).join("shop");
+        let supplier = temp.0.join(PACKAGES_DIR).join("supplier");
+        write_asset(&supplier, "pictures/oak.png", b"supplier picture");
+        write_asset(&shop, "pictures/oak.png", b"shop picture");
+        let source = FolderSource::at(&temp.0);
+        let _directory = source.snapshot().expect("the package chain loads");
+        let declared = crate::property::Asset::new("pictures/oak.png", shop_hash.as_str()).expect("an asset");
+        let resolved = source.resolve_asset("supplier", &declared).expect("resolved");
+        assert_eq!(resolved.package, "shop", "the workshop package wins over the declaring one");
+        assert_eq!(resolved.path, fs::canonicalize(shop.join("assets").join("pictures/oak.png")).expect("a path"));
+        assert_eq!(resolved.state, AssetState::Current);
+
+        // The workshop replaces its picture: the record's hash no longer matches, and the answer is a
+        // version to accept rather than a silent swap.
+        write_asset(&shop, "pictures/oak.png", b"a new picture");
+        let changed = source.resolve_asset("supplier", &declared).expect("resolved");
+        assert_eq!(
+            changed.state,
+            AssetState::Changed {
+                declared: shop_hash.as_str().to_owned(),
+                found: crate::part::ContentHash::of_bytes(b"a new picture").as_str().to_owned(),
+            }
+        );
+        assert_eq!(changed.package, "shop");
+    }
+
+    #[test]
+    fn an_asset_path_leaving_its_package_or_missing_is_a_load_refusal() {
+        let temp = TempDir::new("asset-refused");
+        asset_packages(&temp.0, "abc", "../outside.png");
+        let refusal = FolderSource::at(&temp.0).snapshot().expect_err("a path leaving the package");
+        let sentence = refusal.to_string();
+        assert!(sentence.contains("outside.png"), "{sentence}");
+
+        let temp = TempDir::new("asset-missing");
+        asset_packages(&temp.0, "abc", "pictures/oak.png");
+        let refusal = FolderSource::at(&temp.0).snapshot().expect_err("the package carries no such file");
+        let sentence = refusal.to_string();
+        assert!(sentence.contains("pictures/oak.png"), "{sentence}");
     }
 
     #[test]
@@ -1163,6 +1514,7 @@ mod tests {
         let wire = CatalogueWire {
             version: CATALOGUE_VERSION,
             packages: names.iter().map(|name| (*name).to_owned()).collect(),
+            read_only: Vec::new(),
         };
         fs::write(root.join(DIRECTORY_FILE), serde_json::to_string(&wire).expect("serialize"))
             .expect("write the connected list");
@@ -1365,5 +1717,81 @@ mod tests {
             sentence.contains("starter") && sentence.contains("supplier") && sentence.contains("connected at 2"),
             "{sentence}"
         );
+    }
+
+    /// Measures a poll and a load over a package with an index; ignored because it builds real
+    /// files. `Z3L_RECORDS` sizes the package (default one million).
+    #[test]
+    #[ignore]
+    fn a_poll_over_a_million_records_reads_one_index_file() {
+        let count: usize = std::env::var("Z3L_RECORDS").ok().and_then(|text| text.parse().ok()).unwrap_or(1_000_000);
+        let temp = TempDir::new("million-index");
+        let package = temp.0.join(PACKAGES_DIR).join("big");
+        let items = package.join(ITEMS_DIR);
+        fs::create_dir_all(&items).expect("the items folder");
+        fs::write(temp.0.join(DIRECTORY_FILE), serde_json::json!({ "version": 1, "packages": ["big"] }).to_string())
+            .expect("the listing");
+        fs::write(
+            package.join(MANIFEST_FILE),
+            serde_json::json!({ "version": MANIFEST_VERSION, "id": 1, "name": "Big", "package_version": 1 })
+                .to_string(),
+        )
+        .expect("the manifest");
+        fs::write(
+            package.join(REGISTRY_FILE),
+            serde_json::json!({
+                "version": 2,
+                "properties": [
+                    { "code": 1, "slug": "thickness", "label": "Thickness", "type": "length", "min_um": 1000, "max_um": 1000000 }
+                ],
+                "kinds": [{
+                    "code": 1, "slug": "sheet-material", "label": "Sheet material",
+                    "accepts": [1], "required": [1], "traits": ["sheet"]
+                }]
+            })
+            .to_string(),
+        )
+        .expect("the registry");
+        let mut rows = Vec::with_capacity(count);
+        for serial in 1..=count as u32 {
+            let file = format!("sheet-material-{serial}.json");
+            let id = ItemId::new(1, serial).expect("an id");
+            let text = serde_json::json!({
+                "id": format!("1-{serial}"), "kind": "sheet-material",
+                "name": format!("Board {serial:06}"), "slug": format!("board-{serial:06}"),
+                "props": { "thickness": { "type": "length", "value": 18000 } }
+            })
+            .to_string();
+            fs::write(items.join(&file), text).expect("a record file");
+            rows.push(crate::wire::IndexRowWire {
+                id,
+                kind: "sheet-material".to_owned(),
+                name: format!("Board {serial:06}"),
+                slug: format!("board-{serial:06}"),
+                folder: None,
+                unit: None,
+                archived: false,
+                file,
+            });
+        }
+        let index = crate::wire::IndexWire { version: crate::wire::INDEX_VERSION, stamp: 1, rows };
+        fs::write(package.join(INDEX_FILE), serde_json::to_string(&index).expect("index json")).expect("the index");
+        let source = FolderSource::at(&temp.0);
+        let poll = std::time::Instant::now();
+        for _ in 0..5 {
+            let _ = source.revision().expect("a revision");
+        }
+        let poll = poll.elapsed() / 5;
+        let load = std::time::Instant::now();
+        let directory = source.snapshot().expect("the package loads");
+        let load = load.elapsed();
+        assert_eq!(directory.len(), count);
+        eprintln!("records={count} poll_with_index={poll:?} load={load:?}");
+        // Without the index the poll reads every record file; time it for the comparison.
+        fs::remove_file(package.join(INDEX_FILE)).expect("drop the index");
+        let old = std::time::Instant::now();
+        let _ = source.revision().expect("a revision");
+        let old = old.elapsed();
+        eprintln!("records={count} poll_without_index={old:?}");
     }
 }

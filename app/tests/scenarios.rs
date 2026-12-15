@@ -307,7 +307,8 @@ fn a_cabinet_is_built_from_one_recipe_in_one_turn() {
 
     let parts = client.parts();
     let rows = parts.as_array().expect("the cut list is a table");
-    assert_eq!(rows.len(), 14, "the wardrobe is fourteen panels: {parts}");
+    assert_eq!(rows.len(), 15, "fourteen panels and the hanging rail: {parts}");
+    assert_eq!(named("catalogue.insert"), 5, "four legs and the rail are catalogue records: {steps:?}");
     // The sizes the recipe's own README records, part by part, read back through the tool surface.
     let expected = [
         (800_000_u64, 438_000_u64, 18_000_u64),
@@ -330,6 +331,11 @@ fn a_cabinet_is_built_from_one_recipe_in_one_turn() {
         assert_eq!(row["width_um"], json!(width), "the width of part {}: {row}", row["node_id"]);
         assert_eq!(row["thickness_um"], json!(thickness), "the thickness of part {}: {row}", row["node_id"]);
     }
+    let rail = rows.last().expect("the hanging rail is the last cut-list row");
+    assert_eq!(rail["material_id"], json!("1-402"), "the rail is its catalogue record: {rail}");
+    assert_eq!(rail["class"], json!("20.06"), "and the hanging rail class: {rail}");
+    assert_eq!(rail["length_um"], json!(373_000), "cut to its 373 mm span: {rail}");
+    assert_eq!(rail["width_um"], json!(25_000), "a 25 mm section: {rail}");
 
     assert_one_entry(&mut client, &turn, 0);
 }
@@ -462,8 +468,7 @@ fn the_cabinet_is_made_nine_hundred_wide_and_its_parts_follow() {
         resize("Антресольная полка", 864_000, 438_000),
         resize("Дверь правая", 2_150_000, 449_000),
         resize("Дверь левая", 2_150_000, 449_000),
-        {"command": "object.extrude.height.set", "params": {"object": id("Штанга"), "height": 473000}},
-        place("Штанга", [882.0, 210.0, 1687.5], post()),
+        place("Штанга", [882.0, 210.0, 1751.5], post()),
     ]});
     let turn = play(&mut client, &[("command_batch", steps)]);
     assert!(turn.refusals.is_empty(), "every step of the widening lands: {:?}", turn.refusals);
@@ -531,7 +536,7 @@ fn the_cabinet_is_copied_and_the_copy_wears_one_door() {
     let build = json!({"steps": Client::steps("wardrobe-800x460x2200.jsonl"), "save": true});
     let built = play(&mut client, &[("command_batch", build)]);
     assert!(built.refusals.is_empty(), "the build lands: {:?}", built.refusals);
-    assert_eq!(rows_of(&mut client, 2).len(), 14, "the piece is fourteen panels");
+    assert_eq!(rows_of(&mut client, 2).len(), 15, "the piece is fourteen panels and its hanging rail");
 
     // Turn one: copy the piece, and read what the answer says the copy is.
     let copied = play(
@@ -544,7 +549,7 @@ fn the_cabinet_is_copied_and_the_copy_wears_one_door() {
         )],
     );
     assert!(copied.refusals.is_empty(), "the copy lands: {:?}", copied.refusals);
-    assert_eq!(client.parts().as_array().map(Vec::len), Some(28), "the copy holds the same fourteen");
+    assert_eq!(client.parts().as_array().map(Vec::len), Some(30), "the copy holds the same fourteen panels and rail");
     let boxes = products(&mut client);
     assert_eq!(boxes.len(), 2, "the document holds the piece twice: {boxes:?}");
     let copy = boxes
@@ -583,8 +588,8 @@ fn the_cabinet_is_copied_and_the_copy_wears_one_door() {
 
     let original = rows_of(&mut client, 2);
     let edited = rows_of(&mut client, copy);
-    assert_eq!(original.len(), 14, "the piece that was copied is untouched");
-    assert_eq!(edited.len(), 13, "one front replaces the two: {edited:?}");
+    assert_eq!(original.len(), 15, "the piece that was copied is untouched");
+    assert_eq!(edited.len(), 14, "one front replaces the two: {edited:?}");
     let fronts: Vec<&Value> = edited.iter().filter(|row| row["class"] == json!("10.20")).collect();
     assert_eq!(fronts.len(), 1, "the copy wears one front: {fronts:?}");
     assert_eq!(fronts.first().and_then(|row| row["width_um"].as_u64()), Some(800_000), "and it spans the front");
@@ -735,4 +740,52 @@ fn regenerate_the_recipe_scenes() {
         project::SceneFile::parse(&bytes).expect("the regenerated fixture loads");
         std::fs::write(&path, bytes).expect("the fixture is written");
     }
+}
+
+/// O17: the recipe names its legs and its rail as bought catalogue records, so the cut list holds
+/// the rail and the order package prices the four legs and the rail.
+#[test]
+fn the_recipe_places_its_legs_and_rail_as_catalogue_records_with_prices() {
+    let workshop = Workshop::new("hardware", "wardrobe-start.z3l");
+    let mut client = Client::start(&workshop);
+    let build = json!({"steps": Client::steps("wardrobe-800x460x2200.jsonl"), "save": true});
+    let turn = play(&mut client, &[("command_batch", build)]);
+    assert!(turn.refusals.is_empty(), "the build lands: {:?}", turn.refusals);
+
+    // The tree names the four legs and the rail as instances of their records.
+    let names = parts_by_name(&mut client, 2);
+    for name in ["Ножка 1", "Ножка 2", "Ножка 3", "Ножка 4", "Штанга"] {
+        assert!(names.contains_key(name), "the tree holds `{name}`: {names:?}");
+    }
+
+    let project = project::SceneFile::read(&workshop.scene()).expect("the saved scene reads").into_document();
+    use catalog::CatalogueSource;
+    let catalogue = catalog::FolderSource::at(fixture("catalogue")).snapshot().expect("the workshop catalogue reads");
+    let options = export::ExportOptions {
+        timestamp: None,
+        document: export::DocumentMeta { file: None, revision: project.revision().get(), hash: None },
+        order: None,
+        price_max_age_days: None,
+    };
+    let package = export::OrderPackage::build(&project, &catalogue, options).expect("the order package builds");
+
+    let fittings = package.table("fittings").expect("the fittings table");
+    let legs: Vec<&Vec<export::Cell>> =
+        fittings.rows().iter().filter(|row| row.get(7) == Some(&export::Cell::Text("1-301".to_owned()))).collect();
+    assert_eq!(legs.len(), 4, "four legs are four priced fitting rows");
+    for leg in &legs {
+        assert_eq!(leg.get(4), Some(&export::Cell::Text("50.12".to_owned())), "a leg is a support");
+        assert_eq!(leg.get(6), Some(&export::Cell::Integer(1)), "one piece each");
+        assert_eq!(leg.get(8), Some(&export::Cell::Integer(18_000)), "priced at the record's piece price");
+    }
+    let parts = package.table("parts").expect("the parts table");
+    let rail = parts
+        .rows()
+        .iter()
+        .find(|row| row.get(3) == Some(&export::Cell::Text("1-402".to_owned())))
+        .expect("the rail is a bought linear part in the cut list");
+    assert_eq!(rail.get(2), Some(&export::Cell::Text("20.06".to_owned())), "the hanging rail class");
+    assert_eq!(rail.get(5), Some(&export::Cell::Integer(373_000)), "cut to 373 mm");
+    assert_eq!(rail.get(13), Some(&export::Cell::Integer(32_000)), "one bought metre priced from the record");
+    assert_one_entry(&mut client, &turn, 0);
 }

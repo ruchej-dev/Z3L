@@ -69,6 +69,12 @@ pub const FIBREBOARD_KIND_CODE: u16 = 13;
 pub const PLYWOOD_KIND_CODE: u16 = 14;
 /// The kind code of a drill: the tool a bore is made with.
 pub const DRILL_KIND_CODE: u16 = 15;
+/// The kind code of a bought system: one record whose articles and prices are a variant matrix.
+pub const SYSTEM_KIND_CODE: u16 = 16;
+/// The axis slug of a system's nominal length.
+pub const NOMINAL_LENGTH_AXIS: &str = "nominal-length";
+/// The axis slug of a system's design or variant.
+pub const VARIANT_AXIS: &str = "variant";
 
 /// The property naming what a record is made of, in the workshop's words: `chipboard`, `abs`.
 pub const MATERIAL_SLUG: &str = "material";
@@ -107,6 +113,8 @@ struct Row {
     prefix: &'static str,
     name: String,
     props: BTreeMap<PropertyCode, PropertyValue>,
+    /// The axes a bought system uses and the values it offers (`§11.1`, O40).
+    axes: BTreeMap<String, Vec<PropertyValue>>,
     /// What the record is, in the class registry: a support, a rail, a board (`ADR 0267`).
     class: Option<ClassCode>,
     group: Option<String>,
@@ -198,6 +206,7 @@ impl Starter {
             prefix: "board",
             name: name.to_owned(),
             props,
+            axes: BTreeMap::new(),
             class: None,
             group: None,
             price: None,
@@ -221,6 +230,7 @@ impl Starter {
             prefix: "band",
             name: name.to_owned(),
             props,
+            axes: BTreeMap::new(),
             class: None,
             group: None,
             price: None,
@@ -244,6 +254,7 @@ impl Starter {
             prefix: "profile",
             name: name.to_owned(),
             props,
+            axes: BTreeMap::new(),
             class: None,
             group: None,
             price: None,
@@ -271,6 +282,7 @@ impl Starter {
             prefix: "support",
             name: name.to_owned(),
             props,
+            axes: BTreeMap::new(),
             class: Some(class("50.12")),
             group: None,
             price: None,
@@ -306,7 +318,40 @@ impl Starter {
             prefix: "bar",
             name: name.to_owned(),
             props,
+            axes: BTreeMap::new(),
             class: Some(class(class_text)),
+            group: None,
+            price: None,
+            part: None,
+        });
+        self
+    }
+
+    /// Adds a bought system: one record whose articles, prices and counts are a variant matrix.
+    ///
+    /// The record offers the axis values it is sold in and carries no article and no price of its
+    /// own (`§11.1`, O40). A build names the record and the axis values it chose; the matrix
+    /// answers the cell.
+    pub fn system(mut self, serial: u32, name: &str, lengths: &[Length], variants: &[&str]) -> Self {
+        let mut axes = BTreeMap::new();
+        axes.insert(
+            NOMINAL_LENGTH_AXIS.to_owned(),
+            lengths.iter().copied().map(PropertyValue::Length).collect::<Vec<_>>(),
+        );
+        axes.insert(
+            VARIANT_AXIS.to_owned(),
+            variants.iter().map(|variant| PropertyValue::Text((*variant).to_owned())).collect::<Vec<_>>(),
+        );
+        self.rows.push(Row {
+            serial,
+            kind: "system".to_owned(),
+            folder: folder_code(COMPONENTS),
+            unit: unit_code(UNIT_PIECE),
+            prefix: "system",
+            name: name.to_owned(),
+            props: BTreeMap::new(),
+            axes,
+            class: Some(class("50.03")),
             group: None,
             price: None,
             part: None,
@@ -332,6 +377,7 @@ impl Starter {
             prefix: "blade",
             name: name.to_owned(),
             props,
+            axes: BTreeMap::new(),
             class: None,
             group: None,
             price: None,
@@ -354,6 +400,7 @@ impl Starter {
             prefix: "bit",
             name: name.to_owned(),
             props,
+            axes: BTreeMap::new(),
             class: None,
             group: None,
             price: None,
@@ -387,6 +434,7 @@ impl Starter {
             prefix: "drill",
             name: name.to_owned(),
             props,
+            axes: BTreeMap::new(),
             class: None,
             group: None,
             price: None,
@@ -414,6 +462,7 @@ impl Starter {
             prefix: "fastener",
             name: name.to_owned(),
             props,
+            axes: BTreeMap::new(),
             class: Some(class("50.13")),
             group: None,
             price: None,
@@ -505,9 +554,14 @@ impl Starter {
                 Some(part) => item.with_part(part.clone()),
                 None => item,
             };
+            let mut item = item;
+            for (axis, values) in &row.axes {
+                item = item.with_axis(axis.clone(), values.clone());
+            }
             items.push(item);
         }
-        Catalogue::new(items, Registries { kinds, properties, sets, units, folders, ..Registries::default() })
+        let axes = axes()?;
+        Catalogue::new(items, Registries { kinds, properties, sets, units, folders, axes, ..Registries::default() })
     }
 }
 
@@ -753,6 +807,47 @@ fn folders() -> Result<FolderRegistry, CatalogError> {
     ])
 }
 
+/// The axes a bought system is offered in: a nominal length and a design.
+fn axes() -> Result<crate::axes::AxisRegistry, CatalogError> {
+    use crate::axes::{Axis, AxisCode, AxisRegistry};
+    AxisRegistry::new([
+        Axis::new(
+            AxisCode::new(1).ok_or(CatalogError::Empty { row: "an axis code" })?,
+            slug(NOMINAL_LENGTH_AXIS)?,
+            "Nominal length",
+            vec![
+                PropertyValue::Length(millimetres(270)),
+                PropertyValue::Length(millimetres(360)),
+                PropertyValue::Length(millimetres(450)),
+                PropertyValue::Length(millimetres(500)),
+            ],
+        )?,
+        Axis::new(
+            AxisCode::new(2).ok_or(CatalogError::Empty { row: "an axis code" })?,
+            slug(VARIANT_AXIS)?,
+            "Design",
+            vec![
+                PropertyValue::Text("antaro".to_owned()),
+                PropertyValue::Text("orion".to_owned()),
+                PropertyValue::Text("terra".to_owned()),
+            ],
+        )?,
+    ])
+}
+
+/// A bought system: one record whose articles and prices live in a variant matrix (`§11.1`, O40).
+fn system_kind() -> Result<Kind, CatalogError> {
+    let row = Kind::new(
+        kind_code(SYSTEM_KIND_CODE),
+        slug("system")?,
+        "System",
+        [],
+        [],
+        [Trait::Piece, Trait::Bought, Trait::PricePiece],
+    )?;
+    Ok(row.with_sets([slug("price")?]).with_axes([slug(NOMINAL_LENGTH_AXIS)?, slug(VARIANT_AXIS)?]))
+}
+
 /// The kinds, each of which cites the sets its schema is composed from and declares no row of its own.
 fn kinds() -> Result<KindRegistry, CatalogError> {
     KindRegistry::new([
@@ -771,6 +866,7 @@ fn kinds() -> Result<KindRegistry, CatalogError> {
         drill_kind()?,
         bar_kind()?,
         fastener_kind()?,
+        system_kind()?,
     ])
 }
 
@@ -1297,7 +1393,8 @@ mod tests {
         assert_eq!(record.slug().as_str(), "chipboard-16", "a panel reports the board's own slug");
         assert!(directory.price(record).is_none(), "nothing prices a plain board");
         assert!(directory.stock(record).is_none(), "nothing stocks it");
-        assert!(directory.on_hand(chipboard.id).is_none(), "and no overlay counts it");
+        let source = crate::item::ExternalSystemId::new("erp").expect("a system");
+        assert!(directory.on_hand(chipboard.id, &source).is_none(), "and no overlay counts it");
         assert!(
             directory.items().all(|item| item.id() != chipboard.id),
             "it is not a package's row, so no listing, price import or write sees it"

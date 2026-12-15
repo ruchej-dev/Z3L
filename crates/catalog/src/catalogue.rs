@@ -16,7 +16,7 @@ use crate::family::FamilyRegistry;
 use crate::folder::{FolderCode, FolderRegistry};
 use crate::item::NomenclatureItem;
 use crate::kind::{KindCode, KindRegistry};
-use crate::overlay::{OnHand, StockOverlay};
+use crate::overlay::{OnHand, Overlay, Quote, VariantCell, VariantMatrix};
 use crate::property::{PropertyRegistry, PropertyType, PropertyValue};
 use crate::rule::{AxisValue, RuleFamily, RuleOwner, RuleRegistry, RuleTable, RuleValue};
 use crate::rule::{ENGAGEMENT_FIELD, MIN_WALL_FIELD};
@@ -46,6 +46,8 @@ pub struct Registries {
     pub units: UnitRegistry,
     /// Where a workshop files a record (`§4.2`).
     pub folders: FolderRegistry,
+    /// The axes a bought system is offered in (`§11.1`, O40).
+    pub axes: crate::axes::AxisRegistry,
 }
 
 /// One column of the window's table, as the header sorts by it (ADR 0257).
@@ -277,6 +279,7 @@ pub struct Catalogue {
     sets: SetRegistry,
     units: UnitRegistry,
     folders: FolderRegistry,
+    axes: crate::axes::AxisRegistry,
     rules: RuleRegistry,
     /// Every record of one kind, in name order then id: the by-kind index a query walks.
     by_kind: BTreeMap<KindCode, Vec<Entry>>,
@@ -288,8 +291,11 @@ pub struct Catalogue {
     by_slug: BTreeMap<KindCode, BTreeMap<String, ItemId>>,
     by_external: BTreeMap<(String, String), ItemId>,
     by_family: BTreeMap<crate::family::FamilyCode, Vec<ItemId>>,
-    overlays: Vec<StockOverlay>,
-    on_hand: BTreeMap<ItemId, OnHand>,
+    overlays: Vec<Overlay>,
+    on_hand: BTreeMap<(ItemId, crate::item::ExternalSystemId), OnHand>,
+    quotes: BTreeMap<(ItemId, crate::item::ExternalSystemId), Quote>,
+    /// The variant matrices the overlays carry, in name order (`§11.1`, O40).
+    matrices: Vec<VariantMatrix>,
     pub(crate) currency: Option<crate::money::Currency>,
 }
 
@@ -304,6 +310,7 @@ impl Catalogue {
         items: impl IntoIterator<Item = NomenclatureItem>,
         registries: Registries,
     ) -> Result<Self, CatalogError> {
+        let items: Vec<NomenclatureItem> = items.into_iter().collect();
         let Registries { properties, families, systems, sets, units, folders, .. } = registries.clone();
         // A set names property rows the connected packages must declare, and a default it carries is
         // a value of that row: a card that starts a record at a value the row refuses is a package
@@ -331,10 +338,56 @@ impl Catalogue {
                 return Err(CatalogError::UnknownUnit { property: property.code(), unit: unit.to_string() });
             }
         }
+        // An axis a kind cites must be declared, and a record with axes may not also carry the
+        // scalar article or price a matrix owns (`§11.1`, O40).
+        let axes = registries.axes.clone();
+        for kind in registries.kinds.iter() {
+            for slug in kind.axes() {
+                if axes.by_slug(slug.as_str()).is_none() {
+                    return Err(CatalogError::UnknownAxis { kind: kind.slug().to_string(), axis: slug.to_string() });
+                }
+            }
+        }
+        for item in items.iter() {
+            if !item.has_axes() {
+                continue;
+            }
+            let kind = registries
+                .kinds
+                .get(item.kind())
+                .ok_or(CatalogError::UnknownKind { item: item.id(), kind: item.kind() })?;
+            for (slug, values) in item.axes() {
+                if !kind.axes().iter().any(|axis| axis.as_str() == slug) {
+                    return Err(CatalogError::ItemAxisNotCited {
+                        item: item.id(),
+                        kind: item.kind(),
+                        axis: slug.clone(),
+                    });
+                }
+                let Some(axis) = axes.by_slug(slug) else { continue };
+                for value in values {
+                    if !axis.offers(value) {
+                        return Err(CatalogError::ItemAxisValue {
+                            item: item.id(),
+                            axis: slug.clone(),
+                            value: format!("{value:?}"),
+                        });
+                    }
+                }
+            }
+            for code in item.props().keys() {
+                let Some(row) = properties.get(*code) else { continue };
+                let scalar = row.slug().as_str();
+                if scalar == crate::view::PRICE_SLUG || scalar == crate::view::ARTICLE_SLUG {
+                    return Err(CatalogError::AxesWithScalar { item: item.id(), property: scalar.to_owned() });
+                }
+            }
+        }
         // A kind's schema is its own rows plus every cited set's, folded once here: no query walks a
         // chain, and `accepts`/`required` keep answering the question a consumer asks (`§4.1`).
         let kinds = registries.kinds.expanded(&sets)?;
-        let mut directory = Self { kinds, properties, families, systems, sets, units, folders, ..Self::default() };
+        let mut directory =
+            Self { kinds, properties, families, systems, sets, units, folders, axes, ..Self::default() };
         for item in items {
             let id = item.id();
             if directory.items.contains_key(&id) {
@@ -634,44 +687,258 @@ impl Catalogue {
         &self.folders
     }
 
-    /// The overlays whose counts the directory carries, in name order.
-    pub fn overlays(&self) -> &[StockOverlay] {
+    /// The axes a bought system is offered in.
+    pub const fn axes(&self) -> &crate::axes::AxisRegistry {
+        &self.axes
+    }
+
+    /// The overlays the directory carries, in name order.
+    pub fn overlays(&self) -> &[Overlay] {
         &self.overlays
     }
 
-    /// How many of `id` are on hand, with the overlay that measured it.
+    /// How many of `id` are on hand from `source`, with the overlay that measured it.
     ///
     /// A record with no overlay answers `None` and not a zero: a workshop may know a material it does
-    /// not stock, and a zero is a count somebody measured.
-    pub fn on_hand(&self, id: ItemId) -> Option<&OnHand> {
-        self.on_hand.get(&id)
+    /// not stock, and a zero is a count somebody measured. Two sources may count one record at once;
+    /// the source names which count is asked for.
+    pub fn on_hand(&self, id: ItemId, source: &crate::item::ExternalSystemId) -> Option<&OnHand> {
+        self.on_hand.get(&(id, source.clone()))
     }
 
-    /// The same directory with the stock overlays a package carries, refusing a record counted twice.
+    /// Every stock count of `id`, in source order.
+    pub fn stocks(&self, id: ItemId) -> impl Iterator<Item = &OnHand> {
+        self.on_hand.iter().filter(move |((item, _), _)| *item == id).map(|(_, value)| value)
+    }
+
+    /// Every quoted price of `id`, in source order.
+    pub fn quotes(&self, id: ItemId) -> impl Iterator<Item = &Quote> {
+        self.quotes.iter().filter(move |((item, _), _)| *item == id).map(|(_, value)| value)
+    }
+
+    /// One cell of a bought system's variant matrix, or the record's own row when it has no axes.
     ///
-    /// Stock is an overlay and not a property (`§11`): it resolves beside the records, it survives a
-    /// record being absent, and removing the file leaves every other query answering as before.
-    pub fn with_overlays(mut self, overlays: impl IntoIterator<Item = StockOverlay>) -> Result<Self, CatalogError> {
-        let mut counted: BTreeMap<ItemId, OnHand> = BTreeMap::new();
-        let mut names: BTreeMap<ItemId, String> = BTreeMap::new();
-        let mut held: Vec<StockOverlay> = Vec::new();
+    /// A record without axes answers with the empty key from its own properties and overlays; a record
+    /// with axes answers the cell of one matrix source, and a combination no matrix holds is a
+    /// sentence naming the record, every axis value and the source (`§11.1`, O40).
+    pub fn variant_cell(
+        &self,
+        item: ItemId,
+        axes: &BTreeMap<String, PropertyValue>,
+    ) -> Result<VariantCell, CatalogError> {
+        let record = self.item(item).ok_or(CatalogError::MissingCell {
+            item,
+            record: item.to_string(),
+            values: String::new(),
+            system: "the directory".to_owned(),
+        })?;
+        if !record.has_axes() {
+            let article = self.text(record, crate::view::ARTICLE_SLUG).map(str::to_owned);
+            let price = self.price(record).map(|view| view.price);
+            let stock = self.stocks(item).next();
+            return Ok(VariantCell {
+                article,
+                price,
+                on_hand: stock.map(OnHand::count),
+                source: stock.map(|row| row.source().clone()),
+                date: stock.map(OnHand::date),
+                overlay: stock.map(|row| row.overlay().to_owned()),
+            });
+        }
+        // Every axis the record uses needs a value, and an unknown axis is a refusal naming it.
+        let mut values = Vec::new();
+        for (slug, offered) in record.axes() {
+            let Some(value) = axes.get(slug) else {
+                return Err(CatalogError::RuleAxisMissing {
+                    table: format!("matrix of `{}`", record.name()),
+                    axis: slug.clone(),
+                });
+            };
+            if !offered.contains(value) {
+                return Err(CatalogError::ItemAxisValue {
+                    item,
+                    axis: slug.clone(),
+                    value: crate::overlay::axis_value_text(value),
+                });
+            }
+            values.push(format!("{slug}={}", crate::overlay::axis_value_text(value)));
+        }
+        for slug in axes.keys() {
+            if !record.axes().contains_key(slug) {
+                return Err(CatalogError::ItemAxisNotCited { item, kind: record.kind(), axis: slug.clone() });
+            }
+        }
+        let written = values.join(", ");
+        let source = self
+            .matrices
+            .iter()
+            .find(|matrix| matrix.names(item))
+            .map(|matrix| matrix.source().as_str().to_owned())
+            .or_else(|| self.matrices.first().map(|matrix| matrix.source().as_str().to_owned()))
+            .unwrap_or_else(|| "the directory".to_owned());
+        let mut found: Option<(&VariantMatrix, &crate::overlay::VariantRow)> = None;
+        for matrix in &self.matrices {
+            if let Some(row) = matrix.cell(item, axes) {
+                found = Some((matrix, row));
+                break;
+            }
+        }
+        let Some((matrix, row)) = found else {
+            return Err(CatalogError::MissingCell {
+                item,
+                record: record.name().to_owned(),
+                values: written,
+                system: source,
+            });
+        };
+        let price = match (row.price, matrix.currency()) {
+            (Some(amount), Some(currency)) => {
+                Some(crate::price::Price::imported(amount, currency.clone(), matrix.source().clone(), matrix.date()))
+            }
+            _ => None,
+        };
+        Ok(VariantCell {
+            article: row.article.clone(),
+            price,
+            on_hand: row.on_hand,
+            source: Some(matrix.source().clone()),
+            date: Some(matrix.date()),
+            overlay: Some(matrix.name().to_owned()),
+        })
+    }
+
+    /// The article of one matrix cell (or the record's own article when it has no axes).
+    pub fn article_with_axes(
+        &self,
+        item: ItemId,
+        axes: &BTreeMap<String, PropertyValue>,
+    ) -> Result<Option<String>, CatalogError> {
+        Ok(self.variant_cell(item, axes)?.article)
+    }
+
+    /// The price of one matrix cell, with the record's `PriceUnit`.
+    pub fn price_with_axes(
+        &self,
+        item: ItemId,
+        axes: &BTreeMap<String, PropertyValue>,
+    ) -> Result<Option<crate::price::PriceView>, CatalogError> {
+        let cell = self.variant_cell(item, axes)?;
+        let Some(price) = cell.price else { return Ok(None) };
+        let record = self.item(item).ok_or(CatalogError::MissingCell {
+            item,
+            record: item.to_string(),
+            values: String::new(),
+            system: "the directory".to_owned(),
+        })?;
+        let Some(unit) = self.kinds().get(record.kind()).and_then(crate::kind::Kind::price_unit) else {
+            return Ok(None);
+        };
+        Ok(Some(crate::price::PriceView { price, unit }))
+    }
+
+    /// How many of one matrix cell are on hand (or the record's own count when it has no axes).
+    pub fn on_hand_with_axes(
+        &self,
+        item: ItemId,
+        axes: &BTreeMap<String, PropertyValue>,
+    ) -> Result<Option<u64>, CatalogError> {
+        Ok(self.variant_cell(item, axes)?.on_hand)
+    }
+
+    /// Resolves the record's part document for one axis choice, refusing a cell no matrix holds.
+    pub fn part_with_axes(
+        &self,
+        item: ItemId,
+        axes: &BTreeMap<String, PropertyValue>,
+    ) -> Result<Option<&crate::part::PartRef>, CatalogError> {
+        self.variant_cell(item, axes)?;
+        Ok(self.item(item).and_then(NomenclatureItem::part))
+    }
+
+    /// The same directory with the overlays a package carries, refusing one record claimed twice by
+    /// one source for one flavour.
+    ///
+    /// Stock and prices are overlays and not properties (`§11`): they resolve beside the records,
+    /// survive a record being absent, and removing the file leaves every other query as before. Two
+    /// sources may answer for one record at once; a second overlay from the same source is a refusal
+    /// naming both files.
+    pub fn with_overlays(mut self, overlays: impl IntoIterator<Item = Overlay>) -> Result<Self, CatalogError> {
+        let mut counted: BTreeMap<(ItemId, crate::item::ExternalSystemId), OnHand> = BTreeMap::new();
+        let mut stocks: BTreeMap<(ItemId, crate::item::ExternalSystemId), String> = BTreeMap::new();
+        let mut quoted: BTreeMap<(ItemId, crate::item::ExternalSystemId), Quote> = BTreeMap::new();
+        let mut prices: BTreeMap<(ItemId, crate::item::ExternalSystemId), String> = BTreeMap::new();
+        let mut matrices: Vec<VariantMatrix> = Vec::new();
+        let mut held: Vec<Overlay> = Vec::new();
         for overlay in overlays {
-            for (id, count) in overlay.rows() {
-                if let Some(other) = names.get(&id) {
-                    return Err(CatalogError::StockClaimed {
-                        item: id,
-                        overlay: overlay.name().to_owned(),
-                        other: other.clone(),
-                    });
+            match &overlay {
+                Overlay::Stock(stock) => {
+                    for (id, count) in stock.rows() {
+                        let key = (id, stock.source().clone());
+                        if let Some(other) = stocks.get(&key) {
+                            return Err(CatalogError::StockClaimed {
+                                item: id,
+                                overlay: stock.name().to_owned(),
+                                other: other.clone(),
+                                system: stock.source().as_str().to_owned(),
+                            });
+                        }
+                        stocks.insert(key.clone(), stock.name().to_owned());
+                        counted.insert(key, OnHand::of(stock, count));
+                    }
                 }
-                names.insert(id, overlay.name().to_owned());
-                counted.insert(id, OnHand::of(&overlay, count));
+                Overlay::Prices(prices_overlay) => {
+                    for (id, amount) in prices_overlay.rows() {
+                        let key = (id, prices_overlay.source().clone());
+                        if let Some(other) = prices.get(&key) {
+                            return Err(CatalogError::StockClaimed {
+                                item: id,
+                                overlay: prices_overlay.name().to_owned(),
+                                other: other.clone(),
+                                system: prices_overlay.source().as_str().to_owned(),
+                            });
+                        }
+                        prices.insert(key.clone(), prices_overlay.name().to_owned());
+                        quoted.insert(key, Quote::of(prices_overlay, amount));
+                    }
+                }
+                Overlay::Variants(matrix) => {
+                    for row in matrix.rows() {
+                        if let Some(item) = self.item(row.item) {
+                            for (axis, value) in &row.axes {
+                                let offered = item.axes().get(axis);
+                                let Some(offered) = offered else {
+                                    return Err(CatalogError::MatrixRow {
+                                        overlay: matrix.name().to_owned(),
+                                        item: row.item,
+                                        axis: axis.clone(),
+                                        reason: "the record does not use this axis".to_owned(),
+                                    });
+                                };
+                                if !offered.contains(value) {
+                                    return Err(CatalogError::MatrixRow {
+                                        overlay: matrix.name().to_owned(),
+                                        item: row.item,
+                                        axis: axis.clone(),
+                                        reason: format!(
+                                            "`{}` is not one of its offered values",
+                                            crate::overlay::axis_value_text(value)
+                                        ),
+                                    });
+                                }
+                            }
+                        }
+                    }
+                    matrices.push(matrix.clone());
+                }
             }
             held.push(overlay);
         }
         held.sort_by(|left, right| left.name().cmp(right.name()));
+        matrices.sort_by(|left, right| left.name().cmp(right.name()));
         self.overlays = held;
         self.on_hand = counted;
+        self.quotes = quoted;
+        self.matrices = matrices;
         Ok(self)
     }
 
@@ -2171,5 +2438,127 @@ mod tests {
         assert_eq!(by_folder.len(), all.len(), "both orders answer the same set");
         assert_eq!(by_thickness.len(), all.len(), "and the column order answers it too");
         assert_eq!(all.of_kind(KindCode::new(1).expect("a kind code")), all.len());
+    }
+
+    #[test]
+    fn a_two_axis_system_answers_one_cell_and_misses_with_a_sentence() {
+        use crate::axes::AxisRegistry;
+        use crate::overlay::{Overlay, VariantMatrix, VariantRow};
+        use crate::part::{ContentHash, PartPath, PartRef};
+        use crate::price::Price;
+        let base = crate::starter::default_catalogue().expect("the starter");
+        let system_kind = base.kinds().by_slug("system").expect("the starter ships the system kind").code();
+        let price_code = base.properties().by_slug(crate::view::PRICE_SLUG).expect("a price row").code();
+        let part =
+            PartRef::new(PartPath::new("parts/drawer.z3l").expect("a path"), ContentHash::of_bytes(b"drawer"), None);
+        let lengths = [Length::from_micrometres(270_000), Length::from_micrometres(360_000)];
+        let variants = ["antaro", "orion"];
+        let system = NomenclatureItem::new(
+            id(1, 999),
+            system_kind,
+            "Drawer system",
+            Slug::new("drawer-system").expect("a slug"),
+            BTreeMap::new(),
+        )
+        .expect("the system")
+        .with_part(part.clone())
+        .with_axis("nominal-length", lengths.iter().copied().map(PropertyValue::Length).collect())
+        .with_axis("variant", variants.iter().map(|v| PropertyValue::Text((*v).to_owned())).collect());
+        let registries = Registries {
+            kinds: base.kinds().clone(),
+            properties: base.properties().clone(),
+            families: base.families().clone(),
+            systems: base.systems().clone(),
+            sets: base.sets().clone(),
+            units: base.units().clone(),
+            folders: base.folders().clone(),
+            axes: base.axes().clone(),
+        };
+        let mut items: Vec<NomenclatureItem> = base.items().cloned().collect();
+        items.push(system.clone());
+        let directory = Catalogue::new(items, registries).expect("the directory with a system");
+        let date = crate::property::Date::new(2026, 12, 15).expect("a date");
+        let source = crate::item::ExternalSystemId::new("erp").expect("a source");
+        let currency = crate::money::Currency::new("RUB", 100).expect("a currency");
+        let row = |length: Length, variant: &str, article: &str, minor: u64, on_hand: u64| VariantRow {
+            item: id(1, 999),
+            axes: BTreeMap::from([
+                ("nominal-length".to_owned(), PropertyValue::Length(length)),
+                ("variant".to_owned(), PropertyValue::Text(variant.to_owned())),
+            ]),
+            article: Some(article.to_owned()),
+            price: Some(crate::money::Money::from_minor(minor)),
+            on_hand: Some(on_hand),
+        };
+        let matrix = VariantMatrix::new(
+            "erp-matrix",
+            source,
+            date,
+            Some(currency.clone()),
+            vec![
+                row(lengths[0], "antaro", "A-270", 10_000, 5),
+                row(lengths[1], "antaro", "A-360", 12_000, 3),
+                row(lengths[0], "orion", "O-270", 11_000, 7),
+            ],
+        )
+        .expect("a matrix");
+        let directory = directory.with_overlays([Overlay::Variants(matrix)]).expect("the matrix loads");
+
+        let key = |length: Length, variant: &str| {
+            BTreeMap::from([
+                ("nominal-length".to_owned(), PropertyValue::Length(length)),
+                ("variant".to_owned(), PropertyValue::Text(variant.to_owned())),
+            ])
+        };
+        let cell = directory.variant_cell(id(1, 999), &key(lengths[0], "antaro")).expect("the cell");
+        assert_eq!(cell.article.as_deref(), Some("A-270"));
+        assert_eq!(cell.price.as_ref().map(Price::value), Some(crate::money::Money::from_minor(10_000)));
+        assert_eq!(cell.on_hand, Some(5));
+        assert_eq!(
+            directory.article_with_axes(id(1, 999), &key(lengths[1], "antaro")).expect("article"),
+            Some("A-360".to_owned())
+        );
+        let priced =
+            directory.price_with_axes(id(1, 999), &key(lengths[0], "orion")).expect("a price").expect("priced");
+        assert_eq!(priced.value(), crate::money::Money::from_minor(11_000));
+        assert_eq!(priced.price.currency().code(), "RUB");
+        assert_eq!(directory.on_hand_with_axes(id(1, 999), &key(lengths[0], "orion")).expect("stock"), Some(7));
+        assert_eq!(directory.part_with_axes(id(1, 999), &key(lengths[0], "antaro")).expect("the part"), Some(&part));
+        assert_eq!(directory.part_with_axes(id(1, 999), &key(lengths[1], "antaro")).expect("the part"), Some(&part));
+
+        let refusal = directory.variant_cell(id(1, 999), &key(lengths[1], "orion")).expect_err("no cell");
+        let sentence = refusal.to_string();
+        assert!(sentence.contains("Drawer system"), "{sentence}");
+        assert!(sentence.contains("nominal-length=360") && sentence.contains("variant=orion"), "{sentence}");
+        assert!(sentence.contains("erp"), "the source is named: {sentence}");
+
+        // A record with no axes answers the same queries with the empty key.
+        let support = id(crate::starter::STARTER_PACKAGE, 301);
+        let empty = BTreeMap::new();
+        assert_eq!(directory.article_with_axes(support, &empty).expect("article"), None);
+        let own = directory.price_with_axes(support, &empty).expect("price").expect("priced");
+        assert_eq!(own.value(), crate::money::Money::from_minor(18_000));
+        assert_eq!(directory.on_hand_with_axes(support, &empty).expect("stock"), None);
+
+        // A record with axes that also carries a scalar price is refused at load.
+        let mut with_price = system.clone();
+        with_price = with_price.with_prop(
+            price_code,
+            PropertyValue::Money(Price::typed(crate::money::Money::from_minor(1), currency.clone())),
+        );
+        let bad = Registries {
+            kinds: base.kinds().clone(),
+            properties: base.properties().clone(),
+            families: base.families().clone(),
+            systems: base.systems().clone(),
+            sets: base.sets().clone(),
+            units: base.units().clone(),
+            folders: base.folders().clone(),
+            axes: AxisRegistry::new(base.axes().iter().cloned()).expect("axes"),
+        };
+        let mut bad_items: Vec<NomenclatureItem> = base.items().cloned().collect();
+        bad_items.push(with_price);
+        let refusal = Catalogue::new(bad_items, bad).expect_err("axes and a scalar price");
+        assert!(matches!(refusal, CatalogError::AxesWithScalar { .. }), "{refusal}");
     }
 }

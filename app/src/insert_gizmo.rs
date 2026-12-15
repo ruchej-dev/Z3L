@@ -18,10 +18,11 @@
 //! flips the part it places.
 
 use eframe::egui::{self, Pos2, Rect, Stroke, Ui};
-use geom::{Contact, DVec3};
-use model::{Bounds, Id, ItemId, Placement, Project, Sight};
+use geom::{Contact, DVec2, DVec3};
+use model::{Attach, Bounds, Id, ItemId, Placement, Project, Sight};
 use scene::Camera;
 use ui::theme;
+use ui::{InsertArm, InsertSurface};
 
 use crate::gizmo_math::{WorkPlane, screen_point, surface_under};
 
@@ -75,6 +76,10 @@ impl InsertGizmo {
         clippy::too_many_arguments,
         reason = "one frame's pointer, camera, document and input, as every gizmo reads them"
     )]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "one frame's pointer, camera, document and input, as every gizmo reads them"
+    )]
     pub(crate) fn update(
         &mut self,
         ui: &Ui,
@@ -83,33 +88,54 @@ impl InsertGizmo {
         camera: Camera,
         project: &Project,
         parent: Id,
-        record: Option<(ItemId, Option<Bounds>)>,
+        arm: &mut InsertArm,
+        bounds: Option<Bounds>,
         input: InsertInput<'_>,
         sight: Sight<'_>,
     ) -> bool {
-        let Some((item, bounds)) = record else {
+        let Some(item) = arm.item else {
             self.ghost = None;
             return false;
         };
         let Some(pointer) = response.hover_pos().or_else(|| response.interact_pointer_pos()) else {
             self.ghost = None;
+            arm.clear_insert_surface();
             return false;
         };
         if input.pointer_over_widget {
             self.ghost = None;
+            arm.clear_insert_surface();
             return false;
         }
         let ray = crate::gizmo_math::ray_to(pointer, rect, camera);
-        // The face under the hand is the plane the part is hung on; a hand in empty space takes the
-        // camera's own plane, which is the ground a maker expects a free placement on.
-        let plane = surface_under(project, input.contact, ray.origin(), ray.direction(), sight)
-            .and_then(|probe| WorkPlane::from_face(probe.face.point, probe.face.normal))
-            .unwrap_or_else(|| WorkPlane::from_camera(camera));
-        let Some(local) = plane.pointer_point(camera, rect, pointer) else {
+        let probe = surface_under(project, input.contact, ray.origin(), ray.direction(), sight);
+        let surface = match probe {
+            Some(probe) => surface_of(project, &probe, arm.attach, sight, input.contact),
+            None => {
+                // A class that clings to a surface has nothing to cling to in empty space; a free one
+                // follows the camera's own plane, which is the ground a maker expects.
+                let plane = WorkPlane::from_camera(camera);
+                let Some(local) = plane.pointer_point(camera, rect, pointer) else {
+                    self.ghost = None;
+                    arm.clear_insert_surface();
+                    return false;
+                };
+                InsertSurface { attach: Attach::Free, point: plane.world(local), normal: DVec3::Z, walls: None }
+            }
+        };
+        if !arm.offer_insert_surface(surface) {
+            self.ghost = None;
+            return false;
+        }
+        let Some(preview) = arm.insert_preview() else {
             self.ghost = None;
             return false;
         };
-        let Some(world) = plane.placement_at(local) else {
+        let Some(plane) = WorkPlane::from_face(preview.anchor, preview.normal) else {
+            self.ghost = None;
+            return false;
+        };
+        let Some(world) = plane.placement_at(DVec2::ZERO) else {
             self.ghost = None;
             return false;
         };
@@ -124,6 +150,43 @@ impl InsertGizmo {
         paint(ui, camera, rect, ghost);
         response.clicked()
     }
+}
+
+/// The surface under the pointer as the insertion arm reads it: a face, an edge, an underside or a
+/// niche, with the niche's two side walls taken from the modelled void.
+fn surface_of(
+    project: &Project,
+    probe: &model::Probe,
+    attach: Attach,
+    sight: Sight<'_>,
+    contact: &dyn Contact,
+) -> InsertSurface {
+    if attach == Attach::Niche
+        && let Ok(niche) = project.niche(probe.face.point, sight, Some(contact))
+    {
+        let right =
+            project.world_placement(niche.product).map(|placement| placement.rotation() * DVec3::X).unwrap_or(DVec3::X);
+        let left = niche.min;
+        let right_end = left + right * niche.size.x;
+        return InsertSurface {
+            attach: Attach::Niche,
+            point: probe.face.point,
+            normal: probe.face.normal,
+            walls: Some((left, right_end)),
+        };
+    }
+    let attach = if project.panel(probe.hit.id).is_some() {
+        let face_normal =
+            project.world_placement(probe.hit.id).map(|placement| placement.rotation() * DVec3::Z).unwrap_or(DVec3::Z);
+        if probe.face.normal.dot(face_normal).abs() > 0.8 {
+            if probe.face.normal.z < -0.5 { Attach::Underside } else { Attach::Face }
+        } else {
+            Attach::Edge
+        }
+    } else {
+        Attach::Face
+    };
+    InsertSurface { attach, point: probe.face.point, normal: probe.face.normal, walls: None }
 }
 
 /// The twelve edges of a box, as pairs of corner indices.

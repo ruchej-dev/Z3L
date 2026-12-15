@@ -816,6 +816,7 @@ messages! {
     ClassLightProfile = ["Light profile", "Профиль подсветки"],
     ClassAccessory = ["Accessory", "Аксессуар"],
     ClassSupport = ["Support", "Опора"],
+    ClassInsetFoot = ["Inset foot", "Подпятник"],
     ClassSlidingSystem = ["Sliding door system", "Система раздвижных дверей"],
     ClassFastener = ["Fastener", "Крепёж"],
     ClassSink = ["Sink", "Мойка"],
@@ -1475,6 +1476,52 @@ messages! {
         "The starter package is read-only; connect a package of your own",
         "Стартовый пакет только для чтения; подключите собственный пакет"
     ],
+    CataloguePackageReadOnly = [
+        "Package `{}` is read-only; the directory marks it",
+        "Пакет `{}` только для чтения; справочник его так отмечает"
+    ],
+    CatalogueNewKind = ["New kind", "Новый вид"],
+    CatalogueNewSet = ["New set", "Новый набор"],
+    CatalogueNewProperty = ["New property", "Новое свойство"],
+    CatalogueNewUnit = ["New unit", "Новая единица"],
+    CatalogueNewFolder = ["New folder", "Новая папка"],
+    CatalogueSaveRegistry = ["Save row", "Сохранить строку"],
+    CataloguePickRow = ["Pick a row below, or create one", "Выберите строку ниже или создайте новую"],
+    CatalogueCode = ["Code", "Код"],
+    CatalogueLabel = ["Label", "Название"],
+    CatalogueTraits = ["Traits", "Признаки"],
+    CatalogueEntries = ["Entries", "Свойства набора"],
+    CatalogueParent = ["Parent", "Родитель"],
+    CatalogueType = ["Type", "Тип"],
+    CatalogueParams = ["Parameters", "Параметры"],
+    CatalogueQuantity = ["Quantity", "Величина"],
+    CatalogueScale = ["Scale", "Масштаб"],
+    CatalogueDecimals = ["Decimals", "Знаков"],
+    CatalogueRegistrySaved = ["Registry saved, and the revision moved", "Реестр сохранён, ревизия сменилась"],
+    CatalogueWhereToBuy = ["Where to buy", "Где купить"],
+    CatalogueStockOnHand = ["On hand", "На складе"],
+    CatalogueModel = ["Model", "Модель"],
+    CatalogueChooseModelFile = ["Choose a model file…", "Выбрать файл модели…"],
+    CatalogueNoModel = ["No model attached", "Модель не прикреплена"],
+    CatalogueModelLinked = ["linked", "связана"],
+    CatalogueModelGone = ["the file is gone", "файл отсутствует"],
+    CatalogueModelChanged = ["the file changed since its hash was written", "файл изменился после записи хеша"],
+    CatalogueModelAttached = ["Model attached, and the revision moved", "Модель прикреплена, ревизия сменилась"],
+    CatalogueQuotes = ["Quotes", "Цены поставщиков"],
+    CatalogueNewSubfolder = ["New subfolder", "Новая подпапка"],
+    CatalogueEditFolder = ["Rename or move", "Переименовать или переместить"],
+    CatalogueDeleteFolder = ["Delete folder", "Удалить папку"],
+    CatalogueFolderDeleted = ["Folder deleted, and the revision moved", "Папка удалена, ревизия сменилась"],
+    CatalogueRecordFiled = ["Record filed, and the revision moved", "Запись перемещена, ревизия сменилась"],
+    CatalogueSelected = ["{} selected", "{} выбрано"],
+    CatalogueBulkApply = ["Apply to selected", "Применить к выбранным"],
+    CatalogueBulkSaved = ["{} records written as one revision", "{} записей записано одной ревизией"],
+    CatalogueArchiveSelected = ["Archive selected", "Снять с производства выбранные"],
+    CatalogueConfirmArchive = [
+        "Archive {} records? They leave the live list.",
+        "Снять с производства {} записей? Они уйдут из активного списка."
+    ],
+    CatalogueConfirm = ["Confirm", "Подтвердить"],
 
     // ── The words a package brings ────────────────────────────────────────
     // The starter rows are shipped with this build, so their words are ours; any other slug keeps
@@ -2028,6 +2075,30 @@ messages! {
     InsertRecordHint = ["Choose a record, then click where it goes", "Выберите запись и укажите место"],
     InsertStatus = ["Placing {}", "Ставится {}"],
     InsertNothingToPlace = ["Choose a record of the catalogue first", "Сначала выберите запись каталога"],
+    AttachFace = ["face", "плоскости"],
+    AttachEdge = ["edge", "торцу"],
+    AttachNiche = ["niche", "нише"],
+    AttachUnderside = ["underside", "нижней грани"],
+    AttachFree = ["free placement", "свободное место"],
+    InsertWrongSurface = [
+        "This fitting attaches to a {}, not to a {}; point at a {}",
+        "Эта фурнитура крепится к {}, а не к {}; укажите {}"
+    ],
+    ToolMissingModel = ["Model", "Модель"],
+    InsertPlacePhantom = ["Place the phantom", "Поставить фантом"],
+    InsertWaitForModel = ["Wait for a model", "Ждать модель"],
+    InsertMissingModel = [
+        "{} has no model in the library; place the phantom or wait for a model",
+        "У записи {} нет модели в библиотеке; поставьте фантом или ждите модель"
+    ],
+    InsertMissingModelRefused = [
+        "{} has no model in the library, so nothing was placed",
+        "У записи {} нет модели в библиотеке, поэтому ничего не поставлено"
+    ],
+    InsertNoNicheWalls = [
+        "A niche fitting needs an opening with two walls",
+        "Фурнитуре ниши нужен проём с двумя стенками"
+    ],
     CmdPlace = ["Place", "Разместить"],
     CmdPlaceAtWorldZero = ["Place at world zero", "На начало мира"],
     CmdPlaceSelection = ["Place selection", "Разместить выделение"],

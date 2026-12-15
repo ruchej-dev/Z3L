@@ -103,6 +103,7 @@ thing is made of.
 | `opening` | `Closes`, `None` | whether the object closes an opening, and therefore has gaps and a facade report | reports, drawing |
 | `mount` | `Floor`, `Wall` | where the piece stands: on the floor or hung; `None` for anything that is not a product | the object move tool, the product card (0097) |
 | `fill` | `None`, `HeightAndDepth`, `WidthAndDepth`, `WidthAndHeight` | which axis pair a part takes from a free box when it fills a void | the empty-space tool (0097, 0200) |
+| `attach` | `Face`, `Edge`, `Niche`, `Underside`, `Free` | where a fitting clings: a panel face, an edge, a niche's two walls, an underside, or freely; absent is `Free` | the insertion arm (O31) |
 
 Rules for the vocabulary:
 
@@ -421,15 +422,15 @@ row of the family is cut to length from linear stock and measured by the metre: 
 and a plinth from a profile or a postformed blank, and a wall panel from a panel-section blank — a
 panel by its body and a length of stock by its supply (0286).
 
-| Code | English / Russian | slug | level | supply | measure | nesting | extent | ops | host | opening | mount | fill |
-|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| `20.01` | Worktop / «Столешница» | `worktop` | part | linear | length | never | length | C X | `10.01.01`, `10.01.03` | — | — | — |
-| `20.02` | Plinth / «Цоколь» | `plinth` | part | linear | length | never | length | C X | `10.01.01`, `10.01.03` | — | — | — |
-| `20.03` | Cornice / «Карниз» | `cornice` | part | linear | length | never | length | C X | `10.01.02`, `10.01.03` | — | — | — |
-| `20.04` | Wall panel / «Стеновая панель» | `wall-panel` | part | linear | length | never | length | C X E | — | — | — | — |
-| `20.05` | Edge profile / «Кромочный профиль» | `edge-profile` | part | linear | length | never | length | C | — | — | — | — |
-| `20.06` | Hanging rail / «Штанга» | `hanging-rail` | part | linear | length | never | length | H | `10.01.03` | — | — | — |
-| `20.07` | Filler strip / «Добор» | `filler` | part | linear | length | never | length | C X | `10.01.01`, `10.01.02`, `10.01.03` | — | — | — |
+| Code | English / Russian | slug | level | supply | measure | nesting | extent | ops | host | opening | mount | fill | attach |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| `20.01` | Worktop / «Столешница» | `worktop` | part | linear | length | never | length | C X | `10.01.01`, `10.01.03` | — | — | — | `free` |
+| `20.02` | Plinth / «Цоколь» | `plinth` | part | linear | length | never | length | C X | `10.01.01`, `10.01.03` | — | — | — | `free` |
+| `20.03` | Cornice / «Карниз» | `cornice` | part | linear | length | never | length | C X | `10.01.02`, `10.01.03` | — | — | — | `free` |
+| `20.04` | Wall panel / «Стеновая панель» | `wall-panel` | part | linear | length | never | length | C X E | — | — | — | — | `free` |
+| `20.05` | Edge profile / «Кромочный профиль» | `edge-profile` | part | linear | length | never | length | C | — | — | — | — | `free` |
+| `20.06` | Hanging rail / «Штанга» | `hanging-rail` | part | linear | length | never | length | H | `10.01.03` | — | — | — | `niche` |
+| `20.07` | Filler strip / «Добор» | `filler` | part | linear | length | never | length | C X | `10.01.01`, `10.01.02`, `10.01.03` | — | — | — | `free` |
 
 The worktop admits a cutout and the plinth does not; that one operation difference plus the report
 line earns both codes. A straight and an L-shaped worktop are one class: the shape is geometry, not
@@ -472,30 +473,31 @@ A fitting is bought, admits no machining on itself (the bore it needs is machine
 its catalogue model generates that), is never nested, never resized and never banded. `host`
 distinguishes one from another, and one of them is bought by the metre rather than by the piece.
 
-| Code | English / Russian | slug | level | supply | measure | nesting | extent | ops | host | opening | mount | fill |
-|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| `50.01` | Card hinge / «Петля карточная» | `card-hinge` | fitting | piece | count | never | none | — | `10.10`, `10.2` | — | — | — |
-| `50.01.01` | Card hinge, overlay / «накладная» | `card-hinge-overlay` | fitting | piece | count | never | none | — | `10.10`, `10.2` | — | — | — |
-| `50.01.02` | Card hinge, inset / «вкладная» | `card-hinge-inset` | fitting | piece | count | never | none | — | `10.10`, `10.2` | — | — | — |
-| `50.01.03` | Card hinge, half-overlay / «полунакладная» | `card-hinge-half` | fitting | piece | count | never | none | — | `10.10`, `10.2` | — | — | — |
-| `50.02` | Cup hinge / «Петля чашечная» | `cup-hinge` | fitting | piece | count | never | none | — | `10.10`, `10.2` | — | — | — |
-| `50.02.01` | Cup hinge, overlay / «накладная» | `cup-hinge-overlay` | fitting | piece | count | never | none | — | `10.10`, `10.2` | — | — | — |
-| `50.02.02` | Cup hinge, inset / «вкладная» | `cup-hinge-inset` | fitting | piece | count | never | none | — | `10.10`, `10.2` | — | — | — |
-| `50.02.03` | Cup hinge, half-overlay / «полунакладная» | `cup-hinge-half` | fitting | piece | count | never | none | — | `10.10`, `10.2` | — | — | — |
-| `50.03` | Runner / «Направляющая» | `runner` | fitting | piece | count | never | none | — | `10.10`, `10.3` | — | — | — |
-| `50.03.01` | Roller runner / «роликовая» | `runner-roller` | fitting | piece | count | never | none | — | `10.10`, `10.3` | — | — | — |
-| `50.03.02` | Ball-bearing runner / «шариковая» | `runner-ball` | fitting | piece | count | never | none | — | `10.10`, `10.3` | — | — | — |
-| `50.03.03` | Undermount runner / «скрытая» | `runner-undermount` | fitting | piece | count | never | none | — | `10.3` | — | — | — |
-| `50.04` | Handle / «Ручка» | `handle` | fitting | piece | count | never | none | — | `10.2` | — | — | — |
-| `50.05` | Cam connector / «Эксцентрик» | `cam-connector` | fitting | piece | count | never | none | — | `10.10`, `10.11`, `10.12` | — | — | — |
-| `50.06` | Shelf pin / «Полкодержатель» | `shelf-pin` | fitting | piece | count | never | none | — | `10.10` | — | — | — |
-| `50.07` | Lift mechanism / «Подъёмный механизм» | `lift-mechanism` | fitting | piece | count | never | none | — | `10.24`, `10.25` | — | — | — |
-| `50.08` | Lock / «Замок» | `lock` | fitting | piece | count | never | none | — | `10.2` | — | — | — |
-| `50.09` | Light profile / «Профиль подсветки» | `light-profile` | fitting | linear | length | never | length | C | `10.01.02` | — | — | — |
-| `50.10` | Accessory / «Аксессуар» | `accessory` | fitting | piece | count | never | none | — | `10.01` | — | — | — |
-| `50.11` | Sliding door system / «Система раздвижных дверей» | `sliding-system` | fitting | piece | count | never | none | — | `10.22`, `10.23`, `10.01.03` | — | — | — |
-| `50.12` | Support / «Опора» | `support` | fitting | piece | count | never | none | — | `10.11` | — | — | — |
-| `50.13` | Fastener / «Крепёж» | `fastener` | fitting | piece | count | never | none | — | `10.10`, `10.11`, `10.12`, `10.2` | — | — | — |
+| Code | English / Russian | slug | level | supply | measure | nesting | extent | ops | host | opening | mount | fill | attach |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| `50.01` | Card hinge / «Петля карточная» | `card-hinge` | fitting | piece | count | never | none | — | `10.10`, `10.2` | — | — | — | `face` |
+| `50.01.01` | Card hinge, overlay / «накладная» | `card-hinge-overlay` | fitting | piece | count | never | none | — | `10.10`, `10.2` | — | — | — | `face` |
+| `50.01.02` | Card hinge, inset / «вкладная» | `card-hinge-inset` | fitting | piece | count | never | none | — | `10.10`, `10.2` | — | — | — | `face` |
+| `50.01.03` | Card hinge, half-overlay / «полунакладная» | `card-hinge-half` | fitting | piece | count | never | none | — | `10.10`, `10.2` | — | — | — | `face` |
+| `50.02` | Cup hinge / «Петля чашечная» | `cup-hinge` | fitting | piece | count | never | none | — | `10.10`, `10.2` | — | — | — | `face` |
+| `50.02.01` | Cup hinge, overlay / «накладная» | `cup-hinge-overlay` | fitting | piece | count | never | none | — | `10.10`, `10.2` | — | — | — | `face` |
+| `50.02.02` | Cup hinge, inset / «вкладная» | `cup-hinge-inset` | fitting | piece | count | never | none | — | `10.10`, `10.2` | — | — | — | `face` |
+| `50.02.03` | Cup hinge, half-overlay / «полунакладная» | `cup-hinge-half` | fitting | piece | count | never | none | — | `10.10`, `10.2` | — | — | — | `face` |
+| `50.03` | Runner / «Направляющая» | `runner` | fitting | piece | count | never | none | — | `10.10`, `10.3` | — | — | — | `underside` |
+| `50.03.01` | Roller runner / «роликовая» | `runner-roller` | fitting | piece | count | never | none | — | `10.10`, `10.3` | — | — | — | `underside` |
+| `50.03.02` | Ball-bearing runner / «шариковая» | `runner-ball` | fitting | piece | count | never | none | — | `10.10`, `10.3` | — | — | — | `underside` |
+| `50.03.03` | Undermount runner / «скрытая» | `runner-undermount` | fitting | piece | count | never | none | — | `10.3` | — | — | — | `underside` |
+| `50.04` | Handle / «Ручка» | `handle` | fitting | piece | count | never | none | — | `10.2` | — | — | — | `face` |
+| `50.05` | Cam connector / «Эксцентрик» | `cam-connector` | fitting | piece | count | never | none | — | `10.10`, `10.11`, `10.12` | — | — | — | `free` |
+| `50.06` | Shelf pin / «Полкодержатель» | `shelf-pin` | fitting | piece | count | never | none | — | `10.10` | — | — | — | `face` |
+| `50.07` | Lift mechanism / «Подъёмный механизм» | `lift-mechanism` | fitting | piece | count | never | none | — | `10.24`, `10.25` | — | — | — | `face` |
+| `50.08` | Lock / «Замок» | `lock` | fitting | piece | count | never | none | — | `10.2` | — | — | — | `face` |
+| `50.09` | Light profile / «Профиль подсветки» | `light-profile` | fitting | linear | length | never | length | C | `10.01.02` | — | — | — | `free` |
+| `50.10` | Accessory / «Аксессуар» | `accessory` | fitting | piece | count | never | none | — | `10.01` | — | — | — | `free` |
+| `50.11` | Sliding door system / «Система раздвижных дверей» | `sliding-system` | fitting | piece | count | never | none | — | `10.22`, `10.23`, `10.01.03` | — | — | — | `free` |
+| `50.12` | Support / «Опора» | `support` | fitting | piece | count | never | none | — | `10.11` | — | — | — | `face` |
+| `50.12.01` | Inset foot / «Подпятник» | `inset-foot` | fitting | piece | count | never | none | — | `10.11` | — | — | — | `edge` |
+| `50.13` | Fastener / «Крепёж» | `fastener` | fitting | piece | count | never | none | — | `10.10`, `10.11`, `10.12`, `10.2` | — | — | — | `free` |
 
 The hinge is the worked case. A card hinge and a cup hinge are two types: the first is screwed flat
 and the second bores a 35 mm cup through a mounting pattern, and the shop buys them as separate
@@ -531,15 +533,15 @@ with aliases; when the rule “an integrated appliance takes a facade” lands, 
 variant. The search reads those words in both languages, so `inset sink`, `under-mount sink`,
 `gas hob`, `induction hob` and the `integrated` / `free-standing` forms all find their own row.
 
-| Code | English / Russian | slug | level | supply | measure | nesting | extent | ops | host | opening | mount | fill |
-|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| `60.01` | Sink / «Мойка» | `sink` | component | piece | count | never | none | — | `20.01` | — | — | — |
-| `60.02` | Hob / «Варочная панель» | `hob` | component | piece | count | never | none | — | `20.01` | — | — | — |
-| `60.03` | Oven / «Духовой шкаф» | `oven` | component | piece | count | never | none | — | `10.01` | — | — | — |
-| `60.04` | Extractor / «Вытяжка» | `extractor` | component | piece | count | never | none | — | — | — | — | — |
-| `60.05` | Dishwasher / «Посудомоечная машина» | `dishwasher` | component | piece | count | never | none | — | `10.01.01` | — | — | — |
-| `60.06` | Refrigerator / «Холодильник» | `refrigerator` | component | piece | count | never | none | — | — | — | — | — |
-| `60.07` | Washer / «Стиральная машина» | `washer` | component | piece | count | never | none | — | `10.01.01` | — | — | — |
+| Code | English / Russian | slug | level | supply | measure | nesting | extent | ops | host | opening | mount | fill | attach |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| `60.01` | Sink / «Мойка» | `sink` | component | piece | count | never | none | — | `20.01` | — | — | — | `free` |
+| `60.02` | Hob / «Варочная панель» | `hob` | component | piece | count | never | none | — | `20.01` | — | — | — | `free` |
+| `60.03` | Oven / «Духовой шкаф» | `oven` | component | piece | count | never | none | — | `10.01` | — | — | — | `free` |
+| `60.04` | Extractor / «Вытяжка» | `extractor` | component | piece | count | never | none | — | — | — | — | — | `free` |
+| `60.05` | Dishwasher / «Посудомоечная машина» | `dishwasher` | component | piece | count | never | none | — | `10.01.01` | — | — | — | `free` |
+| `60.06` | Refrigerator / «Холодильник» | `refrigerator` | component | piece | count | never | none | — | — | — | — | — | `free` |
+| `60.07` | Washer / «Стиральная машина» | `washer` | component | piece | count | never | none | — | `10.01.01` | — | — | — | `free` |
 
 ### 7.7 The placeholder and the reserved ranges
 
@@ -588,6 +590,17 @@ office chair and a kitchen chair are one class with aliases.
   offered for assignment.
 - Each group reserves `TT = 90..99` for local and experimental codes, so a workshop's private class
   never collides with a future official one.
+
+## 8.1 The measurement the comparison adds to a class (O34)
+
+The prior art keeps a material's price, its markup coefficient (`PriceCoeff`) and its waste
+coefficient (`WasteCoeff`) as properties of the material or assembly record, and reads them in a
+per-type cost algorithm. A class carries **no measurement of its own**: `Extent`, `Measure` and
+`Supply` say how a class is counted, not what it costs. Price, currency, source and date are the
+record's (`§7`/§11 of `nomenclature.md`); a workshop's markup and waste coefficients are not placed on
+a class or a record — that question is open for the owner (`plan/notes/O34.md`). The comparison adds
+no column to the class row: `attach` (O31) is the only class-level fact it confirms, and the class
+table stays as `§4`.
 
 ## 9. What the class does not contain
 

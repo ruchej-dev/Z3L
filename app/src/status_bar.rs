@@ -60,8 +60,9 @@ struct StatusInfo {
     measure: Option<(MeasureStage, Option<Length>)>,
     /// The armed niche: the cell's three sides, or the reason the pointer names none.
     void: Option<Result<[Length; 3], VoidRefusal>>,
-    /// The armed insertion: the record it would place, or `None` while the card has chosen none (O14).
-    insert: Option<Option<String>>,
+    /// The armed insertion: the record it would place (or `None` while unchosen) and whether the
+    /// library holds no model for it (O14, O33).
+    insert: Option<(Option<String>, bool)>,
     /// The row an evenly fill is laying: how many boards the second click would make (U125).
     row: Option<usize>,
     /// The armed area pull: what the next click takes, or the reason the pointer names no pullable area.
@@ -388,13 +389,20 @@ fn status_command_ui(ui: &mut egui::Ui, info: &StatusInfo, center: f32) {
         hint(ui, Message::VoidHint.text(lang), center);
         return;
     }
-    if let Some(record) = &info.insert {
+    if let Some((record, missing)) = &info.insert {
         // The insertion is one step: the record is chosen on the card and the click hangs it, so the
-        // left zone names the record in hand — or says the card still waits for one (O14).
-        ui.label(match record {
+        // left zone names the record in hand — or says the card still waits for one (O14) — and a
+        // record whose library holds no model says so before the click (O33).
+        let mut sentence = match record {
             Some(name) => Message::InsertStatus.with(lang, [name.as_str()]),
             None => Message::InsertNothingToPlace.text(lang).to_owned(),
-        });
+        };
+        if *missing {
+            let name = record.as_deref().unwrap_or("");
+            sentence.push_str(" — ");
+            sentence.push_str(&Message::InsertMissingModel.with(lang, [name]));
+        }
+        ui.label(sentence);
         hint(ui, Message::InsertRecordHint.text(lang), center);
         return;
     }
@@ -746,12 +754,15 @@ impl Document {
             // The record in hand, named the way the directory names it; an id the directory lost
             // reads as the id, because that is the only word left for it (ADR 0149).
             insert: self.editor.insert_arm().map(|arm| {
-                arm.item.map(|item| {
-                    self.session
-                        .catalogue()
-                        .item(item)
-                        .map_or_else(|| item.to_string(), |record| record.name().to_owned())
-                })
+                (
+                    arm.item.map(|item| {
+                        self.session
+                            .catalogue()
+                            .item(item)
+                            .map_or_else(|| item.to_string(), |record| record.name().to_owned())
+                    }),
+                    arm.missing_model,
+                )
             }),
             // The row's count is the model's answer, not a second measurement: the bar names what the
             // second click would make (U125).

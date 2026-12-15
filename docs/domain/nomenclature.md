@@ -371,6 +371,14 @@ The hash is the version: a part document that changes is a new version, the item
 was linked against, and a changed file is reported to a person as "accept the new version", never
 applied silently — a moved cup bore changes the holes the shop drills.
 
+**The window attaches a model.** A record's card draws a Model section: the current part's path and
+whether the file is linked, gone, or changed since the hash was written, and one *Choose a model
+file…* request row. The card opens no dialog (ADR 0182): the shell runs the file manager, reads the
+chosen file as a scene and refuses one this build cannot open with its sentence and nothing written;
+then the writer hashes the bytes, copies the file into the package's `parts/` under a free relative
+name, reuses an identical file already there by its hash and never overwrites a different one, and
+writes the record's part (path and hash, no measured box) with one manifest bump (O41).
+
 ## 9. Instances in the scene
 
 ### 9.1. The node
@@ -523,6 +531,27 @@ Rules:
   it, and a workshop with no price list types one row and is done. A record without axes is today's
   record — one article, one price — and nothing about it changes.
 
+**A mechanism is a class whose parts a rule table names.** A hinge is not one record but a system —
+a cup, a mounting plate and a cap — chosen by the build's own numbers; the same lookup serves one
+whose system is a single record, so a pantograph takes no second path. The **axes** are the build's
+numbers (carcass and door thickness, overlay, opening angle, cup mounting), the **fields** are the
+records and their counts (`<field>` a record, `<field>-count` its count, absent means one), and the
+cell that answers is the answer. The record must carry a class and name its table in its
+`layout-rule` row; a record with no class, a missing axis value, a value no row covers or a field
+naming an absent record is a refusal naming what found nothing (`Catalogue::mechanism_parts`, O32).
+The articulation stays out of it: a rule table answers which parts and never how they move. In the
+order package a mechanism node resolves to one fitting row per part, in the rule's field order, each
+priced at its record's piece price times its count.
+
+**The model holds it as data.** A package's registry carries the axis rows (`code`, `slug`, `label`
+and the ordered values), its kinds cite the axes their records may use, and a record lists the axes
+it uses and the values it offers; a record with axes that also carries `article` or `price` is refused
+at load. The matrix is one overlay with `kind: matrix`, one row per `(record, axis values)`, carrying
+the article, the price in the overlay's currency and the on-hand count. `Catalogue::variant_cell`,
+`article_with_axes`, `price_with_axes`, `on_hand_with_axes` and `part_with_axes` read it; a missing
+cell is a sentence naming the record, every axis value and the source, and a record with no axes
+answers the same queries with the empty key from its own properties and overlays.
+
 **A scene stores the axes it chose, never the cell.** An instance names the record and the axis values
 as document data; the article and the price are resolved where the matrix is read. A supplier who
 renumbers a cell, or a price list a month newer than the scene, must move nothing a person did
@@ -558,9 +587,9 @@ navigator, a table and a card (ADR 0257). This is the target state, and O26–O3
 | Tabs | *Library*, *Registries*, *Packages* | a tab names a surface, never a kind; the filter, the open folder and the sort survive a switch |
 | Navigator | the folder tree, a count per branch, *Unfiled*, and a by-folder/by-kind switch | folders are registry rows (§4.2), so the tree is as deep as the packages declare; the open branches are the window's view state |
 | Table | name, kind, decor, thickness, price, folder, archived; a sortable header | only the rows inside the viewport are widgets; a frame draws a slice of one query's answer |
-| Card | the record's fields from its kind's sets (§4.1), the folder's breadcrumb, the price's provenance (§11) | one record per save, one revision |
+| Card | the record's fields from its kind's sets (§4.1), the folder it is filed in, the price's provenance (§11) | one record per save, one revision; a new record copies the sets' defaults |
 | Filter | one text field over the name, the slug, the article and the external keys (§5.3), a kind filter, a folder filter, an archived switch, and the count that matched | the query runs off the frame path; a keystroke costs the worker, not the frame |
-| Registries | the kinds, sets, properties, units, folders and rule tables of the package; a rule opens on its axes, its result fields and one answer per combination | a rule is one table and one write — `rules/<id>.json`, the manifest last — and a table answered in spans or over a continuous range is read, not edited; the bundled starter package is read-only (§12, §13, ADR 0148); the registry rows themselves are still read-only (O23) |
+| Registries | the kinds, sets, properties, units, folders and rule tables of the package; a registry row or a rule opens on the right | a registry row is one write of `registry.json` validated by the loader before any file moves, and the manifest moves last; a rule is one table and one write — `rules/<id>.json`, the manifest last — and a table answered in spans or over a continuous range is read, not edited; a package the directory's own list marks read-only refuses every save with a sentence, and the bundled starter package is read-only (§12, §13, ADR 0148, ADR 0255) |
 
 - A catalogue of a million records is navigated rather than scrolled: a per-revision index answers
   the query, and the frame reads the visible rows of its answer.
@@ -601,6 +630,7 @@ nomenclature/
   packages/<package>/manifest.json   the package's number, name and version
   packages/<package>/registry.json   the kinds, properties, families, sets, units and folders the package declares
   packages/<package>/items/*.json one record per file, stable order, diffable
+  packages/<package>/index.json   the projection of the record files the poll reads instead of them (O30)
   packages/<package>/parts/*.z3l  part documents
   packages/<package>/assets/      pictures, textures and macros a record names (§5.5)
   packages/<package>/overlays/*.json quotes, stock on hand and variant matrices, one source per file (§11, §11.1)
@@ -612,10 +642,12 @@ nomenclature/
   reads `"thickness": 18000`; the loader resolves a slug through the registry and refuses one no row
   declares;
 - writes are atomic per file (a temporary sibling, then a rename), and a write that changes several
-  files bumps the revision last: the record first, the package's manifest last, because the manifest is
-  one of the files the stamp watches — so a poller sees one change, after every file of the write is in
-  place. The candidate catalogue is validated with the loader's own rows before anything is written, so
-  a save either lands whole or leaves the folder exactly as it was;
+  files bumps the revision last: the records first, then the package's manifest, then the package's own
+  `index.json`, which states the package's stamp and lists its records in file-name order (`id`, `kind`,
+  `name`, `slug`, `folder`, `unit`, `archived`, `file`) — so a poll reads one file per package instead
+  of a million record files, and a package written by an older build without an index still opens. The
+  candidate catalogue is validated with the loader's own rows before anything is written, so a save
+  either lands whole or leaves the folder exactly as it was;
 - one writer at a time, guarded by the lock file; readers never lock and never write. The writer
   creates it exclusively and refuses rather than waiting, the file names the process that holds it,
   and the value that holds the lock removes it when it is dropped; a crashed writer leaves the file
@@ -625,9 +657,10 @@ nomenclature/
   over the target, so a failure in the middle leaves the old record whole;
 - an asset is read through the package chain: the workshop's own packages first, the declaring package
   second (§5.5), and a record stores only the relative path and the hash, never a resolved path;
-- the folder's `revision()` is the hash of every file a snapshot reads — its name, size and
-  modification time — so it needs no file of its own and a folder edited by hand is watched like one
-  written by the application. A file that is not there is part of it too: a folder that gained its
+- the folder's `revision()` is the hash of the files a snapshot reads — its name, size and
+  modification time — which for an indexed package are `directory.json`, its manifest, registry and
+  index (and its overlays and rules), never its record files. A package without an index is stamped
+  over its record files as before. A file that is not there is part of it too: a folder that gained its
   first package moves the stamp, and a reader that cannot tell `NotFound` from a failed stat cannot
   watch a folder at all. A store that keeps a numbered revision behind the same port is free to; the
   editor compares the value and never interprets it;
@@ -728,7 +761,44 @@ axis the record does not use or a value the axis does not declare; two rows of o
   workshop that never imports a matrix is unaffected;
 - the catalogue never appears in a serialised scene, and no scene field stores a derived value.
 
-## 18. Open questions
+## 18. The comparison with the K3 directory (O34)
+
+The prior art's practice is read from its own public documentation (the pages listed in
+`plan/notes/O34.md`): the nomenclature and assembly-unit directories, the Properties directory, the
+kind-by-kind "how to add" chapters, the four accessory placement commands, the summary specification
+and the order cost. Our model is set beside it; each row states what we keep, improve or refuse.
+
+| Fact | K3-Mebel | Z3L | Verdict |
+|---|---|---|---|
+| The directory's shape | several directories (Номенклатура, Сборочные единицы, Свойства), each a tree of groups over a table | one package folder: `registry.json` (kinds, sets, properties, units, folders, families, systems), one file per record, overlays and rules | **improved**: one portable copyable package, diffable files |
+| Record identity | automatic numeric `ID` and a `GUID`; the tree group is a second location | `ItemId` (`package-serial`) owned by the package block, slug inside its kind, one folder row | **kept** our stable id; no GUID because the package travels as a folder |
+| Record fields | `Название`, `Тип материала`, `Артикул`, `Ед.изм.`, `Цена`, `Сорт.`, `GUID`, plus a property grid | envelope (id, kind, name, slug, folder, unit, archived, class, appearance, part) and typed properties by slug; article is a reserved property | **improved**: typed properties, no ad-hoc grid; article kept as a property |
+| The type of a thing | `Тип материала` / `Тип единицы` selects a class-like row and auto-adds properties | `Kind` composes `Set`s of properties and carries closed `Trait`s; the semantic class is a separate registry row | **kept**: kind says what a record is, class says what the program may do with it |
+| A property's definition | user-editable `Свойства` directory: identifier, name, type, list of values, tuple (cortege) and value set; system rows locked | `Property` rows in the package registry with typed values (length, number, count, bool, money, text, enum, set, ref, rule, date, colour, asset) | **kept** typed vocabulary; **refused** the tuple-of-properties mechanism (a named combination is a record via `Ref`) |
+| A workshop's own property | any user row prefixed `u`; attached per record | a property row in the workshop's own package; kinds cite it through sets | **improved**: shipped as data, versioned in the package |
+| Values of a list / set | `Перечисляемое` and `Множественное` value lists in `Свойства` | `Enum` and `Set` property modes; a set is a list of values of the property's own type | **kept** |
+| Units | `Ед.изм.` chosen per record (`шт.`, `п/м`, `м²`) | `Unit` registry rows by quantity and scale; the record's unit must agree with its kind's `PriceUnit` | **improved**: one base integer, one conversion place |
+| A kind's groups | folder tree of material/assembly groups in the directory window | folder rows a workshop authors; filing is data, never read by consumers | **kept** as data, **improved** with the in-window authoring |
+| The model file | `K3File` / image / `Файлы` property naming a path on the filesystem, and a separate macro file | `PartRef` (`parts/<path>` + content hash) inside the package; a record may name none; `Asset` for pictures/textures | **improved**: relative path and hash, copies with the package; **kept** a model is optional |
+| Price | `Цена` on the record, per its unit; cost algorithms and coefficients applied at order calculation | record's own `Price` (amount, currency, source, date); supplier quotes/stock in overlays keyed by source; the order package reads the record's own price | **kept** per-record price; **improved** provenance and multi-source quotes; **refused** cost algorithms as macros |
+| Markup and waste coefficients | `PriceCoeff` (ID 17) and `WasteCoeff` (ID 44) properties multiplied into the price | not properties of a record; a workshop's own coefficient belongs to the price report/standards, not smuggled into a price value | **refused** on the record (the price is what a supplier asks); **open** where the workshop keeps them |
+| Price and quantity calculation | algorithms per `FurnType` selected in defaults, computable by macros (`SumCost`, `SumChildren`, …) | no macro engine: the order package derives columns from traits, rules and the record's properties; one deterministic table per table name | **refused** arbitrary macros; **improved** repeatable published tables |
+| The article | `Артикул` field per record; supplier matrices per variant use separate records with their own article | `article` is a reserved property slug; a bought system is one record with axes and a variant matrix overlay | **improved** (O40): the prior art's 599 records with a size in the name are the cost we avoid |
+| Selection of hardware | type (`FurnType`) decides the algorithm; hardware chosen by a type and properties, hinges as sets of cup/plate/cap chosen by supplier properties | mechanism = class + hardware rule table over build numbers; fields name records and counts; a mechanism with one record uses the same path (O32) | **kept** the system-of-parts idea; **improved** it as data rows, not code |
+| Placement of an accessory | four commands — on a panel face, on an edge, in a niche, by shift vector — selected by an `AccPlace` attribute on the record | `Attach` trait (`face`, `edge`, `niche`, `underside`, `free`) on the class row; the insertion arm clings to that surface and refuses another in words (O31) | **kept** the four gestures; **improved** the surface is a class trait, not a per-record attribute |
+| Length of purchased linear stock | a profile/rail is cut by the program from the opening it is placed in; purchase length enters only price/order | `bar`/profile records are bought linear stock; the order package cuts the instance's box to length, charges the record's cut multiple, and the price comes from the record's metre price (O17) | **kept** application-driven length; **improved** one explicit cut-multiple property |
+| Placement recipe of a system | the accessory's placement kind and properties drive a macro that builds its parts (baskets, dryers, pantographs) | a class's `Attach` plus a hardware rule table answer which records and how many, in field order | **kept** the lookup; **refused** macros as the construction language |
+| Specification | `Сводная спецификация` with tables for products, long stock, assembly units, rails, facades, panels with/without banding | the order package's published tables: `parts`, `fittings`, `banding`, `contours`, `facades`, `joints`, `machining`, `nodes`, `products`, `materials`, `sheets`, `classes`, `properties` | **kept** the report's facts; **improved** one stable schema with units and keys (ADR 0193) |
+| Order cost | `Стоимость заказа` sums products, long stock and services using per-type algorithms and coefficients, or a catalogue price for a standard product | the package prices each part/fitting from the record's price and quantity, with provenance; no service lines or macro cost algorithms yet | **kept** sum of parts; **open** services and workshop coefficients; **refused** hidden per-type algorithms |
+| Read/write access to the base | an SQL-like database behind the application; reports query it directly | flat folder packages with atomic per-file writes, one writer lock, a manifest that moves the revision and a per-package index for the poll | **improved** no server, portable packages, reviewable diffs |
+
+**Questions only the owner can answer** (also in `plan/notes/O34.md`): where workshop markup and
+waste coefficients live (a standards package, a price-report setting, or nowhere yet); whether
+services (cutting, edge-banding, assembly) are order rows; whether the prior art's "cut by opening"
+length may also size an inserted rail from the niche without a typed length (partly O31's niche
+clamp); whether a supplier's naming groups should import as folders or stay a flat set of records.
+
+## 19. Open questions
 
 1. Who allocates a package's `id` block: the catalogue application, a registry file, or a range the
    workshop reserves? Two workshops extending the same supplier package must not collide.

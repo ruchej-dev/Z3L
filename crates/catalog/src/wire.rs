@@ -89,6 +89,9 @@ pub struct RegistryWire {
     /// The kinds the package declares.
     #[serde(default)]
     pub kinds: Vec<KindWire>,
+    /// The axes a bought system is offered in (§11.1, O40).
+    #[serde(default)]
+    pub axes: Vec<AxisWire>,
     /// The properties the package declares.
     #[serde(default)]
     pub properties: Vec<PropertyWire>,
@@ -128,6 +131,9 @@ pub struct KindWire {
     /// The property sets its schema is composed from, by slug (§4.1).
     #[serde(default)]
     pub sets: Vec<String>,
+    /// The axes a record of this kind may use, by slug (§11.1, O40).
+    #[serde(default)]
+    pub axes: Vec<String>,
     /// The traits it carries.
     #[serde(default)]
     pub traits: Vec<Trait>,
@@ -270,31 +276,101 @@ pub enum PropertyTypeWire {
     Color,
 }
 
+/// The schema of a package's own index file: one version per layout (`§13`, O30).
+pub const INDEX_VERSION: u32 = 1;
+
+/// One package's index: the projection of its record files the poll reads instead of them.
+///
+/// The index is never a replacement for the record files: a snapshot still reads every record, and
+/// the index only answers the package's stamp and names the files it should carry.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct IndexWire {
+    /// The schema of this file.
+    pub version: u32,
+    /// The package version the index was written for (`manifest.json`).
+    pub stamp: u32,
+    /// One row per record file, in the reader's file-name order.
+    pub rows: Vec<IndexRowWire>,
+}
+
+/// One record as the package index names it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct IndexRowWire {
+    /// The record's id.
+    pub id: ItemId,
+    /// The kind, by slug.
+    pub kind: String,
+    /// The name a person reads.
+    pub name: String,
+    /// The record's slug.
+    pub slug: String,
+    /// The folder, by slug, when filed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
+    /// The unit, by slug, when named.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unit: Option<String>,
+    /// Whether the record is archived.
+    #[serde(default)]
+    pub archived: bool,
+    /// The record's file under `items/`, which the reader must find.
+    pub file: String,
+}
+
 /// The schema of an overlay file: one version per layout, refused when it is not this build's.
 pub const OVERLAY_VERSION: u32 = 1;
 
-/// One overlay file, in written form: stock on hand, measured by a system on a day.
+/// Which fact an overlay carries: stock counts or price quotes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum OverlayKind {
+    /// Counts on hand.
+    Stock,
+    /// Quoted prices.
+    Price,
+    /// A bought system's variant matrix.
+    Matrix,
+}
+
+/// One overlay file, in written form: stock or quotes, measured by a system on a day.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct OverlayWire {
     /// The schema of this file.
     pub version: u32,
-    /// The system that measured the counts; a registry row in the package's own registry.
+    /// Whether the rows are stock counts or price quotes.
+    pub kind: OverlayKind,
+    /// The system that measured the rows; a registry row in the package's own registry.
     pub source: String,
     /// The day it measured them.
     pub date: Date,
-    /// One row per record the overlay counts.
-    pub rows: Vec<StockRowWire>,
+    /// The currency every price quote is written in; absent on a stock overlay.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub currency: Option<String>,
+    /// One row per record the overlay counts or quotes.
+    pub rows: Vec<OverlayRowWire>,
 }
 
-/// One overlay row, in written form.
+/// One overlay row, in written form: a count or a price, by the overlay's flavour.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct StockRowWire {
-    /// The record the count belongs to.
+pub struct OverlayRowWire {
+    /// The record the row belongs to.
     pub id: ItemId,
-    /// How many are on hand.
-    pub on_hand: u64,
+    /// How many are on hand, on a stock overlay.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on_hand: Option<u64>,
+    /// The quoted amount in whole minor units of the overlay's currency.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub price_minor: Option<u64>,
+    /// One matrix row's axis values (§11.1, O40).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub axes: BTreeMap<String, PropertyValue>,
+    /// One matrix row's article.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub article: Option<String>,
 }
 
 impl OverlayWire {
@@ -306,15 +382,136 @@ impl OverlayWire {
         &self,
         name: &str,
         systems: &crate::external::ExternalSystemRegistry,
-    ) -> Result<crate::overlay::StockOverlay, CatalogError> {
-        let source = crate::item::ExternalSystemId::new(self.source.clone())?;
+    ) -> Result<crate::overlay::Overlay, CatalogError> {
+        let source = ExternalSystemId::new(self.source.clone())?;
         if !systems.has(&source) {
             return Err(CatalogError::UnknownStockSource {
                 overlay: name.to_owned(),
                 system: source.as_str().to_owned(),
             });
         }
-        crate::overlay::StockOverlay::new(name, source, self.date, self.rows.iter().map(|row| (row.id, row.on_hand)))
+        Ok(match self.kind {
+            OverlayKind::Stock => {
+                let mut rows = Vec::with_capacity(self.rows.len());
+                for row in &self.rows {
+                    let Some(count) = row.on_hand else {
+                        return Err(CatalogError::OverlayRow {
+                            overlay: name.to_owned(),
+                            id: row.id,
+                            reason: "a stock row carries `on_hand`".to_owned(),
+                        });
+                    };
+                    rows.push((row.id, count));
+                }
+                crate::overlay::Overlay::Stock(crate::overlay::StockOverlay::new(name, source, self.date, rows)?)
+            }
+            OverlayKind::Price => {
+                let Some(code) = self.currency.as_deref() else {
+                    return Err(CatalogError::OverlayFile {
+                        overlay: name.to_owned(),
+                        reason: "a price overlay names its currency".to_owned(),
+                    });
+                };
+                let currency =
+                    crate::money::Currency::new(code, crate::money::currency_scale(code)).map_err(|error| {
+                        CatalogError::OverlayFile { overlay: name.to_owned(), reason: error.to_string() }
+                    })?;
+                let mut rows = Vec::with_capacity(self.rows.len());
+                for row in &self.rows {
+                    let Some(minor) = row.price_minor else {
+                        return Err(CatalogError::OverlayRow {
+                            overlay: name.to_owned(),
+                            id: row.id,
+                            reason: "a price row carries `price_minor`".to_owned(),
+                        });
+                    };
+                    rows.push((row.id, crate::money::Money::from_minor(minor)));
+                }
+                crate::overlay::Overlay::Prices(crate::overlay::PriceOverlay::new(
+                    name, source, self.date, currency, rows,
+                )?)
+            }
+            OverlayKind::Matrix => {
+                let currency = match self.currency.as_deref() {
+                    Some(code) => Some(crate::money::Currency::new(code, crate::money::currency_scale(code)).map_err(
+                        |error| CatalogError::OverlayFile { overlay: name.to_owned(), reason: error.to_string() },
+                    )?),
+                    None => None,
+                };
+                let rows = self
+                    .rows
+                    .iter()
+                    .map(|row| crate::overlay::VariantRow {
+                        item: row.id,
+                        axes: row.axes.clone(),
+                        article: row.article.clone(),
+                        price: row.price_minor.map(crate::money::Money::from_minor),
+                        on_hand: row.on_hand,
+                    })
+                    .collect();
+                crate::overlay::Overlay::Variants(crate::overlay::VariantMatrix::new(
+                    name, source, self.date, currency, rows,
+                )?)
+            }
+        })
+    }
+
+    /// The written form of an overlay a writer is about to commit.
+    pub fn from_overlay(overlay: &crate::overlay::Overlay) -> Self {
+        match overlay {
+            crate::overlay::Overlay::Stock(stock) => Self {
+                version: OVERLAY_VERSION,
+                kind: OverlayKind::Stock,
+                source: stock.source().as_str().to_owned(),
+                date: stock.date(),
+                currency: None,
+                rows: stock
+                    .rows()
+                    .map(|(id, on_hand)| OverlayRowWire {
+                        id,
+                        on_hand: Some(on_hand),
+                        price_minor: None,
+                        axes: BTreeMap::new(),
+                        article: None,
+                    })
+                    .collect(),
+            },
+            crate::overlay::Overlay::Prices(prices) => Self {
+                version: OVERLAY_VERSION,
+                kind: OverlayKind::Price,
+                source: prices.source().as_str().to_owned(),
+                date: prices.date(),
+                currency: Some(prices.currency().code().to_owned()),
+                rows: prices
+                    .rows()
+                    .map(|(id, amount)| OverlayRowWire {
+                        id,
+                        on_hand: None,
+                        price_minor: Some(amount.minor()),
+                        axes: BTreeMap::new(),
+                        article: None,
+                    })
+                    .collect(),
+            },
+            crate::overlay::Overlay::Variants(matrix) => Self {
+                version: OVERLAY_VERSION,
+                kind: OverlayKind::Matrix,
+                source: matrix.source().as_str().to_owned(),
+                date: matrix.date(),
+                currency: matrix.currency().map(|currency| currency.code().to_owned()),
+                rows: matrix
+                    .rows()
+                    .iter()
+                    .map(|row| OverlayRowWire {
+                        id: row.item,
+                        on_hand: row.on_hand,
+                        price_minor: row.price.map(crate::money::Money::minor),
+                        axes: row.axes.clone(),
+                        article: row.article.clone(),
+                    })
+                    .collect(),
+            },
+        }
     }
 }
 
@@ -830,6 +1027,20 @@ impl PatternWire {
     }
 }
 
+/// One axis row, in written form (§11.1, O40).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AxisWire {
+    /// The axis's code.
+    pub code: u16,
+    /// The axis's slug, which a kind cites and a record names.
+    pub slug: String,
+    /// The name a person reads.
+    pub label: String,
+    /// The values the axis offers, in their own order.
+    pub values: Vec<PropertyValue>,
+}
+
 /// One foreign system, in written form.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -867,6 +1078,12 @@ pub struct ItemWire {
     pub name: String,
     /// The record's slug inside its kind.
     pub slug: String,
+    /// What the record is, in the semantic class registry (`docs/domain/classes.md`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub class: Option<model::ClassCode>,
+    /// The axes the record uses and the values it offers (§11.1, O40).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub axes: BTreeMap<String, Vec<PropertyValue>>,
     /// The folder the record is filed under, by slug (§4.2).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub folder: Option<String>,
@@ -943,7 +1160,20 @@ impl RegistryWire {
                     kind.required.iter().filter_map(|code| PropertyCode::new(*code)).collect::<Vec<_>>(),
                     kind.traits.iter().copied(),
                 )?
-                .with_sets(sets))
+                .with_sets(sets)
+                .with_axes(kind.axes.iter().map(|slug| Slug::new(slug.clone())).collect::<Result<Vec<_>, _>>()?))
+            })
+            .collect::<Result<Vec<_>, CatalogError>>()?;
+        let axes = self
+            .axes
+            .iter()
+            .map(|axis| {
+                crate::axes::Axis::new(
+                    crate::axes::AxisCode::new(axis.code).ok_or(CatalogError::Empty { row: "an axis code" })?,
+                    Slug::new(axis.slug.clone())?,
+                    axis.label.clone(),
+                    axis.values.clone(),
+                )
             })
             .collect::<Result<Vec<_>, CatalogError>>()?;
         let properties = self
@@ -1037,7 +1267,7 @@ impl RegistryWire {
                 )
             })
             .collect::<Result<Vec<_>, CatalogError>>()?;
-        Ok(RegistryRows { kinds, properties, sets, units, folders, families, systems })
+        Ok(RegistryRows { axes, kinds, properties, sets, units, folders, families, systems })
     }
 }
 
@@ -1115,6 +1345,8 @@ impl ItemWire {
             kind: kind.slug().as_str().to_owned(),
             name: item.name().to_owned(),
             slug: item.slug().as_str().to_owned(),
+            class: item.class(),
+            axes: item.axes().clone(),
             folder,
             unit,
             archived: item.is_archived(),
@@ -1156,6 +1388,12 @@ impl ItemWire {
         }
         let mut item =
             NomenclatureItem::new(self.id, kind.code(), self.name.clone(), Slug::new(self.slug.clone())?, props)?;
+        if let Some(class) = self.class {
+            item = item.classed_as(class);
+        }
+        for (axis, values) in &self.axes {
+            item = item.with_axis(axis.clone(), values.clone());
+        }
         if self.archived {
             item = item.archived();
         }
@@ -1203,6 +1441,8 @@ impl ExternalKey {
 /// The registries a package's rows build, before any other package is merged in.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RegistryRows {
+    /// The axes a bought system is offered in.
+    pub axes: Vec<crate::axes::Axis>,
     /// The kinds the package declares.
     pub kinds: Vec<Kind>,
     /// The properties it declares.
@@ -1291,6 +1531,8 @@ mod tests {
             kind: "sheet-material".to_owned(),
             name: "White melamine".to_owned(),
             slug: "white".to_owned(),
+            class: None,
+            axes: BTreeMap::new(),
             folder: None,
             unit: None,
             archived: false,
@@ -1346,6 +1588,8 @@ mod tests {
             kind: "sheet-material".to_owned(),
             name: "Oak veneered chipboard".to_owned(),
             slug: "oak".to_owned(),
+            class: None,
+            axes: BTreeMap::new(),
             folder: None,
             unit: None,
             archived: false,
@@ -1408,6 +1652,8 @@ mod tests {
             kind: "sheet-material".to_owned(),
             name: "Oak board".to_owned(),
             slug: "oak".to_owned(),
+            class: None,
+            axes: BTreeMap::new(),
             folder: Some("sheets".to_owned()),
             unit: Some("sheet".to_owned()),
             archived: false,
@@ -1452,6 +1698,8 @@ mod tests {
             kind: "sheet-material".to_owned(),
             name: "Oak board".to_owned(),
             slug: "oak".to_owned(),
+            class: None,
+            axes: BTreeMap::new(),
             folder: None,
             unit: None,
             archived: false,
@@ -1503,6 +1751,8 @@ mod tests {
             kind: "sheet-material".to_owned(),
             name: "White melamine".to_owned(),
             slug: "white".to_owned(),
+            class: None,
+            axes: BTreeMap::new(),
             folder: None,
             unit: None,
             archived: false,

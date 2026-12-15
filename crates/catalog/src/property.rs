@@ -327,12 +327,34 @@ pub const MAX_ASSET_PATH_CHARS: usize = 512;
 /// A file inside a package: where it sits relative to the package's root, and the hash that versions
 /// it (`§5.5`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(try_from = "AssetWire", into = "AssetWire")]
 pub struct Asset {
     /// The path, relative to the package's root.
     path: String,
     /// The content hash, which is the file's version.
     hash: String,
+}
+
+/// The written form before validation, where a path may still leave its package.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AssetWire {
+    path: String,
+    hash: String,
+}
+
+impl TryFrom<AssetWire> for Asset {
+    type Error = CatalogError;
+
+    fn try_from(wire: AssetWire) -> Result<Self, Self::Error> {
+        Self::new(wire.path, wire.hash)
+    }
+}
+
+impl From<Asset> for AssetWire {
+    fn from(asset: Asset) -> Self {
+        Self { path: asset.path, hash: asset.hash }
+    }
 }
 
 impl Asset {

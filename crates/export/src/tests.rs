@@ -767,3 +767,184 @@ fn a_joint_is_a_purchase_row_of_its_own() {
     assert_eq!(panels.len(), 2, "both boards are named");
     assert!(panels.iter().any(|panel| panel["panel"] == shelf.get()), "the host is one of them");
 }
+
+#[test]
+fn a_hinge_system_resolves_one_fitting_row_per_part_with_its_price() {
+    // O32: a mechanism is a class whose parts a hardware rule names; the order package writes one
+    // fitting row per part, in the rule's field order, priced at the part record's piece price.
+    let slug = |text: &str| catalog::Slug::new(text).expect("a slug");
+    let id = |serial: u32| ItemId::new(7, serial).expect("an item id");
+    let price = |minor: u64| {
+        catalog::PropertyValue::Money(catalog::Price::typed(
+            Money::from_minor(minor),
+            Currency::new("RUB", 100).expect("a currency"),
+        ))
+    };
+    let class = "50.02".parse::<ClassCode>().expect("a class");
+    let mechanism = catalog::NomenclatureItem::new(
+        id(1),
+        catalog::KindCode::new(1).expect("a kind"),
+        "Cup hinge system",
+        slug("cup-hinge-system"),
+        std::collections::BTreeMap::from([(
+            catalog::PropertyCode::new(2).expect("a code"),
+            catalog::PropertyValue::Rule("hinge-system".to_owned()),
+        )]),
+    )
+    .expect("the mechanism")
+    .classed_as(class);
+    let part = |serial: u32, name: &str, minor: u64| {
+        catalog::NomenclatureItem::new(
+            id(serial),
+            catalog::KindCode::new(1).expect("a kind"),
+            name,
+            slug(name),
+            std::collections::BTreeMap::from([(catalog::PropertyCode::new(1).expect("a code"), price(minor))]),
+        )
+        .expect("a part")
+        .classed_as(class)
+    };
+    let properties = catalog::PropertyRegistry::new([
+        catalog::Property::new(
+            catalog::PropertyCode::new(1).expect("a code"),
+            slug("price"),
+            "Price",
+            catalog::PropertyType::Money,
+        )
+        .expect("price"),
+        catalog::Property::new(
+            catalog::PropertyCode::new(2).expect("a code"),
+            slug("layout-rule"),
+            "Layout rule",
+            catalog::PropertyType::Rule { family: catalog::RuleFamily::Hardware },
+        )
+        .expect("layout rule"),
+    ])
+    .expect("two rows");
+    let kind = catalog::Kind::new(
+        catalog::KindCode::new(1).expect("a kind"),
+        slug("hinge-part"),
+        "Hinge part",
+        [catalog::PropertyCode::new(1).expect("a code"), catalog::PropertyCode::new(2).expect("a code")],
+        [],
+        [catalog::Trait::Bought, catalog::Trait::PricePiece],
+    )
+    .expect("a kind");
+    let directory = catalog::Catalogue::new(
+        [mechanism, part(2, "cup", 30_000), part(3, "plate", 15_000), part(4, "cap", 500)],
+        catalog::Registries {
+            kinds: catalog::KindRegistry::new([kind]).expect("one kind"),
+            properties,
+            ..catalog::Registries::default()
+        },
+    )
+    .expect("a directory");
+
+    let thickness = slug("thickness");
+    let overlay = slug("overlay");
+    let angle = slug("angle");
+    let mounting = slug("mounting");
+    let fields = ["cup", "cup-count", "plate", "plate-count", "cap", "cap-count"].map(slug);
+    let mut cells = Vec::new();
+    for thick in [15_000i64, 16_000, 17_000] {
+        for overlay_value in ["inset", "overlay"] {
+            for angle_value in [95_000i64, 110_000] {
+                let special = thick == 16_000 && overlay_value == "overlay" && angle_value == 110_000;
+                let cast = |count: u64| if special { count } else { 1 };
+                cells.push(catalog::RuleCell::new(
+                    [
+                        catalog::AxisKey::point(catalog::AxisValue::Length(units::Length::from_micrometres(thick))),
+                        catalog::AxisKey::point(catalog::AxisValue::Slug(slug(overlay_value))),
+                        catalog::AxisKey::point(catalog::AxisValue::Number(angle_value)),
+                        catalog::AxisKey::point(catalog::AxisValue::Slug(slug("screw"))),
+                    ],
+                    [
+                        (fields[0].clone(), catalog::RuleValue::Item(id(2))),
+                        (fields[1].clone(), catalog::RuleValue::Count(cast(2))),
+                        (fields[2].clone(), catalog::RuleValue::Item(id(3))),
+                        (fields[3].clone(), catalog::RuleValue::Count(cast(1))),
+                        (fields[4].clone(), catalog::RuleValue::Item(id(4))),
+                        (fields[5].clone(), catalog::RuleValue::Count(cast(2))),
+                    ],
+                ));
+            }
+        }
+    }
+    let table = catalog::RuleTable::new(catalog::RuleTableParts {
+        id: slug("hinge-system-table"),
+        label: "Hinge system".to_owned(),
+        family: catalog::RuleFamily::Hardware,
+        rule: slug("hinge-system"),
+        owner: catalog::RuleOwner::Item(id(1)),
+        axes: vec![
+            catalog::RuleAxis::of(
+                thickness,
+                catalog::AxisType::Length,
+                catalog::AxisDomain::Steps { min: 15_000, max: 17_000, step: 1_000 },
+            ),
+            catalog::RuleAxis::of(
+                overlay,
+                catalog::AxisType::Slug,
+                catalog::AxisDomain::Values(vec![
+                    catalog::AxisValue::Slug(slug("inset")),
+                    catalog::AxisValue::Slug(slug("overlay")),
+                ]),
+            ),
+            catalog::RuleAxis::of(
+                angle,
+                catalog::AxisType::Number,
+                catalog::AxisDomain::Values(vec![
+                    catalog::AxisValue::Number(95_000),
+                    catalog::AxisValue::Number(110_000),
+                ]),
+            ),
+            catalog::RuleAxis::of(
+                mounting,
+                catalog::AxisType::Slug,
+                catalog::AxisDomain::Values(vec![catalog::AxisValue::Slug(slug("screw"))]),
+            ),
+        ],
+        fields: vec![
+            catalog::RuleField::new(fields[0].clone(), catalog::FieldType::Item, true),
+            catalog::RuleField::new(fields[1].clone(), catalog::FieldType::Count, false),
+            catalog::RuleField::new(fields[2].clone(), catalog::FieldType::Item, true),
+            catalog::RuleField::new(fields[3].clone(), catalog::FieldType::Count, false),
+            catalog::RuleField::new(fields[4].clone(), catalog::FieldType::Item, true),
+            catalog::RuleField::new(fields[5].clone(), catalog::FieldType::Count, false),
+        ],
+        cells,
+    })
+    .expect("a complete table");
+    let catalog = directory.with_rules([table]).expect("the rule answers");
+
+    let (mut project, product) = testkit::sample_product_project();
+    let node = project
+        .add_instance(product, "Cup hinge system", id(1), Placement::IDENTITY, None)
+        .expect("the mechanism node");
+    project.set_property(node, "thickness", PropertyValue::length(millimetres(16))).expect("a 16 mm carcass");
+    project.set_property(node, "overlay", PropertyValue::text("overlay")).expect("an overlay door");
+    project
+        .set_property(node, "angle", PropertyValue::angle(units::Degrees::from_millidegrees(110_000)))
+        .expect("a 110 degree opening");
+    project.set_property(node, "mounting", PropertyValue::text("screw")).expect("a screwed cup");
+
+    let package = OrderPackage::build(&project, &catalog, golden_options(&project)).expect("the package");
+    let fittings = package.table("fittings").expect("the fittings table");
+    let rows: Vec<_> = fittings
+        .rows()
+        .iter()
+        .filter(|row| matches!(row.first(), Some(Cell::Integer(id)) if *id == node.get() as i64))
+        .collect();
+    assert_eq!(rows.len(), 3, "one row per part of the system");
+    let materials: Vec<&Cell> = rows.iter().map(|row| row.get(7).expect("a material")).collect();
+    assert_eq!(materials[0], &Cell::Text(id(2).to_string()), "the cup first");
+    assert_eq!(materials[1], &Cell::Text(id(3).to_string()), "the plate second");
+    assert_eq!(materials[2], &Cell::Text(id(4).to_string()), "the cap third");
+    assert_eq!(rows[0].get(4), Some(&Cell::Text("50.02".to_owned())), "each row carries the part class");
+    assert_eq!(rows[0].get(6), Some(&Cell::Integer(2)), "the cup count from the rule");
+    assert_eq!(rows[1].get(6), Some(&Cell::Integer(1)));
+    assert_eq!(rows[2].get(6), Some(&Cell::Integer(2)), "the cap count from the rule");
+    assert_eq!(rows[0].get(8), Some(&Cell::Integer(2 * 30_000)), "price is the piece price times count");
+    assert_eq!(rows[1].get(8), Some(&Cell::Integer(15_000)));
+    assert_eq!(rows[2].get(8), Some(&Cell::Integer(2 * 500)));
+}

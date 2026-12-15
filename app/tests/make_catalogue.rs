@@ -25,8 +25,8 @@ use catalog::{
 };
 use geom::{DQuat, DVec3};
 use model::{
-    Boolean, BooleanOp, BooleanTool, Bore, BoreDepth, Constructive, Container, DrillingSpec, Extrude, Feature,
-    Geometry, Id, ItemId, Path as ContourPath, Placement, Primitive, Project, ToolBody,
+    Boolean, BooleanOp, BooleanTool, Bore, BoreDepth, ClassCode, Constructive, Container, DrillingSpec, Extrude,
+    Feature, Geometry, Id, ItemId, Path as ContourPath, Placement, Primitive, Project, ToolBody,
 };
 use project::SceneFile;
 use units::Length;
@@ -318,7 +318,7 @@ fn base() -> PathBuf {
 fn the_recipe_catalogue_is_a_directory_this_build_reads() {
     let root = base();
     let catalogue = catalog::FolderSource::at(&root).snapshot().expect("the base reads");
-    assert_eq!(catalogue.items().count(), 20, "every record the base declares");
+    assert_eq!(catalogue.items().count(), 21, "every record the base declares");
     let mut parts = 0;
     for record in catalogue.items() {
         let Some(part) = record.part() else { continue };
@@ -696,16 +696,24 @@ fn regenerate_the_recipe_catalogue() {
         record(
             301,
             "component",
-            "Adjustable leg 60 x 60 x 50",
+            "Adjustable leg 60 x 50",
             "component-301",
             "components",
             "piece",
             vec![
-                ("length", PropertyValue::Length(mm(60))),
+                ("length", PropertyValue::Length(mm(50))),
                 ("width", PropertyValue::Length(mm(60))),
-                ("depth", PropertyValue::Length(mm(50))),
+                ("depth", PropertyValue::Length(mm(60))),
+                (
+                    "price",
+                    PropertyValue::Money(catalog::Price::typed(
+                        catalog::Money::from_minor(18_000),
+                        catalog::Currency::new("RUB", 100).expect("the shop's money"),
+                    )),
+                ),
             ],
-        ),
+        )
+        .classed_as("50.12".parse::<ClassCode>().expect("a support class")),
         record(
             401,
             "bar",
@@ -719,6 +727,28 @@ fn regenerate_the_recipe_catalogue() {
                 ("cut-multiple", PropertyValue::Length(mm(1_000))),
             ],
         ),
+        // The rail the recipe hangs in the wardrobe: bought by the metre, cut to its 373 mm span.
+        record(
+            402,
+            "bar",
+            "Hanging rail 25 x 373",
+            "bar-402",
+            "profiles",
+            "m",
+            vec![
+                ("length", PropertyValue::Length(mm(373))),
+                ("diameter", PropertyValue::Length(mm(25))),
+                ("cut-multiple", PropertyValue::Length(mm(1_000))),
+                (
+                    "price",
+                    PropertyValue::Money(catalog::Price::typed(
+                        catalog::Money::from_minor(32_000),
+                        catalog::Currency::new("RUB", 100).expect("the shop's money"),
+                    )),
+                ),
+            ],
+        )
+        .classed_as("20.06".parse::<ClassCode>().expect("a hanging rail class")),
         // A shop-made assembly: a name and a price, with no geometry of its own.
         record(501, "assembly", "Hanging rail assembly", "assembly-501", "assemblies", "set", Vec::new()),
     ];

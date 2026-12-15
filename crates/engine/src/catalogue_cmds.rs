@@ -47,6 +47,9 @@ pub struct CatalogueInsert {
     /// What to do when the library holds no model for the record (ADR 0267).
     #[serde(default)]
     pub on_missing_model: OnMissingModel,
+    /// The name the tree shows for the new node; absent uses the record's own name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
 }
 
 /// What an insertion does when the record names a model the library does not hold.
@@ -103,7 +106,8 @@ fn insert_run(project: &mut Project, deps: &Deps<'_>, params: &Value) -> Result<
         },
     };
     let class = record.class();
-    let id = project.add_instance(params.parent, record.name(), params.item, params.placement, bounds)?;
+    let name = params.name.as_deref().unwrap_or(record.name());
+    let id = project.add_instance(params.parent, name, params.item, params.placement, bounds)?;
     // The record's class becomes the node's, so the tree, an inspector finding and the order package
     // read the same meaning a catalogue card shows; a record the package classes not at all leaves the
     // node unclassified (ADR 0267).

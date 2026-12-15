@@ -35,6 +35,23 @@ impl fmt::Display for Money {
     }
 }
 
+/// How many minor units make one unit of `code`, in the shape of `Currency::new`.
+///
+/// The list holds the currencies a workshop in our market writes prices in, with the scale ISO 4217
+/// gives them; anything else is refused by `Currency` as a code we cannot print. A price list that
+/// names a currency outside this list is a decision, not a default: add it here with its scale.
+pub(crate) fn currency_scale(code: &str) -> u32 {
+    match code {
+        // Two minor units in one unit.
+        "EUR" | "USD" | "RUB" | "BYN" | "KZT" | "UAH" | "CHF" | "GBP" | "PLN" | "TRY" | "CNY" => 100,
+        // A currency whose minor unit is the unit itself.
+        "JPY" | "KRW" => 1,
+        // Anything else: one, so `Currency::new` refuses the code only when it is not ISO-shaped, and
+        // a card prints the amount as the file wrote it.
+        _ => 1,
+    }
+}
+
 /// Why a currency or a minor scale was refused.
 #[derive(Clone, Debug, PartialEq, Eq, Error)]
 pub enum CurrencyError {

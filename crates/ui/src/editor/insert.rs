@@ -11,21 +11,161 @@
 //! program whose behaviour our domain follows states for an accessory command: it keeps working
 //! until Escape ends it.
 //!
-//! Changes when: the insertion gains a number to type, a second anchor (a face, an end, a niche) or a
-//! key of its own.
+//! The class names the surface a fitting clings to (O31): a support clings to a face and slides
+//! along it, an inset foot to an edge, a rail spans a niche's two walls, a runner hangs on an
+//! underside, and a class naming none stays free. The arm holds the preview and the sentence that
+//! refuses a surface the class does not name.
 
-use model::ItemId;
+use engine::OnMissingModel;
+use geom::DVec3;
+use model::{Attach, ItemId};
+use text::{Lang, Message};
 
 use super::Editor;
+
+/// What kind of surface the pointer names, as the insertion arm reads it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct InsertSurface {
+    /// The surface kind under the pointer: a face, an edge, a niche, an underside, or free space.
+    pub attach: Attach,
+    /// The point on the surface, in world millimetres.
+    pub point: DVec3,
+    /// The surface's outward unit normal.
+    pub normal: DVec3,
+    /// The two side walls a niche spans between, in world millimetres.
+    pub walls: Option<(DVec3, DVec3)>,
+}
+
+/// What the next click would place, as the arm sees it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct InsertPreview {
+    /// The record in hand.
+    pub item: ItemId,
+    /// The point the part clings to: a face point, an edge point, a niche midpoint or a free point.
+    pub anchor: DVec3,
+    /// The two wall ends a niche fitting spans.
+    pub walls: Option<(DVec3, DVec3)>,
+    /// The normal of the surface anchored on.
+    pub normal: DVec3,
+    /// The attachment the preview was accepted for.
+    pub attach: Attach,
+}
+
+/// Why the surface under the pointer cannot take the record in hand.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InsertRefusal {
+    /// The class attaches to one surface and the pointer named another.
+    WrongSurface {
+        /// The surface the class asks for.
+        required: Attach,
+        /// The surface the pointer named.
+        found: Attach,
+    },
+    /// A niche fitting needs the two walls of an opening.
+    NoNicheWalls,
+}
+
+impl InsertRefusal {
+    /// The refusal in the person's language.
+    pub fn sentence(self, lang: Lang) -> String {
+        match self {
+            Self::WrongSurface { required, found } => Message::InsertWrongSurface
+                .with(lang, [required.label().text(lang), found.label().text(lang), required.label().text(lang)]),
+            Self::NoNicheWalls => Message::InsertNoNicheWalls.text(lang).to_owned(),
+        }
+    }
+}
 
 /// The record the next click of the insertion tool places.
 ///
 /// `item` is `None` while the tool is armed and the card has not chosen a record yet: the arm has to
 /// exist first, because the card that offers the records is the armed tool's own (O14).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct InsertArm {
     /// The record in hand, or `None` until one is chosen on the tool card.
     pub item: Option<ItemId>,
+    /// Where the record's class attaches; a class naming none stays free.
+    pub attach: Attach,
+    /// The live preview the surface under the pointer accepted, or `None`.
+    preview: Option<InsertPreview>,
+    /// Why the last surface was refused, cleared when a surface is accepted or the arm ends.
+    refusal: Option<InsertRefusal>,
+    /// Whether the record in hand names no part model in the library (O33).
+    pub missing_model: bool,
+    /// What a click on a model-less record does: place the phantom or wait for a model.
+    pub on_missing_model: OnMissingModel,
+}
+
+impl InsertArm {
+    /// Offers the surface under the pointer to the armed record.
+    ///
+    /// The preview clings to the surface the class names and follows every next point along it; a
+    /// surface the class does not name is refused with the sentence the card shows. A class that
+    /// names no surface stays free and follows any point. Answers whether a preview was accepted.
+    pub fn offer_insert_surface(&mut self, surface: InsertSurface) -> bool {
+        let Some(item) = self.item else {
+            self.preview = None;
+            self.refusal = None;
+            return false;
+        };
+        if self.attach == Attach::Free {
+            self.preview = Some(InsertPreview {
+                item,
+                anchor: surface.point,
+                walls: None,
+                normal: surface.normal,
+                attach: Attach::Free,
+            });
+            self.refusal = None;
+            return true;
+        }
+        if surface.attach != self.attach {
+            self.preview = None;
+            self.refusal = Some(InsertRefusal::WrongSurface { required: self.attach, found: surface.attach });
+            return false;
+        }
+        if self.attach == Attach::Niche {
+            let Some((left, right)) = surface.walls else {
+                self.preview = None;
+                self.refusal = Some(InsertRefusal::NoNicheWalls);
+                return false;
+            };
+            self.preview = Some(InsertPreview {
+                item,
+                anchor: (left + right) / 2.0,
+                walls: Some((left, right)),
+                normal: surface.normal,
+                attach: Attach::Niche,
+            });
+            self.refusal = None;
+            return true;
+        }
+        self.preview = Some(InsertPreview {
+            item,
+            anchor: surface.point,
+            walls: None,
+            normal: surface.normal,
+            attach: self.attach,
+        });
+        self.refusal = None;
+        true
+    }
+
+    /// Drops the preview and the refusal when the pointer names no surface.
+    pub fn clear_insert_surface(&mut self) {
+        self.preview = None;
+        self.refusal = None;
+    }
+
+    /// The accepted preview, `None` while the pointer names no surface the class takes.
+    pub fn insert_preview(&self) -> Option<InsertPreview> {
+        self.preview
+    }
+
+    /// The refusal of the current surface, in words for the status line or the card.
+    pub fn insert_refusal(&self, lang: Lang) -> Option<String> {
+        self.refusal.map(|refusal| refusal.sentence(lang))
+    }
 }
 
 impl Editor {
@@ -35,9 +175,12 @@ impl Editor {
     /// filling or selecting. Arming again is the same tool in the same hand — the record chosen
     /// before survives, because a maker who reopens the menu is not undoing that choice.
     pub fn arm_insertion(&mut self) {
-        let item = self.insert.and_then(|arm| arm.item);
+        let (item, attach, missing_model, on_missing_model) =
+            self.insert.map_or((None, Attach::Free, false, OnMissingModel::Phantom), |arm| {
+                (arm.item, arm.attach, arm.missing_model, arm.on_missing_model)
+            });
         self.leave_pointer_modes();
-        self.insert = Some(InsertArm { item });
+        self.insert = Some(InsertArm { item, attach, preview: None, refusal: None, missing_model, on_missing_model });
     }
 
     /// The armed insertion, or `None` when the next click is not a placement.
@@ -52,7 +195,80 @@ impl Editor {
     /// not a new tool.
     pub fn set_insert_item(&mut self, item: ItemId) {
         if let Some(arm) = self.insert.as_mut() {
+            if arm.item != Some(item) {
+                arm.preview = None;
+                arm.refusal = None;
+            }
             arm.item = Some(item);
+        }
+    }
+
+    /// Sets where the record in hand attaches, read from its class row.
+    pub fn set_insert_attach(&mut self, attach: Attach) {
+        if let Some(arm) = self.insert.as_mut()
+            && arm.attach != attach
+        {
+            arm.attach = attach;
+            arm.preview = None;
+            arm.refusal = None;
+        }
+    }
+
+    /// Where the record in hand attaches.
+    pub fn insert_attach(&self) -> Option<Attach> {
+        self.insert.map(|arm| arm.attach)
+    }
+
+    /// Offers the surface under the pointer to the armed record.
+    pub fn offer_insert_surface(&mut self, surface: InsertSurface) -> bool {
+        self.insert.as_mut().is_some_and(|arm| arm.offer_insert_surface(surface))
+    }
+
+    /// Drops the preview and the refusal when the pointer names no surface.
+    pub fn clear_insert_surface(&mut self) {
+        if let Some(arm) = self.insert.as_mut() {
+            arm.clear_insert_surface();
+        }
+    }
+
+    /// The accepted preview, `None` while the pointer names no surface the class takes.
+    pub fn insert_preview(&self) -> Option<InsertPreview> {
+        self.insert.and_then(|arm| arm.insert_preview())
+    }
+
+    /// The refusal of the current surface, in words for the status line or the card.
+    pub fn insert_refusal(&self, lang: Lang) -> Option<String> {
+        self.insert.and_then(|arm| arm.insert_refusal(lang))
+    }
+
+    /// Records whether the record in hand holds a part model; a model-less one warns before a click.
+    pub fn set_insert_missing_model(&mut self, missing: bool) {
+        if let Some(arm) = self.insert.as_mut() {
+            arm.missing_model = missing;
+        }
+    }
+
+    /// Chooses what a click on a model-less record does.
+    pub fn set_insert_on_missing(&mut self, choice: OnMissingModel) {
+        if let Some(arm) = self.insert.as_mut() {
+            arm.on_missing_model = choice;
+        }
+    }
+
+    /// What a click on a model-less record does.
+    pub fn insert_on_missing(&self) -> Option<OnMissingModel> {
+        self.insert.map(|arm| arm.on_missing_model)
+    }
+
+    /// Whether the record in hand names no model in the library.
+    pub fn insert_missing_model(&self) -> bool {
+        self.insert.is_some_and(|arm| arm.missing_model)
+    }
+
+    /// Replaces the armed insertion after the shell offered it a surface.
+    pub fn set_insert_arm(&mut self, arm: InsertArm) {
+        if self.insert.is_some() {
+            self.insert = Some(arm);
         }
     }
 

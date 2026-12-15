@@ -212,6 +212,29 @@ thousand matches and 0.48 ms over ninety-nine, measured by
 drives the whole window with `RawInput`; the table draws the rows inside its height and the query
 that filled the answer ran on the shell's worker (O27, ADR 0257).
 
+### 1.5 A poll over a million records
+
+Release, headless, 2026-12-15, a generated package of one million records, written directly as files
+with its `index.json`; probe `a_poll_over_a_million_records_reads_one_index_file`
+(`crates/catalog/src/source.rs`), run with
+`cargo test --release -p catalog --lib a_poll_over_a_million_records -- --ignored --nocapture` and
+`Z3L_RECORDS` sizing the package (default one million).
+
+| cost | |
+|---|---|
+| a poll reading the package index (5 polls averaged) | **28 µs** |
+| the same poll reading every record file stamp | **1.88 s** |
+| loading the whole package (read, parse and validate) | **15.8 s** |
+
+The watcher polls every 400 ms; before the package's own index existed each poll stat'ed one million
+record files. The writer now writes `packages/<package>/index.json` last — the package version as its
+stamp and one row per record (`id`, `kind`, `name`, `slug`, `folder`, `unit`, `archived`, and the
+record's file name, in file-name order) — and `revision()` reads that one file per package instead of
+its records. A package written by an older build has no index and is still stamped the old way, so it
+opens unchanged; a snapshot always reads the records themselves, and an index row naming a missing
+record file is a refusal naming both. A hand edit of a record file does not move the stamp of an
+indexed package: the writer owns the index and rewrites it on every write.
+
 ## 2. Memory layout and alignment
 
 ### 2.1 The four mechanisms, and what each is good for
