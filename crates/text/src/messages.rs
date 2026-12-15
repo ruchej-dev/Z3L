@@ -249,11 +249,11 @@ messages! {
         "Piece in hand: the pointer moves it, a click puts it down, Esc puts it back",
         "Деталь в руке: указатель её двигает, щелчок ставит, Esc возвращает"
     ],
-    RotateHint = ["Turn the selection about its pivot", "Поворачивать выделение вокруг пивота"],
+    RotateHint = ["Turn the selection about its pivot", "Поворачивать выделение вокруг точки вращения"],
     ObjectRotate = ["Turn", "Поворот"],
     ObjectRotateHint = [
         "Turn a body about its pivot: the ring stops where another body stops it",
-        "Поворачивать тело вокруг пивота: кольцо останавливается там, где его останавливает другое тело"
+        "Поворачивать тело вокруг точки вращения: кольцо останавливается там, где его останавливает другое тело"
     ],
     // The axes the free handles and rings follow (U152). The words say «axes» and not
     // «orientation», which the corner cube already owns (`ShowOrientationWidget`).
@@ -964,8 +964,8 @@ messages! {
     NumberInvalid = ["enter a number", "введите число"],
     NumberDivideByZero = ["cannot divide by zero", "деление на ноль невозможно"],
     NumberOverflow = ["the result is too large", "результат слишком велик"],
-    Pivot = ["Pivot", "Пивот"],
-    PivotNotEditable = ["The stored pivot is not editable.", "Сохранённый пивот нельзя редактировать."],
+    Pivot = ["Pivot", "Точка вращения"],
+    PivotNotEditable = ["The stored pivot is not editable.", "Сохранённую точку вращения нельзя редактировать."],
     Center = ["Center", "Центр"],
 
     // ── Exact-distance fields ───────────────────────────────────────────────
@@ -2107,10 +2107,10 @@ messages! {
     CmdPlace = ["Place", "Разместить"],
     CmdPlaceAtWorldZero = ["Place at world zero", "На начало мира"],
     CmdPlaceSelection = ["Place selection", "Разместить выделение"],
-    CmdSetPivot = ["Set pivot", "Задать пивот"],
+    CmdSetPivot = ["Set pivot", "Задать точку вращения"],
     CmdSetDecor = ["Place the material's picture", "Задать раскладку декора"],
     CmdSetMaterial = ["Assign material", "Назначить материал"],
-    CmdCenterPivot = ["Center pivot", "Центрировать пивот"],
+    CmdCenterPivot = ["Center pivot", "Центрировать точку вращения"],
     CmdRebaseOrigin = ["Rebase origin", "Переякорить начало"],
     CmdSetProperty = ["Set property", "Задать свойство"],
     CmdSetProperties = ["Set properties", "Задать свойства"],
@@ -2173,5 +2173,20 @@ impl Message {
     /// "1 point / 2 points / 5 points", a counted message the tests exercise.
     pub const fn test_points(n: usize) -> crate::Counted {
         Self::counted(n, Self::TestPointOne, Self::TestPointFew, Self::TestPointMany)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_russian_table_names_the_pivot_point_and_never_the_old_word() {
+        for message in Message::ALL {
+            let russian = message.text(Lang::Ru);
+            assert!(!russian.to_lowercase().contains("пивот"), "{message:?}: {russian}");
+        }
+        assert_eq!(Message::Pivot.text(Lang::Ru), "Точка вращения");
+        assert_eq!(Message::Pivot.text(Lang::En), "Pivot");
     }
 }
