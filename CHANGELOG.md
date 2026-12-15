@@ -22,6 +22,11 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Added
 
+- A part's surface is assembled from a base material and an optional finish chosen as two library
+  records — a veneer and a lacquer — that compose into one surface; a finish named without a base is
+  refused by name, and a catalogue record naming a missing base or finish reports the gap with the
+  half it answers to (O18, ADR 0243).
+
 - A placement rule is a row in the registries directory: it is created and edited in the catalogue
   window with its axes and its result, saved into the package it belongs to, and a read-only package
   refuses the write with a sentence; the records tab no longer carries a mode switch (O44).
@@ -51,6 +56,9 @@ already says what happened; history before this file is `git log --oneline`.
   instead of only what a single panel is drilled with (K13, ADR 0150).
 
 ### Changed
+
+- A saved scene's schema moves to 48, so a `.z3l` file written by an earlier build stops opening: a
+  node's render material is now written as its base and optional finish (O18, ADR 0096).
 
 - A fastener's layout rule is picked from the rules its package declares instead of typed, and a
   package naming a rule nobody declares is refused at load with the record and the rule named (O45).

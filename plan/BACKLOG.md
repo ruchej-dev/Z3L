@@ -108,37 +108,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   Done: A test round-trips a node carrying all three keys, a wrong type is a readable error,
    and a missing prototype library changes nothing in the load.
   `files: crates/model/src/properties.rs,crates/model/src/project/query.rs`
-- `[ ]` **O18** a facade is assembled from a base material and a finish, so a veneer and a lacquer are two records and not a matrix of combinations
-  Why: The owner's requirement, 2026-11-25: the materials a workshop names — a veneer, a
-   lacquer, a patina — are each a material in its own right, and a facade is assembled from
-   them rather than from a record per combination, so that 30 veneers and 5 lacquers do not
-   become 150 records. ADR 0243 settles the renderer's side: a surface is a base plus one coat,
-   and the coat costs no extra lobe per drawable because the frame merges the two into one
-   `Surface`. What is still undecided is how the catalogue says it, and today nothing composes:
-   `docs/domain/nomenclature.md` gives a record an appearance and a finish, Y8 builds the
-   library that holds the channels, O16 makes a record refer to a library material, and a part
-   still names one material that must already be the finished surface. It waits on Y8 and O16.
-  Shape: A part names a **base** material — a library record: a veneer, a paint, a metal, a
-   patina — and optionally a **finish** — a library record whose coat group is the lacquer,
-   with a weight and a gloss percent (ADR 0243). The frame merges the two into one `Surface`
-   before the tracer sees it: the coat is a field of the frame's surface, never a second
-   drawable, so a composition costs no extra lobe and no extra record. A finish named without a
-   base, a base that is itself a finish, and a finish whose record has no coat are readable
-   refusals naming the record. The directory's appearance row references the two ids and stores
-   no colour of its own (O16), the session resolves them like any other record, and a missing
-   material stays a diagnostic rather than a substitution (ADR 0148). The rejected alternative
-   is written down in the entry: one record per finished surface, with the veneer and the
-   lacquer chosen together, which multiplies the library by the finish list and makes a new
-   lacquer edit every veneer record.
-  Done: Tests in `catalog`, `engine` and `app`: a part naming a base and a finish reaches the
-   frame as one `Surface` with a coat, and a part naming a base alone reaches it with no coat;
-   30 bases and 5 finishes resolve 150 combinations out of 35 records, asserted over the
-   directory rather than described; a finish whose base is missing, a part naming a finish as
-   its base, and a finish with no coat are refusals that name the record; the scene file stores
-   the two ids and never the resolved numbers, so a library edit reaches every part that names
-   it; the inspector's material diagnostics still read the resolved surface; cargo xtask ci is
-   green.
-  `files: crates/catalog/src,docs/domain/nomenclature.md,app/src/scene_build.rs,crates/scene/src/lib.rs,plan/notes`
 - `[ ]` **Y17** the card edits a node's decor mapping beside the slot its material sits in
   Why: Y15 landed the field, the command and the frame's composition, and nothing draws a field
   for them: the capability is an `Api` row and the `[ui]` debt entry says why. Its place is
@@ -677,6 +646,38 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/import/src/k3/plan.rs,crates/import/src/plan.rs,app/src/document.rs,docs/domain/k3-file.md`
 
 ## Done
+
+- `[x]` **O18** a facade is assembled from a base material and a finish, so a veneer and a lacquer are two records and not a matrix of combinations
+  Why: The owner's requirement, 2026-11-25: the materials a workshop names — a veneer, a
+   lacquer, a patina — are each a material in its own right, and a facade is assembled from
+   them rather than from a record per combination, so that 30 veneers and 5 lacquers do not
+   become 150 records. ADR 0243 settles the renderer's side: a surface is a base plus one coat,
+   and the coat costs no extra lobe per drawable because the frame merges the two into one
+   `Surface`. What is still undecided is how the catalogue says it, and today nothing composes:
+   `docs/domain/nomenclature.md` gives a record an appearance and a finish, Y8 builds the
+   library that holds the channels, O16 makes a record refer to a library material, and a part
+   still names one material that must already be the finished surface. It waits on Y8 and O16.
+  Shape: A part names a **base** material — a library record: a veneer, a paint, a metal, a
+   patina — and optionally a **finish** — a library record whose coat group is the lacquer,
+   with a weight and a gloss percent (ADR 0243). The frame merges the two into one `Surface`
+   before the tracer sees it: the coat is a field of the frame's surface, never a second
+   drawable, so a composition costs no extra lobe and no extra record. A finish named without a
+   base, a base that is itself a finish, and a finish whose record has no coat are readable
+   refusals naming the record. The directory's appearance row references the two ids and stores
+   no colour of its own (O16), the session resolves them like any other record, and a missing
+   material stays a diagnostic rather than a substitution (ADR 0148). The rejected alternative
+   is written down in the entry: one record per finished surface, with the veneer and the
+   lacquer chosen together, which multiplies the library by the finish list and makes a new
+   lacquer edit every veneer record.
+  Done: Tests in `catalog`, `engine` and `app`: a part naming a base and a finish reaches the
+   frame as one `Surface` with a coat, and a part naming a base alone reaches it with no coat;
+   30 bases and 5 finishes resolve 150 combinations out of 35 records, asserted over the
+   directory rather than described; a finish whose base is missing, a part naming a finish as
+   its base, and a finish with no coat are refusals that name the record; the scene file stores
+   the two ids and never the resolved numbers, so a library edit reaches every part that names
+   it; the inspector's material diagnostics still read the resolved surface; cargo xtask ci is
+   green.
+  `files: crates/catalog/src,docs/domain/nomenclature.md,app/src/scene_build.rs,crates/scene/src/lib.rs,plan/notes` — `4024773`
 
 - `[x]` **O45** a fastener names a rule the catalogue holds, and the card picks it from a list
   Why: layout-rule is PropertyType::Text in the starter, so a person types a name that nothing
