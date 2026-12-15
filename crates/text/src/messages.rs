@@ -1475,6 +1475,28 @@ messages! {
         "The starter package is read-only; connect a package of your own",
         "Стартовый пакет только для чтения; подключите собственный пакет"
     ],
+    CataloguePackageReadOnly = [
+        "Package `{}` is read-only; the directory marks it",
+        "Пакет `{}` только для чтения; справочник его так отмечает"
+    ],
+    CatalogueNewKind = ["New kind", "Новый вид"],
+    CatalogueNewSet = ["New set", "Новый набор"],
+    CatalogueNewProperty = ["New property", "Новое свойство"],
+    CatalogueNewUnit = ["New unit", "Новая единица"],
+    CatalogueNewFolder = ["New folder", "Новая папка"],
+    CatalogueSaveRegistry = ["Save row", "Сохранить строку"],
+    CataloguePickRow = ["Pick a row below, or create one", "Выберите строку ниже или создайте новую"],
+    CatalogueCode = ["Code", "Код"],
+    CatalogueLabel = ["Label", "Название"],
+    CatalogueTraits = ["Traits", "Признаки"],
+    CatalogueEntries = ["Entries", "Свойства набора"],
+    CatalogueParent = ["Parent", "Родитель"],
+    CatalogueType = ["Type", "Тип"],
+    CatalogueParams = ["Parameters", "Параметры"],
+    CatalogueQuantity = ["Quantity", "Величина"],
+    CatalogueScale = ["Scale", "Масштаб"],
+    CatalogueDecimals = ["Decimals", "Знаков"],
+    CatalogueRegistrySaved = ["Registry saved, and the revision moved", "Реестр сохранён, ревизия сменилась"],
 
     // ── The words a package brings ────────────────────────────────────────
     // The starter rows are shipped with this build, so their words are ours; any other slug keeps

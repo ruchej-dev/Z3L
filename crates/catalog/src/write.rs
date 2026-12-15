@@ -120,6 +120,12 @@ pub enum WriteError {
     /// A batch with no record in it: a write that changes nothing is not a save.
     #[error("there is nothing to write: a batch needs at least one record")]
     NothingToWrite,
+    /// The directory marks this package read-only, so the window refuses a write into it.
+    #[error("package `{package}` is read-only; the directory's own list marks it")]
+    ReadOnly {
+        /// The package the write named.
+        package: String,
+    },
 }
 
 /// The one writer of a directory folder.
@@ -202,6 +208,7 @@ impl FolderWriter {
         if items.is_empty() {
             return Err(WriteError::NothingToWrite);
         }
+        self.refuse_read_only(package)?;
         let folder = self.package_folder(package)?;
         let manifest_path = folder.join(MANIFEST_FILE);
         let mut manifest: ManifestWire = read_json(&manifest_path)?;
@@ -272,6 +279,30 @@ impl FolderWriter {
         Ok(paths)
     }
 
+    /// Writes one package's registry rows and moves the revision once.
+    ///
+    /// The candidate registry is validated with the loader's own rules against every connected
+    /// package before the file is touched, so a kind citing a set no package declares, a record
+    /// whose kind or property just disappeared, or a default a property refuses is a sentence and
+    /// an untouched folder. The registry is written atomically and the manifest is bumped last,
+    /// which is what moves the stamp a window polls (`§13`, `§14`).
+    pub fn save_registry(&mut self, package: &str, registry: &RegistryWire) -> Result<PathBuf, WriteError> {
+        self.refuse_read_only(package)?;
+        let folder = self.package_folder(package)?;
+        let manifest_path = folder.join(MANIFEST_FILE);
+        let mut manifest: ManifestWire = read_json(&manifest_path)?;
+        let listing = self.listing()?;
+        // The cheapest gate there is: the directory the reader would build decides, so a registry
+        // change and a reload cannot disagree about what a valid package is.
+        crate::source::load_with_registry(&self.root, &listing.packages, package, registry)?;
+        let path = folder.join(REGISTRY_FILE);
+        write_json(&path, registry)?;
+        manifest.version = MANIFEST_VERSION;
+        manifest.package_version = manifest.package_version.saturating_add(1);
+        write_json(&manifest_path, &manifest)?;
+        Ok(path)
+    }
+
     /// Writes one rule table into `package` and moves the revision.
     ///
     /// A table is a file of its own (`rules/<id>.json`) and the manifest names it, so the write
@@ -282,6 +313,7 @@ impl FolderWriter {
     /// The file is named after the table's id, which is also its identity in the directory: a second
     /// save of the same id replaces the file in place, and a rename is a delete and a write.
     pub fn save_rule(&mut self, package: &str, table: &RuleTable) -> Result<PathBuf, WriteError> {
+        self.refuse_read_only(package)?;
         let folder = self.package_folder(package)?;
         let manifest_path = folder.join(MANIFEST_FILE);
         let mut manifest: ManifestWire = read_json(&manifest_path)?;
@@ -401,6 +433,7 @@ impl FolderWriter {
             return Err(error);
         }
         let listing = FolderSource::at(&self.root).listing()?;
+        let read_only = listing.read_only.clone();
         let mut candidate = listing.packages.clone();
         candidate.push(name.clone());
         if let Err(error) = crate::source::load(&self.root, &candidate) {
@@ -411,9 +444,27 @@ impl FolderWriter {
         }
         // The set was validated with the loader's own rows a line ago, and the copy is in place, so
         // this is the one write that makes the package visible.
-        let listing = CatalogueWire { version: CATALOGUE_VERSION, packages: candidate };
+        let listing = CatalogueWire {
+            version: CATALOGUE_VERSION,
+            packages: candidate.clone(),
+            read_only: read_only.into_iter().filter(|name| candidate.contains(name)).collect(),
+        };
         write_json(&self.root.join(DIRECTORY_FILE), &listing)?;
         Ok(landing)
+    }
+
+    /// The directory's list as it stands.
+    fn listing(&self) -> Result<CatalogueWire, WriteError> {
+        Ok(FolderSource::at(&self.root).listing()?)
+    }
+
+    /// Refuses a write into a package the directory's own list marks read-only.
+    fn refuse_read_only(&self, package: &str) -> Result<(), WriteError> {
+        let listing = self.listing()?;
+        if listing.is_read_only(package) {
+            return Err(WriteError::ReadOnly { package: package.to_owned() });
+        }
+        Ok(())
     }
 
     /// The folder of one package, refusing a name that is not there or not a name at all.
@@ -431,7 +482,8 @@ impl FolderWriter {
     /// Connects `candidate` after the loader has accepted it, and answers the moved stamp.
     fn write_listing(&mut self, candidate: Vec<String>) -> Result<Revision, WriteError> {
         crate::source::load(&self.root, &candidate)?;
-        let listing = CatalogueWire { version: CATALOGUE_VERSION, packages: candidate };
+        let read_only = self.listing()?.read_only.into_iter().filter(|name| candidate.contains(name)).collect();
+        let listing = CatalogueWire { version: CATALOGUE_VERSION, packages: candidate, read_only };
         write_json(&self.root.join(DIRECTORY_FILE), &listing)?;
         self.revision()
     }
@@ -713,7 +765,7 @@ mod tests {
             if !names.iter().any(|connected| connected == name) {
                 names.push(name.to_owned());
             }
-            let listing = CatalogueWire { version: CATALOGUE_VERSION, packages: names };
+            let listing = CatalogueWire { version: CATALOGUE_VERSION, packages: names, read_only: Vec::new() };
             write_json(&root.join(DIRECTORY_FILE), &listing).expect("write the list");
         }
         package
@@ -725,7 +777,7 @@ mod tests {
         fs::create_dir_all(package.join(ITEMS_DIR)).expect("create the package");
         write_json(
             &root.join("directory.json"),
-            &CatalogueWire { version: CATALOGUE_VERSION, packages: vec!["starter".to_owned()] },
+            &CatalogueWire { version: CATALOGUE_VERSION, packages: vec!["starter".to_owned()], read_only: Vec::new() },
         )
         .expect("write the connected list");
         write_json(&package.join(MANIFEST_FILE), &ManifestWire::new(1, "Starter")).expect("write the manifest");
@@ -938,7 +990,8 @@ mod tests {
     /// A directory of its own: one package named `shop` and nothing else.
     fn shop_folder(root: &Path) -> PathBuf {
         let package = package_of(root, "shop", 3, false);
-        let listing = CatalogueWire { version: CATALOGUE_VERSION, packages: vec!["shop".to_owned()] };
+        let listing =
+            CatalogueWire { version: CATALOGUE_VERSION, packages: vec!["shop".to_owned()], read_only: Vec::new() };
         write_json(&root.join(DIRECTORY_FILE), &listing).expect("write the list");
         package
     }
@@ -1249,5 +1302,54 @@ mod tests {
         let wire = crate::wire::RuleTableWire::from_table(&table);
         assert_eq!(wire.version, crate::wire::RULE_VERSION);
         assert_eq!(wire.to_table().expect("the written table reads"), table);
+    }
+
+    #[test]
+    fn a_registry_row_is_saved_validated_and_read_back_on_a_new_revision() {
+        let temp = TempDir::new("registry");
+        let package = package_folder(temp.path());
+        let before = FolderWriter::open(temp.path()).expect("the lock").revision().expect("a stamp");
+        // The holder is dropped before the writer takes the lock again.
+        let mut writer = FolderWriter::open(temp.path()).expect("the lock");
+        let mut registry: RegistryWire = read_json(&package.join(REGISTRY_FILE)).expect("the registry");
+        registry.folders.push(crate::wire::FolderWire {
+            code: 3,
+            slug: "sheets".to_owned(),
+            label: "Sheets".to_owned(),
+            parent: None,
+        });
+        let written = writer.save_registry("starter", &registry).expect("the registry writes");
+        assert!(written.ends_with("registry.json"));
+        let after = writer.revision().expect("a stamp");
+        assert_ne!(before, after, "one write moves the revision");
+        let snapshot = writer.snapshot().expect("read back");
+        assert_eq!(snapshot.folders().by_slug("sheets").map(|folder| folder.code().get()), Some(3));
+
+        // A registry the reader would refuse writes nothing.
+        let mut broken = registry.clone();
+        broken.kinds[0].sets.push("no-such-set".to_owned());
+        let refusal = writer.save_registry("starter", &broken).expect_err("a missing set is refused");
+        assert!(refusal.to_string().contains("no-such-set"), "{refusal}");
+        assert_eq!(writer.revision().expect("a stamp"), after, "the refused write left the folder alone");
+    }
+
+    #[test]
+    fn a_read_only_package_refuses_a_write_and_leaves_the_folder_alone() {
+        let temp = TempDir::new("read-only");
+        let package = package_folder(temp.path());
+        let listing = CatalogueWire {
+            version: CATALOGUE_VERSION,
+            packages: vec!["starter".to_owned()],
+            read_only: vec!["starter".to_owned()],
+        };
+        write_json(&temp.path().join(DIRECTORY_FILE), &listing).expect("the listing");
+        let mut writer = FolderWriter::open(temp.path()).expect("the lock");
+        let before = writer.revision().expect("a stamp");
+        let item = an_item(1, "Oak shelf", 18_000);
+        let refusal = writer.save_item("starter", &item).expect_err("a read-only package refuses");
+        assert!(matches!(refusal, WriteError::ReadOnly { ref package } if package == "starter"), "{refusal}");
+        let registry: RegistryWire = read_json(&package.join(REGISTRY_FILE)).expect("the registry");
+        assert!(writer.save_registry("starter", &registry).is_err(), "the registry write is refused too");
+        assert_eq!(writer.revision().expect("a stamp"), before, "nothing was written");
     }
 }

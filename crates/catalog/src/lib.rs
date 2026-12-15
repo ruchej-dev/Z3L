@@ -89,7 +89,7 @@ pub use view::{
     ToolClass, ToolView, WIDTH_SLUG,
 };
 pub use wire::{
-    CATALOGUE_VERSION, FamilyWire, ItemWire, KindWire, MANIFEST_VERSION, ManifestWire, PropertyTypeWire, PropertyWire,
-    REGISTRY_VERSION, RegistryWire, RequiresWire,
+    CATALOGUE_VERSION, FamilyWire, FolderWire, ItemWire, KindWire, MANIFEST_VERSION, ManifestWire, PropertyTypeWire,
+    PropertyWire, REGISTRY_VERSION, RegistryWire, RequiresWire, SetEntryWire, SetWire, UnitWire,
 };
 pub use write::{FolderWriter, WriteError};

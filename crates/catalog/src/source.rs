@@ -213,6 +213,16 @@ pub(crate) struct CatalogueWire {
     pub(crate) version: u32,
     #[serde(default)]
     pub(crate) packages: Vec<String>,
+    /// The packages the directory marks read-only: the window refuses a write into one (ADR 0255).
+    #[serde(default)]
+    pub(crate) read_only: Vec<String>,
+}
+
+impl CatalogueWire {
+    /// Whether `package` is marked read-only in this directory's list.
+    pub(crate) fn is_read_only(&self, package: &str) -> bool {
+        self.read_only.iter().any(|name| name == package)
+    }
 }
 
 /// A directory read from a folder.
@@ -258,6 +268,18 @@ impl FolderSource {
     pub fn packages(&self) -> Result<Vec<String>, LoadError> {
         connected(&self.root)
     }
+
+    /// The packages the directory's own list marks read-only.
+    pub fn read_only_packages(&self) -> Result<Vec<String>, LoadError> {
+        Ok(read_listing(&self.root)?.read_only)
+    }
+
+    /// The registry rows one connected package declares, as the file holds them.
+    pub fn registry(&self, package: &str) -> Result<RegistryWire, LoadError> {
+        let path = self.root.join(PACKAGES_DIR).join(package).join(REGISTRY_FILE);
+        read_json(&path, package)
+    }
+
     /// The connected packages, and the schema of the file that lists them.
     pub(crate) fn listing(&self) -> Result<CatalogueWire, LoadError> {
         read_listing(&self.root)
@@ -331,6 +353,25 @@ impl CatalogueSource for FolderSource {
 /// is about to write, so a connect, a disconnect and an import meet the loader's own refusals before
 /// a file is touched (`§12`).
 pub(crate) fn load(root: &Path, packages: &[String]) -> Result<Catalogue, LoadError> {
+    load_inner(root, packages, None)
+}
+
+/// Reads a chosen set of a directory's packages with one package's registry replaced by a candidate
+/// the writer is about to commit, so the loader's own rules decide whether it may be written.
+pub(crate) fn load_with_registry(
+    root: &Path,
+    packages: &[String],
+    package: &str,
+    candidate: &RegistryWire,
+) -> Result<Catalogue, LoadError> {
+    load_inner(root, packages, Some((package, candidate)))
+}
+
+fn load_inner(
+    root: &Path,
+    packages: &[String],
+    replacement: Option<(&str, &RegistryWire)>,
+) -> Result<Catalogue, LoadError> {
     let mut kinds = Vec::new();
     let mut properties = Vec::new();
     let mut sets = Vec::new();
@@ -375,7 +416,10 @@ pub(crate) fn load(root: &Path, packages: &[String]) -> Result<Catalogue, LoadEr
         connected.push(Connected { package: package.clone(), path: manifest_path, manifest });
 
         let registry_path = folder.join(REGISTRY_FILE);
-        let registry: RegistryWire = read_json(&registry_path, &package)?;
+        let registry: RegistryWire = match replacement {
+            Some((replaced, candidate)) if replaced == package => candidate.clone(),
+            _ => read_json(&registry_path, &package)?,
+        };
         if registry.version != REGISTRY_VERSION {
             return Err(LoadError::Version {
                 package: package.clone(),
@@ -602,7 +646,7 @@ fn connected(root: &Path) -> Result<Vec<String>, LoadError> {
 /// never connected a package has nothing to read (`§13`).
 fn read_listing(root: &Path) -> Result<CatalogueWire, LoadError> {
     let path = root.join(DIRECTORY_FILE);
-    let empty = CatalogueWire { version: CATALOGUE_VERSION, packages: Vec::new() };
+    let empty = CatalogueWire { version: CATALOGUE_VERSION, packages: Vec::new(), read_only: Vec::new() };
     let text = match fs::read_to_string(&path) {
         Ok(text) => text,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(empty),
@@ -1163,6 +1207,7 @@ mod tests {
         let wire = CatalogueWire {
             version: CATALOGUE_VERSION,
             packages: names.iter().map(|name| (*name).to_owned()).collect(),
+            read_only: Vec::new(),
         };
         fs::write(root.join(DIRECTORY_FILE), serde_json::to_string(&wire).expect("serialize"))
             .expect("write the connected list");
