@@ -47,28 +47,6 @@ been reproduced. Taking it moves the line into `## Now` at its place in the work
 name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
-- `[ ]` **U140** a panel end is named in the product's words, per panel type
-  Why: The owner, 2026-12-11: the end-trim section and the naming of the ends in general are
-   wrong — on a post the bottom trim is physically the rear and the right trim is physically
-   the top — and the same words are used by the band picker and the corner rows. The owner then
-   fixed the direction of the count: a shelf is read from above counter-clockwise from the
-   rear, a post from the left clockwise, a wall frontally counter-clockwise, and the words
-   follow the product frame and not the panel's local axes.
-  Shape: The owner, 2026-12-11, asks whether the ends should keep their numbers rather than
-   carry physical names, because a panel that is not a rectangle has more than four ends and
-   only numbers can name them. The decision is numbers for every panel, one name for the four
-   ends of a rectangle as the field's hover: edge 1 rear, 2 left, 3 front, 4 right for a shelf;
-   1 rear, 2 top, 3 front, 4 bottom for a post; 1 right, 2 top, 3 left, 4 bottom for a wall.
-   The labels are the stable ids the document already uses, so a contour segment needs nothing
-   invented; the hover carries the word a maker knows. The mapping is one table in
-   model::panel_type (RectEdge to a Message) read by the trim rows, the band picker and the
-   corner rows. U139 lands first: a panel's type is document data there, and the class code is
-   only the fallback.
-  Done: A headless test draws the four trim rows and reads the numbers 1 to 4 for a shelf, a
-   post and a wall; each row's hover carries the owner's word (a post's edge 1 rear and edge 2
-   top, which is the report); a contour panel's segment rows print their ids and no name; the
-   band picker and the corner rows print the same labels; cargo xtask ci is green.
-  `files: crates/model/src/panel_type.rs,crates/model/src/panel/geometry.rs,crates/ui/src/panel_card.rs,crates/text/src/messages.rs,crates/model/src/class.rs`
 - `[ ]` **U141** the material is chosen in a browser window, not a combo box
   Why: The owner, 2026-12-11: the panel's material is a combo box and must be a button that
    opens a modal picker, because a material or a fitting is later chosen by group and by
@@ -205,6 +183,29 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/import/src/k3/plan.rs,crates/import/src/plan.rs,app/src/document.rs,docs/domain/k3-file.md`
 
 ## Done
+
+- `[x]` **U140** a panel end is named in the product's words, per panel type
+  Why: The owner, 2026-12-11: the end-trim section and the naming of the ends in general are
+   wrong — on a post the bottom trim is physically the rear and the right trim is physically
+   the top — and the same words are used by the band picker and the corner rows. The owner then
+   fixed the direction of the count: a shelf is read from above counter-clockwise from the
+   rear, a post from the left clockwise, a wall frontally counter-clockwise, and the words
+   follow the product frame and not the panel's local axes.
+  Shape: The owner, 2026-12-11, asks whether the ends should keep their numbers rather than
+   carry physical names, because a panel that is not a rectangle has more than four ends and
+   only numbers can name them. The decision is numbers for every panel, one name for the four
+   ends of a rectangle as the field's hover: edge 1 rear, 2 left, 3 front, 4 right for a shelf;
+   1 rear, 2 top, 3 front, 4 bottom for a post; 1 right, 2 top, 3 left, 4 bottom for a wall.
+   The labels are the stable ids the document already uses, so a contour segment needs nothing
+   invented; the hover carries the word a maker knows. The mapping is one table in
+   model::panel_type (RectEdge to a Message) read by the trim rows, the band picker and the
+   corner rows. U139 lands first: a panel's type is document data there, and the class code is
+   only the fallback.
+  Done: A headless test draws the four trim rows and reads the numbers 1 to 4 for a shelf, a
+   post and a wall; each row's hover carries the owner's word (a post's edge 1 rear and edge 2
+   top, which is the report); a contour panel's segment rows print their ids and no name; the
+   band picker and the corner rows print the same labels; cargo xtask ci is green.
+  `files: crates/model/src/panel_type.rs,crates/model/src/panel/geometry.rs,crates/ui/src/panel_card.rs,crates/text/src/messages.rs,crates/model/src/class.rs` — `2d0b473`
 
 - `[x]` **U139** a panel's angles are read against its type, so a post is born at zero
   Why: The owner, 2026-12-11: a post is created with Y = -90 although every panel type should
