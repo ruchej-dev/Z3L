@@ -46,6 +46,12 @@ pub(crate) struct GpuFace {
     pub(crate) b: [f32; 4],
     /// The third vertex and the padding.
     pub(crate) c: [f32; 4],
+    /// The shading normal at the first vertex, and the padding.
+    pub(crate) normal_a: [f32; 4],
+    /// The shading normal at the second vertex, and the padding.
+    pub(crate) normal_b: [f32; 4],
+    /// The shading normal at the third vertex, and the padding.
+    pub(crate) normal_c: [f32; 4],
     /// Linear RGB albedo, and the coat's weight in `w`.
     pub(crate) colour: [f32; 4],
     /// The finish: `x` roughness, `y` metallic, `z` the index of refraction, `w` transmission.
@@ -270,6 +276,9 @@ pub(crate) fn faces(bvh: &Bvh) -> Result<Vec<GpuFace>, FinalError> {
             a,
             b,
             c,
+            normal_a: [face.normals[0][0], face.normals[0][1], face.normals[0][2], 0.0],
+            normal_b: [face.normals[1][0], face.normals[1][1], face.normals[1][2], 0.0],
+            normal_c: [face.normals[2][0], face.normals[2][1], face.normals[2][2], 0.0],
             // The coat rides in the three channels a face had spare — `colour.w`, `tint.w` and
             // `uv_b.z` — so a face keeps its 144 bytes and its place in one memory sector
             // (`docs/performance.md` §2, ADR 0243).
@@ -407,7 +416,7 @@ pub(crate) fn uniform(
             crate::denoise::MIN_SAMPLES as f32,
             crate::denoise::TARGET_RELATIVE_ERROR,
             crate::denoise::LIGHT_FLOOR,
-            0.0,
+            crate::denoise::RETIRE_RELATIVE_ERROR,
         ],
         key: [
             if key_lit { lighting.key_color[0] } else { 0.0 },
@@ -616,7 +625,8 @@ mod tests {
         assert_eq!(faces[0].tint[3], coat.alpha, "its GGX width in the tint's");
         assert_eq!(faces[0].uv_b[2], coat.ior, "and its index in the third corner's");
         assert!((coat.alpha - 0.01).abs() < 1.0e-6, "90 % gloss is a hundredth of a width: {}", coat.alpha);
-        assert_eq!(std::mem::size_of::<GpuFace>(), 144, "the coat costs the face no bytes");
+        // Three vec4s carry the corner normals (U165); the coat still costs the face no byte of its own.
+        assert_eq!(std::mem::size_of::<GpuFace>(), 192, "the coat costs the face no bytes");
         // No coat at all is a zero in the two weights, so the shader reads a surface it always had.
         assert_eq!(surface.coat.weight, 1.0);
         assert_eq!(scene::Coat::NONE.alpha, 1.0);

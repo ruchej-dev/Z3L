@@ -68,6 +68,12 @@ struct Face {
     a: vec4<f32>,
     b: vec4<f32>,
     c: vec4<f32>,
+    // The shading normal at each corner, in world space: a smooth primitive interpolates them across
+    // the face so a ball is not drawn as a low-polygon solid; zero means the mesh had none and the
+    // face's own geometric normal is used (U165).
+    normal_a: vec4<f32>,
+    normal_b: vec4<f32>,
+    normal_c: vec4<f32>,
     // rgb: linear albedo; w: the coat's weight, the share of the surface its layer covers.
     colour: vec4<f32>,
     // x: roughness, y: metallic, z: the index of refraction, w: transmission.
@@ -363,6 +369,10 @@ fn intersect_face(ray: Ray, face: Face, t_max: f32) -> Hit {
         return miss;
     }
     var normal = safe_normalize(cross(edge1, edge2));
+    let shade = face.normal_a.xyz * (1.0 - u - v) + face.normal_b.xyz * u + face.normal_c.xyz * v;
+    if (dot(shade, shade) > 1.0e-12) {
+        normal = safe_normalize(shade);
+    }
     if (dot(normal, ray.direction) > 0.0) {
         normal = -normal;
     }
@@ -1432,7 +1442,7 @@ fn retires(pixel: u32) -> bool {
     let variance = variance_of_mean(pixels[pixel].sum.xyz, pixels[pixel].squares.xyz, count);
     let light = max(luminance_of(mean), camera.denoise.z);
     let width = sqrt(max(luminance_of(variance), 0.0));
-    return width / light < camera.denoise.y;
+    return width / light < camera.denoise.w;
 }
 
 // What the primary ray meets, as the filter reads it: the surface's albedo, the normal facing the ray

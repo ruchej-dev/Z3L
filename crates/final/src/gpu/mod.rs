@@ -75,9 +75,10 @@ const MIN_CHECKPOINTS: u32 = 8;
 
 /// How many rows beyond the ones a band owns the filter reads, so its widest tap has a neighbour.
 ///
-/// The à-trous kernel is five taps wide and its last level steps sixteen pixels, so a pixel at the
-/// band's edge reaches thirty-two rows past it. Those rows are not traced twice — the accumulators of
-/// the whole image are held for the run — they are read out of the neighbouring band's buffer.
+/// The à-trous kernel is five taps wide and its last level steps the doubling of `LEVELS`, so a pixel
+/// at the band's edge reaches that many rows past it. Those rows are not traced twice — the
+/// accumulators of the whole image are held for the run — they are read out of the neighbouring
+/// band's buffer.
 fn pad_rows() -> u32 {
     2 << (crate::denoise::LEVELS.saturating_sub(1))
 }
@@ -122,6 +123,10 @@ struct Band {
     rows: u32,
     /// The accumulator the integrator adds into, one [`layout::GpuPixel`] per pixel of the band.
     accumulator: wgpu::Buffer,
+    /// The band's own uniform: its rows are its own, and one submit dispatches every band at once.
+    uniform: wgpu::Buffer,
+    /// Group zero of the integrator for this band: that uniform and the frame's buffers.
+    frame: wgpu::BindGroup,
     /// Group one of the integrator: the accumulator it adds into.
     tracing: wgpu::BindGroup,
     /// Group zero of the reduce pass: that buffer read, and the block it is averaged by.
@@ -157,11 +162,7 @@ struct Uploaded {
     revision: u64,
     face_count: u32,
     node_count: u32,
-    /// The camera, the lights and the counts: one uniform, rewritten for every sample.
-    uniform: wgpu::Buffer,
-    /// Group zero: the uniform, the faces and the nodes.
-    bind_group: wgpu::BindGroup,
-    /// The bind group keeps these alive on the device; the handles are held so a reader sees the
+    /// The bind groups keep these alive on the device; the handles are held so a reader sees the
     /// frame the tracer owns instead of inferring it from a reference count.
     _faces: wgpu::Buffer,
     _nodes: wgpu::Buffer,
@@ -360,12 +361,6 @@ impl Tracer {
         let tree = Bvh::build(soup.faces);
         let faces = layout::faces(&tree)?;
         let nodes = layout::nodes(&tree)?;
-        let uniform = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("Z3L final render uniform"),
-            size: std::mem::size_of::<Uniform>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
         let face_buffer = storage_buffer(device, "Z3L final render faces", &faces);
         let node_buffer = storage_buffer(device, "Z3L final render nodes", &nodes);
         // The two tables the shader transcribes rather than retypes: the sampler's direction numbers
@@ -377,19 +372,6 @@ impl Tracer {
         let decor_texels = storage_buffer(device, "Z3L final render decor texels", &decors.texels);
         let decor_entries = storage_buffer(device, "Z3L final render decor entries", &decors.entries);
         let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
-        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("Z3L final render scene"),
-            layout: &self.scene_layout,
-            entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: uniform.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 1, resource: face_buffer.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 2, resource: node_buffer.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 3, resource: sobol_buffer.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 4, resource: energy_buffer.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 5, resource: decor_texels.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 6, resource: decor_entries.as_entire_binding() },
-            ],
-        });
         if let Some(error) = pollster::block_on(scope.pop()) {
             return Err(FinalError::Device { reason: format!("the frame does not fit the device: {error}") });
         }
@@ -403,8 +385,6 @@ impl Tracer {
             revision,
             face_count,
             node_count,
-            uniform,
-            bind_group,
             _faces: face_buffer,
             _nodes: node_buffer,
             _sobol: sobol_buffer,
@@ -420,11 +400,11 @@ impl Tracer {
     ///
     /// The accumulators of every band live for the whole run, so a sample refines the picture a
     /// person is already looking at instead of finishing a strip nobody can see. Each sample is
-    /// dispatched band by band with a submit and a fence between, so a cancel and the progress bar
-    /// have somewhere to happen; a checkpoint averages the accumulators down to a display-sized
-    /// picture on the device and publishes it into `snapshots`, and the image itself is filtered once
-    /// at the end — five à-trous levels over the guide of each band — so what comes back is the
-    /// picture and, beside it, the raw sums a reference can be measured from.
+    /// dispatched for every band in one compute pass with one submit and one fence per sample, and a
+    /// cancel is honoured at the sample boundary; a checkpoint averages the accumulators down to a
+    /// display-sized picture on the device and publishes it into `snapshots`, and the image itself is
+    /// filtered once at the end — `denoise::LEVELS` à-trous passes over the guide of each band — so
+    /// what comes back is the picture and, beside it, the raw sums a reference can be measured from.
     pub fn render(
         &self,
         device: &wgpu::Device,
@@ -442,7 +422,7 @@ impl Tracer {
         let Ok(capacity) = usize::try_from(request.pixels()) else {
             return Err(FinalError::ImageSize { width: request.width(), height: request.height() });
         };
-        let accumulators = self.accumulate(device, request)?;
+        let accumulators = self.accumulate(device, uploaded, request)?;
         self.trace(device, queue, uploaded, &accumulators, camera, lighting, request, watch)?;
         let mut sums = vec![[0.0f32; 4]; capacity];
         let mut denoised = vec![[0.0f32; 3]; capacity];
@@ -486,7 +466,12 @@ impl Tracer {
     /// never across two, and the reduce pass can run band by band into the same picture buffer. The
     /// accumulators are never re-created during a run: a second allocation would throw away the
     /// samples a checkpoint is made of.
-    fn accumulate(&self, device: &wgpu::Device, request: Request) -> Result<Accumulators, FinalError> {
+    fn accumulate(
+        &self,
+        device: &wgpu::Device,
+        uploaded: &Uploaded,
+        request: Request,
+    ) -> Result<Accumulators, FinalError> {
         let snapshot = SnapshotShape::of(request.width(), request.height());
         let width = request.width().max(1);
         // A band owns whole snapshot blocks, so the reduce pass can average it into the picture
@@ -505,6 +490,25 @@ impl Tracer {
                 label: Some("Z3L final render accumulator"),
                 layout: &self.image_layout,
                 entries: &[wgpu::BindGroupEntry { binding: 0, resource: accumulator.as_entire_binding() }],
+            });
+            let band_uniform = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("Z3L final render band uniform"),
+                size: std::mem::size_of::<Uniform>() as u64,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            let frame = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("Z3L final render band scene"),
+                layout: &self.scene_layout,
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 0, resource: band_uniform.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 1, resource: uploaded._faces.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 2, resource: uploaded._nodes.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 3, resource: uploaded._sobol.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 4, resource: uploaded._energy.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 5, resource: uploaded._decor_texels.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 6, resource: uploaded._decor_entries.as_entire_binding() },
+                ],
             });
             let uniform = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("Z3L final render reduce uniform"),
@@ -525,7 +529,7 @@ impl Tracer {
             if let Some(error) = pollster::block_on(scope.pop()) {
                 return Err(FinalError::Device { reason: format!("the accumulator does not fit the device: {error}") });
             }
-            bands.push(Band { first_row, rows, accumulator, tracing, reading });
+            bands.push(Band { first_row, rows, accumulator, uniform: band_uniform, frame, tracing, reading });
             first_row = first_row.saturating_add(rows.max(1));
         }
         let picture = device.create_buffer(&wgpu::BufferDescriptor {
@@ -561,30 +565,35 @@ impl Tracer {
         let counts = (uploaded.face_count, uploaded.node_count);
         let mut checkpoints = Checkpoints::new(request.samples());
         for sample in 0..request.samples() {
+            if watch.progress.cancelled() {
+                return Err(watch.progress.refusal());
+            }
+            // Every band owns its uniform, so one dispatch pass covers the whole image and one submit
+            // and one fence carry a sample: the driver no longer drains the pipe between bands, which
+            // on an A4 plate was nine sync waits per sample (U165).
             for band in &accumulators.bands {
-                if watch.progress.cancelled() {
-                    return Err(watch.progress.refusal());
-                }
                 let uniform = layout::uniform(camera, lighting, request, counts, (band.first_row, band.rows), sample)?;
-                queue.write_buffer(&uploaded.uniform, 0, bytemuck::bytes_of(&uniform));
-                let mut encoder = device
-                    .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("Z3L final render sample") });
-                {
-                    let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                        label: Some("Z3L final render sample"),
-                        timestamp_writes: None,
-                    });
-                    pass.set_pipeline(&self.pipeline);
-                    pass.set_bind_group(0, &uploaded.bind_group, &[]);
+                queue.write_buffer(&band.uniform, 0, bytemuck::bytes_of(&uniform));
+            }
+            let mut encoder = device
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("Z3L final render sample") });
+            {
+                let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                    label: Some("Z3L final render sample"),
+                    timestamp_writes: None,
+                });
+                pass.set_pipeline(&self.pipeline);
+                let workgroups = |extent: u32| extent.div_ceil(8).max(1);
+                for band in &accumulators.bands {
+                    pass.set_bind_group(0, &band.frame, &[]);
                     pass.set_bind_group(1, &band.tracing, &[]);
-                    let workgroups = |extent: u32| extent.div_ceil(8).max(1);
                     pass.dispatch_workgroups(workgroups(request.width()), workgroups(band.rows), 1);
                 }
-                queue.submit([encoder.finish()]);
-                device.poll(wgpu::PollType::wait_indefinitely()).map_err(|error| FinalError::Device {
-                    reason: format!("the device did not finish a sample: {error}"),
-                })?;
             }
+            queue.submit([encoder.finish()]);
+            device.poll(wgpu::PollType::wait_indefinitely()).map_err(|error| FinalError::Device {
+                reason: format!("the device did not finish a sample: {error}"),
+            })?;
             watch.progress.advance();
             if checkpoints.due(watch.progress.done(), watch.progress.total()) {
                 self.publish(device, queue, accumulators, watch.progress.done(), watch.snapshots)?;
@@ -821,7 +830,7 @@ fn strip_buffer(device: &wgpu::Device, pixels: u64) -> wgpu::Buffer {
     })
 }
 
-/// The picture one band's pixels make: their means, their variance, and five à-trous levels.
+/// The picture one band's pixels make: their means, their variance, and the filter's à-trous levels.
 ///
 /// The averaging and the filter are the host's (`crate::denoise`), which is where the tests measure
 /// them; this function is the one place a band's rows become that frame.

@@ -139,9 +139,90 @@ pub fn primitive_mesh_with(
     data
 }
 
-/// Evaluates a parametric primitive into flat-shaded render triangles.
+/// Evaluates a parametric primitive into render triangles with smooth normals where the surface is
+/// smooth, and sharp normals across a crease.
+///
+/// A primitive is a curved body — a ball, a vase — and flat-shading every facet made its silhouette
+/// and its reflections read as a low-resolution polygon. The normals are averaged at a welded vertex
+/// across the faces that belong to the same surface (within a crease angle), so a sphere is smooth
+/// and a cone's rim stays sharp (U165).
 pub fn primitive_mesh(primitive: &Primitive) -> Result<MeshData, MeshError> {
-    object_mesh(&evaluate_primitive(primitive)?)
+    smooth_mesh(&evaluate_primitive(primitive)?)
+}
+
+/// Triangulates a closed primitive mesh with per-corner smooth normals, split at creases sharper
+/// than sixty degrees.
+fn smooth_mesh(mesh: &Mesh) -> Result<MeshData, MeshError> {
+    const CREASE_COS: f64 = 0.5;
+    let positions: Vec<DVec3> = mesh
+        .positions()
+        .iter()
+        .map(|point| DVec3::new(point[0].millimetres_f64(), point[1].millimetres_f64(), point[2].millimetres_f64()))
+        .collect();
+    // Weld by position at the document's micrometre, so two copies of one corner average together.
+    let mut welded = HashMap::<[i64; 3], usize>::new();
+    let mut owner: Vec<usize> = Vec::with_capacity(mesh.positions().len());
+    for point in mesh.positions() {
+        let key = [point[0].micrometres(), point[1].micrometres(), point[2].micrometres()];
+        let next = welded.len();
+        let id = *welded.entry(key).or_insert(next);
+        owner.push(id);
+    }
+    let mut triangles: Vec<[u32; 3]> = Vec::new();
+    let mut face_normals: Vec<DVec3> = Vec::new();
+    let mut corner_points: Vec<[DVec3; 3]> = Vec::new();
+    for face in mesh.faces() {
+        let Some(first) = face.first().copied() else { continue };
+        for corner in 1..face.len().saturating_sub(1) {
+            let (second, third) = (face[corner], face[corner + 1]);
+            let (Some(a), Some(b), Some(c)) = (
+                positions.get(first as usize).copied(),
+                positions.get(second as usize).copied(),
+                positions.get(third as usize).copied(),
+            ) else {
+                continue;
+            };
+            let Some(normal) = (b - a).cross(c - a).try_normalize() else { continue };
+            triangles.push([first, second, third]);
+            face_normals.push(normal);
+            corner_points.push([a, b, c]);
+        }
+    }
+    let mut incident: Vec<Vec<usize>> = vec![Vec::new(); welded.len()];
+    for (index, triangle) in triangles.iter().enumerate() {
+        for vertex in triangle {
+            if let Some(list) = owner.get(*vertex as usize).and_then(|weld| incident.get_mut(*weld)) {
+                list.push(index);
+            }
+        }
+    }
+    let mut out_positions = Vec::with_capacity(triangles.len() * 3);
+    let mut out_normals = Vec::with_capacity(triangles.len() * 3);
+    let mut out_indices = Vec::with_capacity(triangles.len() * 3);
+    for (index, triangle) in triangles.iter().enumerate() {
+        let face_normal = face_normals.get(index).copied().unwrap_or(DVec3::Z);
+        let points = corner_points.get(index).copied().unwrap_or([DVec3::ZERO; 3]);
+        for (corner, vertex) in triangle.iter().enumerate() {
+            let mut sum = DVec3::ZERO;
+            let weld = owner.get(*vertex as usize).copied();
+            if let Some(list) = weld.and_then(|weld| incident.get(weld)) {
+                for other in list {
+                    let Some(normal) = face_normals.get(*other).copied() else { continue };
+                    if normal.dot(face_normal) >= CREASE_COS {
+                        sum += normal;
+                    }
+                }
+            }
+            let normal = sum.try_normalize().unwrap_or(face_normal);
+            let point = points.get(corner).copied().unwrap_or(DVec3::ZERO);
+            out_positions.push([point.x as f32, point.y as f32, point.z as f32]);
+            out_normals.push([normal.x as f32, normal.y as f32, normal.z as f32]);
+            out_indices.push(out_positions.len().saturating_sub(1) as u32);
+        }
+    }
+    let data = MeshData { positions: out_positions, normals: out_normals, indices: out_indices };
+    validate_mesh(&data)?;
+    Ok(data)
 }
 
 /// Triangulates a document mesh into flat-shaded renderable triangles.

@@ -48,12 +48,18 @@ pub struct Face {
     pub uv: [[f32; 2]; 3],
     /// Which picture of [`Soup::decors`] the face is faced with, or `None` for its plain colour.
     pub decor: Option<u32>,
+    /// The shading normal at each of the three corners, in world space, straight from the mesh.
+    ///
+    /// A smooth primitive carries one normal per vertex and across a curved surface that is what
+    /// makes its shading smooth; a flat mesh carries the face's own. Zero means "the mesh had no
+    /// normal" and the tracer falls back to the geometric one (U165).
+    pub normals: [[f32; 3]; 3],
 }
 
 impl Face {
     /// A matte face of one colour, which is what a frame that names no finish describes.
     pub fn matte(triangle: Triangle, colour: [f32; 3]) -> Self {
-        Self { triangle, colour, surface: Surface::MATTE, uv: [[0.0; 2]; 3], decor: None }
+        Self { triangle, colour, surface: Surface::MATTE, uv: [[0.0; 2]; 3], decor: None, normals: [[0.0; 3]; 3] }
     }
 }
 
@@ -113,6 +119,7 @@ fn flatten(frame: &SceneFrame, max: usize) -> Result<Soup, FinalError> {
         for corner in (0..mesh.indices.len()).step_by(3) {
             let mut points = [DVec3::ZERO; 3];
             let mut uv = [[0.0f32; 2]; 3];
+            let mut normals = [[0.0f32; 3]; 3];
             for (offset, point) in points.iter_mut().enumerate() {
                 let Some(index) = mesh.indices.get(corner.saturating_add(offset)).copied() else {
                     return Err(FinalError::MalformedMesh { index: corner.saturating_add(offset) });
@@ -126,6 +133,18 @@ fn flatten(frame: &SceneFrame, max: usize) -> Result<Soup, FinalError> {
                 // The one place a mesh's `f32` millimetres become the tracer's `f64` ones.
                 let local = DVec3::new(f64::from(position[0]), f64::from(position[1]), f64::from(position[2]));
                 *point = transform.transform_point3(local);
+                // A placement is rigid, so the normal turns by its rotation and needs no inverse
+                // transpose; a mesh with no normals leaves zero and the shader uses the face's own.
+                if let Some(slot) = normals.get_mut(offset)
+                    && let Some(normal) = mesh.normals.get(index)
+                {
+                    let turned = transform.transform_vector3(DVec3::new(
+                        f64::from(normal[0]),
+                        f64::from(normal[1]),
+                        f64::from(normal[2]),
+                    ));
+                    *slot = [turned.x as f32, turned.y as f32, turned.z as f32];
+                }
                 // The coordinate is the panel's own: the same two numbers the viewport bakes into
                 // the vertex, projected by the same function (`scene::Decor::uv`) and from the same
                 // pair of picture and placement — the record's numbers, or the node's own (Y15).
@@ -139,6 +158,7 @@ fn flatten(frame: &SceneFrame, max: usize) -> Result<Soup, FinalError> {
                 surface: drawable.surface,
                 uv,
                 decor,
+                normals,
             });
         }
     }

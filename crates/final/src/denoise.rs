@@ -12,8 +12,10 @@
 //! here reasons with. Its **guide** is what the primary ray met — the surface's albedo, the shading
 //! normal that faced it and how far away it was — and it is where an edge lives: two neighbouring
 //! pixels belong to one surface only when all three agree. The **edge-avoiding à-trous wavelet**
-//! (Dammertz et al. 2010) then widens its kernel level by level, so five passes see a 32-pixel
-//! neighbourhood while every tap is still stopped by the guide.
+//! (Dammertz et al. 2010) then widens its kernel level by level, so the levels reach a few pixels
+//! while every tap is still stopped by the guide. Two levels are enough at the sample counts a
+//! draft and a plate take, and a third smeared a glass sphere's smooth reflection into visible
+//! blocks (U165).
 //!
 //! The blend is ours: `α = r² / (r² + t²)`, where `r` is the pixel's own relative error and `t` is the
 //! error a catalogue image tolerates. A converged pixel keeps its raw value, so the filter leaves no
@@ -40,10 +42,10 @@ use crate::FinalError;
 ///
 /// The noise of a path tracer is white — one pixel's error says nothing about its neighbour's — so the
 /// first level takes most of it: the five-by-five kernel's own spread is a quarter of one tap's, and
-/// three levels reach eight pixels with a factor of a hundred off the noise. More levels smooth further
-/// and buy a *bias* instead: a board lit by a lamp is convex, and a wider kernel flattens the falloff
-/// under it. Three is where the measurements of the note put the trade, and the entry allows three.
-pub const LEVELS: u32 = 3;
+/// two levels reach four pixels. More levels smooth further and buy a *bias* instead: a board lit by a
+/// lamp is convex, and a wider kernel flattens the falloff under it, while a curved reflection turned
+/// into the blocky patches a third level left on the studio still life's glass ball (U165).
+pub const LEVELS: u32 = 2;
 
 /// The fewest samples a pixel takes before it may retire early.
 ///
@@ -59,6 +61,15 @@ pub const MIN_SAMPLES: u32 = 32;
 /// — the quantisation of the file hides it. Below this the filter stops replacing a pixel and the
 /// tracer stops tracing it: one threshold, one meaning, two savings.
 pub const TARGET_RELATIVE_ERROR: f32 = 0.002;
+
+/// The relative error at which a pixel stops being traced, before the filter blend's own target.
+///
+/// The blend target is a twentieth of a code value, which almost no pixel reaches at the sample
+/// counts a person waits for, so using it as the retirement gate meant no pixel ever retired and
+/// every run paid for the whole image on every sample. Retirement asks for one percent: a surface
+/// that has converged that far has nothing left a screen shows, and it stops costing samples that
+/// the glossy spheres and the glass need (`plan/notes/U165.md`).
+pub const RETIRE_RELATIVE_ERROR: f32 = 0.01;
 
 /// The luminance a pixel's noise is measured against, Rec. 709's weights.
 pub const LUMINANCE: [f32; 3] = [0.2126, 0.7152, 0.0722];
@@ -105,6 +116,13 @@ pub const FAR_AWAY: f32 = 1.0e7;
 
 /// The fewest pixels worth sharing a level between threads, so a unit test is not a thread each.
 const PARALLEL_PIXELS: usize = 1 << 17;
+
+/// How many times the three-by-three median luminance a pixel may be before it is taken for a
+/// firefly and scaled back to it.
+const FIREFLY_RATIO: f32 = 4.0;
+
+/// The dimmest light a firefly is judged against, so noise in a black corner is not medalled.
+const FIREFLY_FLOOR: f32 = 0.02;
 
 /// B3-spline weights of one tap, the kernel of the à-trous pass; they sum to one.
 const KERNEL: [f32; 5] = [1.0 / 16.0, 1.0 / 4.0, 3.0 / 8.0, 1.0 / 4.0, 1.0 / 16.0];
@@ -207,10 +225,46 @@ impl Frame {
 
     /// The radiance of every pixel after the filter, row-major and unblended.
     ///
-    /// These are what five à-trous levels produce on their own; [`Frame::denoise`] is the value a
+    /// These are what the à-trous levels produce on their own; [`Frame::denoise`] is the value a
     /// picture is made of.
     pub fn filtered(&self) -> Vec<[f32; 3]> {
         let mut source: Vec<[f32; 3]> = self.pixels.iter().map(|pixel| finite(pixel.mean)).collect();
+        // A caustic through glass can land a whole sample on a bright face once in a thousand draws:
+        // a bright speck survives every average and the filter spreads it into a stain. A three-by-
+        // three median of luminance suppresses a speck while a straight edge keeps its own side's
+        // median, and the pixel is scaled to that median rather than replaced channel by channel so
+        // its hue stays its own (U165).
+        let width = self.width as usize;
+        if width > 2 && self.height > 2 {
+            let mut medians = vec![0.0f32; source.len()];
+            for y in 0..self.height as usize {
+                for x in 0..width {
+                    let mut window = [0.0f32; 9];
+                    let mut count = 0usize;
+                    for dy in -1i32..=1 {
+                        for dx in -1i32..=1 {
+                            let nx = (x as i32 + dx).clamp(0, width as i32 - 1) as usize;
+                            let ny = (y as i32 + dy).clamp(0, self.height as i32 - 1) as usize;
+                            if let Some(value) = source.get(ny * width + nx) {
+                                window[count] = luminance(*value);
+                                count += 1;
+                            }
+                        }
+                    }
+                    let slice = &mut window[..count];
+                    slice.sort_by(|a, b| a.total_cmp(b));
+                    medians[y * width + x] = slice[count / 2];
+                }
+            }
+            for (index, pixel) in source.iter_mut().enumerate() {
+                let Some(median) = medians.get(index).copied() else { continue };
+                let brightness = luminance(*pixel);
+                if brightness > median.max(FIREFLY_FLOOR) * FIREFLY_RATIO && brightness > 0.0 {
+                    let scale = median / brightness;
+                    *pixel = [pixel[0] * scale, pixel[1] * scale, pixel[2] * scale];
+                }
+            }
+        }
         let mut target = vec![[0.0f32; 3]; source.len()];
         // The normals are made unit once instead of once per tap, which is a square root per pixel
         // and level rather than twenty-five.
@@ -423,16 +477,15 @@ pub fn relative_error(mean: [f32; 3], variance: [f32; 3]) -> f32 {
     spread.max(0.0).sqrt() / light
 }
 
-/// Whether a pixel has converged enough to stop tracing: enough samples and an error under the target.
-///
-/// `count` is the number of samples the pixel has taken, which the device accumulates. This is the
-/// function the shader's retirement test transcribes.
+/// Whether a pixel has converged enough to stop tracing: enough samples and an error under
+/// [`RETIRE_RELATIVE_ERROR`]. `count` is the number of samples the pixel has taken, which the device
+/// accumulates. This is the function the shader's retirement test transcribes.
 pub fn retires(count: f32, mean: [f32; 3], variance: [f32; 3]) -> bool {
     // A number that is not a number is never a reason to stop looking at a pixel.
     if !count.is_finite() || mean.iter().chain(variance.iter()).any(|value| !value.is_finite()) {
         return false;
     }
-    count >= MIN_SAMPLES as f32 && relative_error(mean, variance) < TARGET_RELATIVE_ERROR
+    count >= MIN_SAMPLES as f32 && relative_error(mean, variance) < RETIRE_RELATIVE_ERROR
 }
 
 /// How much of the filtered pixel replaces the raw one: `α = r² / (r² + t²)`.
@@ -580,9 +633,9 @@ mod tests {
         let converged = [0.5f32; 3];
         // A relative error of exactly the target on a light of one half: the width is the target times
         // the light.
-        let width = TARGET_RELATIVE_ERROR * luminance(converged);
+        let width = RETIRE_RELATIVE_ERROR * luminance(converged);
         let variance = [width * width; 3];
-        assert!((relative_error(converged, variance) - TARGET_RELATIVE_ERROR).abs() < 1.0e-6);
+        assert!((relative_error(converged, variance) - RETIRE_RELATIVE_ERROR).abs() < 1.0e-6);
         assert!(!retires(31.0, converged, variance), "a pixel cannot judge its own error below thirty-two samples");
         assert!(!retires(32.0, converged, variance), "the target itself is not yet under the target");
         let better = [width * 0.5 * width * 0.5; 3];
