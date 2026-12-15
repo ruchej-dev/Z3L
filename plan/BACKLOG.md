@@ -123,24 +123,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    whose runner record is missing is refused with both names; a new prototype is authored from
    the window and used without a code change; `cargo xtask ci` is green.
   `files: docs/domain/prototypes.md,docs/domain/classes.md,crates/model/src/class.rs,crates/catalog/src`
-- `[ ]` **K17** K17 a K3 product document imports the boards it carries and names the rest
-  Why: The owner's report, 2026-12-10: 110.k3 (7.4.2295, 1 436 886 B) does not import.
-   Measured: section 6 holds 34 block-shaped records at 41 436, 45 117 and 173 449 inside and
-   after the attribute chunks, and a tree at 1 290 311 with one root and 143 leaves whose ids
-   run 0..142 — so the file is one product whose prototypes are the catalogue's records, 34 of
-   which carry a mesh and the rest state none. This build reads neither: its pool locator
-   refuses a geometry chain that no page header or parameter record announces, and a leaf whose
-   prototype has no block is a refusal rather than a counted part.
-  Shape: Read the prototype table these files carry (the ProtoInfo records, one per prototype,
-   143 of them), take the chain of blocks wherever it starts — a page header is a convenience
-   and not a promise — and map the blocks to the records they belong to. A leaf of a record
-   with no mesh is counted and reported like the machining, not refused; a leaf of a record
-   with one is a body. The numbers are written into docs/domain/k3-file.md §Versions.
-  Done: 110.k3 imports its boards as panels and the parts whose records carry a mesh as bodies,
-   with the rest counted in Skipped and named in the log; 1517.k3, the other product document,
-   is refused with a sentence that says it carries no geometry; the 7.6 fixtures, 1-74.k3 and
-   72.k3 read as they do today; cargo xtask ci is green.
-  `files: crates/import/src/k3,docs/domain/k3-file.md`
 - `[ ]` **K21** a band keeps the thickness the file states, and a missing record is made rather than guessed
   Why: The owner's report, 2026-12-10: the project states an edge band of 0.45 or 0.5 mm and
    the import put 2 mm on it, in a base that certainly holds a 0.5 band. Measured: the file
@@ -372,6 +354,25 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/import/src/k3/plan.rs,crates/import/src/plan.rs,app/src/document.rs,docs/domain/k3-file.md`
 
 ## Done
+
+- `[x]` **K17** K17 a K3 product document imports the boards it carries and names the rest
+  Why: The owner's report, 2026-12-10: 110.k3 (7.4.2295, 1 436 886 B) does not import.
+   Measured: section 6 holds 34 block-shaped records at 41 436, 45 117 and 173 449 inside and
+   after the attribute chunks, and a tree at 1 290 311 with one root and 143 leaves whose ids
+   run 0..142 — so the file is one product whose prototypes are the catalogue's records, 34 of
+   which carry a mesh and the rest state none. This build reads neither: its pool locator
+   refuses a geometry chain that no page header or parameter record announces, and a leaf whose
+   prototype has no block is a refusal rather than a counted part.
+  Shape: Read the prototype table these files carry (the ProtoInfo records, one per prototype,
+   143 of them), take the chain of blocks wherever it starts — a page header is a convenience
+   and not a promise — and map the blocks to the records they belong to. A leaf of a record
+   with no mesh is counted and reported like the machining, not refused; a leaf of a record
+   with one is a body. The numbers are written into docs/domain/k3-file.md §Versions.
+  Done: 110.k3 imports its boards as panels and the parts whose records carry a mesh as bodies,
+   with the rest counted in Skipped and named in the log; 1517.k3, the other product document,
+   is refused with a sentence that says it carries no geometry; the 7.6 fixtures, 1-74.k3 and
+   72.k3 read as they do today; cargo xtask ci is green.
+  `files: crates/import/src/k3,docs/domain/k3-file.md` — `89ca4a2`
 
 - `[x]` **K29** a node is named the way the file named it, from the tables the file carries
   Why: The owner's report, 2026-12-13, on 81_1.k3: «Почему в сцене есть Part ... без названий
