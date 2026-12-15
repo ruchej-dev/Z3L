@@ -48,6 +48,8 @@ const MANIFEST_FILE: &str = "manifest.json";
 const REGISTRY_FILE: &str = "registry.json";
 /// The folder one package's records live in.
 const ITEMS_DIR: &str = "items";
+/// The package's own index file, written last (O30).
+const INDEX_FILE: &str = "index.json";
 /// The folder one package's rule tables live in (`docs/domain/nomenclature.md` §12, §14).
 const RULES_DIR: &str = "rules";
 
@@ -274,11 +276,12 @@ impl FolderWriter {
             }
         }
 
-        // The revision moves last, once for the whole batch: the manifest is one of the files the
-        // reader's stamp watches, so a window sees one change after every record is in place.
+        // The manifest moves once for the whole batch; the package's own index is written last, so a
+        // poll reads one file's stamp instead of a million record files (O30).
         manifest.version = MANIFEST_VERSION;
         manifest.package_version = manifest.package_version.saturating_add(1);
         write_json(&manifest_path, &manifest)?;
+        write_index(&folder, manifest.package_version)?;
         Ok(paths)
     }
 
@@ -526,6 +529,28 @@ impl Drop for FolderWriter {
         // from the failed write says which file it is.
         let _ = fs::remove_file(&self.lock);
     }
+}
+
+/// Rewrites a package's index as the projection of its record files, in file-name order.
+fn write_index(folder: &Path, stamp: u32) -> Result<(), WriteError> {
+    let items_dir = folder.join(ITEMS_DIR);
+    let mut rows = Vec::new();
+    for path in json_files(&items_dir)? {
+        let file = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+        let wire: ItemWire = read_json(&path)?;
+        rows.push(crate::wire::IndexRowWire {
+            id: wire.id,
+            kind: wire.kind,
+            name: wire.name,
+            slug: wire.slug,
+            folder: wire.folder,
+            unit: wire.unit,
+            archived: wire.archived,
+            file,
+        });
+    }
+    let index = crate::wire::IndexWire { version: crate::wire::INDEX_VERSION, stamp, rows };
+    write_json(&folder.join(INDEX_FILE), &index)
 }
 
 /// The file name of one record: its kind and its serial, both of which outlive a rename.
@@ -1496,5 +1521,55 @@ mod tests {
             writer.snapshot().expect("snapshot").items().all(|item| item.prop(PropertyCode::new(1).expect("a code"))
                 == Some(&PropertyValue::Length(units::Length::from_micrometres(22_000))))
         );
+    }
+
+    #[test]
+    fn the_index_is_written_last_and_a_poll_reads_it_instead_of_the_records() {
+        let temp = TempDir::new("index");
+        let package = package_folder(temp.path());
+        let mut writer = FolderWriter::open(temp.path()).expect("the lock");
+        let items: Vec<NomenclatureItem> =
+            (1..=5).map(|serial| an_item(serial, &format!("Board {serial}"), 18_000)).collect();
+        writer.save_items("starter", &items).expect("the records land");
+        let index_path = package.join(INDEX_FILE);
+        assert!(index_path.is_file(), "the writer wrote the package index");
+        let index: crate::wire::IndexWire = read_json(&index_path).expect("an index");
+        assert_eq!(index.rows.len(), 5);
+        assert_eq!(index.rows[0].file, "sheet-material-1.json");
+        assert_eq!(index.rows[0].id, ItemId::new(1, 1).expect("an id"));
+        assert_eq!(
+            index.stamp,
+            read_json::<ManifestWire>(&package.join(MANIFEST_FILE)).expect("manifest").package_version
+        );
+
+        // A package written by an older build carries no index and still opens.
+        fs::remove_file(&index_path).expect("drop the index");
+        assert_eq!(writer.snapshot().expect("the old folder loads").len(), 5);
+
+        // Put the index back with one record write, then change one record file behind the writer's
+        // back: the poll does not read the records (the revision stays), while a snapshot still
+        // reads the file.
+        writer.save_items("starter", std::slice::from_ref(&items[0])).expect("the index comes back");
+        assert!(index_path.is_file(), "the write rewrote the index");
+        let record = package.join(ITEMS_DIR).join("sheet-material-1.json");
+        let before = writer.revision().expect("a stamp");
+        let text = fs::read_to_string(&record).expect("the record");
+        fs::write(&record, text.replace("Board 1", "Renamed behind the index")).expect("edit the record");
+        assert_eq!(writer.revision().expect("a stamp"), before, "the poll reads the index, not the record files");
+        assert_eq!(
+            writer
+                .snapshot()
+                .expect("the snapshot reads records")
+                .item(ItemId::new(1, 1).expect("an id"))
+                .map(|item| item.name().to_owned()),
+            Some("Renamed behind the index".to_owned()),
+            "the index is a projection and never the replacement"
+        );
+
+        // An index that names a record file which is not there is a refusal naming both.
+        fs::remove_file(&record).expect("remove the record");
+        let refusal = writer.snapshot().expect_err("the index names a missing record");
+        let sentence = refusal.to_string();
+        assert!(sentence.contains("sheet-material-1.json") && sentence.contains("index.json"), "{sentence}");
     }
 }

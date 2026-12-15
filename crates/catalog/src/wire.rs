@@ -270,6 +270,49 @@ pub enum PropertyTypeWire {
     Color,
 }
 
+/// The schema of a package's own index file: one version per layout (`§13`, O30).
+pub const INDEX_VERSION: u32 = 1;
+
+/// One package's index: the projection of its record files the poll reads instead of them.
+///
+/// The index is never a replacement for the record files: a snapshot still reads every record, and
+/// the index only answers the package's stamp and names the files it should carry.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct IndexWire {
+    /// The schema of this file.
+    pub version: u32,
+    /// The package version the index was written for (`manifest.json`).
+    pub stamp: u32,
+    /// One row per record file, in the reader's file-name order.
+    pub rows: Vec<IndexRowWire>,
+}
+
+/// One record as the package index names it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct IndexRowWire {
+    /// The record's id.
+    pub id: ItemId,
+    /// The kind, by slug.
+    pub kind: String,
+    /// The name a person reads.
+    pub name: String,
+    /// The record's slug.
+    pub slug: String,
+    /// The folder, by slug, when filed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
+    /// The unit, by slug, when named.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unit: Option<String>,
+    /// Whether the record is archived.
+    #[serde(default)]
+    pub archived: bool,
+    /// The record's file under `items/`, which the reader must find.
+    pub file: String,
+}
+
 /// The schema of an overlay file: one version per layout, refused when it is not this build's.
 pub const OVERLAY_VERSION: u32 = 1;
 

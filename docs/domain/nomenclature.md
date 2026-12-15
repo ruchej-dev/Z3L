@@ -601,6 +601,7 @@ nomenclature/
   packages/<package>/manifest.json   the package's number, name and version
   packages/<package>/registry.json   the kinds, properties, families, sets, units and folders the package declares
   packages/<package>/items/*.json one record per file, stable order, diffable
+  packages/<package>/index.json   the projection of the record files the poll reads instead of them (O30)
   packages/<package>/parts/*.z3l  part documents
   packages/<package>/assets/      pictures, textures and macros a record names (§5.5)
   packages/<package>/overlays/*.json quotes, stock on hand and variant matrices, one source per file (§11, §11.1)
@@ -612,10 +613,12 @@ nomenclature/
   reads `"thickness": 18000`; the loader resolves a slug through the registry and refuses one no row
   declares;
 - writes are atomic per file (a temporary sibling, then a rename), and a write that changes several
-  files bumps the revision last: the record first, the package's manifest last, because the manifest is
-  one of the files the stamp watches — so a poller sees one change, after every file of the write is in
-  place. The candidate catalogue is validated with the loader's own rows before anything is written, so
-  a save either lands whole or leaves the folder exactly as it was;
+  files bumps the revision last: the records first, then the package's manifest, then the package's own
+  `index.json`, which states the package's stamp and lists its records in file-name order (`id`, `kind`,
+  `name`, `slug`, `folder`, `unit`, `archived`, `file`) — so a poll reads one file per package instead
+  of a million record files, and a package written by an older build without an index still opens. The
+  candidate catalogue is validated with the loader's own rows before anything is written, so a save
+  either lands whole or leaves the folder exactly as it was;
 - one writer at a time, guarded by the lock file; readers never lock and never write. The writer
   creates it exclusively and refuses rather than waiting, the file names the process that holds it,
   and the value that holds the lock removes it when it is dropped; a crashed writer leaves the file
@@ -625,9 +628,10 @@ nomenclature/
   over the target, so a failure in the middle leaves the old record whole;
 - an asset is read through the package chain: the workshop's own packages first, the declaring package
   second (§5.5), and a record stores only the relative path and the hash, never a resolved path;
-- the folder's `revision()` is the hash of every file a snapshot reads — its name, size and
-  modification time — so it needs no file of its own and a folder edited by hand is watched like one
-  written by the application. A file that is not there is part of it too: a folder that gained its
+- the folder's `revision()` is the hash of the files a snapshot reads — its name, size and
+  modification time — which for an indexed package are `directory.json`, its manifest, registry and
+  index (and its overlays and rules), never its record files. A package without an index is stamped
+  over its record files as before. A file that is not there is part of it too: a folder that gained its
   first package moves the stamp, and a reader that cannot tell `NotFound` from a failed stat cannot
   watch a folder at all. A store that keeps a numbered revision behind the same port is free to; the
   editor compares the value and never interprets it;

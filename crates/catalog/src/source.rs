@@ -39,6 +39,8 @@ use crate::wire::{
 const DIRECTORY_FILE: &str = "directory.json";
 /// The folder the packages live in.
 const PACKAGES_DIR: &str = "packages";
+/// The package's own index file: a projection of its record files, written last (O30).
+const INDEX_FILE: &str = "index.json";
 /// The manifest of one package.
 const MANIFEST_FILE: &str = "manifest.json";
 /// The registry rows of one package.
@@ -405,13 +407,21 @@ impl FolderSource {
             let folder = self.root.join(PACKAGES_DIR).join(&package);
             files.push(folder.join(MANIFEST_FILE));
             files.push(folder.join(REGISTRY_FILE));
-            let items = folder.join(ITEMS_DIR);
-            let names = json_names(&items).map_err(|error| LoadError::Read {
-                path: items.clone(),
-                reason: format!("package `{package}`: {error}"),
-            })?;
-            for name in names.unwrap_or_default() {
-                files.push(items.join(name));
+            let index = folder.join(INDEX_FILE);
+            let has_index = index.is_file();
+            if has_index {
+                // A package with an index states its own stamp: one file instead of a million.
+                files.push(index);
+            }
+            if !has_index {
+                let items = folder.join(ITEMS_DIR);
+                let names = json_names(&items).map_err(|error| LoadError::Read {
+                    path: items.clone(),
+                    reason: format!("package `{package}`: {error}"),
+                })?;
+                for name in names.unwrap_or_default() {
+                    files.push(items.join(name));
+                }
             }
             // An overlay is one of the files a snapshot reads, so a supplier's new count moves the
             // stamp like a record does and a window that polls the folder reloads once (§13).
@@ -577,6 +587,34 @@ fn load_inner(
                 });
             }
             items.push(Loaded { package: package.clone(), path, value: wire });
+        }
+
+        // A package with an index names every record file it carries: an index row pointing at a
+        // record file that is not there is a readable refusal naming both, never a silent gap.
+        let index_path = folder.join(INDEX_FILE);
+        if index_path.is_file() {
+            let wire: crate::wire::IndexWire = read_json(&index_path, &package)?;
+            if wire.version != crate::wire::INDEX_VERSION {
+                return Err(LoadError::Version {
+                    package: package.clone(),
+                    path: index_path.clone(),
+                    found: wire.version,
+                    expected: crate::wire::INDEX_VERSION,
+                });
+            }
+            for row in &wire.rows {
+                let record = folder.join(ITEMS_DIR).join(&row.file);
+                if !record.is_file() {
+                    return Err(LoadError::File {
+                        package: package.clone(),
+                        path: index_path.clone(),
+                        reason: format!(
+                            "the index names record file `{}`, which the package does not carry",
+                            record.display()
+                        ),
+                    });
+                }
+            }
         }
 
         // A package without an overlay folder is complete: stock is volatile and most packages never
@@ -1672,5 +1710,81 @@ mod tests {
             sentence.contains("starter") && sentence.contains("supplier") && sentence.contains("connected at 2"),
             "{sentence}"
         );
+    }
+
+    /// Measures a poll and a load over a package with an index; ignored because it builds real
+    /// files. `Z3L_RECORDS` sizes the package (default one million).
+    #[test]
+    #[ignore]
+    fn a_poll_over_a_million_records_reads_one_index_file() {
+        let count: usize = std::env::var("Z3L_RECORDS").ok().and_then(|text| text.parse().ok()).unwrap_or(1_000_000);
+        let temp = TempDir::new("million-index");
+        let package = temp.0.join(PACKAGES_DIR).join("big");
+        let items = package.join(ITEMS_DIR);
+        fs::create_dir_all(&items).expect("the items folder");
+        fs::write(temp.0.join(DIRECTORY_FILE), serde_json::json!({ "version": 1, "packages": ["big"] }).to_string())
+            .expect("the listing");
+        fs::write(
+            package.join(MANIFEST_FILE),
+            serde_json::json!({ "version": MANIFEST_VERSION, "id": 1, "name": "Big", "package_version": 1 })
+                .to_string(),
+        )
+        .expect("the manifest");
+        fs::write(
+            package.join(REGISTRY_FILE),
+            serde_json::json!({
+                "version": 2,
+                "properties": [
+                    { "code": 1, "slug": "thickness", "label": "Thickness", "type": "length", "min_um": 1000, "max_um": 1000000 }
+                ],
+                "kinds": [{
+                    "code": 1, "slug": "sheet-material", "label": "Sheet material",
+                    "accepts": [1], "required": [1], "traits": ["sheet"]
+                }]
+            })
+            .to_string(),
+        )
+        .expect("the registry");
+        let mut rows = Vec::with_capacity(count);
+        for serial in 1..=count as u32 {
+            let file = format!("sheet-material-{serial}.json");
+            let id = ItemId::new(1, serial).expect("an id");
+            let text = serde_json::json!({
+                "id": format!("1-{serial}"), "kind": "sheet-material",
+                "name": format!("Board {serial:06}"), "slug": format!("board-{serial:06}"),
+                "props": { "thickness": { "type": "length", "value": 18000 } }
+            })
+            .to_string();
+            fs::write(items.join(&file), text).expect("a record file");
+            rows.push(crate::wire::IndexRowWire {
+                id,
+                kind: "sheet-material".to_owned(),
+                name: format!("Board {serial:06}"),
+                slug: format!("board-{serial:06}"),
+                folder: None,
+                unit: None,
+                archived: false,
+                file,
+            });
+        }
+        let index = crate::wire::IndexWire { version: crate::wire::INDEX_VERSION, stamp: 1, rows };
+        fs::write(package.join(INDEX_FILE), serde_json::to_string(&index).expect("index json")).expect("the index");
+        let source = FolderSource::at(&temp.0);
+        let poll = std::time::Instant::now();
+        for _ in 0..5 {
+            let _ = source.revision().expect("a revision");
+        }
+        let poll = poll.elapsed() / 5;
+        let load = std::time::Instant::now();
+        let directory = source.snapshot().expect("the package loads");
+        let load = load.elapsed();
+        assert_eq!(directory.len(), count);
+        eprintln!("records={count} poll_with_index={poll:?} load={load:?}");
+        // Without the index the poll reads every record file; time it for the comparison.
+        fs::remove_file(package.join(INDEX_FILE)).expect("drop the index");
+        let old = std::time::Instant::now();
+        let _ = source.revision().expect("a revision");
+        let old = old.elapsed();
+        eprintln!("records={count} poll_without_index={old:?}");
     }
 }
