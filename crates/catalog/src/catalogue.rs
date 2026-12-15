@@ -16,7 +16,7 @@ use crate::family::FamilyRegistry;
 use crate::folder::{FolderCode, FolderRegistry};
 use crate::item::NomenclatureItem;
 use crate::kind::{KindCode, KindRegistry};
-use crate::overlay::{OnHand, StockOverlay};
+use crate::overlay::{OnHand, Overlay, Quote};
 use crate::property::{PropertyRegistry, PropertyType, PropertyValue};
 use crate::rule::{AxisValue, RuleFamily, RuleOwner, RuleRegistry, RuleTable, RuleValue};
 use crate::rule::{ENGAGEMENT_FIELD, MIN_WALL_FIELD};
@@ -288,8 +288,9 @@ pub struct Catalogue {
     by_slug: BTreeMap<KindCode, BTreeMap<String, ItemId>>,
     by_external: BTreeMap<(String, String), ItemId>,
     by_family: BTreeMap<crate::family::FamilyCode, Vec<ItemId>>,
-    overlays: Vec<StockOverlay>,
-    on_hand: BTreeMap<ItemId, OnHand>,
+    overlays: Vec<Overlay>,
+    on_hand: BTreeMap<(ItemId, crate::item::ExternalSystemId), OnHand>,
+    quotes: BTreeMap<(ItemId, crate::item::ExternalSystemId), Quote>,
     pub(crate) currency: Option<crate::money::Currency>,
 }
 
@@ -634,44 +635,82 @@ impl Catalogue {
         &self.folders
     }
 
-    /// The overlays whose counts the directory carries, in name order.
-    pub fn overlays(&self) -> &[StockOverlay] {
+    /// The overlays the directory carries, in name order.
+    pub fn overlays(&self) -> &[Overlay] {
         &self.overlays
     }
 
-    /// How many of `id` are on hand, with the overlay that measured it.
+    /// How many of `id` are on hand from `source`, with the overlay that measured it.
     ///
     /// A record with no overlay answers `None` and not a zero: a workshop may know a material it does
-    /// not stock, and a zero is a count somebody measured.
-    pub fn on_hand(&self, id: ItemId) -> Option<&OnHand> {
-        self.on_hand.get(&id)
+    /// not stock, and a zero is a count somebody measured. Two sources may count one record at once;
+    /// the source names which count is asked for.
+    pub fn on_hand(&self, id: ItemId, source: &crate::item::ExternalSystemId) -> Option<&OnHand> {
+        self.on_hand.get(&(id, source.clone()))
     }
 
-    /// The same directory with the stock overlays a package carries, refusing a record counted twice.
+    /// Every stock count of `id`, in source order.
+    pub fn stocks(&self, id: ItemId) -> impl Iterator<Item = &OnHand> {
+        self.on_hand.iter().filter(move |((item, _), _)| *item == id).map(|(_, value)| value)
+    }
+
+    /// Every quoted price of `id`, in source order.
+    pub fn quotes(&self, id: ItemId) -> impl Iterator<Item = &Quote> {
+        self.quotes.iter().filter(move |((item, _), _)| *item == id).map(|(_, value)| value)
+    }
+
+    /// The same directory with the overlays a package carries, refusing one record claimed twice by
+    /// one source for one flavour.
     ///
-    /// Stock is an overlay and not a property (`§11`): it resolves beside the records, it survives a
-    /// record being absent, and removing the file leaves every other query answering as before.
-    pub fn with_overlays(mut self, overlays: impl IntoIterator<Item = StockOverlay>) -> Result<Self, CatalogError> {
-        let mut counted: BTreeMap<ItemId, OnHand> = BTreeMap::new();
-        let mut names: BTreeMap<ItemId, String> = BTreeMap::new();
-        let mut held: Vec<StockOverlay> = Vec::new();
+    /// Stock and prices are overlays and not properties (`§11`): they resolve beside the records,
+    /// survive a record being absent, and removing the file leaves every other query as before. Two
+    /// sources may answer for one record at once; a second overlay from the same source is a refusal
+    /// naming both files.
+    pub fn with_overlays(mut self, overlays: impl IntoIterator<Item = Overlay>) -> Result<Self, CatalogError> {
+        let mut counted: BTreeMap<(ItemId, crate::item::ExternalSystemId), OnHand> = BTreeMap::new();
+        let mut stocks: BTreeMap<(ItemId, crate::item::ExternalSystemId), String> = BTreeMap::new();
+        let mut quoted: BTreeMap<(ItemId, crate::item::ExternalSystemId), Quote> = BTreeMap::new();
+        let mut prices: BTreeMap<(ItemId, crate::item::ExternalSystemId), String> = BTreeMap::new();
+        let mut held: Vec<Overlay> = Vec::new();
         for overlay in overlays {
-            for (id, count) in overlay.rows() {
-                if let Some(other) = names.get(&id) {
-                    return Err(CatalogError::StockClaimed {
-                        item: id,
-                        overlay: overlay.name().to_owned(),
-                        other: other.clone(),
-                    });
+            match &overlay {
+                Overlay::Stock(stock) => {
+                    for (id, count) in stock.rows() {
+                        let key = (id, stock.source().clone());
+                        if let Some(other) = stocks.get(&key) {
+                            return Err(CatalogError::StockClaimed {
+                                item: id,
+                                overlay: stock.name().to_owned(),
+                                other: other.clone(),
+                                system: stock.source().as_str().to_owned(),
+                            });
+                        }
+                        stocks.insert(key.clone(), stock.name().to_owned());
+                        counted.insert(key, OnHand::of(stock, count));
+                    }
                 }
-                names.insert(id, overlay.name().to_owned());
-                counted.insert(id, OnHand::of(&overlay, count));
+                Overlay::Prices(prices_overlay) => {
+                    for (id, amount) in prices_overlay.rows() {
+                        let key = (id, prices_overlay.source().clone());
+                        if let Some(other) = prices.get(&key) {
+                            return Err(CatalogError::StockClaimed {
+                                item: id,
+                                overlay: prices_overlay.name().to_owned(),
+                                other: other.clone(),
+                                system: prices_overlay.source().as_str().to_owned(),
+                            });
+                        }
+                        prices.insert(key.clone(), prices_overlay.name().to_owned());
+                        quoted.insert(key, Quote::of(prices_overlay, amount));
+                    }
+                }
             }
             held.push(overlay);
         }
         held.sort_by(|left, right| left.name().cmp(right.name()));
         self.overlays = held;
         self.on_hand = counted;
+        self.quotes = quoted;
         Ok(self)
     }
 

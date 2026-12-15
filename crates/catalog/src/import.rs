@@ -109,7 +109,7 @@ impl PriceBatch {
             }
         };
         // The currency's own refusal is the sentence a person can act on: the code and the scale.
-        let currency = match Currency::new(*currency, currency_scale(currency)) {
+        let currency = match Currency::new(*currency, crate::money::currency_scale(currency)) {
             Ok(currency) => currency,
             Err(error) => return Applied::Refused { line, reason: error.to_string() },
         };
@@ -191,6 +191,20 @@ impl PriceBatch {
         written.into_values().collect()
     }
 
+    /// The one price overlay the batch writes, or `None` when no row applied.
+    ///
+    /// One file is one source and one day: the overlay takes them from the first applied row, and
+    /// the rows are the records the batch priced. The record's own typed price is left untouched.
+    pub fn overlay(&self, name: &str) -> Option<crate::overlay::PriceOverlay> {
+        let applied: Vec<(ItemId, &Price)> = self.applied().collect();
+        let (_, first) = applied.first()?;
+        let source = first.source().system()?.clone();
+        let date = first.date()?;
+        let currency = first.currency().clone();
+        let rows: Vec<(ItemId, Money)> = applied.iter().map(|(id, price)| (*id, price.value())).collect();
+        crate::overlay::PriceOverlay::new(name, source, date, currency, rows).ok()
+    }
+
     /// The one sentence the status line shows after a batch.
     pub fn sentence(&self) -> String {
         let applied = self.applied_count();
@@ -201,23 +215,6 @@ impl PriceBatch {
             (0, refused) => format!("no price was written; {refused} rows refused"),
             (applied, refused) => format!("{applied} prices written, {refused} rows refused"),
         }
-    }
-}
-
-/// How many minor units make one unit of `code`, in the shape of `Currency::new`.
-///
-/// The list holds the currencies a workshop in our market writes prices in, with the scale ISO 4217
-/// gives them; anything else is refused by `Currency` as a code we cannot print. A price list that
-/// names a currency outside this list is a decision, not a default: add it here with its scale.
-fn currency_scale(code: &str) -> u32 {
-    match code {
-        // Two minor units in one unit.
-        "EUR" | "USD" | "RUB" | "BYN" | "KZT" | "UAH" | "CHF" | "GBP" | "PLN" | "TRY" | "CNY" => 100,
-        // A currency whose minor unit is the unit itself.
-        "JPY" | "KRW" => 1,
-        // Anything else: one, so `Currency::new` refuses the code only when it is not ISO-shaped, and
-        // a card prints the amount as the file wrote it.
-        _ => 1,
     }
 }
 

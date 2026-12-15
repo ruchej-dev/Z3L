@@ -255,6 +255,8 @@ pub struct CatalogueEditor {
     rule: Option<RuleDraft>,
     /// The registry row the Registries tab is editing, when one is open.
     registry_edit: Option<RegistryEdit>,
+    /// The preferred source the card lists first, read from the workspace settings (O24).
+    preferred_source: Option<String>,
     /// Today, and the age past which a price is called stale, as the shell supplies them.
     ///
     /// The catalogue has no clock: the day a card judges a price against is the shell's, and the limit
@@ -309,6 +311,7 @@ impl CatalogueEditor {
             read_only: false,
             rule: None,
             registry_edit: None,
+            preferred_source: None,
             price_aging: PriceAging::default(),
         };
         editor.reload();
@@ -670,6 +673,11 @@ impl CatalogueEditor {
     ///
     /// `None` in either half means "no verdict": a price is shown with its date and nothing is said
     /// about its age, because a rule the shell did not supply is not the card's to invent.
+    /// Sets the source the card lists first in its *Where to buy* block.
+    pub fn set_preferred_source(&mut self, source: Option<String>) {
+        self.preferred_source = source;
+    }
+
     pub fn set_price_aging(&mut self, today: Option<catalog::Date>, max_age_days: Option<u32>) {
         self.price_aging = PriceAging { today, max_age_days };
     }
@@ -696,32 +704,37 @@ impl CatalogueEditor {
         let batch = catalog::PriceBatch::read(&text, catalogue);
         let refused: Vec<String> =
             batch.refused().take(REFUSALS_SHOWN).map(|(line, reason)| format!("{line}: {reason}")).collect();
-        let records = batch.records(catalogue);
-        if records.is_empty() {
+        let Some((first_id, first_price)) = batch.applied().next() else {
             let sentence = batch.sentence();
             let shown = if refused.is_empty() { String::new() } else { format!(" — {}", refused.join("; ")) };
             self.status = Some(format!("{sentence}{shown}"));
             return Err(sentence);
-        }
-        // One package, one revision: the batch is grouped because a package's manifest is its own
-        // history, and a list may price records of several packages.
-        let mut by_package: BTreeMap<u32, Vec<NomenclatureItem>> = BTreeMap::new();
-        for record in records {
-            by_package.entry(record.id().package()).or_default().push(record);
+        };
+        let source = first_price.source().system().map(|system| system.as_str().to_owned()).unwrap_or_default();
+        let name = format!("prices-{source}");
+        let Some(overlay) = batch.overlay(&name) else {
+            let sentence = batch.sentence();
+            self.status = Some(sentence.clone());
+            return Err(sentence);
+        };
+        // One overlay, one write, one revision: the file lands in the package of the first record it
+        // prices, and the manifest moves once after every row is in place.
+        let folder = self
+            .packages
+            .iter()
+            .find(|info| info.id == first_id.package())
+            .map(|info| info.folder.clone())
+            .ok_or_else(|| format!("no connected package carries the id prefix {}", first_id.package()))?;
+        if self.packages.iter().any(|info| info.folder == folder && info.read_only) {
+            let sentence = Message::CataloguePackageReadOnly.with(lang, [folder]);
+            self.status = Some(sentence.clone());
+            return Err(sentence);
         }
         let mut writer = FolderWriter::open(&self.root).map_err(|error| error.to_string())?;
-        for (package, records) in &by_package {
-            let folder = self
-                .packages
-                .iter()
-                .find(|info| info.id == *package)
-                .map(|info| info.folder.clone())
-                .ok_or_else(|| format!("no connected package carries the id prefix {package}"))?;
-            if let Err(error) = writer.save_items(&folder, records) {
-                let sentence = error.to_string();
-                self.status = Some(sentence.clone());
-                return Err(sentence);
-            }
+        if let Err(error) = writer.save_overlay(&folder, &catalog::Overlay::Prices(overlay)) {
+            let sentence = error.to_string();
+            self.status = Some(sentence.clone());
+            return Err(sentence);
         }
         writer.close();
         self.reload();
@@ -1632,6 +1645,36 @@ impl CatalogueEditor {
         });
         ui.separator();
 
+        let mut quotes: Vec<&catalog::Quote> = catalogue.quotes(draft.id).collect();
+        let mut stocks: Vec<&catalog::OnHand> = catalogue.stocks(draft.id).collect();
+        if !quotes.is_empty() || !stocks.is_empty() {
+            let preferred = self.preferred_source.as_deref();
+            let rank = |source: &str| if Some(source) == preferred { 0 } else { 1 };
+            quotes.sort_by_key(|quote| (rank(quote.source().as_str()), quote.source().as_str().to_owned()));
+            stocks.sort_by_key(|stock| (rank(stock.source().as_str()), stock.source().as_str().to_owned()));
+            ui.strong(Message::CatalogueWhereToBuy.text(lang));
+            if !quotes.is_empty() {
+                ui.small(Message::CatalogueQuotes.text(lang));
+                for quote in quotes {
+                    ui.small(format!(
+                        "{}: {} {} · {} · {}",
+                        quote.source().as_str(),
+                        quote.amount().minor(),
+                        quote.currency().code(),
+                        date_text(quote.date()),
+                        quote.overlay()
+                    ));
+                }
+            }
+            if !stocks.is_empty() {
+                ui.small(Message::CatalogueStockOnHand.text(lang));
+                for stock in stocks {
+                    ui.small(format!("{}: {} · {}", stock.source().as_str(), stock.count(), date_text(stock.date())));
+                }
+            }
+            ui.separator();
+        }
+
         ui.strong(Message::CatalogueProperties.text(lang));
         if let Some(kind) = catalogue.kinds().get(draft.kind) {
             let rows: Vec<Property> =
@@ -1686,6 +1729,11 @@ impl CatalogueEditor {
             ui.small(sentence);
         });
     }
+}
+
+/// A catalogue date in the shape a person reads it.
+fn date_text(date: catalog::Date) -> String {
+    format!("{}-{:02}-{:02}", date.year(), date.month(), date.day())
 }
 
 /// The default a kind's cited sets name for `code`, when one does (ADR 0255: a default is copied).
@@ -3838,13 +3886,18 @@ mod tests {
         );
 
         let after = FolderSource::at(&root).revision().expect("a stamp");
-        assert_ne!(before, after, "the batch moved the revision");
+        assert_ne!(before, after, "one overlay write moved the revision");
+        let versions = FolderSource::at(&root).manifest("starter").expect("the manifest").package_version;
+        assert_eq!(versions, 2, "the manifest moved once, not once per row");
         let catalogue = editor.catalogue().expect("read back");
         let id = ItemId::new(1, 1).expect("an id");
-        let price = catalogue.price(catalogue.item(id).expect("the record")).expect("the price the batch wrote");
-        assert_eq!(price.value().minor(), 320_000);
-        assert_eq!(price.currency().code(), "RUB");
-        assert_eq!(price.price.source().system().map(|system| system.as_str()), Some("erp"));
+        let quote = catalogue.quotes(id).next().expect("the quote the batch wrote into its overlay");
+        assert_eq!(quote.amount().minor(), 320_000);
+        assert_eq!(quote.currency().code(), "RUB");
+        assert_eq!(quote.source().as_str(), "erp");
+        assert_eq!(quote.date(), catalog::Date::new(2026, 11, 20).expect("a date"));
+        let record = catalogue.item(id).expect("the record");
+        assert!(catalogue.price(record).is_none(), "the record's own price is untouched: a quote is an overlay");
     }
 
     #[test]

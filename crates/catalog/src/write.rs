@@ -29,9 +29,12 @@ use std::path::{Path, PathBuf};
 use crate::catalogue::Catalogue;
 use crate::error::CatalogError;
 use crate::item::NomenclatureItem;
+use crate::overlay::Overlay;
 use crate::rule::RuleTable;
 use crate::source::{CatalogueSource, CatalogueWire, FolderSource, LoadError, Revision};
-use crate::wire::{CATALOGUE_VERSION, ItemWire, MANIFEST_VERSION, ManifestWire, RegistryWire, RuleTableWire};
+use crate::wire::{
+    CATALOGUE_VERSION, ItemWire, MANIFEST_VERSION, ManifestWire, OverlayWire, RegistryWire, RuleTableWire,
+};
 
 /// The lock file one writer holds, in the directory's root.
 const LOCK_FILE: &str = "lock";
@@ -297,6 +300,34 @@ impl FolderWriter {
         crate::source::load_with_registry(&self.root, &listing.packages, package, registry)?;
         let path = folder.join(REGISTRY_FILE);
         write_json(&path, registry)?;
+        manifest.version = MANIFEST_VERSION;
+        manifest.package_version = manifest.package_version.saturating_add(1);
+        write_json(&manifest_path, &manifest)?;
+        Ok(path)
+    }
+
+    /// Writes one overlay file into `package` and moves the revision once.
+    ///
+    /// The candidate directory — every overlay the folder carries, with this one in place of the
+    /// overlay of the same name — is validated first, so two overlays from one source claiming one
+    /// record is a sentence naming both files and an untouched folder. The file is written
+    /// atomically and the manifest last, which is what moves the stamp a window polls (`§13`).
+    pub fn save_overlay(&mut self, package: &str, overlay: &Overlay) -> Result<PathBuf, WriteError> {
+        self.refuse_read_only(package)?;
+        if !plain_name(overlay.name()) {
+            return Err(WriteError::BadName { name: overlay.name().to_owned() });
+        }
+        let folder = self.package_folder(package)?;
+        let manifest_path = folder.join(MANIFEST_FILE);
+        let mut manifest: ManifestWire = read_json(&manifest_path)?;
+        let directory = self.snapshot()?;
+        let mut candidate: Vec<Overlay> =
+            directory.overlays().iter().filter(|held| held.name() != overlay.name()).cloned().collect();
+        candidate.push(overlay.clone());
+        directory.with_overlays(candidate)?;
+        let overlays_dir = folder.join("overlays");
+        let path = overlays_dir.join(format!("{}.json", overlay.name()));
+        write_json(&path, &OverlayWire::from_overlay(overlay))?;
         manifest.version = MANIFEST_VERSION;
         manifest.package_version = manifest.package_version.saturating_add(1);
         write_json(&manifest_path, &manifest)?;
@@ -1351,5 +1382,50 @@ mod tests {
         let registry: RegistryWire = read_json(&package.join(REGISTRY_FILE)).expect("the registry");
         assert!(writer.save_registry("starter", &registry).is_err(), "the registry write is refused too");
         assert_eq!(writer.revision().expect("a stamp"), before, "nothing was written");
+    }
+
+    #[test]
+    fn two_overlays_from_two_sources_coexist_and_one_source_twice_is_refused_naming_both() {
+        let temp = TempDir::new("overlay-write");
+        let package = package_folder(temp.path());
+        let mut registry: RegistryWire = read_json(&package.join(REGISTRY_FILE)).expect("the registry");
+        registry.systems = vec![
+            crate::wire::SystemWire { id: "erp".to_owned(), label: "ERP".to_owned() },
+            crate::wire::SystemWire { id: "dealer".to_owned(), label: "Dealer".to_owned() },
+        ];
+        let mut writer = FolderWriter::open(temp.path()).expect("the lock");
+        writer.save_registry("starter", &registry).expect("the systems land");
+        let date = crate::property::Date::new(2026, 11, 20).expect("a date");
+        let id = model::ItemId::new(1, 1).expect("an item id");
+        let overlay = |name: &str, source: &str, minor: u64| {
+            crate::overlay::Overlay::Prices(
+                crate::overlay::PriceOverlay::new(
+                    name,
+                    crate::item::ExternalSystemId::new(source).expect("a system"),
+                    date,
+                    crate::money::Currency::new("RUB", 100).expect("a currency"),
+                    [(id, crate::money::Money::from_minor(minor))],
+                )
+                .expect("an overlay"),
+            )
+        };
+        let before = writer.revision().expect("a stamp");
+        writer.save_overlay("starter", &overlay("erp-prices", "erp", 320_000)).expect("the first quote lands");
+        let after = writer.revision().expect("a stamp");
+        assert_ne!(before, after, "one overlay write moves the revision");
+        writer.save_overlay("starter", &overlay("dealer-prices", "dealer", 350_000)).expect("the second source lands");
+        let snapshot = writer.snapshot().expect("read back");
+        let erp = crate::item::ExternalSystemId::new("erp").expect("a system");
+        let dealer = crate::item::ExternalSystemId::new("dealer").expect("a system");
+        assert_eq!(snapshot.quotes(id).count(), 2, "two sources quote one record at once");
+        assert!(snapshot.on_hand(id, &erp).is_none(), "and a price is not stock");
+        assert_eq!(
+            snapshot.quotes(id).find(|quote| quote.source() == &dealer).map(|quote| quote.amount().minor()),
+            Some(350_000)
+        );
+        let refusal =
+            writer.save_overlay("starter", &overlay("erp-again", "erp", 1)).expect_err("one source, one quote");
+        let sentence = refusal.to_string();
+        assert!(sentence.contains("erp-prices") && sentence.contains("erp-again"), "{sentence}");
     }
 }

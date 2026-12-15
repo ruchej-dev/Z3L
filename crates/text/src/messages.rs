@@ -1497,6 +1497,9 @@ messages! {
     CatalogueScale = ["Scale", "Масштаб"],
     CatalogueDecimals = ["Decimals", "Знаков"],
     CatalogueRegistrySaved = ["Registry saved, and the revision moved", "Реестр сохранён, ревизия сменилась"],
+    CatalogueWhereToBuy = ["Where to buy", "Где купить"],
+    CatalogueStockOnHand = ["On hand", "На складе"],
+    CatalogueQuotes = ["Quotes", "Цены поставщиков"],
 
     // ── The words a package brings ────────────────────────────────────────
     // The starter rows are shipped with this build, so their words are ours; any other slug keeps

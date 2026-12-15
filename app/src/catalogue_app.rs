@@ -169,6 +169,8 @@ impl CatalogueWindow {
     fn new(folder: PathBuf, ctx: &egui::Context) -> Self {
         let mut editor = CatalogueEditor::open(folder);
         editor.set_price_aging(today(), Some(PRICE_MAX_AGE_DAYS));
+        let store = SettingsStore::for_workspace();
+        editor.set_preferred_source(store.load().settings.catalogue.preferred_source);
         Self { editor, picker: Picker::new(), queries: Queries::start(ctx) }
     }
 

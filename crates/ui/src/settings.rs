@@ -1001,6 +1001,15 @@ impl FilesSettings {
     }
 }
 
+/// The catalogue window's workspace choices.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CatalogueSettings {
+    /// The source whose quote and stock the card lists first, by foreign system id (O24).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preferred_source: Option<String>,
+}
+
 /// Everything the workspace remembers between runs.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -1027,6 +1036,8 @@ pub struct Settings {
     pub files: FilesSettings,
     /// The local control channel an agent attaches to.
     pub assistant: AssistantSettings,
+    /// The catalogue window's preferences.
+    pub catalogue: CatalogueSettings,
 }
 
 impl Default for Settings {
@@ -1043,6 +1054,7 @@ impl Default for Settings {
             panels: PanelsSettings::default(),
             files: FilesSettings::default(),
             assistant: AssistantSettings::default(),
+            catalogue: CatalogueSettings::default(),
         }
     }
 }
@@ -2021,6 +2033,7 @@ mod tests {
                 model: "a-model".to_owned(),
                 consent: vec!["https://api.example.com/v1".to_owned()],
             },
+            catalogue: CatalogueSettings { preferred_source: Some("erp".to_owned()) },
         }
     }
 

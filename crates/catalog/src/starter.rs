@@ -1297,7 +1297,8 @@ mod tests {
         assert_eq!(record.slug().as_str(), "chipboard-16", "a panel reports the board's own slug");
         assert!(directory.price(record).is_none(), "nothing prices a plain board");
         assert!(directory.stock(record).is_none(), "nothing stocks it");
-        assert!(directory.on_hand(chipboard.id).is_none(), "and no overlay counts it");
+        let source = crate::item::ExternalSystemId::new("erp").expect("a system");
+        assert!(directory.on_hand(chipboard.id, &source).is_none(), "and no overlay counts it");
         assert!(
             directory.items().all(|item| item.id() != chipboard.id),
             "it is not a package's row, so no listing, price import or write sees it"

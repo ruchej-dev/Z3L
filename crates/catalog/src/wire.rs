@@ -273,28 +273,47 @@ pub enum PropertyTypeWire {
 /// The schema of an overlay file: one version per layout, refused when it is not this build's.
 pub const OVERLAY_VERSION: u32 = 1;
 
-/// One overlay file, in written form: stock on hand, measured by a system on a day.
+/// Which fact an overlay carries: stock counts or price quotes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum OverlayKind {
+    /// Counts on hand.
+    Stock,
+    /// Quoted prices.
+    Price,
+}
+
+/// One overlay file, in written form: stock or quotes, measured by a system on a day.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct OverlayWire {
     /// The schema of this file.
     pub version: u32,
-    /// The system that measured the counts; a registry row in the package's own registry.
+    /// Whether the rows are stock counts or price quotes.
+    pub kind: OverlayKind,
+    /// The system that measured the rows; a registry row in the package's own registry.
     pub source: String,
     /// The day it measured them.
     pub date: Date,
-    /// One row per record the overlay counts.
-    pub rows: Vec<StockRowWire>,
+    /// The currency every price quote is written in; absent on a stock overlay.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub currency: Option<String>,
+    /// One row per record the overlay counts or quotes.
+    pub rows: Vec<OverlayRowWire>,
 }
 
-/// One overlay row, in written form.
+/// One overlay row, in written form: a count or a price, by the overlay's flavour.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct StockRowWire {
-    /// The record the count belongs to.
+pub struct OverlayRowWire {
+    /// The record the row belongs to.
     pub id: ItemId,
-    /// How many are on hand.
-    pub on_hand: u64,
+    /// How many are on hand, on a stock overlay.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on_hand: Option<u64>,
+    /// The quoted amount in whole minor units of the overlay's currency.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub price_minor: Option<u64>,
 }
 
 impl OverlayWire {
@@ -306,15 +325,84 @@ impl OverlayWire {
         &self,
         name: &str,
         systems: &crate::external::ExternalSystemRegistry,
-    ) -> Result<crate::overlay::StockOverlay, CatalogError> {
-        let source = crate::item::ExternalSystemId::new(self.source.clone())?;
+    ) -> Result<crate::overlay::Overlay, CatalogError> {
+        let source = ExternalSystemId::new(self.source.clone())?;
         if !systems.has(&source) {
             return Err(CatalogError::UnknownStockSource {
                 overlay: name.to_owned(),
                 system: source.as_str().to_owned(),
             });
         }
-        crate::overlay::StockOverlay::new(name, source, self.date, self.rows.iter().map(|row| (row.id, row.on_hand)))
+        Ok(match self.kind {
+            OverlayKind::Stock => {
+                let mut rows = Vec::with_capacity(self.rows.len());
+                for row in &self.rows {
+                    let Some(count) = row.on_hand else {
+                        return Err(CatalogError::OverlayRow {
+                            overlay: name.to_owned(),
+                            id: row.id,
+                            reason: "a stock row carries `on_hand`".to_owned(),
+                        });
+                    };
+                    rows.push((row.id, count));
+                }
+                crate::overlay::Overlay::Stock(crate::overlay::StockOverlay::new(name, source, self.date, rows)?)
+            }
+            OverlayKind::Price => {
+                let Some(code) = self.currency.as_deref() else {
+                    return Err(CatalogError::OverlayFile {
+                        overlay: name.to_owned(),
+                        reason: "a price overlay names its currency".to_owned(),
+                    });
+                };
+                let currency =
+                    crate::money::Currency::new(code, crate::money::currency_scale(code)).map_err(|error| {
+                        CatalogError::OverlayFile { overlay: name.to_owned(), reason: error.to_string() }
+                    })?;
+                let mut rows = Vec::with_capacity(self.rows.len());
+                for row in &self.rows {
+                    let Some(minor) = row.price_minor else {
+                        return Err(CatalogError::OverlayRow {
+                            overlay: name.to_owned(),
+                            id: row.id,
+                            reason: "a price row carries `price_minor`".to_owned(),
+                        });
+                    };
+                    rows.push((row.id, crate::money::Money::from_minor(minor)));
+                }
+                crate::overlay::Overlay::Prices(crate::overlay::PriceOverlay::new(
+                    name, source, self.date, currency, rows,
+                )?)
+            }
+        })
+    }
+
+    /// The written form of an overlay a writer is about to commit.
+    pub fn from_overlay(overlay: &crate::overlay::Overlay) -> Self {
+        match overlay {
+            crate::overlay::Overlay::Stock(stock) => Self {
+                version: OVERLAY_VERSION,
+                kind: OverlayKind::Stock,
+                source: stock.source().as_str().to_owned(),
+                date: stock.date(),
+                currency: None,
+                rows: stock
+                    .rows()
+                    .map(|(id, on_hand)| OverlayRowWire { id, on_hand: Some(on_hand), price_minor: None })
+                    .collect(),
+            },
+            crate::overlay::Overlay::Prices(prices) => Self {
+                version: OVERLAY_VERSION,
+                kind: OverlayKind::Price,
+                source: prices.source().as_str().to_owned(),
+                date: prices.date(),
+                currency: Some(prices.currency().code().to_owned()),
+                rows: prices
+                    .rows()
+                    .map(|(id, amount)| OverlayRowWire { id, on_hand: None, price_minor: Some(amount.minor()) })
+                    .collect(),
+            },
+        }
     }
 }
 

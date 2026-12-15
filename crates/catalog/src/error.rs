@@ -344,7 +344,9 @@ pub enum CatalogError {
         item: ItemId,
     },
     /// Two overlays of the directory name one item, so its count has two answers.
-    #[error("item `{item}` is counted by overlay `{overlay}` and by `{other}`; one record has one stock")]
+    #[error(
+        "item `{item}` is claimed from `{system}` by overlay `{overlay}` and by `{other}`; one record has one row per source"
+    )]
     StockClaimed {
         /// The item.
         item: ItemId,
@@ -352,6 +354,26 @@ pub enum CatalogError {
         overlay: String,
         /// The overlay that already holds it.
         other: String,
+        /// The source both overlays come from.
+        system: String,
+    },
+    /// An overlay row does not carry the field its flavour reads.
+    #[error("overlay `{overlay}`, item `{id}`: {reason}")]
+    OverlayRow {
+        /// The overlay file's name.
+        overlay: String,
+        /// The row's record.
+        id: ItemId,
+        /// What is wrong with the row.
+        reason: String,
+    },
+    /// An overlay file is missing a fact its flavour requires.
+    #[error("overlay `{overlay}`: {reason}")]
+    OverlayFile {
+        /// The overlay file's name.
+        overlay: String,
+        /// What is missing.
+        reason: String,
     },
     /// An overlay names a source no connected package declares.
     #[error("overlay `{overlay}` is written by `{system}`, which no connected package declares")]

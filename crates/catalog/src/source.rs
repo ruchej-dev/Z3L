@@ -1002,6 +1002,7 @@ mod tests {
         fs::create_dir_all(&overlays).expect("create the overlay folder");
         let overlay = serde_json::json!({
             "version": 1,
+            "kind": "stock",
             "source": source,
             "date": { "year": 2026, "month": 11, "day": 20 },
             "rows": rows
@@ -1017,14 +1018,15 @@ mod tests {
         let source = FolderSource::at(&temp.0);
         let directory = source.snapshot().expect("the package loads with its overlay");
         let id = ItemId::new(1, 1).expect("an item id");
-        let on_hand = directory.on_hand(id).expect("the overlay counts the board");
+        let erp = crate::item::ExternalSystemId::new("erp").expect("a system");
+        let on_hand = directory.on_hand(id, &erp).expect("the overlay counts the board");
         assert_eq!(on_hand.count(), 12);
         assert_eq!(on_hand.overlay(), "erp-stock");
         assert_eq!(on_hand.source().as_str(), "erp");
         assert_eq!((on_hand.date().year(), on_hand.date().month(), on_hand.date().day()), (2026, 11, 20));
         assert_eq!(directory.overlays().len(), 1);
         assert!(
-            directory.on_hand(ItemId::new(1, 101).expect("an item id")).is_none(),
+            directory.on_hand(ItemId::new(1, 101).expect("an item id"), &erp).is_none(),
             "a record the overlay does not name has no count, not a zero"
         );
         // Stock is an overlay and not a property: the record carries the two values its file wrote and
@@ -1045,7 +1047,10 @@ mod tests {
             source
                 .snapshot()
                 .expect("the snapshot")
-                .on_hand(ItemId::new(1, 1).expect("an item id"))
+                .on_hand(
+                    ItemId::new(1, 1).expect("an item id"),
+                    &crate::item::ExternalSystemId::new("erp").expect("a system"),
+                )
                 .map(|on| on.count()),
             Some(7)
         );
@@ -1068,7 +1073,7 @@ mod tests {
         with_overlay(&package, "erp-stock.json", "erp", serde_json::json!([{ "id": "1-1", "on_hand": 12 }]));
         let overlays = package.join(OVERLAYS_DIR);
         let second = serde_json::json!({
-            "version": 1, "source": "erp", "date": { "year": 2026, "month": 11, "day": 20 },
+            "version": 1, "kind": "stock", "source": "erp", "date": { "year": 2026, "month": 11, "day": 20 },
             "rows": [{ "id": "1-1", "on_hand": 4 }]
         });
         fs::write(overlays.join("counting.json"), second.to_string()).expect("write the second overlay");
@@ -1078,6 +1083,48 @@ mod tests {
             sentence.contains("1-1") && sentence.contains("erp-stock") && sentence.contains("counting"),
             "{sentence}"
         );
+    }
+
+    #[test]
+    fn two_overlays_from_different_sources_coexist_and_one_price_overlay_quotes() {
+        let temp = TempDir::new("overlay-sources");
+        let package = starter_folder(&temp.0);
+        with_overlay(&package, "erp-stock.json", "erp", serde_json::json!([{ "id": "1-1", "on_hand": 12 }]));
+        // Register a second system and write its stock and a price overlay for the same record.
+        let path = package.join(REGISTRY_FILE);
+        let mut registry: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&path).expect("the registry")).expect("a registry");
+        registry["systems"] = serde_json::json!([
+            { "id": "erp", "label": "ERP" },
+            { "id": "dealer", "label": "Dealer" }
+        ]);
+        fs::write(&path, registry.to_string()).expect("write the registry");
+        let overlays = package.join(OVERLAYS_DIR);
+        let other = serde_json::json!({
+            "version": 1, "kind": "stock", "source": "dealer",
+            "date": { "year": 2026, "month": 11, "day": 21 },
+            "rows": [{ "id": "1-1", "on_hand": 4 }]
+        });
+        fs::write(overlays.join("dealer-stock.json"), other.to_string()).expect("write the second source");
+        let prices = serde_json::json!({
+            "version": 1, "kind": "price", "source": "dealer", "currency": "RUB",
+            "date": { "year": 2026, "month": 11, "day": 21 },
+            "rows": [{ "id": "1-1", "price_minor": 320000 }]
+        });
+        fs::write(overlays.join("dealer-prices.json"), prices.to_string()).expect("write the price overlay");
+        let directory = FolderSource::at(&temp.0).snapshot().expect("two sources load");
+        let id = ItemId::new(1, 1).expect("an item id");
+        let erp = crate::item::ExternalSystemId::new("erp").expect("a system");
+        let dealer = crate::item::ExternalSystemId::new("dealer").expect("a system");
+        assert_eq!(directory.on_hand(id, &erp).map(|row| row.count()), Some(12));
+        assert_eq!(directory.on_hand(id, &dealer).map(|row| row.count()), Some(4));
+        assert_eq!(directory.stocks(id).count(), 2);
+        let quotes: Vec<_> = directory.quotes(id).collect();
+        assert_eq!(quotes.len(), 1);
+        assert_eq!(quotes[0].amount().minor(), 320_000);
+        assert_eq!(quotes[0].currency().code(), "RUB");
+        assert_eq!(quotes[0].source().as_str(), "dealer");
+        assert_eq!(directory.overlays().len(), 3);
     }
 
     #[test]
