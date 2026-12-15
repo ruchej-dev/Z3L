@@ -713,7 +713,7 @@ fn number(text: &str, at: &mut usize, bytes: &[u8]) -> Result<f64, Message> {
     text.get(start..*at)
         .and_then(|token| token.parse::<f64>().ok())
         .filter(|value| value.is_finite())
-        .map_or(Err(Message::NumberOverflow), Ok)
+        .ok_or(Message::NumberOverflow)
 }
 
 /// The text a number field keeps: digits, the calculator operators, parentheses and a decimal point.
