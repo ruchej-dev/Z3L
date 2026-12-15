@@ -527,6 +527,10 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Fixed
 
+- Every number field is a calculator: an expression such as `1000/2-18` or `(12+8)*2` is evaluated
+  on Enter and shown as its number, and a division by zero, an overflow or a broken expression is
+  refused with a readable sentence in both languages (U138).
+
 - A K3-Mebelshchik fixing unit arrives as the joint and the drilling it states, never as its tiny
   symbol bodies: the boards it crosses keep their holes, the joint is written with them, and a
   prototype whose surface has no area is counted and named instead of becoming an empty object (K31).

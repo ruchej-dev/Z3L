@@ -962,6 +962,8 @@ messages! {
     ],
     DegreesErrorOutOfRange = ["angle is outside the supported range", "угол выходит за поддерживаемый диапазон"],
     NumberInvalid = ["enter a number", "введите число"],
+    NumberDivideByZero = ["cannot divide by zero", "деление на ноль невозможно"],
+    NumberOverflow = ["the result is too large", "результат слишком велик"],
     Pivot = ["Pivot", "Пивот"],
     PivotNotEditable = ["The stored pivot is not editable.", "Сохранённый пивот нельзя редактировать."],
     Center = ["Center", "Центр"],
