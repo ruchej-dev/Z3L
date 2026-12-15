@@ -235,6 +235,33 @@ opens unchanged; a snapshot always reads the records themselves, and an index ro
 record file is a refusal naming both. A hand edit of a record file does not move the stamp of an
 indexed package: the writer owns the index and rewrites it on every write.
 
+### 1.6 One part of a kitchen dragged
+
+Release, headless, 2026-12-15, the owner's `72.k3` saved as `local/scenes/72.z3l` (7 886 nodes);
+probe `a_drag_of_one_part_in_the_imported_kitchen_holds_the_frame_budget`
+(`app/src/frame_tests.rs`), which loads the scene, clicks a part, drags its X arrow and times each
+`App::frame` with `RawInput`, best of five for the repeated frames. The file is the owner's, so the
+probe runs only when `Z3L_SCENE` names a scene or the gitignored `local/scenes/72.z3l` is checked
+out.
+
+| cost (release) | |
+|---|---|
+| a still frame | **1.4 ms** |
+| the click that selects one part, whole (pointer, press, release, frame) | **9.0 ms** |
+| the selection frame itself | **2.8 ms** |
+| the press on an arrow, whose distance fields probe the kitchen twice | **16.7 ms** |
+| a drag frame (pointer moved one step) | **2.7 ms** best, 3.1 ms worst of eight |
+| the drop, one `node.placement.set_many` and its rebuild | **13.2 ms** |
+
+The gesture is inside the 16.7 ms budget already after K19's id → parent index took the quadratic
+walk out of the selection, the gizmo and the tree: clicking a part is 9 ms against the 100 ms the
+task asks, and a drag frame is 2.7 ms (best of eight steps), where the extra millisecond over a still
+frame is the one copy of the `SceneFrame` the preview upload makes. `upload_scene` now copies the
+frame once and applies the picks and the drag preview in place (K22), instead of copying the whole
+scene twice per pointer move; the press is still the one shot that carries `measure_move`'s two
+scans of the kitchen's surfaces and the drop the one guarded document copy plus the resting guard,
+both paid once per gesture and not per pointer move.
+
 ## 2. Memory layout and alignment
 
 ### 2.1 The four mechanisms, and what each is good for

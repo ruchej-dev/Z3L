@@ -11358,3 +11358,133 @@ fn a_record_with_a_part_document_draws_no_missing_model_warning() {
         harness.drawn
     );
 }
+
+/// K22: how long the click, a drag frame and the drop of one imported part cost.
+#[test]
+#[ignore = "the owner's scene: run with Z3L_SCENE or local/scenes/72.z3l, in release"]
+fn a_drag_of_one_part_in_the_imported_kitchen_holds_the_frame_budget() {
+    use std::time::Instant;
+    const SCENE: &str = "../local/scenes/72.z3l";
+    let path = match std::env::var("Z3L_SCENE") {
+        Ok(path) => path,
+        Err(_) if std::path::Path::new(SCENE).is_file() => SCENE.to_owned(),
+        Err(_) => return,
+    };
+    let scene = project::SceneFile::read(std::path::Path::new(&path)).expect("the owner's scene reads");
+    let session = engine::Session::with_directory(scene.into_document(), testkit::sample_catalog())
+        .with_contact(crate::scene_build::contact_engine())
+        .with_mesh_boolean(crate::mesh_boolean::mesh_boolean_engine());
+    let mut harness = Harness::in_folder("frame-drag-kitchen", session, |_| {});
+    harness.settle();
+    let ctx = harness.ctx.clone();
+    let time = |harness: &mut Harness, events: Vec<egui::Event>| -> f64 {
+        let started = Instant::now();
+        let mut output =
+            ctx.run_ui(egui::RawInput { screen_rect: Some(screen()), events, ..Default::default() }, |ui| {
+                harness.app.frame(ui);
+            });
+        output.textures_delta.clear();
+        started.elapsed().as_secs_f64() * 1000.0
+    };
+    let part = {
+        let document = harness.app.tabs.active();
+        let project = document.session.project();
+        let names: Vec<(model::Id, String)> = project
+            .query(&model::NodeQuery::any())
+            .into_iter()
+            .filter(|id| project.panel(*id).is_some())
+            .map(|id| (id, project.node(id).map(|node| node.name().to_owned()).unwrap_or_default()))
+            .collect();
+        names
+            .iter()
+            .find(|(_, name)| name.contains("Стойка"))
+            .or_else(|| names.first())
+            .map(|(id, _)| *id)
+            .expect("the kitchen holds a board")
+    };
+    let count = harness.app.tabs.active().session.project().query(&model::NodeQuery::any()).len();
+    harness.app.tabs.active_mut().frame_all();
+    let _ = time(&mut harness, Vec::new());
+    // Best of five, as every probe here reads a machine.
+    let idle = (0..5).map(|_| time(&mut harness, Vec::new())).fold(f64::MAX, f64::min);
+    let button = |pos: egui::Pos2, pressed: bool| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    // The click that selects the part, as a hand makes it: pointer, press, release, then the frame
+    // that draws its handles. Five cycles, best of five.
+    let at = harness.node_point(part);
+    let mut clicks = Vec::new();
+    let mut picked = Vec::new();
+    for _ in 0..5 {
+        harness.app.tabs.active_mut().editor.select_nodes(Vec::new());
+        let _ = time(&mut harness, Vec::new());
+        let start = Instant::now();
+        let _ = time(&mut harness, vec![egui::Event::PointerMoved(at)]);
+        let _ = time(&mut harness, vec![button(at, true)]);
+        let _ = time(&mut harness, vec![button(at, false)]);
+        let _ = time(&mut harness, Vec::new());
+        clicks.push(start.elapsed().as_secs_f64() * 1000.0);
+        picked = harness.selected();
+    }
+    let click = clicks.iter().copied().fold(f64::MAX, f64::min);
+    if !picked.contains(&part) {
+        harness.app.tabs.active_mut().editor.select_nodes(vec![part]);
+        let _ = time(&mut harness, Vec::new());
+    }
+    // The selection frame itself, best of five selections.
+    let mut selections = Vec::new();
+    for _ in 0..5 {
+        harness.app.tabs.active_mut().editor.select_nodes(Vec::new());
+        let _ = time(&mut harness, Vec::new());
+        harness.app.tabs.active_mut().editor.select_nodes(vec![part]);
+        selections.push(time(&mut harness, Vec::new()));
+    }
+    let selected = selections.iter().copied().fold(f64::MAX, f64::min);
+    // A drag of the X arrow: press, pointer moves and the release. The press is repeated with no
+    // movement and released at the same point, so its `measure_move` is measured without writing.
+    harness.app.shell.mode = TransformMode::Move;
+    let _ = time(&mut harness, Vec::new());
+    let (handle, direction) = handle_point_on(&harness, part, gizmo_math::ALL_AXES, Some(gizmo_math::Axis::X))
+        .expect("the part draws an X handle");
+    let _ = time(&mut harness, vec![egui::Event::PointerMoved(handle)]);
+    let mut presses = Vec::new();
+    for _ in 0..5 {
+        presses.push(time(&mut harness, vec![button(handle, true)]));
+        let _ = time(&mut harness, vec![button(handle, false)]);
+        let _ = time(&mut harness, Vec::new());
+    }
+    let press = presses.iter().copied().fold(f64::MAX, f64::min);
+    let _ = time(&mut harness, vec![button(handle, true)]);
+    let mut drags = Vec::new();
+    for step in 1..=8 {
+        let point = handle + direction * (step as f32 * 6.0);
+        drags.push(time(&mut harness, vec![egui::Event::PointerMoved(point)]));
+    }
+    let drop_at = handle + direction * 48.0;
+    let before = harness.revision();
+    let before_at = harness.app.tabs.active().session.project().node(part).map(|node| node.placement());
+    let drop = time(&mut harness, vec![button(drop_at, false)]);
+    let _ = time(&mut harness, Vec::new());
+    let after = harness.revision();
+    let after_at = harness.app.tabs.active().session.project().node(part).map(|node| node.placement());
+    let moved = after.get() > before.get() && after_at != before_at;
+    let drag_best = drags.iter().copied().fold(f64::MAX, f64::min);
+    let drag_worst = drags.iter().copied().fold(0.0_f64, f64::max);
+    println!(
+        "{path}: {count} nodes, idle {idle:.1} ms, click {click:.1} ms (picked {picked:?}), \
+         selection frame {selected:.1} ms, press {press:.1} ms, drag frames best {drag_best:.1} ms \
+         worst {drag_worst:.1} ms {drags:?}, drop {drop:.1} ms, moved {moved}"
+    );
+    if !cfg!(debug_assertions) {
+        assert!(click < 100.0, "the click that selects a part cost {click:.1} ms");
+        assert!(selected < 100.0, "the selection frame cost {selected:.1} ms");
+        assert!(
+            drag_best <= idle + 8.0,
+            "a drag frame cost {drag_best:.1} ms against a still frame's {idle:.1} ms: {drags:?}"
+        );
+        assert!(drag_best < 16.7, "a drag frame cost {drag_best:.1} ms: {drags:?}");
+    }
+}

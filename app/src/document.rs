@@ -2667,14 +2667,18 @@ impl Document {
         // The base is marked whether or not it is still selected: a click on the tool replaces the
         // selection, and the frame the result is born in must stay readable (X99).
         let base = self.editor.boolean_arm().map(|arm| arm.base());
-        let frame = self.scene.with_picks(&geometry, base);
-        let frame = match self.preview() {
-            Some(Preview::Translation { drawables, delta }) => frame.with_world_translation(drawables, delta),
+        // One copy of the frame carries every overlay of the upload: the shell clones the whole
+        // scene once and applies the picks and the drag preview in place, rather than cloning it once
+        // per effect on every pointer move (K22).
+        let mut frame = self.scene.clone();
+        frame.apply_picks(&geometry, base);
+        match self.preview() {
+            Some(Preview::Translation { drawables, delta }) => frame.apply_world_translation(drawables, delta),
             Some(Preview::Rotation { drawables, pivot, rotation }) => {
-                frame.with_world_rotation(drawables, pivot, rotation)
+                frame.apply_world_rotation(drawables, pivot, rotation);
             }
-            None => frame,
-        };
+            None => {}
+        }
         let frame = match self.vertex_gizmo.preview() {
             Some(preview) => preview_vertex_mesh(frame, self.session.project(), preview)?,
             None => frame,

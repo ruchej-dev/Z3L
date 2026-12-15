@@ -527,6 +527,10 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Fixed
 
+- Selecting and dragging one part of an imported kitchen holds the frame budget: a click answers in
+  9 ms, and a drag frame costs 2.7 ms because the preview copies the scene once instead of twice per
+  pointer move (K22, K19).
+
 - An imported K3-Mebelshchik board wears the edge band its file draws, 0.4–1 mm thick and as wide as
   the strip, instead of a catalogue record's 2 mm guess: a matching catalogue record names the
   material, and a band no record carries keeps the file's numbers as a temporary record named on the
