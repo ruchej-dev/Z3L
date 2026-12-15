@@ -170,3 +170,21 @@ rule is how the first build came out mirrored (X118).
   a 2 mm edge, so the recipe runs against the fixture in `catalogue/` instead (O15).
 - **The recipe cannot make its own product.** The CLI opens the product before it runs the batch, so
   the frame has to exist already; `wardrobe-start.z3l` is that frame (J17).
+
+## The studio still life
+
+`studio/studio-still-life.z3l` is a still life a person opens to judge the render: a 1400 × 800 ×
+40 mm oak board carrying three blocks of different sizes and colours, a brass ball, a glass ball and
+a walnut vase, seen by an authored camera under a key softbox, a fill and a rim. Its records live in
+`studio/library.json`, because a render material is the workshop's and not the scene's.
+
+```sh
+mkdir -p /tmp/studio/z3l
+cp app/tests/recipes/studio/library.json /tmp/studio/z3l/library.json
+XDG_CONFIG_HOME=/tmp/studio target/debug/z3l app/tests/recipes/studio/studio-still-life.z3l
+XDG_CONFIG_HOME=/tmp/studio target/debug/z3l render \
+  app/tests/recipes/studio/studio-still-life.z3l --out /tmp/studio/still-life.png --studio 30
+```
+
+Both files are written by `cargo test -p app --test make_scenes -- --ignored`; review the diff rather
+than editing them by hand, because a scene is a binary container whose layout moves with the schema.

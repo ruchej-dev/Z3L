@@ -22,6 +22,11 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Added
 
+- A studio still life ships as a recipe: a 1400 × 800 × 40 mm oak board carrying three blocks, a
+  brass ball, a glass ball and a walnut vase on a grey floor, seen by an authored camera under a key,
+  a fill and a rim; `app/tests/recipes/studio/` carries the scene and the workshop library it names,
+  and an ignored test renders it to one PNG (U161).
+
   - The catalogue window edits the registries row by row — kinds, sets, properties, units and folders —
   and files records into a folder tree, including by dragging one onto a branch; deleting a folder that
   still holds records or children is refused naming them, and a package marked read-only refuses writes
@@ -112,7 +117,7 @@ already says what happened; history before this file is `git log --oneline`.
 
 - Render is a mode of the scene in front rather than a tab of its own: the window's header opens it,
   the place names that scene and its camera, carries a way back, and every open scene keeps its own
-  picture, numbers and run, so switching documents no longer shows the previous cabinet's plate (U161).
+  picture, numbers and run, so switching documents no longer shows the previous cabinet's plate (U161, ADR 0298).
 
 - The render rail puts Render first, lets a preset choose a format without starting a run, stops a
   run from the line under the picture, names the exposure as a multiplier rather than "stops", and
@@ -561,11 +566,12 @@ already says what happened; history before this file is `git log --oneline`.
   sun so its turn can be read (U162).
 
 - A rectangular light is a window and not an obstacle: seen from behind it is transparent in the
-  viewport and in the final render, so the cabinet behind it is drawn instead of a dark pane (U161).
+  viewport and in the final render, so the cabinet behind it is drawn instead of a dark pane (U161,
+  ADR 0299).
 
 - A lamp is as bright as its watts say: a thousand-watt point light one metre away now reads about
   half of a key light of intensity one in both the viewport and the final render, instead of a
-  millionth of it in one and a rival of the sun in the other (U161).
+  millionth of it in one and a rival of the sun in the other (U161, ADR 0299).
 
 - Switching a light's kind converts its number both ways — a sun of one becomes a thousand-watt lamp
   and a thousand-watt lamp becomes a sun of one again — so a switched light no longer blows a scene

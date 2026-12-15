@@ -299,6 +299,45 @@ mod tests {
         assert!(plain.frame.drawables.first().expect("the shelf draws").decor.is_none());
     }
 
+    /// The studio still life the recipes carry, rendered by the real pipeline into one PNG a person
+    /// can look at: an oak board, blocks, a brass ball, a glass ball and a walnut vase under a key,
+    /// a fill and a rim.
+    ///
+    /// Ignored because it needs a GPU adapter and writes a file; run it by hand to see the still life
+    /// and the studio lights — `cargo test -p app --bin z3l -- --ignored studio_still_life`.
+    #[test]
+    #[ignore = "needs a GPU adapter; writes target/final/studio-still-life.png"]
+    fn the_studio_still_life_renders_to_one_png() {
+        let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests").join("recipes").join("studio");
+        let scene = project::SceneFile::read(&folder.join("studio-still-life.z3l")).expect("the still life reads");
+        let store = Store::at(&folder);
+        let (session, evaluated, refusal) = frame_of(scene.into_document(), Some(&store)).expect("a frame");
+        assert!(refusal.is_none(), "the still life's library reads: {refusal:?}");
+        let fallback = crate::scene_build::home_camera(evaluated.bounds).expect("a fitted view");
+        let camera = crate::scene_build::scene_camera(session.project(), fallback);
+        let request = Request::new(1_200, 900, 256).expect("a plate");
+        let settings =
+            Settings::new(request, 1.0).and_then(|settings| settings.with_environment(0.3)).expect("a render setting");
+        let (device, queue) = device().expect("a device");
+        let mut tracer = Tracer::new(&device).expect("the tracer");
+        let progress = Progress::new(request.samples());
+        let snapshots = Snapshots::new();
+        let image = run(
+            &mut tracer,
+            &device,
+            &queue,
+            Input { frame: &evaluated.frame, camera, revision: session.project().revision().get() },
+            &settings,
+            &progress,
+            &snapshots,
+        )
+        .expect("the still life renders");
+        let out = testkit::scratch_dir("final").join("studio-still-life.png");
+        save(&image, 1.0, &out).expect("the picture is written");
+        assert!(out.is_file(), "the still life is in {}", out.display());
+        println!("the studio still life is in {}", out.display());
+    }
+
     #[test]
     fn the_defaults_are_a_plate_a_screen_shows_and_a_draft_that_renders_in_seconds() {
         let (width, height) = DEFAULT_SIZE;
