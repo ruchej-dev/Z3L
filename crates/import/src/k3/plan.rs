@@ -57,7 +57,8 @@ const KIND_CARCASS: u16 = 66;
 pub(crate) fn plan(project: &Project) -> Result<Plan, ImportError> {
     let bodies = project.bodies()?;
     // The board records leave the pool the other nodes are named from: a board is named by its
-    // product's block of the list (K20), and only a group, a product and a body are named by size.
+    // product's block of the list (K20), and a group, a product and a body are named by size only
+    // from the elements whose columns proved their rows (K29, `element::read`).
     let (records, spent) = element::records(project.elements());
     let mut names: Vec<(bool, String, Option<[f64; 3]>)> = project
         .elements()
@@ -81,6 +82,14 @@ pub(crate) fn plan(project: &Project) -> Result<Plan, ImportError> {
     let nodes = builder.nodes;
     let mut skipped = *builder.skipped;
     skipped.unnamed = unnamed;
+    // K29: a placed part the file's element columns do not prove a row for keeps the shell's own
+    // name and is counted, so the log says how many `Part N` a scene holds and why.
+    skipped.unnamed_parts = nodes
+        .iter()
+        .filter(|node| {
+            node.name.is_none() && matches!(node.kind, PlannedKind::Body { .. } | PlannedKind::Primitive { .. })
+        })
+        .count();
     // A banding type states the file's material for an edge band. When the scene states more than one
     // material this build cannot tell which band uses which, so it answers none rather than one of
     // them (K11).
@@ -1290,5 +1299,20 @@ mod tests {
         let mirrored = placed_mesh(triangle(), true, [1.0; 3]).expect("a mirrored surface");
         assert_eq!(mirrored.positions()[2][2].micrometres(), -1_000, "the mirror is the z reflection");
         assert_eq!(mirrored.faces(), &[vec![2, 1, 0]], "the reflection winds the surface back");
+    }
+    #[test]
+    fn a_mispaired_size_column_names_no_placed_part_and_counts_the_rest() {
+        // K29: the wardrobe's 662 names stand beside 222 sizes and the rows drift — a band's row
+        // carries three sides and a blank's carries none. The guard drops every size, so no placed
+        // part is named after a shifted element, the shell's `Part N` stands, and the reader counts
+        // the rest: 618 bodies and the 12 boxes the fit drew.
+        let plan = plan_of(WARDROBE);
+        assert_eq!(plan.skipped().unnamed_parts, 630, "every placed part keeps the shell's own name");
+        for node in plan.nodes() {
+            if matches!(node.kind, PlannedKind::Body { .. } | PlannedKind::Primitive { .. }) {
+                assert!(node.name.is_none(), "a part is never named after a shifted size row: {:?}", node.name);
+            }
+        }
+        assert_eq!(plan.skipped().unnamed, 1, "the board the block rule leaves unnamed is counted apart");
     }
 }

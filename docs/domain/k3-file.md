@@ -197,18 +197,28 @@ The chunks that carry meaning for a conversion:
 | `FurnType` | the furniture types the project states, as the classifier's six-digit codes |
 | `ProtoParams` | one parameter recipe per prototype-created object, keyed by its `FurnType` code |
 
-The three size arrays are what makes a name useful: entry `i` of `ElemName` is the part whose size is
-entry `i` of each array. For a cabinet this list is the parts and their edges in storage order — a
-panel blank (`Полотно панели`), then one entry per banded edge (`Кромка`), then the named element
-itself (`Полка`, `Стойка`, `Дно`, `Крышка`, `Задняя стенка`, `Фасад 'Глухой'`). A banded edge's
-entry carries the edge length in `XUnit`; the band's material and colour are the product's own
-constants (7230 and 260 in the cabinet sample) and are not read by this build.
+Where the columns are the same list, entry `i` of `ElemName` is the part whose size is entry `i` of
+each array: the cabinet's 74 names with their 36 sizes pair row for row through the rows the list
+anchors. For a cabinet this list is the parts and their edges in storage order — a panel blank
+(`Полотно панели`), then one entry per banded edge (`Кромка`), then the named element itself (`Полка`,
+`Стойка`, `Дно`, `Крышка`, `Задняя стенка`, `Фасад 'Глухой'`). A banded edge's entry carries the edge
+length in `XUnit`; the band's material and colour are the product's own constants (7230 and 260 in the
+cabinet sample) and are not read by this build.
 
-The arrays are not the same length, which is the one trap in this layer: the cabinet's name list has
-74 entries and each size array has 36, and a size array opens with one `type 2` service record before
-its reals. So the reals are filtered out of the record list and paired by their own position, and an
-element past the end of a size array has no size rather than a zero. A hardware element the shop
-never sized reads as `0, 0, 0`.
+**A size is paired with a name only when that pairing proves itself (K29).** The size arrays are
+ragged and open with one `type 2` service record before their reals: the cabinet lists 74 names
+against 36 sizes, the room (`1.k3`) 349 against 337, the wardrobe (`80_7.k3`) 662 against 222, the
+kitchen (`81_1.k3`) 2 230 against 626, and the owner's `3.k3`/`72.k3` 2 862/2 860 against 953/951.
+In the larger files the rows do not run beside the names at all — the room's sizes skip a row at
+row 14 and never line up again, and in the kitchen a `Саморез` name sits beside a board's box. So the
+reader keeps a size only when the three size arrays have one length, that length fits inside the
+name list, every number is finite, and every row the list itself anchors reads as its element: a
+`Кромка` entry carries one length on X and zeros on the other axes, a blank carries three positive
+sides, and a complete board record's part agrees with its blank within the banding allowance (5 mm;
+the aligned fixtures differ by 0.8 mm at most). Any row that disagrees drops every size of the file:
+the names stay, no size is claimed, and the stored `k3.elements` list shows empty size fields rather
+than a shifted row's numbers. The cabinet's and the small 7.4 sample's columns pass and keep their
+sizes; `1.k3`, `80_7.k3`, `3.k3`, `72.k3` and `81_1.k3` fail and claim none.
 
 ### A node's name is its product's block, not its size (K20)
 
@@ -472,14 +482,24 @@ would lose it; a file that states one is not approximated by a second rule yet.
 
 The tree carries no names, so a name comes from the element list, and the list writes a panel as three
 things in a row: its blank (`Полотно панели`), one `Кромка` per banded edge carrying that edge's
-length, and then the part itself — `Полка`, `Стойка`, `Дно`, `Крышка`, `Задняя стенка`, `Фасад`. The
-body the file draws is the *blank*, with its size, so a body is matched to a blank by its size and
-named after the part that follows that blank's bands; each element is used once, so seven shelves are
-named by seven shelf entries. A body that is not a blank is named by its own element, and a body whose
-size matches nothing keeps a name built from its block. A banded edge is never a part.
+length, and then the part itself — `Полка`, `Стойка`, `Дно`, `Крышка`, `Задняя стенка`, `Фасад`. A
+board is named by the one content it shares with its record, **how many edges it bands**, against its
+product's block of the list (`docs/domain/k3-file.md` › *A node's name is its product's block, not its
+size*; K20), and the same-count parts are told apart by that block's order; a board the list states no
+record for keeps the shell's own name and is counted in `Skipped::unnamed`.
 
-The match is by size, so it is a guess where two elements are the same size — the element list keeps
-that ambiguity and a wrong name is a defect worth seeing, not one worth hiding behind a default.
+Everything else — a group, a product, a placed body — has no content a record shares, so the only
+name the list can give it is a size match, and that match is used only where the size columns proved
+their rows (K29, above). Where they did, a node takes the first unused element of its own size within
+the tolerance, once each, and a product two different names share stays unnamed rather than choosing.
+Where they did not — the kitchen `81_1.k3`, the owner's `3.k3` and `72.k3`, the wardrobe `80_7.k3` and
+the room `1.k3` — no size is claimed, no placed part is named from the columns, the shell's `Part N`
+stays, and the reader counts them in `Skipped::unnamed_parts`: 2 382 placed parts in `81_1.k3`, 2 501
+bodies and one box in `3.k3`, 630 parts in `80_7.k3`. A banded edge is never a part.
+
+Even where the columns align, the size match is a match, not a key: two elements of one size are told
+apart by nothing but their order, so the count of what the reader had to leave unnamed is what tells a
+shop whether its file was read whole.
 
 ## The furniture classifier
 
@@ -630,7 +650,8 @@ counts the fit and `PlannedKind::Body` the rest, so the log says both (ADR 0270)
 The file's own element list travels with the import: the product keeps it as the reserved text
 property `k3.elements` (`model::K3_ELEMENTS`), one line per element — `name;length;width;thickness` in
 whole millimetres, an empty field where the file states no size, in the file's order — so a scene can
-always be traced back to the list that named its parts (K11).
+always be traced back to the list that named its parts (K11, K29: a ragged size column states no size
+at all).
 
 What the panel cannot hold yet — the band strips as geometry, the blind bores, the milling profile,
 the material and the UV — is counted rather than invented (`Plan::skipped`), and `plan/debt.md` names

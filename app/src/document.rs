@@ -1277,6 +1277,13 @@ impl Document {
                 skipped.unnamed
             );
         }
+        if skipped.unnamed_parts > 0 {
+            log::warn!(
+                "{}: {} placed parts kept the shell's own name: the element list proves no row that names them",
+                path.display(),
+                skipped.unnamed_parts
+            );
+        }
         if skipped.boxed > 0 {
             log::warn!(
                 "{}: {} boards did not state the whole outline of their blank and were laid down as their box",

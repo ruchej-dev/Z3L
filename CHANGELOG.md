@@ -527,6 +527,10 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Fixed
 
+- Importing a K3-Mebelshchik project no longer names a part after an element size its file does not pair
+  with the part: a ragged size column claims no size at all, a board keeps the name its product's
+  element block gives it, and the log says how many placed parts still carry the shell's own name (K29).
+
 - A new record's card draws the rows its kind accepts the moment another kind is chosen, instead of
   a row of em dashes nothing can be typed into, and the card's labels are the registry's in both
   languages (O43).

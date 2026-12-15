@@ -116,6 +116,9 @@ pub struct Skipped {
     /// The panels whose part no element list names: a board the shop's element tree holds no entry
     /// for, so the shell's own name is the honest one.
     pub unnamed: usize,
+    /// The placed parts (a body or a primitive) whose element no list the file proves gives them:
+    /// the columns carry no key to the node, so the shell's own `Part N` is the honest name (K29).
+    pub unnamed_parts: usize,
     /// The placed parts drawn as the solid their prototype states (a cylinder or a box) rather than
     /// as a block of meshes, so a shop knows how many parts are the file's parameters and not its own
     /// surface.
