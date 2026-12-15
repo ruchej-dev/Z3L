@@ -55,7 +55,7 @@ mod tree;
 
 pub use appearance::Appearance;
 pub use asset::{ASSET_HASH_BYTES, ASSET_HASH_CHARS, AssetHash, AssetHashError};
-pub use camera::{CameraError, CameraLens, CameraNode, CameraProjection};
+pub use camera::{CameraError, CameraLens, CameraNode, CameraProjection, CameraSize};
 pub use class::{
     Attach, CLASS_MAX_CODE, ClassCode, ClassCodeError, ClassPrefix, ClassRow, Extent, Fill, Level, Measure, Mount,
     Nesting, Opening, Operation, OperationSet, Supply, TraitSet, registry,

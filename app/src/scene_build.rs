@@ -1329,6 +1329,15 @@ const AUTHORED_CAMERA_DISTANCE_MM: f64 = 1_000.0;
 /// An authored camera pins an explicit basis, so viewport navigation leaves it alone.
 pub fn authored_camera(project: &Project) -> Option<Camera> {
     let id = project.active_camera()?;
+    camera_by_id(project, id)
+}
+
+/// The render camera of one authored camera node, by its document id.
+///
+/// The render place's camera selector chooses any camera in the scene without changing the
+/// document's active camera; this is the one conversion from a camera node to the camera a run
+/// takes, so a chosen camera and the active one have the same lens and basis (Y11, ADR 0249).
+pub fn camera_by_id(project: &Project, id: Id) -> Option<Camera> {
     let world = project.world_placement(id)?;
     let projection = match project.camera(id)?.projection() {
         CameraProjection::Perspective { fov_y } => Projection::Perspective { fov_y: fov_y.radians_f64() },

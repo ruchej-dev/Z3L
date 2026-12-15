@@ -1004,15 +1004,56 @@ messages! {
     RenderCameraLine = ["Camera: {}", "Камера: {}"],
     RenderViewCamera = ["the view in front", "вид на экране"],
     RenderCameraFree = ["Free orbit", "Свободная орбита"],
-    RenderCameraReset = ["Reset to scene camera", "Сбросить к камере сцены"],
+    RenderCameraLabel = ["Render camera", "Камера рендера"],
+    RenderCameraChooseHint = [
+        "Choose which scene camera the render is from; the document's active camera does not change",
+        "Выберите, из какой камеры сцены идёт рендер; активная камера документа не меняется"
+    ],
+    RenderViewCameraName = ["View on screen", "Вид на экране"],
+    RenderCameraReset = ["Reset to chosen camera", "Сбросить к выбранной камере"],
+    RenderCameraResetShort = ["Reset", "Сброс"],
     RenderCameraResetHint = [
-        "Return to the scene's own camera; the picture is redrawn from it",
-        "Вернуться к камере сцены; изображение перерисуется с неё"
+        "Return to the camera chosen for this render; the picture is redrawn from it",
+        "Вернуться к выбранной для рендера камере; изображение перерисуется с неё"
     ],
     RenderCameraHint = [
-        "Drag to turn the scene, right-drag to pan, wheel to zoom; releasing redraws the picture",
-        "Тяните, чтобы повернуть сцену, правой — сдвинуть, колесом — приблизить; после отпускания изображение перерисуется"
+        "Drag to orbit the camera, right-drag to pan, wheel to zoom; releasing redraws the picture",
+        "Тяните, чтобы вращать камеру, правой — сдвинуть, колесом — приблизить; после отпускания изображение перерисуется"
     ],
+    RenderModeView = ["View", "Просмотр"],
+    RenderModeCamera = ["Camera", "Камера"],
+    RenderModeViewHint = [
+        "Move and zoom the picture; the camera and the render stay as they are",
+        "Двигать и приближать картинку; камера и рендер не меняются"
+    ],
+    RenderModeCameraHint = [
+        "Orbit the scene; releasing the drag redraws the picture",
+        "Вращать сцену; после отпускания изображение перерисуется"
+    ],
+    RenderViewHint = [
+        "Drag to move the picture, wheel to zoom",
+        "Тяните, чтобы двигать картинку, колесом — приблизить"
+    ],
+    RenderDraftBadge = ["Draft preview", "Черновик"],
+    RenderDraftNote = [
+        "Draft preview while the camera moves; release to redraw the full picture",
+        "Черновик для наведения камеры; после отпускания изображение перерисуется полностью"
+    ],
+    RenderCardFrame = ["Frame", "Кадр"],
+    RenderCardLight = ["Light", "Свет"],
+    RenderWindowSummary = ["Window · {} samples", "Окно · {} сэмплов"],
+    RenderSizeSummary = ["{} × {} · {} samples", "{} × {} · {} сэмплов"],
+    RenderMenuImage = ["Render image", "Рендер изображения"],
+    RenderMenuPlace = ["Render settings…", "Настройки рендера…"],
+    RenderMenuImageHint = [
+        "Open the render place and render the scene now (F12)",
+        "Открыть место рендера и построить изображение сцены (F12)"
+    ],
+    RenderMenuPlaceHint = [
+        "Open the render place without starting a run",
+        "Открыть место рендера, не запуская построение"
+    ],
+    ShortcutRenderImage = ["Render image", "Рендер изображения"],
     RenderBack = ["Back to the scene", "Вернуться в сцену"],
     RenderAtmosphere = ["Atmosphere", "Атмосфера"],
     RenderAtmosphereNone = ["None", "Нет"],
@@ -1024,17 +1065,34 @@ messages! {
         "Убирает шум по собственным поверхностям изображения; выключено — показываются сами сэмплы"
     ],
     RenderPreviewFit = ["Fit", "Вписать"],
+    RenderPreviewFitHint = ["Fit the whole picture in the room", "Вписать всё изображение в область"],
     RenderPreviewActual = ["1:1", "1:1"],
+    RenderPreviewActualHint = ["Show one image pixel per screen pixel", "Показать один пиксель изображения на пиксель экрана"],
     RenderPreset = ["{} — {}", "{} — {}"],
+    RenderPresetLabel = ["Preset", "Пресет"],
     RenderPresetDraft = ["Draft", "Черновик"],
     RenderPresetWindow = ["window", "окно"],
+    RenderPresetScreen720 = ["Screen 720p", "Экран 720p"],
+    RenderPresetScreenFullHd = ["Screen Full HD", "Экран Full HD"],
+    RenderPresetScreenQhd = ["Screen QHD", "Экран QHD"],
+    RenderPresetScreen4k = ["Screen 4K", "Экран 4K"],
+    RenderPresetPrintA5 = ["Print A5", "Печать A5"],
     RenderPresetPrint = ["Print A4", "Печать A4"],
+    RenderPresetPhoto10x15 = ["Photo 10 × 15", "Фото 10 × 15"],
+    RenderPresetPhoto13x18 = ["Photo 13 × 18", "Фото 13 × 18"],
+    RenderPresetCustom = ["Custom size", "Свой размер"],
+    RenderCameraSize = ["Camera size — {} × {}", "Размер камеры — {} × {}"],
+    RenderCameraSizeNone = ["Camera size — pick a scene camera", "Размер камеры — выберите камеру сцены"],
+    RenderCameraSizeHint = [
+        "Set the picture size to the chosen camera's frame; samples stay as they are",
+        "Взять размер изображения из выбранной камеры; число сэмплов не меняется"
+    ],
     RenderWidth = ["Width", "Ширина"],
     RenderHeight = ["Height", "Высота"],
     RenderSamples = ["Samples", "Сэмплы"],
     RenderExposure = ["Exposure", "Экспозиция"],
     RenderStudio = ["Studio", "Студия"],
-    RenderSave = ["Save", "Сохранить"],
+    RenderSave = ["Save", "Сохранение"],
     RenderSaveAs = ["Save as…", "Сохранить как…"],
     RenderSaveNothing = ["Nothing to save until Render draws a picture.", "Сохранять нечего, пока «Рендерить» не построит изображение."],
     RenderSavedTo = ["Saved to {}", "Записано в {}"],
@@ -2109,7 +2167,12 @@ messages! {
     CmdSetActiveCamera = ["Set active camera", "Сделать камеру активной"],
     CmdSetCameraProjection = ["Set camera projection", "Задать проекцию камеры"],
     CmdSetCameraLens = ["Set camera lens", "Задать объектив камеры"],
+    CmdSetCameraSize = ["Set camera frame size", "Задать размер кадра камеры"],
     SectionLens = ["Lens", "Объектив"],
+    SectionCameraSize = ["Frame size", "Размер кадра"],
+    CameraWidth = ["Width", "Ширина"],
+    CameraHeight = ["Height", "Высота"],
+    CameraSizeRange = ["A frame is 16 to 8192 pixels a side, at most 16 megapixels.", "Кадр — от 16 до 8192 пикселей по стороне, не более 16 мегапикселей."],
     LensAperture = ["Aperture radius", "Радиус диафрагмы"],
     LensFocus = ["Focus distance", "Дистанция фокуса"],
     LensRange = [

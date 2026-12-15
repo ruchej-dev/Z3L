@@ -14,9 +14,11 @@
 //! [ADR 0249]: ../docs/decisions/0249-a-cameras-lens-is-document-data.md
 
 use egui::Ui;
-use engine::scene_cmds::{CAMERA_LENS_SET_ID, CAMERA_PROJECTION_SET_ID, SCENE_ACTIVE_CAMERA_SET_ID};
-use engine::{CameraLensSet, CameraProjectionSet, EditScope, SceneActiveCameraSet, Session};
-use model::{CameraLens, CameraProjection, Id};
+use engine::scene_cmds::{
+    CAMERA_LENS_SET_ID, CAMERA_PROJECTION_SET_ID, CAMERA_SIZE_SET_ID, SCENE_ACTIVE_CAMERA_SET_ID,
+};
+use engine::{CameraLensSet, CameraProjectionSet, CameraSizeSet, EditScope, SceneActiveCameraSet, Session};
+use model::{CameraLens, CameraProjection, CameraSize, Id};
 use text::{Lang, Message};
 use units::{Degrees, Length};
 
@@ -45,16 +47,18 @@ pub(crate) struct CameraCard {
 #[derive(Clone, Debug, PartialEq)]
 struct Draft {
     camera: Id,
-    base: (CameraProjection, CameraLens),
+    base: (CameraProjection, CameraLens, CameraSize),
     perspective: bool,
     fov: f64,
     height: f64,
     aperture_mm: f64,
     focus_mm: f64,
+    width: u32,
+    height_px: u32,
 }
 
 impl Draft {
-    fn new(camera: Id, projection: CameraProjection, lens: CameraLens) -> Self {
+    fn new(camera: Id, projection: CameraProjection, lens: CameraLens, size: CameraSize) -> Self {
         let (fov, height) = match projection {
             CameraProjection::Perspective { fov_y } => (fov_y.degrees_f64(), DEFAULT_HEIGHT_MILLIMETRES),
             CameraProjection::Orthographic { height } => (DEFAULT_FOV_DEGREES, height.millimetres_f64()),
@@ -62,12 +66,14 @@ impl Draft {
         let perspective = matches!(projection, CameraProjection::Perspective { .. });
         Self {
             camera,
-            base: (projection, lens),
+            base: (projection, lens, size),
             perspective,
             fov,
             height,
             aperture_mm: lens.aperture().millimetres_f64(),
             focus_mm: lens.focus().millimetres_f64(),
+            width: size.width(),
+            height_px: size.height(),
         }
     }
 }
@@ -82,10 +88,10 @@ impl CameraCard {
             self.error = None;
             return;
         };
-        let project = (camera.projection(), camera.lens());
+        let project = (camera.projection(), camera.lens(), camera.size());
         if self.draft.as_ref().is_none_or(|draft| draft.camera != camera_id || draft.base != project) {
             self.error = None;
-            self.draft = Some(Draft::new(camera_id, project.0, project.1));
+            self.draft = Some(Draft::new(camera_id, project.0, project.1, project.2));
         }
         let Some(draft) = self.draft.as_mut() else {
             return;
@@ -97,6 +103,7 @@ impl CameraCard {
         // The lens takes its own token: the two commands write two fields of one camera, and a frame
         // that edits only the focus must not rewrite the projection beside it (Y11).
         let mut lens_commit = None;
+        let mut size_commit = None;
         let mut cancelled = Vec::new();
         let mut refused = None;
         ui.separator();
@@ -196,10 +203,50 @@ impl CameraCard {
             ));
         });
 
-        // Take a snapshot so the document borrow ends before a command runs: both readers run here,
+        // The frame size: the pixel rectangle the render place resets its picture size to (U167).
+        // Like the projection and the lens, it is the camera's own field and one command of its own.
+        ui.separator();
+        section(ui, "camera.size", Message::SectionCameraSize.text(lang), false, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(Message::CameraWidth.text(lang));
+                let outcome = Scrub::new(&mut draft.width)
+                    .speed(1.0)
+                    .range(CameraSize::MIN_SIDE..=CameraSize::MAX_SIDE)
+                    .decimals(0)
+                    .unit("px")
+                    .policy(CommitPolicy::Live)
+                    .edit(fresh)
+                    .show(ui);
+                if outcome.commit {
+                    size_commit = outcome.scope;
+                }
+                refused = refused.or(outcome.error);
+                cancelled.extend(outcome.cancelled);
+            });
+            ui.horizontal(|ui| {
+                ui.label(Message::CameraHeight.text(lang));
+                let outcome = Scrub::new(&mut draft.height_px)
+                    .speed(1.0)
+                    .range(CameraSize::MIN_SIDE..=CameraSize::MAX_SIDE)
+                    .decimals(0)
+                    .unit("px")
+                    .policy(CommitPolicy::Live)
+                    .edit(fresh)
+                    .show(ui);
+                if outcome.commit {
+                    size_commit = outcome.scope;
+                }
+                refused = refused.or(outcome.error);
+                cancelled.extend(outcome.cancelled);
+            });
+            ui.label(Message::CameraSizeRange.text(lang));
+        });
+
+        // Take a snapshot so the document borrow ends before a command runs: all readers run here,
         // while the draft is still borrowed, and nothing below touches it again.
         let next = projection_from_draft(draft, lang);
         let next_lens = lens_from_draft(draft, lang);
+        let next_size = size_from_draft(draft, lang);
         if let Some(message) = refused {
             ui.colored_label(theme::danger(ui), message.text(lang));
         }
@@ -249,7 +296,27 @@ impl CameraCard {
         } else {
             false
         };
-        if dispatched || lens_dispatched || refused.is_some() {
+        let size_dispatched = if size_commit.is_some() {
+            match next_size {
+                Err(error) => {
+                    self.error = Some(error);
+                    true
+                }
+                Ok(size) => match apply_size(session, camera_id, size, size_commit) {
+                    Ok(()) => {
+                        self.draft = None;
+                        true
+                    }
+                    Err(error) => {
+                        self.error = Some(error);
+                        true
+                    }
+                },
+            }
+        } else {
+            false
+        };
+        if dispatched || lens_dispatched || size_dispatched || refused.is_some() {
             ui.ctx().request_repaint();
         }
 
@@ -313,6 +380,22 @@ fn apply_lens(session: &mut Session, camera: Id, lens: CameraLens, scope: Option
             session.dispatch_in(scope, CAMERA_LENS_SET_ID, &params).map(|_| ()).map_err(|error| error.to_string())
         }
         None => dispatch(session, CAMERA_LENS_SET_ID, &params).map(|_| ()),
+    }
+}
+
+/// Reads the draft into a frame size, refusing a value that cannot be the camera's.
+fn size_from_draft(draft: &Draft, lang: Lang) -> Result<CameraSize, String> {
+    CameraSize::new(draft.width, draft.height_px).map_err(|_| Message::CameraSizeRange.text(lang).to_owned())
+}
+
+/// Applies the frame size; with a scope, the whole drag is one undo entry.
+fn apply_size(session: &mut Session, camera: Id, size: CameraSize, scope: Option<EditScope>) -> Result<(), String> {
+    let params = json(&CameraSizeSet { camera, size })?;
+    match scope {
+        Some(scope) => {
+            session.dispatch_in(scope, CAMERA_SIZE_SET_ID, &params).map(|_| ()).map_err(|error| error.to_string())
+        }
+        None => dispatch(session, CAMERA_SIZE_SET_ID, &params).map(|_| ()),
     }
 }
 
@@ -387,7 +470,7 @@ mod tests {
     #[test]
     fn the_draft_shows_and_parses_the_current_projection() {
         let (_, camera) = camera_session();
-        let draft = Draft::new(camera, CameraProjection::DEFAULT, CameraLens::PINHOLE);
+        let draft = Draft::new(camera, CameraProjection::DEFAULT, CameraLens::PINHOLE, CameraSize::DEFAULT);
         assert!(draft.perspective);
         assert_eq!(draft.fov, 50.0);
         assert_eq!(projection_from_draft(&draft, Lang::En), Ok(CameraProjection::DEFAULT));
@@ -404,7 +487,7 @@ mod tests {
         // The lens is the camera's own setting (Y11, ADR 0249): the card reads it from the document,
         // turns two millimetre fields into one command, and applies it as one undo entry.
         let (mut session, camera) = camera_session();
-        let draft = Draft::new(camera, CameraProjection::DEFAULT, CameraLens::PINHOLE);
+        let draft = Draft::new(camera, CameraProjection::DEFAULT, CameraLens::PINHOLE, CameraSize::DEFAULT);
         assert_eq!(draft.aperture_mm, 0.0, "a camera is born a pinhole");
         assert_eq!(draft.focus_mm, 1_200.0, "and carries the default focus");
         assert_eq!(lens_from_draft(&draft, Lang::En), Ok(CameraLens::PINHOLE));
@@ -434,7 +517,7 @@ mod tests {
     fn a_value_outside_the_range_is_reported_instead_of_dispatching() {
         let (session, camera) = camera_session();
         let before = session.project().revision();
-        let draft = Draft::new(camera, CameraProjection::DEFAULT, CameraLens::PINHOLE);
+        let draft = Draft::new(camera, CameraProjection::DEFAULT, CameraLens::PINHOLE, CameraSize::DEFAULT);
 
         let outside = Draft { fov: 0.0, ..draft.clone() };
         assert!(projection_from_draft(&outside, Lang::En).is_err());
@@ -449,7 +532,7 @@ mod tests {
         let before = session.project().camera(camera).expect("camera").projection();
         let scope = session.edit_scope();
         for fov in [55.0, 60.0, 65.0] {
-            let draft = Draft { fov, ..Draft::new(camera, before, CameraLens::PINHOLE) };
+            let draft = Draft { fov, ..Draft::new(camera, before, CameraLens::PINHOLE, CameraSize::DEFAULT) };
             let next = projection_from_draft(&draft, Lang::En).expect("a valid projection");
             apply_projection(&mut session, camera, next, Some(scope)).expect("set projection");
         }
@@ -463,6 +546,36 @@ mod tests {
             session.project().camera(camera).expect("camera").projection(),
             before,
             "one undo returns the projection the drag started from"
+        );
+    }
+
+    #[test]
+    fn the_camera_frame_size_is_read_written_and_refused_outside_its_range() {
+        // A camera carries its pixel frame as document data: the card reads two fields, writes them
+        // back as one command and one undo entry, and refuses a side outside the renderer's range.
+        let (mut session, camera) = camera_session();
+        let draft = Draft::new(camera, CameraProjection::DEFAULT, CameraLens::PINHOLE, CameraSize::DEFAULT);
+        assert_eq!((draft.width, draft.height_px), (1920, 1080), "a camera is born full high definition");
+        assert_eq!(size_from_draft(&draft, Lang::En), Ok(CameraSize::DEFAULT));
+
+        let wide = Draft { width: 2560, height_px: 1440, ..draft.clone() };
+        let size = size_from_draft(&wide, Lang::En).expect("a valid frame");
+        let before = session.project().revision();
+        apply_size(&mut session, camera, size, None).expect("the frame is written");
+        assert_eq!(session.project().camera(camera).expect("camera").size(), size);
+        assert_eq!(session.project().revision(), before.checked_next().expect("one revision"));
+        session.undo().expect("undo");
+        assert_eq!(session.project().camera(camera).expect("camera").size(), CameraSize::DEFAULT);
+
+        // Zero, a side past 8192 and a frame past 16 megapixels are sentences, not dispatches.
+        for (width, height) in [(0, 1080), (8193, 1080), (4096, 4096)] {
+            let bad = Draft { width, height_px: height, ..draft.clone() };
+            assert!(size_from_draft(&bad, Lang::En).is_err(), "{width} × {height} is not a frame");
+        }
+        assert_eq!(
+            CameraSize::new(8000, 8000),
+            Err(model::CameraError::InvalidSize),
+            "the pixel cap holds even when both sides fit"
         );
     }
 

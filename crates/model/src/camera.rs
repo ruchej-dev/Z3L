@@ -51,6 +51,56 @@ impl CameraProjection {
     }
 }
 
+/// The pixel frame an authored camera carries: the width and height the render place resets its
+/// picture size to, and the frame a saved scene remembers.
+///
+/// The limits are the final render's own (16 to 8192 pixels a side and at most 16 megapixels), written
+/// here so a camera cannot hold a frame the renderer refuses; the model is the document's validator
+/// and does not depend on the renderer crate (`AGENTS.md` §3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CameraSize {
+    width: u32,
+    height: u32,
+}
+
+impl CameraSize {
+    /// Smallest accepted side, in pixels.
+    pub const MIN_SIDE: u32 = 16;
+    /// Largest accepted side, in pixels.
+    pub const MAX_SIDE: u32 = 8192;
+    /// Largest accepted frame, in pixels.
+    pub const MAX_PIXELS: u64 = 16_000_000;
+    /// The frame a camera is born with: full high definition, the screen a maker works on.
+    pub const DEFAULT: Self = Self { width: 1920, height: 1080 };
+
+    /// Creates a frame after checking both sides and the pixel cap.
+    pub fn new(width: u32, height: u32) -> Result<Self, CameraError> {
+        let size = Self { width, height };
+        if !size.is_valid() {
+            return Err(CameraError::InvalidSize);
+        }
+        Ok(size)
+    }
+
+    /// Whether both sides are inside their range and the pixel count inside its cap.
+    pub fn is_valid(self) -> bool {
+        (Self::MIN_SIDE..=Self::MAX_SIDE).contains(&self.width)
+            && (Self::MIN_SIDE..=Self::MAX_SIDE).contains(&self.height)
+            && u64::from(self.width) * u64::from(self.height) <= Self::MAX_PIXELS
+    }
+
+    /// The frame's width, in pixels.
+    pub const fn width(self) -> u32 {
+        self.width
+    }
+
+    /// The frame's height, in pixels.
+    pub const fn height(self) -> u32 {
+        self.height
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct CameraProjectionWire {
@@ -162,6 +212,7 @@ pub struct CameraNode {
     properties: Properties,
     projection: CameraProjection,
     lens: CameraLens,
+    size: CameraSize,
 }
 
 impl CameraNode {
@@ -198,6 +249,7 @@ impl CameraNode {
             properties: Properties::new(),
             projection,
             lens: CameraLens::PINHOLE,
+            size: CameraSize::DEFAULT,
         })
     }
 
@@ -255,6 +307,26 @@ impl CameraNode {
         Ok(())
     }
 
+    /// The pixel frame the camera carries.
+    pub const fn size(&self) -> CameraSize {
+        self.size
+    }
+
+    /// The same camera with `size`, or the refusal it would answer.
+    pub fn with_size(mut self, size: CameraSize) -> Result<Self, CameraError> {
+        self.set_size(size)?;
+        Ok(self)
+    }
+
+    /// Replaces the pixel frame after validating it.
+    pub fn set_size(&mut self, size: CameraSize) -> Result<(), CameraError> {
+        if !size.is_valid() {
+            return Err(CameraError::InvalidSize);
+        }
+        self.size = size;
+        Ok(())
+    }
+
     /// Replaces the user-visible name; the caller has already rejected a blank one.
     pub(crate) fn set_name(&mut self, name: impl Into<String>) {
         self.name = name.into();
@@ -309,6 +381,9 @@ pub enum CameraError {
     /// The aperture radius or the focus distance is outside its range.
     #[error("a camera's lens takes an aperture of 0 to 500 mm of radius and a focus of 1 mm to 1 km")]
     InvalidLens,
+    /// The frame's width, height or pixel count is outside its range.
+    #[error("a camera's frame takes sides of 16 to 8192 pixels and at most 16 megapixels")]
+    InvalidSize,
 }
 
 /// Serialized form of [`CameraNode`]; validation happens in its `TryFrom` implementation.
@@ -324,6 +399,7 @@ struct CameraNodeWire {
     properties: Properties,
     projection: CameraProjection,
     lens: CameraLens,
+    size: CameraSize,
 }
 
 impl TryFrom<CameraNodeWire> for CameraNode {
@@ -336,6 +412,9 @@ impl TryFrom<CameraNodeWire> for CameraNode {
         if !valid_lens(wire.lens) {
             return Err(CameraError::InvalidLens);
         }
+        if !wire.size.is_valid() {
+            return Err(CameraError::InvalidSize);
+        }
         Ok(Self {
             id: wire.id,
             name: wire.name,
@@ -344,6 +423,7 @@ impl TryFrom<CameraNodeWire> for CameraNode {
             properties: wire.properties,
             projection: wire.projection,
             lens: wire.lens,
+            size: wire.size,
         })
     }
 }
@@ -440,6 +520,39 @@ mod tests {
         broken["root"]["children"][0]["camera"]["lens"]["aperture"] = serde_json::json!(-5);
         assert!(serde_json::from_value::<Project>(broken).is_err(), "a negative aperture is refused");
         assert_eq!(project.camera(camera).expect("the camera").lens(), lens);
+    }
+
+    #[test]
+    fn a_camera_carries_its_frames_size_as_document_data() {
+        // U167: a camera's frame is its own width and height in pixels, written with the camera and
+        // validated against the same side and pixel caps the final render refuses.
+        let mut project = sample_project();
+        let root = project.root().id();
+        let camera =
+            project.add_camera(root, "Camera", Placement::IDENTITY, CameraProjection::DEFAULT).expect("add camera");
+        assert_eq!(project.camera(camera).expect("the camera").size(), CameraSize::DEFAULT);
+        assert_eq!(CameraSize::DEFAULT, CameraSize::new(1920, 1080).expect("full high definition"));
+
+        let size = CameraSize::new(2560, 1440).expect("a wide screen");
+        let before = project.revision();
+        let after = project.set_camera_size(camera, size).expect("a frame on a camera");
+        assert_eq!(after, before.checked_next().expect("one revision"), "a frame is one edit");
+        assert_eq!(project.camera(camera).expect("the camera").size(), size);
+        let text = serde_json::to_string(&project).expect("serialize");
+        assert!(text.contains("\"size\":{"), "the frame is written: {text}");
+        let decoded: Project = serde_json::from_str(&text).expect("deserialize");
+        assert_eq!(decoded.camera(camera).expect("the camera").size(), size);
+
+        // Every end of the range is refused by the value, by the node and by the wire.
+        for (width, height) in [(0, 1080), (16, 16), (8192, 8192), (8193, 1080), (1080, 0)] {
+            let valid = CameraSize::new(width, height).is_ok();
+            assert_eq!(valid, (width, height) == (16, 16), "{width} × {height}");
+        }
+        assert_eq!(CameraSize::new(4096, 4096), Err(CameraError::InvalidSize), "the pixel cap refuses 16.7 MP");
+        assert!(CameraSize::new(4096, 3900).is_ok(), "under 16 MP is accepted");
+        let mut broken: serde_json::Value = serde_json::from_str(&text).expect("valid json");
+        broken["root"]["children"][0]["camera"]["size"]["width"] = serde_json::json!(9000);
+        assert!(serde_json::from_value::<Project>(broken).is_err(), "a 9000-pixel side is refused on load");
     }
 
     #[test]

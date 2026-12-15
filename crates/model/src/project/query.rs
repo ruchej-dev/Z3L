@@ -288,6 +288,28 @@ impl Project {
         Some(ids)
     }
 
+    /// The ids of the authored cameras in the tree, in tree order.
+    ///
+    /// Cameras are not geometry and draw no solid, so they have their own walk: the render place's
+    /// camera selector lists exactly these, and a camera outside the tree can never be chosen.
+    pub fn camera_ids(&self) -> Vec<Id> {
+        fn collect(children: &[Node], ids: &mut Vec<Id>, depth: u32) {
+            if depth > Project::MAX_ASSEMBLY_DEPTH {
+                return;
+            }
+            for child in children {
+                match child {
+                    Node::Camera(camera) => ids.push(camera.id()),
+                    Node::Container(container) => collect(container.children(), ids, depth.saturating_add(1)),
+                    Node::Panel(_) | Node::Object(_) | Node::Instance(_) | Node::Light(_) | Node::Drilling(_) => {}
+                }
+            }
+        }
+        let mut ids = Vec::new();
+        collect(self.root.children(), &mut ids, 0);
+        ids
+    }
+
     /// The ids of the light nodes at or below `id`, in tree order.
     ///
     /// A light draws no solid, but a rectangular one draws its face and every light draws its glyph:

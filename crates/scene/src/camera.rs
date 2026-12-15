@@ -65,6 +65,14 @@ pub fn canonical_up(direction: DVec3) -> DVec3 {
 /// Closest camera distance from its target, in millimetres.
 pub const MIN_DISTANCE_MM: f64 = 10.0;
 
+/// Closest distance the render place's free camera may zoom to, in millimetres.
+///
+/// The viewport stops at [`MIN_DISTANCE_MM`] because its depth buffer cares; a render view feeds
+/// analytic rays and can keep dollying far closer, so the wheel never stops on a hard wall while a
+/// person inspects a detail (U167). Ten micrometres is already a thousand times closer than the
+/// viewport's floor and far below what a furniture scene can usefully show.
+pub const RENDER_MIN_DISTANCE_MM: f64 = 0.01;
+
 /// Farthest camera distance from its target, in millimetres.
 pub const MAX_DISTANCE_MM: f64 = 1.0e6;
 
@@ -774,6 +782,29 @@ impl Camera {
         match self.projection {
             Projection::Perspective { .. } => {
                 self.distance = (self.distance * factor).clamp(MIN_DISTANCE_MM, MAX_DISTANCE_MM);
+            }
+            Projection::Orthographic { height } => {
+                let scaled = height * factor;
+                if scaled.is_finite() {
+                    self.projection = Projection::Orthographic { height: scaled.clamp(MIN_HEIGHT_MM, MAX_HEIGHT_MM) };
+                }
+            }
+        }
+    }
+
+    /// Scales the render place's free camera by `factor`, allowing it to dolly past the viewport's
+    /// [`MIN_DISTANCE_MM`] floor down to [`RENDER_MIN_DISTANCE_MM`].
+    ///
+    /// Only the render place uses this: its camera never drives the viewport's depth buffer, and
+    /// its picture is traced by analytic rays (U167). An authored, pinned camera is still left
+    /// alone; `factor <= 0` or a non-finite value is ignored.
+    pub fn zoom_render(&mut self, factor: f64) {
+        if self.fixed.is_some() || !factor.is_finite() || factor <= 0.0 {
+            return;
+        }
+        match self.projection {
+            Projection::Perspective { .. } => {
+                self.distance = (self.distance * factor).clamp(RENDER_MIN_DISTANCE_MM, MAX_DISTANCE_MM);
             }
             Projection::Orthographic { height } => {
                 let scaled = height * factor;

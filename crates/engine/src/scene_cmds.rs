@@ -6,7 +6,9 @@
 //!
 //! [ADR 0036]: ../docs/decisions/0036-cameras-and-lights-are-scene-objects.md
 
-use model::{CameraLens, CameraProjection, Id, LightKind, LightNode, LightSize, LightSpec, Placement, Project};
+use model::{
+    CameraLens, CameraProjection, CameraSize, Id, LightKind, LightNode, LightSize, LightSpec, Placement, Project,
+};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -212,6 +214,53 @@ fn lens_is_valid(lens: CameraLens) -> bool {
     let aperture = lens.aperture().micrometres();
     let focus = lens.focus().micrometres();
     (0..=500_000).contains(&aperture) && (1_000..=1_000_000_000).contains(&focus)
+}
+
+/// Stable id of the camera frame-size command.
+pub const CAMERA_SIZE_SET_ID: &str = "camera.size.set";
+
+/// User-facing label of the camera frame-size command.
+pub const CAMERA_SIZE_SET_LABEL: Message = Message::CmdSetCameraSize;
+
+/// Parameters for `camera.size.set`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CameraSizeSet {
+    /// The camera whose frame changes.
+    pub camera: Id,
+    /// The frame's width and height in pixels, validated on the way in.
+    pub size: CameraSize,
+}
+
+/// The `camera.size.set` command.
+pub(crate) const CAMERA_SIZE_SET: CommandSpec = CommandSpec::new::<CameraSizeSet>(
+    CAMERA_SIZE_SET_ID,
+    CAMERA_SIZE_SET_LABEL,
+    camera_size_set_enabled,
+    camera_size_set_run,
+);
+
+fn camera_size_set_enabled(session: &Session, params: &Value) -> bool {
+    let Ok(params) = parse::<CameraSizeSet>(params, CAMERA_SIZE_SET_ID) else {
+        return false;
+    };
+    session.project().camera(params.camera).is_some() && params.size.is_valid()
+}
+
+fn camera_size_set_run(
+    project: &mut Project,
+    _deps: &Deps<'_>,
+    params: &Value,
+) -> Result<CommandOutcome, CommandError> {
+    let params = parse::<CameraSizeSet>(params, CAMERA_SIZE_SET_ID)?;
+    if !params.size.is_valid() {
+        return Err(CommandError::InvalidParams {
+            command: CAMERA_SIZE_SET_ID,
+            message: "a frame takes sides of 16 to 8192 pixels and at most 16 megapixels".to_owned(),
+        });
+    }
+    project.set_camera_size(params.camera, params.size)?;
+    Ok(CommandOutcome::changed())
 }
 
 /// Stable id of the camera projection command.
@@ -537,6 +586,33 @@ mod tests {
         assert!(session.dispatch(CAMERA_LENS_SET_ID, &wrong).is_err(), "a container has no lens");
         assert_eq!(session.project().camera(camera).expect("camera").lens(), lens, "a refusal writes nothing");
         assert_eq!(session.project().revision(), before.checked_next().expect("one revision"));
+    }
+
+    #[test]
+    fn a_camera_s_frame_size_is_one_revision_and_its_own_command() {
+        // U167: the camera's frame is document data, written by its own command as one undo entry;
+        // the render place resets its picture size to it.
+        let mut session = Session::with_directory(sample_project(), sample_catalog());
+        let camera = session
+            .dispatch(CAMERA_CREATE_ID, &camera_params(&session, "Camera"))
+            .expect("create camera")
+            .created_id()
+            .expect("a camera id");
+        let size = CameraSize::new(2560, 1440).expect("a frame");
+        let before = session.project().revision();
+        let value = serde_json::to_value(CameraSizeSet { camera, size }).expect("params");
+        session.dispatch(CAMERA_SIZE_SET_ID, &value).expect("a frame on a camera");
+        assert_eq!(session.project().revision(), before.checked_next().expect("revision"));
+        assert_eq!(session.project().camera(camera).expect("camera").size(), size);
+        assert!(session.can_undo());
+
+        let mut broken = serde_json::to_value(CameraSizeSet { camera, size }).expect("params");
+        broken["size"]["width"] = serde_json::json!(2);
+        assert!(session.dispatch(CAMERA_SIZE_SET_ID, &broken).is_err(), "a tiny side is refused");
+        let root = session.project().root().id();
+        let wrong = serde_json::to_value(CameraSizeSet { camera: root, size }).expect("params");
+        assert!(session.dispatch(CAMERA_SIZE_SET_ID, &wrong).is_err(), "a container has no frame");
+        assert_eq!(session.project().camera(camera).expect("camera").size(), size, "a refusal writes nothing");
     }
 
     #[test]

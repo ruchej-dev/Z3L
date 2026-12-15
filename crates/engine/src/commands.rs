@@ -377,6 +377,7 @@ static COMMANDS: &[CommandSpec] = &[
     scene_cmds::SCENE_ACTIVE_CAMERA_SET,
     scene_cmds::CAMERA_PROJECTION_SET,
     scene_cmds::CAMERA_LENS_SET,
+    scene_cmds::CAMERA_SIZE_SET,
     scene_cmds::LIGHT_PARAMS_SET,
     connection_cmds::CONNECTION_CREATE,
     connection_cmds::CONNECTION_JOIN,
@@ -842,6 +843,9 @@ mod tests {
         // (Y11, ADR 0249).
         let lens = registry.get("camera.lens.set").expect("camera.lens.set is registered");
         assert_eq!(lens.label().text(Lang::En), "Set camera lens");
+        // A camera's frame size is its own field and command too (U167).
+        let frame = registry.get("camera.size.set").expect("camera.size.set is registered");
+        assert_eq!(frame.label().text(Lang::En), "Set camera frame size");
         // A node's own picture placement is its own command: the numbers belong to the board, not
         // to the record the library holds (Y15).
         let decor = registry.get("node.decor.set").expect("node.decor.set is registered");
@@ -870,7 +874,7 @@ mod tests {
         // records, and the line goes with it in the same act (U159).
         let join = registry.get("connection.join").expect("connection.join is registered");
         assert_eq!(join.label().text(Lang::En), "Join the fastener to a board");
-        assert_eq!(registry.specs().len(), 92);
+        assert_eq!(registry.specs().len(), 93);
     }
 
     #[test]

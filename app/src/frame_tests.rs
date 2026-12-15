@@ -5191,16 +5191,10 @@ fn the_render_place_keeps_the_system_arrow_over_its_own_surfaces() {
         .find(|(_, word)| word.as_str() == Message::RenderSave.text(text::Lang::En))
         .map(|(rect, _)| rect.center())
         .expect("the rail draws its save row");
-    // The rail of numbers is a column on the right of the place, and its last rows leave the air a
-    // maker rests the pointer on; the air beside the picture is the place's own. Both lie inside
-    // the rectangle the viewport had before the place opened.
-    let lowest = harness
-        .drawn_rects
-        .iter()
-        .filter(|(rect, _)| rect.center().x > save.x - 60.0)
-        .map(|(rect, _)| rect.bottom())
-        .fold(f32::MIN, f32::max);
-    let rail = egui::pos2(save.x, lowest + 20.0);
+    // The rail's cards are a column on the right of the place, and the air beside the picture is
+    // the place's own. Both stand inside the rectangle the viewport had before the place opened:
+    // the rail's right gutter is air no card covers.
+    let rail = egui::pos2(scene.right() - 4.0, save.y);
     let air = egui::pos2(scene.left() + 20.0, save.y);
     for (at, surface) in [(rail, "the rail"), (air, "the air beside the picture")] {
         assert!(scene.contains(at), "{surface} stands inside the old work area: {at:?} in {scene:?}");

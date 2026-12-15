@@ -107,23 +107,22 @@ pub struct HeaderState {
     pub panels_hidden: bool,
     /// Whether both side panels are folded, so the button offers to unfold them.
     pub panels_collapsed: bool,
-    /// Whether the render place is the surface the workspace shows.
-    pub render_open: bool,
     /// Whether the assistant's panel is up, so the cell offers to close it.
     pub assistant_open: bool,
 }
 
 /// Draws the header row and returns the one action it asked for, if any.
 ///
-/// The File menu is passed in as a closure so the shell keeps its existing [`crate::file_menu`]
-/// menu, its dialogs and its path handling: the header only gives it a place to live on the row.
+/// The menus (File and Render) are passed in as one closure so the shell keeps its existing
+/// [`crate::file_menu`] and [`crate::render_menu`] handlers, their dialogs and their path handling:
+/// the header only gives them a place to live on the row.
 ///
 /// The row is two groups: the mark, the file and history actions and the tab row on the left, the
 /// window's switches on the right. The right group's width is measured first, on a hidden pass of
 /// the same widgets, so the tab row is given the room that is left instead of growing under the
 /// switches: the tab strip elides and clips at that boundary, which is what a row that outgrows the
 /// window has always done (X94's rule, applied to the header — U115).
-pub fn show(ui: &mut Ui, state: &HeaderState, file_menu: impl FnOnce(&mut Ui)) -> Option<HeaderAction> {
+pub fn show(ui: &mut Ui, state: &HeaderState, menus: impl FnOnce(&mut Ui)) -> Option<HeaderAction> {
     let lang = ui::language(ui.ctx());
     let height = theme::HEADER_HEIGHT;
     let mut action = None;
@@ -160,7 +159,7 @@ pub fn show(ui: &mut Ui, state: &HeaderState, file_menu: impl FnOnce(&mut Ui)) -
                     }
                     theme::divider_of_height(ui, theme::HEADER_CONTROL_HEIGHT);
 
-                    file_menu(ui);
+                    menus(ui);
                     theme::divider_of_height(ui, theme::HEADER_CONTROL_HEIGHT);
 
                     let hint = keyed_hint(Message::HeaderSave, ui::inventory::FILE_SAVE, lang);
@@ -213,16 +212,6 @@ pub fn show(ui: &mut Ui, state: &HeaderState, file_menu: impl FnOnce(&mut Ui)) -
 fn cluster(ui: &mut Ui, state: &HeaderState) -> Option<HeaderAction> {
     let lang = ui::language(ui.ctx());
     let mut action = None;
-    // Render is a mode of the scene in front, not a tab: its own word in the window's cluster says
-    // which scene it belongs to by standing beside that scene's tab, and the place it opens carries
-    // the name and a way back (U161, ADR 0211).
-    let render = ui
-        .add(egui::Button::new(Message::Render.text(lang)).selected(state.render_open))
-        .on_hover_text(Message::RenderHint.text(lang));
-    if render.clicked() {
-        action = Some(HeaderAction::Render);
-    }
-    theme::divider_of_height(ui, theme::HEADER_CONTROL_HEIGHT);
     if icon_button(ui, icons::actions::SETTINGS, Message::SettingsTitle.text(lang), true, false).clicked() {
         action = Some(HeaderAction::Settings);
     }
@@ -439,7 +428,6 @@ mod tests {
             ribbon_open: true,
             panels_hidden: false,
             panels_collapsed: false,
-            render_open: false,
             assistant_open: false,
         }
     }
@@ -526,89 +514,16 @@ mod tests {
         out
     }
 
-    /// The stand-in File menu button the header tests hand `show`.
-    fn file_button(ui: &mut Ui) {
-        let lang = ui::language(ui.ctx());
-        ui.add_sized(
-            egui::vec2(theme::HEADER_TEXT_WIDTH, theme::HEADER_CONTROL_HEIGHT),
-            egui::Button::new(Message::File.text(lang)),
-        );
-    }
-
-    /// One frame of the header at `screen` and the shapes it drew.
-    fn header_frame(state: &HeaderState, lang: text::Lang, screen: egui::Rect) -> egui::FullOutput {
-        let ctx = egui::Context::default();
-        theme::install(&ctx);
-        ctx.enable_accesskit();
-        ui::set_language(&ctx, lang);
-        ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
-            ui.set_width(screen.width());
-            // The shell hands `show` its real File menu; the stand-in takes the same text button so a
-            // measurement of the row is the row the shell draws.
-            show(ui, state, file_button);
-        })
-    }
-
-    /// The centre of the render button's word, measured from the frame the header actually drew.
-    fn render_button_centre(state: &HeaderState, screen: egui::Rect) -> egui::Pos2 {
-        fn find(shape: &Shape, word: &str, out: &mut Option<egui::Rect>) {
-            match shape {
-                Shape::Text(text) if text.galley.text() == word => {
-                    *out = Some(egui::Rect::from_min_size(text.pos, text.galley.size()));
-                }
-                Shape::Vec(shapes) => {
-                    for shape in shapes {
-                        find(shape, word, out);
-                    }
-                }
-                _ => {}
-            }
-        }
-        let output = header_frame(state, text::Lang::En, screen);
-        let mut rect = None;
-        for clipped in &output.shapes {
-            find(&clipped.shape, Message::Render.text(text::Lang::En), &mut rect);
-        }
-        output.drop_without_applying_deltas();
-        rect.expect("the header drew the render button").center()
-    }
-
     #[test]
-    fn the_render_button_belongs_to_the_scene_in_front_and_its_press_asks_for_the_place() {
+    fn the_render_word_is_no_longer_a_window_cluster_button() {
+        // U167: rendering moved to the Render menu beside File; the right-hand window cluster holds
+        // only the window's own switches now, so the old corner button is not drawn.
         let one_scene = state(vec![tab(1, "Cabinet", false, true)], false);
         let words = drawn(&one_scene);
-        assert!(words.iter().any(|word| word == Message::Render.text(text::Lang::En)), "{words:?}");
-        // The button is drawn whatever the row holds, including a row with no scene in it.
-        let empty = drawn(&state(vec![], false));
-        assert!(empty.iter().any(|word| word == Message::Render.text(text::Lang::En)), "{empty:?}");
-
-        // Pressed, it asks the shell for the place; the shell owns what a second press means. The
-        // pointer arrives, the button goes down and comes back up on three frames, because egui
-        // attributes the click across them (the harness in `frame_tests` clicks the same way).
-        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, theme::HEADER_HEIGHT));
-        let point = render_button_centre(&one_scene, screen);
-        let ctx = egui::Context::default();
-        theme::install(&ctx);
-        ui::set_language(&ctx, text::Lang::En);
-        let button = |pressed: bool| egui::Event::PointerButton {
-            pos: point,
-            button: egui::PointerButton::Primary,
-            pressed,
-            modifiers: egui::Modifiers::NONE,
-        };
-        let mut pressed = None;
-        for events in [vec![egui::Event::PointerMoved(point)], vec![button(true)], vec![button(false)]] {
-            let output = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| {
-                ui.set_width(screen.width());
-                // The same stand-in File button the measurement drew, so the row is in the same
-                // place: a missing menu button would shift every tab by its own width.
-                if let Some(action) = show(ui, &one_scene, file_button) {
-                    pressed = Some(action);
-                }
-            });
-            output.drop_without_applying_deltas();
-        }
-        assert_eq!(pressed, Some(HeaderAction::Render), "the render button asks for the render place");
+        assert!(
+            !words.iter().any(|word| word == Message::Render.text(text::Lang::En)),
+            "the header's own cluster stopped drawing Render: {words:?}"
+        );
     }
 
     #[test]

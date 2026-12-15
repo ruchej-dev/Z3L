@@ -44,6 +44,8 @@ pub(crate) struct Shortcuts {
     pub(crate) palette: bool,
     /// Open or close the assistant panel (J7).
     pub(crate) assistant: bool,
+    /// Open the render place and start a run of the scene in front (F12).
+    pub(crate) render_image: bool,
     /// Hide both side panels, or show the pair the last press put away.
     pub(crate) hide_panels: bool,
     /// Fold both side panels to strips, or unfold the pair the last press folded.
@@ -64,7 +66,9 @@ pub(crate) struct Shortcuts {
 impl Shortcuts {
     /// Whether the frame pressed the binding with `id`, for the test that walks the key table.
     fn pressed(&self, id: &str) -> bool {
-        use ui::inventory::{ASSISTANT_OPEN, EDIT_REDO, EDIT_UNDO, FILE_CLOSE, FILE_NEW, FILE_SAVE, PALETTE_OPEN};
+        use ui::inventory::{
+            ASSISTANT_OPEN, EDIT_REDO, EDIT_UNDO, FILE_CLOSE, FILE_NEW, FILE_SAVE, PALETTE_OPEN, RENDER_IMAGE,
+        };
         use ui::inventory::{PANELS_COLLAPSE, PANELS_HIDE};
         match id {
             FILE_NEW => self.new_tab,
@@ -74,6 +78,7 @@ impl Shortcuts {
             EDIT_REDO => self.redo,
             PALETTE_OPEN => self.palette,
             ASSISTANT_OPEN => self.assistant,
+            RENDER_IMAGE => self.render_image,
             PANELS_HIDE => self.hide_panels,
             PANELS_COLLAPSE => self.collapse_panels,
             "node.delete" => self.delete,
@@ -107,6 +112,7 @@ impl Shortcuts {
             self.maximize,
             self.palette,
             self.assistant,
+            self.render_image,
             self.hide_panels,
             self.collapse_panels,
             self.mode.is_some(),
@@ -168,6 +174,7 @@ pub(crate) fn take_shortcuts(ctx: &egui::Context) -> Shortcuts {
             maximize: consume(input, "view.layout.maximize"),
             palette: consume(input, ui::inventory::PALETTE_OPEN),
             assistant: consume(input, ui::inventory::ASSISTANT_OPEN),
+            render_image: consume(input, ui::inventory::RENDER_IMAGE),
             mode: take_mode(input),
             orientation,
         }

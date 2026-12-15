@@ -454,7 +454,7 @@ fn the_render_place_is_painted_offscreen() {
     let image = directory.join("render-place-example.png");
     let _ = std::fs::remove_file(&image);
     {
-        let (settings, _, _) = app.tabs.active_mut().render_place.page_parts();
+        let (settings, _, _, _) = app.tabs.active_mut().render_place.page_parts();
         settings.width = 480;
         settings.height = 360;
         settings.samples = 4;

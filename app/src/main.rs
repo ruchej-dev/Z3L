@@ -63,6 +63,7 @@ mod part_convert;
 mod part_source;
 mod points_gizmo;
 mod preview;
+mod render_menu;
 mod render_place;
 mod rotate_gizmo;
 mod scene_build;
@@ -355,6 +356,9 @@ struct App {
     /// Whether the frame should close the window: the context that sends the command is only at
     /// hand there, and quitting is a window operation, not a document one.
     quit_requested: bool,
+    /// A render the Render menu or F12 asked for, started after the place is drawn so an auto-sized
+    /// draft uses the picture room's own size instead of the page's opening numbers (U167).
+    pending_render: bool,
     /// The local control channel an agent attaches to, while the settings let it listen.
     ///
     /// The channel owns the socket, the token file and its thread; dropping it closes the door and
@@ -563,6 +567,7 @@ impl App {
             pick_tab: None,
             pending_question: None,
             quit_requested: false,
+            pending_render: false,
             channel: None,
             mailbox: None,
             queued: Vec::new(),
@@ -1865,33 +1870,55 @@ impl App {
     /// image under it (ADR 0210, ADR 0211).
     fn render_page(&mut self, ui: &mut egui::Ui) {
         let lang = ui::language(ui.ctx());
-        let document_camera = {
+        let (scene, camera_free, cameras, camera_selected, camera_size, camera_base) = {
             let document = self.tabs.active();
-            crate::scene_build::scene_camera(document.session.project(), document.camera())
-        };
-        let camera_free = self.tabs.active().render_place.is_free_camera();
-        let camera = if camera_free {
-            text::Message::RenderCameraFree.text(lang).to_owned()
-        } else {
-            let project = self.tabs.active().session.project();
-            project
-                .active_camera()
-                .and_then(|id| project.camera(id))
-                .map(|camera| camera.name().to_owned())
-                .unwrap_or_else(|| text::Message::RenderViewCamera.text(lang).to_owned())
+            let project = document.session.project();
+            let mut cameras: Vec<ui::render_page::CameraOption> = project
+                .camera_ids()
+                .into_iter()
+                .filter_map(|id| {
+                    project.camera(id).map(|camera| ui::render_page::CameraOption {
+                        choice: ui::render_page::CameraChoice::Camera(id),
+                        name: camera.name().to_owned(),
+                    })
+                })
+                .collect();
+            cameras.push(ui::render_page::CameraOption {
+                choice: ui::render_page::CameraChoice::View,
+                name: text::Message::RenderViewCameraName.text(lang).to_owned(),
+            });
+            let camera_selected = document
+                .render_place
+                .effective_camera_choice(project.active_camera(), |id| project.camera(id).is_some());
+            let camera_size = match camera_selected {
+                ui::render_page::CameraChoice::Camera(id) => project.camera(id).map(model::CameraNode::size),
+                ui::render_page::CameraChoice::View => None,
+            };
+            let camera_base = render_camera_base(project, document.camera(), camera_selected);
+            (
+                document.file_name(lang),
+                document.render_place.is_free_camera(),
+                cameras,
+                camera_selected,
+                camera_size,
+                camera_base,
+            )
         };
         let document = self.tabs.active_mut();
-        let scene = document.file_name(lang);
         let stage = document.render_place.stage();
         let picture = document.render_place.picture();
-        // The numbers, the kept image and the last save are borrowed from one place at once, so the
-        // page draws them without the shell cloning a path every frame (Y12).
-        let (settings, has_image, saved) = document.render_place.page_parts();
+        let mode = document.render_place.mode();
+        let draft = document.render_place.is_draft_shown();
+        // The numbers, the kept image, the last save and the picture view are borrowed from one
+        // place at once, so the page draws them without the shell cloning a path every frame (Y12).
+        let (settings, has_image, saved, view) = document.render_place.page_parts();
         let action = ui::render_page::show(
             ui,
             ui::render_page::Page {
                 scene: &scene,
-                camera: &camera,
+                cameras: &cameras,
+                camera_selected,
+                camera_size,
                 camera_free,
                 settings,
                 bounds: render_place::RenderPlace::bounds(),
@@ -1899,6 +1926,9 @@ impl App {
                 picture,
                 has_image,
                 saved,
+                mode,
+                view,
+                draft,
             },
         );
         match action {
@@ -1909,17 +1939,24 @@ impl App {
             Some(ui::render_page::Action::Camera(movement)) => {
                 let place = &mut self.tabs.active_mut().render_place;
                 match movement {
-                    ui::render_page::CameraMove::Orbit { dx, dy } => place.orbit(document_camera, dx, dy),
+                    ui::render_page::CameraMove::Orbit { dx, dy } => place.orbit(camera_base, dx, dy),
                     ui::render_page::CameraMove::Pan { dx, dy, height } => {
-                        place.pan(document_camera, dx, dy, height);
+                        place.pan(camera_base, dx, dy, height);
                     }
                     ui::render_page::CameraMove::Zoom { points } => {
-                        place.zoom(document_camera, points);
+                        place.zoom(camera_base, points);
                         place.settle_zoom();
                     }
                     ui::render_page::CameraMove::Settled => place.settle_camera(),
                 }
             }
+            Some(ui::render_page::Action::ChooseCamera(choice)) => {
+                self.tabs.active_mut().render_place.set_camera_choice(choice);
+            }
+            Some(ui::render_page::Action::UseCameraSize(size)) => {
+                self.tabs.active_mut().render_place.use_camera_size(size);
+            }
+            Some(ui::render_page::Action::SetMode(mode)) => self.tabs.active_mut().render_place.set_mode(mode),
             Some(ui::render_page::Action::ResetCamera) => self.tabs.active_mut().render_place.reset_camera(),
             Some(ui::render_page::Action::Close) => self.tabs.active_mut().render_open = false,
             None => {}
@@ -1928,17 +1965,46 @@ impl App {
 
     /// Starts the run the page asked for, or reports on the place why it could not.
     fn start_render(&mut self, ctx: &egui::Context) {
+        let (frame, camera, revision) = {
+            let document = self.tabs.active();
+            let project = document.session.project();
+            let choice = document
+                .render_place
+                .effective_camera_choice(project.active_camera(), |id| project.camera(id).is_some());
+            let camera = document.render_place.camera_for(render_camera_base(project, document.camera(), choice));
+            (document.drawn_frame().clone(), camera, project.revision().get())
+        };
         let document = self.tabs.active_mut();
-        let frame = document.drawn_frame().clone();
-        // The image is the document's camera when it has one — with that camera's lens — and the view's
-        // own camera otherwise, which is exactly what the viewport draws through (Y11). A camera the
-        // person turned in the place wins over both until it is reset (U163).
-        let document_camera = crate::scene_build::scene_camera(document.session.project(), document.camera());
-        let camera = document.render_place.camera_for(document_camera);
-        let revision = document.session.project().revision().get();
         let state = self.render_state.clone();
         if let Err(reason) = document.render_place.start(ctx, state.as_ref(), frame, camera, revision) {
             document.render_place.failed(reason);
+        }
+    }
+
+    /// Opens the render place and asks for a full render of the scene in front (F12 and the Render
+    /// menu). The start happens after this frame's page has fitted an auto-sized draft to the room.
+    fn render_scene_now(&mut self, _ctx: &egui::Context) {
+        self.tabs.active_mut().render_open = true;
+        if !self.tabs.active().render_place.is_running() {
+            self.pending_render = true;
+        }
+    }
+
+    /// Starts the short camera draft preview the place asked for, if one is due (U167).
+    fn start_draft(&mut self, ctx: &egui::Context) {
+        let (frame, camera, revision) = {
+            let document = self.tabs.active();
+            let project = document.session.project();
+            let choice = document
+                .render_place
+                .effective_camera_choice(project.active_camera(), |id| project.camera(id).is_some());
+            let camera = document.render_place.camera_for(render_camera_base(project, document.camera(), choice));
+            (document.drawn_frame().clone(), camera, project.revision().get())
+        };
+        let document = self.tabs.active_mut();
+        let state = self.render_state.clone();
+        if let Err(error) = document.render_place.start_draft(ctx, state.as_ref(), frame, camera, revision) {
+            log::warn!(target: "z3l::shell", "the camera draft did not start: {error}");
         }
     }
 
@@ -2079,7 +2145,14 @@ impl App {
         if self.tabs.active_mut().render_place.take_due_re_render(std::time::Instant::now()) {
             self.start_render(ui.ctx());
         }
-        if self.tabs.active().render_place.has_pending_re_render() {
+        if self.tabs.active().render_open
+            && self.tabs.active_mut().render_place.take_due_draft(std::time::Instant::now())
+        {
+            self.start_draft(ui.ctx());
+        }
+        if self.tabs.active().render_place.has_pending_re_render()
+            || self.tabs.active().render_place.has_pending_draft()
+        {
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(30));
         }
         if animating {
@@ -2147,6 +2220,9 @@ impl App {
             if shortcuts.assistant {
                 self.toggle_assistant();
             }
+            if shortcuts.render_image {
+                self.render_scene_now(ui.ctx());
+            }
             let requested = self.tabs.active_mut().handle_shortcuts(shortcuts, ui::language(ui.ctx()));
             if let Some(action) = requested {
                 self.handle_file_action(action, ui.ctx());
@@ -2209,22 +2285,36 @@ impl App {
                 ribbon_open: self.tabs.active().ribbon_open(),
                 panels_hidden: !self.shell.panels.any_visible(),
                 panels_collapsed: self.shell.panels.all_collapsed(),
-                render_open: self.tabs.active().render_open,
                 assistant_open: self.assistant_open,
             }
         };
         let mut header_action = None;
         let mut file_action = None;
+        let mut render_action = None;
         {
             let Self { tabs, .. } = self;
+            let lang = ui::language(ui.ctx());
             egui::Panel::top("header").show(ui, |ui| {
                 header_action = header::show(ui, &header_state, |ui| {
                     file_action = tabs.active_mut().show_file_menu(ui);
+                    if let Some(action) = crate::render_menu::show(ui, lang) {
+                        render_action = Some(action);
+                    }
                 });
             });
         }
         if let Some(action) = file_action {
             self.handle_file_action(action, ui.ctx());
+        }
+        if let Some(action) = render_action {
+            match action {
+                crate::render_menu::RenderMenuAction::Place => {
+                    if !self.tabs.active().render_open {
+                        self.handle_header_action(crate::header::HeaderAction::Render, ui.ctx());
+                    }
+                }
+                crate::render_menu::RenderMenuAction::Image => self.render_scene_now(ui.ctx()),
+            }
         }
         if let Some(action) = header_action {
             self.handle_header_action(action, ui.ctx());
@@ -2232,6 +2322,9 @@ impl App {
         self.answer_question(ui.ctx());
 
         let chrome = self.design_area(ui);
+        if std::mem::take(&mut self.pending_render) {
+            self.start_render(ui.ctx());
+        }
         // The parameter card an inspector button opened floats over the scene, so it is drawn once
         // the workspace has taken this frame's pointer, like the tool card. The render place
         // replaces the workspace, so the card and its inspector are not on screen there.
@@ -2268,6 +2361,19 @@ impl App {
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
         }
         chrome
+    }
+}
+
+/// The scene camera a render choice names: the authored camera by its document id, or the viewport's
+/// own view. A camera the document no longer holds falls back to the view rather than failing a run.
+fn render_camera_base(
+    project: &model::Project,
+    view: scene::Camera,
+    choice: ui::render_page::CameraChoice,
+) -> scene::Camera {
+    match choice {
+        ui::render_page::CameraChoice::Camera(id) => crate::scene_build::camera_by_id(project, id).unwrap_or(view),
+        ui::render_page::CameraChoice::View => view,
     }
 }
 

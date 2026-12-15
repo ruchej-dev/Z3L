@@ -1499,6 +1499,27 @@ mod tests {
     }
 
     #[test]
+    fn the_render_zoom_closes_past_the_viewports_floor() {
+        // U167: the viewport stops its dolly at 10 mm; the render place's free camera keeps going
+        // down to ten micrometres so the wheel never freezes after a few notches in a close-up.
+        let mut camera = Camera::new(geom::DVec3::ZERO, 1_000.0).expect("a camera");
+        for _ in 0..30 {
+            camera.zoom_render(0.8);
+        }
+        assert!(camera.distance() < crate::camera::MIN_DISTANCE_MM, "the render zoom passes the viewport floor");
+        assert!(camera.distance() >= crate::camera::RENDER_MIN_DISTANCE_MM);
+        for _ in 0..200 {
+            camera.zoom_render(0.5);
+        }
+        assert_eq!(camera.distance(), crate::camera::RENDER_MIN_DISTANCE_MM, "with its own far lower floor");
+        let mut viewport = Camera::new(geom::DVec3::ZERO, 1_000.0).expect("a camera");
+        for _ in 0..100 {
+            viewport.zoom(0.5);
+        }
+        assert_eq!(viewport.distance(), crate::camera::MIN_DISTANCE_MM, "the viewport keeps its own floor");
+    }
+
+    #[test]
     fn a_zoom_about_a_point_leaves_that_point_on_screen() {
         // X67: the wheel zooms towards the pointer. A zoom about the target slides everything the
         // maker is looking at out from under the pointer — a carried piece leaves the hand on the

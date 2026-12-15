@@ -22,6 +22,16 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Added
 
+- The render place is a picture viewer with a camera mode, a card rail and a Render menu beside File
+  (also `F12`): the picture pans and zooms by default with Fit and 1:1, Camera mode turns the scene
+  with an immediate draft preview and redraws the full image on release, and the ready sizes now
+  cover the window draft, four screen resolutions, A5/A4 at 300 dpi and two photo prints (U167,
+  ADR 0304).
+
+- A render can choose any camera in the scene without changing the document's active camera, and a
+  camera now stores its own frame size in pixels, edited on the camera card and used by the render
+  place's *Camera size* reset; a camera's frame defaults to 1920 × 1080 (U167, ADR 0304).
+
 - The picture in the render place can be turned: drag to orbit the scene, right-drag or Shift-drag
   to pan and the wheel to zoom, with a `Free orbit` camera and `Reset to scene camera` in the rail; a
   settled gesture redraws the picture from the new camera and never changes the document (U163,
@@ -119,6 +129,9 @@ already says what happened; history before this file is `git log --oneline`.
   name opens; confirming writes one undo entry and Escape cancels without a write (U147).
 
 ### Changed
+
+- Scene files written at schema 49 no longer open: a camera now carries its `size` in pixels, and
+  the format is schema 50 (U167, ADR 0304).
 
 - Render is a mode of the scene in front rather than a tab of its own: the window's header opens it,
   the place names that scene and its camera, carries a way back, and every open scene keeps its own
@@ -565,6 +578,10 @@ already says what happened; history before this file is `git log --oneline`.
   record's numbers stay (O2, ADR 0259).
 
 ### Fixed
+
+- Wheel zoom in the render place no longer stops after a few notches: the picture now zooms up to
+  4096× instead of freezing at 32×, and in Camera mode the camera keeps moving past the viewport's
+  10 mm floor down to 10 µm (U167, ADR 0304).
 
 - A light's symbol follows the hand: a window's face and outline move and turn under the drag
   instead of standing still until the release, and a rectangle now wears the same direction arrow as a

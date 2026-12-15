@@ -40,12 +40,14 @@ use eframe::egui_wgpu;
 use eframe::wgpu;
 use r#final::{Image, Input, Progress, Settings as RenderSettings, Snapshot, Snapshots, Tracer};
 
-use ui::render_page::{Bounds, Picture, Run, Saved, Settings, Stage};
+use ui::render_page::{Bounds, CameraChoice, Picture, PictureMode, PictureView, Run, Saved, Settings, Stage};
 
 /// One run: the counter the page reads, the pictures it publishes and the thread that fills them.
 #[derive(Debug)]
 struct Job {
     progress: Arc<Progress>,
+    /// The mailbox this run publishes its checkpoints into, of one.
+    snapshots: Arc<Snapshots>,
     thread: JoinHandle<Result<Image, String>>,
     /// The size the run was asked for, which the page keeps editing while it runs.
     width: u32,
@@ -77,12 +79,17 @@ pub(crate) struct RenderPlace {
     settings: Settings,
     /// Where the last finished run got to.
     finished: Stage,
-    /// The run in flight, if there is one.
+    /// The full render in flight, if there is one.
     job: Option<Job>,
-    /// The mailbox the run in flight publishes its pictures into.
-    snapshots: Option<Arc<Snapshots>>,
-    /// The last picture, which outlives the run that made it.
+    /// The short draft preview of a camera being moved, if one is in flight (U167).
+    draft: Option<Job>,
+    /// The last finished picture, which outlives the run that made it.
     shown: Option<Shown>,
+    /// The latest draft preview, kept apart from [`Self::shown`] so the finished plate stays
+    /// untouched underneath and returns the moment the camera is reset or the draft is cancelled.
+    preview: Option<Shown>,
+    /// Whether the picture on the page is the draft preview rather than the finished picture.
+    preview_active: bool,
     /// The finished image at full resolution, which a save writes (Y12).
     image: Option<Image>,
     /// Where the last save of that image landed, or why it could not (Y12).
@@ -92,9 +99,21 @@ pub(crate) struct RenderPlace {
     /// It is view state of this place and never document data: the scene's camera stays what the
     /// document says, and a reset returns to it (U163).
     free_camera: Option<scene::Camera>,
-    /// When the settled camera asks for a redraw, if it does: a drag asks at once and the wheel
-    /// waits a moment so a run of notches is one render instead of one per notch.
+    /// The scene camera the render is from, when the person chose one in the place; `None` follows
+    /// the document's active camera and falls back to the viewport's own view (U167).
+    camera_choice: Option<CameraChoice>,
+    /// Whether a picture gesture inspects the frozen image or moves the render's own camera (U167).
+    mode: PictureMode,
+    /// The picture viewer's zoom and pan, view state of this place (U167).
+    view: PictureView,
+    /// When the settled camera asks for a full redraw, if it does: a drag asks at once and the
+    /// wheel waits a moment so a run of notches is one render instead of one per notch.
     pending: Option<Instant>,
+    /// When the next camera draft asks to start, if it does: one draft at a time, and a move
+    /// during a running draft leaves a new one due as soon as it answers (U167).
+    draft_due: Option<Instant>,
+    /// Whether the camera moved again while a draft was in flight.
+    draft_pending: bool,
 }
 
 impl RenderPlace {
@@ -104,18 +123,106 @@ impl RenderPlace {
             settings: Settings::draft(),
             finished: Stage::Idle,
             job: None,
-            snapshots: None,
+            draft: None,
             shown: None,
+            preview: None,
+            preview_active: false,
             image: None,
             saved: None,
             free_camera: None,
+            camera_choice: None,
+            mode: PictureMode::View,
+            view: PictureView::default(),
             pending: None,
+            draft_due: None,
+            draft_pending: false,
         }
     }
 
     /// Whether the place holds a free camera of its own, detached from the scene's.
     pub(crate) fn is_free_camera(&self) -> bool {
         self.free_camera.is_some()
+    }
+
+    /// The camera the selector shows: the chosen one when it still exists, else the document's
+    /// active camera, else the viewport's own view.
+    pub(crate) fn effective_camera_choice(
+        &self,
+        active: Option<model::Id>,
+        has_camera: impl Fn(model::Id) -> bool,
+    ) -> CameraChoice {
+        match self.camera_choice {
+            Some(CameraChoice::View) => CameraChoice::View,
+            Some(CameraChoice::Camera(id)) if has_camera(id) => CameraChoice::Camera(id),
+            _ => active.map(CameraChoice::Camera).unwrap_or(CameraChoice::View),
+        }
+    }
+
+    /// Chooses the scene camera the render is from, without touching the document's active camera.
+    ///
+    /// Picking a camera ends a free orbit (the chosen camera is where the picture stands from now
+    /// on) and asks for a redraw of the held picture; a place that has never rendered only remembers
+    /// the choice until Render is pressed.
+    pub(crate) fn set_camera_choice(&mut self, choice: CameraChoice) {
+        let changed = self.camera_choice != Some(choice);
+        self.camera_choice = Some(choice);
+        let was_free = self.free_camera.take().is_some();
+        if !changed && !was_free {
+            return;
+        }
+        self.draft_due = None;
+        self.draft_pending = false;
+        if let Some(draft) = &self.draft {
+            draft.progress.cancel();
+        }
+        if let Some(job) = &self.job {
+            job.progress.cancel();
+        }
+        if self.shown.is_some() {
+            self.preview_active = false;
+        }
+        self.schedule(Duration::ZERO);
+    }
+
+    /// What a picture gesture does now: inspect the picture, or move the camera.
+    pub(crate) fn mode(&self) -> PictureMode {
+        self.mode
+    }
+
+    /// Switches what a picture gesture does.
+    ///
+    /// Leaving camera mode drops any draft request and stops the draft that is running; the last
+    /// finished picture is shown again at once. The camera itself stays where the person left it,
+    /// so switching to View to inspect the last picture and back to Camera keeps the framing.
+    pub(crate) fn set_mode(&mut self, mode: PictureMode) {
+        if self.mode == mode {
+            return;
+        }
+        self.mode = mode;
+        if mode == PictureMode::View {
+            self.draft_due = None;
+            self.draft_pending = false;
+            if let Some(draft) = &self.draft {
+                draft.progress.cancel();
+            }
+            if self.shown.is_some() {
+                self.preview_active = false;
+            }
+        }
+    }
+
+    /// Resets the picture size to the chosen camera's own frame, keeping the sample count and the
+    /// look; the numbers remain the person's to edit afterwards (U167).
+    pub(crate) fn use_camera_size(&mut self, size: model::CameraSize) {
+        self.settings.width = size.width();
+        self.settings.height = size.height();
+        self.settings.auto_size = false;
+        self.settings.clamp(Self::bounds());
+    }
+
+    /// Whether the picture on screen is a draft preview of a moving camera.
+    pub(crate) fn is_draft_shown(&self) -> bool {
+        self.preview_active && self.preview.is_some()
     }
 
     /// The camera a run would use: the place's free one when it has one, the scene's own otherwise.
@@ -155,6 +262,7 @@ impl RenderPlace {
         if let Some(camera) = self.free_camera.as_mut() {
             camera.orbit(-f64::from(dx) * ORBIT_RADIANS_PER_POINT, -f64::from(dy) * ORBIT_RADIANS_PER_POINT);
         }
+        self.request_draft();
     }
 
     /// Slides the free camera across the picture.
@@ -163,19 +271,29 @@ impl RenderPlace {
         if let Some(camera) = self.free_camera.as_mut() {
             camera.pan_pixels(f64::from(dx), f64::from(dy), f64::from(height));
         }
+        self.request_draft();
     }
 
     /// Scales the free camera by the wheel: positive points bring the scene closer.
     pub(crate) fn zoom(&mut self, document: scene::Camera, points: f32) {
         self.ensure_free(document);
         if let Some(camera) = self.free_camera.as_mut() {
-            camera.zoom((-f64::from(points) * ZOOM_PER_SCROLL_POINT).exp());
+            camera.zoom_render((-f64::from(points) * ZOOM_PER_SCROLL_POINT).exp());
         }
+        self.request_draft();
     }
 
     /// Drops the free camera and returns to the scene's own, redrawing if a picture is held.
     pub(crate) fn reset_camera(&mut self) {
         if self.free_camera.take().is_some() {
+            self.draft_due = None;
+            self.draft_pending = false;
+            if let Some(draft) = &self.draft {
+                draft.progress.cancel();
+            }
+            if self.shown.is_some() {
+                self.preview_active = false;
+            }
             self.schedule(Duration::ZERO);
         }
     }
@@ -199,18 +317,61 @@ impl RenderPlace {
         self.pending.is_some()
     }
 
-    /// Takes the due camera redraw, if it is time and no run is in flight.
+    /// Whether a draft preview of the moving camera is due or owed.
+    pub(crate) fn has_pending_draft(&self) -> bool {
+        self.draft_due.is_some() || self.draft_pending
+    }
+
+    /// Takes the due camera redraw, if it is time and no full run is in flight.
     pub(crate) fn take_due_re_render(&mut self, now: Instant) -> bool {
         match self.pending {
             Some(at) if now >= at && self.job.is_none() => {
                 self.pending = None;
+                self.draft_due = None;
+                self.draft_pending = false;
+                if let Some(draft) = &self.draft {
+                    draft.progress.cancel();
+                }
                 true
             }
             _ => false,
         }
     }
 
-    /// Schedules a redraw from the settled camera, cancelling a run of the old camera if one is live.
+    /// Takes the due draft preview start, if the place is in camera mode and no draft is running.
+    pub(crate) fn take_due_draft(&mut self, now: Instant) -> bool {
+        if self.mode != PictureMode::Camera {
+            self.draft_due = None;
+            return false;
+        }
+        match self.draft_due {
+            Some(at) if now >= at && self.draft.is_none() => {
+                self.draft_due = None;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Asks for a draft preview after the camera moved, cancelling an old full run and any settled
+    /// redraw still waiting; the shell starts the draft at the next frame boundary.
+    fn request_draft(&mut self) {
+        if self.mode != PictureMode::Camera {
+            return;
+        }
+        self.pending = None;
+        if let Some(job) = &self.job {
+            job.progress.cancel();
+        }
+        if self.draft.is_some() {
+            self.draft_pending = true;
+        } else {
+            self.draft_due = Some(Instant::now());
+        }
+    }
+
+    /// Schedules a full redraw from the settled camera, cancelling a run of the old camera if one is
+    /// live. The draft preview is left running and stays on screen until the full run replaces it.
     fn schedule(&mut self, delay: Duration) {
         if self.image.is_none() && self.job.is_none() {
             return;
@@ -237,13 +398,16 @@ impl RenderPlace {
     ///
     /// One method rather than three, because a page draws all of them in one expression and a shell
     /// cannot borrow the same place twice (Y12).
-    pub(crate) fn page_parts(&mut self) -> (&mut Settings, bool, Option<&Saved>) {
-        (&mut self.settings, self.image.is_some(), self.saved.as_ref())
+    pub(crate) fn page_parts(&mut self) -> (&mut Settings, bool, Option<&Saved>, &mut PictureView) {
+        (&mut self.settings, self.image.is_some(), self.saved.as_ref(), &mut self.view)
     }
 
-    /// The picture the page draws, if a run has published one.
+    /// The picture the page draws: the draft preview while the camera is moving, else the last
+    /// finished picture.
     pub(crate) fn picture(&self) -> Option<Picture> {
-        self.shown.as_ref().map(|shown| Picture { texture: shown.id, width: shown.size[0], height: shown.size[1] })
+        let shown =
+            if self.preview_active { self.preview.as_ref().or(self.shown.as_ref()) } else { self.shown.as_ref() };
+        shown.map(|shown| Picture { texture: shown.id, width: shown.size[0], height: shown.size[1] })
     }
 
     /// Where the place stands this frame: the run's own counter while it moves, else what the last
@@ -291,36 +455,67 @@ impl RenderPlace {
         }
     }
 
-    /// Takes the finished run's answer and the pictures it published, and re-tones the picture when
-    /// the exposure moved. Returns whether the place changed, which is what asks for a repaint.
+    /// Takes the finished runs' answers and the pictures they published, and re-tones the pictures
+    /// when the exposure moved. Returns whether the place changed, which is what asks for a repaint.
     ///
-    /// The order matters: the thread is joined first, because the finished image is published just
-    /// before it ends, and the mailbox is drained after — a picture taken before the join would leave
-    /// the finished one waiting for the next frame.
-    pub(crate) fn poll(&mut self, _ctx: &eframe::egui::Context, render_state: Option<&egui_wgpu::RenderState>) -> bool {
-        let mut changed = self.take_finished();
-        let Some(state) = render_state else { return changed };
-        if let Some(snapshot) = self.snapshots.as_ref().and_then(|snapshots| snapshots.take()) {
-            // The checkpoints of a run are the raw accumulator, noisy until the filter runs at the end.
-            // While a redraw of a camera the person turned is in flight and the place already holds a
-            // finished picture, keep that picture instead of flashing raw samples over it; the first
-            // run has nothing to keep and shows its checkpoints as it goes (U164).
-            if self.job.is_none() || self.image.is_none() {
-                changed |= self.show(&snapshot, state);
-            }
+    /// The order matters: a finished thread is joined first, because the finished image is published
+    /// just before it ends, and the mailbox is drained after — a picture taken before the join would
+    /// leave the finished one waiting for the next frame. A final run that finishes replaces the
+    /// draft preview with its own denoised picture; a draft at the filter's end is kept only while it
+    /// is still current, and the last finished picture stays underneath it all the while.
+    pub(crate) fn poll(&mut self, ctx: &eframe::egui::Context, render_state: Option<&egui_wgpu::RenderState>) -> bool {
+        let mut changed = false;
+        if let Some(state) = render_state {
+            changed |= self.take_finished_draft(Some(state));
+            changed |= self.take_finished(Some(state));
+            changed |= self.take_running_snapshots(state);
+            changed |= self.retone(state);
+        } else {
+            changed |= self.take_finished_draft(None);
+            changed |= self.take_finished(None);
         }
-        changed | self.retone(state)
+        if self.draft.is_some() || self.has_pending_draft() || self.pending.is_some() {
+            ctx.request_repaint_after(Duration::from_millis(30));
+        }
+        changed
     }
 
-    /// Takes the finished run's answer, if it has one, and returns whether the place changed.
-    pub(crate) fn take_finished(&mut self) -> bool {
+    /// Joins a finished draft preview, discarding its result unless it is still current, and asks
+    /// for another draft when the camera moved while it ran.
+    fn take_finished_draft(&mut self, state: Option<&egui_wgpu::RenderState>) -> bool {
+        let Some(job) = &self.draft else { return false };
+        if !job.thread.is_finished() {
+            return false;
+        }
+        let Some(job) = self.draft.take() else { return false };
+        let cancelled = job.progress.cancelled();
+        let _ = job.thread.join();
+        let mut changed = false;
+        if !cancelled
+            && let Some(snapshot) = job.snapshots.take()
+            && let Some(state) = state
+        {
+            changed |= self.show_preview(&snapshot, state);
+        }
+        if self.draft_pending && self.mode == PictureMode::Camera {
+            self.draft_pending = false;
+            self.draft_due = Some(Instant::now());
+        }
+        changed
+    }
+
+    /// Takes the finished full run's answer and shows its last picture, and returns whether the
+    /// place changed.
+    fn take_finished(&mut self, state: Option<&egui_wgpu::RenderState>) -> bool {
         let Some(job) = &self.job else { return false };
         if !job.thread.is_finished() {
             return false;
         }
         let Some(job) = self.job.take() else { return false };
         let cancelled = Self::run_of(&job);
-        self.finished = match job.thread.join() {
+        let was_cancelled = job.progress.cancelled();
+        let mut changed = false;
+        match job.thread.join() {
             Ok(Ok(image)) => {
                 let run = Run {
                     width: image.width(),
@@ -334,18 +529,46 @@ impl RenderPlace {
                 // path from an earlier save describes an earlier picture (Y12).
                 self.image = Some(image);
                 self.saved = None;
-                Stage::Done(run)
-            }
-            Ok(Err(reason)) => {
-                if job.progress.cancelled() {
-                    Stage::Cancelled(cancelled)
-                } else {
-                    Stage::Failed(reason)
+                self.finished = Stage::Done(run);
+                if let Some(snapshot) = job.snapshots.take() {
+                    if let Some(state) = state {
+                        changed |= self.show(&snapshot, state);
+                    }
+                    self.preview_active = false;
                 }
             }
-            Err(_) => Stage::Failed("the render thread stopped without an answer".to_owned()),
-        };
-        true
+            Ok(Err(reason)) => {
+                self.finished = if was_cancelled { Stage::Cancelled(cancelled) } else { Stage::Failed(reason) };
+                if !was_cancelled && self.shown.is_some() {
+                    self.preview_active = false;
+                }
+            }
+            Err(_) => {
+                self.finished = Stage::Failed("the render thread stopped without an answer".to_owned());
+                if self.shown.is_some() {
+                    self.preview_active = false;
+                }
+            }
+        }
+        changed
+    }
+
+    /// Drains the running full run's mailbox: its raw checkpoints show only on the first run, when
+    /// there is nothing cleaner to keep. A draft preview's checkpoints stay in its mailbox until the
+    /// draft finishes, because a one-sample raw checkpoint is noise a person cannot orient by; the
+    /// finished draft is denoised and shown from [`Self::take_finished_draft`] (U167).
+    fn take_running_snapshots(&mut self, state: &egui_wgpu::RenderState) -> bool {
+        let mut changed = false;
+        let full = self.job.as_ref().filter(|job| !job.progress.cancelled()).and_then(|job| job.snapshots.take());
+        if let Some(snapshot) = full
+            && self.image.is_none()
+            && !self.preview_active
+        {
+            // A finished picture or a draft preview is cleaner than a raw checkpoint of the new
+            // camera, so it stays until the final denoised picture arrives (U164, U167).
+            changed |= self.show(&snapshot, state);
+        }
+        changed
     }
 
     /// What a run has taken so far: the numbers the status row prints while it moves.
@@ -362,56 +585,53 @@ impl RenderPlace {
         }
     }
 
-    /// Puts `snapshot` on the screen, into the texture it already has when the size is the same.
-    ///
-    /// The picture's size is its own: a snapshot of another size gets another texture, because egui
-    /// samples one view and a view has one size.
+    /// Puts `snapshot` on the finished picture and returns whether the screen changed.
     fn show(&mut self, snapshot: &Snapshot, state: &egui_wgpu::RenderState) -> bool {
-        let size = [snapshot.width(), snapshot.height()];
-        if size[0] == 0 || size[1] == 0 {
-            return false;
-        }
         let exposure = self.settings.exposure;
-        if self.shown.as_ref().is_none_or(|shown| shown.size != size) {
-            self.release(state);
-            let texture = picture_texture(state, size[0], size[1]);
-            let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-            let id = state.renderer.write().register_native_texture(&state.device, &view, wgpu::FilterMode::Linear);
-            self.shown = Some(Shown { image: snapshot.image().clone(), texture, id, size, exposure });
-        } else if let Some(shown) = self.shown.as_mut() {
-            shown.image = snapshot.image().clone();
-            shown.exposure = exposure;
-        }
-        if let Some(shown) = self.shown.as_ref() {
-            write_picture(state, shown, exposure);
-        }
-        true
+        put_picture(&mut self.shown, snapshot, state, exposure)
     }
 
-    /// Tones the picture the place already has with the exposure the page now shows.
+    /// Puts `snapshot` on the draft preview and makes it the picture the page shows.
+    fn show_preview(&mut self, snapshot: &Snapshot, state: &egui_wgpu::RenderState) -> bool {
+        let exposure = self.settings.exposure;
+        let changed = put_picture(&mut self.preview, snapshot, state, exposure);
+        if changed {
+            self.preview_active = true;
+        }
+        changed
+    }
+
+    /// Tones the pictures the place already has with the exposure the page now shows.
     ///
     /// This is what makes the exposure a live control of the last image: no sample is traced, no file
     /// is written, and the picture the person looks at is the picture the next Render would write
     /// (Y6).
     fn retone(&mut self, state: &egui_wgpu::RenderState) -> bool {
         let exposure = self.settings.exposure;
-        let Some(shown) = self.shown.as_mut() else { return false };
-        if (shown.exposure - exposure).abs() <= f32::EPSILON {
-            return false;
+        let mut changed = false;
+        for slot in [&mut self.shown, &mut self.preview] {
+            let Some(shown) = slot.as_mut() else { continue };
+            if (shown.exposure - exposure).abs() <= f32::EPSILON {
+                continue;
+            }
+            shown.exposure = exposure;
+            write_picture(state, shown, exposure);
+            changed = true;
         }
-        shown.exposure = exposure;
-        write_picture(state, shown, exposure);
-        true
+        changed
     }
 
-    /// Hands the texture back to the window's renderer, so a replaced picture leaves none behind.
+    /// Hands the textures back to the window's renderer, so a replaced picture leaves none behind.
+    #[cfg(test)]
     fn release(&mut self, state: &egui_wgpu::RenderState) {
-        if let Some(shown) = self.shown.take() {
-            state.renderer.write().free_texture(&shown.id);
+        for slot in [&mut self.shown, &mut self.preview] {
+            if let Some(shown) = slot.take() {
+                state.renderer.write().free_texture(&shown.id);
+            }
         }
     }
 
-    /// Starts a run over `frame`, from `camera`, at `revision`.
+    /// Starts a full run over `frame`, from `camera`, at `revision`.
     ///
     /// The frame is cloned into the thread: the person may keep editing while the image is drawn, and
     /// a render of a document that changed under it would be an image nobody asked for. The device is
@@ -429,6 +649,11 @@ impl RenderPlace {
             return Err("a render is already running".to_owned());
         }
         self.pending = None;
+        self.draft_due = None;
+        self.draft_pending = false;
+        if let Some(draft) = &self.draft {
+            draft.progress.cancel();
+        }
         let Some(render_state) = render_state else {
             return Err("this machine has no device to render with".to_owned());
         };
@@ -442,7 +667,6 @@ impl RenderPlace {
             .map_err(|error| error.to_string())?;
         let progress = Arc::new(Progress::new(request.samples()));
         let snapshots = Arc::new(Snapshots::new());
-        self.snapshots = Some(Arc::clone(&snapshots));
         let device = render_state.device.clone();
         let queue = render_state.queue.clone();
         let owned = Arc::clone(&progress);
@@ -472,6 +696,7 @@ impl RenderPlace {
                 self.saved = None;
                 self.job = Some(Job {
                     progress,
+                    snapshots,
                     thread,
                     width: request.width(),
                     height: request.height(),
@@ -481,6 +706,76 @@ impl RenderPlace {
                 Ok(())
             }
             Err(error) => Err(format!("the render thread could not be started: {error}")),
+        }
+    }
+
+    /// Starts the short draft preview of a moving camera, at a long side of [`DRAFT_LONG_SIDE`].
+    ///
+    /// The draft keeps the final picture's aspect and exposure but asks for a tiny image and a few
+    /// samples, so a person turning the camera sees where the room and the light went before the
+    /// full plate lands (U167). It never replaces the finished image the place keeps for Save.
+    pub(crate) fn start_draft(
+        &mut self,
+        ctx: &eframe::egui::Context,
+        render_state: Option<&egui_wgpu::RenderState>,
+        frame: scene::SceneFrame,
+        camera: scene::Camera,
+        revision: u64,
+    ) -> Result<(), String> {
+        if self.mode != PictureMode::Camera {
+            return Ok(());
+        }
+        if self.draft.is_some() {
+            self.draft_pending = true;
+            return Ok(());
+        }
+        let Some(render_state) = render_state else {
+            return Err("this machine has no device to preview with".to_owned());
+        };
+        let (width, height) = draft_size(self.settings.width, self.settings.height);
+        let request = r#final::Request::new(width, height, DRAFT_SAMPLES).map_err(|error| error.to_string())?;
+        let settings = RenderSettings::new(request, self.settings.exposure)
+            .and_then(|settings| settings.with_environment(self.settings.studio / 100.0))
+            .map(|settings| if self.settings.denoise { settings } else { settings.without_denoise() })
+            .map_err(|error| error.to_string())?;
+        let progress = Arc::new(Progress::new(request.samples()));
+        let snapshots = Arc::new(Snapshots::new());
+        let device = render_state.device.clone();
+        let queue = render_state.queue.clone();
+        let owned = Arc::clone(&progress);
+        let published = Arc::clone(&snapshots);
+        let ctx = ctx.clone();
+        let spawned = std::thread::Builder::new().name("z3l-render-draft".to_owned()).spawn(move || {
+            let result = (|| {
+                let mut tracer = Tracer::new(&device).map_err(|error| error.to_string())?;
+                r#final::run(
+                    &mut tracer,
+                    &device,
+                    &queue,
+                    Input { frame: &frame, camera, revision },
+                    &settings,
+                    &owned,
+                    &published,
+                )
+                .map_err(|error| error.to_string())
+            })();
+            ctx.request_repaint();
+            result
+        });
+        match spawned {
+            Ok(thread) => {
+                self.draft = Some(Job {
+                    progress,
+                    snapshots,
+                    thread,
+                    width: request.width(),
+                    height: request.height(),
+                    total: request.samples(),
+                    started: Instant::now(),
+                });
+                Ok(())
+            }
+            Err(error) => Err(format!("the draft thread could not be started: {error}")),
         }
     }
 
@@ -495,6 +790,27 @@ impl RenderPlace {
         }
         self.poll(ctx, render_state);
     }
+}
+
+/// The longest side of a camera draft preview, in pixels: a quarter of a 1080-pixel window side is
+/// enough to place a cabinet and small enough to draw in a few hundredths of a second (U167).
+const DRAFT_LONG_SIDE: u32 = 480;
+
+/// The samples a draft preview takes: enough for shapes and bright/dark sides, not for a plate.
+const DRAFT_SAMPLES: u32 = 8;
+
+/// The pixel size of a draft preview with the final image's aspect.
+fn draft_size(width: u32, height: u32) -> (u32, u32) {
+    let width = width.max(r#final::MIN_SIDE);
+    let height = height.max(r#final::MIN_SIDE);
+    let longest = width.max(height);
+    if longest <= DRAFT_LONG_SIDE {
+        return (width, height);
+    }
+    let scale = DRAFT_LONG_SIDE as f64 / f64::from(longest);
+    let scaled =
+        |side: u32| -> u32 { ((f64::from(side) * scale).round() as u32).clamp(r#final::MIN_SIDE, r#final::MAX_SIDE) };
+    (scaled(width), scaled(height))
 }
 
 /// Orbit sensitivity in radians per screen point, the viewport's own.
@@ -545,6 +861,31 @@ fn picture_texture(state: &egui_wgpu::RenderState, width: u32, height: u32) -> w
         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
     })
+}
+
+/// Puts `snapshot` into `slot`, reusing the texture when the size is unchanged, and returns whether
+/// the slot now holds a picture.
+fn put_picture(slot: &mut Option<Shown>, snapshot: &Snapshot, state: &egui_wgpu::RenderState, exposure: f32) -> bool {
+    let size = [snapshot.width(), snapshot.height()];
+    if size[0] == 0 || size[1] == 0 {
+        return false;
+    }
+    if slot.as_ref().is_none_or(|shown| shown.size != size) {
+        if let Some(old) = slot.take() {
+            state.renderer.write().free_texture(&old.id);
+        }
+        let texture = picture_texture(state, size[0], size[1]);
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let id = state.renderer.write().register_native_texture(&state.device, &view, wgpu::FilterMode::Linear);
+        *slot = Some(Shown { image: snapshot.image().clone(), texture, id, size, exposure });
+    } else if let Some(shown) = slot.as_mut() {
+        shown.image = snapshot.image().clone();
+        shown.exposure = exposure;
+    }
+    if let Some(shown) = slot.as_ref() {
+        write_picture(state, shown, exposure);
+    }
+    true
 }
 
 /// Writes `shown`'s radiance into its texture, through the curve the file is written with.
@@ -664,7 +1005,7 @@ mod tests {
             other => panic!("the run reported {other:?}"),
         }
         assert!(!path.exists(), "a run with no destination named writes no file");
-        let (_, has_image, saved) = place.page_parts();
+        let (_, has_image, saved, _) = place.page_parts();
         assert!(has_image, "the run's image is kept for a save");
         assert!(saved.is_none(), "a run is not a save");
         // The picture the page draws is the run's, at the picture's own size, and it is the kept image.
@@ -743,7 +1084,9 @@ mod tests {
         // The first checkpoint arrives within a sample or two of a small image; the loop is bounded so
         // a machine that cannot publish at all fails on the assertion rather than hanging.
         let mut waited = 0;
-        while place.picture().is_none() && waited < 2000 {
+        // A busy machine may take longer than the usual first checkpoint to compile the pipeline;
+        // the bound only keeps a broken run from hanging the suite, not a performance limit.
+        while place.picture().is_none() && waited < 10_000 {
             place.poll(&ctx, Some(&state));
             std::thread::sleep(Duration::from_millis(2));
             waited += 1;
@@ -772,7 +1115,50 @@ mod tests {
         // The refusal leaves no numbering behind: the next start is not half of this one.
         let refused = place.start(&ctx, None, frame, camera, 1).expect_err("no device");
         assert!(refused.contains("device"), "{refused}");
-        assert!(!place.take_finished(), "nothing finished, nothing to take");
+        assert!(!place.take_finished(None), "nothing finished, nothing to take");
+    }
+
+    #[test]
+    fn choosing_a_camera_and_resetting_to_its_size_change_the_place_not_the_document() {
+        // U167: the selector names a scene camera by its id, falls back to the document's active
+        // camera when that node is gone, and drops a free orbit so the chosen camera is what renders.
+        use ui::render_page::CameraChoice;
+
+        let mut place = RenderPlace::new();
+        let active = model::Id::new(2).expect("an id");
+        let other = model::Id::new(5).expect("an id");
+        let exists = |id| id == active || id == other;
+        assert_eq!(place.effective_camera_choice(Some(active), exists), CameraChoice::Camera(active));
+        assert_eq!(place.effective_camera_choice(None, exists), CameraChoice::View);
+        place.set_camera_choice(CameraChoice::Camera(other));
+        assert_eq!(place.effective_camera_choice(Some(active), exists), CameraChoice::Camera(other));
+        let missing = model::Id::new(99).expect("an id");
+        place.set_camera_choice(CameraChoice::Camera(missing));
+        assert_eq!(
+            place.effective_camera_choice(Some(active), exists),
+            CameraChoice::Camera(active),
+            "a deleted camera falls back to the scene's active one"
+        );
+
+        // A held picture redraws from the chosen camera, and a free orbit is dropped by the choice.
+        place.image = Some(Image::new(8, 8).expect("a small image"));
+        let pinned = scene::Camera::new(geom::DVec3::ZERO, 2_000.0).expect("a camera");
+        place.orbit(pinned, 20.0, 5.0);
+        assert!(place.is_free_camera());
+        place.set_camera_choice(CameraChoice::Camera(other));
+        assert!(!place.is_free_camera(), "choosing a camera returns from the free orbit");
+        assert!(place.has_pending_re_render(), "and asks for a picture from it");
+        assert!(place.take_due_re_render(Instant::now()));
+
+        // The camera's frame becomes the picture size, samples and look unchanged.
+        place.settings.samples = 48;
+        place.settings.exposure = 2.0;
+        let size = model::CameraSize::new(2560, 1440).expect("a frame");
+        place.use_camera_size(size);
+        assert_eq!((place.settings.width, place.settings.height), (2560, 1440));
+        assert!(!place.settings.auto_size);
+        assert_eq!(place.settings.samples, 48, "the size reset keeps the sample count");
+        assert_eq!(place.settings.exposure, 2.0, "and the look");
     }
 
     #[test]
