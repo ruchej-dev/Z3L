@@ -72,18 +72,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    is green.
   `files: crates/import/src/k3/container.rs,crates/import/src/k3/scene.rs,crates/import/src/k3/element.rs,app/src/document.rs`
 
-- `[ ]` **O45** a fastener names a rule the catalogue holds, and the card picks it from a list
-  Why: layout-rule is PropertyType::Text in the starter, so a person types a name that nothing
-   checks against a RuleTable, and a typo is a rule that yields nothing; the card can neither
-   offer the rules nor refuse an unknown one. It waits on O44, which makes a rule a row.
-  Shape: The fastener kinds layout-rule becomes a reference to a rule the package holds, the
-   card draws a picker of the rules whose family is fastener, a value naming no rule is a load
-   refusal naming both, and the order package keeps writing the rules answer as it does today.
-  Done: A new fasteners card offers the rules the starter ships and refuses to save with none;
-   a package naming a missing rule is a readable error at load; cargo test -p catalog -p ui is
-   green.
-  `files: crates/catalog/src/starter.rs,crates/catalog/src/item.rs,crates/ui/src/catalogue.rs,crates/catalog/src/rule.rs`
-
 ## Bugs
 
 ## Next
@@ -689,6 +677,18 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/import/src/k3/plan.rs,crates/import/src/plan.rs,app/src/document.rs,docs/domain/k3-file.md`
 
 ## Done
+
+- `[x]` **O45** a fastener names a rule the catalogue holds, and the card picks it from a list
+  Why: layout-rule is PropertyType::Text in the starter, so a person types a name that nothing
+   checks against a RuleTable, and a typo is a rule that yields nothing; the card can neither
+   offer the rules nor refuse an unknown one. It waits on O44, which makes a rule a row.
+  Shape: The fastener kinds layout-rule becomes a reference to a rule the package holds, the
+   card draws a picker of the rules whose family is fastener, a value naming no rule is a load
+   refusal naming both, and the order package keeps writing the rules answer as it does today.
+  Done: A new fasteners card offers the rules the starter ships and refuses to save with none;
+   a package naming a missing rule is a readable error at load; cargo test -p catalog -p ui is
+   green.
+  `files: crates/catalog/src/starter.rs,crates/catalog/src/item.rs,crates/ui/src/catalogue.rs,crates/catalog/src/rule.rs` — `18e76d3`
 
 - `[x]` **O44** the registries are a directory of their own, and a placement rule is a row in it
   Why: Owner, 2026-12-13: the registry button prints text and does nothing, so it goes; and a

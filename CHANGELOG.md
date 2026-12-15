@@ -52,6 +52,9 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Changed
 
+- A fastener's layout rule is picked from the rules its package declares instead of typed, and a
+  package naming a rule nobody declares is refused at load with the record and the rule named (O45).
+
 - Every panel takes a cutout: the inspector offers one on a shelf, a back panel, a plinth, a cornice and
   every other board, and a project imported from K3 keeps the holes its boards state instead of
   counting them as not carried. A trim profile and a hanging rail are not boards and keep their own
