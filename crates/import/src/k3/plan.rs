@@ -32,7 +32,7 @@
 //! box — the union of everything the dimensions stretch — is never the envelope.
 
 use geom::{DMat3, DQuat, DVec3};
-use model::{ClassCode, Envelope, Mesh, Placement};
+use model::{Bore, BoreDepth, ClassCode, DrillingSpec, Envelope, Mesh, Placement};
 use units::Length;
 
 use crate::error::ImportError;
@@ -247,7 +247,13 @@ impl Builder<'_> {
                 self.push(Planned { offset: node.offset, parent, name, class: None, placement, kind });
                 Ok(())
             }
-            Kind::Line { from, to } => {
+            Kind::Line { from, to, drilling } => {
+                if let Some(drill) = drilling
+                    && let Some(planned) = drilling_of(node.offset, *from, *to, drill, parent_world, parent)
+                {
+                    self.push(planned);
+                    return Ok(());
+                }
                 // A guide is drawn in the frame of the container it is created in: the file writes
                 // world points, and the node's own placement is the container's.
                 let from = local_point(*from, parent_world)?;
@@ -701,6 +707,54 @@ fn world_of(node: &Node) -> Result<Transform, ImportError> {
     // carried instead — the pair together still draws the world the file did.
     let turn = if mirrored { DMat3::from_cols(turn.x_axis, turn.y_axis, -turn.z_axis) } else { turn };
     Ok(Transform { at, turn, scale, mirrored })
+}
+
+/// One K3 line that states a `FixHole` value as a drilling segment (K30).
+///
+/// The line's two world points span the two bores, and the start both bores are measured from stands
+/// `start` millimetres along the line's own direction (the response bore behind it, the main bore
+/// ahead). The frame becomes the segment's placement in its parent, its `+Z` the axis.
+fn drilling_of(
+    offset: usize,
+    from: [f64; 3],
+    to: [f64; 3],
+    drill: &crate::k3::scene::LineDrill,
+    parent_world: Transform,
+    parent: Option<usize>,
+) -> Option<Planned> {
+    let delta = DVec3::new(to[0] - from[0], to[1] - from[1], to[2] - from[2]);
+    let length = delta.length();
+    if !length.is_finite() || length <= 1.0e-6 {
+        return None;
+    }
+    let direction = delta / length;
+    let start_mm = drill.start.millimetres_f64();
+    let origin = DVec3::new(from[0], from[1], from[2]) + direction * start_mm;
+    let parent_turn = parent_world.turn.transpose();
+    let local_at = parent_turn * (origin - parent_world.at);
+    let local_axis = parent_turn * direction;
+    if !local_at.is_finite() || !local_axis.is_finite() || local_axis.length() <= 1.0e-9 {
+        return None;
+    }
+    let placement = Placement::new(local_at, DQuat::from_rotation_arc(DVec3::Z, local_axis.normalize())).ok()?;
+    let bore = |pair: Option<(Length, Length)>| -> Option<Bore> {
+        let (depth, diameter) = pair?;
+        Bore::new(diameter, BoreDepth::Blind(depth)).ok()
+    };
+    let near = bore(drill.near);
+    let far = bore(drill.far);
+    if near.is_none() && far.is_none() {
+        return None;
+    }
+    let spec = DrillingSpec::new(near, far, drill.length, true).ok()?;
+    Some(Planned {
+        offset,
+        parent,
+        name: None,
+        class: None,
+        placement,
+        kind: PlannedKind::Drilling { spec, drill_mode: None },
+    })
 }
 
 /// The placement that puts a node where its world transform says, relative to its parent's.
@@ -1220,7 +1274,12 @@ mod tests {
             36,
             "every part that is neither a board nor a band of one"
         );
-        assert_eq!(count(&|node| matches!(node.kind, PlannedKind::Guide { .. })), 32, "every guide");
+        assert_eq!(
+            count(&|node| matches!(node.kind, PlannedKind::Drilling { .. })),
+            14,
+            "the fourteen fixing lines that state a FixHole value"
+        );
+        assert_eq!(count(&|node| matches!(node.kind, PlannedKind::Guide { .. })), 18, "the remaining guides");
         // A board's unit states its position, and the position names its class: the shelf's is a
         // horizontal panel, the upright's a vertical one, the back's the wall.
         let class_of = |code: u32| Some(ClassCode::from_code(code).expect("a class code"));
@@ -1440,5 +1499,42 @@ mod tests {
             assert_eq!(uprights, 36, "{name}: every Стойка is an upright");
             assert!(shelves >= 8, "{name}: every Полка is a shelf, {shelves} found");
         }
+    }
+    #[test]
+    fn the_owners_kitchen_imports_its_fixing_segments_as_drillings() {
+        // K30: measured on the owner's 81_1.k3 when it is checked out. The nine FixHole strings are
+        // all read, the segments under the fixing units that match one become drilling lines, and
+        // the segments that state no parameters stay guides.
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../local/k3/81_1.k3");
+        let Ok(bytes) = std::fs::read(&path) else { return };
+        let project = crate::k3::read(&bytes).expect("the kitchen reads");
+        let plan = project.plan().expect("the kitchen plans");
+        let drills: Vec<&Planned> =
+            plan.nodes().iter().filter(|node| matches!(node.kind, PlannedKind::Drilling { .. })).collect();
+        let guides = plan.nodes().iter().filter(|node| matches!(node.kind, PlannedKind::Guide { .. })).count();
+        assert_eq!(drills.len(), 513, "the fixing segments whose length matches a FixHole rule");
+        assert_eq!(guides, 2_594, "the paths that state no drilling parameters stay guides");
+        type Bores = (i64, i64, Option<(i64, i64)>, Option<(i64, i64)>);
+        let mut bores: std::collections::BTreeSet<Bores> = std::collections::BTreeSet::new();
+        for node in &drills {
+            let PlannedKind::Drilling { spec, .. } = &node.kind else { continue };
+            let pair = |bore: Option<Bore>| {
+                bore.map(|bore| {
+                    (bore.depth().blind().map_or(0, |depth| depth.micrometres()), bore.diameter().micrometres())
+                })
+            };
+            bores.insert((spec.length.micrometres(), 0, pair(spec.near), pair(spec.far)));
+        }
+        let expect = |near: Option<(i64, i64)>, far: Option<(i64, i64)>, length: i64| {
+            assert!(bores.contains(&(length, 0, near, far)), "missing {near:?} {far:?} {length}");
+        };
+        expect(None, Some((12_000, 2_000)), 12_000);
+        expect(None, Some((12_000, 35_000)), 12_000);
+        expect(None, Some((14_000, 3_000)), 14_000);
+        expect(Some((16_000, 7_000)), Some((35_000, 5_000)), 51_000);
+        expect(Some((13_000, 35_000)), None, 13_000);
+        expect(Some((20_000, 2_000)), None, 20_000);
+        expect(Some((3_000, 3_000)), Some((14_000, 2_000)), 17_000);
+        expect(None, Some((38_000, 5_000)), 38_000);
     }
 }

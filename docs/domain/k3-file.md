@@ -708,6 +708,22 @@ places it. Our document derives a hole from a drilling object that crosses a pan
 hardware that caused it (O10); a drilling object authored from a segment — one axis, two diameters
 and two depths, one fastener record — is the shape this file needs and the editor does not have yet.
 
+**The nine strings of `81_1.k3` (K30), measured 2026-12-15.** The `FixHole` chunk holds a dictionary
+of the values the file uses: `0,0,13,35,0`, `0,0,20,2,715`, `12,2,0,0,713`, `12,35,0,0,0`,
+`14,2,3,3,713`, `14,3,0,0,714`, `35,5,-16,7,447`, `38,5,0,0,809` and `6,8,10,12,0` (the last saved
+as a type-2 record). The first four fields are the two bores `h1,d1,h2,d2`; the fifth is the fixing
+record the value belongs to (or zero for a free hole). A zero depth or diameter is no bore; a
+negative depth is the same bore with its direction reversed. `FixSide` holds the `side;length` pairs
+(`0;168` … `1;7`) and `FixHz` the panel thickness (`16`), read with the same rules.
+
+A line under a fixing, hinge, hanger or rail unit whose own length equals `|h1| + |h2|` becomes a
+**drilling segment** (`PlannedKind::Drilling`): its start stands `|h2|` along the line from its first
+point, the response bore behind the start is `(|h2|, d2)`, the main bore ahead is `(|h1|, d1)`, and
+the line's own points are the world axis. A unit whose lines match no span falls back to the value
+naming its record (the 7.6 cabinet's short line); every other line stays a guide. On `81_1.k3` 513 of
+the 3 107 lines become drillings and the remaining 2 594 lines stay guides; on `214.k3` 14 of its 32
+lines become drillings. What no value proves stays a guide and is named, never guessed.
+
 ## A face becomes triangles
 
 The topology walk gives each face as contours — the first is the outer one and the rest are holes.

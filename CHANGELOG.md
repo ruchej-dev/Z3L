@@ -527,6 +527,10 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Fixed
 
+- A K3-Mebelshchik fixing segment that states drilling parameters now arrives as a drilling line with
+  its two bores, instead of a guide path, so the boards it crosses derive their holes; a segment that
+  states no parameters stays a guide (K30).
+
 - An imported board named «Стойка» is an upright and one named «Полка» is a shelf, whichever order
   the shop stored its element list in, so a shelf no longer wears a side panel's name and a side
   panel a shelf's (K23).
