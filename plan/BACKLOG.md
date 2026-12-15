@@ -123,25 +123,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    whose runner record is missing is refused with both names; a new prototype is authored from
    the window and used without a code change; `cargo xtask ci` is green.
   `files: docs/domain/prototypes.md,docs/domain/classes.md,crates/model/src/class.rs,crates/catalog/src`
-- `[ ]` **K21** a band keeps the thickness the file states, and a missing record is made rather than guessed
-  Why: The owner's report, 2026-12-10: the project states an edge band of 0.45 or 0.5 mm and
-   the import put 2 mm on it, in a base that certainly holds a 0.5 band. Measured: the file
-   lists a band as its own element — ElemName[63] and ElemName[1131] are «Кромка» — with its
-   own numbers in the parallel XUnit, YUnit and ZUnit arrays, while Document::band_record picks
-   a catalogue record by the board it covers and takes that record's thickness (2 mm), which is
-   a guess and not the file's number.
-  Shape: Wear the band the file states: read the strip's own size out of the element list at
-   its index and set the banding from those numbers, and let the catalogue record only name the
-   material. When no record carries that thickness, make a temporary record of the file's
-   numbers rather than substituting another — a band of 0.45 is a band of 0.45, and the card
-   and the order package both read it. A band the file does not size keeps the current
-   nearest-record rule with a sentence.
-  Done: The 0.45/0.5 mm bands of 72.k3 and 3.k3 arrive as 0.45/0.5 mm and the panel's edges
-   report the file's thickness; a test asserts one band's thickness and width against the
-   file's numbers; a board whose file states no size still gets the nearest record with the
-   sentence K11 wrote; no record is invented silently and a temporary one is named as such on
-   the card; cargo xtask ci is green.
-  `files: crates/import/src/k3/board.rs,crates/import/src/k3/plan.rs,crates/catalog/src,docs/domain/nomenclature.md`
 - `[ ]` **K22** selecting and dragging one part of the imported kitchen does not stall
   Why: The owner's report, 2026-12-10: in the imported 72 scene, selecting a стойка to move it
    makes the program hang for a moment, and dragging the arrow stutters. Not measured yet, and
@@ -354,6 +335,26 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/import/src/k3/plan.rs,crates/import/src/plan.rs,app/src/document.rs,docs/domain/k3-file.md`
 
 ## Done
+
+- `[x]` **K21** a band keeps the thickness the file states, and a missing record is made rather than guessed
+  Why: The owner's report, 2026-12-10: the project states an edge band of 0.45 or 0.5 mm and
+   the import put 2 mm on it, in a base that certainly holds a 0.5 band. Measured: the file
+   lists a band as its own element — ElemName[63] and ElemName[1131] are «Кромка» — with its
+   own numbers in the parallel XUnit, YUnit and ZUnit arrays, while Document::band_record picks
+   a catalogue record by the board it covers and takes that record's thickness (2 mm), which is
+   a guess and not the file's number.
+  Shape: Wear the band the file states: read the strip's own size out of the element list at
+   its index and set the banding from those numbers, and let the catalogue record only name the
+   material. When no record carries that thickness, make a temporary record of the file's
+   numbers rather than substituting another — a band of 0.45 is a band of 0.45, and the card
+   and the order package both read it. A band the file does not size keeps the current
+   nearest-record rule with a sentence.
+  Done: The 0.45/0.5 mm bands of 72.k3 and 3.k3 arrive as 0.45/0.5 mm and the panel's edges
+   report the file's thickness; a test asserts one band's thickness and width against the
+   file's numbers; a board whose file states no size still gets the nearest record with the
+   sentence K11 wrote; no record is invented silently and a temporary one is named as such on
+   the card; cargo xtask ci is green.
+  `files: crates/import/src/k3/board.rs,crates/import/src/k3/plan.rs,crates/catalog/src,docs/domain/nomenclature.md` — `b386179`
 
 - `[x]` **K17** K17 a K3 product document imports the boards it carries and names the rest
   Why: The owner's report, 2026-12-10: 110.k3 (7.4.2295, 1 436 886 B) does not import.
