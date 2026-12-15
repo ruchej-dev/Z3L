@@ -474,6 +474,17 @@ impl Catalogue {
         }
     }
 
+    /// A rule reference of `item`, looked up by the row's slug and read only when it names a rule.
+    ///
+    /// The name is the value a record stores since O45: the card picks it from the rules the package
+    /// holds, so a reader never parses a free text and never sees a typo as an absent rule.
+    pub fn rule_name<'a>(&'a self, item: &'a NomenclatureItem, slug: &str) -> Option<&'a str> {
+        match self.prop_by_slug(item, slug)?.1 {
+            PropertyValue::Rule(rule) => Some(rule.as_str()),
+            _ => None,
+        }
+    }
+
     /// An angle property of `item`, looked up by the row's slug and read only when it is a number.
     ///
     /// A measured number is stored in the base of the unit its row declares

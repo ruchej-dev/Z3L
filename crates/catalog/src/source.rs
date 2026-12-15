@@ -569,7 +569,10 @@ pub(crate) fn load(root: &Path, packages: &[String]) -> Result<Catalogue, LoadEr
         LoadError::File { package, path, reason: error.to_string() }
     })?;
     let directory = directory.with_rules(rules.iter().map(|rule| rule.value.clone())).map_err(|error| {
-        let (package, path) = rule_attributes(&rules, &error);
+        let (package, path) = match &error {
+            crate::CatalogError::UnknownItemRule { .. } => attributes(&items, &error),
+            _ => rule_attributes(&rules, &error),
+        };
         LoadError::File { package, path, reason: error.to_string() }
     })?;
     let mut stock = Vec::with_capacity(overlays.len());
@@ -631,7 +634,8 @@ fn attributes(items: &[Loaded<crate::wire::ItemWire>], error: &crate::CatalogErr
         | crate::CatalogError::UnknownProperty { item, .. }
         | crate::CatalogError::DuplicateItem { id: item }
         | crate::CatalogError::DuplicateItemSlug { item, .. }
-        | crate::CatalogError::DuplicateExternalKey { item, .. } => Some(*item),
+        | crate::CatalogError::DuplicateExternalKey { item, .. }
+        | crate::CatalogError::UnknownItemRule { item, .. } => Some(*item),
         _ => None,
     };
     items
@@ -1232,6 +1236,50 @@ mod tests {
         let cell = table.apply(&inputs).expect("the 18 mm answer");
         assert!(cell.value(&Slug::new("pattern").expect("a slug")).is_some(), "the cell answers a pattern");
         assert_eq!(directory.rules().len(), 1);
+    }
+
+    #[test]
+    fn a_record_naming_a_rule_no_package_declares_is_refused_with_both_named() {
+        // O45: a layout rule is a reference to a rule the package holds; a typo or a removed table is
+        // refused when the package loads, naming the record and the rule, not discovered later as a
+        // fastener line that yields nothing.
+        let temp = TempDir::new("rule-missing");
+        let package = starter_folder(&temp.0);
+        fs::write(
+            package.join(REGISTRY_FILE),
+            serde_json::json!({
+                "version": 2,
+                "properties": [
+                    { "code": 1, "slug": "length", "label": "Length", "type": "length", "min_um": 1000, "max_um": 1000000 },
+                    { "code": 2, "slug": "layout-rule", "label": "Layout rule", "type": "rule", "family": "fastener" }
+                ],
+                "kinds": [{
+                    "code": 1, "slug": "fastener", "label": "Fastener",
+                    "accepts": [1, 2], "required": [1, 2], "traits": ["piece", "bought"]
+                }]
+            })
+            .to_string(),
+        )
+        .expect("write the registry");
+        fs::remove_file(package.join(ITEMS_DIR).join("band-101.json")).expect("remove the band");
+        fs::write(
+            package.join(ITEMS_DIR).join("board-1.json"),
+            serde_json::json!({
+                "id": "1-1", "kind": "fastener", "name": "Dowel", "slug": "dowel",
+                "props": {
+                    "length": { "type": "length", "value": 30000 },
+                    "layout-rule": { "type": "rule", "value": "ghost-rule" }
+                }
+            })
+            .to_string(),
+        )
+        .expect("write the record");
+        let refusal = FolderSource::at(&temp.0).snapshot().expect_err("no package declares ghost-rule");
+        let sentence = refusal.to_string();
+        assert!(sentence.contains("1-1"), "the record is named: {sentence}");
+        assert!(sentence.contains("ghost-rule"), "the rule is named: {sentence}");
+        assert!(sentence.contains("board-1.json"), "and the file to open: {sentence}");
+        assert!(sentence.contains("starter"), "the package is named: {sentence}");
     }
 
     #[test]

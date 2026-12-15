@@ -91,7 +91,7 @@ fn registry() -> serde_json::Value {
             { "code": 12, "slug": "cutting-length", "label": "Cutting length", "type": "length", "min_um": 1_000, "max_um": 1_000_000 },
             { "code": 13, "slug": "depth", "label": "Depth", "type": "length", "min_um": 1_000, "max_um": 1_000_000 },
             { "code": 14, "slug": "cut-multiple", "label": "Cut multiple", "type": "length", "min_um": 1_000, "max_um": 6_000_000 },
-            { "code": 15, "slug": "layout-rule", "label": "Layout rule", "type": "text", "max_chars": 64 },
+            { "code": 15, "slug": "layout-rule", "label": "Layout rule", "type": "rule", "family": "fastener" },
             { "code": 16, "slug": "point-angle", "label": "Point angle", "type": "number", "unit": "degree", "min": 30_000, "max": 180_000 }
         ],
         "sets": [
@@ -333,7 +333,7 @@ fn the_recipe_catalogue_is_a_directory_this_build_reads() {
     // The confirmat names the shop's two-fastener rule, and the row it derives is one position at
     // each end: 37 mm from the near edge and 37 mm from the far one, on a 500 mm joint.
     let confirmat = catalogue.item(item(303)).expect("the confirmat record");
-    assert_eq!(catalogue.text(confirmat, "layout-rule"), Some("edge-offset"));
+    assert_eq!(catalogue.rule_name(confirmat, "layout-rule"), Some("edge-offset"));
     let positions = catalogue.fastener_positions(item(303), mm(18), mm(500)).expect("the edge rule answers");
     let positions: Vec<i64> = positions.iter().map(|position| position.micrometres() / 1_000).collect();
     assert_eq!(positions, vec![37, 463], "one fastener at each 37 mm setback");
@@ -627,7 +627,7 @@ fn regenerate_the_recipe_catalogue() {
             vec![
                 ("length", PropertyValue::Length(mm(30))),
                 ("diameter", PropertyValue::Length(mm(8))),
-                ("layout-rule", PropertyValue::Text("side-panel-pattern".to_owned())),
+                ("layout-rule", PropertyValue::Rule("side-panel-pattern".to_owned())),
             ],
         ),
         record(
@@ -640,7 +640,7 @@ fn regenerate_the_recipe_catalogue() {
             vec![
                 ("length", PropertyValue::Length(mm(50))),
                 ("diameter", PropertyValue::Length(mm(7))),
-                ("layout-rule", PropertyValue::Text("edge-offset".to_owned())),
+                ("layout-rule", PropertyValue::Rule("edge-offset".to_owned())),
                 (
                     "price",
                     PropertyValue::Money(catalog::Price::typed(

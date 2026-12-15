@@ -214,6 +214,7 @@ Rules:
 | `Text` | a string with a maximum length |
 | `Enum` | a slug from the property's own closed, **ordered** list: the shop's order, not the alphabet's |
 | `Ref` | an `ItemId`; the referenced item exists, or the value is a diagnostic |
+| `Rule` | the name of a rule table of one family (`fastener` or `hardware`) the package holds; a value naming no rule of that family is a load refusal naming the record and the rule (O45) |
 | `Date` | a calendar date |
 | `Color` | a colour in the document's colour form, for display |
 | `Asset` | a file inside a package: a path relative to the package's root and a content hash (§5.5) |
@@ -234,8 +235,8 @@ cite it (§4.1). Loading a package refuses, with the package, item, property and
 unknown type or unit, a value of the wrong type, a value outside its range, a mode that does not match
 its value, a repeated value in an enum list or in a set value, a missing required property, a property
 the kind does not accept, a duplicated property code, a `Ref` that resolves to nothing in the
-connected packages, and an `Asset` whose path leaves its package or whose file the package does not
-carry (§5.5).
+connected packages, a `Rule` that names a rule no connected package declares for that family, and an
+`Asset` whose path leaves its package or whose file the package does not carry (§5.5).
 
 ### 5.3. External keys
 

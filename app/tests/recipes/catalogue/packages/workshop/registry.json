@@ -348,10 +348,10 @@
     },
     {
       "code": 15,
+      "family": "fastener",
       "label": "Layout rule",
-      "max_chars": 64,
       "slug": "layout-rule",
-      "type": "text"
+      "type": "rule"
     },
     {
       "code": 16,

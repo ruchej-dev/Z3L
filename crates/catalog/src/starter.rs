@@ -404,7 +404,7 @@ impl Starter {
         let props = BTreeMap::from([
             (code(LENGTH), PropertyValue::Length(length)),
             (code(DIAMETER), PropertyValue::Length(diameter)),
-            (code(LAYOUT_RULE), PropertyValue::Text(rule.to_owned())),
+            (code(LAYOUT_RULE), PropertyValue::Rule(rule.to_owned())),
         ]);
         self.rows.push(Row {
             serial,
@@ -585,7 +585,12 @@ fn properties() -> Result<PropertyRegistry, CatalogError> {
         )?,
         Property::new(code(DEPTH), slug(DEPTH_SLUG)?, "Depth", millimetre_range(MAX_SIZE_MM))?,
         Property::new(code(CUT_MULTIPLE), slug(CUT_MULTIPLE_SLUG)?, "Cut multiple", millimetre_range(MAX_SHEET_MM))?,
-        Property::new(code(LAYOUT_RULE), slug(LAYOUT_RULE_SLUG)?, "Layout rule", PropertyType::Text { max_chars: 64 })?,
+        Property::new(
+            code(LAYOUT_RULE),
+            slug(LAYOUT_RULE_SLUG)?,
+            "Layout rule",
+            PropertyType::Rule { family: RuleFamily::Fastener },
+        )?,
         // A drill's point angle: the one measured number the starter ships, read in degrees and stored
         // in millidegrees, which is why the package also carries a `degree` unit row (§5.4).
         Property::new(
@@ -1041,6 +1046,20 @@ mod tests {
     }
 
     #[test]
+    fn a_fastener_naming_a_rule_no_package_declares_is_refused_with_both_named() {
+        // O45: a layout rule is a reference and not a free name, and the rule chain has to answer it
+        // for the record; the refusal names the record and the rule.
+        let directory = Starter::new()
+            .fastener(302, "Dowel 8 x 30", millimetres(30), millimetres(8), "ghost-rule")
+            .catalogue()
+            .expect("the rows are a directory");
+        let refusal = directory.with_rules(Vec::new()).expect_err("no table declares ghost-rule");
+        let sentence = refusal.to_string();
+        assert!(sentence.contains("1-302"), "the record is named: {sentence}");
+        assert!(sentence.contains("ghost-rule"), "the rule is named: {sentence}");
+    }
+
+    #[test]
     fn the_default_directory_carries_the_shop_s_fastener_pattern() {
         let directory = default_catalogue().expect("the starter package");
         let table = directory.rule("system-32-side").expect("the starter's own table");
@@ -1074,7 +1093,8 @@ mod tests {
         assert_eq!(directory.length(confirmat, DIAMETER_SLUG), Some(millimetres(8)));
         // The record names the rule and never its numbers (O35, `docs/domain/fasteners.md` §2): the
         // name is what the owner chain is asked, so a workshop's own table answers for the same record.
-        let rule = directory.text(confirmat, LAYOUT_RULE_SLUG).expect("the record names its layout rule");
+        let rule = directory.rule_name(confirmat, LAYOUT_RULE_SLUG).expect("the record names its layout rule");
+        assert_eq!(confirmat.prop(code(LAYOUT_RULE)), Some(&PropertyValue::Rule(rule.to_owned())));
         let rule = Slug::new(rule).expect("the rule's name is a slug");
         let table = directory
             .rule_for(&rule, RuleFamily::Fastener, id, None)

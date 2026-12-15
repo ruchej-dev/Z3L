@@ -259,6 +259,11 @@ pub enum PropertyTypeWire {
     },
     /// Another item's id.
     Ref,
+    /// The name of a rule table of `family`.
+    Rule {
+        /// The family the rule belongs to.
+        family: RuleFamily,
+    },
     /// A calendar date.
     Date,
     /// A colour, for display.
@@ -1052,6 +1057,7 @@ impl PropertyTypeWire {
             Self::Text { max_chars } => PropertyType::Text { max_chars: *max_chars },
             Self::Enum { values } => PropertyType::Enum(values.clone()),
             Self::Ref => PropertyType::Ref,
+            Self::Rule { family } => PropertyType::Rule { family: *family },
             Self::Date => PropertyType::Date,
             Self::Color => PropertyType::Color,
             Self::Asset => PropertyType::Asset,
