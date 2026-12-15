@@ -262,23 +262,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    Message, so a missing one fails the gate rather than printing an empty bar. cargo xtask ci
    is green.
   `files: crates/ui/src/editor/boolean.rs,app/src/status_bar.rs,crates/text/src/messages.rs`
-- `[ ]` **K30** a K3 segment that states drilling parameters becomes a hole, not a guide
-  Why: Measured on 81_1.k3, 2026-12-13: 3 107 lines arrive as guide paths named Part N, and 3
-   036 of them sit inside a fastener, a hinge, a hanger or a rail unit — they are the drilling
-   segments the file authors its holes with (docs/domain/k3-file.md › Drilling as K3 authors
-   it). The parameters are in the file and unread: the FixHole chunk holds nine strings of the
-   documented shape ("0,0,13,35,0", "12,2,0,0,713", …) beside FixSide (14) and FixHz, so the
-   kitchen's holes do not reach the scene at all and the tree is full of paths.
-  Shape: Decode FixHole/FixSide/FixHz and give a planned node the drilling it states: a segment
-   whose parameters name a bore becomes PlannedKind::Drilling (the one I4 landed for Basis)
-   with its two diameters and depths and the hole's own axis, and a segment with none stays a
-   guide. What the parameters cannot prove stays counted and named rather than guessed, and the
-   nine strings of this file are written down in the note.
-  Done: The fixing segments of 81_1.k3 import as drilling lines whose bores match the FixHole
-   strings, the panels they cross derive the holes, the lines that state no parameters stay
-   guides, the count of paths in the tree drops by the segments that became holes, and cargo
-   xtask ci is green with a fixture test for both kinds.
-  `files: crates/import/src/k3/scene.rs,crates/import/src/plan.rs,app/src/document.rs,docs/domain/k3-file.md`
 - `[ ]` **K31** a fixing arrives as the joint and the drilling it is, never as two 3.5 mm bodies
   Why: Measured on 81_1.k3, 2026-12-13: 1 303 units are fasteners (kind 69/70/71) and 70
    hinges, each a group holding a drilling segment and one or two instances whose bodies are
@@ -299,6 +282,24 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/import/src/k3/plan.rs,crates/import/src/plan.rs,app/src/document.rs,docs/domain/k3-file.md`
 
 ## Done
+
+- `[x]` **K30** a K3 segment that states drilling parameters becomes a hole, not a guide
+  Why: Measured on 81_1.k3, 2026-12-13: 3 107 lines arrive as guide paths named Part N, and 3
+   036 of them sit inside a fastener, a hinge, a hanger or a rail unit — they are the drilling
+   segments the file authors its holes with (docs/domain/k3-file.md › Drilling as K3 authors
+   it). The parameters are in the file and unread: the FixHole chunk holds nine strings of the
+   documented shape ("0,0,13,35,0", "12,2,0,0,713", …) beside FixSide (14) and FixHz, so the
+   kitchen's holes do not reach the scene at all and the tree is full of paths.
+  Shape: Decode FixHole/FixSide/FixHz and give a planned node the drilling it states: a segment
+   whose parameters name a bore becomes PlannedKind::Drilling (the one I4 landed for Basis)
+   with its two diameters and depths and the hole's own axis, and a segment with none stays a
+   guide. What the parameters cannot prove stays counted and named rather than guessed, and the
+   nine strings of this file are written down in the note.
+  Done: The fixing segments of 81_1.k3 import as drilling lines whose bores match the FixHole
+   strings, the panels they cross derive the holes, the lines that state no parameters stay
+   guides, the count of paths in the tree drops by the segments that became holes, and cargo
+   xtask ci is green with a fixture test for both kinds.
+  `files: crates/import/src/k3/scene.rs,crates/import/src/plan.rs,app/src/document.rs,docs/domain/k3-file.md` — `369e7f3`
 
 - `[x]` **K23** a board name is exact when two parts of its product share one band count
   Why: Measured in K20 (`plan/notes/K20.md`): a board is now named by its product block of the
