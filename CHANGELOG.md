@@ -99,6 +99,11 @@ already says what happened; history before this file is `git log --oneline`.
   plug it wears, so a shop reading the package is told how many connectors hold two boards together
   instead of only what a single panel is drilled with (K13, ADR 0150).
 
+- A panel's material is chosen in a browser window over the scene: the catalogue's sheet families on
+  the left, a search field and the rows the directory holds in the middle, and a preview on the
+  right; the panel's material row is a button naming its current record, and the pick is one undo
+  entry (U141, ADR 0297).
+
 ### Changed
 
 - A panel's ends are labelled by their number, with the product word in the hover — a post's edge 1

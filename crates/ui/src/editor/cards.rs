@@ -53,6 +53,26 @@ impl Editor {
         self.card.operation_is_open()
     }
 
+    /// Opens the catalogue material browser for `panel`, on its current material, as its button does.
+    pub fn open_material_picker(&mut self, panel: Id, material: Option<model::ItemId>) {
+        self.card.open_material_picker(panel, material);
+    }
+
+    /// Draws the catalogue material browser over the scene and writes its choice (U141).
+    pub fn show_material_picker(&mut self, ctx: &egui::Context, session: &mut Session, scene: egui::Rect) {
+        self.card.show_material_picker(ctx, session, scene);
+    }
+
+    /// The rectangle the material picker covered last frame, which the shell hands to `Chrome`.
+    pub fn material_picker_rect(&self) -> Option<egui::Rect> {
+        self.card.material_picker_rect()
+    }
+
+    /// Whether the material picker is up, so the window keeps the keys for it.
+    pub fn material_picker_is_open(&self) -> bool {
+        self.card.material_picker_is_open()
+    }
+
     /// Draws the scene tree and dispatches the tree actions.
     pub fn show_scene_tree(&mut self, ui: &mut Ui, session: &mut Session, orientation: Orientation) {
         self.selection.retain_existing(session.project());

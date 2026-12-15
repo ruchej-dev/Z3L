@@ -3075,7 +3075,7 @@ fn column_label(column: CatalogueColumn, lang: Lang) -> String {
     }
 }
 
-fn kind_label(slug: &str, label: &str, lang: Lang) -> String {
+pub(crate) fn kind_label(slug: &str, label: &str, lang: Lang) -> String {
     let word = match slug {
         "sheet-material" => Message::KindSheetMaterial,
         "chipboard" => Message::KindChipboard,

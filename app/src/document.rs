@@ -2107,6 +2107,22 @@ impl Document {
         self.editor.operation_card_is_open()
     }
 
+    /// Draws the catalogue material browser over the scene and dispatches its choice (U141).
+    pub(crate) fn show_material_picker(&mut self, ctx: &egui::Context) {
+        let scene = self.scene_rect.unwrap_or_else(|| ctx.content_rect());
+        self.editor.show_material_picker(ctx, &mut self.session, scene);
+    }
+
+    /// The rectangle of the open material picker, which the shell hands to `Chrome`.
+    pub(crate) fn material_picker_rect(&self) -> Option<egui::Rect> {
+        self.editor.material_picker_rect()
+    }
+
+    /// Whether the material picker is up, so the window keeps the keys for it.
+    pub(crate) fn material_picker_is_open(&self) -> bool {
+        self.editor.material_picker_is_open()
+    }
+
     /// Whether the tool card drew last frame, for the shot that looks at it.
     #[cfg(test)]
     pub(crate) fn tool_card_is_up(&self) -> bool {
@@ -7783,6 +7799,7 @@ mod tests {
             menu: None,
             tool: None,
             operation: None,
+            picker: None,
         };
         let mut cluster = ViewCluster::default();
         assert!(cluster.widget_visible(), "the corner widget is on until the switch turns it off");

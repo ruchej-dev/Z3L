@@ -7,7 +7,7 @@
 //! chamfer lengths — is one button here and a parameter card over the scene (`operation_card`), which
 //! writes its one command when it is confirmed (U146, ADR 0292).
 
-use egui::{ComboBox, RichText, TextEdit, Ui};
+use egui::{Button, ComboBox, RichText, TextEdit, Ui};
 use engine::node_cmds::NODE_MATERIAL_SET_ID;
 use engine::panel_cmds::{
     BEVEL_CLEAR_ID, BEVEL_SET_ID, BOW_CLEAR_ID, BOW_SET_ID, CORNER_BANDING_CLEAR_ID, CORNER_BANDING_SET_ID,
@@ -33,6 +33,7 @@ use crate::command::{dispatch as dispatch_command, json};
 use crate::contour_edit::{ContourEntry, ContourTarget};
 use crate::form::{labeled, labeled_hover};
 use crate::machining::{Group, MachiningAction, MachiningSection, diagnostic_machining};
+use crate::material_picker::MaterialPicker;
 use crate::operation_card::{OperationCard, Outcome};
 use crate::scrub::{self, CommitPolicy, Scrub};
 use crate::section::section;
@@ -71,6 +72,8 @@ pub(crate) struct PanelCard {
     /// The panel type whose product words the rows print this frame (U140): the document's kind,
     /// with the class code as the fallback. `show` sets it from the selected panel.
     kind: PanelType,
+    /// The catalogue material browser this card's material button opens (U141).
+    material_picker: MaterialPicker,
 }
 
 /// The parameter card of one corner treatment.
@@ -276,9 +279,11 @@ enum Action {
         nominal_size: PanelNominalSize,
         scope: EditScope,
     },
-    SetMaterial {
+    /// Opens the catalogue browser over the scene; the row a person picks in it writes the same
+    /// `panel.material.set` this card wrote from its combo before (U141).
+    OpenMaterialPicker {
         panel: Id,
-        material: ItemId,
+        material: Option<ItemId>,
     },
     /// Writes a thickness the maker typed and clears the catalogue record (D8).
     ///
@@ -450,9 +455,14 @@ impl PanelCard {
         let Some(panel_id) = selected else {
             self.draft = None;
             self.error = None;
+            self.material_picker.close();
             ui.label(Message::SelectNodeInTree.text(lang));
             return PanelAction::None;
         };
+        // A picker belongs to the panel that opened it: another selection closes it unwritten.
+        if self.material_picker.panel().is_some_and(|picker_panel| picker_panel != panel_id) {
+            self.material_picker.close();
+        }
 
         if self.draft.as_ref().is_none_or(|draft| draft.panel != panel_id) {
             self.error = None;
@@ -637,6 +647,10 @@ impl PanelCard {
         if !actions.is_empty() {
             self.error = None;
             for action in actions {
+                if let Action::OpenMaterialPicker { panel, material } = action {
+                    self.material_picker.open(panel, material);
+                    continue;
+                }
                 if let Err(error) = run_action(session, &action) {
                     self.error = Some(error);
                     break;
@@ -678,6 +692,42 @@ impl PanelCard {
             return PanelAction::SelectJoint(joint);
         }
         contour_request
+    }
+
+    /// Opens the material picker for `panel`, on its current material (used by a shot that opens the
+    /// browser without a pointer).
+    pub(crate) fn open_material_picker(&mut self, panel: Id, material: Option<ItemId>) {
+        self.material_picker.open(panel, material);
+    }
+
+    /// Draws the open material picker over the scene and writes the one command its choice asks for.
+    ///
+    /// The picker is chrome drawn after the workspace, like the parameter card (ADR 0292): its
+    /// rectangle reaches `Chrome::covers` through the shell, and a selected row dispatches the same
+    /// `panel.material.set` the card has always dispatched (U141).
+    pub(crate) fn show_material_picker(&mut self, ctx: &egui::Context, session: &mut Session, scene: egui::Rect) {
+        if let Some(panel) = self.material_picker.panel()
+            && session.project().panel(panel).is_none()
+        {
+            self.material_picker.close();
+            return;
+        }
+        if let Some((panel, material)) = self.material_picker.show(ctx, session.catalogue(), scene) {
+            let result = json(&PanelMaterialSet { panel, material }).and_then(|params| {
+                dispatch_command(session, MATERIAL_SET_ID, &params).map_err(|error| error.to_string())
+            });
+            self.error = result.err();
+        }
+    }
+
+    /// The rectangle the material picker covered last frame, for `Chrome::covers`.
+    pub(crate) fn material_picker_rect(&self) -> Option<egui::Rect> {
+        self.material_picker.rect()
+    }
+
+    /// Whether the material picker is up, so the window keeps the keys for it.
+    pub(crate) fn material_picker_is_open(&self) -> bool {
+        self.material_picker.is_open()
     }
 
     /// Mirrors the joint the selection names, so the row it belongs to answers the card.
@@ -1101,20 +1151,17 @@ fn show_material(
             Some(id) => record_name.clone().unwrap_or_else(|| Message::MissingMaterial.with(lang, [id])),
             None => Message::NoMaterial.text(lang).to_owned(),
         };
-        // The row fills the column and truncates the selected text, so a record named as long as a
-        // workshop stocks one neither widens the card nor wraps onto a second line.
-        ComboBox::from_id_salt(("panel_material", panel.id().get()))
-            .width(ui.available_width())
-            .truncate()
-            .selected_text(selected_text)
-            .show_ui(ui, |ui| {
-                for board in session.catalogue().boards().collect::<Vec<_>>() {
-                    let selected = material == Some(board.id);
-                    if ui.selectable_label(selected, board.name).clicked() && !selected {
-                        actions.push(Action::SetMaterial { panel: panel.id(), material: board.id });
-                    }
-                }
-            });
+        // The row is a button naming the current record, and the catalogue browser opens from it
+        // (U141): a record named as long as a workshop stocks one neither widens the card nor wraps
+        // onto a second line.
+        let response = ui.add(
+            Button::new(RichText::new(selected_text))
+                .truncate()
+                .min_size(egui::vec2(ui.available_width(), crate::scrub::FIELD_HEIGHT)),
+        );
+        if response.on_hover_text(Message::MaterialPickerTitle.text(lang)).clicked() {
+            actions.push(Action::OpenMaterialPicker { panel: panel.id(), material });
+        }
     }
 
     // The record's name is the picker's own text, so the Material side draws no second copy of it:
@@ -1184,10 +1231,7 @@ fn run_action(session: &mut Session, action: &Action) -> Result<(), String> {
             let params = json(&PanelResize { panel: *panel, nominal_size: *nominal_size })?;
             dispatch_in(session, *scope, RESIZE_ID, &params)
         }
-        Action::SetMaterial { panel, material } => {
-            let params = json(&PanelMaterialSet { panel: *panel, material: *material })?;
-            dispatch(session, MATERIAL_SET_ID, &params)
-        }
+        Action::OpenMaterialPicker { .. } => Ok(()),
         Action::SetThickness { panel, thickness, name, scope } => {
             let params = json(&PanelThicknessSet { panel: *panel, thickness: *thickness, name: name.clone() })?;
             match scope {
@@ -2012,7 +2056,13 @@ mod tests {
         let panel_id = Id::new(2).expect("panel id");
 
         let material = testkit::sample_material_id();
-        run_action(&mut session, &Action::SetMaterial { panel: panel_id, material }).expect("set material");
+        let request = PanelMaterialSet { panel: panel_id, material };
+        crate::command::dispatch(
+            &mut session,
+            MATERIAL_SET_ID,
+            &crate::command::json(&request).expect("material parameters"),
+        )
+        .expect("set material");
         assert_eq!(session.project().panel(panel_id).expect("panel").material(), Some(material));
 
         let edge = EdgeId::new(1).expect("edge");

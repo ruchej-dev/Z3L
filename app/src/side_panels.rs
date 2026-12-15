@@ -294,6 +294,11 @@ pub(crate) struct Chrome {
     /// The card floats over the scene beside the inspector, so a press on its treatment list, its
     /// field or its confirm is chrome: the model behind it never sees the click (ADR 0080, 0292).
     pub(crate) operation: Option<egui::Rect>,
+    /// The rectangle of the catalogue material picker the panel card opened (U141).
+    ///
+    /// The picker floats over the middle of the scene, so a press on its families, search field, row
+    /// or preview is chrome and never a pick or a camera gesture (ADR 0080).
+    pub(crate) picker: Option<egui::Rect>,
 }
 
 impl Chrome {
@@ -309,6 +314,7 @@ impl Chrome {
             menu: None,
             tool: None,
             operation: None,
+            picker: None,
         }
     }
 
@@ -319,6 +325,7 @@ impl Chrome {
             || self.menu.is_some_and(|menu| menu.contains(point))
             || self.tool.is_some_and(|tool| tool.contains(point))
             || self.operation.is_some_and(|card| card.contains(point))
+            || self.picker.is_some_and(|picker| picker.contains(point))
             || self.panels.panels().any(|rect| rect.contains(point))
     }
 
@@ -629,6 +636,7 @@ mod tests {
             menu: None,
             tool: None,
             operation: None,
+            picker: None,
         }
     }
 

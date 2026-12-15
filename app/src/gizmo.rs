@@ -485,6 +485,7 @@ mod tests {
             menu: None,
             tool: None,
             operation: None,
+            picker: None,
         }
     }
 
@@ -505,6 +506,7 @@ mod tests {
             menu: None,
             tool: None,
             operation: None,
+            picker: None,
         }
     }
 

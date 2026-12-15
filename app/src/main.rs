@@ -1977,6 +1977,7 @@ impl App {
             menu: self.tabs.active().menu_rect(),
             tool: self.tabs.active().tool_card_rect(),
             operation: self.tabs.active().operation_card_rect(),
+            picker: self.tabs.active().material_picker_rect(),
         };
         self.workspace(ui, &chrome);
         if let Some(rect) = rects.left {
@@ -2077,7 +2078,10 @@ impl App {
             || self.material_window.is_open()
             // The inspector's parameter card is the same kind of window: a treatment list and a
             // number field that must not also save, undo or leave a tool (U146).
-            || self.tabs.active().operation_card_is_open();
+            || self.tabs.active().operation_card_is_open()
+            // The catalogue material browser is a window of its own too: its search field owns the
+            // keys and Escape closes it without writing (U141).
+            || self.tabs.active().material_picker_is_open();
         let chat_open = self.assistant_open;
         {
             let Self { tabs, shell, .. } = self;
@@ -2191,6 +2195,7 @@ impl App {
         // replaces the workspace, so the card and its inspector are not on screen there.
         if !self.render_open {
             self.tabs.active_mut().show_operation_card(ui.ctx());
+            self.tabs.active_mut().show_material_picker(ui.ctx());
         }
         self.command_palette(ui);
         // The cluster's *Configure…* link is drawn inside the viewport, which only has the shell;

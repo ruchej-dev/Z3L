@@ -11091,6 +11091,94 @@ fn a_frame_of_a_selected_kitchen_costs_the_selection_and_not_the_document() {
 }
 
 #[test]
+fn the_panel_material_is_chosen_in_a_browser_window_that_owns_the_pointer() {
+    // U141: the panel's material row is a button that opens a browser over the scene; the family
+    // list and search narrow the rows the directory holds, Escape closes without a write, a press
+    // on the browser is chrome and selecting a row writes one `panel.material.set`.
+    let mut harness = Harness::new("frame-material-picker");
+    let chrome = harness.settle();
+    // The demo session's loose shelf carries the white board; select it from the tree.
+    let shelf = harness.tree_row(&chrome, "Loose shelf");
+    harness.click(shelf, egui::PointerButton::Primary);
+    let panel = harness.selected().first().copied().expect("the shelf is selected");
+    let current = harness.app.tabs.active().session.project().panel(panel).expect("a panel");
+    let current_name = current
+        .material()
+        .and_then(|id| harness.app.tabs.active().session.catalogue().board(id))
+        .map(|board| board.name)
+        .expect("the shelf's material resolves");
+    // The Material section starts folded (U143), so its header is the first press.
+    harness.settle();
+    let header = harness.face(Message::SectionMaterial.text(Lang::En)).expect("the Material header is drawn");
+    harness.click(header, egui::PointerButton::Primary);
+    harness.settle();
+
+    let button = harness
+        .control(egui::accesskit::Role::Button, &current_name)
+        .unwrap_or_else(|| panic!("the material row is a button named `{current_name}`: {:?}", harness.drawn));
+    harness.click(button, egui::PointerButton::Primary);
+    let chrome = harness.settle();
+    assert!(harness.app.tabs.active().material_picker_is_open(), "the material button opens the browser");
+    let picker = chrome.picker.expect("the open browser is chrome");
+    assert!(chrome.covers(picker.center()), "the browser is chrome over the scene");
+    for word in [
+        Message::MaterialPickerTitle.text(Lang::En),
+        Message::MaterialPickerAll.text(Lang::En),
+        "Oak veneered chipboard",
+    ] {
+        assert!(harness.drew(word), "the browser draws `{word}`: {:?}", harness.drawn);
+    }
+
+    // A press inside the browser picks nothing from the scene and writes nothing.
+    let before = harness.revision();
+    let selected = harness.selected();
+    let camera = harness.camera();
+    harness.click(picker.left_top() + egui::vec2(14.0, 14.0), egui::PointerButton::Primary);
+    assert_eq!(harness.selected(), selected, "a press on the browser picks nothing");
+    assert_eq!(harness.camera(), camera, "and starts no camera gesture");
+    assert_eq!(harness.revision(), before, "and writes no revision");
+
+    // Search narrows the rows to the matching board; a board that does not match is no longer drawn
+    // inside the browser. The field takes the text, then the row is one press.
+    let search = harness.text_rect(Message::MaterialPickerSearch.text(Lang::En)).center();
+    harness.click(search, egui::PointerButton::Primary);
+    harness.settle();
+    type_text(&mut harness, "oak");
+    harness.settle();
+    assert!(
+        !harness.drawn_rects.iter().any(|(rect, text)| picker.contains_rect(*rect) && text == "HDF back sheet"),
+        "the search hides a non-matching board: {:?}",
+        harness.drawn
+    );
+    let row = harness
+        .control(egui::accesskit::Role::Button, "Oak veneered chipboard")
+        .expect("the filtered row is a button in the browser");
+    harness.click(row, egui::PointerButton::Primary);
+    harness.settle();
+    assert!(!harness.app.tabs.active().material_picker_is_open(), "choosing a row closes the browser");
+    let project = harness.app.tabs.active().session.project();
+    assert_eq!(
+        project.panel(panel).expect("the shelf").material(),
+        Some(model::ItemId::new(1, 1).expect("the oak board")),
+        "the row wrote the board it names"
+    );
+    assert!(harness.drew("Oak veneered chipboard"), "the card names the new material: {:?}", harness.drawn);
+    assert!(harness.app.tabs.active().can_undo(), "the pick is one undo entry");
+
+    // Reopening and pressing Escape closes the browser without writing anything.
+    let button = harness
+        .control(egui::accesskit::Role::Button, "Oak veneered chipboard")
+        .expect("the material row names the new record");
+    harness.click(button, egui::PointerButton::Primary);
+    harness.settle();
+    assert!(harness.app.tabs.active().material_picker_is_open(), "the browser opens again");
+    let revision = harness.revision();
+    harness.press(egui::Key::Escape, egui::Modifiers::NONE);
+    assert!(!harness.app.tabs.active().material_picker_is_open(), "Escape closes the browser");
+    assert_eq!(harness.revision(), revision, "and writes nothing");
+}
+
+#[test]
 fn the_corner_parameter_card_floats_over_the_scene_as_chrome() {
     // U146: the corner's treatment list and its numbers live in a card over the scene. The card is
     // chrome, so a press on it is never a pick, and Escape closes it without a write.

@@ -1020,6 +1020,62 @@ fn the_product_card_is_painted_offscreen() {
     }
 }
 
+/// Draws the catalogue material picker in both theme variants: its families, search, rows and
+/// preview over the scene.
+///
+/// The picture answers what the rectangles cannot: the two floating surfaces share one opaque fill
+/// and one hairline in both variants, a long record name is truncated inside its column instead of
+/// widening the browser, and the three columns read as one list and one preview (U141).
+#[test]
+#[ignore = "needs a GPU adapter; writes target/ui-shots/material-picker-{dark,light}.png"]
+fn the_material_picker_is_painted_offscreen_in_both_themes() {
+    let render_state = match render_state() {
+        Ok(render_state) => render_state,
+        Err(reason) => {
+            println!("{reason}");
+            return;
+        }
+    };
+    let directory = testkit::ui_shots_dir().expect("the shots directory is created");
+    let catalogue = catalog::default_catalogue().expect("the starter catalogue");
+    for variant in VARIANTS {
+        let ctx = egui::Context::default();
+        let workspace = testkit::scratch_dir("ui-shots").join("material-picker-workspace.json");
+        let session = engine::Session::with_directory(testkit::sample_project(), catalogue.clone());
+        let mut settings = Settings::default();
+        settings.appearance.theme = variant;
+        let mut app = App::test_app(&ctx, Some(render_state.clone()), workspace, settings, session)
+            .expect("the application builds");
+        ctx.all_styles_mut(|style| style.animation_time = 0.0);
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, WINDOW);
+        let _ = settle(&mut app, &ctx, &render_state, screen);
+        let panel = model::Id::new(2).expect("the sample panel");
+        let document = app.tabs.active_mut();
+        document.editor.select_nodes(vec![panel]);
+        document
+            .editor
+            .open_material_picker(panel, document.session.project().panel(panel).and_then(model::Panel::material));
+        let jobs = settle(&mut app, &ctx, &render_state, screen);
+        assert!(app.tabs.active().material_picker_is_open(), "the picker is up");
+        let pixels_per_point = ctx.pixels_per_point();
+        let size = [
+            (WINDOW.x * pixels_per_point).round().max(1.0) as u32,
+            (WINDOW.y * pixels_per_point).round().max(1.0) as u32,
+        ];
+        let rgba = paint(&render_state, &jobs, size, pixels_per_point).expect("the picker paints");
+        let name = match variant {
+            ThemeChoice::Light => "material-picker-light.png",
+            ThemeChoice::Dark | ThemeChoice::System => "material-picker-dark.png",
+        };
+        let path = directory.join(name);
+        testkit::write_png(&path, size[0], size[1], &rgba).expect("the picture is written");
+        app.tabs.active_mut().release_target();
+        let picture = Picture { width: size[0], height: size[1], rgba };
+        assert!(!picture.is_flat(), "{} draws less than one colour", path.display());
+        println!("the material picker is in {}", path.display());
+    }
+}
+
 /// Draws a cone's base round and its pull card into one picture.
 ///
 /// The cone cell draws the base circle and hands the pointer to the pull, whose card carries the
