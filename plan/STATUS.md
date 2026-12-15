@@ -1,6 +1,6 @@
 # Status
 
-STATE: milestone=M7 phase=T task=U171 state=doing base=c1582f6 updated=2026-12-16
+STATE: milestone=M7 phase=T task=- state=idle base=78c5764 updated=2026-12-16
 STREAMS: agent=J catalog=O prototypes=Q render=Y,L import=I
 
 Read this file first; the two commands print the state and one task, `AGENTS.md` §1.1 orders a broken plan.
@@ -54,7 +54,7 @@ merge (P34, ADR 0285).
 
 ## Next
 
-U171 is next: The built-in assistant follows the embedded scene cleanup and visual check skills
+Nothing is scheduled: 6 open tasks wait in `## Next`.
 
 ## Index
 
