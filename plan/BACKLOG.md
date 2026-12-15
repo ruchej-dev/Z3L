@@ -144,6 +144,17 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Done
 
+- `[x]` **U163** the render picture turns the render's own camera
+  Why: A render could only be taken from the document's camera; choosing the angle meant going
+   back to the viewport first.
+  Shape: The painted picture is the handle of the place's own free camera: drag orbits, right
+   or Shift-drag pans, wheel zooms, Reset returns to the scene's camera; a settled gesture
+   redraws the picture and never writes the document.
+  Done: A headless drag over the picture asks for an orbit and its release settles; a settled
+   gesture detaches a free camera, asks for a redraw when a picture exists, and reset returns
+   to the document camera; cargo xtask ci is green.
+  `files: app/src/render_place.rs,crates/ui/src/render_page.rs,app/src/main.rs` — `59b12e8`
+
 - `[x]` **U162** a light's symbol follows the hand
   Why: A window's pane and outline did not move under a drag because the light's id never
    travelled with the preview drawables, and a rectangle had no direction arrow, so its turn
