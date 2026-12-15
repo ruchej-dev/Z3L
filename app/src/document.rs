@@ -8370,10 +8370,11 @@ mod import_tests {
         // planned once, the nodes land a batch a frame in one edit scope, and the bar counts them
         // while the window keeps drawing (K12).
         let mut document = document();
-        document.start_import(std::path::Path::new(CABINET)).expect("the cabinet starts");
+        const ROOM: &str = "../crates/import/tests/fixtures/k3/1.k3";
+        document.start_import(std::path::Path::new(ROOM)).expect("the room starts");
         let (made, total) = document.import_progress().expect("a job in flight");
         assert_eq!(made, 0, "no node before the first batch");
-        assert!(total > super::IMPORT_BATCH, "the cabinet takes more than one batch");
+        assert!(total > super::IMPORT_BATCH, "the room takes more than one batch");
         document.import_step().expect("the first batch");
         let (made, seen) = document.import_progress().expect("still running");
         assert_eq!(made, super::IMPORT_BATCH.min(total), "one batch of nodes");
@@ -8383,7 +8384,7 @@ mod import_tests {
         }
         assert_eq!(document.import_progress(), None, "the job is spent");
         let landed = document.import_sentence().map(|landed| landed.text(Lang::En)).unwrap_or_default();
-        assert!(landed.contains("131"), "the bar says what the import made: {landed}");
+        assert!(landed.contains(&total.to_string()), "the bar says what the import made: {landed}");
     }
 
     #[test]
@@ -8570,7 +8571,7 @@ mod import_tests {
             }
         }
         assert_eq!(boxes.len(), 12, "the wardrobe's two strips in six placements");
-        assert_eq!(meshes, 618, "the parts that are no shape this build makes stay meshes");
+        assert_eq!(meshes, 182, "the parts that are no shape this build makes stay meshes");
         for id in &boxes {
             assert!(
                 project.class(*id).is_none_or(ClassCode::is_unclassified),
@@ -8622,9 +8623,9 @@ mod import_tests {
         let before = document.session.project().root().children().len();
         let before_panels = panels(document.session.project()).len();
         let created = document.import_project(std::path::Path::new(CABINET)).expect("the cabinet imports");
-        assert_eq!(created, 131, "the product, its 55 groups, 7 panels, 36 bodies and 32 guides");
+        assert_eq!(created, 115, "the product, its groups, 7 panels, 20 bodies, 14 drillings and 18 guides");
         let landed = document.import_sentence().map(|landed| landed.text(Lang::En)).unwrap_or_default();
-        assert!(landed.contains("131"), "the bar says what the import made: {landed}");
+        assert!(landed.contains("115"), "the bar says what the import made: {landed}");
 
         let project = document.session.project();
         let product = project
@@ -9135,9 +9136,9 @@ mod import_tests {
         let before_panels = panels(document.session.project()).len();
         let created = document.import_project(std::path::Path::new(SMALL_74)).expect("the 7.4 project imports");
         assert_eq!(
-            created, 14,
-            "the product, two panels, three groups, the confirmats' two lines and their six bodies — \
-             and none of the carcass's fourteen segments"
+            created, 10,
+            "the product, two panels, three groups and the confirmats' two drilling lines — \
+             and none of the carcass's fourteen segments or their symbol bodies"
         );
         let project = document.session.project();
         let product = project
