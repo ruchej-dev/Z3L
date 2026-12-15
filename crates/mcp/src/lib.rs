@@ -47,6 +47,7 @@ pub mod preview;
 pub mod reads;
 mod report;
 pub mod server;
+pub mod skills;
 pub mod tools;
 
 use std::fmt;
@@ -69,6 +70,7 @@ pub use report::PLAN_NOTE;
 pub use server::{
     CommandServer, Door, LIST_BUDGET_BYTES, asking, dispatch, findings, listing, preview, serve_session, undo,
 };
+pub use skills::{SKILLS, Skill, system_section as skills_section};
 pub use tools::{
     Answer, BatchRequest, CommandListRequest, FindingsRequest, InspectRequest, PreviewRequest, RunRequest, StepRequest,
     TOOL_BATCH, TOOL_FINDINGS, TOOL_INSPECT, TOOL_LIST, TOOL_PREVIEW, TOOL_QUERY, TOOL_RUN, TOOL_UNDO, UndoRequest,

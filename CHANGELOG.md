@@ -22,6 +22,8 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Added
 
+- The built-in assistant carries two workflow skills inside the program — cleaning and materializing an imported scene, and checking a render visually — and reads them in full before acting when a request matches (U171).
+
 - A built-in standard material library ships with the render: metals, glass (clear, frosted, mirror,
   brown and yellow tinted and a few RAL tints), wood, plastics, laminate floors, wall paints and RAL
   paints, wallpaper, a matte ceiling and two lacquer finishes, each base with procedural roughness

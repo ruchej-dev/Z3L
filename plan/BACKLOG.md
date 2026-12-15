@@ -48,6 +48,21 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
 
+- `[~]` **U171** The built-in assistant follows the embedded scene cleanup and visual check skills
+  Why: The two workflow skills created during U170 live only in the repository; the built-in
+   assistant reads its system message and tool registry, not repository files, so it cannot
+   follow them.
+  Shape: crates/mcp gains a skills module that embeds the repository skill files with
+   include_str! and exposes their name, description and text; openai::system_message appends a
+   section stating when each applies and includes the whole skill body; the skill files stay
+   the one source so editing a skill updates the next build. No new dependency and no second
+   copy of the text.
+  Done: Tests prove the system message sent to an OpenAI-compatible endpoint contains both
+   embedded skill names, their workflow instructions and the command/recipe guidance; a build
+   after editing a skill carries the edit because include_str! reads the repository file; cargo
+   xtask ci is green.
+  `files: crates/mcp/src/openai.rs,crates/mcp/src/lib.rs,.pi/skills/scene-clean-materialize/SKILL.md,.pi/skills/visual-render-check/SKILL.md`
+
 ## Bugs
 
 ## Next
