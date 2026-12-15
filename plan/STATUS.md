@@ -1,6 +1,6 @@
 # Status
 
-STATE: milestone=M7 phase=T task=U170 state=doing base=053ea94 updated=2026-12-16
+STATE: milestone=M7 phase=T task=- state=idle base=269eb93 updated=2026-12-16
 STREAMS: agent=J catalog=O prototypes=Q render=Y,L import=I
 
 Read this file first; the two commands print the state and one task, `AGENTS.md` §1.1 orders a broken plan.
@@ -54,8 +54,7 @@ merge (P34, ADR 0285).
 
 ## Next
 
-U170 is next: Standard render material library: built-in set, procedural roughness, external
-libraries
+Nothing is scheduled: 6 open tasks wait in `## Next`.
 
 ## Index
 
