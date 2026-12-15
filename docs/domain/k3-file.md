@@ -101,12 +101,17 @@ carried that no other sample did is a board whose back is a face with **eight ho
 
 `110.k3` (1 436 886 B) is a 7.4.2295 cabinet and reads as one too: its pool begins with a page
 header at 41 436, before three blocks and three parameter records, and holds 34 blocks, 41
-prototypes and 391 mesh records; its tree is one root at 129 0315 with seven children and 8 boards.
-Measured on 2026-12-11 after the pool's start was fixed: the reader had begun the pool at the first
-parameter record in front of a block, which left the first three blocks out of the prototype list,
-so every leaf named a block three entries away and the file was refused. `1517.k3` (71 453 B) is a
-different question: it holds a 76-byte prefix, a `u32 1` and one 209-byte type-6 leaf, so it is a
-product document whose geometry lives beside it.
+prototypes (34 blocks and 7 parameter records) and 391 mesh records; its tree is one root at
+1 290 311 with seven children, 8 boards and 143 leaves. Every leaf names a prototype in that
+41-entry list: 103 name a block and 40 name one of the seven parameter records (cylinders), so the
+conversion creates one product, 8 panels, 119 bodies, 40 solids, 125 containers and 64 guides
+(K17, measured 2026-12-15). `$ProtoInfo` in this file is the shop's layer table of 8 records and
+not a prototype table (K29). Measured on 2026-12-11 after the pool's start was fixed: the reader
+had begun the pool at the first parameter record in front of a block, which left the first three
+blocks out of the prototype list, so every leaf named a block three entries away and the file was
+refused. `1517.k3` (71 453 B) is a different question: it holds a 76-byte prefix, a `u32 1` and one
+209-byte type-6 leaf and no mesh record at all, so it is refused with a sentence saying it carries
+no geometry rather than imported as an empty product.
 
 A file the reader cannot place is refused with the title the file itself carries, never with a
 version this build does not read (K12).

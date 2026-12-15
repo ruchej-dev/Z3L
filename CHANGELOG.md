@@ -527,6 +527,9 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Fixed
 
+- A K3-Mebelshchik project whose geometry lives in a separate file is refused with a sentence saying
+  it carries no geometry, instead of a byte offset that names no fault a person can act on (K17).
+
 - Importing a K3-Mebelshchik project no longer names a part after an element size its file does not pair
   with the part: a ragged size column claims no size at all, a board keeps the name its product's
   element block gives it, and the log says how many placed parts still carry the shell's own name (K29).

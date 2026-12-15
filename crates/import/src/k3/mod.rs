@@ -232,6 +232,7 @@ mod tests {
         let sentence = read(&bytes).expect_err("no geometry pool").to_string();
         assert!(sentence.contains(title), "the refusal names the file's own title: {sentence}");
         assert!(sentence.contains("mesh records"), "and says what it could not find: {sentence}");
+        assert!(sentence.contains("carries no geometry"), "and says the file carries none: {sentence}");
     }
 
     /// A K3 container of this build's shape, made by hand around a given title and section six.
