@@ -489,6 +489,7 @@ fn load_inner(
     packages: &[String],
     replacement: Option<(&str, &RegistryWire)>,
 ) -> Result<Catalogue, LoadError> {
+    let mut axes = Vec::new();
     let mut kinds = Vec::new();
     let mut properties = Vec::new();
     let mut sets = Vec::new();
@@ -550,6 +551,9 @@ fn load_inner(
             path: registry_path.clone(),
             reason: error.to_string(),
         })?;
+        for row in rows.axes {
+            axes.push(Loaded { package: package.clone(), path: registry_path.clone(), value: row });
+        }
         let (package_kinds, package_properties, package_families) = (rows.kinds, rows.properties, rows.families);
         for row in rows.systems {
             systems.push(Loaded { package: package.clone(), path: registry_path.clone(), value: row });
@@ -712,6 +716,9 @@ fn load_inner(
         }
     }
 
+    let axes = crate::axes::AxisRegistry::new(axes.iter().map(|row| row.value.clone())).map_err(|error| {
+        LoadError::File { package: String::new(), path: PathBuf::from(REGISTRY_FILE), reason: error.to_string() }
+    })?;
     let properties = PropertyRegistry::new(properties.iter().map(|row| row.value.clone())).map_err(|error| {
         LoadError::File { package: String::new(), path: PathBuf::from(REGISTRY_FILE), reason: error.to_string() }
     })?;
@@ -752,7 +759,7 @@ fn load_inner(
     }
     let directory = Catalogue::new(
         records,
-        crate::catalogue::Registries { kinds, properties, families, systems, sets, units, folders },
+        crate::catalogue::Registries { kinds, properties, families, systems, sets, units, folders, axes },
     )
     .map_err(|error| {
         let (package, path) = attributes(&items, &error);

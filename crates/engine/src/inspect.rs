@@ -1587,6 +1587,7 @@ mod tests {
             sets: base.sets().clone(),
             units: base.units().clone(),
             folders: base.folders().clone(),
+            axes: base.axes().clone(),
         };
         let rules: Vec<_> = base.rules().iter().cloned().collect();
         Catalogue::new(items, registries)

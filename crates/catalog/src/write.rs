@@ -235,6 +235,7 @@ impl FolderWriter {
         let families = crate::family::FamilyRegistry::new(rows.families)?;
         let systems = crate::external::ExternalSystemRegistry::new(rows.systems)?;
         let sets = crate::set::SetRegistry::new(rows.sets)?;
+        let axes = crate::axes::AxisRegistry::new(rows.axes)?;
         let units = crate::unit::UnitRegistry::new(rows.units)?;
         let folders = crate::folder::FolderRegistry::new(rows.folders)?;
         let saved = items
@@ -259,7 +260,7 @@ impl FolderWriter {
         // reload cannot disagree about what a valid record is — for the whole batch, not per record.
         Catalogue::new(
             records,
-            crate::catalogue::Registries { kinds, properties, families, systems, sets, units, folders },
+            crate::catalogue::Registries { kinds, properties, families, systems, sets, units, folders, axes },
         )?;
 
         let mut paths = Vec::with_capacity(items.len());
@@ -752,6 +753,7 @@ mod tests {
         write_json(&package.join(MANIFEST_FILE), &manifest).expect("write the manifest");
         let registry = RegistryWire {
             version: REGISTRY_VERSION,
+            axes: Vec::new(),
             kinds: vec![KindWire {
                 code: 1,
                 slug: "sheet-material".to_owned(),
@@ -759,6 +761,7 @@ mod tests {
                 accepts: vec![1, 2],
                 required: vec![1],
                 sets: Vec::new(),
+                axes: Vec::new(),
                 traits: Vec::new(),
             }],
             properties: vec![

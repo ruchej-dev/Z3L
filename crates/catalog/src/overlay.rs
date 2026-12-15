@@ -94,6 +94,8 @@ pub enum Overlay {
     Stock(StockOverlay),
     /// Quoted prices.
     Prices(PriceOverlay),
+    /// A bought system's variant matrix (§11.1, O40).
+    Variants(VariantMatrix),
 }
 
 impl Overlay {
@@ -102,6 +104,7 @@ impl Overlay {
         match self {
             Self::Stock(overlay) => overlay.name(),
             Self::Prices(overlay) => overlay.name(),
+            Self::Variants(overlay) => overlay.name(),
         }
     }
 
@@ -110,6 +113,7 @@ impl Overlay {
         match self {
             Self::Stock(overlay) => overlay.source(),
             Self::Prices(overlay) => overlay.source(),
+            Self::Variants(overlay) => overlay.source(),
         }
     }
 
@@ -118,6 +122,7 @@ impl Overlay {
         match self {
             Self::Stock(overlay) => overlay.date(),
             Self::Prices(overlay) => overlay.date(),
+            Self::Variants(overlay) => overlay.date(),
         }
     }
 }
@@ -281,6 +286,138 @@ impl OnHand {
     pub(crate) fn of(overlay: &StockOverlay, count: u64) -> Self {
         Self { count, overlay: overlay.name.clone(), source: overlay.source.clone(), date: overlay.date }
     }
+}
+
+/// One row of a variant matrix: the record, the axis values chosen, its article, price and stock.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VariantRow {
+    /// The record the cell belongs to.
+    pub item: ItemId,
+    /// The axis values of the cell.
+    pub axes: BTreeMap<String, crate::property::PropertyValue>,
+    /// The supplier's article for the cell.
+    pub article: Option<String>,
+    /// The price of one cell, in the matrix's currency, when the source prices it.
+    pub price: Option<crate::money::Money>,
+    /// How many are on hand, when the source counts them.
+    pub on_hand: Option<u64>,
+}
+
+/// A bought system's variant matrix: one record and one cell per axis combination, from one source.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VariantMatrix {
+    name: String,
+    source: ExternalSystemId,
+    date: Date,
+    currency: Option<crate::money::Currency>,
+    rows: Vec<VariantRow>,
+}
+
+impl VariantMatrix {
+    /// Builds a matrix overlay, refusing two rows of one source with the same key.
+    pub fn new(
+        name: impl Into<String>,
+        source: ExternalSystemId,
+        date: Date,
+        currency: Option<crate::money::Currency>,
+        rows: Vec<VariantRow>,
+    ) -> Result<Self, CatalogError> {
+        let name = name.into();
+        if name.trim().is_empty() {
+            return Err(CatalogError::Empty { row: "an overlay name" });
+        }
+        let mut seen: BTreeMap<(ItemId, String), ()> = BTreeMap::new();
+        for row in &rows {
+            let key = (row.item, variant_key(&row.axes));
+            if seen.insert(key, ()).is_some() {
+                return Err(CatalogError::StockClaimed {
+                    item: row.item,
+                    overlay: name.clone(),
+                    other: name.clone(),
+                    system: source.as_str().to_owned(),
+                });
+            }
+        }
+        Ok(Self { name, source, date, currency, rows })
+    }
+
+    /// The overlay's name.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// The source the cells came from.
+    pub const fn source(&self) -> &ExternalSystemId {
+        &self.source
+    }
+
+    /// The day the source measured them.
+    pub const fn date(&self) -> Date {
+        self.date
+    }
+
+    /// The currency the cells are priced in, when they carry prices.
+    pub const fn currency(&self) -> Option<&crate::money::Currency> {
+        self.currency.as_ref()
+    }
+
+    /// Every row.
+    pub fn rows(&self) -> &[VariantRow] {
+        &self.rows
+    }
+
+    /// The row for one record and one axis choice.
+    pub fn cell(&self, item: ItemId, axes: &BTreeMap<String, crate::property::PropertyValue>) -> Option<&VariantRow> {
+        let wanted = variant_key(axes);
+        self.rows.iter().find(|row| row.item == item && variant_key(&row.axes) == wanted)
+    }
+
+    /// Whether the matrix names any cell of `item`.
+    pub fn names(&self, item: ItemId) -> bool {
+        self.rows.iter().any(|row| row.item == item)
+    }
+}
+
+/// The canonical key of one axis choice: the axis slugs in order with their values.
+pub(crate) fn variant_key(axes: &BTreeMap<String, crate::property::PropertyValue>) -> String {
+    let mut text = String::new();
+    for (axis, value) in axes {
+        text.push_str(axis);
+        text.push('=');
+        text.push_str(&axis_value_text(value));
+        text.push(';');
+    }
+    text
+}
+
+/// One axis value in the words a refusal and a key use.
+pub(crate) fn axis_value_text(value: &crate::property::PropertyValue) -> String {
+    match value {
+        crate::property::PropertyValue::Length(length) => {
+            format!("{} mm", length.millimetres_f64())
+        }
+        crate::property::PropertyValue::Number(number) => number.to_string(),
+        crate::property::PropertyValue::Count(count) => count.to_string(),
+        crate::property::PropertyValue::Text(text) | crate::property::PropertyValue::Enum(text) => text.clone(),
+        other => format!("{other:?}"),
+    }
+}
+
+/// One cell of a variant matrix as a consumer reads it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VariantCell {
+    /// The supplier article.
+    pub article: Option<String>,
+    /// The price of one cell, with its currency and time when the matrix answers it.
+    pub price: Option<crate::price::Price>,
+    /// How many are on hand.
+    pub on_hand: Option<u64>,
+    /// The source that answered.
+    pub source: Option<ExternalSystemId>,
+    /// The day it was measured.
+    pub date: Option<Date>,
+    /// The overlay that answered, when it was an overlay.
+    pub overlay: Option<String>,
 }
 
 #[cfg(test)]

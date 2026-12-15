@@ -1,6 +1,6 @@
 //! The item envelope: one record of one package, and nothing a consumer may special-case.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use model::{Appearance, ClassCode, ItemId, MaterialRef};
@@ -90,6 +90,9 @@ pub struct NomenclatureItem {
     /// build does not know is refused by name rather than guessed at ([`CatalogError`], §16).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     class: Option<ClassCode>,
+    /// The axes the record uses and the values it is offered in (`§11.1`, O40).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    axes: BTreeMap<String, Vec<crate::property::PropertyValue>>,
     /// The folder the record is filed under, when a workshop filed it (`§4.2`).
     #[serde(default)]
     folder: Option<crate::folder::FolderCode>,
@@ -155,6 +158,7 @@ impl NomenclatureItem {
             id,
             kind,
             class: None,
+            axes: BTreeMap::new(),
             folder: None,
             name,
             slug,
@@ -180,6 +184,22 @@ impl NomenclatureItem {
     /// The same record, classed as `class`.
     pub fn classed_as(mut self, class: ClassCode) -> Self {
         self.class = Some(class);
+        self
+    }
+
+    /// The axes the record uses and the values it offers on each (`§11.1`, O40).
+    pub const fn axes(&self) -> &BTreeMap<String, Vec<crate::property::PropertyValue>> {
+        &self.axes
+    }
+
+    /// Whether the record names any axis.
+    pub fn has_axes(&self) -> bool {
+        !self.axes.is_empty()
+    }
+
+    /// The same record using `axis` in the values `values` (in the package's own order).
+    pub fn with_axis(mut self, axis: impl Into<String>, values: Vec<crate::property::PropertyValue>) -> Self {
+        self.axes.insert(axis.into(), values);
         self
     }
 

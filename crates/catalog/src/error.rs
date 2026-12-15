@@ -270,6 +270,70 @@ pub enum CatalogError {
         /// The class it names.
         class: model::ClassCode,
     },
+    /// A record with axes also carries a scalar article or price, which a matrix owns.
+    #[error(
+        "item `{item}` declares axes and also carries `{property}`; a bought system keeps its articles and prices in the matrix"
+    )]
+    AxesWithScalar {
+        /// The record.
+        item: ItemId,
+        /// The scalar row it also carries.
+        property: String,
+    },
+    /// A record names an axis its kind does not cite.
+    #[error("item `{item}` uses axis `{axis}`, which kind `{kind}` does not cite")]
+    ItemAxisNotCited {
+        /// The record.
+        item: ItemId,
+        /// Its kind.
+        kind: crate::kind::KindCode,
+        /// The axis it named.
+        axis: String,
+    },
+    /// A record offers an axis value the axis row does not offer.
+    #[error("item `{item}`, axis `{axis}`: `{value}` is not one of its offered values")]
+    ItemAxisValue {
+        /// The record.
+        item: ItemId,
+        /// The axis.
+        axis: String,
+        /// The value it named.
+        value: String,
+    },
+    /// A kind cites an axis no package declares.
+    #[error("kind `{kind}` cites axis `{axis}`, which no connected package declares")]
+    UnknownAxis {
+        /// The kind row.
+        kind: String,
+        /// The axis slug.
+        axis: String,
+    },
+    /// A matrix cell has no row in the source that should answer it.
+    #[error(
+        "record `{record}` (`{item}`) has no cell for {values} in source `{system}`; the matrix does not hold that combination"
+    )]
+    MissingCell {
+        /// The record.
+        item: ItemId,
+        /// Its name.
+        record: String,
+        /// Every axis value, written as `axis=value, …`.
+        values: String,
+        /// The source that should answer it.
+        system: String,
+    },
+    /// A matrix row names an axis or a value the record does not offer.
+    #[error("overlay `{overlay}`, item `{item}`, axis `{axis}`: {reason}")]
+    MatrixRow {
+        /// The overlay file's name.
+        overlay: String,
+        /// The record the row names.
+        item: ItemId,
+        /// The axis that is wrong.
+        axis: String,
+        /// What is wrong with it.
+        reason: String,
+    },
     /// An item carries a property the registries do not declare.
     #[error("item `{item}` carries property `{property}`, which no connected package declares")]
     UnknownProperty {

@@ -11331,6 +11331,7 @@ fn a_record_with_a_part_document_draws_no_missing_model_warning() {
         sets: base.sets().clone(),
         units: base.units().clone(),
         folders: base.folders().clone(),
+        axes: base.axes().clone(),
     };
     let catalogue = catalog::Catalogue::new(items, registries)
         .expect("the catalogue builds")

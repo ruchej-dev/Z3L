@@ -535,6 +535,15 @@ The articulation stays out of it: a rule table answers which parts and never how
 order package a mechanism node resolves to one fitting row per part, in the rule's field order, each
 priced at its record's piece price times its count.
 
+**The model holds it as data.** A package's registry carries the axis rows (`code`, `slug`, `label`
+and the ordered values), its kinds cite the axes their records may use, and a record lists the axes
+it uses and the values it offers; a record with axes that also carries `article` or `price` is refused
+at load. The matrix is one overlay with `kind: matrix`, one row per `(record, axis values)`, carrying
+the article, the price in the overlay's currency and the on-hand count. `Catalogue::variant_cell`,
+`article_with_axes`, `price_with_axes`, `on_hand_with_axes` and `part_with_axes` read it; a missing
+cell is a sentence naming the record, every axis value and the source, and a record with no axes
+answers the same queries with the empty key from its own properties and overlays.
+
 **A scene stores the axes it chose, never the cell.** An instance names the record and the axis values
 as document data; the article and the price are resolved where the matrix is read. A supplier who
 renumbers a cell, or a price list a month newer than the scene, must move nothing a person did

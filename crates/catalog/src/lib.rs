@@ -30,6 +30,7 @@
     clippy::unreachable
 )]
 
+mod axes;
 mod catalogue;
 mod error;
 mod external;
@@ -56,6 +57,7 @@ mod view;
 mod wire;
 mod write;
 
+pub use axes::{Axis, AxisCode, AxisRegistry};
 pub use catalogue::{Answer, Catalogue, Column, FolderFilter, Query, Registries, Sort};
 pub use error::CatalogError;
 pub use external::{ExternalSystem, ExternalSystemRegistry};
@@ -66,7 +68,7 @@ pub use item::{ExternalKey, ExternalSystemId, MAX_EXTERNAL_KEYS, MAX_ITEM_NAME_C
 pub use kind::{Kind, KindCode, KindRegistry, Trait};
 pub use mechanism::MechanismPart;
 pub use money::{Currency, CurrencyError, Money};
-pub use overlay::{OnHand, Overlay, PriceOverlay, Quote, StockOverlay};
+pub use overlay::{OnHand, Overlay, PriceOverlay, Quote, StockOverlay, VariantCell, VariantMatrix, VariantRow};
 pub use part::{ContentHash, MAX_HASH_CHARS, MAX_PART_PATH_CHARS, MIN_HASH_CHARS, PartError, PartPath, PartRef};
 pub use plain::{PLAIN_BOARDS, PlainBoard};
 pub use price::{Freshness, Price, PriceSource, PriceUnit, PriceView};

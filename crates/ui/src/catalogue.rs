@@ -2548,6 +2548,7 @@ fn apply_registry_edit(registry: &mut RegistryWire, edit: &RegistryEdit, catalog
                 accepts: split_list(accepts).map(code_number).collect::<Result<Vec<_>, _>>()?,
                 required: split_list(required).map(code_number).collect::<Result<Vec<_>, _>>()?,
                 sets: split_list(sets).map(str::to_owned).collect(),
+                axes: Vec::new(),
                 traits,
             };
             replace_row(&mut registry.kinds, kind_matches(code), row);
@@ -4184,6 +4185,7 @@ mod tests {
             .expect("the manifest");
         let registry = RegistryWire {
             version: REGISTRY_VERSION,
+            axes: Vec::new(),
             kinds: vec![KindWire {
                 code: 1,
                 slug: "sheet-material".to_owned(),
@@ -4191,6 +4193,7 @@ mod tests {
                 accepts: vec![1, 2],
                 required: vec![1],
                 sets: Vec::new(),
+                axes: Vec::new(),
                 traits: Vec::new(),
             }],
             properties: vec![
@@ -5308,6 +5311,7 @@ mod tests {
             accepts: Vec::new(),
             required: Vec::new(),
             sets: vec!["panel".to_owned()],
+            axes: Vec::new(),
             traits: Vec::new(),
         });
         editor.save_registry_from_wire("starter", &registry, Lang::En).expect("the kind and set land");
@@ -5543,6 +5547,7 @@ mod tests {
             accepts: vec![2],
             required: vec![2],
             sets: Vec::new(),
+            axes: Vec::new(),
             traits: Vec::new(),
         });
         writer.save_registry("starter", &registry).expect("the second kind lands");
