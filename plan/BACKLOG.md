@@ -188,24 +188,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    Escape closes without a write; the window is chrome, so a click on it picks nothing in the
    scene; an offscreen shot is looked at in both themes; cargo xtask ci is green.
   `files: app/src/main.rs,app/src/side_panels.rs,crates/ui/src,xtask/src/ui_rules.rs,crates/ui/src/inventory.rs,docs/decisions`
-- `[ ]` **U142** the interface calls the pivot what the shop calls it
-  Why: The owner, 2026-12-11: the word пивот is not understood by a Russian-speaking maker and
-   must be replaced by a plain Russian term wherever it is still a real control. The owner also
-   questioned the concept itself: for a panel it is not a pivot but the origin, and U136
-   already removed that card, so the remaining term belongs to the authored manipulation point
-   of a container, an object, a camera and a light.
-  Shape: The owner, 2026-12-11, asked whether the program has a pivot at all: a panel does not
-   — its pivot is derived from the base corner and zero, and U136 stopped drawing that card, so
-   the word must not appear beside a panel's angles. A real authored pivot exists only for a
-   container, an object, a camera and a light: a manipulation point the maker places, separate
-   from the origin. That card keeps the concept and gets one plain Russian term in every
-   message; the owner still picks it from точка вращения, центр вращения or ось вращения, and
-   the default is точка вращения. The English side keeps Pivot, the ADRs keep the internal
-   word, and the guide says what the point is for. Only the message table and the guide change.
-  Done: No user-facing Russian message carries пивот; a test over Message::ALL proves the table
-   holds the chosen term and not the old word; the pivot card, the rotate hover, the node menu
-   and the guide all read the term; cargo xtask ci is green.
-  `files: crates/text/src/messages.rs,crates/ui/src/pivot_card.rs,docs/domain`
 - `[ ]` **U147** a fastener line is one row and a parameter card, and the section adds with a plus
   Why: The owner, 2026-12-11: the fastener section offers a menu with one item, "add a fastener
    line", which reads badly and cannot grow; and the inline editor (record, span mode, end,
@@ -264,6 +246,25 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/import/src/k3/plan.rs,crates/import/src/plan.rs,app/src/document.rs,docs/domain/k3-file.md`
 
 ## Done
+
+- `[x]` **U142** the interface calls the pivot what the shop calls it
+  Why: The owner, 2026-12-11: the word пивот is not understood by a Russian-speaking maker and
+   must be replaced by a plain Russian term wherever it is still a real control. The owner also
+   questioned the concept itself: for a panel it is not a pivot but the origin, and U136
+   already removed that card, so the remaining term belongs to the authored manipulation point
+   of a container, an object, a camera and a light.
+  Shape: The owner, 2026-12-11, asked whether the program has a pivot at all: a panel does not
+   — its pivot is derived from the base corner and zero, and U136 stopped drawing that card, so
+   the word must not appear beside a panel's angles. A real authored pivot exists only for a
+   container, an object, a camera and a light: a manipulation point the maker places, separate
+   from the origin. That card keeps the concept and gets one plain Russian term in every
+   message; the owner still picks it from точка вращения, центр вращения or ось вращения, and
+   the default is точка вращения. The English side keeps Pivot, the ADRs keep the internal
+   word, and the guide says what the point is for. Only the message table and the guide change.
+  Done: No user-facing Russian message carries пивот; a test over Message::ALL proves the table
+   holds the chosen term and not the old word; the pivot card, the rotate hover, the node menu
+   and the guide all read the term; cargo xtask ci is green.
+  `files: crates/text/src/messages.rs,crates/ui/src/pivot_card.rs,docs/domain` — `1c55c9b`
 
 - `[x]` **U138** a number field is a calculator
   Why: The owner, 2026-12-11: every numeric field in every card must be a calculator — any
