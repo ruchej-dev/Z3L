@@ -11100,8 +11100,7 @@ fn the_corner_parameter_card_floats_over_the_scene_as_chrome() {
     let shape = harness.face(Message::SectionShape.text(Lang::En)).expect("the inspector draws the Shape header");
     harness.click(shape, egui::PointerButton::Primary);
     harness.settle();
-    let corner =
-        harness.control(egui::accesskit::Role::Button, "Corner 1").expect("the outline row draws its corner button");
+    let corner = harness.control(egui::accesskit::Role::Button, "1").expect("the outline row draws its corner button");
     harness.click(corner, egui::PointerButton::Primary);
     let chrome = harness.settle();
     assert!(harness.app.tabs.active().operation_card_is_open(), "the press opens the parameter card");

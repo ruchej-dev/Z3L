@@ -419,6 +419,8 @@ messages! {
     EndRight = ["Right", "Правый"],
     EndTop = ["Top", "Верхний"],
     EndLeft = ["Left", "Левый"],
+    EndRear = ["Rear", "Задний"],
+    EndFront = ["Front", "Передний"],
     AnchorWith = ["Anchor  {}", "Привязка: {}"],
     Entry = ["Entry", "Вход"],
     Through = ["Through", "Насквозь"],
@@ -719,7 +721,7 @@ messages! {
     CornerGeneric = ["Corner", "Угол"],
     CornerRadiusSuffix = [" (radius)", " (радиус)"],
     CornerChamferSuffix = [" (chamfer)", " (фаска)"],
-    CornerWithShape = ["Corner {}{}", "Угол {}{}"],
+    CornerWithShape = ["{}{}", "{}{}"],
     Included = ["Included", "Включено"],
     RemoveBanding = ["Remove banding", "Убрать кромку"],
 

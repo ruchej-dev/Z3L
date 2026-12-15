@@ -22,8 +22,8 @@ use engine::{
 };
 use model::{
     ContourSegmentId, CornerBanding, CornerFeature, CornerFeatureKind, EdgeBanding, EdgeId, EdgeRef, Extent, Id,
-    ItemId, MAX_BEVEL_ANGLE, MachiningId, MaterialRef, Operation, Panel, PanelNominalSize, RectCorner, RectEdge,
-    RingBanding, SegmentSource, VertexId,
+    ItemId, MAX_BEVEL_ANGLE, MachiningId, MaterialRef, Operation, Panel, PanelNominalSize, PanelType, RectCorner,
+    RectEdge, RingBanding, SegmentSource, VertexId,
 };
 use serde_json::Value;
 use text::Message;
@@ -31,7 +31,7 @@ use units::{Degrees, Length};
 
 use crate::command::{dispatch as dispatch_command, json};
 use crate::contour_edit::{ContourEntry, ContourTarget};
-use crate::form::labeled;
+use crate::form::{labeled, labeled_hover};
 use crate::machining::{Group, MachiningAction, MachiningSection, diagnostic_machining};
 use crate::operation_card::{OperationCard, Outcome};
 use crate::scrub::{self, CommitPolicy, Scrub};
@@ -68,6 +68,9 @@ pub(crate) struct PanelCard {
     /// it. `None` until `show` is handed one, which is how a test that draws one section directly
     /// falls back to the button's own edge.
     panel_rect: Option<egui::Rect>,
+    /// The panel type whose product words the rows print this frame (U140): the document's kind,
+    /// with the class code as the fallback. `show` sets it from the selected panel.
+    kind: PanelType,
 }
 
 /// The parameter card of one corner treatment.
@@ -482,6 +485,9 @@ impl PanelCard {
         // Every section reads the class through this one value, so the size fields, the shape, the
         // banding and the machining menu cannot disagree about what the same row allows.
         let rules = NodeRules::of(session.project(), panel_id);
+        // The panel's own type names its ends; the class code is the fallback for a raw-created or
+        // imported board that still carries the default shelf kind (U140).
+        self.kind = PanelType::of_panel(panel, session.project().class(panel_id));
 
         let mut actions = Vec::new();
         let mut machining_actions: Vec<MachiningAction> = Vec::new();
@@ -750,6 +756,7 @@ impl PanelCard {
     /// A contour panel has no rectangle ends, so its card says where the numbers live instead.
     fn show_end_trims(&self, ui: &mut Ui, panel_id: Id, panel: &Panel, actions: &mut Vec<Action>) {
         let lang = crate::language(ui.ctx());
+        let kind = self.kind;
         ui.add_space(theme::STEP * 2.0);
         ui.label(RichText::new(Message::SectionEndTrims.text(lang)).color(theme::text_dim(ui)));
         if panel.is_contour() {
@@ -760,7 +767,8 @@ impl PanelCard {
             let edge_id = edge.id();
             let current = panel.trims().get(edge_id);
             let mut trim = None;
-            labeled(ui, edge_label(edge_id.get()).text(lang), |ui| {
+            let hover = kind.rect_edge_name(edge).text(lang).to_owned();
+            labeled_hover(ui, edge_label(edge_id.get()), Some(hover), |ui| {
                 let (committed, _) = millimetre_field(ui, current, -MAX_TRIM_MM..=MAX_TRIM_MM);
                 trim = committed.and_then(signed_length);
             });
@@ -779,9 +787,16 @@ impl PanelCard {
     /// *Clear* button, so an unset edge needs no second control.
     fn show_bevels(&self, ui: &mut Ui, panel_id: Id, panel: &Panel, actions: &mut Vec<Action>) {
         let lang = crate::language(ui.ctx());
-        for (source, label) in bevel_sources(panel, lang) {
+        let kind = self.kind;
+        for (source, label) in bevel_sources(panel) {
             let current = panel.bevel_at(source);
-            labeled(ui, label, |ui| {
+            let hover = match source {
+                EdgeRef::Rect { edge } => {
+                    rect_edge_of(edge).map(|edge| kind.rect_edge_name(edge).text(lang).to_owned())
+                }
+                EdgeRef::Ring { .. } => None,
+            };
+            labeled_hover(ui, label, hover, |ui| {
                 let (committed, _) = degrees_field(
                     ui,
                     current.map_or(Degrees::ZERO, |bevel| bevel.angle()),
@@ -818,7 +833,7 @@ impl PanelCard {
                 CornerFeatureKind::Chamfer { .. } => CornerMode::Chamfer,
             });
             ui.horizontal(|ui| {
-                ui.label(Message::CornerWith.with(lang, [corner.label()]));
+                ui.label(corner.label());
                 let response = ui.button(mode.label().text(lang));
                 // The row's label names the numbers the treatment holds, so a maker reads them
                 // without opening the card; a corner with no treatment holds none.
@@ -890,10 +905,12 @@ impl PanelCard {
 
     fn show_bowed_edges(&self, ui: &mut Ui, panel_id: Id, panel: &Panel, actions: &mut Vec<Action>) {
         let lang = crate::language(ui.ctx());
+        let kind = self.kind;
         for edge in RectEdge::ALL {
             let edge_id = edge.id();
             let current = panel.edge_bow(edge_id);
-            labeled(ui, edge_label(edge_id.get()).text(lang), |ui| {
+            let hover = kind.rect_edge_name(edge).text(lang).to_owned();
+            labeled_hover(ui, edge_label(edge_id.get()), Some(hover), |ui| {
                 let current_sagitta = current.map_or(Length::ZERO, |bow| bow.sagitta());
                 let (committed, _) = millimetre_field(ui, current_sagitta, -1_000.0..=1_000.0);
                 if let Some(sagitta) = committed.and_then(signed_length) {
@@ -922,12 +939,13 @@ impl PanelCard {
         actions: &mut Vec<Action>,
     ) {
         let lang = crate::language(ui.ctx());
+        let kind = self.kind;
         let listed = listed_band_sources(panel);
         for source in &listed {
             match *source {
                 SegmentSource::Edge(edge) => {
                     if let Some(band) = panel.edge_banding().iter().find(|band| band.edge() == edge) {
-                        show_edge_band_row(ui, session, panel_id, edge, band, actions);
+                        show_edge_band_row(ui, session, panel_id, kind, edge, band, actions);
                     }
                 }
                 SegmentSource::Corner(corner) => {
@@ -965,7 +983,15 @@ impl PanelCard {
                 .selected_text(Message::ChooseSegment.text(lang))
                 .show_ui(ui, |ui| {
                     for source in &available {
-                        if ui.selectable_label(false, segment_label(panel, *source, lang)).clicked() {
+                        let response = ui.selectable_label(false, segment_label(panel, *source, lang));
+                        let response = match source {
+                            SegmentSource::Edge(edge) => match rect_edge_of(*edge) {
+                                Some(edge) => response.on_hover_text(kind.rect_edge_name(edge).text(lang)),
+                                None => response,
+                            },
+                            _ => response,
+                        };
+                        if response.clicked() {
                             match source {
                                 SegmentSource::Edge(edge) => actions.push(Action::SetBand {
                                     panel: panel_id,
@@ -1262,14 +1288,14 @@ fn dispatch_in(session: &mut Session, scope: EditScope, id: &str, params: &Value
     session.dispatch_in(scope, id, params).map(|_| ()).map_err(|error| error.to_string())
 }
 
-pub(crate) fn edge_label(edge: u32) -> Message {
-    match edge {
-        1 => Message::EdgeBottom,
-        2 => Message::EdgeRight,
-        3 => Message::EdgeTop,
-        4 => Message::EdgeLeft,
-        _ => Message::EdgeGeneric,
-    }
+/// The visible label of one rectangle edge: its stable number, never a product word (U140).
+pub(crate) fn edge_label(edge: u32) -> String {
+    edge.to_string()
+}
+
+/// The rectangle edge one stable id names, when the outline has the four rectangle edges.
+fn rect_edge_of(edge: EdgeId) -> Option<RectEdge> {
+    RectEdge::ALL.iter().copied().find(|candidate| candidate.id() == edge)
 }
 
 /// The sentence the corner row's hover shows: the numbers the treatment holds, if it holds any.
@@ -1287,11 +1313,11 @@ fn corner_hover(feature: Option<CornerFeature>, lang: crate::Lang) -> Option<Str
 }
 
 /// The corner's number as a person reads it in the row, the card's title and the accessible name.
-fn corner_name(corner: VertexId, lang: crate::Lang) -> String {
+fn corner_name(corner: VertexId, _lang: crate::Lang) -> String {
     RectCorner::ALL
         .iter()
         .find(|candidate| candidate.id() == corner)
-        .map_or_else(|| Message::CornerGeneric.text(lang).to_owned(), |candidate| candidate.label().to_owned())
+        .map_or_else(|| corner.get().to_string(), |candidate| candidate.label().to_owned())
 }
 
 /// A millimetre number of an operation's draft, drawn by the shared field with the unit outside.
@@ -1379,22 +1405,19 @@ pub(crate) fn degrees_field(
 ///
 /// A rectangle names its four edges, except one that carries a bow: a bowed edge is drawn as an arc,
 /// and an arc has no plane end face. A contour ring names its straight segments for the same reason.
-fn bevel_sources(panel: &Panel, lang: crate::Lang) -> Vec<(EdgeRef, String)> {
+fn bevel_sources(panel: &Panel) -> Vec<(EdgeRef, String)> {
     if let Some(contour) = panel.outline_contour() {
         return contour
             .entries()
             .iter()
             .filter(|entry| !entry.segment().is_arc())
-            .map(|entry| {
-                let label = Message::SegmentWith.with(lang, [entry.id().get()]);
-                (EdgeRef::Ring { segment: entry.id() }, label)
-            })
+            .map(|entry| (EdgeRef::Ring { segment: entry.id() }, entry.id().get().to_string()))
             .collect();
     }
     RectEdge::ALL
         .iter()
         .filter(|edge| panel.edge_bow(edge.id()).is_none())
-        .map(|edge| (EdgeRef::Rect { edge: edge.id() }, edge_label(edge.id().get()).text(lang).to_owned()))
+        .map(|edge| (EdgeRef::Rect { edge: edge.id() }, edge_label(edge.id().get())))
         .collect()
 }
 
@@ -1496,21 +1519,11 @@ fn available_band_segments(panel: &Panel) -> Vec<SegmentSource> {
     available
 }
 
-fn segment_label(panel: &Panel, source: SegmentSource, lang: crate::Lang) -> String {
+fn segment_label(panel: &Panel, source: SegmentSource, _lang: crate::Lang) -> String {
     match source {
-        SegmentSource::Edge(edge) => edge_label(edge.get()).text(lang).to_owned(),
-        SegmentSource::Corner(corner) => corner_segment_label(panel, corner, lang),
-        SegmentSource::Ring(segment) => {
-            let arc = panel
-                .outline_contour()
-                .and_then(|contour| contour.segment(segment))
-                .is_some_and(|segment| segment.is_arc());
-            if arc {
-                Message::SegmentWithArc.with(lang, [segment.get()])
-            } else {
-                Message::SegmentWith.with(lang, [segment.get()])
-            }
-        }
+        SegmentSource::Edge(edge) => edge_label(edge.get()),
+        SegmentSource::Corner(corner) => corner_segment_label(panel, corner, _lang),
+        SegmentSource::Ring(segment) => segment.get().to_string(),
     }
 }
 
@@ -1545,13 +1558,17 @@ fn show_edge_band_row(
     ui: &mut Ui,
     session: &Session,
     panel_id: Id,
+    kind: PanelType,
     edge: EdgeId,
     band: &EdgeBanding,
     actions: &mut Vec<Action>,
 ) {
     let lang = crate::language(ui.ctx());
     ui.horizontal(|ui| {
-        ui.label(edge_label(edge.get()).text(lang));
+        let label = ui.label(edge_label(edge.get()));
+        if let Some(edge) = rect_edge_of(edge) {
+            label.on_hover_text(kind.rect_edge_name(edge).text(lang));
+        }
         ComboBox::from_id_salt(("band_material", panel_id.get(), band_key(SegmentSource::Edge(edge))))
             .selected_text(material_name(session, band.material(), lang))
             .show_ui(ui, |ui| {
@@ -1629,7 +1646,7 @@ fn show_corner_band_row(
 fn show_ring_band_row(
     ui: &mut Ui,
     session: &Session,
-    panel: &Panel,
+    _panel: &Panel,
     panel_id: Id,
     segment: ContourSegmentId,
     band: &RingBanding,
@@ -1637,7 +1654,7 @@ fn show_ring_band_row(
 ) {
     let lang = crate::language(ui.ctx());
     ui.horizontal(|ui| {
-        ui.label(segment_label(panel, SegmentSource::Ring(segment), lang));
+        ui.label(segment.get().to_string());
         ComboBox::from_id_salt(("band_material", panel_id.get(), band_key(SegmentSource::Ring(segment))))
             .selected_text(material_name(session, band.material(), lang))
             .show_ui(ui, |ui| {
@@ -1855,12 +1872,138 @@ mod tests {
         assert!(!session.project().panel(panel_id).expect("panel").is_contour());
     }
 
+    /// Draws only the trim rows of one panel type and hands back the texts and rectangles drawn.
+    fn trim_rows(
+        context: &egui::Context,
+        panel_id: Id,
+        panel: &Panel,
+        kind: PanelType,
+        events: Vec<egui::Event>,
+        time: f64,
+    ) -> Vec<(String, egui::Rect)> {
+        let mut output = context.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(320.0, 400.0))),
+                time: Some(time),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                ui.set_max_width(300.0);
+                let mut actions = Vec::new();
+                let card = PanelCard { kind, ..Default::default() };
+                card.show_end_trims(ui, panel_id, panel, &mut actions);
+            },
+        );
+        output.textures_delta.clear();
+        use egui::epaint::Shape;
+        fn walk(shape: &Shape, rows: &mut Vec<(String, egui::Rect)>) {
+            match shape {
+                Shape::Text(text) => {
+                    rows.push((text.galley.text().to_owned(), egui::Rect::from_min_size(text.pos, text.galley.size())));
+                }
+                Shape::Vec(shapes) => {
+                    for shape in shapes {
+                        walk(shape, rows);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut rows = Vec::new();
+        for clipped in &output.shapes {
+            walk(&clipped.shape, &mut rows);
+        }
+        rows
+    }
+
+    #[test]
+    fn the_trim_rows_read_numbers_and_carry_the_products_words_in_the_hover() {
+        // U140, the owner's report: a post's edge 1 is the rear and edge 2 the top; the row labels
+        // are the stable ids 1..4 and each label's hover carries the maker's word.
+        let context = egui::Context::default();
+        crate::theme::install(&context);
+        crate::set_language(&context, crate::Lang::En);
+        context.all_styles_mut(|style| style.interaction.tooltip_delay = 0.0);
+        let cases = [
+            (PanelType::Shelf, ["Rear", "Left", "Front", "Right"]),
+            (PanelType::Post, ["Rear", "Top", "Front", "Bottom"]),
+            (PanelType::Wall, ["Right", "Top", "Left", "Bottom"]),
+        ];
+        let mut clock = 0.0;
+        for (kind, words) in cases {
+            let mut project = testkit::sample_project();
+            let panel_id = Id::new(2).expect("panel id");
+            project.set_panel_kind(panel_id, kind).expect("set the type");
+            let panel = project.panel(panel_id).expect("panel").clone();
+            clock += 0.1;
+            let rows = trim_rows(&context, panel_id, &panel, kind, Vec::new(), clock);
+            for number in ["1", "2", "3", "4"] {
+                assert!(
+                    rows.iter().any(|(text, _)| text == number),
+                    "{}: `{number}` is a trim row: {rows:?}",
+                    kind.word()
+                );
+            }
+            for (index, word) in words.into_iter().enumerate() {
+                let number = (index + 1).to_string();
+                let at = rows
+                    .iter()
+                    .find(|(text, _)| text == &number)
+                    .map(|(_, rect)| rect.center())
+                    .unwrap_or_else(|| panic!("{}: row {number} is drawn", kind.word()));
+                clock += 0.1;
+                trim_rows(&context, panel_id, &panel, kind, vec![egui::Event::PointerMoved(at)], clock);
+                let mut found = false;
+                let mut hovered = Vec::new();
+                for _ in 0..5 {
+                    clock += 0.1;
+                    hovered = trim_rows(&context, panel_id, &panel, kind, Vec::new(), clock);
+                    if hovered.iter().any(|(text, _)| text == word) {
+                        found = true;
+                        break;
+                    }
+                }
+                assert!(found, "{}: edge {number}'s hover carries `{word}`: {hovered:?}", kind.word());
+            }
+        }
+    }
+
+    #[test]
+    fn a_contour_panels_segment_rows_print_ids_and_no_name_and_the_picker_prints_the_numbers() {
+        // U140: contour segments print their own ids and invent no word; the band picker and the
+        // corner rows print the same numeric labels as the trim rows.
+        let (session, panel_id) = contour_session();
+        let panel = session.project().panel(panel_id).expect("panel");
+        let segment = panel
+            .outline_contour()
+            .and_then(|contour| contour.entries().first().map(|entry| entry.id()))
+            .expect("a ring segment");
+        assert_eq!(segment_label(panel, SegmentSource::Ring(segment), crate::Lang::En), segment.get().to_string());
+        for (_, label) in bevel_sources(panel) {
+            assert!(label.chars().all(|character| character.is_ascii_digit()), "a ring row prints its id: {label:?}");
+        }
+        let mut project = testkit::sample_project();
+        let panel_id = Id::new(2).expect("panel id");
+        project.set_panel_kind(panel_id, PanelType::Post).expect("set the type");
+        let panel = project.panel(panel_id).expect("panel").clone();
+        for edge in RectEdge::ALL {
+            assert_eq!(edge_label(edge.id().get()), edge.label());
+            assert_eq!(segment_label(&panel, SegmentSource::Edge(edge.id()), crate::Lang::En), edge.label());
+            let drawn = panel.kind().rect_edge_name(edge).text(crate::Lang::En);
+            assert!(!drawn.is_empty(), "every edge has a maker's word");
+        }
+        for corner in RectCorner::ALL {
+            assert_eq!(corner_name(corner.id(), crate::Lang::En), corner.label());
+            assert!(
+                segment_label(&panel, SegmentSource::Corner(corner.id()), crate::Lang::En).starts_with(corner.label())
+            );
+        }
+    }
+
     #[test]
     fn edge_labels_match_the_documented_numbering() {
-        assert_eq!(
-            [edge_label(1), edge_label(2), edge_label(3), edge_label(4)],
-            [Message::EdgeBottom, Message::EdgeRight, Message::EdgeTop, Message::EdgeLeft]
-        );
+        assert_eq!([edge_label(1), edge_label(2), edge_label(3), edge_label(4)], ["1", "2", "3", "4"]);
     }
 
     #[test]
@@ -1965,8 +2108,11 @@ mod tests {
             },
             |ui| {
                 let panel = session.project().panel(panel_id).expect("panel");
-                let mut card = PanelCard::default();
                 let rules = NodeRules::of(session.project(), panel_id);
+                let mut card = PanelCard {
+                    kind: PanelType::of_panel(panel, session.project().class(panel_id)),
+                    ..Default::default()
+                };
                 let _ = card.show_shape(ui, panel_id, panel, ContourEntry::Ready, rules, &mut actions);
             },
         );
@@ -2108,8 +2254,8 @@ mod tests {
         let panel_id = Id::new(2).expect("panel id");
         let texts = drawn_texts(&context, &mut session, panel_id);
         assert!(texts.iter().any(|text| text == Message::SectionEndTrims.text(crate::Lang::En)), "{texts:?}");
-        for label in [Message::EdgeBottom, Message::EdgeRight, Message::EdgeTop, Message::EdgeLeft] {
-            assert!(texts.iter().any(|text| text == label.text(crate::Lang::En)), "`{label:?}` is on the card");
+        for label in ["1", "2", "3", "4"] {
+            assert!(texts.iter().any(|text| text == label), "`{label}` is on the card");
         }
 
         // The card states what the numbers make of the board, beside the fields that make it (N31):
@@ -2178,7 +2324,7 @@ mod tests {
         let panel_id = Id::new(2).expect("panel id");
         let panel = session.project().panel(panel_id).expect("panel");
         assert_eq!(
-            bevel_sources(panel, crate::Lang::En).iter().map(|(source, _)| *source).collect::<Vec<_>>(),
+            bevel_sources(panel).iter().map(|(source, _)| *source).collect::<Vec<_>>(),
             vec![
                 EdgeRef::Rect { edge: RectEdge::Bottom.id() },
                 EdgeRef::Rect { edge: RectEdge::Right.id() },
@@ -2199,9 +2345,7 @@ mod tests {
         .expect("bow the right edge");
         let panel = session.project().panel(panel_id).expect("panel");
         assert!(
-            !bevel_sources(panel, crate::Lang::En)
-                .iter()
-                .any(|(source, _)| *source == EdgeRef::Rect { edge: RectEdge::Right.id() })
+            !bevel_sources(panel).iter().any(|(source, _)| *source == EdgeRef::Rect { edge: RectEdge::Right.id() })
         );
     }
 
@@ -2221,7 +2365,11 @@ mod tests {
             },
             |ui| {
                 if let Some(panel) = session.project().panel(panel_id) {
-                    PanelCard::default().show_bevels(ui, panel_id, panel, &mut actions);
+                    let card = PanelCard {
+                        kind: PanelType::of_panel(panel, session.project().class(panel_id)),
+                        ..Default::default()
+                    };
+                    card.show_bevels(ui, panel_id, panel, &mut actions);
                 }
             },
         );
@@ -2527,7 +2675,10 @@ mod tests {
             },
             |ui| {
                 if let Some(panel) = session.project().panel(panel_id) {
-                    let card = PanelCard::default();
+                    let card = PanelCard {
+                        kind: PanelType::of_panel(panel, session.project().class(panel_id)),
+                        ..Default::default()
+                    };
                     card.show_bowed_edges(ui, panel_id, panel, &mut actions);
                 }
             },
@@ -2789,7 +2940,7 @@ mod tests {
         let bows = top("End bows").expect("the bows caption");
         assert!(shape < outline && outline < trims, "the trims follow the outline: {shape} {outline} {trims}");
         assert!(trims < bows, "and stand before the bows: {trims} {bows}");
-        let ends = ["Bottom", "Right", "Top", "Left"];
+        let ends = ["1", "2", "3", "4"];
         let drawn_trims = rows
             .iter()
             .filter(|(text, rect)| ends.contains(&text.as_str()) && rect.top() > trims && rect.top() < bows)

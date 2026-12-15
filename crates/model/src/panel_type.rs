@@ -13,8 +13,9 @@
 use geom::DQuat;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use text::Message;
 
-use crate::{ClassCode, Fill, Placement, PlacementError};
+use crate::{ClassCode, Fill, Panel, Placement, PlacementError, RectEdge};
 
 /// A standard panel: the upright, the horizontal and the board that stands in the frontal plane.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
@@ -79,6 +80,39 @@ impl PanelType {
     /// included — names none.
     pub fn from_class(class: ClassCode) -> Option<Self> {
         Self::ALL.into_iter().find(|kind| kind.code() == class.value())
+    }
+
+    /// The type a panel is read as for the words of its ends (U140): the document's own kind,
+    /// and the class code only as the fallback when a raw-created or imported panel carries the
+    /// default shelf kind.
+    pub fn of_panel(panel: &Panel, class: Option<ClassCode>) -> Self {
+        let stored = panel.kind();
+        if stored != Self::Shelf {
+            return stored;
+        }
+        class.and_then(Self::from_class).unwrap_or(stored)
+    }
+
+    /// The maker's word for one rectangle edge of this type (U140).
+    ///
+    /// The document's own edge id stays the label; this is the hover a maker knows: for a shelf
+    /// read from above counter-clockwise from the rear, for a post from the left clockwise, and for
+    /// a wall frontally counter-clockwise.
+    pub const fn rect_edge_name(self, edge: RectEdge) -> Message {
+        match (self, edge) {
+            (Self::Shelf, RectEdge::Bottom) => Message::EndRear,
+            (Self::Shelf, RectEdge::Right) => Message::EndLeft,
+            (Self::Shelf, RectEdge::Top) => Message::EndFront,
+            (Self::Shelf, RectEdge::Left) => Message::EndRight,
+            (Self::Post, RectEdge::Bottom) => Message::EndRear,
+            (Self::Post, RectEdge::Right) => Message::EndTop,
+            (Self::Post, RectEdge::Top) => Message::EndFront,
+            (Self::Post, RectEdge::Left) => Message::EndBottom,
+            (Self::Wall, RectEdge::Bottom) => Message::EndRight,
+            (Self::Wall, RectEdge::Right) => Message::EndTop,
+            (Self::Wall, RectEdge::Top) => Message::EndLeft,
+            (Self::Wall, RectEdge::Left) => Message::EndBottom,
+        }
     }
 
     /// The type whose stance a fill's axis pair names.
@@ -270,5 +304,35 @@ mod tests {
             assert_eq!(new_panel.placement().rotation(), DQuat::IDENTITY, "{}: the node reads 0/0/0", kind.word());
             assert_eq!(new_panel.kind(), kind, "{}: the type is stored", kind.word());
         }
+    }
+    #[test]
+    fn each_type_names_its_four_ends_in_the_products_words() {
+        let english = |kind: PanelType| -> Vec<&'static str> {
+            RectEdge::ALL.into_iter().map(|edge| kind.rect_edge_name(edge).text(text::Lang::En)).collect()
+        };
+        assert_eq!(english(PanelType::Shelf), vec!["Rear", "Left", "Front", "Right"]);
+        assert_eq!(english(PanelType::Post), vec!["Rear", "Top", "Front", "Bottom"]);
+        assert_eq!(english(PanelType::Wall), vec!["Right", "Top", "Left", "Bottom"]);
+        assert_eq!(PanelType::Post.rect_edge_name(RectEdge::Bottom).text(text::Lang::Ru), "Задний");
+        assert_eq!(PanelType::Post.rect_edge_name(RectEdge::Right).text(text::Lang::Ru), "Верхний");
+    }
+
+    #[test]
+    fn the_class_code_is_the_fallback_when_the_stored_kind_is_the_default_shelf() {
+        let panel = crate::fixtures::sample_panel(crate::Id::new(2).expect("id"), "Shelf");
+        assert_eq!(PanelType::of_panel(&panel, None), PanelType::Shelf, "no class keeps the stored type");
+        let vertical = ClassCode::VERTICAL_PANEL;
+        assert_eq!(PanelType::of_panel(&panel, Some(vertical)), PanelType::Post, "the class names a post");
+        let wall = ClassCode::BACK_PANEL;
+        assert_eq!(PanelType::of_panel(&panel, Some(wall)), PanelType::Wall, "and a wall");
+        let door = ClassCode::from_code(102_000).expect("a door class");
+        assert_eq!(PanelType::of_panel(&panel, Some(door)), PanelType::Shelf, "a door is no standard type");
+        let mut stored_post = panel;
+        stored_post.set_kind(PanelType::Post);
+        assert_eq!(
+            PanelType::of_panel(&stored_post, Some(ClassCode::HORIZONTAL_PANEL)),
+            PanelType::Post,
+            "the stored kind wins over a fallback class"
+        );
     }
 }

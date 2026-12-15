@@ -123,18 +123,22 @@ turns the panel-local frame into the product frame (ADR [0296](../decisions/0296
 corner is the node's origin and the material grows along the panel's own `+Z` from it. A shelf grows
 upward and a wall forward, so neither needs an offset; a post grows towards `−X`, so a post that must
 keep its board on the positive side of the plane `x = 0` has its node at `x = thickness` — 18 mm for
-an 18 mm board. A tool that stands a part composes the stance's turn with the corner it measured, and
+an 18 mm board. The node's placement is relative to the product frame, and the panel type's stance
+turns the panel-local frame into it (ADR [0296](../decisions/0296-a-panel-stores-its-type-and-the-stance-is-composed.md));
 the board's own extent is what keeps it inside the void.
 
 **What the maker sees.** The front view looks along `−Y`, so the screen's right is world `−X` and its
-up is `+Z` ([0023](../decisions/0023-fasad-furniture-and-standard-views.md)):
+up is `+Z` ([0023](../decisions/0023-fasad-furniture-and-standard-views.md)). A panel end is named
+by its stable number, and the hover carries the product word of its type:
 
-- the wall reads 1 right-bottom, 2 right-top, 3 left-top, 4 left-bottom;
-- the post reads 1 bottom-rear, 2 top-rear — the rear edge is the one farther from the front viewer
-  — then 3 and 4 on the front edge, so seen from its `A` side (looking along `+X`) it numbers
-  right-bottom, right-top, left-top, left-bottom as well;
-- the shelf reads 1 right-far and 2 left-far, both on its rear edge; seen from `A`, that is from
-  above, the order is counter-clockwise as everywhere else.
+| Type | Edge 1 | Edge 2 | Edge 3 | Edge 4 |
+|---|---|---|---|---|
+| shelf (read from above, counter-clockwise from the rear) | rear | left | front | right |
+| post (read from the left, clockwise) | rear | top | front | bottom |
+| wall (read frontally, counter-clockwise) | right | top | left | bottom |
+
+A contour panel has as many ends as its ring has segments, so its rows print the segment ids and no
+invented word.
 
 **A panel stores its type, and the stance is composed into its frame.** The document stores
 `PanelType` on the panel and the node placement is the part's own position and turn: a fresh shelf,

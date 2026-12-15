@@ -31,7 +31,7 @@ use engine::{
 };
 use model::{
     EdgeId, EdgeRef, FaceSide, Id, MACHINING_DESCRIPTORS, Machining, MachiningAnchor, MachiningCapabilities,
-    MachiningCategory, MachiningId, MachiningKind, MachiningParams, Panel, RectEdge,
+    MachiningCategory, MachiningId, MachiningKind, MachiningParams, Panel, PanelType, RectEdge,
 };
 use text::{Lang, Message};
 use units::Length;
@@ -248,7 +248,9 @@ impl MachiningSection {
             {
                 open = !open;
             }
-            ui.label(RichText::new(operation_title(record, crate::language(ui.ctx()))).strong());
+            let kind = PanelType::of_panel(context.panel, context.project.class(context.panel_id));
+            let lang = crate::language(ui.ctx());
+            ui.label(RichText::new(operation_title(record, kind, lang)).strong());
             if !messages.is_empty() {
                 ui.colored_label(theme::warn(ui), "⚠").on_hover_text(messages.join("\n"));
             }
@@ -302,7 +304,9 @@ impl MachiningSection {
         let mut contour_request = false;
 
         ui.indent(("machining_body", record.id().get()), |ui| {
-            if let Some(edited) = anchor_editor(ui, context.panel, context.panel_id, record.id(), anchor, capabilities)
+            let kind = PanelType::of_panel(context.panel, context.project.class(context.panel_id));
+            if let Some(edited) =
+                anchor_editor(ui, context.panel, kind, context.panel_id, record.id(), anchor, capabilities)
             {
                 anchor = edited;
                 changed = true;
@@ -381,8 +385,12 @@ impl MachiningSection {
 }
 
 /// The heading of one operation row: the kind and the anchor it acts on.
-fn operation_title(record: &Machining, lang: Lang) -> String {
-    format!("{} · {}", machining_kind_label(record.params().kind()).text(lang), anchor_label(record.anchor(), lang))
+fn operation_title(record: &Machining, kind: PanelType, lang: Lang) -> String {
+    format!(
+        "{} · {}",
+        machining_kind_label(record.params().kind()).text(lang),
+        anchor_label(record.anchor(), kind, lang)
+    )
 }
 
 /// The interface's name for a machining kind, so the model's English label never reaches the card.
@@ -406,12 +414,18 @@ fn machining_category_label(category: MachiningCategory) -> Message {
 }
 
 /// A short user-facing name for an anchor.
-fn anchor_label(anchor: MachiningAnchor, lang: Lang) -> String {
+fn anchor_label(anchor: MachiningAnchor, kind: PanelType, lang: Lang) -> String {
     match anchor {
         MachiningAnchor::Face { side } => Message::FaceWith.with(lang, [side.label()]),
         MachiningAnchor::Edge { edge } => match edge {
-            EdgeRef::Rect { edge } => Message::EndWith.with(lang, [end_name(edge.get()).text(lang)]),
-            EdgeRef::Ring { segment } => Message::SegmentWith.with(lang, [segment.get()]),
+            EdgeRef::Rect { edge } => {
+                let name = RectEdge::ALL
+                    .iter()
+                    .find(|candidate| candidate.id() == edge)
+                    .map_or_else(|| Message::EndRear, |edge| kind.rect_edge_name(*edge));
+                Message::EndWith.with(lang, [name.text(lang)])
+            }
+            EdgeRef::Ring { segment } => Message::EndWith.with(lang, [segment.get().to_string()]),
         },
     }
 }
@@ -501,6 +515,7 @@ fn default_anchor(kind: MachiningKind, panel: &Panel) -> Option<MachiningAnchor>
 fn anchor_editor(
     ui: &mut Ui,
     panel: &Panel,
+    kind: PanelType,
     panel_id: Id,
     machining: MachiningId,
     current: MachiningAnchor,
@@ -535,15 +550,21 @@ fn anchor_editor(
             if !capabilities.edge() {
                 return None;
             }
-            let ends = panel_ends(panel, lang);
+            let ends = panel_ends(panel, kind, lang);
             let mut chosen = edge;
             ui.horizontal(|ui| {
                 ui.label(Message::FieldEnd.text(lang));
                 ComboBox::from_id_salt(("machining_edge", panel_id.get(), machining.get()))
-                    .selected_text(end_label(&ends, edge, lang))
+                    .selected_text(end_label(&ends, edge, kind, lang))
                     .show_ui(ui, |ui| {
                         for (option, label) in &ends {
-                            if ui.selectable_label(*option == edge, label).clicked() && *option != edge {
+                            let mut response = ui.selectable_label(*option == edge, label);
+                            if let EdgeRef::Rect { edge } = option
+                                && let Some(edge) = RectEdge::ALL.iter().find(|candidate| candidate.id() == *edge)
+                            {
+                                response = response.on_hover_text(kind.rect_edge_name(*edge).text(lang));
+                            }
+                            if response.clicked() && *option != edge {
                                 chosen = *option;
                             }
                         }
@@ -559,39 +580,23 @@ fn anchor_editor(
 /// A rectangle names its four edges; a contour ring names every segment. Unlike an end bevel, an arc
 /// segment is offered: a bevel needs a plane face to be cut into, a fastener line only needs a
 /// length along the end, and a workshop does run a row of dowels along a curved front.
-fn panel_ends(panel: &Panel, lang: Lang) -> Vec<(EdgeRef, String)> {
+fn panel_ends(panel: &Panel, _kind: PanelType, _lang: Lang) -> Vec<(EdgeRef, String)> {
     if let Some(contour) = panel.outline_contour() {
         return contour
             .entries()
             .iter()
-            .map(|entry| (EdgeRef::Ring { segment: entry.id() }, Message::SegmentWith.with(lang, [entry.id().get()])))
+            .map(|entry| (EdgeRef::Ring { segment: entry.id() }, entry.id().get().to_string()))
             .collect();
     }
-    RectEdge::ALL
-        .iter()
-        .map(|edge| (EdgeRef::Rect { edge: edge.id() }, end_name(edge.id().get()).text(lang).to_owned()))
-        .collect()
+    RectEdge::ALL.iter().map(|edge| (EdgeRef::Rect { edge: edge.id() }, edge.id().get().to_string())).collect()
 }
 
-/// The interface's name for one of a rectangle's four ends.
-///
-/// A board's end face is a `торец`, not the `кромка` that is glued onto it, so the four ends name
-/// themselves in the masculine: the word agrees with the field that holds them, not with the band.
-fn end_name(edge: u32) -> Message {
-    match edge {
-        1 => Message::EndBottom,
-        2 => Message::EndRight,
-        3 => Message::EndTop,
-        _ => Message::EndLeft,
-    }
-}
-
-/// The name of one end: the row's own name when the outline still has it, and the panel's
+/// The name of one end: the row's own label when the outline still has it, and the panel's
 /// description of the anchor when the segment is gone.
-fn end_label(ends: &[(EdgeRef, String)], edge: EdgeRef, lang: Lang) -> String {
+fn end_label(ends: &[(EdgeRef, String)], edge: EdgeRef, kind: PanelType, lang: Lang) -> String {
     ends.iter()
         .find(|(option, _)| *option == edge)
-        .map_or_else(|| anchor_label(MachiningAnchor::Edge { edge }, lang), |(_, label)| label.clone())
+        .map_or_else(|| anchor_label(MachiningAnchor::Edge { edge }, kind, lang), |(_, label)| label.clone())
 }
 
 /// What one kind's body contributed to the card this frame.
@@ -960,11 +965,12 @@ mod tests {
 
         let texts = frame_group_texts(&session, &mut section, Group::Fasteners);
         assert!(texts.iter().any(|text| text == "End"), "the row names the field it edits: {texts:?}");
-        assert!(texts.iter().any(|text| text == "Right"), "and the end the line runs along: {texts:?}");
+        assert!(texts.iter().any(|text| text == "2"), "and the end the line runs along: {texts:?}");
 
         // Every end the board has is offered, in the panel's own order.
         let panel = session.project().panel(panel_id()).expect("panel");
-        let ends: Vec<EdgeRef> = panel_ends(panel, Lang::En).into_iter().map(|(edge, _)| edge).collect();
+        let ends: Vec<EdgeRef> =
+            panel_ends(panel, PanelType::of_panel(panel, None), Lang::En).into_iter().map(|(edge, _)| edge).collect();
         let expected: Vec<EdgeRef> = (1..=4).filter_map(EdgeId::new).map(|edge| EdgeRef::Rect { edge }).collect();
         assert_eq!(ends, expected, "a rectangle offers its four ends");
     }
@@ -1094,13 +1100,13 @@ mod tests {
         // The picker names the end the line runs along; the click opens it.
         let (actions, first) = click_frame(&ctx, &session, &mut section, screen, Vec::new());
         assert!(actions.is_empty(), "a frame that only draws dispatches nothing");
-        let picker = node_center(&first, "Right").expect("the picker publishes the end it shows");
+        let picker = node_center(&first, "2").expect("the picker publishes the end it shows");
         let (_, _) = click_frame(&ctx, &session, &mut section, screen, click_events(picker));
         // The list opens in the frame that follows the click, so it is read from the next one.
         let (_, opened) = click_frame(&ctx, &session, &mut section, screen, Vec::new());
 
         // The list the click opened offers the board's other ends; choosing one is the edit.
-        let choice = node_center(&opened, "Left").expect("the open list offers every end");
+        let choice = node_center(&opened, "4").expect("the open list offers every end");
         let (actions, _) = click_frame(&ctx, &session, &mut section, screen, click_events(choice));
         assert_eq!(
             actions,
@@ -1239,7 +1245,8 @@ mod tests {
             .add_panel_contour(project.root().id(), "Contour", &ring, None, mm(18), Placement::IDENTITY)
             .expect("contour panel");
         let panel = project.panel(id).expect("panel");
-        let ends: Vec<EdgeRef> = panel_ends(panel, Lang::En).into_iter().map(|(edge, _)| edge).collect();
+        let ends: Vec<EdgeRef> =
+            panel_ends(panel, PanelType::of_panel(panel, None), Lang::En).into_iter().map(|(edge, _)| edge).collect();
         let expected: Vec<EdgeRef> = ring.entries().iter().map(|entry| EdgeRef::Ring { segment: entry.id() }).collect();
         assert_eq!(ends, expected, "a contour offers its segments, curves included");
     }
@@ -1408,13 +1415,13 @@ mod tests {
             MachiningAnchor::face(FaceSide::B),
             cutout(sample_cutout_rect(), CutoutDepth::Through),
         );
-        assert_eq!(operation_title(&record, Lang::En), "Cutout · Face B");
+        assert_eq!(operation_title(&record, PanelType::Shelf, Lang::En), "Cutout · Face B");
         let edge = Machining::new(
             MachiningId::new(6).expect("id"),
             MachiningAnchor::edge(EdgeRef::Rect { edge: EdgeId::new(1).expect("edge") }),
             cutout(sample_cutout_rect(), CutoutDepth::Through),
         );
-        assert_eq!(operation_title(&edge, Lang::En), "Cutout · End Bottom");
+        assert_eq!(operation_title(&edge, PanelType::Shelf, Lang::En), "Cutout · End Rear");
     }
 
     #[test]
