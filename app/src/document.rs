@@ -1189,7 +1189,7 @@ impl Document {
     /// sentence the bar owes and the selection the person sees.
     fn finish_import(&mut self) -> Result<(), String> {
         let Some(run) = self.import_run.take() else { return Ok(()) };
-        let ImportRun { path, plan, scope, created, ids, elements, .. } = run;
+        let ImportRun { path, plan, scope, created, ids, elements, fallback, .. } = run;
         let made = created.len();
         let dropped = self.import_dropped;
         // The file's own element list goes with the import: the scene keeps the names and sizes the
@@ -1206,6 +1206,31 @@ impl Document {
             self.session
                 .dispatch_in(scope, engine::node_cmds::NODE_PROPERTY_SET_ID, &parsed)
                 .map_err(|error| error.to_string())?;
+        }
+        // The joints a fixing file states become connections on the panels they cross (K31), in
+        // the same edit scope as the nodes, so one undo takes the whole file back out.
+        for connection in plan.connections() {
+            let Some(host) = ids.get(connection.host).copied().flatten() else { continue };
+            let mut joints = vec![model::Joint::new(
+                host,
+                model::MachiningAnchor::Edge { edge: model::EdgeRef::Rect { edge: connection.host_edge } },
+            )];
+            if let Some((second, side)) = connection.second
+                && let Some(panel) = ids.get(second).copied().flatten()
+                && panel != host
+            {
+                joints.push(model::Joint::new(panel, model::MachiningAnchor::Face { side }));
+            }
+            let params = engine::ConnectionCreate {
+                fastener: connection.fastener,
+                joints,
+                span: model::FastenSpan::Whole,
+                rule: None,
+                plug: model::Plug::Auto,
+                patch: false,
+            };
+            let params = serde_json::to_value(params).map_err(|error| error.to_string())?;
+            self.dispatch_imported(scope, engine::CONNECTION_CREATE_ID, params, &fallback)?;
         }
         self.log_import(&path, &plan);
         // The scope closes with the whole import in it and the top of what it put in the scene is
@@ -1317,6 +1342,20 @@ impl Document {
                 "{}: {} parts are drawn from the solid their prototype states (a cylinder or a box) and not from a block of meshes",
                 path.display(),
                 skipped.solids
+            );
+        }
+        if skipped.symbols > 0 {
+            log::info!(
+                "{}: {} fixing symbols are left behind; the fixing arrives as its drilling line and joint (K31)",
+                path.display(),
+                skipped.symbols
+            );
+        }
+        if skipped.degenerate > 0 {
+            log::warn!(
+                "{}: {} prototypes have no surface area and became no object (K31)",
+                path.display(),
+                skipped.degenerate
             );
         }
         // What the shape fit carried and what it left as a mesh, counted apart: a box that arrives as
@@ -1440,7 +1479,7 @@ impl Document {
             // line's length. It is not measured against the document being built — a hardware
             // document holds no board at all and a board may land after the line — so the command is
             // told that here, and the panels derive whatever the line crosses (I4).
-            PlannedKind::Drilling { spec, drill_mode } => {
+            PlannedKind::Drilling { spec, drill_mode, .. } => {
                 let params = engine::DrillingCreate {
                     parent,
                     name,
@@ -9206,14 +9245,14 @@ mod import_tests {
         let before = document.session.project().root().children().len();
         let cutouts_before = cutouts(document.session.project());
         let made = document.import_project(std::path::Path::new(&path)).expect("the kitchen imports");
-        assert_eq!(made, 7_931, "every node the plan holds is created");
+        assert_eq!(made, 6_452, "every node the plan holds is created");
         // The 74 edge bands whose board admits no edge banding: they were logged and silently
         // uncounted before X154, and the three through holes it found now land, because T21 gave every
         // board a cutout.
-        assert_eq!(document.import_dropped, 74, "every refused operation is counted, none is fatal");
+        assert_eq!(document.import_dropped, 77, "every refused operation is counted, none is fatal");
         assert!(document.session.project().root().children().len() > before, "the kitchen is in the scene");
         let not_carried = document.import_not_carried().map(|counted| counted.text(Lang::En)).unwrap_or_default();
-        assert!(not_carried.contains("181"), "the bar counts the reader's 107 and the 74 refused: {not_carried}");
+        assert!(not_carried.contains("186"), "the bar counts the reader's 109 and the 77 refused: {not_carried}");
         // T21's ruling, end to end: the three through holes the classes used to refuse are cutouts.
         assert_eq!(
             cutouts(document.session.project()) - cutouts_before,

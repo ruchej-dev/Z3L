@@ -714,7 +714,7 @@ impl<'a> Builder<'a> {
             name,
             class: None,
             placement,
-            kind: PlannedKind::Drilling { spec, drill_mode: mode },
+            kind: PlannedKind::Drilling { spec, fastener: None, drill_mode: mode },
         });
         Ok(())
     }
@@ -1946,7 +1946,7 @@ mod tests {
         assert!(near(lines[0].placement.translation(), (1.0, 2.0, 3.0)), "the instance places the line");
         assert!(near(lines[0].placement.transform_vector(DVec3::Z), (1.0, 0.0, 0.0)), "+Z is the file's axis");
         assert!(near(lines[1].placement.translation(), (19.0, 2.0, 3.0)), "the second point is its own");
-        let PlannedKind::Drilling { spec, drill_mode } = &lines[0].kind else { panic!("a line") };
+        let PlannedKind::Drilling { spec, drill_mode, .. } = &lines[0].kind else { panic!("a line") };
         assert_eq!(drill_mode, &None, "the fixture states no `DrillMode`");
         let far = spec.far.expect("the hole is the main bore");
         assert_eq!(far.diameter(), mm(7), "a 3.5 mm radius is a 7 mm bore");
@@ -1960,7 +1960,7 @@ mod tests {
         let body = drill_body("Отверстие", [10.0, 20.0, 30.0, 0.0, 0.0, 0.0, 1.0], 7.5, 13.5);
         let plan = document(1, &[body], &[]).plan().expect("the document plans");
         assert_eq!(plan.nodes().len(), 1, "the cylinder is one node and it is not a body");
-        let PlannedKind::Drilling { spec, drill_mode } = &plan.nodes()[0].kind else { panic!("a line") };
+        let PlannedKind::Drilling { spec, drill_mode, .. } = &plan.nodes()[0].kind else { panic!("a line") };
         assert_eq!(drill_mode, &None);
         assert_eq!(spec.far.map(model::Bore::diameter), Some(mm(15)));
         // The body is a root, so the file's frame is turned once here and only here: the point

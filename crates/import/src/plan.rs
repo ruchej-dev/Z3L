@@ -13,8 +13,8 @@
 //! shell is what turns a name into a catalogue record, because the catalogue is the shell's.
 
 use model::{
-    BooleanOp, ClassCode, Contour, DrillingSpec, EdgeId, Envelope, FaceSide, GrooveSpan, Mesh, PanelNominalSize,
-    PanelOutline, Placement,
+    BooleanOp, ClassCode, Contour, DrillingSpec, EdgeId, Envelope, FaceSide, GrooveSpan, ItemId, Mesh,
+    PanelNominalSize, PanelOutline, Placement,
 };
 use units::{Degrees, Length};
 
@@ -28,6 +28,7 @@ pub struct Plan {
     kinds: Vec<(String, usize)>,
     refused: Vec<String>,
     banding: Option<u32>,
+    connections: Vec<PlannedConnection>,
 }
 
 impl Plan {
@@ -70,6 +71,17 @@ impl Plan {
         self.banding
     }
 
+    /// The fastener joints the file states, each naming planned panel nodes by their index (K31).
+    pub fn connections(&self) -> &[PlannedConnection] {
+        &self.connections
+    }
+
+    /// Installs the joints a reader planned over its own panel nodes.
+    pub(crate) fn with_connections(mut self, connections: Vec<PlannedConnection>) -> Self {
+        self.connections = connections;
+        self
+    }
+
     /// A plan built by a reader: its nodes, its typed counts, its named kinds and the banding number.
     pub(crate) fn new(
         nodes: Vec<Planned>,
@@ -78,7 +90,7 @@ impl Plan {
         refused: Vec<String>,
         banding: Option<u32>,
     ) -> Self {
-        Self { nodes, skipped, kinds, refused, banding }
+        Self { nodes, skipped, kinds, refused, banding, connections: Vec::new() }
     }
 }
 
@@ -128,6 +140,10 @@ pub struct Skipped {
     /// It is a count of what the fit found, not of what was left behind, so it is outside
     /// [`Self::total`]: a box that arrives as a box is carried whole, with sides a maker can type.
     pub primitives: usize,
+    /// The mesh symbols of fixing units left behind as joints instead (K31).
+    pub symbols: usize,
+    /// The prototypes whose surface has no area and became no object (K31).
+    pub degenerate: usize,
 }
 
 impl Skipped {
@@ -140,6 +156,7 @@ impl Skipped {
             .saturating_add(self.machining)
             .saturating_add(self.milling)
             .saturating_add(self.unconverted)
+            .saturating_add(self.degenerate)
     }
 }
 
@@ -204,6 +221,19 @@ pub struct PlannedBand {
     pub width: Length,
     /// The band's material as the file names it.
     pub material: Material,
+}
+
+/// One fastener joint a file states, as planned panel indices and the surfaces they contribute (K31).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PlannedConnection {
+    /// The catalogue record the joint is bought as, as the file's own number in package 1.
+    pub fastener: ItemId,
+    /// The panel whose end carries the run, as its index in [`Plan::nodes`].
+    pub host: usize,
+    /// The end of the host the run is laid on.
+    pub host_edge: EdgeId,
+    /// The panel the fastener crosses or bites into, with the face it contributes.
+    pub second: Option<(usize, FaceSide)>,
 }
 
 /// One node the document should hold.
@@ -291,6 +321,8 @@ pub enum PlannedKind {
     Drilling {
         /// The bores, the line's own length and whether the machining is applied.
         spec: DrillingSpec,
+        /// The fixing record the line's unit named, when a fixing unit carried it (K31).
+        fastener: Option<u32>,
         /// The program's own `DrillMode` as the file states it, when it states one.
         ///
         /// It is kept as a property of the node and never interpreted: I1 could not prove what `1`

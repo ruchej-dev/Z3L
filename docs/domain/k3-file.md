@@ -674,6 +674,17 @@ each one. A board never becomes sixteen triangles of nothing: its bands are writ
 `panel.edge_banding.set`, with their thickness outside the panel's own size because the panel is the
 blank the file draws and the part's finished size is the blank plus its bands.
 
+**A fixing unit becomes the joint and the drilling it states, not its symbol (K31).** A unit of kind
+69, 70 or 71 is a fixing; the instances under it are drawing symbols (2 128 of `81_1.k3`'s 2 344
+bodies are under 70 mm on every side), so no symbol becomes an object. Its drilling segment becomes a
+drilling line with the `FixHole` bores of K30, and a joint whose host is the panel its axis crosses
+is planned with the second panel's face when the line meets one; the remaining symbol strokes stay
+drilling lines or guides. A prototype whose surface has no area (a few microns across) is counted in
+`Skipped` and named in the log instead of becoming a valueless object. On `81_1.k3` 1 477 symbols
+are left behind, 439 joints are planned, and 2 degenerate prototypes are counted; on `214.k3` 16
+symbols are left behind and 8 joints are planned. The document's `connection.create` command writes
+each joint in the import's one edit scope, so one undo takes the whole file back out.
+
 **An operation the class refuses is dropped, counted and named — never the file.** A ring on both
 caps is a hole through the board and `panel.machining.add` writes it as a cutout; a slot in an end,
 a channel in a face and an end mitre are the board's own machining. Every one of them is asked

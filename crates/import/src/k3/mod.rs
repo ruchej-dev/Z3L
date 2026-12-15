@@ -668,7 +668,7 @@ mod tests {
         // K29: the kitchen's 2 230 names stand beside 626 sizes whose rows carry no binding to a
         // node, so no placed part is named from them; the 2 382 stay the shell's `Part N` and are
         // counted rather than wearing a shifted row's name.
-        assert_eq!(plan.skipped().unnamed_parts, 2_382, "the placed parts with no provable name");
+        assert_eq!(plan.skipped().unnamed_parts, 903, "the placed parts with no provable name");
         assert!(
             project.elements().iter().all(|element| element.size.is_none()),
             "a ragged size column claims no size to name or show"

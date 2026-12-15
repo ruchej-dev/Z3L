@@ -40,6 +40,7 @@ use crate::k3::class::{PanelType, Recipe};
 use crate::k3::element::{self, Record};
 use crate::k3::scene::{Kind, Node, Unit};
 use crate::k3::{Part, Project, board, body, malformed, shape};
+use crate::plan::PlannedConnection;
 use crate::plan::{Plan, Planned, PlannedKind, Skipped};
 
 /// How far a group's size may be from an element's and still be that element, in millimetres.
@@ -75,6 +76,7 @@ pub(crate) fn plan(project: &Project) -> Result<Plan, ImportError> {
         nodes: Vec::new(),
         boards: Vec::new(),
         root: 0,
+        fixing: None,
         skipped: &mut skipped,
     };
     builder.walk()?;
@@ -96,7 +98,8 @@ pub(crate) fn plan(project: &Project) -> Result<Plan, ImportError> {
     let materials: std::collections::BTreeSet<u32> =
         project.scene().bandings.iter().map(|banding| banding.material).collect();
     let banding = (materials.len() == 1).then(|| materials.into_iter().next()).flatten();
-    Ok(Plan::new(nodes, skipped, Vec::new(), Vec::new(), banding))
+    let connections = plan_connections(&nodes);
+    Ok(Plan::new(nodes, skipped, Vec::new(), Vec::new(), banding).with_connections(connections))
 }
 
 /// The state one walk of the tree keeps: the bodies, the element names not yet used, and the nodes
@@ -110,6 +113,8 @@ struct Builder<'a> {
     boards: Vec<Board>,
     /// Which top-level root the walk stands in: a product's boards are one block of the list.
     root: usize,
+    /// The fixing record of the fixing unit we are inside, when we are inside one (K31).
+    fixing: Option<u32>,
     /// What the conversion replaced instead of creating.
     skipped: &'a mut Skipped,
 }
@@ -217,7 +222,15 @@ impl Builder<'_> {
                     placement,
                     kind: PlannedKind::Component,
                 });
-                self.children_planned(children, index, world)
+                let fixing = match &node.kind {
+                    Kind::Group { unit: Some(unit), .. } if matches!(unit.kind, 69..=71) => Some(unit.record),
+                    _ => self.fixing,
+                };
+                let previous = self.fixing;
+                self.fixing = fixing;
+                let outcome = self.children_planned(children, index, world);
+                self.fixing = previous;
+                outcome
             }
             Kind::Instance { block, .. } => {
                 let Some(body) = self.bodies.get(*block as usize) else {
@@ -228,6 +241,14 @@ impl Builder<'_> {
                 };
                 let reflected = world.mirrored;
                 let mesh = placed_mesh(body.mesh.clone(), reflected, world.scale)?;
+                if mesh_area_mm2(&mesh) <= DEGENERATE_AREA_MM2 {
+                    self.skipped.degenerate = self.skipped.degenerate.saturating_add(1);
+                    return Ok(());
+                }
+                if self.fixing.is_some() {
+                    self.skipped.symbols = self.skipped.symbols.saturating_add(1);
+                    return Ok(());
+                }
                 let name = self.name_of_mesh(&mesh);
                 let (kind, placement) = part(mesh, reflected, placement)?;
                 self.count_primitive(&kind);
@@ -238,6 +259,10 @@ impl Builder<'_> {
             // is built here and placed exactly as a block's body is.
             Kind::Solid { shape, .. } => {
                 self.skipped.solids = self.skipped.solids.saturating_add(1);
+                if self.fixing.is_some() {
+                    self.skipped.symbols = self.skipped.symbols.saturating_add(1);
+                    return Ok(());
+                }
                 let solid = shape::mesh(shape)?;
                 let reflected = world.mirrored;
                 let mesh = placed_mesh(solid, reflected, world.scale)?;
@@ -249,7 +274,8 @@ impl Builder<'_> {
             }
             Kind::Line { from, to, drilling } => {
                 if let Some(drill) = drilling
-                    && let Some(planned) = drilling_of(node.offset, *from, *to, drill, parent_world, parent)
+                    && let Some(planned) =
+                        drilling_of(node.offset, *from, *to, drill, parent_world, parent, self.fixing)
                 {
                     self.push(planned);
                     return Ok(());
@@ -721,6 +747,7 @@ fn drilling_of(
     drill: &crate::k3::scene::LineDrill,
     parent_world: Transform,
     parent: Option<usize>,
+    fastener: Option<u32>,
 ) -> Option<Planned> {
     let delta = DVec3::new(to[0] - from[0], to[1] - from[1], to[2] - from[2]);
     let length = delta.length();
@@ -753,7 +780,7 @@ fn drilling_of(
         name: None,
         class: None,
         placement,
-        kind: PlannedKind::Drilling { spec, drill_mode: None },
+        kind: PlannedKind::Drilling { spec, fastener, drill_mode: None },
     })
 }
 
@@ -856,6 +883,106 @@ fn placed_mesh(mesh: Mesh, mirrored: bool, scale: [f64; 3]) -> Result<Mesh, Impo
     // The indices still name vertices the mesh held, and every coordinate was checked above; a
     // refusal here would be a mesh the document itself does not accept.
     Mesh::new(positions, faces.collect()).map_err(|error| malformed(0, format!("a placed part is not a mesh: {error}")))
+}
+
+/// How large a triangle may be and still count as a degenerate prototype, in square millimetres.
+///
+/// A few microns on a side is a ten-thousandth of a square millimetre; a part a shop can hold is
+/// hundreds of times larger, so the cut is far inside both.
+const DEGENERATE_AREA_MM2: f64 = 1.0e-4;
+
+/// The total area of a mesh's faces, in square millimetres.
+fn mesh_area_mm2(mesh: &Mesh) -> f64 {
+    let mut area = 0.0;
+    let point = |index: u32| -> Option<DVec3> {
+        let position = mesh.positions().get(index as usize)?;
+        Some(DVec3::new(
+            position[0].micrometres() as f64 / 1_000.0,
+            position[1].micrometres() as f64 / 1_000.0,
+            position[2].micrometres() as f64 / 1_000.0,
+        ))
+    };
+    for face in mesh.faces() {
+        let Some(first) = face.first().copied().and_then(point) else { continue };
+        for pair in face.windows(2) {
+            let (Some(b), Some(c)) = (point(pair[0]), point(pair[1])) else { continue };
+            area += (b - first).cross(c - first).length() * 0.5;
+        }
+    }
+    area
+}
+
+/// The world placement of one planned node, composed from its parents up.
+fn world_placement_of(nodes: &[Planned], index: usize) -> Option<Placement> {
+    let node = nodes.get(index)?;
+    let Some(parent) = node.parent else { return Some(node.placement) };
+    let parent_world = world_placement_of(nodes, parent)?;
+    Placement::compose(parent_world, node.placement).ok().or(Some(node.placement))
+}
+
+/// The planned joints of a K3 import: one per drilling segment under a fixing unit (K31).
+///
+/// The panels a segment crosses are the panels whose world boxes meet its line; the first is the
+/// host whose end carries the run and the first other is the face the fastener bites into. A
+/// segment that meets no panel is left as the drilling line alone, with no joint.
+fn plan_connections(nodes: &[Planned]) -> Vec<PlannedConnection> {
+    let mut out = Vec::new();
+    for (index, node) in nodes.iter().enumerate() {
+        let PlannedKind::Drilling { spec, fastener: Some(record), .. } = &node.kind else { continue };
+        let world = world_placement_of(nodes, index).unwrap_or(node.placement);
+        let origin = world.translation();
+        let axis = world.rotation() * DVec3::Z;
+        let near = spec.near.and_then(|bore| bore.depth().blind()).map_or(0.0, |depth| depth.millimetres_f64());
+        let far = spec.far.and_then(|bore| bore.depth().blind()).map_or(0.0, |depth| depth.millimetres_f64());
+        let length = spec.length.millimetres_f64().max(near + far);
+        let start = origin - axis * near;
+        let end = origin + axis * far.max(length - near);
+        let mut panels: Vec<(usize, DVec3)> = Vec::new();
+        for (other, candidate) in nodes.iter().enumerate() {
+            let PlannedKind::Panel { size, thickness, .. } = &candidate.kind else { continue };
+            let Some(panel_world) = world_placement_of(nodes, other) else { continue };
+            let corners = [
+                DVec3::ZERO,
+                DVec3::new(size.length().millimetres_f64(), 0.0, 0.0),
+                DVec3::new(0.0, size.width().millimetres_f64(), 0.0),
+                DVec3::new(size.length().millimetres_f64(), size.width().millimetres_f64(), 0.0),
+                DVec3::new(0.0, 0.0, thickness.millimetres_f64()),
+                DVec3::new(size.length().millimetres_f64(), 0.0, thickness.millimetres_f64()),
+                DVec3::new(0.0, size.width().millimetres_f64(), thickness.millimetres_f64()),
+                DVec3::new(
+                    size.length().millimetres_f64(),
+                    size.width().millimetres_f64(),
+                    thickness.millimetres_f64(),
+                ),
+            ];
+            let mut low = DVec3::splat(f64::INFINITY);
+            let mut high = DVec3::splat(f64::NEG_INFINITY);
+            for corner in corners {
+                let world_corner = panel_world.transform_point(corner);
+                low = low.min(world_corner);
+                high = high.max(world_corner);
+            }
+            let mut met = false;
+            for step in 0..=24 {
+                let point = start + (end - start) * (f64::from(step) / 24.0);
+                if (0..3).all(|i| point[i] >= low[i] - 2.0 && point[i] <= high[i] + 2.0) {
+                    met = true;
+                    break;
+                }
+            }
+            if met {
+                panels.push((other, panel_world.transform_point(DVec3::ZERO)));
+            }
+            if panels.len() == 2 {
+                break;
+            }
+        }
+        let Some((host, _)) = panels.first().copied() else { continue };
+        let second = panels.get(1).copied().map(|(panel, _)| (panel, model::FaceSide::B));
+        let fastener = model::ItemId::new(1, (*record).max(1)).unwrap_or(model::ItemId::FIRST);
+        out.push(PlannedConnection { fastener, host, host_edge: model::RectEdge::Top.id(), second });
+    }
+    out
 }
 
 /// Names every panel after the part its product's block of the element list states, and answers how
@@ -1060,7 +1187,7 @@ mod tests {
             }
         }
         assert_eq!(plan.skipped().primitives, 12, "the parts whose own surface is a box");
-        assert_eq!(meshes, 618, "the parts that stay the surfaces the file drew");
+        assert_eq!(meshes, 182, "the parts that stay the surfaces the file drew");
         assert_eq!(sides.len(), 12);
         for side in &sides {
             assert_eq!(side, &[2_047_000, 1_000, 1_000], "the strips the wardrobe draws as boxes");
@@ -1271,9 +1398,11 @@ mod tests {
         assert_eq!(count(&|node| matches!(node.kind, PlannedKind::Panel { .. })), 7, "the cabinet is seven boards");
         assert_eq!(
             count(&|node| matches!(node.kind, PlannedKind::Body { .. })),
-            36,
+            20,
             "every part that is neither a board nor a band of one"
         );
+        assert_eq!(plan.skipped().symbols, 16, "the fixing symbols arrive as joints and no body");
+        assert!(!plan.connections().is_empty(), "the fasteners arrive as joints");
         assert_eq!(
             count(&|node| matches!(node.kind, PlannedKind::Drilling { .. })),
             14,
@@ -1428,7 +1557,7 @@ mod tests {
         // part is named after a shifted element, the shell's `Part N` stands, and the reader counts
         // the rest: 618 bodies and the 12 boxes the fit drew.
         let plan = plan_of(WARDROBE);
-        assert_eq!(plan.skipped().unnamed_parts, 630, "every placed part keeps the shell's own name");
+        assert_eq!(plan.skipped().unnamed_parts, 194, "every placed part keeps the shell's own name");
         for node in plan.nodes() {
             if matches!(node.kind, PlannedKind::Body { .. } | PlannedKind::Primitive { .. }) {
                 assert!(node.name.is_none(), "a part is never named after a shifted size row: {:?}", node.name);
@@ -1514,6 +1643,9 @@ mod tests {
         let guides = plan.nodes().iter().filter(|node| matches!(node.kind, PlannedKind::Guide { .. })).count();
         assert_eq!(drills.len(), 513, "the fixing segments whose length matches a FixHole rule");
         assert_eq!(guides, 2_594, "the paths that state no drilling parameters stay guides");
+        assert_eq!(plan.skipped().symbols, 1_477, "the fixing symbols are left behind as joints");
+        assert_eq!(plan.skipped().degenerate, 2, "a prototype with no surface area became no object");
+        assert_eq!(plan.connections().len(), 439, "the fixing segments whose line crosses a panel carry a joint");
         type Bores = (i64, i64, Option<(i64, i64)>, Option<(i64, i64)>);
         let mut bores: std::collections::BTreeSet<Bores> = std::collections::BTreeSet::new();
         for node in &drills {
@@ -1536,5 +1668,30 @@ mod tests {
         expect(Some((20_000, 2_000)), None, 20_000);
         expect(Some((3_000, 3_000)), Some((14_000, 2_000)), 17_000);
         expect(None, Some((38_000, 5_000)), 38_000);
+    }
+    #[test]
+    fn a_mesh_with_no_area_is_degenerate() {
+        use model::Mesh;
+        let point = |x: i64| units::Length::from_micrometres(x);
+        let flat = Mesh::new(
+            vec![
+                [point(0), point(0), point(0)],
+                [point(1_000), point(0), point(0)],
+                [point(2_000), point(0), point(0)],
+            ],
+            vec![vec![0, 1, 2]],
+        )
+        .expect("a flat triangle");
+        assert!(mesh_area_mm2(&flat) <= DEGENERATE_AREA_MM2, "a collinear triangle has no area");
+        let real = Mesh::new(
+            vec![
+                [point(0), point(0), point(0)],
+                [point(10_000), point(0), point(0)],
+                [point(0), point(10_000), point(0)],
+            ],
+            vec![vec![0, 1, 2]],
+        )
+        .expect("a real triangle");
+        assert!(mesh_area_mm2(&real) > DEGENERATE_AREA_MM2, "a ten millimetre triangle is a surface");
     }
 }
