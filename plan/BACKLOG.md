@@ -144,6 +144,19 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Done
 
+- `[x]` **U168** the render camera zoom narrows the lens instead of stopping at the orbit target
+  Why: The owner scrolled the wheel in Camera mode and the zoom stopped: the render free camera
+   dollied toward the authored camera's fixed placeholder target a metre ahead, so the eye
+   reached the target after about 2.4x of zoom and the objects beyond stopped growing.
+  Shape: The render place's wheel zoom narrows or widens the free camera's projection
+   (perspective field of view or orthographic height) instead of moving the eye toward the
+   orbit target; the eye and target stay put, and the viewport's own distance-clamped zoom is
+   untouched.
+  Done: Camera-mode wheel zoom keeps shrinking the view past the old saturation, the render
+   zoom test measures a hundredfold change with the eye and target unchanged, the picture
+   viewer still passes 4096x, and cargo xtask ci is green.
+  `files: crates/scene/src/camera.rs,crates/scene/src/lib.rs` — `244192d`
+
 - `[x]` **U167** the render place is a picture viewer with a camera mode, ready sizes and scene cameras
   Why: The owner audited the render place: the right rail clipped its buttons, Render sat in
    the window cluster, orbiting the picture was the default and re-rendered without feedback, a
