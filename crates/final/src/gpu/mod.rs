@@ -52,10 +52,12 @@ const MAX_STRIP_PIXELS: u64 = 1_000_000;
 
 /// The longest side of a snapshot, in pixels.
 ///
-/// A picture the shell shows is a display picture: a thousand pixels is more than the place's room
-/// holds, and a bigger one would cost a quarter of a gigabyte a second across the bus for pixels
-/// nobody can see. The finished image is unaffected — the file is written from the accumulators.
-const SNAPSHOT_LONG_SIDE: u32 = 1024;
+/// A picture the shell shows is a display picture: two thousand pixels is the room of a place on a
+/// large screen, and a bigger one would cost a quarter of a gigabyte a second across the bus for
+/// pixels nobody can see. A thousand was visibly soft on a print plate, whose preview was averaged
+/// down and then stretched back over the room (U161). The finished image is unaffected — the file is
+/// written from the accumulators.
+const SNAPSHOT_LONG_SIDE: u32 = 2048;
 
 /// The shortest time between two snapshots of one run.
 ///
@@ -1111,14 +1113,14 @@ mod tests {
     #[test]
     fn a_snapshot_is_the_whole_frame_averaged_down_to_a_display_size() {
         // An image wider than the snapshot's cap is averaged by blocks, never cropped or stretched.
-        let wide = SnapshotShape::of(2048, 1024);
-        assert_eq!((wide.stride, wide.width, wide.height), (2, 1024, 512), "{wide:?}");
-        let image = picture(2048, 1024, 0.25, 0.75);
+        let wide = SnapshotShape::of(4096, 2048);
+        assert_eq!((wide.stride, wide.width, wide.height), (2, 2048, 1024), "{wide:?}");
+        let image = picture(4096, 2048, 0.25, 0.75);
         let snapshot = Snapshot::of(&image, 4).expect("the picture is a snapshot");
-        assert_eq!((snapshot.width(), snapshot.height(), snapshot.samples()), (1024, 512, 4));
+        assert_eq!((snapshot.width(), snapshot.height(), snapshot.samples()), (2048, 1024, 4));
         let middle = snapshot.image().radiance_at(256, 10).expect("a pixel of the middle of the left half");
         assert!((middle[0] - 0.25).abs() < 1e-6, "a block of one value averages to it: {middle:?}");
-        let edge = snapshot.image().radiance_at(512, 10).expect("the first pixel of the right half");
+        let edge = snapshot.image().radiance_at(1024, 10).expect("the first pixel of the right half");
         assert!((edge[0] - 0.75).abs() < 1e-6, "the halves stay where they were: {edge:?}");
 
         // An image inside the cap is its own snapshot, pixel for pixel and without a copy of a copy.

@@ -707,6 +707,13 @@ pub(crate) struct Document {
     /// conversations, and a turn paused by switching tabs resumes where it stopped when the tab is
     /// in front again (J24). The panel itself — whether it is up and where it sits — is the shell's.
     pub(crate) chat: Chat,
+    /// This tab's final render: its numbers, its run, its picture and the image a save writes.
+    ///
+    /// It lives in the tab and not in the window: a render is a mode of one scene, so switching
+    /// documents must not show the plate of the cabinet that was in front a moment ago (U161).
+    pub(crate) render_place: crate::render_place::RenderPlace,
+    /// Whether this tab shows its render place instead of its scene (U161).
+    pub(crate) render_open: bool,
 }
 
 /// The workspace's snap choice: what may capture the pointer, and how the answer reads.
@@ -870,6 +877,8 @@ impl Document {
                 .filter_map(|(number, text)| Some((*number, text.parse::<model::ItemId>().ok()?)))
                 .collect(),
             chat: Chat::new(),
+            render_place: crate::render_place::RenderPlace::new(),
+            render_open: false,
         })
     }
 

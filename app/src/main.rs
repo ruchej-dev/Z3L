@@ -334,10 +334,6 @@ struct App {
     settings_open: bool,
     /// Whether the Home surface is open.
     home_open: bool,
-    /// Whether the workspace shows the render place instead of the scene (ADR 0211).
-    render_open: bool,
-    /// The render place's numbers, its run and where the last one got to.
-    render_place: render_place::RenderPlace,
     /// The command palette and its last-used order; session state, never document data.
     palette: Palette,
     /// The product-frame card: window chrome, like the File dialogs, so it outlives a tab switch.
@@ -559,8 +555,6 @@ impl App {
             assistant_models: model_list::Models::default(),
             settings_open: false,
             home_open: false,
-            render_open: false,
-            render_place: render_place::RenderPlace::new(),
             palette: Palette::new(),
             product_card: ProductCard::new(),
             settings_notice: standards.notice.or(loaded.notice),
@@ -859,7 +853,7 @@ impl App {
         // written, and the page keeps drawing while the file manager is up (ADR 0182, Y12).
         if order.mode == PickMode::Image {
             if let Some(path) = answer {
-                self.render_place.save(path);
+                self.tabs.active_mut().render_place.save(path);
             }
             return;
         }
@@ -954,11 +948,11 @@ impl App {
             }
             HeaderAction::ActivateTab(id) => {
                 self.tabs.activate(id);
-                // A document tab is the way back from the render place: the place is a view of the
-                // scene in front, never a replacement for it (ADR 0211).
-                self.render_open = false;
             }
-            HeaderAction::Render => self.render_open = !self.render_open,
+            HeaderAction::Render => {
+                let document = self.tabs.active_mut();
+                document.render_open = !document.render_open;
+            }
             HeaderAction::CloseTab(id) => self.close_tab(id, lang),
         }
     }
@@ -1711,7 +1705,7 @@ impl App {
     /// viewport is not handed over and the system arrow stays over its rail, its status row and its
     /// air (X138).
     fn draw_work_cursor(&mut self, ctx: &egui::Context) {
-        let scene = if self.render_open { None } else { self.tabs.active().scene_rect() };
+        let scene = if self.tabs.active().render_open { None } else { self.tabs.active().scene_rect() };
         let widget = self.shell.orientation_rect;
         // The carry puts the pointer away while a camera gesture moves the view under the piece it
         // holds, and asks the window to bring it back to the piece once the gesture ends (X69).
@@ -1871,16 +1865,26 @@ impl App {
     /// image under it (ADR 0210, ADR 0211).
     fn render_page(&mut self, ui: &mut egui::Ui) {
         let lang = ui::language(ui.ctx());
-        let scene = self.tabs.active().file_name(lang);
-        let stage = self.render_place.stage();
-        let picture = self.render_place.picture();
+        let camera = {
+            let project = self.tabs.active().session.project();
+            project
+                .active_camera()
+                .and_then(|id| project.camera(id))
+                .map(|camera| camera.name().to_owned())
+                .unwrap_or_else(|| text::Message::RenderViewCamera.text(lang).to_owned())
+        };
+        let document = self.tabs.active_mut();
+        let scene = document.file_name(lang);
+        let stage = document.render_place.stage();
+        let picture = document.render_place.picture();
         // The numbers, the kept image and the last save are borrowed from one place at once, so the
         // page draws them without the shell cloning a path every frame (Y12).
-        let (settings, has_image, saved) = self.render_place.page_parts();
+        let (settings, has_image, saved) = document.render_place.page_parts();
         let action = ui::render_page::show(
             ui,
             ui::render_page::Page {
                 scene: &scene,
+                camera: &camera,
                 settings,
                 bounds: render_place::RenderPlace::bounds(),
                 stage: &stage,
@@ -1891,25 +1895,25 @@ impl App {
         );
         match action {
             Some(ui::render_page::Action::Render) => self.start_render(ui.ctx()),
-            Some(ui::render_page::Action::Cancel) => self.render_place.cancel(),
+            Some(ui::render_page::Action::Cancel) => self.tabs.active_mut().render_place.cancel(),
             Some(ui::render_page::Action::Save) => self.ask_for_image(ui.ctx()),
             Some(ui::render_page::Action::Materials) => self.material_window.open(),
-            Some(ui::render_page::Action::Close) => self.render_open = false,
+            Some(ui::render_page::Action::Close) => self.tabs.active_mut().render_open = false,
             None => {}
         }
     }
 
     /// Starts the run the page asked for, or reports on the place why it could not.
     fn start_render(&mut self, ctx: &egui::Context) {
-        let document = self.tabs.active();
+        let document = self.tabs.active_mut();
         let frame = document.drawn_frame().clone();
         // The image is the document's camera when it has one — with that camera's lens — and the view's
         // own camera otherwise, which is exactly what the viewport draws through (Y11).
         let camera = crate::scene_build::scene_camera(document.session.project(), document.camera());
         let revision = document.session.project().revision().get();
         let state = self.render_state.clone();
-        if let Err(reason) = self.render_place.start(ctx, state.as_ref(), frame, camera, revision) {
-            self.render_place.failed(reason);
+        if let Err(reason) = document.render_place.start(ctx, state.as_ref(), frame, camera, revision) {
+            document.render_place.failed(reason);
         }
     }
 
@@ -1924,7 +1928,7 @@ impl App {
         };
         let order = file_picker::Order { mode: PickMode::Image, folder, name: Some(name), lang };
         if let Err(error) = self.picker.start(ctx, order) {
-            self.render_place.failed(error);
+            self.tabs.active_mut().render_place.failed(error);
         }
     }
 
@@ -1940,7 +1944,7 @@ impl App {
     /// over the place, so the chrome it covers is empty.
     fn design_area(&mut self, ui: &mut egui::Ui) -> Chrome {
         let design = ui.available_rect_before_wrap();
-        if self.render_open {
+        if self.tabs.active().render_open {
             self.render_page(ui);
             self.status_bar(ui);
             return Chrome::empty();
@@ -2040,7 +2044,11 @@ impl App {
         // frame so its counter keeps moving even while the person is back in the document
         // (ADR 0211).
         let state = self.render_state.clone();
-        if self.render_place.poll(ui.ctx(), state.as_ref()) || self.render_place.is_running() {
+        let mut animating = false;
+        for (_, document) in self.tabs.iter_mut() {
+            animating |= document.render_place.poll(ui.ctx(), state.as_ref()) || document.render_place.is_running();
+        }
+        if animating {
             ui.ctx().request_repaint();
         }
         // The language is workspace settings, published once per frame so every surface draws the
@@ -2159,7 +2167,7 @@ impl App {
                         id,
                         title: document.file_name(ui::language(ui.ctx())),
                         dirty: document.is_dirty(),
-                        active: id == active && !self.render_open,
+                        active: id == active,
                     })
                     .collect(),
                 can_undo: self.tabs.active().can_undo(),
@@ -2167,7 +2175,7 @@ impl App {
                 ribbon_open: self.tabs.active().ribbon_open(),
                 panels_hidden: !self.shell.panels.any_visible(),
                 panels_collapsed: self.shell.panels.all_collapsed(),
-                render_open: self.render_open,
+                render_open: self.tabs.active().render_open,
                 assistant_open: self.assistant_open,
             }
         };
@@ -2193,7 +2201,7 @@ impl App {
         // The parameter card an inspector button opened floats over the scene, so it is drawn once
         // the workspace has taken this frame's pointer, like the tool card. The render place
         // replaces the workspace, so the card and its inspector are not on screen there.
-        if !self.render_open {
+        if !self.tabs.active().render_open {
             self.tabs.active_mut().show_operation_card(ui.ctx());
             self.tabs.active_mut().show_material_picker(ui.ctx());
         }

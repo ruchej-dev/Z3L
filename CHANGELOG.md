@@ -110,6 +110,15 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Changed
 
+- Render is a mode of the scene in front rather than a tab of its own: the window's header opens it,
+  the place names that scene and its camera, carries a way back, and every open scene keeps its own
+  picture, numbers and run, so switching documents no longer shows the previous cabinet's plate (U161).
+
+- The render rail puts Render first, lets a preset choose a format without starting a run, stops a
+  run from the line under the picture, names the exposure as a multiplier rather than "stops", and
+  adds atmosphere presets and a denoise switch; a draft takes 32 samples and the preview is drawn up
+  to 2048 pixels instead of 1024, so a print plate no longer looks soft before it is saved (U161).
+
 - A panel's ends are labelled by their number, with the product word in the hover — a post's edge 1
   is the rear and edge 2 the top — in the trim rows, the band picker, the corner rows and the
   machining end picker (U140).

@@ -919,10 +919,10 @@ fn a_pick_belongs_to_the_tab_that_asked_for_it() {
 }
 
 #[test]
-fn the_render_tab_turns_the_workspace_into_the_render_place_and_back() {
-    // The render place is a view of the scene in front, not a replacement for it (ADR 0211): the
-    // header's tab opens it, the page draws instead of the viewport and the ribbon, nothing floats
-    // over it, Escape and a document tab both go back, and no document revision moves either way.
+fn the_render_button_turns_the_workspace_into_this_scene_s_render_place_and_back() {
+    // The render place is a mode of the scene in front, not a replacement for it (ADR 0211): the
+    // header's button opens it, the page draws instead of the viewport and the ribbon, nothing floats
+    // over it, Escape and the document tab both go back, and no document revision moves either way.
     let mut harness = Harness::new("frame-render-place");
     let chrome = harness.settle();
     let revision = harness.revision();
@@ -931,7 +931,7 @@ fn the_render_tab_turns_the_workspace_into_the_render_place_and_back() {
     assert!(!chrome.covers(harness.last_scene.expect("the viewport").center()), "the scene is drawn");
 
     harness.app.handle_header_action(crate::header::HeaderAction::Render, &harness.ctx);
-    assert!(harness.app.render_open, "the tab opens the place");
+    assert!(harness.app.tabs.active().render_open, "the button opens the place");
     let chrome = harness.frame();
     let words = harness.drawn.clone();
     let title = Message::RenderTitle.text(text::Lang::En);
@@ -943,7 +943,7 @@ fn the_render_tab_turns_the_workspace_into_the_render_place_and_back() {
 
     // The same tab again goes back to the document, which is what a pressed tab does.
     harness.app.handle_header_action(crate::header::HeaderAction::Render, &harness.ctx);
-    assert!(!harness.app.render_open);
+    assert!(!harness.app.tabs.active().render_open);
     let chrome = harness.settle();
     assert!(chrome.ribbon.is_positive() && chrome.panels.left.is_some(), "the viewport and its chrome are back");
     assert_eq!(harness.revision(), revision, "and still no document was written");
@@ -10634,7 +10634,7 @@ fn the_render_place_opens_the_material_window_and_a_new_record_lands_in_the_libr
     let store = material_store(&harness);
     let revision = harness.revision();
 
-    harness.app.render_open = true;
+    harness.app.tabs.active_mut().render_open = true;
     harness.settle();
     harness.click(drawn_point(&harness, Message::MaterialsOpen.text(Lang::En)), egui::PointerButton::Primary);
     assert!(harness.app.material_window.is_open(), "the rail's row opens the window");

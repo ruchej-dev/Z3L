@@ -62,6 +62,16 @@ const SEPARATOR: &str = "  ·  ";
 /// without an exposure the person has to correct afterwards.
 pub const MAX_STUDIO_PERCENT: f32 = 100.0;
 
+/// The studio a page opens with: a soft room behind the scene.
+///
+/// Thirty percent of a white room is a workshop with daylight in it, not a light box: it fills the
+/// shadows a point light and a window leave and keeps a white board from reading as a hole (U161).
+const SOFT_STUDIO_PERCENT: f32 = 30.0;
+
+/// The two other atmospheres the page offers beside the soft studio: none, and a bright daylight.
+const NO_STUDIO_PERCENT: f32 = 0.0;
+const DAYLIGHT_STUDIO_PERCENT: f32 = 60.0;
+
 /// The limits a render's numbers are kept inside.
 ///
 /// They are handed in by the shell from the final render's own constants (`final::MIN_SIDE` and its
@@ -104,8 +114,9 @@ impl Preset {
     /// The size and the sample count the preset sets.
     pub fn values(self) -> (u32, u32, u32) {
         match self {
-            // 1920 by 1080 with four samples: the frame the screen shows, in a second or two.
-            Self::Draft => (1920, 1080, 4),
+            // 1920 by 1080 with 32 samples: the frame the screen shows, and enough samples that the
+            // filter has an error bar instead of replacing every pixel whole (U161).
+            Self::Draft => (1920, 1080, 32),
             // A4 at 300 dpi, 256 samples: a catalogue plate.
             Self::Print => (2480, 3508, 256),
         }
@@ -129,21 +140,27 @@ pub struct Settings {
     pub height: u32,
     /// The samples taken per pixel.
     pub samples: u32,
-    /// The exposure stops applied before the filmic curve.
+    /// The exposure multiplier applied before the filmic curve: `1.0` is the picture as metered,
+    /// `2.0` is one photographic stop more light.
     pub exposure: f32,
     /// The studio behind the scene, in percent of a white room: what a ray sees where the frame has
-    /// no geometry. Zero is no studio and the black background a render had before it could have one.
+    /// no geometry. Zero is no studio and the black background a render had before it could have one;
+    /// a draft opens on a soft studio, because a cabinet photographed in a workshop has light behind
+    /// it even when the document carries no room (U161).
     pub studio: f32,
+    /// Whether the noise is filtered out of the finished image. Off, the samples are shown as they
+    /// are: a draft at a few thousand samples is a grain a person may prefer to a filter's softness.
+    pub denoise: bool,
 }
 
 impl Settings {
-    /// The settings a page opens with: a draft and one stop.
+    /// The settings a page opens with: a draft, one stop and a soft studio.
     pub fn draft() -> Self {
         let (width, height, samples) = Preset::Draft.values();
-        Self { width, height, samples, exposure: 1.0, studio: 0.0 }
+        Self { width, height, samples, exposure: 1.0, studio: SOFT_STUDIO_PERCENT, denoise: true }
     }
 
-    /// Sets the numbers of `preset`, keeping the exposure and the studio.
+    /// Sets the numbers of `preset`, keeping the exposure, the studio and the denoise switch.
     pub fn apply(&mut self, preset: Preset) {
         let (width, height, samples) = preset.values();
         self.width = width;
@@ -263,6 +280,8 @@ impl Stage {
 pub struct Page<'a> {
     /// The scene the image will be of, by the name the tab shows.
     pub scene: &'a str,
+    /// The camera the image will be seen from, by the name the person knows it by.
+    pub camera: &'a str,
     /// The numbers, edited in place.
     pub settings: &'a mut Settings,
     /// The limits the numbers are kept inside.
@@ -310,7 +329,7 @@ pub enum Action {
 pub fn show(ui: &mut Ui, page: Page<'_>) -> Option<Action> {
     let lang = crate::language(ui.ctx());
     let mut action = None;
-    let Page { scene, settings, bounds, stage, picture, has_image, saved } = page;
+    let Page { scene, camera, settings, bounds, stage, picture, has_image, saved } = page;
     settings.clamp(bounds);
     let area = ui.available_rect_before_wrap().intersect(ui.clip_rect());
     egui::Frame::new().fill(theme::panel(ui)).show(ui, |ui| {
@@ -318,9 +337,9 @@ pub fn show(ui: &mut Ui, page: Page<'_>) -> Option<Action> {
         let room = picture_room(area);
         let rail = egui::Rect::from_min_max(egui::pos2(room.right() + GAP, area.top()), area.max);
         paint_picture(ui, room, picture, lang);
-        status_row(ui, status_rect(area), stage, settings, lang);
+        status_row(ui, status_rect(area), stage, settings, &mut action, lang);
         ui.scope_builder(egui::UiBuilder::new().max_rect(rail.shrink2(egui::vec2(GAP, GAP))), |ui| {
-            let mut rail = Rail { scene, settings, bounds, stage, has_image, saved, action: &mut action, lang };
+            let mut rail = Rail { scene, camera, settings, bounds, stage, has_image, saved, action: &mut action, lang };
             rail_content(ui, &mut rail);
         });
     });
@@ -396,7 +415,14 @@ fn paint_picture(ui: &Ui, room: egui::Rect, picture: Option<Picture>, lang: text
 /// One line, dim, in the place's own reading order: the resolution, the samples it took and owes, the
 /// time it took and the time it needs. Where the picture goes is not part of it any more: the file is
 /// the save's own row in the rail (Y12).
-fn status_row(ui: &mut Ui, rect: egui::Rect, stage: &Stage, settings: &Settings, lang: text::Lang) {
+fn status_row(
+    ui: &mut Ui,
+    rect: egui::Rect,
+    stage: &Stage,
+    settings: &Settings,
+    action: &mut Option<Action>,
+    lang: text::Lang,
+) {
     if matches!(stage, Stage::Idle) {
         return;
     }
@@ -420,7 +446,18 @@ fn status_row(ui: &mut Ui, rect: egui::Rect, stage: &Stage, settings: &Settings,
             Stage::Failed(_) => theme::danger(ui),
             _ => theme::text_dim(ui),
         };
-        ui.add(egui::Label::new(RichText::new(text).color(colour)).truncate());
+        ui.horizontal(|ui| {
+            ui.add(egui::Label::new(RichText::new(text).color(colour)).truncate());
+            // The run's stop belongs beside the run: the picture is what the person watches, and the
+            // button that ends it must not be at the bottom of a rail they scrolled away (U161).
+            if matches!(stage, Stage::Running(_)) {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.button(Message::RenderCancel.text(lang)).clicked() {
+                        *action = Some(Action::Cancel);
+                    }
+                });
+            }
+        });
         // A size or a sample count that moved after the run is a picture of other numbers: say so
         // rather than letting a person read the plate as the settings above it (Y6).
         if let Some(run) = stage.run()
@@ -457,6 +494,7 @@ fn clock(elapsed: Duration) -> String {
 /// returns, which is the page's whole contract with the shell (ADR 0080).
 struct Rail<'a> {
     scene: &'a str,
+    camera: &'a str,
     settings: &'a mut Settings,
     bounds: Bounds,
     stage: &'a Stage,
@@ -486,42 +524,46 @@ fn rail_content(ui: &mut Ui, rail: &mut Rail<'_>) {
     egui::ScrollArea::vertical().show(ui, |ui| {
         ui.spacing_mut().item_spacing.y = theme::STEP * 2.0;
         ui.set_max_width(RAIL_WIDTH);
-        ui.heading(Message::RenderTitle.text(lang));
-        ui.label(RichText::new(Message::RenderOf.with(lang, [rail.scene])).color(theme::text_dim(ui)));
+        // The place says what it is a place of, and gives the way back. A render is a mode of the
+        // scene in front, so its own header carries that scene's name and camera rather than leaving
+        // a person to guess which tab the picture belongs to (U161).
+        ui.horizontal(|ui| {
+            ui.heading(Message::RenderTitle.text(lang));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.button(Message::RenderBack.text(lang)).clicked() {
+                    *rail.action = Some(Action::Close);
+                }
+            });
+        });
+        ui.label(RichText::new(Message::RenderScene.with(lang, [rail.scene])).color(theme::text_dim(ui)));
+        ui.label(RichText::new(Message::RenderCameraLine.with(lang, [rail.camera])).color(theme::text_dim(ui)));
         ui.add_space(theme::STEP * 2.0);
-        if let Some(chosen) = numbers_column(ui, rail.settings, rail.bounds, rail.stage, lang) {
-            *rail.action = Some(chosen);
-        }
+        // The one primary action, where a rail begins: Render while nothing runs, Cancel while it
+        // does. It never hides below a scroll (U161).
+        run_row(ui, rail.settings, rail.stage, rail.action, lang);
+        ui.add_space(theme::STEP * 3.0);
+        numbers_column(ui, rail.settings, rail.bounds, rail.stage, lang);
         ui.add_space(theme::STEP * 3.0);
         save_row(ui, rail.has_image, rail.saved, rail.action, lang);
         ui.add_space(theme::STEP * 3.0);
         materials_row(ui, rail.action, lang);
-        ui.add_space(theme::STEP * 3.0);
-        run_row(ui, rail.settings, rail.stage, rail.action, lang);
     });
 }
 
-/// The presets and the four numbers. Returns a preset the person pressed, if any.
+/// The presets and the numbers they fill.
 ///
 /// The numbers sit in one grid of two columns — the name, then the field with its unit outside the
 /// box — so a column of values lines up as one reading (ADR 0092, ADR 0116). A preset fills the three
-/// numbers a person chooses by size; the exposure is never a preset, because it is the same for a
-/// draft and for a plate of the same scene.
-fn numbers_column(
-    ui: &mut Ui,
-    settings: &mut Settings,
-    bounds: Bounds,
-    stage: &Stage,
-    lang: text::Lang,
-) -> Option<Action> {
-    let mut chosen = None;
+/// numbers a person chooses by size; it does **not** start a render, because choosing a format and
+/// asking for the image are two acts (U161). The exposure is never a preset, because it is the same
+/// for a draft and for a plate of the same scene.
+fn numbers_column(ui: &mut Ui, settings: &mut Settings, bounds: Bounds, stage: &Stage, lang: text::Lang) {
     ui.horizontal(|ui| {
         for preset in [Preset::Draft, Preset::Print] {
             let (width, height, _samples) = preset.values();
             let size = format!("{width} × {height}");
             let label = Message::RenderPreset.with(lang, [preset.label().text(lang), size.as_str()]);
             if ui.add_enabled(!stage.is_running(), egui::Button::new(label)).clicked() {
-                chosen = Some(Action::Render);
                 settings.apply(preset);
             }
         }
@@ -555,20 +597,39 @@ fn numbers_column(
                 .show(ui);
         });
         ui.end_row();
-        // The exposure is the one number with a unit: stops, drawn outside the box like every unit.
+        // The exposure is a multiplier, and it says so: `1.0` is the picture as metered and `2.0`
+        // is one stop more light. A field labelled "stops" showing 1.0 for no change was a lie
+        // (U161).
         ui.label(Message::RenderExposure.text(lang));
         ui.horizontal(|ui| {
             Scrub::new(&mut settings.exposure)
                 .decimals(2)
                 .speed(0.02)
                 .range(0.01..=64.0)
-                .unit("stops")
+                .unit("×")
                 .policy(CommitPolicy::Live)
                 .show(ui);
         });
         ui.end_row();
     });
-    chosen
+    ui.add_space(theme::STEP * 2.0);
+    // The atmosphere: three rooms, so a scene with no geometry around it still has light behind it.
+    ui.label(Message::RenderAtmosphere.text(lang));
+    ui.horizontal(|ui| {
+        for (label, percent) in [
+            (Message::RenderAtmosphereNone, NO_STUDIO_PERCENT),
+            (Message::RenderAtmosphereSoft, SOFT_STUDIO_PERCENT),
+            (Message::RenderAtmosphereDaylight, DAYLIGHT_STUDIO_PERCENT),
+        ] {
+            if ui.selectable_label((settings.studio - percent).abs() < 0.5, label.text(lang)).clicked() {
+                settings.studio = percent;
+            }
+        }
+    });
+    let denoise = ui
+        .checkbox(&mut settings.denoise, Message::RenderDenoise.text(lang))
+        .on_hover_text(Message::RenderDenoiseHint.text(lang));
+    let _ = denoise;
 }
 
 /// The save row: the button that writes the kept picture, and where the last save landed.
@@ -652,14 +713,20 @@ mod tests {
 
     /// The display centre of the first text drawn that contains `needle`.
     fn text_center(output: &egui::FullOutput, needle: &str) -> Option<egui::Pos2> {
-        fn walk(shape: &egui::Shape, needle: &str, found: &mut Option<egui::Pos2>) {
+        text_center_where(output, |text| text.contains(needle))
+    }
+
+    /// The display centre of the last text drawn that `matches`, which is how a click finds a
+    /// button and not a sentence that happens to contain its word.
+    fn text_center_where(output: &egui::FullOutput, matches: impl Fn(&str) -> bool) -> Option<egui::Pos2> {
+        fn walk(shape: &egui::Shape, matches: &impl Fn(&str) -> bool, found: &mut Option<egui::Pos2>) {
             match shape {
-                egui::Shape::Text(text) if text.galley.job.text.contains(needle) => {
+                egui::Shape::Text(text) if matches(&text.galley.job.text) => {
                     *found = Some(text.pos + text.galley.size() / 2.0);
                 }
                 egui::Shape::Vec(shapes) => {
                     for shape in shapes {
-                        walk(shape, needle, found);
+                        walk(shape, matches, found);
                     }
                 }
                 _ => {}
@@ -667,7 +734,7 @@ mod tests {
         }
         let mut found = None;
         for clipped in &output.shapes {
-            walk(&clipped.shape, needle, &mut found);
+            walk(&clipped.shape, &matches, &mut found);
         }
         found
     }
@@ -698,6 +765,7 @@ mod tests {
                     ui,
                     Page {
                         scene: "Cabinet",
+                        camera: "View",
                         settings: &mut self.settings,
                         bounds: bounds(),
                         stage: &self.stage,
@@ -715,7 +783,11 @@ mod tests {
         /// Clicks the widget whose text contains `needle`, the way a pointer does: move, press, release.
         fn click(&mut self, needle: &str) -> Option<Action> {
             let (_, output) = self.frame(Vec::new());
-            let at = text_center(&output, needle).unwrap_or_else(|| panic!("`{needle}` is not drawn"));
+            // A button is its whole word: "Render" must not land on the sentence "Press Render to
+            // draw the scene" the empty picture draws.
+            let at = text_center_where(&output, |text| text == needle)
+                .or_else(|| text_center(&output, needle))
+                .unwrap_or_else(|| panic!("`{needle}` is not drawn"));
             let press = |pressed| egui::Event::PointerButton {
                 pos: at,
                 button: egui::PointerButton::Primary,
@@ -761,8 +833,14 @@ mod tests {
 
     #[test]
     fn a_clamped_request_is_one_the_tracer_accepts() {
-        let mut settings =
-            Settings { width: 40_000, height: 40_000, samples: 100_000, exposure: 0.0, studio: f32::NAN };
+        let mut settings = Settings {
+            width: 40_000,
+            height: 40_000,
+            samples: 100_000,
+            exposure: 0.0,
+            studio: f32::NAN,
+            denoise: true,
+        };
         settings.clamp(bounds());
         assert_eq!(settings.width, 8192);
         assert!(settings.height <= settings.width);
@@ -781,9 +859,9 @@ mod tests {
 
     #[test]
     fn the_studio_is_a_percentage_of_a_white_room_and_never_negative() {
-        // A page opens with no studio, which is the black background a render always had, and the
-        // field cannot be dragged past a white room or below none.
-        assert_eq!(Settings::draft().studio, 0.0);
+        // A page opens with a soft studio, because a cabinet with no room around it still has a
+        // workshop behind it, and the field cannot be dragged past a white room or below none.
+        assert_eq!(Settings::draft().studio, 30.0);
         for (asked, kept) in [(-30.0, 0.0), (0.0, 0.0), (45.0, 45.0), (100.0, 100.0), (400.0, 100.0)] {
             let mut settings = Settings::draft();
             settings.studio = asked;
@@ -834,6 +912,7 @@ mod tests {
         let mut same = run(4, 4);
         same.width = matching.width;
         same.height = matching.height;
+        same.total = matching.samples;
         assert!(same.is_current(&matching));
         same.total = 256;
         assert!(!same.is_current(&matching), "a plate's samples are not a draft's");
@@ -885,6 +964,7 @@ mod tests {
                     ui,
                     Page {
                         scene: "Cabinet",
+                        camera: "View",
                         settings: &mut settings,
                         bounds: bounds(),
                         stage: &stage,
@@ -928,6 +1008,7 @@ mod tests {
                         ui,
                         Page {
                             scene: "Cabinet",
+                            camera: "View",
                             settings: &mut settings,
                             bounds: bounds(),
                             stage: &stage,

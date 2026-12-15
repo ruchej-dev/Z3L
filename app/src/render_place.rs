@@ -313,6 +313,7 @@ impl RenderPlace {
         // place the two vocabularies meet is here.
         let settings = RenderSettings::new(request, self.settings.exposure)
             .and_then(|settings| settings.with_environment(self.settings.studio / 100.0))
+            .map(|settings| if self.settings.denoise { settings } else { settings.without_denoise() })
             .map_err(|error| error.to_string())?;
         let progress = Arc::new(Progress::new(request.samples()));
         let snapshots = Arc::new(Snapshots::new());

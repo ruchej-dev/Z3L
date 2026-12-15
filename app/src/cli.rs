@@ -84,7 +84,7 @@ render draws the final image of a saved scene and writes it as a PNG, with no wi
   --size <w>x<h>     the image size in pixels; 1920x1080 by default
   --samples <n>      the samples per pixel; 4 is a draft, 256 is a catalogue plate
   --exposure <stops> the exposure applied before the filmic curve; one stop by default
-  --studio <percent> the studio behind the scene, as a percentage of a white room; zero by default,
+  --studio <percent> the studio behind the scene, as a percentage of a white room; 30 by default,
                      which is the black background a render has always had
   --camera <scene|fit>
                      `scene` (the default) is the active authored camera, which is the view the
@@ -467,7 +467,7 @@ fn render_args(args: &[String]) -> Result<Command, CliError> {
     let (mut width, mut height) = render::DEFAULT_SIZE;
     let mut samples = render::DEFAULT_SAMPLES;
     let mut exposure = 1.0f32;
-    let mut studio = 0.0f32;
+    let mut studio = 30.0f32;
     let mut camera = CameraChoice::Scene;
     let mut no_denoise = false;
     let mut words = args.iter();
@@ -1140,7 +1140,7 @@ mod tests {
                 height: render::DEFAULT_SIZE.1,
                 samples: render::DEFAULT_SAMPLES,
                 exposure: 1.0,
-                studio: 0.0,
+                studio: 30.0,
                 camera: CameraChoice::Scene,
                 no_denoise: false,
             })
