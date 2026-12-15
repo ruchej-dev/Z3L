@@ -527,6 +527,10 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Fixed
 
+- An imported board named «Стойка» is an upright and one named «Полка» is a shelf, whichever order
+  the shop stored its element list in, so a shelf no longer wears a side panel's name and a side
+  panel a shelf's (K23).
+
 - Selecting and dragging one part of an imported kitchen holds the frame budget: a click answers in
   9 ms, and a drag frame costs 2.7 ms because the preview copies the scene once instead of twice per
   pointer move (K22, K19).

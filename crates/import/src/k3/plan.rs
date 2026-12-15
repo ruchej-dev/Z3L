@@ -36,7 +36,7 @@ use model::{ClassCode, Envelope, Mesh, Placement};
 use units::Length;
 
 use crate::error::ImportError;
-use crate::k3::class::Recipe;
+use crate::k3::class::{PanelType, Recipe};
 use crate::k3::element::{self, Record};
 use crate::k3::scene::{Kind, Node, Unit};
 use crate::k3::{Part, Project, board, body, malformed, shape};
@@ -123,6 +123,8 @@ struct Board {
     offset: usize,
     /// The parts beside the blank the file calls bands: `3` or `4` in most samples, `14` in others.
     band_parts: usize,
+    /// The board's own position code, which is what a tie by part name is decided by (K23).
+    position: Option<PanelType>,
 }
 
 impl Builder<'_> {
@@ -338,7 +340,11 @@ impl Builder<'_> {
         // holds one record per board the tree states, so a board that does not become a panel still
         // keeps its place in the block and the other boards' names (K20).
         let at = self.boards.len();
-        self.boards.push(Board { root: self.root, offset: node.offset, band_parts: 0 });
+        let position = match &node.kind {
+            Kind::Group { unit: Some(unit), .. } => unit.position,
+            _ => None,
+        };
+        self.boards.push(Board { root: self.root, offset: node.offset, band_parts: 0, position });
         let Some(solid) = children.iter().position(|child| matches!(child.kind, Kind::Group { panel: true, .. }))
         else {
             return Ok(false);
@@ -899,23 +905,62 @@ fn band_distance(window: &[Record], boards: &[&Board]) -> Option<usize> {
     None
 }
 
-/// Binds one product's boards to its block: a board takes the next part with its own band count.
-fn bind_root(nodes: &mut [Planned], boards: &[&Board], block: &[Record]) {
-    let mut queues: Vec<(usize, std::collections::VecDeque<&str>)> = Vec::new();
-    for record in block {
-        match queues.iter_mut().find(|(bands, _)| *bands == record.bands) {
-            Some((_, queue)) => queue.push_back(&record.part),
-            None => queues.push((record.bands, std::collections::VecDeque::from([record.part.as_str()]))),
-        }
+/// What a standard K3 part name says the board's position is, when the name says one (K23).
+///
+/// The element list carries no position code and no TElems rows reach this file: the one fact a
+/// record and a unit share besides its band count is the programme's own standard part vocabulary.
+/// A `Полка`, `Дно` or `Крышка` is a shelf (12), a `Стойка` is an upright (11), and a `Задняя стенка`
+/// is a wall (13 or 14). A shop's own name says nothing and keeps the stored order.
+fn named_position(name: &str) -> Option<&'static [PanelType]> {
+    const UPRIGHT: &[PanelType] = &[PanelType::Upright];
+    const SHELF: &[PanelType] = &[PanelType::Shelf];
+    const WALL: &[PanelType] = &[PanelType::OverlayWall, PanelType::InsetWall];
+    match name.trim() {
+        "Стойка" => Some(UPRIGHT),
+        "Полка" | "Дно" | "Крышка" | "Горизонт" => Some(SHELF),
+        "Задняя стенка" => Some(WALL),
+        _ => None,
     }
-    for board in boards {
-        let Some((_, queue)) = queues.iter_mut().find(|(bands, _)| *bands == board.band_parts) else { continue };
-        let Some(name) = queue.pop_front() else { continue };
-        // The list may state an empty name for a part the shop never named; that is no name at all,
-        // and the panel keeps `None` so the shell does not label it with an empty string.
-        if name.is_empty() {
+}
+
+/// Binds one product's boards to its block.
+///
+/// A tie is decided by the board's own position code where the part's standard name states one
+/// (K23): a `Стойка` is never put on a shelf board and a `Полка` never on an upright, whichever
+/// order the shop stored its element list in. What is left takes the next part with its own band
+/// count in the stored order, the fallback K20 landed.
+fn bind_root(nodes: &mut [Planned], boards: &[&Board], block: &[Record]) {
+    let mut remaining: Vec<usize> = (0..block.len()).collect();
+    let mut assigned: Vec<Option<&str>> = vec![None; boards.len()];
+    for (index, board) in boards.iter().enumerate() {
+        let Some(position) = board.position else { continue };
+        let Some(slot) = remaining.iter().position(|at| {
+            block.get(*at).is_some_and(|record| {
+                record.bands == board.band_parts
+                    && named_position(&record.part).is_some_and(|allowed| allowed.contains(&position))
+            })
+        }) else {
+            continue;
+        };
+        let at = remaining.remove(slot);
+        assigned[index] = block.get(at).map(|record| record.part.as_str());
+    }
+    for (index, board) in boards.iter().enumerate() {
+        if assigned[index].is_some() {
             continue;
         }
+        let Some(slot) =
+            remaining.iter().position(|at| block.get(*at).is_some_and(|record| record.bands == board.band_parts))
+        else {
+            continue;
+        };
+        let at = remaining.remove(slot);
+        assigned[index] = block.get(at).map(|record| record.part.as_str());
+    }
+    for (board, name) in boards.iter().zip(assigned) {
+        let Some(name) = name.filter(|name| !name.is_empty()) else { continue };
+        // The list may state an empty name for a part the shop never named; that is no name at all,
+        // and the panel keeps `None` so the shell does not label it with an empty string.
         let panel =
             nodes.iter_mut().find(|node| node.offset == board.offset && matches!(node.kind, PlannedKind::Panel { .. }));
         if let Some(node) = panel {
@@ -1331,5 +1376,69 @@ mod tests {
             }
         }
         assert_eq!(plan.skipped().unnamed, 1, "the board the block rule leaves unnamed is counted apart");
+    }
+    #[test]
+    fn a_tie_in_one_band_count_binds_the_standard_name_to_its_position() {
+        // K23: a product block in the studio order holds a Стойка and a Полка with the same band
+        // count; the board's own position code decides, never the stored order.
+        let record = |bands: usize, part: &str| Record { bands, part: part.to_owned() };
+        let block = vec![record(4, "Стойка"), record(4, "Полка")];
+        let board =
+            |offset: usize, position: PanelType| Board { root: 0, offset, band_parts: 4, position: Some(position) };
+        let panel = |offset: usize| Planned {
+            offset,
+            parent: None,
+            name: None,
+            class: None,
+            placement: model::Placement::IDENTITY,
+            kind: PlannedKind::Panel {
+                outline: None,
+                bands: Vec::new(),
+                outline_bands: Vec::new(),
+                size: model::PanelNominalSize::new(
+                    units::Length::from_micrometres(600_000),
+                    units::Length::from_micrometres(300_000),
+                )
+                .expect("a panel's size"),
+                thickness: units::Length::from_micrometres(16_000),
+                holes: Vec::new(),
+                machining: Vec::new(),
+                material: None,
+            },
+        };
+        let mut nodes = vec![panel(1), panel(2)];
+        let boards = [board(1, PanelType::Shelf), board(2, PanelType::Upright)];
+        // In the stored order the upright name stands first, and the shelf board stands first.
+        bind_root(&mut nodes, &[&boards[0], &boards[1]], &block);
+        assert_eq!(nodes[0].name.as_deref(), Some("Полка"), "the shelf takes the shelf's name");
+        assert_eq!(nodes[1].name.as_deref(), Some("Стойка"), "the upright takes the upright's name");
+    }
+
+    #[test]
+    fn the_owners_kitchen_binds_every_standard_part_to_its_position() {
+        // K23: measured on the owner's 3.k3 and 72.k3 when they are checked out; the probe skips
+        // on a machine without the gitignored originals.
+        let upright = model::ClassCode::from_code(101_000).expect("upright class");
+        let shelf = model::ClassCode::from_code(101_100).expect("shelf class");
+        for name in ["3.k3", "72.k3"] {
+            let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../local/k3").join(name);
+            let Ok(bytes) = std::fs::read(&path) else { continue };
+            let plan = crate::k3::read(&bytes).expect("the kitchen reads").plan().expect("the kitchen plans");
+            let mut uprights = 0usize;
+            let mut shelves = 0usize;
+            for node in plan.nodes() {
+                let Some(part) = node.name.as_deref() else { continue };
+                if part == "Стойка" {
+                    assert_eq!(node.class, Some(upright), "{name}: Стойка on {:?}", node.class);
+                    uprights += 1;
+                }
+                if part == "Полка" {
+                    assert_eq!(node.class, Some(shelf), "{name}: Полка on {:?}", node.class);
+                    shelves += 1;
+                }
+            }
+            assert_eq!(uprights, 36, "{name}: every Стойка is an upright");
+            assert!(shelves >= 8, "{name}: every Полка is a shelf, {shelves} found");
+        }
     }
 }

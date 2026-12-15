@@ -245,9 +245,14 @@ identical — `Дно` and `Крышка` of one carcass — are told apart by t
 The band count is the file's own word about a part beside the blank: the prefix byte `3` or `4`, or
 `14` (both measured), and a strip whose cap does not cover the blank still counts. A block may hold one
 record more or one fewer than the tree has boards — the room lists one board less, the kitchen one
-more — and that one record is matched rather than losing the product its names. What remains inexact
-is the same-count tie and it is filed with the owner: the shop's stored order is K3's own `TElems`
-rows, which this build does not have.
+more — and that one record is matched rather than losing the product its names. **A same-count tie is
+decided by the board's own position code where the part's standard name states one (K23):** the file
+still carries no `TElems` rows and no stored field reproduces the shop's block order (K20 ruled out
+the unit counter, and the blank's prototype id repeats across boards of one shape), so `Стойка`
+binds to a code-11 upright, `Полка`/`Дно`/`Крышка`/`Горизонт` to a code-12 shelf and `Задняя стенка`
+to a code-13/14 wall; a shop's own name keeps the stored order. Measured on the owner's `3.k3` and
+`72.k3`, all 36 and 32 `Стойка` land on uprights and every `Полка` on a shelf, with no fixing name on
+a board.
 
 ### The set a project made with a database export carries
 
