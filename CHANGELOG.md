@@ -22,6 +22,45 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Added
 
+  - The catalogue window edits the registries row by row — kinds, sets, properties, units and folders —
+  and files records into a folder tree, including by dragging one onto a branch; deleting a folder that
+  still holds records or children is refused naming them, and a package marked read-only refuses writes
+  with a sentence (O23, O28).
+
+- A supplier's price or stock arrives as an overlay from a named source, several sources can answer for
+  one record at once, and the card lists them under *Where to buy* with the preferred source first
+  (O24).
+
+- A catalogue record names a picture or model as a file inside its package; the file is resolved
+  through the workshop's own packages first and a changed file is reported as a new version rather than
+  swapped silently (O25).
+
+- Many records are selected in the catalogue table and edited in one write and one revision, with a
+  bar that names the count and offers only the fields every selected kind accepts; archiving asks once
+  before it writes (O29).
+
+- A package states its own index and stamp, so the editor's poll reads one file per package instead of
+  every record file; a package written by an older build still opens (O30).
+
+- A fitting class names the surface it attaches to — a panel face, an edge, a niche's walls, an underside
+  or freely — and the insertion preview clings to that surface, slides along it and refuses any other
+  surface in words (O31, ADR 0094).
+
+- A mechanism is a class whose parts a hardware rule table names: a hinge resolves its cup, plate and
+  cap from the build's numbers, and the order package writes one priced fitting row per part (O32).
+
+- A record whose library holds no model warns before it is placed, with the choice to place the
+  phantom from its own numbers or to wait for a model and be refused by name (O33).
+
+- The wardrobe recipe places its four legs and hanging rail as classed catalogue records, so they are
+  cut in the list and priced in the order package instead of being drawn as uncounted bodies (O17).
+
+- A bought system is one record whose articles, prices and stock live in a variant matrix keyed by its
+  axes; a missing cell is a sentence naming the record, every axis value and the source (O40, ADR 0273).
+
+- The catalogue card attaches a record's model: choose a scene file, and it is copied into the
+  package's parts folder, hashed, and linked to the record in one revision (O41, ADR 0149).
+
 - A part's surface is assembled from a base material and an optional finish chosen as two library
   records — a veneer and a lacquer — that compose into one surface; a finish named without a base is
   refused by name, and a catalogue record naming a missing base or finish reports the gap with the

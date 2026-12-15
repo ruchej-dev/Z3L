@@ -126,187 +126,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   field; a node whose record names no picture draws no section; `cargo xtask ui-rules`,
   `cargo xtask plan` and `cargo xtask ci` are green, and the `[ui]` debt entry is gone.
   `files: crates/ui/src/panel_card.rs,crates/ui/src/object_card.rs,crates/ui/src`
-- `[ ]` **O23** the catalogue window files records in a tree and edits the registries
-  Why: The window groups items by kind and shows the registries read-only; ADR 0255 makes
-   folders a second way to look and the sets, units and folders rows a workshop authors itself.
-  Shape: A folder tree beside the kind grouping with a switch between them and an *Unfiled*
-   branch; the card’s fields from the kind’s sets with their defaults; an editable registry
-   view (kinds, sets, properties, units, folders) through `FolderWriter`; a read-only package
-   marked and refused.
-  Done: A record is filed, moved between folders and listed under *Unfiled*; a new kind with a
-   set is authored and a record created from it starts at the defaults; a save into a read-only
-   package is refused with a sentence; `cargo xtask ui-rules` is green.
-  `files: crates/ui/src/catalogue.rs,app/src/catalogue_app.rs,crates/catalog/src/write.rs`
-- `[ ]` **O24** a price and a stock count arrive from a named source, and a record may have several
-  Why: One decor is bought from two or three dealers at once, and `with_overlays` refuses the
-   second list while the record holds one price (ADR 0256).
-  Shape: A price flavour of the overlay beside stock; `quotes(id)` and `on_hand(id, source)`;
-   uniqueness narrowed to the source; the importer writing one overlay per batch; the card’s
-   *Where to buy* block; the preferred source from the workspace settings.
-  Done: Two overlays from different sources coexist on one record and two from one source are
-   refused naming both files; a price list import writes one overlay and moves the revision
-   once; the order package still reads the record’s own price.
-  `files: crates/catalog/src/overlay.rs,crates/catalog/src/catalogue.rs,crates/catalog/src/import.rs,crates/ui/src/catalogue.rs`
-- `[ ]` **O25** a record names the picture it wears as a file in its package
-  Why: Textures are open (§18.3): a decor’s picture is a file, and an absolute path would break
-   a package that a workshop copies.
-  Shape: `Asset { path, hash }` on a record, `assets/` in the package, reading through the
-   package chain — the workshop’s own packages first, the declaring one second — with a hash
-   mismatch reported as a version to accept and a path leaving the package refused.
-  Done: A texture is found in the workshop’s package before the supplier’s; a changed file is a
-   notice and not a silent swap; a `..` path is a load refusal.
-  `files: crates/catalog/src/item.rs,crates/catalog/src/wire.rs,crates/catalog/src/source.rs`
-- `[ ]` **O28** a folder is authored in the window, and a record is filed by dragging it
-  Why: Subfolders are registry rows a workshop writes itself, and FolderWriter writes records
-   only: a folder exists today when a package file declares one, so a person cannot create a
-   subfolder, rename it, or move a record into it. A tree that can only be browsed is a browser
-   of somebody else folders.
-  Shape: FolderWriter grows the registry write: one atomic save of the package registry.json,
-   validated by the loader own rules before any file moves and with the manifest written last,
-   so one write is one revision. The navigator offers create, rename, move and delete under a
-   branch, and the table files the selected record into a branch by drag; deleting a folder
-   that still holds children or records is refused naming them; a read-only package refuses
-   with a sentence; an unfiled record stays listed under Unfiled.
-  Done: Tests in catalog (a registry round-trips, a delete with a child or a record left behind
-   is refused naming it, a read-only package writes nothing) and in ui (a record filed by drag,
-   a new subfolder is drawn at once); cargo xtask ui-rules and cargo xtask ci are green.
-  `files: crates/catalog/src/write.rs,crates/catalog/src/folder.rs,crates/ui/src/catalogue.rs`
-- `[ ]` **O29** many records are selected and edited as one write
-  Why: A workshop that imports a supplier range edits it in batches: a hundred decors take one
-   price, an obsoleted series is archived together, a whole range moves into its own folder.
-   The window edits one record per save (ADR 0158), so the same act is a hundred saves, a
-   hundred revisions and a hundred chances to stop halfway.
-  Shape: A selection in the table (click, shift-click for a range, ctrl-click to add, ctrl-A
-   over the current query result), a bar above the card that names the count and offers only
-   the fields every selected kind accepts, one write through FolderWriter::save_items with one
-   revision, the fields the kinds disagree on drawn as untouched, and one sentence naming what
-   was written. A destructive edit asks once and names what it changes; a refusal leaves the
-   folder exactly as it was.
-  Done: Tests in ui and catalog: a hundred records take one price and one revision, a field no
-   selected kind accepts is not offered, a value one selected kind refuses writes nothing, and
-   the count the bar names equals the rows it wrote.
-  `files: crates/ui/src/catalogue.rs,crates/catalog/src/write.rs`
-- `[ ]` **O30** a package states its own stamp, so a poll does not read a million files
-  Why: The revision is a hash over every file of the folder (source.rs::revision) and the
-   watcher polls it every 400 ms. One record per file is what makes a folder diffable and is
-   ADR 0158 decision, but at a million records the poll reads a million stamps every poll and a
-   save rewrites the whole hash. The load reads every record once and is right to; the poll
-   must not.
-  Shape: The writer writes the package own index file last: id, kind, name, slug, folder, unit
-   and archived per record, in the reader order, so the index is a projection of the record
-   files and never their replacement. The reader takes the revision from directory.json, the
-   manifest, the registry and the index of each package, reads the records when a package stamp
-   moves, and reads a package without an index the old way so a folder written by an older
-   build still opens. An index that names a record file which is not there is a readable
-   refusal naming both.
-  Done: Measured and recorded in docs/performance.md: a poll over a package of a million
-   records no longer reads its record files, and the load of that package is timed; a package
-   written by the old writer still loads; an index naming a missing record file is a refusal
-   naming both.
-  `files: crates/catalog/src/source.rs,crates/catalog/src/write.rs,crates/catalog/src/wire.rs,docs/performance.md`
-- `[ ]` **O31** the class says where a fitting attaches, and the insertion arm clings to that surface
-  Why: The owner's rule, 2026-11-29: a support sticks and slides along a panel's face and never
-   to its edge, while an inset support (подпятник) goes on the edge; a rail clings to the
-   niche's side walls; a pull-out hanger sticks to a panel's underside. The class registry
-   names what a thing belongs to (`host`) and nothing about the surface it attaches to, so the
-   insertion arm O14 landed leaves the node under the pointer with nothing to cling to, and a
-   leg can be dropped on an edge by hand.
-  Shape: A trait on the class row — face, edge, niche, underside, free — read by the insertion
-   arm: the preview clings to the surface the class names and slides along it, a surface the
-   class does not name is refused in words, and a class naming none stays free. The doc's
-   fitting table gains the column and the rows that fill it, and the row joins the class
-   registry test. Per .pi/skills/design-operation: the armed state, the preview, the cancel,
-   one undo entry, the cursor and the awkward cases.
-  Done: Tests drive the arm: a support previews on a panel's face, slides along it and is
-   refused on an edge; an inset support previews on an edge; a rail clings to the two side
-   walls of a niche; a class naming no surface is placed freely; one undo entry per placement,
-   and `cargo xtask ui-rules` and `cargo xtask ci` are green.
-  `files: crates/model/src/class.rs,docs/domain/classes.md,crates/engine/src/catalogue_cmds.rs,crates/ui/src/editor/insert.rs,app/src/insert_gizmo.rs`
-- `[ ]` **O32** a hinge is a system assembled from parts by a rule, and every mechanism selects the same way
-  Why: The owner, 2026-11-29: a hinge is not one record but a system — a cup, a mounting plate
-   and a cap — chosen by facade thickness (15–24 mm, 14–32 mm, glass), overlay (full, half,
-   inset), opening angle (95°, 110°, 165°) and cup mounting (screw, press-fit, clip); a
-   pantograph is chosen by its minimum and maximum size; every mechanism of the workshop
-   selects this way. The directory holds rule tables (ADR 0260) and a record holds one class,
-   but nothing turns a build's numbers into the records one mechanism is made of, so a hinge is
-   priced nowhere and a build cannot ask for one.
-  Shape: A mechanism is a class whose parts are named by a rule table: the axes are the build's
-   own numbers, the fields are the records and their counts, the first matching row is the
-   answer, and no matching row is a refusal naming the input that found nothing. The
-   articulation stays out of it — a rule table answers which parts, never how they move. A
-   mechanism with one record is the same shape, so a pantograph needs no second path.
-  Done: A test asserts a 16 mm carcass with an 18 mm overlay door at 110° resolves a cup, a
-   plate and a cap from the fixture's rules, one row per part in the order package's fitting
-   table with its price; a thickness no row covers is a refusal naming the thickness; a
-   mechanism whose record carries no class is refused by name; `cargo xtask ci` is green.
-  `files: crates/catalog/src/rule.rs,crates/model/src/class.rs,crates/export/src/rows.rs,docs/domain/nomenclature.md`
-- `[ ]` **O33** a record whose library holds no model says so before it is placed
-  Why: The owner, 2026-11-29: a hardware model lives in the workshop's own library, so a record
-   may carry none, and an attempt to place one is a warning that the model is missing, a
-   refusal, or a phantom from the record's dimensions. The command now answers the last two
-   (`on_missing_model`: `phantom` by default, `refuse` on the caller's word, O17), and nothing
-   says a word to a person: the arm places a box and the frame draws it as if the record had
-   been measured.
-  Shape: The insertion arm reads the record's part reference and, when it is absent, says so
-   before the click: one row in the tool card and one sentence in the status line, with the two
-   outcomes the command already has as the choice — *place the phantom* (the record's own
-   numbers) or *wait for a model* (the refusal names the record). The warning is the
-   operation's feedback, so the budget, the ink and the wording follow the insertion gesture it
-   belongs to; a record with a part document is silent as it is today.
-  Done: Tests drive the arm: a model-less record shows the warning row and the sentence, *place
-   the phantom* dispatches `catalogue.insert` with `phantom`, and *wait for a model* dispatches
-   `refuse` and shows the refusal naming the record; a record with a part document draws no
-   warning; the arm's state is one value and one undo entry per placement; `cargo xtask
-   ui-rules` and `cargo xtask ci` are green.
-  `files: crates/catalog/src/item.rs,crates/ui/src/editor/insert.rs,app/src/insert_gizmo.rs,app/src/document.rs`
-- `[ ]` **O17** a leg and a hanging rail are bought records with a class, so a build that names them gets them cut and priced
-  Why: The wardrobe's four legs and its hanging rail are geometry bodies because no furniture
-   entity is a fitting: they are drawn, they are not cut from a sheet and they are not priced,
-   although the task calls them part of the piece. The class registry names them (20.06 is the
-   hanging rail) and the domain says a fitting is a piece mounted on a part.
-  Shape: The catalogue's starter carries the rows a workshop buys — a leg of a diameter and a
-   height, a rail of a diameter and a length — with the class that makes them fittings, so a
-   build names a row and gets a part in the cut list and a line in the price instead of a solid
-   nobody counts. The acceptance recipe then names them the way it names a board.
-  Done: The recipe's four legs and its rail appear in the parts table and in the order
-   package's price rows, and the prompt no longer says the hardware is drawn simply (one
-   scenario test over the recipe).
-  `files: crates/catalog/src/starter.rs,docs/domain/classes.md,app/tests/recipes`
-- `[ ]` **O34** the directory's whole practice is studied against ours, and our model is written down beside it
-  Why: The owner, 2026-11-30: before the catalogue moves again, study K3's experience as its
-   wiki records it — the structure of the materials and hardware directory, which fields a
-   record carries, which properties a workshop adds, which kinds of materials and hardware
-   exist, and how each one is installed — build the complete picture of how it works there,
-   carry it onto this project improved, and do not repeat its shortcomings. What we hold today
-   is fragmentary: `plan/notes/O17.md` (the record's class, the model in the user's library,
-   the phantom, the length x width x depth size, the markup and waste coefficients, the cut
-   multiple), `plan/notes/O31.md` (the four placement kinds and `AccPlace`), and the hinge O32
-   describes as a system of parts chosen by a rule — while the tree holds a registry of kinds,
-   sets, properties, families, overlays and rule tables, and no written comparison with the
-   practice a workshop keeps. Two of the owner's own rules must survive the comparison: any
-   linear stock is built by the fact of its application — a rail is drawn to the niche minus
-   the flange allowances, and its purchase length enters only the price and the purchase — and
-   a model lives in the user's library, so a record may name none.
-  Shape: One study, one written result. Read the pages a workshop's directory is made of — the
-   nomenclature handbook, the chapter that adds each kind of material and each kind of
-   hardware, the four placement commands, the summary specification and the order's cost — and
-   record what each answers: the fields a record carries, the properties a workshop adds for
-   itself, the kinds and their groups, the article and external keys, the units, the prices and
-   coefficients, the model file, the placement, and the mechanisms that are selected from parts
-   by a rule. Then write our model as one document beside it: what we keep, what we change and
-   why, what we refuse, the questions only the owner can answer, and the tasks the comparison
-   seeds. The comparison is the deliverable and not code: this task changes
-   `docs/domain/nomenclature.md` and `docs/domain/classes.md` and appends its note; a change to
-   a crate waits for the tasks it seeds.
-  Done: `docs/domain/nomenclature.md` carries the comparison — one table with a row per fact, a
-   K3 column and a Z3L column, over the record's fields, the property types, the kinds, the
-   price and its coefficients, the model and its absence, the unit, the article and the
-   placement — and one sentence per row that says what we keep, what we improve and what we
-   refuse; `docs/domain/classes.md` names the measurement the study adds to a class, or says
-   why a class carries none; `plan/notes/<ID>.md` cites every page read and holds the owner's
-   open questions; the tasks the study seeds are filed with their `files:` hints; `cargo xtask
-   docs`, `cargo xtask plan` and `cargo xtask ci` are green.
-  `files: docs/domain/nomenclature.md,docs/domain/classes.md,plan/notes,crates/catalog/src,crates/model/src/class.rs`
 - `[ ]` **Q3** a drawer and a door are prototypes their hardware dictates, and a workshop authors its own
   Why: The owner, 2026-11-30: a drawer's construction is dictated by its runner, and a door's
    by its hinge. Shipping drawer variants as code is dead weight the day that runner leaves the
@@ -328,51 +147,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    whose runner record is missing is refused with both names; a new prototype is authored from
    the window and used without a code change; `cargo xtask ci` is green.
   `files: docs/domain/prototypes.md,docs/domain/classes.md,crates/model/src/class.rs,crates/catalog/src`
-- `[ ]` **O40** A bought system is one record, and its articles and prices are a variant matrix
-  Why: a drawer system is sold as one article per nominal length, box height and design and
-   priced per cell (owner, 2026-12-08), while the record holds one price (price.rs) and an
-   overlay row is keyed by an item alone (overlay.rs), so the only way to say it today is a
-   record per size — the shape the prior art's 599 assembly-unit records show the cost of
-   (docs/research/k3/NOMENCLATURE_DB.md §5)
-  Shape: an overlay row is keyed by the record and its axis values; a package declares axis
-   rows and a kind cites them; a record lists the axes it uses and carries no article and no
-   price; price, quotes and on_hand take the axes and a missing cell is a sentence naming the
-   axis; the starter ships the kind and a test builds a two-axis matrix in code
-  Done: a system with two axes resolves its part document at either value of each, a matrix
-   answers the article, the price and the stock of one cell, a cell the matrix does not hold is
-   a sentence naming the record, every axis value and the source, a record with axes that also
-   carries article or price is refused at load, and a record without axes answers the same
-   queries with the empty key
-  `files: crates/catalog/src/overlay.rs, crates/catalog/src/wire.rs, crates/catalog/src/property.rs, crates/catalog/src/view.rs, crates/catalog/src/starter.rs, crates/catalog/src/catalogue.rs, crates/catalog/src/import.rs, crates/catalog/src/select.rs, docs/domain/nomenclature.md`
-- `[ ]` **O41** the catalogue card attaches a record's model: choose the file, copy it into the package and write its path and hash
-  Why: The owner's request, 2026-12-09: «редактировать: выбрать файл модели в карточке и
-   записать path + посчитать hash. Каталог же руками будет наполняться.» The record's part is
-   the only link between a catalogue record and the model it places (PartRef = a relative path
-   inside the package plus the hash of that file, ADR 0149), and it exists in the file — but
-   the catalogue card edits only the kind's property rows, so a workshop filling its catalogue
-   by hand cannot attach a model to a fastener, a hinge or a runner at all: every part today is
-   generated by a script or imported, never chosen. A record without a part is a fastener row
-   that places no line and draws no body (U134, U135).
-  Shape: The card grows a Model section: the record's current part (its path, and whether the
-   file is linked, gone or changed since the hash was written) and one request row «Choose a
-   model file…». The card opens no dialog and asks the operating system for no path (ADR 0182):
-   it only records the request, the shell runs its own picker and hands the chosen path back.
-   Then the catalogue crate does the rest in one write — it reads the file through the editor
-   (a file this build cannot open as a scene is refused with the sentence and nothing is
-   written), computes catalog::ContentHash over the bytes, copies them into the package's
-   parts/ folder under a free relative name, and writes the record's part with one manifest
-   bump: an identical file already in the package is reused by its hash, an existing different
-   file is never overwritten because another record may name it, and a path that is not a plain
-   ASCII relative name is refused as PartPath already refuses it. The box is not measured here
-   (PartRef stores None): the resolver measures the document when it reads it. A record's model
-   is one write like a price row — the card's save semantics do not change.
-  Done: A test chooses a scene from outside the package and asserts the file is copied into the
-   package's parts/, the record stores the relative path and the hash of the written bytes, the
-   candidate catalogue validates and one revision moves; choosing a file this build cannot read
-   is refused with the sentence and writes nothing; choosing the same bytes twice reuses the
-   one copy; and a fake card request reaches the shell, which owns the dialog. cargo xtask ci
-   is green.
-  `files: crates/catalog/src/write.rs,crates/catalog/src/part.rs,crates/ui/src/catalogue.rs,app/src/catalogue_app.rs,app/src/file_picker.rs`
 - `[ ]` **K17** K17 a K3 product document imports the boards it carries and names the rest
   Why: The owner's report, 2026-12-10: 110.k3 (7.4.2295, 1 436 886 B) does not import.
    Measured: section 6 holds 34 block-shaped records at 41 436, 45 117 and 173 449 inside and
@@ -646,6 +420,245 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/import/src/k3/plan.rs,crates/import/src/plan.rs,app/src/document.rs,docs/domain/k3-file.md`
 
 ## Done
+
+- `[x]` **O41** the catalogue card attaches a record's model: choose the file, copy it into the package and write its path and hash
+  Why: The owner's request, 2026-12-09: «редактировать: выбрать файл модели в карточке и
+   записать path + посчитать hash. Каталог же руками будет наполняться.» The record's part is
+   the only link between a catalogue record and the model it places (PartRef = a relative path
+   inside the package plus the hash of that file, ADR 0149), and it exists in the file — but
+   the catalogue card edits only the kind's property rows, so a workshop filling its catalogue
+   by hand cannot attach a model to a fastener, a hinge or a runner at all: every part today is
+   generated by a script or imported, never chosen. A record without a part is a fastener row
+   that places no line and draws no body (U134, U135).
+  Shape: The card grows a Model section: the record's current part (its path, and whether the
+   file is linked, gone or changed since the hash was written) and one request row «Choose a
+   model file…». The card opens no dialog and asks the operating system for no path (ADR 0182):
+   it only records the request, the shell runs its own picker and hands the chosen path back.
+   Then the catalogue crate does the rest in one write — it reads the file through the editor
+   (a file this build cannot open as a scene is refused with the sentence and nothing is
+   written), computes catalog::ContentHash over the bytes, copies them into the package's
+   parts/ folder under a free relative name, and writes the record's part with one manifest
+   bump: an identical file already in the package is reused by its hash, an existing different
+   file is never overwritten because another record may name it, and a path that is not a plain
+   ASCII relative name is refused as PartPath already refuses it. The box is not measured here
+   (PartRef stores None): the resolver measures the document when it reads it. A record's model
+   is one write like a price row — the card's save semantics do not change.
+  Done: A test chooses a scene from outside the package and asserts the file is copied into the
+   package's parts/, the record stores the relative path and the hash of the written bytes, the
+   candidate catalogue validates and one revision moves; choosing a file this build cannot read
+   is refused with the sentence and writes nothing; choosing the same bytes twice reuses the
+   one copy; and a fake card request reaches the shell, which owns the dialog. cargo xtask ci
+   is green.
+  `files: crates/catalog/src/write.rs,crates/catalog/src/part.rs,crates/ui/src/catalogue.rs,app/src/catalogue_app.rs,app/src/file_picker.rs` — `31bd8f5`
+
+- `[x]` **O40** A bought system is one record, and its articles and prices are a variant matrix
+  Why: a drawer system is sold as one article per nominal length, box height and design and
+   priced per cell (owner, 2026-12-08), while the record holds one price (price.rs) and an
+   overlay row is keyed by an item alone (overlay.rs), so the only way to say it today is a
+   record per size — the shape the prior art's 599 assembly-unit records show the cost of
+   (docs/research/k3/NOMENCLATURE_DB.md §5)
+  Shape: an overlay row is keyed by the record and its axis values; a package declares axis
+   rows and a kind cites them; a record lists the axes it uses and carries no article and no
+   price; price, quotes and on_hand take the axes and a missing cell is a sentence naming the
+   axis; the starter ships the kind and a test builds a two-axis matrix in code
+  Done: a system with two axes resolves its part document at either value of each, a matrix
+   answers the article, the price and the stock of one cell, a cell the matrix does not hold is
+   a sentence naming the record, every axis value and the source, a record with axes that also
+   carries article or price is refused at load, and a record without axes answers the same
+   queries with the empty key
+  `files: crates/catalog/src/overlay.rs, crates/catalog/src/wire.rs, crates/catalog/src/property.rs, crates/catalog/src/view.rs, crates/catalog/src/starter.rs, crates/catalog/src/catalogue.rs, crates/catalog/src/import.rs, crates/catalog/src/select.rs, docs/domain/nomenclature.md` — `f2566d6`
+
+- `[x]` **O34** the directory's whole practice is studied against ours, and our model is written down beside it
+  Why: The owner, 2026-11-30: before the catalogue moves again, study K3's experience as its
+   wiki records it — the structure of the materials and hardware directory, which fields a
+   record carries, which properties a workshop adds, which kinds of materials and hardware
+   exist, and how each one is installed — build the complete picture of how it works there,
+   carry it onto this project improved, and do not repeat its shortcomings. What we hold today
+   is fragmentary: `plan/notes/O17.md` (the record's class, the model in the user's library,
+   the phantom, the length x width x depth size, the markup and waste coefficients, the cut
+   multiple), `plan/notes/O31.md` (the four placement kinds and `AccPlace`), and the hinge O32
+   describes as a system of parts chosen by a rule — while the tree holds a registry of kinds,
+   sets, properties, families, overlays and rule tables, and no written comparison with the
+   practice a workshop keeps. Two of the owner's own rules must survive the comparison: any
+   linear stock is built by the fact of its application — a rail is drawn to the niche minus
+   the flange allowances, and its purchase length enters only the price and the purchase — and
+   a model lives in the user's library, so a record may name none.
+  Shape: One study, one written result. Read the pages a workshop's directory is made of — the
+   nomenclature handbook, the chapter that adds each kind of material and each kind of
+   hardware, the four placement commands, the summary specification and the order's cost — and
+   record what each answers: the fields a record carries, the properties a workshop adds for
+   itself, the kinds and their groups, the article and external keys, the units, the prices and
+   coefficients, the model file, the placement, and the mechanisms that are selected from parts
+   by a rule. Then write our model as one document beside it: what we keep, what we change and
+   why, what we refuse, the questions only the owner can answer, and the tasks the comparison
+   seeds. The comparison is the deliverable and not code: this task changes
+   `docs/domain/nomenclature.md` and `docs/domain/classes.md` and appends its note; a change to
+   a crate waits for the tasks it seeds.
+  Done: `docs/domain/nomenclature.md` carries the comparison — one table with a row per fact, a
+   K3 column and a Z3L column, over the record's fields, the property types, the kinds, the
+   price and its coefficients, the model and its absence, the unit, the article and the
+   placement — and one sentence per row that says what we keep, what we improve and what we
+   refuse; `docs/domain/classes.md` names the measurement the study adds to a class, or says
+   why a class carries none; `plan/notes/<ID>.md` cites every page read and holds the owner's
+   open questions; the tasks the study seeds are filed with their `files:` hints; `cargo xtask
+   docs`, `cargo xtask plan` and `cargo xtask ci` are green.
+  `files: docs/domain/nomenclature.md,docs/domain/classes.md,plan/notes,crates/catalog/src,crates/model/src/class.rs` — `1cc462a`
+
+- `[x]` **O17** a leg and a hanging rail are bought records with a class, so a build that names them gets them cut and priced
+  Why: The wardrobe's four legs and its hanging rail are geometry bodies because no furniture
+   entity is a fitting: they are drawn, they are not cut from a sheet and they are not priced,
+   although the task calls them part of the piece. The class registry names them (20.06 is the
+   hanging rail) and the domain says a fitting is a piece mounted on a part.
+  Shape: The catalogue's starter carries the rows a workshop buys — a leg of a diameter and a
+   height, a rail of a diameter and a length — with the class that makes them fittings, so a
+   build names a row and gets a part in the cut list and a line in the price instead of a solid
+   nobody counts. The acceptance recipe then names them the way it names a board.
+  Done: The recipe's four legs and its rail appear in the parts table and in the order
+   package's price rows, and the prompt no longer says the hardware is drawn simply (one
+   scenario test over the recipe).
+  `files: crates/catalog/src/starter.rs,docs/domain/classes.md,app/tests/recipes` — `e649061`
+
+- `[x]` **O33** a record whose library holds no model says so before it is placed
+  Why: The owner, 2026-11-29: a hardware model lives in the workshop's own library, so a record
+   may carry none, and an attempt to place one is a warning that the model is missing, a
+   refusal, or a phantom from the record's dimensions. The command now answers the last two
+   (`on_missing_model`: `phantom` by default, `refuse` on the caller's word, O17), and nothing
+   says a word to a person: the arm places a box and the frame draws it as if the record had
+   been measured.
+  Shape: The insertion arm reads the record's part reference and, when it is absent, says so
+   before the click: one row in the tool card and one sentence in the status line, with the two
+   outcomes the command already has as the choice — *place the phantom* (the record's own
+   numbers) or *wait for a model* (the refusal names the record). The warning is the
+   operation's feedback, so the budget, the ink and the wording follow the insertion gesture it
+   belongs to; a record with a part document is silent as it is today.
+  Done: Tests drive the arm: a model-less record shows the warning row and the sentence, *place
+   the phantom* dispatches `catalogue.insert` with `phantom`, and *wait for a model* dispatches
+   `refuse` and shows the refusal naming the record; a record with a part document draws no
+   warning; the arm's state is one value and one undo entry per placement; `cargo xtask
+   ui-rules` and `cargo xtask ci` are green.
+  `files: crates/catalog/src/item.rs,crates/ui/src/editor/insert.rs,app/src/insert_gizmo.rs,app/src/document.rs` — `bea735c`
+
+- `[x]` **O32** a hinge is a system assembled from parts by a rule, and every mechanism selects the same way
+  Why: The owner, 2026-11-29: a hinge is not one record but a system — a cup, a mounting plate
+   and a cap — chosen by facade thickness (15–24 mm, 14–32 mm, glass), overlay (full, half,
+   inset), opening angle (95°, 110°, 165°) and cup mounting (screw, press-fit, clip); a
+   pantograph is chosen by its minimum and maximum size; every mechanism of the workshop
+   selects this way. The directory holds rule tables (ADR 0260) and a record holds one class,
+   but nothing turns a build's numbers into the records one mechanism is made of, so a hinge is
+   priced nowhere and a build cannot ask for one.
+  Shape: A mechanism is a class whose parts are named by a rule table: the axes are the build's
+   own numbers, the fields are the records and their counts, the first matching row is the
+   answer, and no matching row is a refusal naming the input that found nothing. The
+   articulation stays out of it — a rule table answers which parts, never how they move. A
+   mechanism with one record is the same shape, so a pantograph needs no second path.
+  Done: A test asserts a 16 mm carcass with an 18 mm overlay door at 110° resolves a cup, a
+   plate and a cap from the fixture's rules, one row per part in the order package's fitting
+   table with its price; a thickness no row covers is a refusal naming the thickness; a
+   mechanism whose record carries no class is refused by name; `cargo xtask ci` is green.
+  `files: crates/catalog/src/rule.rs,crates/model/src/class.rs,crates/export/src/rows.rs,docs/domain/nomenclature.md` — `bcb02ca`
+
+- `[x]` **O31** the class says where a fitting attaches, and the insertion arm clings to that surface
+  Why: The owner's rule, 2026-11-29: a support sticks and slides along a panel's face and never
+   to its edge, while an inset support (подпятник) goes on the edge; a rail clings to the
+   niche's side walls; a pull-out hanger sticks to a panel's underside. The class registry
+   names what a thing belongs to (`host`) and nothing about the surface it attaches to, so the
+   insertion arm O14 landed leaves the node under the pointer with nothing to cling to, and a
+   leg can be dropped on an edge by hand.
+  Shape: A trait on the class row — face, edge, niche, underside, free — read by the insertion
+   arm: the preview clings to the surface the class names and slides along it, a surface the
+   class does not name is refused in words, and a class naming none stays free. The doc's
+   fitting table gains the column and the rows that fill it, and the row joins the class
+   registry test. Per .pi/skills/design-operation: the armed state, the preview, the cancel,
+   one undo entry, the cursor and the awkward cases.
+  Done: Tests drive the arm: a support previews on a panel's face, slides along it and is
+   refused on an edge; an inset support previews on an edge; a rail clings to the two side
+   walls of a niche; a class naming no surface is placed freely; one undo entry per placement,
+   and `cargo xtask ui-rules` and `cargo xtask ci` are green.
+  `files: crates/model/src/class.rs,docs/domain/classes.md,crates/engine/src/catalogue_cmds.rs,crates/ui/src/editor/insert.rs,app/src/insert_gizmo.rs` — `fb25f7a`
+
+- `[x]` **O30** a package states its own stamp, so a poll does not read a million files
+  Why: The revision is a hash over every file of the folder (source.rs::revision) and the
+   watcher polls it every 400 ms. One record per file is what makes a folder diffable and is
+   ADR 0158 decision, but at a million records the poll reads a million stamps every poll and a
+   save rewrites the whole hash. The load reads every record once and is right to; the poll
+   must not.
+  Shape: The writer writes the package own index file last: id, kind, name, slug, folder, unit
+   and archived per record, in the reader order, so the index is a projection of the record
+   files and never their replacement. The reader takes the revision from directory.json, the
+   manifest, the registry and the index of each package, reads the records when a package stamp
+   moves, and reads a package without an index the old way so a folder written by an older
+   build still opens. An index that names a record file which is not there is a readable
+   refusal naming both.
+  Done: Measured and recorded in docs/performance.md: a poll over a package of a million
+   records no longer reads its record files, and the load of that package is timed; a package
+   written by the old writer still loads; an index naming a missing record file is a refusal
+   naming both.
+  `files: crates/catalog/src/source.rs,crates/catalog/src/write.rs,crates/catalog/src/wire.rs,docs/performance.md` — `1e2e1e5`
+
+- `[x]` **O29** many records are selected and edited as one write
+  Why: A workshop that imports a supplier range edits it in batches: a hundred decors take one
+   price, an obsoleted series is archived together, a whole range moves into its own folder.
+   The window edits one record per save (ADR 0158), so the same act is a hundred saves, a
+   hundred revisions and a hundred chances to stop halfway.
+  Shape: A selection in the table (click, shift-click for a range, ctrl-click to add, ctrl-A
+   over the current query result), a bar above the card that names the count and offers only
+   the fields every selected kind accepts, one write through FolderWriter::save_items with one
+   revision, the fields the kinds disagree on drawn as untouched, and one sentence naming what
+   was written. A destructive edit asks once and names what it changes; a refusal leaves the
+   folder exactly as it was.
+  Done: Tests in ui and catalog: a hundred records take one price and one revision, a field no
+   selected kind accepts is not offered, a value one selected kind refuses writes nothing, and
+   the count the bar names equals the rows it wrote.
+  `files: crates/ui/src/catalogue.rs,crates/catalog/src/write.rs` — `7f6cf56`
+
+- `[x]` **O28** a folder is authored in the window, and a record is filed by dragging it
+  Why: Subfolders are registry rows a workshop writes itself, and FolderWriter writes records
+   only: a folder exists today when a package file declares one, so a person cannot create a
+   subfolder, rename it, or move a record into it. A tree that can only be browsed is a browser
+   of somebody else folders.
+  Shape: FolderWriter grows the registry write: one atomic save of the package registry.json,
+   validated by the loader own rules before any file moves and with the manifest written last,
+   so one write is one revision. The navigator offers create, rename, move and delete under a
+   branch, and the table files the selected record into a branch by drag; deleting a folder
+   that still holds children or records is refused naming them; a read-only package refuses
+   with a sentence; an unfiled record stays listed under Unfiled.
+  Done: Tests in catalog (a registry round-trips, a delete with a child or a record left behind
+   is refused naming it, a read-only package writes nothing) and in ui (a record filed by drag,
+   a new subfolder is drawn at once); cargo xtask ui-rules and cargo xtask ci are green.
+  `files: crates/catalog/src/write.rs,crates/catalog/src/folder.rs,crates/ui/src/catalogue.rs` — `92f11c9`
+
+- `[x]` **O25** a record names the picture it wears as a file in its package
+  Why: Textures are open (§18.3): a decor’s picture is a file, and an absolute path would break
+   a package that a workshop copies.
+  Shape: `Asset { path, hash }` on a record, `assets/` in the package, reading through the
+   package chain — the workshop’s own packages first, the declaring one second — with a hash
+   mismatch reported as a version to accept and a path leaving the package refused.
+  Done: A texture is found in the workshop’s package before the supplier’s; a changed file is a
+   notice and not a silent swap; a `..` path is a load refusal.
+  `files: crates/catalog/src/item.rs,crates/catalog/src/wire.rs,crates/catalog/src/source.rs` — `e807057`
+
+- `[x]` **O24** a price and a stock count arrive from a named source, and a record may have several
+  Why: One decor is bought from two or three dealers at once, and `with_overlays` refuses the
+   second list while the record holds one price (ADR 0256).
+  Shape: A price flavour of the overlay beside stock; `quotes(id)` and `on_hand(id, source)`;
+   uniqueness narrowed to the source; the importer writing one overlay per batch; the card’s
+   *Where to buy* block; the preferred source from the workspace settings.
+  Done: Two overlays from different sources coexist on one record and two from one source are
+   refused naming both files; a price list import writes one overlay and moves the revision
+   once; the order package still reads the record’s own price.
+  `files: crates/catalog/src/overlay.rs,crates/catalog/src/catalogue.rs,crates/catalog/src/import.rs,crates/ui/src/catalogue.rs` — `f6b29cc`
+
+- `[x]` **O23** the catalogue window files records in a tree and edits the registries
+  Why: The window groups items by kind and shows the registries read-only; ADR 0255 makes
+   folders a second way to look and the sets, units and folders rows a workshop authors itself.
+  Shape: A folder tree beside the kind grouping with a switch between them and an *Unfiled*
+   branch; the card’s fields from the kind’s sets with their defaults; an editable registry
+   view (kinds, sets, properties, units, folders) through `FolderWriter`; a read-only package
+   marked and refused.
+  Done: A record is filed, moved between folders and listed under *Unfiled*; a new kind with a
+   set is authored and a record created from it starts at the defaults; a save into a read-only
+   package is refused with a sentence; `cargo xtask ui-rules` is green.
+  `files: crates/ui/src/catalogue.rs,app/src/catalogue_app.rs,crates/catalog/src/write.rs` — `33b7bb1`
 
 - `[x]` **O18** a facade is assembled from a base material and a finish, so a veneer and a lacquer are two records and not a matrix of combinations
   Why: The owner's requirement, 2026-11-25: the materials a workshop names — a veneer, a
