@@ -123,25 +123,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    whose runner record is missing is refused with both names; a new prototype is authored from
    the window and used without a code change; `cargo xtask ci` is green.
   `files: docs/domain/prototypes.md,docs/domain/classes.md,crates/model/src/class.rs,crates/catalog/src`
-- `[ ]` **K23** a board name is exact when two parts of its product share one band count
-  Why: Measured in K20 (`plan/notes/K20.md`): a board is now named by its product block of the
-   element list, and every board of both originals takes a part name (162 of 162 in `3.k3`, 155
-   of 155 in `72.k3`, none wearing a fixing name). What stays inexact is one tie: two parts of
-   one product with the same number of banded edges are told apart only by the shop stored
-   order, so 5 of 36 «Стойка» land on code-12 boards and 3 «Полка» on code-11. The list states
-   no per-node index and no box past element 951, and the unit header counter is ruled out (46
-   of 162 against the list order).
-  Shape: Decide the tie by the fact the file does not carry yet: K3 TElems rows (UnitPos,
-   ParentPos, CommonPos, ElemName, X/Y/Z) prove which unit an element belongs to, and then a
-   board binds by its own position instead of by its band count. Without them, look for a
-   stored field that reproduces the block order (each part prototype id is the candidate K20
-   left). Keep the band-count block as the fallback, and keep the count of boards the list
-   names nothing for in the import notice.
-  Done: Importing the owner 3.k3 and 72.k3, every «Стойка» lands on a code-11 board (36 and 32+
-   boards) and every «Полка» on code-12, a board bound from the element table is never bound by
-   a size match, the tie and its source are written in docs/domain/k3-file.md, a test proves
-   the tie rule on the rows or on a fixture, and cargo xtask ci is green.
-  `files: crates/import/src/k3/element.rs,crates/import/src/k3/plan.rs,docs/domain/k3-file.md`
 - `[ ]` **U138** a number field is a calculator
   Why: The owner, 2026-12-11: every numeric field in every card must be a calculator — any
    computable expression typed into it is evaluated — because a maker adds a gap to a board or
@@ -318,6 +299,26 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/import/src/k3/plan.rs,crates/import/src/plan.rs,app/src/document.rs,docs/domain/k3-file.md`
 
 ## Done
+
+- `[x]` **K23** a board name is exact when two parts of its product share one band count
+  Why: Measured in K20 (`plan/notes/K20.md`): a board is now named by its product block of the
+   element list, and every board of both originals takes a part name (162 of 162 in `3.k3`, 155
+   of 155 in `72.k3`, none wearing a fixing name). What stays inexact is one tie: two parts of
+   one product with the same number of banded edges are told apart only by the shop stored
+   order, so 5 of 36 «Стойка» land on code-12 boards and 3 «Полка» on code-11. The list states
+   no per-node index and no box past element 951, and the unit header counter is ruled out (46
+   of 162 against the list order).
+  Shape: Decide the tie by the fact the file does not carry yet: K3 TElems rows (UnitPos,
+   ParentPos, CommonPos, ElemName, X/Y/Z) prove which unit an element belongs to, and then a
+   board binds by its own position instead of by its band count. Without them, look for a
+   stored field that reproduces the block order (each part prototype id is the candidate K20
+   left). Keep the band-count block as the fallback, and keep the count of boards the list
+   names nothing for in the import notice.
+  Done: Importing the owner 3.k3 and 72.k3, every «Стойка» lands on a code-11 board (36 and 32+
+   boards) and every «Полка» on code-12, a board bound from the element table is never bound by
+   a size match, the tie and its source are written in docs/domain/k3-file.md, a test proves
+   the tie rule on the rows or on a fixture, and cargo xtask ci is green.
+  `files: crates/import/src/k3/element.rs,crates/import/src/k3/plan.rs,docs/domain/k3-file.md` — `7b08141`
 
 - `[x]` **K22** selecting and dragging one part of the imported kitchen does not stall
   Why: The owner's report, 2026-12-10: in the imported 72 scene, selecting a стойка to move it
