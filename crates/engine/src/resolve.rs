@@ -6,7 +6,10 @@
 use std::collections::BTreeMap;
 
 use catalog::{Catalogue, Selection, Slot, SlotId, Step};
-use model::{BandingSpec, Id, ItemId, Node, Panel, PanelGeometry, Project, ProjectError, PropertyValue, Revision};
+use materials::{ComposeError, Composition, Library, MaterialId};
+use model::{
+    Appearance, BandingSpec, Id, ItemId, Node, Panel, PanelGeometry, Project, ProjectError, PropertyValue, Revision,
+};
 use units::Length;
 
 /// The resolved panel thickness: catalogue material first, stored fallback otherwise.
@@ -139,6 +142,20 @@ impl SelectionCache {
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
+}
+
+/// Resolves a base-and-finish appearance against the workshop's render library (O18).
+///
+/// The document and the catalogue name the two numbers the library handed out; this is where the
+/// session turns them into one base and at most one coat, with a refusal that names the record when
+/// the base is itself a finish or the finish carries no coat.
+pub fn appearance<'a>(library: &'a Library, appearance: Appearance) -> Result<Composition<'a>, ComposeError> {
+    let base = MaterialId::new(appearance.base().get()).ok_or(ComposeError::Zero)?;
+    let finish = match appearance.finish() {
+        Some(finish) => Some(MaterialId::new(finish.get()).ok_or(ComposeError::Zero)?),
+        None => None,
+    };
+    library.compose(base, finish)
 }
 
 #[cfg(test)]

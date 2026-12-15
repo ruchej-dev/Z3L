@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 use std::fmt;
 
-use model::{ClassCode, ItemId, MaterialRef};
+use model::{Appearance, ClassCode, ItemId, MaterialRef};
 use serde::{Deserialize, Serialize};
 
 use crate::catalogue::Catalogue;
@@ -76,9 +76,8 @@ impl ExternalKey {
 /// One nomenclature record: an item of the directory.
 ///
 /// The envelope is deliberately small (`§3`): an id, a kind, a name, a slug, an archived flag, typed
-/// properties, the material of the render's library it is made of and the foreign keys an importer
-/// fills. Finish and the part document join it with their readers, so no field exists here that
-/// nothing reads.
+/// properties, the render appearance it wears and the foreign keys an importer fills. The part
+/// document joins it with its reader, so no field exists here that nothing reads.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NomenclatureItem {
     id: ItemId,
@@ -118,10 +117,13 @@ pub struct NomenclatureItem {
     /// that names it (ADR 0244). A board, an edge band and a handle speak the same way, because a
     /// material is a material whatever the kind is called.
     ///
+    /// It carries a base and at most one finish (ADR 0243, O18): a veneer and a lacquer are two
+    /// library records and the record stores the two numbers, never a resolved colour or gloss.
+    ///
     /// It is called `render_material` because a workshop's own "material" is a *property* — chipboard,
     /// abs — and the render's is the picture the surface wears; the two words must not become one.
-    #[serde(default)]
-    render_material: Option<MaterialRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    render_material: Option<Appearance>,
     /// The part document the record carries: a scene file inside its package, the hash it was linked
     /// against and the box it was measured at (`§8`, ADR 0149).
     ///
@@ -204,17 +206,41 @@ impl NomenclatureItem {
     }
 
     /// The same record made of `material` of the render's library (`§7`).
+    ///
+    /// A bare library record is the base alone; [`Self::with_appearance`] names a finish over it too.
     pub const fn with_render_material(mut self, material: MaterialRef) -> Self {
-        self.render_material = Some(material);
+        self.render_material = Some(Appearance::base_only(material));
         self
     }
 
-    /// The render material the record is made of, when it names one.
+    /// The same record wearing `appearance`: a base and an optional finish over it (`§7`, O18).
+    pub const fn with_appearance(mut self, appearance: Appearance) -> Self {
+        self.render_material = Some(appearance);
+        self
+    }
+
+    /// The render appearance the record wears, when it names one.
     ///
     /// The directory answers whether a record *has* the reference; whether the library still carries
-    /// that number is not this crate's question, because the library is the render's (ADR 0244).
-    pub const fn render_material(&self) -> Option<MaterialRef> {
+    /// those numbers is not this crate's question, because the library is the render's (ADR 0244).
+    pub const fn appearance(&self) -> Option<Appearance> {
         self.render_material
+    }
+
+    /// The base render material the record is made of, when it names one.
+    pub const fn render_material(&self) -> Option<MaterialRef> {
+        match self.render_material {
+            Some(appearance) => Some(appearance.base()),
+            None => None,
+        }
+    }
+
+    /// The finish the record lays over its base, when its appearance names one.
+    pub const fn render_finish(&self) -> Option<MaterialRef> {
+        match self.render_material {
+            Some(appearance) => appearance.finish(),
+            None => None,
+        }
     }
 
     /// The same record carrying a part document (`§8`).

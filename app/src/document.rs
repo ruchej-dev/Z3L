@@ -1829,7 +1829,7 @@ impl Document {
         material: model::MaterialRef,
         name: &str,
     ) -> Result<(), String> {
-        let params = engine::NodeMaterialSet { node, material: Some(material) };
+        let params = engine::NodeMaterialSet { node, material: Some(material), finish: None };
         let params = serde_json::to_value(params).map_err(|error| error.to_string())?;
         self.dispatch_imported(scope, engine::node_cmds::NODE_MATERIAL_SET_ID, params, name)
     }

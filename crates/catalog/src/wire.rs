@@ -13,7 +13,7 @@
 
 use std::collections::BTreeMap;
 
-use model::{ItemId, MaterialRef};
+use model::{Appearance, ItemId};
 use serde::{Deserialize, Serialize};
 use units::Length;
 
@@ -888,12 +888,13 @@ pub struct ItemWire {
     /// Where the record sits inside its family.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rank: Option<u16>,
-    /// The render material the record is made of, by the number the library handed out (`§7`).
+    /// The render appearance the record wears: a base and at most one finish, by the numbers the
+    /// library handed out (`§7`, O18).
     ///
     /// Written beside the workshop's own `material` property and never as it: that one is a word
     /// (`chipboard`, `abs`), this one is the picture the surface wears.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub render_material: Option<MaterialRef>,
+    pub render_material: Option<Appearance>,
     /// The part document the record carries: its path inside the package, the hash it was linked
     /// against and the box it was measured at (`§8`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1121,7 +1122,7 @@ impl ItemWire {
             external: item.external().to_vec(),
             family,
             rank: item.rank(),
-            render_material: item.render_material(),
+            render_material: item.appearance(),
             part: item.part().cloned(),
         })
     }
@@ -1177,8 +1178,8 @@ impl ItemWire {
         } else if self.rank.is_some() {
             return Err(CatalogError::RankWithoutFamily { item: self.id });
         }
-        if let Some(material) = self.render_material {
-            item = item.with_render_material(material);
+        if let Some(appearance) = self.render_material {
+            item = item.with_appearance(appearance);
         }
         if let Some(part) = &self.part {
             item = item.with_part(part.clone());
@@ -1525,7 +1526,8 @@ mod tests {
     }
 
     #[test]
-    fn a_render_material_travels_as_the_number_the_library_handed_out() {
+    fn a_render_appearance_travels_as_the_two_numbers_the_library_handed_out() {
+        use model::Appearance;
         let properties = crate::property::PropertyRegistry::default();
         let kinds = crate::kind::KindRegistry::new([Kind::new(
             KindCode::new(1).expect("a code"),
@@ -1537,10 +1539,12 @@ mod tests {
         )
         .expect("a kind")])
         .expect("one kind");
+        let base = model::MaterialRef::new(4).expect("a material");
+        let finish = model::MaterialRef::new(9).expect("a material");
         let file = r#"{"id":"712-34","kind":"sheet-material","name":"Oak board","slug":"oak",
-            "render_material":4}"#;
-        let wire = serde_json::from_str::<ItemWire>(file).expect("a record that names a material reads");
-        assert_eq!(wire.render_material, MaterialRef::new(4));
+            "render_material":{"base":4,"finish":9}}"#;
+        let wire = serde_json::from_str::<ItemWire>(file).expect("a record that names an appearance reads");
+        assert_eq!(wire.render_material, Some(Appearance::new(base, Some(finish))));
 
         let item = wire
             .to_item(
@@ -1551,7 +1555,8 @@ mod tests {
                 &Default::default(),
             )
             .expect("a record");
-        assert_eq!(item.render_material(), MaterialRef::new(4), "the envelope carries the reference");
+        assert_eq!(item.render_material(), Some(base), "the envelope carries the base");
+        assert_eq!(item.render_finish(), Some(finish), "and the finish over it");
         let written = ItemWire::from_item(
             &item,
             &kinds,
@@ -1562,7 +1567,7 @@ mod tests {
         )
         .expect("the record in writing");
         let json = serde_json::to_string(&written).expect("serialize");
-        assert!(json.contains("\"render_material\":4"), "{json}");
+        assert!(json.contains("\"render_material\":{\"base\":4,\"finish\":9}"), "{json}");
 
         let bare = r#"{"id":"712-34","kind":"sheet-material","name":"Oak board","slug":"oak"}"#;
         let none = serde_json::from_str::<ItemWire>(bare).expect("a record with no material reads");
@@ -1570,9 +1575,17 @@ mod tests {
     }
 
     #[test]
+    fn a_finish_without_a_base_is_refused_by_the_material_it_names() {
+        let file = r#"{"id":"712-34","kind":"sheet-material","name":"Oak","slug":"oak",
+            "render_material":{"finish":9}}"#;
+        let error = serde_json::from_str::<ItemWire>(file).expect_err("a finish names no base");
+        assert!(error.to_string().contains("material 9"), "{error}");
+    }
+
+    #[test]
     fn a_render_material_of_zero_is_refused_rather_than_read_as_none() {
         let file = r#"{"id":"712-34","kind":"sheet-material","name":"Oak","slug":"oak",
-            "render_material":0}"#;
+            "render_material":{"base":0}}"#;
         assert!(serde_json::from_str::<ItemWire>(file).is_err(), "zero names no material: ids start at 1");
     }
 

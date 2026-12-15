@@ -582,7 +582,8 @@ mod tests {
             Material::of_base(id, "Oak natural", Base::matte([0.48, 0.36, 0.24]).expect("a base")).expect("a record");
         session.set_materials(Arc::new(Library::new([board]).expect("a library")));
         let oak = MaterialRef::new(1).expect("a material");
-        let params = json(&NodeMaterialSet { node: panel, material: Some(oak) }).expect("slot parameters");
+        let params =
+            json(&NodeMaterialSet { node: panel, material: Some(oak), finish: None }).expect("slot parameters");
         session.dispatch(NODE_MATERIAL_SET_ID, &params).expect("the panel wears the record");
         let filled = inspector_texts(&mut editor, &mut session, panel);
         assert!(drew(&filled, "Oak natural"), "the picker prints the record's name: {filled:?}");

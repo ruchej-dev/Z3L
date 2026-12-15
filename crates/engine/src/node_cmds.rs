@@ -12,7 +12,7 @@ use geom::Contact;
 use std::collections::HashSet;
 
 use model::{
-    ClassCode, DecorMapping, FrameAnchor, Id, MaterialRef, PivotLocal, Placement, Project, ProjectError,
+    Appearance, ClassCode, DecorMapping, FrameAnchor, Id, MaterialRef, PivotLocal, Placement, Project, ProjectError,
     PropertyChange, PropertyValue, SYSTEM_CLASS,
 };
 use schemars::JsonSchema;
@@ -585,21 +585,38 @@ pub const NODE_MATERIAL_SET_LABEL: Message = Message::CmdSetMaterial;
 
 /// Parameters for `node.material.set`.
 ///
-/// The command gives a panel or an object the one record of the workshop's render library that
-/// every surface of it wears, or clears the slot so the frame draws the placeholder tone (ADR 0245).
+/// The command gives a panel or an object the base record of the workshop's render library that
+/// every surface of it wears, and optionally the finish laid over it, or clears the slot so the
+/// frame draws the placeholder tone (ADR 0245, O18). The two records compose into one surface.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct NodeMaterialSet {
     /// Node that wears the material; a panel and an object draw a surface, and a container, a
     /// camera and a light are refused.
     pub node: Id,
-    /// The record to wear, or `None` to keep no material at all.
+    /// The base record to wear, or `None` to keep no material at all.
     ///
     /// A reference the workshop's library does not hold is accepted: a scene travels between
     /// workshops with the numbers it named, and the frame draws that node in the placeholder tone
     /// (ADR 0245).
     #[serde(default)]
     pub material: Option<MaterialRef>,
+    /// The finish laid over the base, or `None` for the base alone (O18).
+    ///
+    /// A finish without a base is refused by name: a coat has nothing to be seen through.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finish: Option<MaterialRef>,
+}
+
+impl NodeMaterialSet {
+    /// The appearance the parameters name, refusing a finish with no base.
+    fn appearance(&self) -> Result<Option<Appearance>, ProjectError> {
+        match (self.material, self.finish) {
+            (Some(base), finish) => Ok(Some(Appearance::new(base, finish))),
+            (None, None) => Ok(None),
+            (None, Some(finish)) => Err(ProjectError::FinishWithoutBase { id: self.node, finish }),
+        }
+    }
 }
 
 /// The `node.material.set` command.
@@ -616,7 +633,9 @@ fn node_material_set_enabled(session: &Session, params: &Value) -> bool {
     };
     let project = session.project();
     let id = params.node;
-    id != project.root().id() && (project.panel(id).is_some() || project.object(id).is_some())
+    params.appearance().is_ok()
+        && id != project.root().id()
+        && (project.panel(id).is_some() || project.object(id).is_some())
 }
 
 fn node_material_set_run(
@@ -625,7 +644,8 @@ fn node_material_set_run(
     params: &Value,
 ) -> Result<CommandOutcome, CommandError> {
     let params = parse::<NodeMaterialSet>(params, NODE_MATERIAL_SET_ID)?;
-    project.set_node_material(params.node, params.material)?;
+    let appearance = params.appearance()?;
+    project.set_node_material(params.node, appearance)?;
     Ok(CommandOutcome::changed())
 }
 

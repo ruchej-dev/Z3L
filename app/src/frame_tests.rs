@@ -10558,7 +10558,7 @@ fn session_wearing(material: u32, library: materials::Library) -> engine::Sessio
     let mut project = testkit::sample_project();
     let panel = Id::new(2).expect("the fixture's panel");
     let worn = model::MaterialRef::new(material).expect("a non-zero material");
-    project.set_node_material(panel, Some(worn)).expect("a panel wears one record");
+    project.set_node_material(panel, Some(model::Appearance::base_only(worn))).expect("a panel wears one record");
     let materials = std::sync::Arc::new(library);
     engine::Session::new(project).with_materials(materials)
 }

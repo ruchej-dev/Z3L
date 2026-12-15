@@ -508,16 +508,21 @@ impl Project {
             }
             for child in children {
                 let named = match child {
-                    Node::Panel(panel) => Some((panel.id(), panel.render_material(), panel.name())),
-                    Node::Object(object) => Some((object.id(), object.render_material(), object.name())),
+                    Node::Panel(panel) => Some((panel.id(), panel.render_appearance(), panel.name())),
+                    Node::Object(object) => Some((object.id(), object.render_appearance(), object.name())),
                     Node::Container(container) => {
                         collect(container.children(), found, depth.saturating_add(1));
                         None
                     }
                     Node::Camera(_) | Node::Light(_) | Node::Instance(_) | Node::Drilling(_) => None,
                 };
-                if let Some((id, Some(material), name)) = named {
-                    found.entry(material).or_default().push((id, name));
+                if let Some((id, Some(appearance), name)) = named {
+                    found.entry(appearance.base()).or_default().push((id, name));
+                    if let Some(finish) = appearance.finish()
+                        && finish != appearance.base()
+                    {
+                        found.entry(finish).or_default().push((id, name));
+                    }
                 }
             }
         }
@@ -934,8 +939,8 @@ mod tests {
         let ball = project
             .add_object(root, "Ball", Placement::IDENTITY, crate::fixtures::sample_object(9).geometry().clone())
             .expect("a body at the root");
-        project.set_node_material(panel, Some(oak)).expect("the panel wears oak");
-        project.set_node_material(ball, Some(oak)).expect("the ball wears oak too");
+        project.set_node_material(panel, Some(Appearance::base_only(oak))).expect("the panel wears oak");
+        project.set_node_material(ball, Some(Appearance::base_only(oak))).expect("the ball wears oak too");
 
         let found = project.nodes_by_material();
         let named = found.get(&oak).expect("oak is named twice");
@@ -943,6 +948,15 @@ mod tests {
         assert!(named.iter().any(|(id, name)| *id == panel && !name.is_empty()));
         assert!(named.iter().any(|(id, _)| *id == ball));
         assert!(found.keys().all(|material| *material == oak), "a container names no surface");
+        // A finish is a material a node names too, so the list of users keeps both halves of an
+        // appearance (O18).
+        let finish = MaterialRef::new(9).expect("a finish");
+        project
+            .set_node_material(panel, Some(Appearance::new(oak, Some(finish))))
+            .expect("the panel wears a finish over oak");
+        let found = project.nodes_by_material();
+        assert!(found.get(&oak).is_some_and(|nodes| nodes.iter().any(|(id, _)| *id == panel)));
+        assert!(found.get(&finish).is_some_and(|nodes| nodes.iter().any(|(id, _)| *id == panel)));
     }
 
     #[test]

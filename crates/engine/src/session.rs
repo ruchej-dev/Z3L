@@ -576,6 +576,29 @@ impl Session {
         self.catalogue.tool(cutter)?.radius()
     }
 
+    /// Resolves a base-and-finish appearance against the session's render library (O18).
+    ///
+    /// The base supplies the base group and the finish the coat group; a missing base or finish is a
+    /// refusal naming the record, and a record that is the wrong half is refused by its name.
+    pub fn resolve_material(
+        &self,
+        appearance: model::Appearance,
+    ) -> Result<materials::Composition<'_>, materials::ComposeError> {
+        resolve::appearance(&self.materials, appearance)
+    }
+
+    /// Resolves one catalogue record's own appearance against the session's render library.
+    ///
+    /// `None` is a record that names no appearance, or no such record; a record naming one answers
+    /// the same composition a part naming the same base and finish answers (O18).
+    pub fn resolve_record_material(
+        &self,
+        record: ItemId,
+    ) -> Option<Result<materials::Composition<'_>, materials::ComposeError>> {
+        let appearance = self.catalogue.item(record)?.appearance()?;
+        Some(self.resolve_material(appearance))
+    }
+
     /// Resolves the derived issues of one panel against the session catalogue.
     pub fn panel_diagnostics(&self, panel_id: Id) -> Vec<PanelDiagnostic> {
         diagnose_panel(&self.project, &self.catalogue, panel_id)
@@ -4402,18 +4425,24 @@ mod tests {
         let oak = MaterialRef::new(1).expect("a non-zero material");
 
         session
-            .dispatch("node.material.set", &json_params(&NodeMaterialSet { node: panel, material: Some(oak) }))
+            .dispatch(
+                "node.material.set",
+                &json_params(&NodeMaterialSet { node: panel, material: Some(oak), finish: None }),
+            )
             .expect("the panel wears the record");
         assert_eq!(session.project().panel(panel).expect("the panel").render_material(), Some(oak));
         assert!(session.can_undo());
 
         session
-            .dispatch("node.material.set", &json_params(&NodeMaterialSet { node: object, material: Some(oak) }))
+            .dispatch(
+                "node.material.set",
+                &json_params(&NodeMaterialSet { node: object, material: Some(oak), finish: None }),
+            )
             .expect("an object wears the record too");
         assert_eq!(session.project().object(object).expect("the object").render_material(), Some(oak));
 
         session
-            .dispatch("node.material.set", &json_params(&NodeMaterialSet { node: panel, material: None }))
+            .dispatch("node.material.set", &json_params(&NodeMaterialSet { node: panel, material: None, finish: None }))
             .expect("the slot is cleared");
         assert_eq!(
             session.project().panel(panel).expect("the panel").render_material(),
@@ -4433,17 +4462,29 @@ mod tests {
         // and the frame draws the placeholder tone (ADR 0245).
         assert_eq!(session.materials().len(), 0, "the fixture has no library");
         session
-            .dispatch("node.material.set", &json_params(&NodeMaterialSet { node: panel, material: Some(oak) }))
+            .dispatch(
+                "node.material.set",
+                &json_params(&NodeMaterialSet { node: panel, material: Some(oak), finish: None }),
+            )
             .expect("an unknown reference is stored, not refused");
         assert_eq!(session.project().panel(panel).expect("the panel").render_material(), Some(oak));
 
         let registry = CommandRegistry::new();
         let set = registry.get("node.material.set").expect("registered");
-        assert!(set.enabled(&session, &json_params(&NodeMaterialSet { node: panel, material: Some(oak) })));
-        assert!(!set.enabled(&session, &json_params(&NodeMaterialSet { node: drawer, material: Some(oak) })));
-        assert!(!set.enabled(&session, &json_params(&NodeMaterialSet { node: root, material: Some(oak) })));
+        assert!(
+            set.enabled(&session, &json_params(&NodeMaterialSet { node: panel, material: Some(oak), finish: None }))
+        );
+        assert!(
+            !set.enabled(&session, &json_params(&NodeMaterialSet { node: drawer, material: Some(oak), finish: None }))
+        );
+        assert!(
+            !set.enabled(&session, &json_params(&NodeMaterialSet { node: root, material: Some(oak), finish: None }))
+        );
         let error = session
-            .dispatch("node.material.set", &json_params(&NodeMaterialSet { node: drawer, material: Some(oak) }))
+            .dispatch(
+                "node.material.set",
+                &json_params(&NodeMaterialSet { node: drawer, material: Some(oak), finish: None }),
+            )
             .expect_err("a container draws no surface");
         assert!(matches!(error, CommandError::Model(ProjectError::NodeHasNoMaterial { id }) if id == drawer));
 
@@ -4457,6 +4498,122 @@ mod tests {
             "the refusal names the command"
         );
         assert_eq!(session.project().revision(), revision, "a refused slot writes nothing");
+
+        // O18: a finish rides beside the base and composes into one appearance; a finish with no
+        // base is refused by name, and clearing the base clears the finish with it.
+        let finish = MaterialRef::new(9).expect("a finish material");
+        session
+            .dispatch(
+                "node.material.set",
+                &json_params(&NodeMaterialSet { node: panel, material: Some(oak), finish: Some(finish) }),
+            )
+            .expect("a panel wears a base and a finish");
+        assert_eq!(session.project().panel(panel).expect("the panel").render_material(), Some(oak));
+        assert_eq!(session.project().panel(panel).expect("the panel").render_finish(), Some(finish));
+        assert!(session.can_undo(), "the composed assignment is one undo entry");
+        let refused = session
+            .dispatch(
+                "node.material.set",
+                &json_params(&NodeMaterialSet { node: panel, material: None, finish: Some(finish) }),
+            )
+            .expect_err("a finish with no base has nothing to sit on");
+        assert!(
+            matches!(refused, CommandError::Model(ProjectError::FinishWithoutBase { id, finish: f }) if id == panel && f == finish),
+            "{refused:?}"
+        );
+        assert!(
+            !registry
+                .get("node.material.set")
+                .expect("registered")
+                .enabled(&session, &serde_json::json!({"node": panel, "finish": finish})),
+            "the command is disabled for a finish with no base"
+        );
+        session
+            .dispatch("node.material.set", &json_params(&NodeMaterialSet { node: panel, material: None, finish: None }))
+            .expect("clearing the base clears the finish too");
+        assert_eq!(session.project().panel(panel).expect("the panel").render_appearance(), None);
+    }
+
+    #[test]
+    fn thirty_bases_and_five_finishes_compose_one_surface_each_over_thirty_five_records() {
+        use materials::{Base, Coat, Library, Material, MaterialId};
+        let base_material = |id: u32| {
+            materials::Material::of_base(
+                MaterialId::new(id).expect("id"),
+                format!("Base {id}"),
+                Base::matte([0.5, 0.4, 0.3]).expect("a board"),
+            )
+            .expect("a record")
+        };
+        let finish_material = |id: u32| {
+            Material::new(
+                MaterialId::new(id).expect("id"),
+                format!("Finish {id}"),
+                None,
+                Some(Coat::glossed(90.0).expect("a coat")),
+            )
+            .expect("a record")
+        };
+        let records: Vec<Material> = (1..=30).map(base_material).chain((31..=35).map(finish_material)).collect();
+        assert_eq!(records.len(), 35, "thirty bases and five finishes");
+        let session = Session::new(sample_project()).with_materials(Library::new(records).expect("a library"));
+
+        let mut composed = 0usize;
+        let mut seen = std::collections::BTreeSet::new();
+        for base in 1..=30u32 {
+            for finish in 31..=35u32 {
+                let appearance = model::Appearance::new(
+                    MaterialRef::new(base).expect("a base"),
+                    Some(MaterialRef::new(finish).expect("a finish")),
+                );
+                let surface = session.resolve_material(appearance).expect("a composition");
+                assert!(surface.coat().is_some(), "the finish supplies the coat of every pair");
+                assert!(seen.insert((base, finish)), "each pair is one surface of its own");
+                composed += 1;
+            }
+        }
+        assert_eq!(composed, 150, "thirty by five surfaces from thirty-five records, never a matrix of records");
+        assert_eq!(seen.len(), 150);
+    }
+
+    #[test]
+    fn a_wrong_half_is_refused_by_the_record_it_names() {
+        use materials::{Base, Coat, Library, Material, MaterialId};
+        let base = Material::of_base(
+            MaterialId::new(1).expect("id"),
+            "Veneer oak",
+            Base::matte([0.6, 0.45, 0.25]).expect("a bail"),
+        )
+        .expect("a base");
+        let finish = Material::new(
+            MaterialId::new(2).expect("id"),
+            "Lacquer 90",
+            None,
+            Some(Coat::glossed(90.0).expect("a coat")),
+        )
+        .expect("a finish");
+        let session = Session::new(sample_project()).with_materials(Library::new([base, finish]).expect("a library"));
+        let veneer = MaterialRef::new(1).expect("a material");
+        let lacquer = MaterialRef::new(2).expect("a material");
+
+        let base_is_finish = session
+            .resolve_material(model::Appearance::new(lacquer, None))
+            .expect_err("a finish used as a base has no base group");
+        let text = base_is_finish.to_string();
+        assert!(text.contains("Lacquer 90") && text.contains("material 2"), "{text}");
+
+        let finish_has_no_coat = session
+            .resolve_material(model::Appearance::new(veneer, Some(veneer)))
+            .expect_err("a base used as a finish has no coat");
+        let text = finish_has_no_coat.to_string();
+        assert!(text.contains("Veneer oak") && text.contains("material 1"), "{text}");
+
+        let missing = MaterialRef::new(9).expect("a material");
+        let missing_finish = session
+            .resolve_material(model::Appearance::new(veneer, Some(missing)))
+            .expect_err("a finish the library does not hold is named");
+        let text = missing_finish.to_string();
+        assert!(text.contains("material 9"), "{text}");
     }
 
     #[test]

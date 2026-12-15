@@ -8,7 +8,29 @@
 use std::collections::{BTreeMap, HashSet};
 
 use crate::id::MaterialId;
-use crate::material::{Material, MaterialError};
+use crate::material::{Base, Coat, ComposeError, Material, MaterialError};
+
+/// One base group and its optional coat, both read from one library (O18).
+///
+/// The frame turns this into its own surface once: the base's channels stay the base's and the
+/// finish's coat becomes the clear layer over them, never a second drawable (ADR 0243).
+#[derive(Clone, Copy, Debug)]
+pub struct Composition<'a> {
+    base: &'a Base,
+    coat: Option<Coat>,
+}
+
+impl<'a> Composition<'a> {
+    /// What the part is made of.
+    pub const fn base(&self) -> &'a Base {
+        self.base
+    }
+
+    /// The finish laid over the base, when the appearance named one.
+    pub const fn coat(&self) -> Option<Coat> {
+        self.coat
+    }
+}
 
 /// Every material of one library, indexed by its stable id.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -49,6 +71,29 @@ impl Library {
     /// Every record, in the order the ids sort.
     pub fn records(&self) -> impl Iterator<Item = &Material> {
         self.records.values()
+    }
+
+    /// One surface composed from a base record and an optional finish record (ADR 0243, O18).
+    ///
+    /// The base supplies the base group only and the finish supplies the coat group only, so a part
+    /// that names a base alone reaches the frame with no coat and a veneer and a lacquer are two
+    /// records composed where the frame asks. A record that is only a coat cannot be a base, and a
+    /// record without a coat cannot be a finish; both are refused with the record named.
+    pub fn compose(&self, base: MaterialId, finish: Option<MaterialId>) -> Result<Composition<'_>, ComposeError> {
+        let record = self.records.get(&base).ok_or(ComposeError::MissingBase { base })?;
+        let base_group =
+            record.base().ok_or_else(|| ComposeError::BaseIsFinish { base, name: record.name().to_owned() })?;
+        let coat = match finish {
+            None => None,
+            Some(finish) => {
+                let finish_record = self.records.get(&finish).ok_or(ComposeError::MissingFinish { finish })?;
+                let coat = finish_record
+                    .coat()
+                    .ok_or_else(|| ComposeError::FinishHasNoCoat { finish, name: finish_record.name().to_owned() })?;
+                Some(*coat)
+            }
+        };
+        Ok(Composition { base: base_group, coat })
     }
 
     /// The id a record this library has never held takes: the largest one plus one, or the first.
@@ -110,6 +155,56 @@ mod tests {
         let error = Library::new([veneer(1, "Oak"), veneer(1, "Beech")]).expect_err("one id twice");
         assert_eq!(error, MaterialError::Duplicate { id: id(1) });
         assert!(error.to_string().contains("twice"));
+    }
+
+    #[test]
+    fn a_base_and_a_finish_compose_into_one_base_group_and_one_coat() {
+        let base = Base::new([0.6, 0.45, 0.25], None, 0.8, 0.0, 1.5, 0.0, [0.0; 3]).expect("a veneer");
+        let coat = Coat::glossed(90.0).expect("a lacquer");
+        let records = [
+            Material::of_base(id(1), "Veneer oak", base.clone()).expect("a base"),
+            Material::new(id(2), "Lacquer 90", None, Some(coat)).expect("a finish"),
+            // A record carrying both groups is still one record of the library; composed as a base
+            // alone it hands over its base group and no coat (O18).
+            Material::new(id(3), "Melamine", Some(base.clone()), Some(coat)).expect("a combined record"),
+        ];
+        let library = Library::new(records).expect("three records");
+
+        let alone = library.compose(id(1), None).expect("a base alone");
+        assert_eq!(alone.base().roughness(), 0.8);
+        assert_eq!(alone.coat(), None, "a base named alone reaches the frame with no coat");
+
+        let composed = library.compose(id(1), Some(id(2))).expect("a veneer under a lacquer");
+        assert_eq!(composed.base().colour(), [0.6, 0.45, 0.25]);
+        let coat = composed.coat().expect("the finish supplies the coat");
+        assert_eq!((coat.weight(), coat.gloss()), (1.0, 90.0));
+
+        let combined_alone = library.compose(id(3), None).expect("a combined record as a base");
+        assert_eq!(combined_alone.coat(), None, "its own coat is not the finish of a base named alone");
+    }
+
+    #[test]
+    fn a_wrong_half_or_a_missing_record_is_refused_by_name() {
+        let base = Base::matte([0.6, 0.45, 0.25]).expect("a board");
+        let coat = Coat::glossed(90.0).expect("a lacquer");
+        let library = Library::new([
+            Material::of_base(id(1), "Veneer oak", base).expect("a base"),
+            Material::new(id(2), "Lacquer 90", None, Some(coat)).expect("a finish"),
+        ])
+        .expect("two records");
+
+        let finish_as_base = library.compose(id(2), None).expect_err("a finish has no base group");
+        assert_eq!(finish_as_base, ComposeError::BaseIsFinish { base: id(2), name: "Lacquer 90".to_owned() });
+        let text = finish_as_base.to_string();
+        assert!(text.contains("material 2") && text.contains("Lacquer 90"), "{text}");
+
+        let base_as_finish = library.compose(id(1), Some(id(1))).expect_err("a base has no coat");
+        assert_eq!(base_as_finish, ComposeError::FinishHasNoCoat { finish: id(1), name: "Veneer oak".to_owned() });
+        let text = base_as_finish.to_string();
+        assert!(text.contains("material 1") && text.contains("Veneer oak"), "{text}");
+
+        assert_eq!(library.compose(id(9), None).err(), Some(ComposeError::MissingBase { base: id(9) }));
+        assert_eq!(library.compose(id(1), Some(id(9))).err(), Some(ComposeError::MissingFinish { finish: id(9) }));
     }
 
     #[test]

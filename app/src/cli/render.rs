@@ -262,7 +262,7 @@ mod tests {
                 Placement::IDENTITY,
             )
             .expect("a shelf");
-        project.set_node_material(panel, Some(slot)).expect("the material slot");
+        project.set_node_material(panel, Some(model::Appearance::base_only(slot))).expect("the material slot");
         project
     }
 

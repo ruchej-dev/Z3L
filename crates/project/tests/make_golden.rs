@@ -176,10 +176,10 @@ fn scene() -> SceneFile {
     // The render material a surface wears is written beside the geometry and never a resolved
     // colour, so a file names the record and a library edit reaches it (Y7).
     project
-        .set_node_material(id(2), Some(MaterialRef::new(1).expect("a non-zero material")))
+        .set_node_material(id(2), Some(model::Appearance::base_only(MaterialRef::new(1).expect("a non-zero material"))))
         .expect("the shelf wears a material");
     project
-        .set_node_material(id(5), Some(MaterialRef::new(2).expect("a non-zero material")))
+        .set_node_material(id(5), Some(model::Appearance::base_only(MaterialRef::new(2).expect("a non-zero material"))))
         .expect("the ball wears a material");
     // Where a node places its material's picture is the node's own: the golden carries one board
     // that says how much of it the grain covers and which way it runs, and every other node says

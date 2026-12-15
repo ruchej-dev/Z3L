@@ -64,7 +64,7 @@ pub use contour_cmds::{
     CONTOUR_UNION_ID, CONTOUR_UNION_LABEL, ContourBoolean, ContourBooleanPlan, ContourOp, MAX_BOOLEAN_OPERANDS,
     is_contour_operand,
 };
-pub use diagnostics::{PanelDiagnostic, RecordMaterialGap, diagnose_panel, record_material_gaps};
+pub use diagnostics::{MaterialRole, PanelDiagnostic, RecordMaterialGap, diagnose_panel, record_material_gaps};
 pub use drilling_cmds::{
     DRILLING_APPLY_ID, DRILLING_APPLY_LABEL, DRILLING_BLANK_APPLY_ID, DRILLING_BLANK_APPLY_LABEL, DRILLING_CREATE_ID,
     DRILLING_CREATE_LABEL, DRILLING_REMOVE_ID, DRILLING_REMOVE_LABEL, DRILLING_REPLACE_ID, DRILLING_REPLACE_LABEL,
@@ -103,7 +103,7 @@ pub use parts::{
 pub use preview::Preview;
 pub use product_cmds::{ProductCreate, ProductEnvelopeSet};
 pub use read::{Query, QueryError};
-pub use resolve::{SelectionCache, Stamp, anchor_of, choice_of, resolve_slot};
+pub use resolve::{SelectionCache, Stamp, anchor_of, appearance, choice_of, resolve_slot};
 pub use scene_cmds::{
     CameraCreate, CameraLensSet, CameraProjectionSet, LightCreate, LightParamsSet, SceneActiveCameraSet,
 };

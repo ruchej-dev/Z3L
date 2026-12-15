@@ -49,9 +49,10 @@ mod store;
 mod wire;
 
 pub use id::MaterialId;
-pub use library::Library;
+pub use library::{Composition, Library};
 pub use material::{
-    Base, Coat, Decor, MAX_ABSORPTION, MAX_IOR, MAX_NAME_CHARS, MAX_PICTURE_CHARS, Material, MaterialError, Turns,
+    Base, Coat, ComposeError, Decor, MAX_ABSORPTION, MAX_IOR, MAX_NAME_CHARS, MAX_PICTURE_CHARS, Material,
+    MaterialError, Turns,
 };
 pub use picture::{MAX_PICTURE_SIDE, Picture, PictureError};
 pub use store::{ImportError, LIBRARY_FILE, LoadError, MAX_PICTURE_COPIES, Revision, SaveError, Store, TEXTURES_DIR};
