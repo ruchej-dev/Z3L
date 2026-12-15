@@ -2024,6 +2024,14 @@ messages! {
     DrillingLineLength = ["Line length", "Длина линии"],
     DrillingPitch = ["Pitch", "Шаг"],
     FastenerNone = ["The directory carries no fastener records.", "В каталоге нет записей крепежа."],
+    FastenerLineGone = [
+        "The fastener line is no longer on the panel.",
+        "Линии крепежа больше нет на панели."
+    ],
+    FastenerNotCreated = [
+        "The fastener line could not be created.",
+        "Не удалось создать линию крепежа."
+    ],
     CmdApplyDrilling = ["Apply drilling", "Сверлить"],
     CmdRemoveDrilling = ["Remove drilling", "Удалить сверловку"],
     // ── Fastener joints (K13) ───────────────────────────────────────────────

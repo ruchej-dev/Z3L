@@ -11,19 +11,21 @@ use egui::{Button, ComboBox, RichText, TextEdit, Ui};
 use engine::node_cmds::NODE_MATERIAL_SET_ID;
 use engine::panel_cmds::{
     BEVEL_CLEAR_ID, BEVEL_SET_ID, BOW_CLEAR_ID, BOW_SET_ID, CORNER_BANDING_CLEAR_ID, CORNER_BANDING_SET_ID,
-    CORNER_CLEAR_ID, CORNER_SET_ID, EDGE_BANDING_CLEAR_ID, EDGE_BANDING_SET_ID, MATERIAL_SET_ID, OUTLINE_CONTOUR_ID,
-    RESIZE_ID, RING_BANDING_CLEAR_ID, RING_BANDING_SET_ID, THICKNESS_SET_ID, TRIM_SET_ID,
+    CORNER_CLEAR_ID, CORNER_SET_ID, EDGE_BANDING_CLEAR_ID, EDGE_BANDING_SET_ID, MACHINING_ADD_ID, MACHINING_UPDATE_ID,
+    MATERIAL_SET_ID, OUTLINE_CONTOUR_ID, RESIZE_ID, RING_BANDING_CLEAR_ID, RING_BANDING_SET_ID, THICKNESS_SET_ID,
+    TRIM_SET_ID,
 };
 use engine::{
-    Dimension, EditScope, NodeMaterialSet, NodeRules, PanelBevelClear, PanelBevelSet, PanelBowClear, PanelBowSet,
-    PanelCornerBandingClear, PanelCornerBandingSet, PanelCornerClear, PanelCornerSet, PanelDiagnostic,
-    PanelEdgeBandingClear, PanelEdgeBandingSet, PanelMaterialSet, PanelOutlineToContour, PanelResize,
-    PanelRingBandingClear, PanelRingBandingSet, PanelThicknessSet, PanelTrimSet, Session,
+    CONNECTION_JOIN_ID, ConnectionJoin, Dimension, EditScope, NodeMaterialSet, NodeRules, PanelBevelClear,
+    PanelBevelSet, PanelBowClear, PanelBowSet, PanelCornerBandingClear, PanelCornerBandingSet, PanelCornerClear,
+    PanelCornerSet, PanelDiagnostic, PanelEdgeBandingClear, PanelEdgeBandingSet, PanelMachiningAdd,
+    PanelMachiningUpdate, PanelMaterialSet, PanelOutlineToContour, PanelResize, PanelRingBandingClear,
+    PanelRingBandingSet, PanelThicknessSet, PanelTrimSet, Session,
 };
 use model::{
     ContourSegmentId, CornerBanding, CornerFeature, CornerFeatureKind, EdgeBanding, EdgeId, EdgeRef, Extent, Id,
-    ItemId, MAX_BEVEL_ANGLE, MachiningId, MaterialRef, Operation, Panel, PanelNominalSize, PanelType, RectCorner,
-    RectEdge, RingBanding, SegmentSource, VertexId,
+    ItemId, MAX_BEVEL_ANGLE, MachiningAnchor, MachiningId, MachiningKind, MachiningParams, MaterialRef, Operation,
+    Panel, PanelNominalSize, PanelType, RectCorner, RectEdge, RingBanding, SegmentSource, VertexId,
 };
 use serde_json::Value;
 use text::Message;
@@ -32,6 +34,7 @@ use units::{Degrees, Length};
 use crate::command::{dispatch as dispatch_command, json};
 use crate::contour_edit::{ContourEntry, ContourTarget};
 use crate::form::{labeled, labeled_hover};
+use crate::machining::fasten::{self, FastenDraft};
 use crate::machining::{Group, MachiningAction, MachiningSection, diagnostic_machining};
 use crate::material_picker::MaterialPicker;
 use crate::operation_card::{OperationCard, Outcome};
@@ -59,6 +62,8 @@ pub(crate) struct PanelCard {
     machining: MachiningSection,
     /// The treatment card one corner's button opened, or `None`.
     corner_window: Option<CornerWindow>,
+    /// The parameter card a fastener row's name button or the section's `+` opened (U147).
+    fasten_window: Option<FastenWindow>,
     /// The joint a person named, so its own row answers the card.
     ///
     /// A joint is a record of the document and not a node, so the selection names it beside the node
@@ -268,6 +273,124 @@ impl MaterialDraft {
             self.base_thickness = panel.last_known_thickness();
             self.thickness = self.base_thickness.millimetres_f64();
         }
+    }
+}
+
+/// The parameter card of one fastener line: its record, end, span mode and numbers.
+///
+/// The card is a draft like a corner's: nothing is written until *Apply*, one command (or one
+/// `connection.join` after the update, in one edit scope) carries the draft, and Escape or the close
+/// leaves the line as it was (U147, ADR 0292).
+#[derive(Debug)]
+struct FastenWindow {
+    /// The panel the line belongs to.
+    panel: Id,
+    /// The line being edited, or `None` while the `+` card is still blank.
+    machining: Option<MachiningId>,
+    /// The end the line is anchored to.
+    anchor: MachiningAnchor,
+    /// The record and the stretch the fields edit.
+    draft: FastenDraft,
+    /// The shared host: title, close, confirm and Escape.
+    card: OperationCard,
+    /// A refused confirm, shown inside the card.
+    error: Option<String>,
+}
+
+impl FastenWindow {
+    /// Reads one line (or a blank line) into a fresh card anchored at `anchor`.
+    fn open(session: &Session, panel: Id, machining: Option<MachiningId>, anchor: egui::Rect) -> Option<Self> {
+        let board = session.project().panel(panel)?;
+        let (anchor_edge, draft) = match machining {
+            Some(id) => {
+                let record = board.machining_by_id(id)?;
+                (record.anchor(), FastenDraft::of(record.fastening()?))
+            }
+            None => (
+                crate::machining::default_anchor(MachiningKind::Fasten, board)?,
+                FastenDraft::blank(session.catalogue()),
+            ),
+        };
+        let mut card = OperationCard::default();
+        card.open_at(anchor);
+        Some(Self { panel, machining, anchor: anchor_edge, draft, card, error: None })
+    }
+
+    /// Draws the card's rows: the end, record, against board, span mode, inset and run or clearance.
+    fn fields(&mut self, ui: &mut Ui, panel: &Panel, project: &model::Project, catalogue: &catalog::Catalogue) {
+        if let Some(error) = &self.error {
+            ui.colored_label(theme::danger(ui), error);
+        }
+        let salt = self.machining.map_or(self.panel.get().rotate_left(8), MachiningId::get);
+        fasten::fields(
+            ui,
+            fasten::FastenFields {
+                panel_id: self.panel,
+                salt,
+                anchor: &mut self.anchor,
+                panel,
+                project,
+                catalogue,
+                draft: &mut self.draft,
+            },
+        );
+    }
+
+    /// Writes the draft as one command (or add), or nothing when it names the stored line already.
+    fn commit(&self, session: &mut Session, lang: crate::Lang) -> Result<(), String> {
+        let params = MachiningParams::Fasten(self.draft.fastening());
+        let anchor = self.anchor;
+        let second = self.draft.join;
+        if let Some(id) = self.machining {
+            let Some(record) = session.project().panel(self.panel).and_then(|panel| panel.machining_by_id(id)) else {
+                return Err(Message::FastenerLineGone.text(lang).to_owned());
+            };
+            let changed = record.anchor() != anchor || record.params() != &params;
+            if second.is_none() && !changed {
+                return Ok(());
+            }
+            if let Some(second) = second {
+                let scope = session.edit_scope();
+                let result = (|| -> Result<(), String> {
+                    if changed {
+                        let request = PanelMachiningUpdate { panel: self.panel, machining: id, anchor, params };
+                        dispatch_in(session, scope, MACHINING_UPDATE_ID, &json(&request)?)?;
+                    }
+                    let join = ConnectionJoin { panel: self.panel, machining: id, second };
+                    dispatch_in(session, scope, CONNECTION_JOIN_ID, &json(&join)?)?;
+                    Ok(())
+                })();
+                if let Err(error) = result {
+                    session.cancel_edit(scope);
+                    return Err(error);
+                }
+                session.end_edit();
+                return Ok(());
+            }
+            let request = PanelMachiningUpdate { panel: self.panel, machining: id, anchor, params };
+            return dispatch_command(session, MACHINING_UPDATE_ID, &json(&request)?).map(|_| ());
+        }
+        let add = PanelMachiningAdd { panel: self.panel, anchor, params };
+        if let Some(second) = second {
+            let scope = session.edit_scope();
+            let result = (|| -> Result<(), String> {
+                let outcome =
+                    session.dispatch_in(scope, MACHINING_ADD_ID, &json(&add)?).map_err(|error| error.to_string())?;
+                let Some(created) = outcome.created_machining_id() else {
+                    return Err(Message::FastenerLineGone.text(lang).to_owned());
+                };
+                let join = ConnectionJoin { panel: self.panel, machining: created, second };
+                dispatch_in(session, scope, CONNECTION_JOIN_ID, &json(&join)?)?;
+                Ok(())
+            })();
+            if let Err(error) = result {
+                session.cancel_edit(scope);
+                return Err(error);
+            }
+            session.end_edit();
+            return Ok(());
+        }
+        dispatch_command(session, MACHINING_ADD_ID, &json(&add)?).map(|_| ())
     }
 }
 
@@ -607,19 +730,42 @@ impl PanelCard {
         // A fastener line drills through the board it names, so the lines a panel carries are read
         // beside its bands and above the shape they cross (U150); the cuts stay below the shape.
         ui.separator();
-        section(ui, "panel.fasteners", Message::SectionFasteners.text(lang), false, |ui| {
-            // The joints that name this board come first: a joint is the record behind a run, and a
-            // row of fasteners a person authored sits under it (K13, `docs/domain/fasteners.md` §5).
-            let joints = crate::joints::rows(session, panel_id, lang);
-            if !joints.is_empty() {
-                if let Some(named) = crate::joints::show(ui, lang, &joints, self.joint, &mut joint_actions) {
-                    self.joint = Some(named);
-                    named_joint = Some(named);
+        let mut add_fastener = None;
+        crate::section::section_action(
+            ui,
+            "panel.fasteners",
+            Message::SectionFasteners.text(lang),
+            false,
+            |ui| {
+                let response =
+                    crate::icons::icon_button(ui, crate::icons::actions::ADD, Message::AddFastenerLine.text(lang));
+                if response.clicked() {
+                    add_fastener = Some(response.rect);
                 }
-                ui.add_space(4.0);
-            }
-            self.machining.show(ui, &context, &mut machining_actions, Group::Fasteners);
+            },
+            |ui| {
+                // The joints that name this board come first: a joint is the record behind a run, and
+                // a row of fasteners a person authored sits under it (K13, `docs/domain/fasteners.md` §5).
+                let joints = crate::joints::rows(session, panel_id, lang);
+                if !joints.is_empty() {
+                    if let Some(named) = crate::joints::show(ui, lang, &joints, self.joint, &mut joint_actions) {
+                        self.joint = Some(named);
+                        named_joint = Some(named);
+                    }
+                    ui.add_space(4.0);
+                }
+                self.machining.show(ui, &context, &mut machining_actions, Group::Fasteners);
+            },
+        );
+        let fastener_request = self.machining.take_fastener_open().or_else(|| {
+            add_fastener.map(|anchor| crate::machining::FastenerOpen { panel: panel_id, machining: None, anchor })
         });
+        if let Some(request) = fastener_request
+            && let Some(window) = FastenWindow::open(session, request.panel, request.machining, request.anchor)
+        {
+            self.corner_window = None;
+            self.fasten_window = Some(window);
+        }
         ui.separator();
         section(ui, "panel.shape", Message::SectionShape.text(lang), false, |ui| {
             contour_request = self.show_shape(ui, panel_id, panel, panel_entry, rules, &mut actions);
@@ -905,6 +1051,7 @@ impl PanelCard {
                         egui::pos2(edge, response.rect.top()),
                         egui::pos2(edge, response.rect.bottom()),
                     );
+                    self.fasten_window = None;
                     self.corner_window = Some(CornerWindow::open(panel_id, corner_id, current, anchor));
                 }
             });
@@ -913,12 +1060,16 @@ impl PanelCard {
 
     /// The rectangle the open operation card covered last frame, for `Chrome::covers`.
     pub(crate) fn operation_rect(&self) -> Option<egui::Rect> {
-        self.corner_window.as_ref().and_then(|window| window.card.rect())
+        self.corner_window
+            .as_ref()
+            .and_then(|window| window.card.rect())
+            .or_else(|| self.fasten_window.as_ref().and_then(|window| window.card.rect()))
     }
 
     /// Whether an operation card is up, so the window keeps the keys for it.
     pub(crate) fn operation_is_open(&self) -> bool {
         self.corner_window.as_ref().is_some_and(|window| window.card.is_open())
+            || self.fasten_window.as_ref().is_some_and(|window| window.card.is_open())
     }
 
     /// Draws the open corner parameter card and dispatches the one command its confirm asks for.
@@ -927,15 +1078,54 @@ impl PanelCard {
     /// panel it was opened from and `Chrome::covers` can name the rectangle it took (ADR 0080). The
     /// card is never drawn from inside the panel's scroller: it floats over the scene.
     pub(crate) fn show_corner_card(&mut self, ctx: &egui::Context, session: &mut Session, viewport: egui::Rect) {
-        let Some(mut window) = self.corner_window.take() else { return };
-        // A panel that is no longer in the document closes its card: there is nothing left to treat.
-        if session.project().panel(window.panel).is_none() {
+        if let Some(mut window) = self.corner_window.take() {
+            // A panel that is no longer in the document closes its card: there is nothing left to treat.
+            if session.project().panel(window.panel).is_some() {
+                let lang = crate::language(ctx);
+                let title = Message::CornerWith.with(lang, [corner_name(window.corner, lang).as_str()]);
+                let mut card = std::mem::take(&mut window.card);
+                let outcome = card.show(ctx, viewport, title, |ui| window.fields(ui, lang));
+                window.card = card;
+                let keep = match outcome {
+                    Outcome::Confirmed => match window.commit(session, lang) {
+                        Ok(()) => false,
+                        Err(sentence) => {
+                            window.error = Some(sentence);
+                            true
+                        }
+                    },
+                    Outcome::Cancelled => false,
+                    Outcome::None => true,
+                };
+                if keep {
+                    self.corner_window = Some(window);
+                }
+            }
+        }
+        self.show_fasten_card(ctx, session, viewport);
+    }
+
+    /// Draws the open fastener parameter card and writes its one command on confirm (U147).
+    fn show_fasten_card(&mut self, ctx: &egui::Context, session: &mut Session, viewport: egui::Rect) {
+        let Some(mut window) = self.fasten_window.take() else { return };
+        let exists = session
+            .project()
+            .panel(window.panel)
+            .is_some_and(|panel| window.machining.is_none_or(|id| panel.machining_by_id(id).is_some()));
+        if !exists {
             return;
         }
         let lang = crate::language(ctx);
-        let title = Message::CornerWith.with(lang, [corner_name(window.corner, lang).as_str()]);
+        let title = Message::MachiningFasten.text(lang).to_owned();
         let mut card = std::mem::take(&mut window.card);
-        let outcome = card.show(ctx, viewport, title, |ui| window.fields(ui, lang));
+        let outcome = match session.project().panel(window.panel) {
+            Some(panel) => {
+                let project = session.project();
+                let catalogue = session.catalogue();
+                card.show(ctx, viewport, title, |ui| window.fields(ui, panel, project, catalogue))
+            }
+            None => Outcome::Cancelled,
+        };
         window.card = card;
         let keep = match outcome {
             Outcome::Confirmed => match window.commit(session, lang) {
@@ -949,7 +1139,7 @@ impl PanelCard {
             Outcome::None => true,
         };
         if keep {
-            self.corner_window = Some(window);
+            self.fasten_window = Some(window);
         }
     }
 
@@ -2997,8 +3187,10 @@ mod tests {
             .count();
         assert_eq!(drawn_trims, 4, "one signed number per end, inside the shape: {rows:?}");
 
-        // The fasteners section moved out of the machining block and still offers its action.
-        assert!(top("Add a fastener line").is_some(), "the fasteners section draws its row: {rows:?}");
+        // The fasteners section moved out of the machining block and adds from its header `+`, not
+        // from a one-item menu in the body (U147).
+        assert!(top("Fasteners").is_some(), "the fasteners header is in the maker's order: {rows:?}");
+        assert!(!top("Add a fastener line").is_some(), "the one-item add menu is gone: {rows:?}");
     }
 
     #[test]
@@ -3204,6 +3396,104 @@ mod tests {
         assert!(texts.iter().any(|text| text == "15.8"), "and its number is the field: {texts:?}");
         assert!(texts.iter().any(|text| text == "Material") && texts.iter().any(|text| text == "Thickness"));
     }
+    /// A panel with one bounded fastener line on its first end, in a directory with fasteners.
+    fn fastener_session() -> (Session, Id, MachiningId) {
+        let catalogue = catalog::default_catalogue().expect("the starter catalogue");
+        let mut session = Session::with_directory(testkit::sample_project(), catalogue);
+        let panel = Id::new(2).expect("panel id");
+        let fastener = model::ItemId::new(1, 302).expect("the dowel");
+        let anchor = MachiningAnchor::edge(model::EdgeRef::Rect { edge: EdgeId::new(1).expect("edge") });
+        let span = model::FastenSpan::Bounded { from: model::FastenEnd::Start, inset: mm(37), length: mm(200) };
+        let params = MachiningParams::Fasten(model::Fastening::new(fastener, span));
+        let request = PanelMachiningAdd { panel, anchor, params };
+        let id = session
+            .dispatch(MACHINING_ADD_ID, &json(&request).expect("params"))
+            .expect("seed the line")
+            .created_machining_id()
+            .expect("a record id");
+        (session, panel, id)
+    }
+
+    #[test]
+    fn a_fastener_card_confirm_writes_one_update_and_one_undo() {
+        let (mut session, panel, line) = fastener_session();
+        let anchor = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(60.0, 20.0));
+        let mut window = FastenWindow::open(&session, panel, Some(line), anchor).expect("the card opens");
+        assert_eq!(window.draft.inset, mm(37), "the card reads the line's inset");
+        assert_eq!(window.draft.run, mm(200), "and its run");
+        window.draft.inset = mm(50);
+        let before = session.project().revision();
+        window.commit(&mut session, crate::Lang::En).expect("the confirm writes");
+        let record = session.project().panel(panel).expect("panel").machining_by_id(line).expect("record").clone();
+        assert_eq!(
+            record.fastening().map(|fastening| fastening.span()),
+            Some(model::FastenSpan::Bounded { from: model::FastenEnd::Start, inset: mm(50), length: mm(200) }),
+            "the confirm writes the draft's number"
+        );
+        assert_eq!(session.project().revision().get(), before.get() + 1, "one revision");
+        session.undo().expect("one undo");
+        let restored = session.project().panel(panel).expect("panel").machining_by_id(line).expect("record").clone();
+        assert_eq!(
+            restored.fastening().map(|fastening| fastening.span()),
+            Some(model::FastenSpan::Bounded { from: model::FastenEnd::Start, inset: mm(37), length: mm(200) }),
+            "and one undo puts the line back"
+        );
+        session.undo().expect("the seed is the only older entry");
+        assert!(!session.can_undo(), "the confirm was exactly one undo entry");
+    }
+
+    #[test]
+    fn a_fastener_card_confirm_on_a_second_board_authors_the_joint_in_one_undo() {
+        let catalogue = catalog::default_catalogue().expect("the starter catalogue");
+        let mut session = Session::with_directory(testkit::sample_project(), catalogue);
+        let panel = Id::new(2).expect("panel id");
+        let front = Id::new(4).expect("the fixture's front");
+        let anchor = MachiningAnchor::edge(model::EdgeRef::Rect { edge: EdgeId::new(2).expect("edge") });
+        let params = MachiningParams::Fasten(model::Fastening::new(
+            model::ItemId::new(1, 302).expect("the dowel"),
+            model::FastenSpan::Whole,
+        ));
+        let request = PanelMachiningAdd { panel, anchor, params };
+        let line = session
+            .dispatch(MACHINING_ADD_ID, &json(&request).expect("params"))
+            .expect("seed the line")
+            .created_machining_id()
+            .expect("a record id");
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(60.0, 20.0));
+        let mut window = FastenWindow::open(&session, panel, Some(line), rect).expect("the card opens");
+        window.draft.join = Some(front);
+        window.commit(&mut session, crate::Lang::En).expect("the confirm joins the line");
+        assert_eq!(session.project().connections().len(), 1, "the joint arrives");
+        assert!(
+            session.project().panel(panel).is_some_and(|panel| panel.machining_by_id(line).is_none()),
+            "the line becomes the joint"
+        );
+        session.undo().expect("one undo");
+        assert!(session.project().connections().is_empty(), "the joint goes back");
+        assert!(
+            session.project().panel(panel).is_some_and(|panel| panel.machining_by_id(line).is_some()),
+            "and the line returns"
+        );
+        session.undo().expect("the seed is the only older entry");
+        assert!(!session.can_undo(), "the join was one undo entry");
+    }
+
+    #[test]
+    fn a_blank_fastener_card_appends_one_line_in_one_undo() {
+        let (mut session, panel, _line) = fastener_session();
+        let before = session.project().panel(panel).expect("panel").machining().len();
+        let revision = session.project().revision();
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(60.0, 20.0));
+        let window = FastenWindow::open(&session, panel, None, rect).expect("a blank card opens");
+        window.commit(&mut session, crate::Lang::En).expect("the blank card appends a line");
+        assert_eq!(session.project().panel(panel).expect("panel").machining().len(), before + 1, "one line added");
+        assert_eq!(session.project().revision().get(), revision.get() + 1, "one revision");
+        session.undo().expect("one undo");
+        assert_eq!(session.project().panel(panel).expect("panel").machining().len(), before, "and one line removed");
+        session.undo().expect("the seed is the only older entry");
+        assert!(!session.can_undo(), "the append was one undo entry");
+    }
+
     #[test]
     fn a_temporary_band_is_named_as_temporary_in_both_languages() {
         // K21: a band record the import made from a file's numbers is named as temporary on the card.

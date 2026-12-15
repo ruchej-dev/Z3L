@@ -104,6 +104,10 @@ already says what happened; history before this file is `git log --oneline`.
   right; the panel's material row is a button naming its current record, and the pick is one undo
   entry (U141, ADR 0297).
 
+- A panel's fastener section is one short row per line — the end it runs along, a button carrying the
+  record's name and the delete button — and the `+` in its header opens the same parameter card the
+  name opens; confirming writes one undo entry and Escape cancels without a write (U147).
+
 ### Changed
 
 - A panel's ends are labelled by their number, with the product word in the hover — a post's edge 1

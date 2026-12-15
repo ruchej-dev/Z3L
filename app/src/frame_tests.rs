@@ -11091,6 +11091,123 @@ fn a_frame_of_a_selected_kitchen_costs_the_selection_and_not_the_document() {
 }
 
 #[test]
+fn a_fastener_line_is_one_row_and_its_parameter_card_writes_one_undo_entry() {
+    // U147: the fastener section is a row per line — the end, the record's name button and the delete
+    // — and the numbers live in the parameter card over the scene. The section adds a blank card
+    // from the header's `+`, Escape cancels without a write, and every confirmed act is one undo.
+    let catalogue = catalog::default_catalogue().expect("the starter catalogue");
+    let mut session = engine::Session::with_directory(testkit::sample_project(), catalogue);
+    let panel = model::Id::new(2).expect("the shelf");
+    let fastener = model::ItemId::new(1, 302).expect("the dowel");
+    let anchor = model::MachiningAnchor::edge(model::EdgeRef::Rect { edge: model::EdgeId::new(1).expect("edge 1") });
+    let bounded = model::FastenSpan::Bounded {
+        from: model::FastenEnd::Start,
+        inset: testkit::millimetres(37),
+        length: testkit::millimetres(200),
+    };
+    let params = model::MachiningParams::Fasten(model::Fastening::new(fastener, bounded));
+    let request = engine::PanelMachiningAdd { panel, anchor, params };
+    let line = session
+        .dispatch(engine::panel_cmds::MACHINING_ADD_ID, &serde_json::to_value(request).expect("params"))
+        .expect("seed the fastener line")
+        .created_machining_id()
+        .expect("a record id");
+
+    let mut harness = Harness::with_session("frame-fastener-card", session);
+    let chrome = harness.settle();
+    // Select the shelf from the tree so the inspector is the panel's card.
+    let shelf_row = harness.tree_row(&chrome, "Shelf");
+    harness.click(shelf_row, egui::PointerButton::Primary);
+    harness.settle();
+    let header = harness.face(Message::SectionFasteners.text(Lang::En)).expect("the Fasteners header");
+    harness.click(header, egui::PointerButton::Primary);
+    harness.settle();
+
+    // The main card has one row per line: its end and the record's name, with no numbers or combos.
+    for text in ["End Rear", "Dowel 8 x 30"] {
+        assert!(harness.drew(text), "the fastener row draws `{text}`: {:?}", harness.drawn);
+    }
+    for gone in ["Inset", "Length", "Measured from", "Add a fastener line"] {
+        assert!(!harness.drew(gone), "the row is not the inline editor and has no add menu: `{gone}`");
+    }
+    let line_points =
+        harness.faces.iter().filter(|(role, name, _)| *role == egui::accesskit::Role::Button && name == "−").count();
+    assert_eq!(line_points, 1, "one delete button for the one line");
+
+    // The name button opens the parameter card with the line's four values.
+    let button = harness.control(egui::accesskit::Role::Button, "Dowel 8 x 30").expect("the name button");
+    harness.click(button, egui::PointerButton::Primary);
+    let chrome = harness.settle();
+    assert!(harness.app.tabs.active().operation_card_is_open(), "the name button opens the card");
+    let card = chrome.operation.expect("the open card is chrome");
+    assert!(chrome.covers(card.center()), "the card is chrome over the scene");
+    for text in ["Fastener line", "Dowel 8 x 30", "A length", "37", "200"] {
+        assert!(harness.drew(text), "the card draws `{text}`: {:?}", harness.drawn);
+    }
+
+    // Escape closes the card without writing anything.
+    let revision = harness.revision();
+    let before = harness.app.tabs.active().session.project().panel(panel).expect("the shelf").clone();
+    harness.press(egui::Key::Escape, egui::Modifiers::NONE);
+    assert!(!harness.app.tabs.active().operation_card_is_open(), "Escape closes the card");
+    assert_eq!(harness.revision(), revision, "and writes nothing");
+    assert_eq!(harness.app.tabs.active().session.project().panel(panel), Some(&before));
+
+    // The `+` in the section header opens the same card blank; Apply appends one line in one undo.
+    let plus = harness
+        .control(egui::accesskit::Role::Button, Message::AddFastenerLine.text(Lang::En))
+        .expect("the Fasteners header draws the `+` button");
+    harness.click(plus, egui::PointerButton::Primary);
+    let chrome = harness.settle();
+    assert!(harness.app.tabs.active().operation_card_is_open(), "`+` opens the blank card");
+    let card = chrome.operation.expect("the blank card is chrome");
+    assert!(chrome.covers(card.center()), "and is chrome too");
+    let apply =
+        harness.control(egui::accesskit::Role::Button, Message::Apply.text(Lang::En)).expect("the card draws Apply");
+    let before_count = harness.app.tabs.active().session.project().panel(panel).expect("the shelf").machining().len();
+    harness.click(apply, egui::PointerButton::Primary);
+    harness.settle();
+    assert!(!harness.app.tabs.active().operation_card_is_open(), "Apply closes the card");
+    let after_count = harness.app.tabs.active().session.project().panel(panel).expect("the shelf").machining().len();
+    assert_eq!(after_count, before_count + 1, "Apply appends one line");
+    harness.press(egui::Key::Z, egui::Modifiers::CTRL);
+    assert_eq!(
+        harness.app.tabs.active().session.project().panel(panel).expect("the shelf").machining().len(),
+        before_count,
+        "one undo takes the appended line back"
+    );
+
+    // The delete button removes one line, and one undo brings it back.
+    let row_before = harness.app.tabs.active().session.project().panel(panel).expect("the shelf").clone();
+    assert!(row_before.machining().iter().any(|record| record.id() == line));
+    let deletes: Vec<egui::Pos2> = harness
+        .faces
+        .iter()
+        .filter(|(role, name, _)| *role == egui::accesskit::Role::Button && name == "−")
+        .map(|(_, _, rect)| rect.center())
+        .collect();
+    assert_eq!(deletes.len(), 1, "one delete button for the one line");
+    harness.click(deletes[0], egui::PointerButton::Primary);
+    harness.settle();
+    assert!(
+        harness.app.tabs.active().session.project().panel(panel).is_some_and(|panel| panel.machining().is_empty()),
+        "the delete removes the line"
+    );
+    harness.press(egui::Key::Z, egui::Modifiers::CTRL);
+    assert!(
+        harness
+            .app
+            .tabs
+            .active()
+            .session
+            .project()
+            .panel(panel)
+            .is_some_and(|panel| panel.machining().iter().any(|record| record.id() == line)),
+        "one undo brings the line back"
+    );
+}
+
+#[test]
 fn the_panel_material_is_chosen_in_a_browser_window_that_owns_the_pointer() {
     // U141: the panel's material row is a button that opens a browser over the scene; the family
     // list and search narrow the rows the directory holds, Escape closes without a write, a press

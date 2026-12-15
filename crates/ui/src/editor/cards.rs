@@ -735,7 +735,6 @@ mod tests {
             (panel, "Material", "Plain 18 mm board"),
             (panel, "Surface", "No material"),
             (panel, "Banding", Message::AddBanding.text(crate::Lang::En)),
-            (panel, "Fasteners", Message::AddFastenerLine.text(crate::Lang::En)),
             (panel, "Shape", Message::SectionOutline.text(crate::Lang::En)),
             (panel, "Machining", Message::AddOperation.text(crate::Lang::En)),
             (panel, "Diagnostics", Message::NoIssues.text(crate::Lang::En)),
