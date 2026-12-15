@@ -144,6 +144,19 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Done
 
+- `[x]` **U165** smooth curved primitives and a sharper filter
+  Why: The saved A4 still life was poor: the glass and brass balls were faceted into blocky
+   patches because curved primitives were flat-shaded and the tracer ignored mesh normals, the
+   three-level filter smeared reflections, and caustic fireflies survived; a run was slow in
+   submissions per band.
+  Shape: Curved primitives carry crease-aware smooth normals, the tracer interpolates
+   per-corner normals, the filter runs two levels with a median firefly guard, and a sample
+   dispatches every band in one submit with retirement decoupled from the blend.
+  Done: Spheres render smoothly in the viewport and the final image, cones keep a sharp rim,
+   the filter no longer leaves blocky reflections or isolated specks, and cargo xtask ci is
+   green.
+  `files: crates/mesh/src/lib.rs,crates/final/src/soup.rs,crates/final/src/gpu,app/src/render_place.rs` — `cc7f66e`
+
 - `[x]` **U164** a draft matches the window and the picture is never stretched
   Why: The owner reported the render place picture as a small resolution stretched over a big
    size: the draft asked for a fixed size while the room can be larger, the page enlarged the
