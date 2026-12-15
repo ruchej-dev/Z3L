@@ -114,6 +114,19 @@ impl BooleanArm {
         self.refusal.as_deref()
     }
 
+    /// The sentence the status bar prints while this arm waits for its next operand (U160).
+    pub const fn hint(&self) -> Message {
+        match self.kind {
+            BooleanOperand::Rings => Message::BooleanStepRing,
+            BooleanOperand::Bodies => Message::BooleanStepBody,
+        }
+    }
+
+    /// Why the last pick was refused, as the arm's own message for the status bar (U160).
+    pub fn refusal_message(&self) -> Option<Message> {
+        self.refusal.as_ref().map(|_| Message::BooleanNotBuilt)
+    }
+
     /// The words that name the operation.
     pub const fn label(&self) -> Message {
         match self.op {

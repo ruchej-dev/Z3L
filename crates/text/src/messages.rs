@@ -1260,6 +1260,18 @@ messages! {
     BooleanPick = ["Contours picked: {}", "Выбрано контуров: {}"],
     BooleanPickBody = ["Bodies picked: {}", "Выбрано тел: {}"],
     BooleanBase = ["Base: {}", "База: {}"],
+    BooleanStepRing = [
+        "Pick a second contour for the boolean, or Esc to cancel",
+        "Выберите второй контур для булевой операции или Esc, чтобы отменить"
+    ],
+    BooleanStepBody = [
+        "Pick the tool body for the boolean, or Esc to cancel",
+        "Выберите тело-инструмент для булевой операции или Esc, чтобы отменить"
+    ],
+    BooleanNotBuilt = [
+        "The boolean could not be built from these operands",
+        "Булеву операцию из этих операндов построить не удалось"
+    ],
     ToolFillet = ["Fillet", "Скругление"],
     ToolChamfer = ["Chamfer", "Фаска"],
     ToolShell = ["Shell", "Оболочка"],

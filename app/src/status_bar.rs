@@ -713,6 +713,9 @@ impl Document {
         if let Some(draft) = self.editor.box_draft() {
             return Some(Step { words: draft.hint(), refusal: None });
         }
+        if let Some(arm) = self.editor.boolean_arm() {
+            return Some(Step { words: arm.hint(), refusal: arm.refusal_message() });
+        }
         self.extrude_gizmo.hint().map(|words| Step { words, refusal: None })
     }
 
@@ -1305,5 +1308,46 @@ mod tests {
                 );
             }
         }
+    }
+    #[test]
+    fn an_armed_boolean_prints_its_step_and_its_refusal() {
+        // U160: the shape U133 gave the draft tools is the boolean arm's too — its own Message while
+        // it waits, and its own refusal when a pick does not build.
+        use model::Placement;
+        let length = |mm: i64| units::Length::from_millimetres(mm).expect("a length");
+        let mut project = testkit::sample_project();
+        let root = project.root().id();
+        let body = project
+            .add_object(
+                root,
+                "Body",
+                Placement::IDENTITY,
+                model::Geometry::mesh(
+                    model::Mesh::cuboid([length(0), length(0), length(0)], [length(100), length(100), length(100)])
+                        .expect("a cube"),
+                ),
+            )
+            .expect("a body");
+        let session = engine::Session::with_directory(project, testkit::sample_catalog());
+        let mut document = crate::document::Document::new(
+            None,
+            &ui::settings::Settings::default(),
+            &crate::Shell::default(),
+            session,
+            crate::PreservedSections::new(),
+            None,
+            None,
+        )
+        .expect("a document");
+        document.editor.select_nodes(vec![body]);
+        assert!(document.editor.arm_body_boolean(engine::ContourOp::Subtract, document.session.project()));
+        let step = document.armed_step().expect("the boolean answers its step");
+        assert_eq!(step.words, Message::BooleanStepBody);
+        assert_eq!(step.refusal, None);
+        document.editor.refuse_boolean("not a solid".to_owned());
+        let step = document.armed_step().expect("the refusal is a step too");
+        assert_eq!(step.refusal, Some(Message::BooleanNotBuilt));
+        document.editor.cancel_boolean(&mut document.session);
+        assert!(document.armed_step().is_none(), "cancelling returns the bar to idle");
     }
 }

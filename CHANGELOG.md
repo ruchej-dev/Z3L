@@ -527,6 +527,9 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Fixed
 
+- An armed boolean now says in the status bar what it waits for and why its last pick was refused,
+  the same one-sentence-per-step shape the draft tools have (U160).
+
 - Every number field is a calculator: an expression such as `1000/2-18` or `(12+8)*2` is evaluated
   on Enter and shown as its number, and a division by zero, an overflow or a broken expression is
   refused with a readable sentence in both languages (U138).
