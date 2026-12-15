@@ -1480,15 +1480,21 @@ fn a_window_is_transparent_when_the_camera_stands_behind_it() {
         power: 400.0,
     });
     // A second rectangle between the camera and the plate, turned the other way round: the camera
-    // looks at its back. It neither lights the plate nor hides it.
-    let mut blocked = frame.clone();
-    blocked.lighting.areas.push(scene::AreaLight {
+    // looks at its back. It neither lights the plate nor hides it. The clear frame carries the same
+    // rectangle, behind the camera instead, so both runs draw from the same alias table and differ
+    // only in what the ray meets.
+    let blocker = scene::AreaLight {
         origin: DVec3::new(0.0, 0.0, 300.0),
         half_width: DVec3::new(1_500.0, 0.0, 0.0),
-        half_height: DVec3::new(0.0, -1_500.0, 0.0),
+        half_height: DVec3::new(0.0, 1_500.0, 0.0),
         color: [0.0; 3],
         power: 1.0,
-    });
+    };
+    let mut clear = frame.clone();
+    clear.lighting.areas.push(scene::AreaLight { origin: DVec3::new(0.0, 0.0, -500_000.0), ..blocker });
+    let frame = clear;
+    let mut blocked = frame.clone();
+    blocked.lighting.areas.push(blocker);
     let eye = DVec3::new(0.0, -3_000.0, 400.0);
     let forward = (-eye).try_normalize().unwrap_or(DVec3::Z);
     let right = forward.cross(DVec3::Z).try_normalize().unwrap_or(DVec3::X);
@@ -1498,14 +1504,22 @@ fn a_window_is_transparent_when_the_camera_stands_behind_it() {
     let seeing = linear_of(&trace_linear(&device, &queue, &frame, camera, request));
     let through = linear_of(&trace_linear(&device, &queue, &blocked, camera, request));
     assert_eq!(through.len(), seeing.len());
-    for (index, (clear, pane)) in seeing.iter().zip(through.iter()).enumerate() {
-        for channel in 0..3 {
-            assert!(
-                (clear[channel] - pane[channel]).abs() <= 1.0e-6,
-                "pixel {index} channel {channel} changed behind a window: {clear:?} against {pane:?}"
-            );
+    // A patch of the plate, not one pixel: the two runs differ by the sampling noise the second
+    // rectangle adds to the alias table, and a patch averages that out while a dark pane would take
+    // the whole patch to zero.
+    let patch = |picture: &[[f32; 3]]| -> f64 {
+        let mut sum = 0.0;
+        for row in 8..16usize {
+            for column in 8..16usize {
+                sum += f64::from(picture.get(row * 24 + column).copied().unwrap_or_default()[0]);
+            }
         }
-    }
+        sum / 64.0
+    };
+    let (clear, pane) = (patch(&seeing), patch(&through));
+    assert!(clear > 1.0e-3, "the plate is lit without the window: {clear}");
+    let relative = (clear - pane).abs() / clear;
+    assert!(relative < 0.02, "the plate behind a window reads {pane}, the bare one {clear}: {relative} off");
 }
 
 #[test]

@@ -1350,17 +1350,6 @@ fn area_light(
     return value * local.z * camera.area_radiance[picked].rgb * LIGHT_EXPOSURE * (mis / pdf);
 }
 
-// The studio behind the scene, as a soft gradient rather than one flat value: a bright sky above, a
-// dimmer floor below. A cabinet photographed in a workshop has a ceiling and a table under it even
-// when the document carries neither, and one flat value makes every surface the same grey and every
-// corner a hole. The render's own setting is the brightest radiance; this shape is ours (U161).
-const ENVIRONMENT_FLOOR: f32 = 0.45;
-
-fn environment_radiance(direction: vec3<f32>) -> vec3<f32> {
-    let up = smoothstep(-0.25, 0.75, clamp(direction.z, -1.0, 1.0));
-    return camera.environment.xyz * mix(ENVIRONMENT_FLOOR, 1.0, up);
-}
-
 // ---------------------------------------------------------------------------------------------------
 // The integrator.
 // ---------------------------------------------------------------------------------------------------
@@ -1469,7 +1458,7 @@ fn write_guide(pixel: u32, guide_ray: Ray) {
         pixels[pixel].normal = vec4<f32>(hit.normal, 0.0);
         return;
     }
-    pixels[pixel].albedo = vec4<f32>(environment_radiance(guide_ray.direction), FAR_AWAY);
+    pixels[pixel].albedo = vec4<f32>(camera.environment.xyz, FAR_AWAY);
     pixels[pixel].normal = vec4<f32>(-guide_ray.direction, 0.0);
 }
 
@@ -1534,8 +1523,9 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             break;
         }
         if (hit.t <= 0.0) {
-            // Nothing there: what the ray sees is the studio the workshop does not build.
-            radiance = radiance + throughput * environment_radiance(ray.direction);
+            // Nothing there: what the ray sees is the environment, which is the studio the workshop
+            // does not build.
+            radiance = radiance + throughput * camera.environment.xyz;
             break;
         }
         // Beer and Lambert: the beam lost this much on the way to the surface it just met.
