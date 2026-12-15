@@ -144,6 +144,19 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Done
 
+- `[x]` **U166** the reflection keeps its edge and the print plate takes 512 samples
+  Why: Compared with Blender Cycles, the owner saw Z3L's sphere highlights as blurry like a
+   small picture stretched: the filter averaged a reflected softbox into glass because its
+   stops looked at albedo, normal and distance but not at the signal, and Print A4 was only 256
+   samples.
+  Shape: The filter adds a relative luminance stop beside the three guides so a reflection
+   keeps its edge while ordinary noise is still smoothed, and Print A4 takes 512 samples now
+   that retirement makes the extra samples cheap.
+  Done: A bright square on a noisy flat field keeps its brightness and edge through the filter;
+   Print A4 is 2480x3508 at 512 samples; the comparison with Blender keeps the highlight crisp;
+   cargo xtask ci is green.
+  `files: crates/final/src/denoise.rs,crates/ui/src/render_page.rs` — `220c750`
+
 - `[x]` **U165** smooth curved primitives and a sharper filter
   Why: The saved A4 still life was poor: the glass and brass balls were faceted into blocky
    patches because curved primitives were flat-shaded and the tracer ignored mesh normals, the
