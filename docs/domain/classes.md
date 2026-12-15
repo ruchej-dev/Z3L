@@ -591,6 +591,17 @@ office chair and a kitchen chair are one class with aliases.
 - Each group reserves `TT = 90..99` for local and experimental codes, so a workshop's private class
   never collides with a future official one.
 
+## 8.1 The measurement the comparison adds to a class (O34)
+
+The prior art keeps a material's price, its markup coefficient (`PriceCoeff`) and its waste
+coefficient (`WasteCoeff`) as properties of the material or assembly record, and reads them in a
+per-type cost algorithm. A class carries **no measurement of its own**: `Extent`, `Measure` and
+`Supply` say how a class is counted, not what it costs. Price, currency, source and date are the
+record's (`§7`/§11 of `nomenclature.md`); a workshop's markup and waste coefficients are not placed on
+a class or a record — that question is open for the owner (`plan/notes/O34.md`). The comparison adds
+no column to the class row: `attach` (O31) is the only class-level fact it confirms, and the class
+table stays as `§4`.
+
 ## 9. What the class does not contain
 
 Material, thickness, finish, dimensions, price, supplier, article number, placement, prototype

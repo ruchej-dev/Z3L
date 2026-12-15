@@ -744,7 +744,44 @@ axis the record does not use or a value the axis does not declare; two rows of o
   workshop that never imports a matrix is unaffected;
 - the catalogue never appears in a serialised scene, and no scene field stores a derived value.
 
-## 18. Open questions
+## 18. The comparison with the K3 directory (O34)
+
+The prior art's practice is read from its own public documentation (the pages listed in
+`plan/notes/O34.md`): the nomenclature and assembly-unit directories, the Properties directory, the
+kind-by-kind "how to add" chapters, the four accessory placement commands, the summary specification
+and the order cost. Our model is set beside it; each row states what we keep, improve or refuse.
+
+| Fact | K3-Mebel | Z3L | Verdict |
+|---|---|---|---|
+| The directory's shape | several directories (Номенклатура, Сборочные единицы, Свойства), each a tree of groups over a table | one package folder: `registry.json` (kinds, sets, properties, units, folders, families, systems), one file per record, overlays and rules | **improved**: one portable copyable package, diffable files |
+| Record identity | automatic numeric `ID` and a `GUID`; the tree group is a second location | `ItemId` (`package-serial`) owned by the package block, slug inside its kind, one folder row | **kept** our stable id; no GUID because the package travels as a folder |
+| Record fields | `Название`, `Тип материала`, `Артикул`, `Ед.изм.`, `Цена`, `Сорт.`, `GUID`, plus a property grid | envelope (id, kind, name, slug, folder, unit, archived, class, appearance, part) and typed properties by slug; article is a reserved property | **improved**: typed properties, no ad-hoc grid; article kept as a property |
+| The type of a thing | `Тип материала` / `Тип единицы` selects a class-like row and auto-adds properties | `Kind` composes `Set`s of properties and carries closed `Trait`s; the semantic class is a separate registry row | **kept**: kind says what a record is, class says what the program may do with it |
+| A property's definition | user-editable `Свойства` directory: identifier, name, type, list of values, tuple (cortege) and value set; system rows locked | `Property` rows in the package registry with typed values (length, number, count, bool, money, text, enum, set, ref, rule, date, colour, asset) | **kept** typed vocabulary; **refused** the tuple-of-properties mechanism (a named combination is a record via `Ref`) |
+| A workshop's own property | any user row prefixed `u`; attached per record | a property row in the workshop's own package; kinds cite it through sets | **improved**: shipped as data, versioned in the package |
+| Values of a list / set | `Перечисляемое` and `Множественное` value lists in `Свойства` | `Enum` and `Set` property modes; a set is a list of values of the property's own type | **kept** |
+| Units | `Ед.изм.` chosen per record (`шт.`, `п/м`, `м²`) | `Unit` registry rows by quantity and scale; the record's unit must agree with its kind's `PriceUnit` | **improved**: one base integer, one conversion place |
+| A kind's groups | folder tree of material/assembly groups in the directory window | folder rows a workshop authors; filing is data, never read by consumers | **kept** as data, **improved** with the in-window authoring |
+| The model file | `K3File` / image / `Файлы` property naming a path on the filesystem, and a separate macro file | `PartRef` (`parts/<path>` + content hash) inside the package; a record may name none; `Asset` for pictures/textures | **improved**: relative path and hash, copies with the package; **kept** a model is optional |
+| Price | `Цена` on the record, per its unit; cost algorithms and coefficients applied at order calculation | record's own `Price` (amount, currency, source, date); supplier quotes/stock in overlays keyed by source; the order package reads the record's own price | **kept** per-record price; **improved** provenance and multi-source quotes; **refused** cost algorithms as macros |
+| Markup and waste coefficients | `PriceCoeff` (ID 17) and `WasteCoeff` (ID 44) properties multiplied into the price | not properties of a record; a workshop's own coefficient belongs to the price report/standards, not smuggled into a price value | **refused** on the record (the price is what a supplier asks); **open** where the workshop keeps them |
+| Price and quantity calculation | algorithms per `FurnType` selected in defaults, computable by macros (`SumCost`, `SumChildren`, …) | no macro engine: the order package derives columns from traits, rules and the record's properties; one deterministic table per table name | **refused** arbitrary macros; **improved** repeatable published tables |
+| The article | `Артикул` field per record; supplier matrices per variant use separate records with their own article | `article` is a reserved property slug; a bought system is one record with axes and a variant matrix overlay | **improved** (O40): the prior art's 599 records with a size in the name are the cost we avoid |
+| Selection of hardware | type (`FurnType`) decides the algorithm; hardware chosen by a type and properties, hinges as sets of cup/plate/cap chosen by supplier properties | mechanism = class + hardware rule table over build numbers; fields name records and counts; a mechanism with one record uses the same path (O32) | **kept** the system-of-parts idea; **improved** it as data rows, not code |
+| Placement of an accessory | four commands — on a panel face, on an edge, in a niche, by shift vector — selected by an `AccPlace` attribute on the record | `Attach` trait (`face`, `edge`, `niche`, `underside`, `free`) on the class row; the insertion arm clings to that surface and refuses another in words (O31) | **kept** the four gestures; **improved** the surface is a class trait, not a per-record attribute |
+| Length of purchased linear stock | a profile/rail is cut by the program from the opening it is placed in; purchase length enters only price/order | `bar`/profile records are bought linear stock; the order package cuts the instance's box to length, charges the record's cut multiple, and the price comes from the record's metre price (O17) | **kept** application-driven length; **improved** one explicit cut-multiple property |
+| Placement recipe of a system | the accessory's placement kind and properties drive a macro that builds its parts (baskets, dryers, pantographs) | a class's `Attach` plus a hardware rule table answer which records and how many, in field order | **kept** the lookup; **refused** macros as the construction language |
+| Specification | `Сводная спецификация` with tables for products, long stock, assembly units, rails, facades, panels with/without banding | the order package's published tables: `parts`, `fittings`, `banding`, `contours`, `facades`, `joints`, `machining`, `nodes`, `products`, `materials`, `sheets`, `classes`, `properties` | **kept** the report's facts; **improved** one stable schema with units and keys (ADR 0193) |
+| Order cost | `Стоимость заказа` sums products, long stock and services using per-type algorithms and coefficients, or a catalogue price for a standard product | the package prices each part/fitting from the record's price and quantity, with provenance; no service lines or macro cost algorithms yet | **kept** sum of parts; **open** services and workshop coefficients; **refused** hidden per-type algorithms |
+| Read/write access to the base | an SQL-like database behind the application; reports query it directly | flat folder packages with atomic per-file writes, one writer lock, a manifest that moves the revision and a per-package index for the poll | **improved** no server, portable packages, reviewable diffs |
+
+**Questions only the owner can answer** (also in `plan/notes/O34.md`): where workshop markup and
+waste coefficients live (a standards package, a price-report setting, or nowhere yet); whether
+services (cutting, edge-banding, assembly) are order rows; whether the prior art's "cut by opening"
+length may also size an inserted rail from the niche without a typed length (partly O31's niche
+clamp); whether a supplier's naming groups should import as folders or stay a flat set of records.
+
+## 19. Open questions
 
 1. Who allocates a package's `id` block: the catalogue application, a registry file, or a range the
    workshop reserves? Two workshops extending the same supplier package must not collide.
