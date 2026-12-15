@@ -18,7 +18,7 @@ use eframe::egui_wgpu;
 use eframe::wgpu;
 use r#final::{Input, Progress, Request, Settings as RenderSettings, Snapshots, Tracer};
 use geom::{DMat4, DQuat, DVec3, MeshData};
-use materials::{Base, Material, Store};
+use materials::{Base, Catalog, Material};
 use scene::{Camera, Decor, DecorId, DecorImage, DecorProjection, Drawable, NormalMap, SceneFrame, Surface, Turns};
 
 /// The preview picture's width in pixels.
@@ -80,7 +80,7 @@ impl Preview {
         ctx: &egui::Context,
         render_state: Option<&egui_wgpu::RenderState>,
         material: Option<&Material>,
-        store: Option<&Store>,
+        catalog: Option<&Arc<Catalog>>,
     ) {
         let Some(material) = material else {
             return;
@@ -100,10 +100,10 @@ impl Preview {
         let queue = render_state.queue.clone();
         let held = material.clone();
         let tracing = material.clone();
-        let store = store.cloned();
+        let catalog = catalog.cloned();
         let repaint = ctx.clone();
         let spawned = std::thread::Builder::new().name("z3l-material-preview".to_owned()).spawn(move || {
-            let result = render(&device, &queue, &tracing, store.as_ref());
+            let result = render(&device, &queue, &tracing, catalog.as_deref());
             repaint.request_repaint();
             result
         });
@@ -119,9 +119,9 @@ fn render(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     material: &Material,
-    store: Option<&Store>,
+    catalog: Option<&Catalog>,
 ) -> Result<egui::ColorImage, String> {
-    render_with(device, queue, material, store, WIDTH, HEIGHT, SAMPLES)
+    render_with(device, queue, material, catalog, WIDTH, HEIGHT, SAMPLES)
 }
 
 /// The same trace at an explicit size and sample count, so a test needs a tiny picture.
@@ -129,12 +129,12 @@ fn render_with(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     material: &Material,
-    store: Option<&Store>,
+    catalog: Option<&Catalog>,
     width: u32,
     height: u32,
     samples: u32,
 ) -> Result<egui::ColorImage, String> {
-    let frame = scene_of(material, store)?;
+    let frame = scene_of(material, catalog)?;
     let camera = preview_camera()?;
     let request = Request::new(width, height, samples).map_err(|error| error.to_string())?;
     let settings = RenderSettings::default_for(request)
@@ -158,7 +158,7 @@ fn render_with(
 }
 
 /// The little scene a preview draws: a material plane behind a sphere and a cube on a grey floor.
-fn scene_of(material: &Material, store: Option<&Store>) -> Result<SceneFrame, String> {
+fn scene_of(material: &Material, catalog: Option<&Catalog>) -> Result<SceneFrame, String> {
     let base = material.base();
     let colour = base.map_or([0.6, 0.6, 0.6], Base::colour);
     let coat = material.coat().map_or(scene::Coat::NONE, |coat| {
@@ -178,13 +178,24 @@ fn scene_of(material: &Material, store: Option<&Store>) -> Result<SceneFrame, St
             sheen_roughness: base.sheen_roughness(),
             sheen_tint: base.sheen_tint(),
             bump: base.bump(),
+            roughness_noise: base.roughness_noise().map(|noise| scene::RoughnessNoise {
+                pattern: match noise.pattern() {
+                    materials::RoughnessPattern::Fine => scene::RoughnessPattern::Fine,
+                    materials::RoughnessPattern::Brushed => scene::RoughnessPattern::Brushed,
+                    materials::RoughnessPattern::Grain => scene::RoughnessPattern::Grain,
+                    materials::RoughnessPattern::Pores => scene::RoughnessPattern::Pores,
+                    materials::RoughnessPattern::Cloud => scene::RoughnessPattern::Cloud,
+                },
+                strength: noise.strength(),
+                scale_mm: noise.scale().millimetres_f64() as f32,
+            }),
             coat,
         },
         None => Surface { coat, ..Surface::MATTE },
     };
     let decor = base.and_then(Base::decor).and_then(|decor| {
-        let store = store?;
-        let record = store.picture(material).ok().flatten()?;
+        let catalog = catalog?;
+        let record = catalog.picture(material).ok().flatten()?;
         let image = DecorImage::from_rgba8(record.width(), record.height(), record.rgba8()).ok()?;
         let projection = match decor.projection() {
             materials::DecorProjection::Planar => DecorProjection::Planar,
@@ -202,8 +213,8 @@ fn scene_of(material: &Material, store: Option<&Store>) -> Result<SceneFrame, St
         .ok()
     });
     let normal = base.and_then(Base::normal_map).and_then(|normal| {
-        let store = store?;
-        let record = store.normal_picture(material).ok().flatten()?;
+        let catalog = catalog?;
+        let record = catalog.normal_picture(material).ok().flatten()?;
         let image = DecorImage::from_rgba8(record.width(), record.height(), record.rgba8()).ok()?;
         Some(NormalMap::new(DecorId::new(2)?, Arc::new(image), normal.strength()))
     });

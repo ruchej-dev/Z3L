@@ -453,6 +453,36 @@ impl Default for Lighting {
     }
 }
 
+/// Which procedural pattern a surface's roughness variation is built from.
+///
+/// The same five shapes the material library names; the tracer evaluates a value noise in the
+/// shading frame from the surface's world position, so no picture is carried for it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum RoughnessPattern {
+    /// Fine isotropic grain: paint, plastic, lacquer.
+    #[default]
+    Fine,
+    /// Long parallel lines: brushed or anodised metal.
+    Brushed,
+    /// Elongated strands along a board's grain.
+    Grain,
+    /// Small round pores: paper or wallpaper.
+    Pores,
+    /// Broad soft patches: matte paint, a ceiling, frosted glass.
+    Cloud,
+}
+
+/// The procedural variation of a surface's roughness: how it is shaped and how strongly it moves.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RoughnessNoise {
+    /// The shape of the noise.
+    pub pattern: RoughnessPattern,
+    /// The share of the base roughness the noise moves it by, `0..=1`.
+    pub strength: f32,
+    /// The physical size of one noise cell, in millimetres.
+    pub scale_mm: f32,
+}
+
 /// The physical surface a drawable is made of: what a tracer needs and a viewport ignores.
 ///
 /// A viewport shades a drawable by its colour and its display style, and a final render has to know
@@ -492,6 +522,8 @@ pub struct Surface {
     pub sheen_tint: [f32; 3],
     /// Bump strength read from the decor's luminance, `0..=1`.
     pub bump: f32,
+    /// The procedural variation of the roughness, when the material names one.
+    pub roughness_noise: Option<RoughnessNoise>,
     /// The clear layer over the base, or [`Coat::NONE`] for a surface that is its base alone.
     pub coat: Coat,
 }
@@ -511,6 +543,7 @@ impl Surface {
         sheen_roughness: 0.5,
         sheen_tint: [1.0; 3],
         bump: 0.0,
+        roughness_noise: None,
         coat: Coat::NONE,
     };
 }

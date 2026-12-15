@@ -45,6 +45,8 @@ pub(crate) enum PickMode {
     Project,
     /// Choose a downloaded hardware set folder for the catalogue (O42).
     CatalogueSet,
+    /// Choose an external render material library folder (library.json + textures/).
+    MaterialLibrary,
     /// Read a Basis-Mebelshchik document: a product, a fitting or a fragment, imported the same way.
     ///
     /// Its three extensions are one pick because the program writes its three document kinds in one
@@ -81,6 +83,7 @@ impl Order {
             PickMode::Model => Message::ImportModelTitle,
             PickMode::CatalogueModel => Message::CatalogueChooseModelFile,
             PickMode::CatalogueSet => Message::CatalogueSetTitle,
+            PickMode::MaterialLibrary => Message::ChooseMaterialLibraryTitle,
             PickMode::Project => Message::ImportProjectTitle,
             PickMode::Basis => Message::ImportBasisTitle,
         }
@@ -96,6 +99,7 @@ impl Order {
             PickMode::Project => Message::ProjectFiles,
             PickMode::Basis => Message::BasisFiles,
             PickMode::CatalogueSet => Message::CatalogueFolder,
+            PickMode::MaterialLibrary => Message::MaterialLibraryFolder,
             PickMode::Open | PickMode::Save | PickMode::CatalogueModel => Message::SceneFiles,
         }
         .text(self.lang)
@@ -112,7 +116,7 @@ impl Order {
             PickMode::Model => import::EXTENSIONS,
             PickMode::Project => import::k3::EXTENSIONS,
             PickMode::Basis => import::basis::EXTENSIONS,
-            PickMode::CatalogueSet => &[],
+            PickMode::CatalogueSet | PickMode::MaterialLibrary => &[],
             PickMode::Open | PickMode::Save | PickMode::CatalogueModel => &[EXTENSION],
         }
     }
@@ -259,7 +263,7 @@ impl Picker {
 #[cfg(not(test))]
 fn ask(order: &Order) -> Option<PathBuf> {
     let mut dialog = rfd::AsyncFileDialog::new().set_title(order.title());
-    if order.mode != PickMode::CatalogueSet {
+    if !matches!(order.mode, PickMode::CatalogueSet | PickMode::MaterialLibrary) {
         dialog = dialog.add_filter(order.filter(), order.extensions());
     }
     if let Some(folder) = &order.folder {
@@ -277,7 +281,7 @@ fn ask(order: &Order) -> Option<PathBuf> {
         | PickMode::Project
         | PickMode::Basis => pollster::block_on(dialog.pick_file()),
         PickMode::Save | PickMode::Image => pollster::block_on(dialog.save_file()),
-        PickMode::CatalogueSet => pollster::block_on(dialog.pick_folder()),
+        PickMode::CatalogueSet | PickMode::MaterialLibrary => pollster::block_on(dialog.pick_folder()),
     };
     picked.map(|handle| handle.path().to_owned())
 }

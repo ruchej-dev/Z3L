@@ -48,6 +48,32 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
 
+- `[~]` **U170** Standard render material library: built-in set, procedural roughness, external libraries
+  Why: The render has one workshop-only library and no standard materials; the owner asked for
+   a built-in standard material set (metals, glass, wood, plastic, laminate, paints, wallpaper,
+   ceiling), procedural roughness, and connectable external material libraries.
+  Shape: crates/materials gains a Catalog merging the embedded standard library
+   (assets/standard/library.json with PNG textures included with include_bytes), the workspace
+   library.json on ids 1.., and connected external folders listed in libraries.json with a
+   reserved id base; Store reads and writes the connections file and a PictureSource trait
+   serves pictures from any source; Base gains a procedural RoughnessNoise channel (pattern,
+   strength, scale in micrometres) on wire schema 3, mapped to scene::Surface and packed into
+   the existing GpuFace spare channels; final shader evaluates value-noise roughness variation
+   in material_of; preview and scene_build carry it; the material window groups records by
+   library, locks read-only libraries, copies a record to the workspace, connects/disconnects
+   external library folders; watcher revision covers workspace, connections and external
+   folders. Not in scope: JPEG decoders, editing an embedded library in place, a full asset
+   browser.
+  Done: Tests prove the built-in standard library validates with all requested groups (metals,
+   glass incl. RAL tints, wood, plastic, laminate, paints, wallpaper, matte ceiling), every
+   standard record carries procedural roughness, Catalog merges standard/workspace/external
+   with stable id bases and refuses a collision, connections round-trip and external pictures
+   decode through the catalog, rough-noise channel round-trips through library.json and reaches
+   GpuFace, and the material window shows the standard library read-only and can duplicate a
+   record into the workspace; eye check: the material window 3D preview of a standard metal and
+   of oak shows the procedural variation and their embedded textures; cargo xtask ci green.
+  `files: crates/materials/Cargo.toml,crates/materials/src/lib.rs,crates/materials/src/material.rs,crates/materials/src/wire.rs,crates/materials/src/store.rs,crates/scene/src/lib.rs,crates/final/src/gpu/shader.wgsl,crates/ui/src/material_window.rs,app/src/materials_watch.rs,app/src/scene_build.rs,app/src/main.rs`
+
 ## Bugs
 
 ## Next

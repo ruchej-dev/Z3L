@@ -300,6 +300,7 @@ impl FileMenu {
                 | PickMode::Model
                 | PickMode::CatalogueModel
                 | PickMode::CatalogueSet
+                | PickMode::MaterialLibrary
                 | PickMode::Project
                 | PickMode::Basis => None,
                 // The render place builds its own order: the image's name comes from the scene's.

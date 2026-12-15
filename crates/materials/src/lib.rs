@@ -41,13 +41,20 @@
     clippy::unreachable
 )]
 
+mod catalog;
 mod id;
 mod library;
 mod material;
 mod picture;
+mod roughness;
+mod standard;
 mod store;
 mod wire;
 
+pub use catalog::{
+    Catalog, Connection, FIRST_EXTERNAL_BASE, LIBRARIES_FILE, LIBRARIES_VERSION, LIBRARY_STRIDE, LibraryInfo,
+    LibraryKind, MAX_CONNECTIONS, PictureSource, STANDARD_NAME, next_connection_base,
+};
 pub use id::MaterialId;
 pub use library::{Composition, Library};
 pub use material::{
@@ -55,5 +62,6 @@ pub use material::{
     MAX_NAME_CHARS, MAX_NORMAL_STRENGTH, MAX_PICTURE_CHARS, Material, MaterialError, NormalMap, Turns,
 };
 pub use picture::{MAX_PICTURE_SIDE, Picture, PictureError};
+pub use roughness::{MAX_NOISE_SCALE, MIN_NOISE_SCALE, RoughnessNoise, RoughnessPattern};
 pub use store::{ImportError, LIBRARY_FILE, LoadError, MAX_PICTURE_COPIES, Revision, SaveError, Store, TEXTURES_DIR};
 pub use wire::LIBRARY_VERSION;

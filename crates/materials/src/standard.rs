@@ -1,0 +1,92 @@
+//! The built-in standard material library, compiled into the binary.
+//!
+//! It is an ordinary library — `library.json` in the current schema and its decors under
+//! `textures/` — embedded from `crates/materials/assets/standard/` with `include_str!` and
+//! `include_bytes!`. The standard set is read-only, owns the reserved id range around one million,
+//! and is merged with the workspace and connected external libraries by [`crate::Catalog`].
+
+use std::path::Path;
+
+use crate::id::MaterialId;
+use crate::library::Library;
+use crate::material::{Base, Material};
+use crate::picture::{Picture, PictureError};
+use crate::store::LoadError;
+use crate::wire::parse_library_text;
+
+/// The embedded library file.
+const LIBRARY_JSON: &str = include_str!("../assets/standard/library.json");
+
+/// The embedded decors, keyed by the relative path their records name.
+const TEXTURES: &[(&str, &[u8])] = &[
+    ("textures/wood_pine.png", include_bytes!("../assets/standard/textures/wood_pine.png")),
+    ("textures/wood_oak.png", include_bytes!("../assets/standard/textures/wood_oak.png")),
+    ("textures/wood_ash.png", include_bytes!("../assets/standard/textures/wood_ash.png")),
+    ("textures/wood_mahogany.png", include_bytes!("../assets/standard/textures/wood_mahogany.png")),
+    ("textures/laminate_oak.png", include_bytes!("../assets/standard/textures/laminate_oak.png")),
+    ("textures/laminate_walnut.png", include_bytes!("../assets/standard/textures/laminate_walnut.png")),
+    ("textures/laminate_grey.png", include_bytes!("../assets/standard/textures/laminate_grey.png")),
+    ("textures/laminate_white.png", include_bytes!("../assets/standard/textures/laminate_white.png")),
+    ("textures/laminate_beech.png", include_bytes!("../assets/standard/textures/laminate_beech.png")),
+    ("textures/wallpaper_stripes.png", include_bytes!("../assets/standard/textures/wallpaper_stripes.png")),
+    ("textures/wallpaper_ornament.png", include_bytes!("../assets/standard/textures/wallpaper_ornament.png")),
+    ("textures/wallpaper_floral.png", include_bytes!("../assets/standard/textures/wallpaper_floral.png")),
+];
+
+/// The path the embedded library reports in a refusal, so a person knows which library is at fault.
+const EMBEDDED_PATH: &str = "built-in standard library";
+
+/// Parses and validates the embedded library, checking that every picture it names is embedded too.
+pub(crate) fn library() -> Result<Library, LoadError> {
+    let path = Path::new(EMBEDDED_PATH);
+    let library = parse_library_text(LIBRARY_JSON, path)?;
+    for record in library.records() {
+        let Some(base) = record.base() else {
+            continue;
+        };
+        for name in picture_names(base) {
+            if !TEXTURES.iter().any(|(known, _)| *known == name) {
+                return Err(LoadError::Picture {
+                    path: path.to_path_buf(),
+                    material: record.id(),
+                    picture: Path::new(name).to_path_buf(),
+                    reason: "is named by the built-in library but is not embedded".to_owned(),
+                });
+            }
+        }
+    }
+    Ok(library)
+}
+
+/// The decor picture `name` of a record of the embedded library.
+pub(crate) fn picture(material: &Material, name: &str) -> Result<Option<Picture>, LoadError> {
+    decode(material.id(), name)
+}
+
+/// The normal-map picture `name` of a record of the embedded library.
+pub(crate) fn normal_picture(material: &Material, name: &str) -> Result<Option<Picture>, LoadError> {
+    decode(material.id(), name)
+}
+
+/// Decodes one embedded picture under the record's name for a refusal.
+fn decode(material: MaterialId, name: &str) -> Result<Option<Picture>, LoadError> {
+    let Some((_, bytes)) = TEXTURES.iter().find(|(known, _)| *known == name) else {
+        return Err(LoadError::Picture {
+            path: Path::new(EMBEDDED_PATH).to_path_buf(),
+            material,
+            picture: Path::new(name).to_path_buf(),
+            reason: "is not an embedded standard picture".to_owned(),
+        });
+    };
+    Picture::from_bytes(bytes, Path::new(name)).map(Some).map_err(|error: PictureError| LoadError::Picture {
+        path: Path::new(EMBEDDED_PATH).to_path_buf(),
+        material,
+        picture: Path::new(name).to_path_buf(),
+        reason: error.to_string(),
+    })
+}
+
+/// Every picture name a base's decor or normal map carries.
+fn picture_names(base: &Base) -> impl Iterator<Item = &str> {
+    base.decor().map(|decor| decor.picture()).into_iter().chain(base.normal_map().map(|normal| normal.picture()))
+}

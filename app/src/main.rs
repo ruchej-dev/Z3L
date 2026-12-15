@@ -510,7 +510,10 @@ impl App {
         // The library beside the test's own settings file, watched the same way the window watches
         // the workshop's: a test that replaces a picture drives the same reload path (Y8).
         let store = settings_store.materials();
-        let materials = materials_watch::Watch::start(store.clone(), materials_watch::open(store.as_ref()).revision);
+        let start = materials_watch::open(store.as_ref());
+        let session =
+            if session.materials().is_empty() { session.with_materials(start.library.clone()) } else { session };
+        let materials = materials_watch::Watch::start(store.clone(), start.revision);
         Self::build(
             ctx,
             render_state,
@@ -550,7 +553,6 @@ impl App {
             &shell,
             plan_mode(session),
             PreservedSections::new(),
-            settings_store.materials(),
             settings_store.parts(),
         )?;
         Ok(Self {
@@ -623,10 +625,11 @@ impl App {
 
     /// Draws the material window and performs the one act it asked for (Y14).
     ///
-    /// The window writes nothing: an act is filed here — the record goes into the library, the whole
-    /// library is written through its own store and swapped into every tab — and the sentence a
-    /// refusal carries goes back into the window, which keeps the fields the person typed. A picture
-    /// is the file manager's answer and the store's own copy; the shell only carries the path.
+    /// The window writes nothing: an act is filed here — the record goes into the workspace library,
+    /// the whole library is written through its own store and a fresh catalog is swapped into every
+    /// tab — and a refusal goes back into the window, which keeps the fields the person typed. An
+    /// external library is a folder the file manager chose and a connection written beside
+    /// `library.json`; a standard record is read-only until it is copied into the workspace.
     fn material_window_frame(&mut self, ctx: &egui::Context) {
         if !self.material_window.is_open() {
             return;
@@ -658,18 +661,20 @@ impl App {
             Some(ui::material_window::Act::Remove(material)) => self.remove_material(material),
             Some(ui::material_window::Act::Pick(_)) => self.ask_for_picture(ctx, false),
             Some(ui::material_window::Act::PickNormal(_)) => self.ask_for_picture(ctx, true),
+            Some(ui::material_window::Act::ConnectLibrary) => self.ask_for_library(ctx),
+            Some(ui::material_window::Act::Disconnect(path)) => self.disconnect_library(&path),
+            Some(ui::material_window::Act::Duplicate(material)) => self.duplicate_material(material),
             None => {}
         }
         let draft = self.material_window.draft();
-        let store = self.settings_store.materials();
-        self.material_preview_3d.request(ctx, self.render_state.as_ref(), draft.as_ref(), store.as_ref());
+        self.material_preview_3d.request(ctx, self.render_state.as_ref(), draft.as_ref(), Some(&library));
     }
 
     /// Rebuilds what the documents say about the library, when a revision or a snapshot moved.
     ///
     /// The map is the window's list of users and of ids that are gone; it is derived, so it is rebuilt
     /// only when something it is derived from changed, and never on a frame that changed nothing.
-    fn refresh_material_use(&mut self, library: &materials::Library) {
+    fn refresh_material_use(&mut self, library: &materials::Catalog) {
         let key: Vec<(u64, u64)> = self
             .tabs
             .iter()
@@ -698,7 +703,7 @@ impl App {
     /// One picture per record and per path: a scan a shop replaced is the path's own new picture, and
     /// a record the window leaves takes its picture with it. `ui` never reads a file, so the decode
     /// is here, beside every other read of the library's folder (ADR 0244).
-    fn refresh_material_preview(&mut self, library: &materials::Library) {
+    fn refresh_material_preview(&mut self, library: &materials::Catalog) {
         let Some(editing) = self.material_window.editing() else {
             self.material_preview = None;
             return;
@@ -716,10 +721,7 @@ impl App {
             return;
         }
         self.material_preview = None;
-        let Some(store) = self.settings_store.materials() else {
-            return;
-        };
-        match store.picture(record) {
+        match library.picture(record) {
             Ok(Some(decoded)) => {
                 let size = [decoded.width() as usize, decoded.height() as usize];
                 let image = egui::ColorImage::from_rgba_unmultiplied(size, decoded.rgba8());
@@ -733,47 +735,53 @@ impl App {
         }
     }
 
-    /// Files one record into the workshop's library: one atomic write, then every tab draws with it.
+    /// Files one record into the workspace library: one atomic write, then every tab draws with it.
     fn file_material(&mut self, material: materials::Material) {
-        let records: Vec<materials::Material> = self
-            .tabs
-            .active()
-            .session
-            .materials()
-            .records()
-            .filter(|record| record.id() != material.id())
-            .cloned()
-            .chain([material.clone()])
-            .collect();
+        if !self.tabs.active().session.materials().is_editable(material.id()) {
+            self.material_window
+                .refused(text::Message::MaterialsReadOnly.text(self.settings.appearance.language.lang()));
+            return;
+        }
+        let records = self.workspace_records_except(material.id());
+        let mut records = records;
+        records.push(material.clone());
         if self.write_materials(records).is_some() {
             self.material_window.filed(material.id());
         }
     }
 
-    /// Removes one record, leaving every reference to it in the documents (ADR 0251).
+    /// Removes one record of the workspace library, leaving every reference in the documents.
     fn remove_material(&mut self, material: materials::MaterialId) {
-        let records: Vec<materials::Material> = self
-            .tabs
-            .active()
-            .session
-            .materials()
-            .records()
-            .filter(|record| record.id() != material)
-            .cloned()
-            .collect();
+        if !self.tabs.active().session.materials().is_editable(material) {
+            return;
+        }
+        let records = self.workspace_records_except(material);
         if self.write_materials(records).is_some() {
             self.material_window.forget(material);
             self.material_preview = None;
         }
     }
 
-    /// Writes a library the window built and hands it to every tab, or says why it could not.
+    /// The workspace records other than `except`, in their own order.
+    fn workspace_records_except(&self, except: materials::MaterialId) -> Vec<materials::Material> {
+        self.tabs
+            .active()
+            .session
+            .materials()
+            .workspace_library()
+            .into_iter()
+            .flat_map(|library| library.records())
+            .filter(|record| record.id() != except)
+            .cloned()
+            .collect()
+    }
+
+    /// Writes the workspace library and swaps a fresh catalog into every tab, or says why.
     ///
     /// The whole library is validated before anything is written, so a second record named `Oak` or
     /// an id two records claim leaves the file exactly as it was; the write itself is the store's
-    /// atomic one, so a crash during it cannot leave half a library behind. A snapshot the frame
-    /// could not read is the window's own sentence, and the records in use stay where they are.
-    fn write_materials(&mut self, records: Vec<materials::Material>) -> Option<std::sync::Arc<materials::Library>> {
+    /// atomic one, so a crash during it cannot leave half a library behind.
+    fn write_materials(&mut self, records: Vec<materials::Material>) -> Option<Arc<materials::Catalog>> {
         let library = match materials::Library::new(records) {
             Ok(library) => library,
             Err(refusal) => {
@@ -790,13 +798,22 @@ impl App {
             self.material_window.refused(refusal.to_string());
             return None;
         }
-        let library = std::sync::Arc::new(library);
+        let catalog = match materials::Catalog::open(Some(&store)) {
+            Ok(catalog) => Arc::new(catalog),
+            Err(refusal) => {
+                self.material_window.refused(refusal.to_string());
+                return None;
+            }
+        };
+        self.install_materials(catalog)
+    }
+
+    /// Hands one validated catalog snapshot to every open tab and answers it.
+    fn install_materials(&mut self, catalog: Arc<materials::Catalog>) -> Option<Arc<materials::Catalog>> {
         for (_, document) in self.tabs.iter_mut() {
-            document.set_materials(std::sync::Arc::clone(&library));
+            document.set_materials(Arc::clone(&catalog));
         }
-        // The watcher sees the stamp move and hands the same library back; the tab then rebuilds one
-        // frame it already has, which costs a frame and never a wrong picture.
-        Some(library)
+        Some(catalog)
     }
 
     /// Asks the system file manager for a decor picture, starting in the library's own folder.
@@ -805,6 +822,16 @@ impl App {
         let folder = self.settings_store.materials().map(|store| store.textures());
         let order = file_picker::Order { mode: PickMode::Picture, folder, name: None, lang };
         self.pick_normal = normal;
+        if let Err(error) = self.picker.start(ctx, order) {
+            self.material_window.refused(error);
+        }
+    }
+
+    /// Asks the system file manager for a folder holding an external material library.
+    fn ask_for_library(&mut self, ctx: &egui::Context) {
+        let lang = ui::language(ctx);
+        let folder = self.settings_store.folder().map(Path::to_path_buf);
+        let order = file_picker::Order { mode: PickMode::MaterialLibrary, folder, name: None, lang };
         if let Err(error) = self.picker.start(ctx, order) {
             self.material_window.refused(error);
         }
@@ -823,6 +850,131 @@ impl App {
                     self.material_preview = None;
                     self.material_window.picture(named);
                 }
+            }
+            Err(refusal) => self.material_window.refused(refusal.to_string()),
+        }
+    }
+
+    /// Connects the folder the picker answered as an external material library.
+    pub(crate) fn take_material_library(&mut self, path: std::path::PathBuf) {
+        let Some(workspace) = self.settings_store.materials() else {
+            self.material_window
+                .refused(text::Message::MaterialsNoFolder.text(self.settings.appearance.language.lang()));
+            return;
+        };
+        let external = materials::Store::at(&path);
+        if !external.has_library_file() {
+            self.material_window.refused(format!("{} has no library.json", path.display()));
+            return;
+        }
+        if let Err(refusal) = external.read() {
+            self.material_window.refused(refusal.to_string());
+            return;
+        }
+        let mut connections = match workspace.read_connections() {
+            Ok(connections) => connections,
+            Err(refusal) => {
+                self.material_window.refused(refusal.to_string());
+                return;
+            }
+        };
+        let canonical = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+        if connections.iter().any(|connection| connection.path() == canonical || connection.path() == path) {
+            self.material_window.refused(format!("{} is already connected", path.display()));
+            return;
+        }
+        let name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .filter(|name| !name.trim().is_empty())
+            .unwrap_or("Library")
+            .to_owned();
+        let Some(base) = materials::next_connection_base(&connections) else {
+            self.material_window
+                .refused(text::Message::MaterialNoFreeId.text(self.settings.appearance.language.lang()));
+            return;
+        };
+        let Some(connection) = materials::Connection::new(name, canonical, base) else {
+            self.material_window.refused(format!("{} cannot be connected", path.display()));
+            return;
+        };
+        connections.push(connection);
+        if let Err(refusal) = workspace.write_connections(&connections) {
+            self.material_window.refused(refusal.to_string());
+            return;
+        }
+        self.reload_materials();
+    }
+
+    /// Removes one external connection from the workspace manifest.
+    fn disconnect_library(&mut self, path: &Path) {
+        let Some(workspace) = self.settings_store.materials() else {
+            return;
+        };
+        let mut connections = match workspace.read_connections() {
+            Ok(connections) => connections,
+            Err(refusal) => {
+                self.material_window.refused(refusal.to_string());
+                return;
+            }
+        };
+        let before = connections.len();
+        connections.retain(|connection| connection.path() != path);
+        if connections.len() == before {
+            return;
+        }
+        if let Err(refusal) = workspace.write_connections(&connections) {
+            self.material_window.refused(refusal.to_string());
+            return;
+        }
+        self.reload_materials();
+    }
+
+    /// Copies a read-only record into the workspace under a fresh id and selects the copy.
+    fn duplicate_material(&mut self, source: materials::MaterialId) {
+        let library = self.tabs.active().session.materials_shared();
+        let Some(record) = library.get(source).cloned() else {
+            return;
+        };
+        let Some(id) = library.next_id() else {
+            self.material_window
+                .refused(text::Message::MaterialNoFreeId.text(self.settings.appearance.language.lang()));
+            return;
+        };
+        let mut name = format!("{} copy", record.name());
+        if let Some(workspace) = library.workspace_library() {
+            let taken: Vec<String> = workspace.records().map(|record| record.name().trim().to_lowercase()).collect();
+            let mut suffix: usize = 2;
+            while taken.contains(&name.trim().to_lowercase()) {
+                name = format!("{} copy {}", record.name(), suffix);
+                suffix = suffix.saturating_add(1);
+                if suffix > 10_000 {
+                    break;
+                }
+            }
+        }
+        let copy = match materials::Material::new(id, name, record.base().cloned(), record.coat().copied()) {
+            Ok(copy) => copy,
+            Err(refusal) => {
+                self.material_window.refused(refusal.to_string());
+                return;
+            }
+        };
+        let mut records = self.workspace_records_except(source);
+        records.push(copy.clone());
+        if self.write_materials(records).is_some() {
+            self.material_window.select(&copy);
+        }
+    }
+
+    /// Re-reads the workspace catalog after a connection changed and swaps it into every tab.
+    fn reload_materials(&mut self) {
+        let Some(store) = self.settings_store.materials() else {
+            return;
+        };
+        match materials::Catalog::open(Some(&store)) {
+            Ok(catalog) => {
+                self.install_materials(Arc::new(catalog));
             }
             Err(refusal) => self.material_window.refused(refusal.to_string()),
         }
@@ -897,6 +1049,12 @@ impl App {
             }
             return;
         }
+        if order.mode == PickMode::MaterialLibrary {
+            if let Some(path) = answer {
+                self.take_material_library(path);
+            }
+            return;
+        }
         // The pick is the asking tab's (ADR 0081): its answer lands there even when another tab was
         // activated behind the file manager's own window.
         let Some(asking) = self.pick_tab.take() else {
@@ -930,7 +1088,8 @@ impl App {
             | PickMode::Image
             | PickMode::Picture
             | PickMode::CatalogueModel
-            | PickMode::CatalogueSet => {
+            | PickMode::CatalogueSet
+            | PickMode::MaterialLibrary => {
                 // Both are answered before this point: the price list belongs to the directory
                 // application, and an image to the render place.
                 log::warn!("a pick that is not a scene reached the tab that asked for it");
@@ -1062,7 +1221,6 @@ impl App {
         let workspace = crate::document::Workspace {
             directory: self.tabs.active().session.catalogue_shared(),
             library: self.tabs.active().session.materials_shared(),
-            pictures: self.settings_store.materials(),
             parts: self.settings_store.parts(),
         };
         let mut document = Document::open(self.render_state.as_ref(), &self.settings, &self.shell, path, workspace)?;
@@ -1079,14 +1237,12 @@ impl App {
             .with_profile(self.standards.profile.clone());
         let settings = &self.settings;
         let shell = &self.shell;
-        let pictures = self.settings_store.materials();
         let document = Document::new(
             self.render_state.as_ref(),
             settings,
             shell,
             session,
             PreservedSections::new(),
-            pictures,
             self.settings_store.parts(),
         )?;
         self.tabs.add(document);
@@ -1195,7 +1351,6 @@ impl App {
     fn empty_tab(&mut self, id: TabId) {
         let directory = self.tabs.active().session.catalogue_shared();
         let library = self.tabs.active().session.materials_shared();
-        let pictures = self.settings_store.materials();
         let built = empty_session_with(directory).and_then(|session| {
             Document::new(
                 self.render_state.as_ref(),
@@ -1203,7 +1358,6 @@ impl App {
                 &self.shell,
                 plan_mode(session.with_materials(library).with_profile(self.standards.profile.clone())),
                 PreservedSections::new(),
-                pictures,
                 self.settings_store.parts(),
             )
         });

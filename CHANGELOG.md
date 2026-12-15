@@ -22,6 +22,17 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Added
 
+- A built-in standard material library ships with the render: metals, glass (clear, frosted, mirror,
+  brown and yellow tinted and a few RAL tints), wood, plastics, laminate floors, wall paints and RAL
+  paints, wallpaper, a matte ceiling and two lacquer finishes, each base with procedural roughness
+  variation; the material window groups records by library, copies a read-only record into the
+  workspace to edit it, and connects or disconnects external material library folders (U170,
+  ADR 0305).
+
+- The material library schema is now 3: a base may name a procedural `roughness_noise` pattern,
+  strength and scale, and the preview and final render vary roughness across it; library files of
+  schema 2 no longer open (U170, ADR 0096).
+
 - The Render menu opens the material window, and the window is a full surface editor with a 3D
   preview traced with the draft on a plane, sphere and cube: a decor tile has independent width and
   height in millimetres, offset, projection and turn; a base has specular, emission, sheen and bump;

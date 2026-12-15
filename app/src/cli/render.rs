@@ -65,7 +65,8 @@ fn frame_of(
     let mut cache = EvaluationCache::new();
     let mut kernel = TruckKernel::new();
     let mut decors = scene::decor::Decors::new();
-    let materials = crate::scene_build::FrameMaterials::new(session.materials(), store, &mut decors);
+    let source: &dyn materials::PictureSource = session.materials();
+    let materials = crate::scene_build::FrameMaterials::new(session.materials(), Some(source), &mut decors);
     let evaluated =
         crate::scene_build::evaluate_with(&mut cache, &mut kernel, &session, &ViewFlags::default(), None, materials)
             .map_err(CliError::Render)?;

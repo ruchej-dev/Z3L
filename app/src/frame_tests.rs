@@ -10601,8 +10601,7 @@ fn session_wearing(material: u32, library: materials::Library) -> engine::Sessio
     let panel = Id::new(2).expect("the fixture's panel");
     let worn = model::MaterialRef::new(material).expect("a non-zero material");
     project.set_node_material(panel, Some(model::Appearance::base_only(worn))).expect("a panel wears one record");
-    let materials = std::sync::Arc::new(library);
-    engine::Session::new(project).with_materials(materials)
+    engine::Session::new(project).with_materials(library)
 }
 
 /// The colour the frame drew `panel` with, which is the record it names or the placeholder.
@@ -10655,7 +10654,10 @@ fn the_render_place_opens_the_material_window_and_a_new_record_lands_in_the_libr
     let record = library.records().next().expect("the record");
     assert_eq!(record.name(), "Material 1");
     assert!(record.base().is_some(), "a new record is a board, not a hole");
-    assert_eq!(harness.app.tabs.active().session.materials().len(), 1, "and the frame draws from it");
+    assert!(
+        harness.app.tabs.active().session.materials().get(materials::MaterialId::new(1).expect("an id")).is_some(),
+        "and the frame draws from it"
+    );
     assert_eq!(harness.revision(), revision, "a material moves no document");
     assert_eq!(harness.app.material_window.notice(), None, "nothing refused it");
 }
@@ -10728,6 +10730,55 @@ fn a_picture_chosen_for_a_record_lands_in_the_textures_folder_and_is_named_relat
         store.picture(record).expect("the picture reads").expect("a decor").texel(0, 0),
         Some([0x6d, 0x4b, 0x2a, 0xff]),
         "the copy is the file the person chose"
+    );
+}
+
+#[test]
+fn a_standard_record_is_copied_into_the_workspace_from_the_window() {
+    let mut harness = Harness::new("frame-materials-duplicate");
+    let store = material_store(&harness);
+    harness.app.material_window.open();
+    harness.settle();
+    assert!(harness.drew("Gold"), "the window opens on the first standard record");
+    assert!(harness.drew(Message::MaterialsReadOnly.text(Lang::En)), "and says the library is read-only");
+    harness.click(drawn_point(&harness, Message::MaterialsDuplicate.text(Lang::En)), egui::PointerButton::Primary);
+    harness.settle();
+    let library = store.read().expect("the workspace library writes");
+    let copy = library.records().next().expect("the copy is in the workspace");
+    assert_eq!(copy.name(), "Gold copy");
+    assert!(copy.base().and_then(materials::Base::roughness_noise).is_some(), "the copy keeps the noise");
+    assert!(copy.id().get() < 1_000_000, "the copy takes a workspace id, never the reserved standard range");
+}
+
+#[test]
+fn an_external_material_library_connects_and_disconnects_without_touching_the_scene() {
+    let mut harness = Harness::new("frame-materials-connect");
+    let folder = harness.path.parent().expect("the workspace folder").join("external");
+    let external = materials::Store::at(&folder);
+    let record = board(1, "External oak", [0.45, 0.30, 0.15]);
+    external.write(&materials::Library::new([record]).expect("one record")).expect("the external library");
+    let revision = harness.revision();
+    harness.app.material_window.open();
+    harness.app.take_material_library(folder.clone());
+    harness.settle();
+    let catalog = harness.app.tabs.active().session.materials().clone();
+    assert!(
+        catalog.records().any(|record| record.name() == "External oak"),
+        "the connected library's records join the window"
+    );
+    assert_eq!(harness.revision(), revision, "connecting a library is not a document edit");
+    assert_eq!(
+        material_store(&harness).read_connections().expect("connections").len(),
+        1,
+        "the connection is written beside the workspace library"
+    );
+    harness.app.material_window.close();
+    let path = std::fs::canonicalize(&folder).unwrap_or(folder);
+    harness.app.disconnect_library(&path);
+    harness.settle();
+    assert!(
+        !harness.app.tabs.active().session.materials().records().any(|record| record.name() == "External oak"),
+        "a disconnected library leaves the catalog"
     );
 }
 

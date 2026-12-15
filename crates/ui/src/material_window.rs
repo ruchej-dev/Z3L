@@ -16,12 +16,13 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::ops::RangeInclusive;
+use std::path::PathBuf;
 
 use egui::{Align2, Color32, Context, FontId, Id, Rect, Response, RichText, Sense, Stroke, StrokeKind, TextureHandle};
 use egui::{Ui, Window, pos2};
 use materials::{
-    Base, Coat, Decor, DecorProjection, Library, MAX_ABSORPTION, MAX_EMISSION_STRENGTH, MAX_IOR, MAX_NORMAL_STRENGTH,
-    Material, MaterialError, MaterialId, Turns,
+    Base, Catalog, Coat, Decor, DecorProjection, LibraryKind, MAX_ABSORPTION, MAX_EMISSION_STRENGTH, MAX_IOR,
+    MAX_NORMAL_STRENGTH, Material, MaterialError, MaterialId, RoughnessPattern, Turns,
 };
 use text::{Lang, Message};
 use units::Length;
@@ -77,6 +78,12 @@ pub enum Act {
     Pick(MaterialId),
     /// Ask the person for a normal map picture, copied into the same library folder.
     PickNormal(MaterialId),
+    /// Ask the person for an external library folder to connect.
+    ConnectLibrary,
+    /// Disconnect the external library in this folder.
+    Disconnect(PathBuf),
+    /// Copy a read-only record into the workspace as a new record.
+    Duplicate(MaterialId),
 }
 
 /// The picture the record being edited is faced with, as the shell decoded it.
@@ -200,6 +207,14 @@ impl MaterialWindow {
         self.commit_now = true;
     }
 
+    /// Selects a record in the window, after a copy or a new file landed.
+    pub fn select(&mut self, record: &Material) {
+        self.editing = Some(Editing::of(record, true));
+        self.notice = None;
+        self.dirty = false;
+        self.commit_now = false;
+    }
+
     /// Removes a record deleted elsewhere, so the fields stop showing it.
     pub fn forget(&mut self, material: MaterialId) {
         if self.editing.as_ref().is_some_and(|editing| editing.id == material) {
@@ -229,6 +244,9 @@ impl MaterialWindow {
         }
         let editing = self.editing.as_ref()?;
         self.dirty = false;
+        if !editing.editable {
+            return None;
+        }
         match editing.record() {
             Ok(material) => Some(Act::Set(Box::new(material))),
             Err(refusal) => {
@@ -311,7 +329,7 @@ impl Flags {
 pub fn show(
     ctx: &Context,
     window: &mut MaterialWindow,
-    library: &Library,
+    library: &Catalog,
     used: &Use,
     preview: Option<Preview<'_>>,
 ) -> Option<Act> {
@@ -362,8 +380,8 @@ pub fn show(
     act
 }
 
-/// The left column: the library's records, the missing ids, and the two buttons that act on them.
-fn list(ui: &mut Ui, window: &mut MaterialWindow, library: &Library, used: &Use, act: &mut Option<Act>) {
+/// The left column: the library groups, their records, the missing ids and the buttons that act.
+fn list(ui: &mut Ui, window: &mut MaterialWindow, library: &Catalog, used: &Use, act: &mut Option<Act>) {
     let lang = crate::language(ui.ctx());
     ui.horizontal(|ui| {
         if ui.button(Message::MaterialNew.text(lang)).clicked() {
@@ -377,7 +395,7 @@ fn list(ui: &mut Ui, window: &mut MaterialWindow, library: &Library, used: &Use,
                 None => window.refused(Message::MaterialNoFreeId.text(lang)),
             }
         }
-        let can_delete = window.editing.is_some();
+        let can_delete = window.editing.as_ref().is_some_and(|editing| editing.editable);
         let delete = ui.add_enabled(can_delete, egui::Button::new(Message::MaterialDelete.text(lang)));
         if delete.on_hover_text(Message::MaterialDeleteHint.text(lang)).clicked()
             && let Some(editing) = window.editing.take()
@@ -387,15 +405,18 @@ fn list(ui: &mut Ui, window: &mut MaterialWindow, library: &Library, used: &Use,
             window.commit_now = false;
         }
     });
+    let connect = ui
+        .button(Message::MaterialsConnectLibrary.text(lang))
+        .on_hover_text(Message::MaterialsConnectLibraryHint.text(lang));
+    if connect.clicked() {
+        *act = Some(Act::ConnectLibrary);
+    }
     ui.add_space(theme::STEP);
     if library.is_empty() {
         ui.label(RichText::new(Message::MaterialsEmpty.text(lang)).color(theme::text_dim(ui)));
     }
     let room = (ui.available_height() - ROW_HEIGHT).max(ROW_HEIGHT);
     egui::ScrollArea::vertical().id_salt("material.list").max_height(room).show(ui, |ui| {
-        for record in library.records() {
-            row(ui, window, record, used, act);
-        }
         for &missing in &used.missing {
             if library.get(missing).is_some() {
                 continue;
@@ -409,11 +430,40 @@ fn list(ui: &mut Ui, window: &mut MaterialWindow, library: &Library, used: &Use,
                 window.notice = None;
             }
         }
+        for info in library.sources() {
+            ui.horizontal(|ui| {
+                let title = match info.kind() {
+                    LibraryKind::Standard => Message::MaterialsLibraryStandard.text(lang).to_owned(),
+                    LibraryKind::Workspace => Message::MaterialsLibraryWorkspace.text(lang).to_owned(),
+                    LibraryKind::External { path } => {
+                        if ui
+                            .small_button(Message::MaterialsDisconnect.text(lang))
+                            .on_hover_text(path.display().to_string())
+                            .clicked()
+                        {
+                            *act = Some(Act::Disconnect(path.clone()));
+                        }
+                        info.name().to_owned()
+                    }
+                };
+                ui.label(RichText::new(title).strong().small().color(theme::text_dim(ui)));
+            });
+            for record in library.records_of(info.index()) {
+                row(ui, window, library, record, used, act);
+            }
+        }
     });
 }
 
 /// One record of the list: its colour, its name, its number and the nodes that name it.
-fn row(ui: &mut Ui, window: &mut MaterialWindow, record: &Material, used: &Use, act: &mut Option<Act>) {
+fn row(
+    ui: &mut Ui,
+    window: &mut MaterialWindow,
+    library: &Catalog,
+    record: &Material,
+    used: &Use,
+    act: &mut Option<Act>,
+) {
     let lang = crate::language(ui.ctx());
     let selected = window.editing.as_ref().is_some_and(|editing| editing.id == record.id());
     let (rect, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), ROW_HEIGHT), Sense::click());
@@ -448,7 +498,7 @@ fn row(ui: &mut Ui, window: &mut MaterialWindow, record: &Material, used: &Use, 
         if let Some(settled) = window.settle(ui.input(|input| input.time), true) {
             *act = Some(settled);
         }
-        window.editing = Some(Editing::of(record));
+        window.editing = Some(Editing::of(record, library.is_editable(record.id())));
         window.notice = None;
         window.dirty = false;
         window.commit_now = false;
@@ -459,14 +509,16 @@ fn row(ui: &mut Ui, window: &mut MaterialWindow, record: &Material, used: &Use, 
 fn editor(
     ui: &mut Ui,
     window: &mut MaterialWindow,
-    library: &Library,
+    library: &Catalog,
     used: &Use,
     preview: Option<Preview<'_>>,
     act: &mut Option<Act>,
 ) {
     let lang = crate::language(ui.ctx());
     if window.editing.is_none() && !library.is_empty() {
-        window.editing = library.records().next().map(Editing::of);
+        let chosen =
+            library.records().find(|record| library.is_editable(record.id())).or_else(|| library.records().next());
+        window.editing = chosen.map(|record| Editing::of(record, library.is_editable(record.id())));
     }
     let Some(mut editing) = window.editing.take() else {
         ui.label(RichText::new(Message::MaterialsEmpty.text(lang)).color(theme::text_dim(ui)));
@@ -477,7 +529,10 @@ fn editor(
     let mut flags = Flags::default();
     ui.horizontal(|ui| {
         ui.label(Message::MaterialName.text(lang));
-        if ui.add(egui::TextEdit::singleline(&mut editing.name).desired_width(220.0)).changed() {
+        if ui
+            .add_enabled(editing.editable, egui::TextEdit::singleline(&mut editing.name).desired_width(220.0))
+            .changed()
+        {
             flags.typed(ui);
         }
     });
@@ -490,217 +545,314 @@ fn editor(
         ui.label(RichText::new(Message::MaterialNamedBy.with(lang, [names])).small().color(theme::text_dim(ui)));
     }
     ui.add_space(theme::STEP);
-    egui::ScrollArea::vertical().id_salt("material.fields").auto_shrink([false, false]).show(ui, |ui| {
-        if ui.checkbox(&mut editing.base, Message::MaterialBase.text(lang)).changed() {
-            flags.switched(ui);
-        }
-        if editing.base {
-            egui::Grid::new("material.base").num_columns(2).spacing([theme::STEP * 3.0, theme::STEP]).show(ui, |ui| {
-                ui.label(Message::MaterialColour.text(lang));
-                ui.horizontal(|ui| {
-                    for channel in &mut editing.colour {
-                        if number(ui, channel, 0.0..=1.0, "").changed() {
-                            flags.typed(ui);
-                        }
-                    }
-                });
-                ui.end_row();
-                field_row(ui, &mut flags, lang, Message::MaterialRoughness, &mut editing.roughness, 0.0..=1.0, "");
-                field_row(ui, &mut flags, lang, Message::MaterialMetallic, &mut editing.metallic, 0.0..=1.0, "");
-                field_row(ui, &mut flags, lang, Message::MaterialIor, &mut editing.ior, 1.0..=MAX_IOR, "");
-                field_row(
-                    ui,
-                    &mut flags,
-                    lang,
-                    Message::MaterialTransmission,
-                    &mut editing.transmission,
-                    0.0..=1.0,
-                    "",
-                );
-                field_row(ui, &mut flags, lang, Message::MaterialSpecular, &mut editing.specular, 0.0..=1.0, "");
-                field_row(ui, &mut flags, lang, Message::MaterialBump, &mut editing.bump, 0.0..=1.0, "");
-                ui.label(Message::MaterialAbsorption.text(lang));
-                ui.horizontal(|ui| {
-                    for channel in &mut editing.absorption {
-                        if number(ui, channel, 0.0..=MAX_ABSORPTION, "").changed() {
-                            flags.typed(ui);
-                        }
-                    }
-                });
-                ui.end_row();
-                ui.label(Message::MaterialEmissionColour.text(lang));
-                ui.horizontal(|ui| {
-                    for channel in &mut editing.emission {
-                        if number(ui, channel, 0.0..=1.0, "").changed() {
-                            flags.typed(ui);
-                        }
-                    }
-                });
-                ui.end_row();
-                field_row(
-                    ui,
-                    &mut flags,
-                    lang,
-                    Message::MaterialEmissionStrength,
-                    &mut editing.emission_strength,
-                    0.0..=MAX_EMISSION_STRENGTH,
-                    "",
-                );
-                field_row(ui, &mut flags, lang, Message::MaterialSheen, &mut editing.sheen, 0.0..=1.0, "");
-                field_row(
-                    ui,
-                    &mut flags,
-                    lang,
-                    Message::MaterialSheenRoughness,
-                    &mut editing.sheen_roughness,
-                    0.0..=1.0,
-                    "",
-                );
-                ui.label(Message::MaterialSheenTint.text(lang));
-                ui.horizontal(|ui| {
-                    for channel in &mut editing.sheen_tint {
-                        if number(ui, channel, 0.0..=1.0, "").changed() {
-                            flags.typed(ui);
-                        }
-                    }
-                });
-                ui.end_row();
-            });
-            ui.add_space(theme::STEP);
-            ui.horizontal(|ui| {
-                if ui.checkbox(&mut editing.decor, Message::MaterialDecor.text(lang)).changed() {
-                    flags.switched(ui);
-                }
-                if ui.add_enabled(editing.decor, egui::Button::new(Message::MaterialPicture.text(lang))).clicked() {
-                    *act = Some(Act::Pick(editing.id));
-                }
-                if editing.decor && editing.picture.trim().is_empty() {
-                    ui.label(RichText::new(Message::MaterialPictureNone.text(lang)).color(theme::text_dim(ui)));
-                } else if editing.decor {
-                    ui.label(RichText::new(editing.picture.as_str()).color(theme::text_dim(ui)));
-                }
-            });
-            if editing.decor {
-                egui::Grid::new("material.decor").num_columns(2).spacing([theme::STEP * 3.0, theme::STEP]).show(
-                    ui,
-                    |ui| {
-                        length_row(
-                            ui,
-                            &mut flags,
-                            lang,
-                            Message::MaterialCovers,
-                            &mut editing.tile_width_mm,
-                            1.0..=10_000.0,
-                        );
-                        length_row(
-                            ui,
-                            &mut flags,
-                            lang,
-                            Message::MaterialTileHeight,
-                            &mut editing.tile_height_mm,
-                            1.0..=10_000.0,
-                        );
-                        length_row(
-                            ui,
-                            &mut flags,
-                            lang,
-                            Message::MaterialOffsetX,
-                            &mut editing.offset_x_mm,
-                            -10_000.0..=10_000.0,
-                        );
-                        length_row(
-                            ui,
-                            &mut flags,
-                            lang,
-                            Message::MaterialOffsetY,
-                            &mut editing.offset_y_mm,
-                            -10_000.0..=10_000.0,
-                        );
-                        ui.label(Message::MaterialProjection.text(lang));
-                        ui.horizontal(|ui| {
-                            for (label, projection) in [
-                                (Message::MaterialProjectionPlanar, DecorProjection::Planar),
-                                (Message::MaterialProjectionBox, DecorProjection::Box),
-                            ] {
-                                if ui.selectable_label(editing.projection == projection, label.text(lang)).clicked() {
-                                    editing.projection = projection;
-                                    flags.switched(ui);
-                                }
-                            }
-                        });
-                        ui.end_row();
-                        ui.label(Message::MaterialTurns.text(lang));
-                        ui.horizontal(|ui| {
-                            for quarter in 0..4u8 {
-                                let label = Message::MaterialTurn.with(lang, [u32::from(quarter) * 90]);
-                                if ui.radio_value(&mut editing.turns, quarter, label).changed() {
-                                    flags.switched(ui);
-                                }
-                            }
-                        });
-                        ui.end_row();
-                    },
-                );
+    if !editing.editable {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(Message::MaterialsReadOnly.text(lang)).color(theme::text_dim(ui)));
+            if ui.button(Message::MaterialsDuplicate.text(lang)).clicked() {
+                *act = Some(Act::Duplicate(editing.id));
             }
-            ui.add_space(theme::STEP);
-            ui.horizontal(|ui| {
-                ui.label(Message::MaterialNormalMap.text(lang));
-                if ui.button(Message::MaterialNormalPicture.text(lang)).clicked() {
-                    *act = Some(Act::PickNormal(editing.id));
-                }
-                if !editing.normal_picture.trim().is_empty()
-                    && ui.button(Message::MaterialNormalClear.text(lang)).clicked()
-                {
-                    editing.normal_picture.clear();
-                    flags.switched(ui);
-                }
-                if editing.normal_picture.trim().is_empty() {
-                    ui.label(RichText::new(Message::MaterialNormalNone.text(lang)).color(theme::text_dim(ui)));
-                } else {
-                    ui.label(RichText::new(editing.normal_picture.as_str()).color(theme::text_dim(ui)));
-                }
-            });
-            if !editing.normal_picture.trim().is_empty() {
-                egui::Grid::new("material.normal").num_columns(2).spacing([theme::STEP * 3.0, theme::STEP]).show(
+        });
+    }
+    ui.add_enabled_ui(editing.editable, |ui| {
+        egui::ScrollArea::vertical().id_salt("material.fields").auto_shrink([false, false]).show(ui, |ui| {
+            if ui.checkbox(&mut editing.base, Message::MaterialBase.text(lang)).changed() {
+                flags.switched(ui);
+            }
+            if editing.base {
+                egui::Grid::new("material.base").num_columns(2).spacing([theme::STEP * 3.0, theme::STEP]).show(
                     ui,
                     |ui| {
+                        ui.label(Message::MaterialColour.text(lang));
+                        ui.horizontal(|ui| {
+                            for channel in &mut editing.colour {
+                                if number(ui, channel, 0.0..=1.0, "").changed() {
+                                    flags.typed(ui);
+                                }
+                            }
+                        });
+                        ui.end_row();
                         field_row(
                             ui,
                             &mut flags,
                             lang,
-                            Message::MaterialNormalStrength,
-                            &mut editing.normal_strength,
-                            0.0..=MAX_NORMAL_STRENGTH,
+                            Message::MaterialRoughness,
+                            &mut editing.roughness,
+                            0.0..=1.0,
                             "",
                         );
+                        ui.label(Message::MaterialRoughnessNoise.text(lang));
+                        if ui.checkbox(&mut editing.roughness_noise, "").changed() {
+                            flags.switched(ui);
+                        }
+                        ui.end_row();
+                        if editing.roughness_noise {
+                            ui.label(Message::MaterialRoughnessPattern.text(lang));
+                            egui::ComboBox::from_id_salt("material.roughness_pattern")
+                                .selected_text(noise_pattern_name(editing.roughness_pattern, lang))
+                                .show_ui(ui, |ui| {
+                                    for pattern in [
+                                        RoughnessPattern::Fine,
+                                        RoughnessPattern::Brushed,
+                                        RoughnessPattern::Grain,
+                                        RoughnessPattern::Pores,
+                                        RoughnessPattern::Cloud,
+                                    ] {
+                                        if ui
+                                            .selectable_value(
+                                                &mut editing.roughness_pattern,
+                                                pattern,
+                                                noise_pattern_name(pattern, lang),
+                                            )
+                                            .changed()
+                                        {
+                                            flags.typed(ui);
+                                        }
+                                    }
+                                });
+                            ui.end_row();
+                            field_row(
+                                ui,
+                                &mut flags,
+                                lang,
+                                Message::MaterialRoughness,
+                                &mut editing.roughness_strength,
+                                0.0..=1.0,
+                                "",
+                            );
+                            length_row(
+                                ui,
+                                &mut flags,
+                                lang,
+                                Message::MaterialNoiseScale,
+                                &mut editing.roughness_scale_mm,
+                                1.0..=10_000.0,
+                            );
+                        }
+                        field_row(
+                            ui,
+                            &mut flags,
+                            lang,
+                            Message::MaterialMetallic,
+                            &mut editing.metallic,
+                            0.0..=1.0,
+                            "",
+                        );
+                        field_row(ui, &mut flags, lang, Message::MaterialIor, &mut editing.ior, 1.0..=MAX_IOR, "");
+                        field_row(
+                            ui,
+                            &mut flags,
+                            lang,
+                            Message::MaterialTransmission,
+                            &mut editing.transmission,
+                            0.0..=1.0,
+                            "",
+                        );
+                        field_row(
+                            ui,
+                            &mut flags,
+                            lang,
+                            Message::MaterialSpecular,
+                            &mut editing.specular,
+                            0.0..=1.0,
+                            "",
+                        );
+                        field_row(ui, &mut flags, lang, Message::MaterialBump, &mut editing.bump, 0.0..=1.0, "");
+                        ui.label(Message::MaterialAbsorption.text(lang));
+                        ui.horizontal(|ui| {
+                            for channel in &mut editing.absorption {
+                                if number(ui, channel, 0.0..=MAX_ABSORPTION, "").changed() {
+                                    flags.typed(ui);
+                                }
+                            }
+                        });
+                        ui.end_row();
+                        ui.label(Message::MaterialEmissionColour.text(lang));
+                        ui.horizontal(|ui| {
+                            for channel in &mut editing.emission {
+                                if number(ui, channel, 0.0..=1.0, "").changed() {
+                                    flags.typed(ui);
+                                }
+                            }
+                        });
+                        ui.end_row();
+                        field_row(
+                            ui,
+                            &mut flags,
+                            lang,
+                            Message::MaterialEmissionStrength,
+                            &mut editing.emission_strength,
+                            0.0..=MAX_EMISSION_STRENGTH,
+                            "",
+                        );
+                        field_row(ui, &mut flags, lang, Message::MaterialSheen, &mut editing.sheen, 0.0..=1.0, "");
+                        field_row(
+                            ui,
+                            &mut flags,
+                            lang,
+                            Message::MaterialSheenRoughness,
+                            &mut editing.sheen_roughness,
+                            0.0..=1.0,
+                            "",
+                        );
+                        ui.label(Message::MaterialSheenTint.text(lang));
+                        ui.horizontal(|ui| {
+                            for channel in &mut editing.sheen_tint {
+                                if number(ui, channel, 0.0..=1.0, "").changed() {
+                                    flags.typed(ui);
+                                }
+                            }
+                        });
+                        ui.end_row();
+                    },
+                );
+                ui.add_space(theme::STEP);
+                ui.horizontal(|ui| {
+                    if ui.checkbox(&mut editing.decor, Message::MaterialDecor.text(lang)).changed() {
+                        flags.switched(ui);
+                    }
+                    if ui.add_enabled(editing.decor, egui::Button::new(Message::MaterialPicture.text(lang))).clicked() {
+                        *act = Some(Act::Pick(editing.id));
+                    }
+                    if editing.decor && editing.picture.trim().is_empty() {
+                        ui.label(RichText::new(Message::MaterialPictureNone.text(lang)).color(theme::text_dim(ui)));
+                    } else if editing.decor {
+                        ui.label(RichText::new(editing.picture.as_str()).color(theme::text_dim(ui)));
+                    }
+                });
+                if editing.decor {
+                    egui::Grid::new("material.decor").num_columns(2).spacing([theme::STEP * 3.0, theme::STEP]).show(
+                        ui,
+                        |ui| {
+                            length_row(
+                                ui,
+                                &mut flags,
+                                lang,
+                                Message::MaterialCovers,
+                                &mut editing.tile_width_mm,
+                                1.0..=10_000.0,
+                            );
+                            length_row(
+                                ui,
+                                &mut flags,
+                                lang,
+                                Message::MaterialTileHeight,
+                                &mut editing.tile_height_mm,
+                                1.0..=10_000.0,
+                            );
+                            length_row(
+                                ui,
+                                &mut flags,
+                                lang,
+                                Message::MaterialOffsetX,
+                                &mut editing.offset_x_mm,
+                                -10_000.0..=10_000.0,
+                            );
+                            length_row(
+                                ui,
+                                &mut flags,
+                                lang,
+                                Message::MaterialOffsetY,
+                                &mut editing.offset_y_mm,
+                                -10_000.0..=10_000.0,
+                            );
+                            ui.label(Message::MaterialProjection.text(lang));
+                            ui.horizontal(|ui| {
+                                for (label, projection) in [
+                                    (Message::MaterialProjectionPlanar, DecorProjection::Planar),
+                                    (Message::MaterialProjectionBox, DecorProjection::Box),
+                                ] {
+                                    if ui.selectable_label(editing.projection == projection, label.text(lang)).clicked()
+                                    {
+                                        editing.projection = projection;
+                                        flags.switched(ui);
+                                    }
+                                }
+                            });
+                            ui.end_row();
+                            ui.label(Message::MaterialTurns.text(lang));
+                            ui.horizontal(|ui| {
+                                for quarter in 0..4u8 {
+                                    let label = Message::MaterialTurn.with(lang, [u32::from(quarter) * 90]);
+                                    if ui.radio_value(&mut editing.turns, quarter, label).changed() {
+                                        flags.switched(ui);
+                                    }
+                                }
+                            });
+                            ui.end_row();
+                        },
+                    );
+                }
+                ui.add_space(theme::STEP);
+                ui.horizontal(|ui| {
+                    ui.label(Message::MaterialNormalMap.text(lang));
+                    if ui.button(Message::MaterialNormalPicture.text(lang)).clicked() {
+                        *act = Some(Act::PickNormal(editing.id));
+                    }
+                    if !editing.normal_picture.trim().is_empty()
+                        && ui.button(Message::MaterialNormalClear.text(lang)).clicked()
+                    {
+                        editing.normal_picture.clear();
+                        flags.switched(ui);
+                    }
+                    if editing.normal_picture.trim().is_empty() {
+                        ui.label(RichText::new(Message::MaterialNormalNone.text(lang)).color(theme::text_dim(ui)));
+                    } else {
+                        ui.label(RichText::new(editing.normal_picture.as_str()).color(theme::text_dim(ui)));
+                    }
+                });
+                if !editing.normal_picture.trim().is_empty() {
+                    egui::Grid::new("material.normal").num_columns(2).spacing([theme::STEP * 3.0, theme::STEP]).show(
+                        ui,
+                        |ui| {
+                            field_row(
+                                ui,
+                                &mut flags,
+                                lang,
+                                Message::MaterialNormalStrength,
+                                &mut editing.normal_strength,
+                                0.0..=MAX_NORMAL_STRENGTH,
+                                "",
+                            );
+                        },
+                    );
+                }
+            }
+            ui.add_space(theme::STEP);
+            if ui.checkbox(&mut editing.coat, Message::MaterialCoat.text(lang)).changed() {
+                flags.switched(ui);
+            }
+            if editing.coat {
+                egui::Grid::new("material.coat").num_columns(2).spacing([theme::STEP * 3.0, theme::STEP]).show(
+                    ui,
+                    |ui| {
+                        field_row(ui, &mut flags, lang, Message::MaterialWeight, &mut editing.weight, 0.0..=1.0, "");
+                        field_row(ui, &mut flags, lang, Message::MaterialGloss, &mut editing.gloss, 0.0..=100.0, "%");
+                        field_row(
+                            ui,
+                            &mut flags,
+                            lang,
+                            Message::MaterialCoatIor,
+                            &mut editing.coat_ior,
+                            1.0..=MAX_IOR,
+                            "",
+                        );
+                        ui.label(Message::MaterialCoatTint.text(lang));
+                        ui.horizontal(|ui| {
+                            for channel in &mut editing.coat_tint {
+                                if number(ui, channel, 0.0..=1.0, "").changed() {
+                                    flags.typed(ui);
+                                }
+                            }
+                        });
+                        ui.end_row();
                     },
                 );
             }
-        }
-        ui.add_space(theme::STEP);
-        if ui.checkbox(&mut editing.coat, Message::MaterialCoat.text(lang)).changed() {
-            flags.switched(ui);
-        }
-        if editing.coat {
-            egui::Grid::new("material.coat").num_columns(2).spacing([theme::STEP * 3.0, theme::STEP]).show(ui, |ui| {
-                field_row(ui, &mut flags, lang, Message::MaterialWeight, &mut editing.weight, 0.0..=1.0, "");
-                field_row(ui, &mut flags, lang, Message::MaterialGloss, &mut editing.gloss, 0.0..=100.0, "%");
-                field_row(ui, &mut flags, lang, Message::MaterialCoatIor, &mut editing.coat_ior, 1.0..=MAX_IOR, "");
-                ui.label(Message::MaterialCoatTint.text(lang));
-                ui.horizontal(|ui| {
-                    for channel in &mut editing.coat_tint {
-                        if number(ui, channel, 0.0..=1.0, "").changed() {
-                            flags.typed(ui);
-                        }
-                    }
-                });
-                ui.end_row();
-            });
-        }
-        if let Some(notice) = window.notice.as_deref() {
-            ui.add_space(theme::STEP);
-            ui.label(RichText::new(notice).color(theme::danger(ui)));
-        }
+            if let Some(notice) = window.notice.as_deref() {
+                ui.add_space(theme::STEP);
+                ui.label(RichText::new(notice).color(theme::danger(ui)));
+            }
+        });
     });
     window.absorbed(flags);
     window.editing = Some(editing);
@@ -792,6 +944,17 @@ fn swatch(ui: &mut Ui, editing: &Editing, render: Option<&TextureHandle>, textur
     painter.rect_stroke(rect, 0, outline, StrokeKind::Inside);
 }
 
+/// The name a person reads for one roughness pattern.
+fn noise_pattern_name(pattern: RoughnessPattern, lang: Lang) -> &'static str {
+    match pattern {
+        RoughnessPattern::Fine => Message::MaterialNoiseFine.text(lang),
+        RoughnessPattern::Brushed => Message::MaterialNoiseBrushed.text(lang),
+        RoughnessPattern::Grain => Message::MaterialNoiseGrain.text(lang),
+        RoughnessPattern::Pores => Message::MaterialNoisePores.text(lang),
+        RoughnessPattern::Cloud => Message::MaterialNoiseCloud.text(lang),
+    }
+}
+
 /// A record's colour as the ink the list's chip draws.
 fn record_ink(ui: &Ui, record: &Material) -> Color32 {
     record.base().map_or_else(|| theme::control(ui), |base| ink(base.colour()))
@@ -820,10 +983,15 @@ fn length_of_millimetres(value: f64) -> Option<Length> {
 struct Editing {
     id: MaterialId,
     fresh: bool,
+    editable: bool,
     name: String,
     base: bool,
     colour: [f32; 3],
     roughness: f32,
+    roughness_noise: bool,
+    roughness_pattern: RoughnessPattern,
+    roughness_strength: f32,
+    roughness_scale_mm: f64,
     metallic: f32,
     ior: f32,
     transmission: f32,
@@ -857,10 +1025,15 @@ impl Editing {
         Self {
             id,
             fresh: true,
+            editable: true,
             name: Message::MaterialDefaultName.with(lang, [id.get()]),
             base: true,
             colour: [0.6, 0.6, 0.6],
             roughness: 1.0,
+            roughness_noise: false,
+            roughness_pattern: RoughnessPattern::Fine,
+            roughness_strength: 0.15,
+            roughness_scale_mm: 10.0,
             metallic: 0.0,
             ior: 1.5,
             transmission: 0.0,
@@ -890,19 +1063,25 @@ impl Editing {
         }
     }
 
-    fn of(record: &Material) -> Self {
+    fn of(record: &Material, editable: bool) -> Self {
         let base = record.base();
         let decor = base.and_then(Base::decor);
         let normal = base.and_then(Base::normal_map);
+        let noise = base.and_then(Base::roughness_noise);
         let coat = record.coat();
         let mm = |length: Length| length.millimetres_f64();
         Self {
             id: record.id(),
             fresh: false,
+            editable,
             name: record.name().to_owned(),
             base: base.is_some(),
             colour: base.map_or([0.6, 0.6, 0.6], Base::colour),
             roughness: base.map_or(1.0, Base::roughness),
+            roughness_noise: noise.is_some(),
+            roughness_pattern: noise.map_or(RoughnessPattern::Fine, |noise| noise.pattern()),
+            roughness_strength: noise.map_or(0.15, |noise| noise.strength()),
+            roughness_scale_mm: noise.map_or(10.0, |noise| noise.scale().millimetres_f64()),
             metallic: base.map_or(0.0, Base::metallic),
             ior: base.map_or(1.5, Base::ior),
             transmission: base.map_or(0.0, Base::transmission),
@@ -964,6 +1143,11 @@ impl Editing {
             .with_emission(self.emission, self.emission_strength)?
             .with_sheen(self.sheen, self.sheen_roughness, self.sheen_tint)?
             .with_bump(self.bump)?;
+            if self.roughness_noise {
+                let scale = length_of_millimetres(self.roughness_scale_mm)
+                    .ok_or(MaterialError::Covers { covers: Length::ZERO })?;
+                built = built.with_roughness_noise(self.roughness_pattern, self.roughness_strength, scale)?;
+            }
             if !self.normal_picture.trim().is_empty() {
                 built = built.with_normal_map(self.normal_picture.clone(), self.normal_strength)?;
             }
@@ -983,6 +1167,8 @@ impl Editing {
 #[cfg(test)]
 mod tests {
     #![allow(clippy::expect_used)]
+
+    use materials::Library;
 
     use super::*;
 
@@ -1069,7 +1255,7 @@ mod tests {
     fn a_record_removed_elsewhere_leaves_the_fields_with_nothing() {
         let mut window = MaterialWindow::new();
         let oak = Material::of_base(id(4), "Oak", Base::matte([0.5, 0.4, 0.3]).expect("a board")).expect("a record");
-        window.editing = Some(Editing::of(&oak));
+        window.editing = Some(Editing::of(&oak, true));
         window.forget(id(4));
         assert_eq!(window.editing(), None);
         assert_eq!(window.settle(0.0, true), None, "a record that is gone has nothing to write");
@@ -1082,7 +1268,7 @@ mod tests {
         let base = Base::new([0.62, 0.42, 0.22], Some(decor), 0.7, 0.0, 1.9, 0.3, [0.5, 1.5, 2.5]).expect("a board");
         let coat = Coat::new(0.75, 70.0, 1.62).expect("a coat");
         let record = Material::new(id(7), "Oak", Some(base), Some(coat)).expect("a record");
-        let fields = Editing::of(&record);
+        let fields = Editing::of(&record, true);
         assert_eq!(fields.tile_width_mm, 900.0);
         assert_eq!(fields.turns, Turns::ACROSS.get());
         let rebuilt = fields.record().expect("the fields describe the record they came from");
@@ -1127,7 +1313,7 @@ mod tests {
         let normal = base.normal_map().expect("a normal map");
         assert_eq!(normal.picture(), "textures/normal.png");
         assert!((normal.strength() - 0.85).abs() < 1.0e-6);
-        let rebuilt = Editing::of(&record);
+        let rebuilt = Editing::of(&record, true);
         assert!((rebuilt.tile_width_mm - 599.5).abs() < 1.0e-9);
         assert!((rebuilt.tile_height_mm - 2799.25).abs() < 1.0e-9);
         assert!((rebuilt.coat_ior - 1.62).abs() < 1.0e-6);
@@ -1163,7 +1349,7 @@ mod tests {
         crate::set_language(&context, Lang::En);
         let coat = Coat::new(0.75, 70.0, Coat::IOR).expect("a coat");
         let record = Material::new(id(1), "Lacquer", None, Some(coat)).expect("a record");
-        let library = Library::new([record]).expect("one record");
+        let library = Catalog::from(Library::new([record]).expect("one record"));
         let mut window = MaterialWindow::new();
         window.open();
         let screen = Rect::from_min_size(pos2(0.0, 0.0), egui::vec2(900.0, 700.0));
@@ -1181,6 +1367,26 @@ mod tests {
         assert_eq!(window.editing(), Some(id(1)), "the window opens on the library's record");
         assert!(texts.iter().any(|text| text == "70"), "the gloss number is drawn: {texts:?}");
         assert!(texts.iter().any(|text| text == "%"), "and its unit stands beside it: {texts:?}");
+    }
+
+    #[test]
+    fn a_standard_record_is_read_only_and_never_settles_an_edit() {
+        let catalog = Catalog::standard().expect("the built-in standard library");
+        let gold = catalog.records().find(|record| record.name() == "Gold").expect("the standard set holds gold");
+        let fields = Editing::of(gold, false);
+        assert!(!fields.editable, "a standard record is read-only");
+        assert!(fields.roughness_noise, "it carries the procedural roughness the set names");
+        let mut window = MaterialWindow::new();
+        window.open();
+        window.editing = Some(fields);
+        window.dirty = true;
+        assert!(window.settle(100.0, true).is_none(), "a read-only record writes no act");
+        assert!(!catalog.is_editable(gold.id()), "the catalog says which library it belongs to");
+        assert_eq!(
+            catalog.sources().filter(|source| matches!(source.kind(), LibraryKind::Standard)).count(),
+            1,
+            "the standard library is one of the window's sources"
+        );
     }
 
     #[test]

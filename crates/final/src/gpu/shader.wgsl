@@ -84,15 +84,16 @@ struct Face {
     uv_a: vec4<f32>,
     // The third corner's coordinate in xy; z: the coat's index of refraction.
     uv_b: vec4<f32>,
-    // x: the picture's index plus one, or zero for a surface with no decor.
+    // x: the picture's index plus one, or zero for a surface with no decor; y: the normal map's;
+    // z: the procedural roughness pattern code, zero for none.
     decor: vec4<u32>,
     // rgb: emission colour; w: emission strength.
     emission: vec4<f32>,
     // x: sheen weight, y: sheen roughness, z: bump strength, w: unused.
     sheen: vec4<f32>,
-    // rgb: sheen tint.
+    // rgb: sheen tint; w: the roughness noise cell size in millimetres.
     sheen_tint: vec4<f32>,
-    // rgb: coat tint.
+    // rgb: coat tint; w: the roughness noise strength.
     coat_tint: vec4<f32>,
 };
 
@@ -222,6 +223,10 @@ struct Material {
     // The normal map's picture index plus one, or zero, and its strength.
     normal_map: u32,
     normal_strength: f32,
+    // The procedural roughness pattern code, its strength and its cell size in millimetres.
+    roughness_pattern: u32,
+    roughness_strength: f32,
+    roughness_scale: f32,
     // The clear layer over the base (ADR 0243): its coverage, its GGX alpha, its own index and tint.
     coat_weight: f32,
     coat_alpha: f32,
@@ -673,12 +678,70 @@ fn albedo_at(face: Face, point: vec3<f32>) -> vec3<f32> {
     return base * decor_sample(face.decor.x - 1u, decor_uv(face, point));
 }
 
+// A pseudo-random value in 0..1 for one lattice corner of the roughness noise.
+fn noise_hash(p: vec3<f32>) -> f32 {
+    var q = fract(p * vec3<f32>(0.1031, 0.1030, 0.0973));
+    q = q + dot(q, q.yxz + vec3<f32>(33.33));
+    return fract((q.x + q.y) * q.z);
+}
+
+// Trilinear value noise, periodic by construction only over the lattice: the world position makes
+// the pattern its own, and a surfacing seam is a pattern seam like any other.
+fn value_noise(p: vec3<f32>) -> f32 {
+    let i = floor(p);
+    let f = fract(p);
+    let u = f * f * (3.0 - 2.0 * f);
+    let c000 = noise_hash(i);
+    let c100 = noise_hash(i + vec3<f32>(1.0, 0.0, 0.0));
+    let c010 = noise_hash(i + vec3<f32>(0.0, 1.0, 0.0));
+    let c110 = noise_hash(i + vec3<f32>(1.0, 1.0, 0.0));
+    let c001 = noise_hash(i + vec3<f32>(0.0, 0.0, 1.0));
+    let c101 = noise_hash(i + vec3<f32>(1.0, 0.0, 1.0));
+    let c011 = noise_hash(i + vec3<f32>(0.0, 1.0, 1.0));
+    let c111 = noise_hash(i + vec3<f32>(1.0, 1.0, 1.0));
+    let x00 = mix(c000, c100, u.x);
+    let x10 = mix(c010, c110, u.x);
+    let x01 = mix(c001, c101, u.x);
+    let x11 = mix(c011, c111, u.x);
+    return mix(mix(x00, x10, u.y), mix(x01, x11, u.y), u.z);
+}
+
+fn roughness_noise_value(pattern: u32, p: vec3<f32>) -> f32 {
+    if (pattern == 1u) {
+        return value_noise(p * 4.0);
+    }
+    if (pattern == 2u) {
+        return 0.7 * value_noise(vec3<f32>(p.x * 0.35, p.y * 14.0, p.z * 14.0)) + 0.3 * value_noise(p * 6.0);
+    }
+    if (pattern == 3u) {
+        return 0.65 * value_noise(vec3<f32>(p.x * 0.6, p.y * 8.0, p.z * 8.0)) + 0.35 * value_noise(p * 3.0);
+    }
+    if (pattern == 4u) {
+        return value_noise(p * 10.0) * 0.7 + value_noise(p * 4.0) * 0.3;
+    }
+    if (pattern == 5u) {
+        return 0.55 * value_noise(p * 1.5) + 0.3 * value_noise(p * 3.1 + vec3<f32>(7.0)) + 0.15 * value_noise(p * 7.0);
+    }
+    return 0.5;
+}
+
+fn apply_roughness_noise(face: Face, point: vec3<f32>, roughness: f32) -> f32 {
+    let pattern = face.decor.z;
+    let strength = clamp(face.coat_tint.w, 0.0, 1.0);
+    if (pattern == 0u || strength <= 0.0) {
+        return roughness;
+    }
+    let scale = max(face.sheen_tint.w, 0.001);
+    let noise = roughness_noise_value(pattern, point / scale);
+    return clamp(roughness * (1.0 + (noise * 2.0 - 1.0) * strength), 0.0, 1.0);
+}
+
 fn material_of(face: Face, point: vec3<f32>) -> Material {
     // Every field is clamped where it is used, exactly as `Material::sanitised` does: a document that
     // wrote a NaN must shade as a repaired surface, not poison the accumulator.
     var material: Material;
     material.albedo = albedo_at(face, point);
-    material.roughness = clamp(face.finish.x, 0.0, 1.0);
+    material.roughness = apply_roughness_noise(face, point, clamp(face.finish.x, 0.0, 1.0));
     material.metallic = clamp(face.finish.y, 0.0, 1.0);
     material.ior = max(face.finish.z, 1.0);
     material.transmission = clamp(face.finish.w, 0.0, 1.0);
@@ -696,6 +759,9 @@ fn material_of(face: Face, point: vec3<f32>) -> Material {
     material.bump = clamp(face.sheen.z, 0.0, 1.0);
     material.normal_map = face.decor.y;
     material.normal_strength = clamp(face.sheen.w, 0.0, 2.0);
+    material.roughness_pattern = face.decor.z;
+    material.roughness_strength = clamp(face.coat_tint.w, 0.0, 1.0);
+    material.roughness_scale = max(face.sheen_tint.w, 0.001);
     return material;
 }
 

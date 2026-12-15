@@ -268,6 +268,17 @@ pub(crate) struct ReduceUniform {
 }
 
 /// The frame's faces as the shader reads them, in the tree's order.
+/// The shader's code for a roughness pattern, zero meaning no variation.
+fn roughness_pattern_code(pattern: scene::RoughnessPattern) -> u32 {
+    match pattern {
+        scene::RoughnessPattern::Fine => 1,
+        scene::RoughnessPattern::Brushed => 2,
+        scene::RoughnessPattern::Grain => 3,
+        scene::RoughnessPattern::Pores => 4,
+        scene::RoughnessPattern::Cloud => 5,
+    }
+}
+
 pub(crate) fn faces(bvh: &Bvh) -> Result<Vec<GpuFace>, FinalError> {
     if bvh.face_count() > MAX_TRIANGLES {
         return Err(FinalError::TooManyTriangles { count: bvh.face_count(), max: MAX_TRIANGLES });
@@ -301,13 +312,23 @@ pub(crate) fn faces(bvh: &Bvh) -> Result<Vec<GpuFace>, FinalError> {
             decor: [
                 face.decor.map_or(0, |index| index.saturating_add(1)),
                 face.normal_map.map_or(0, |index| index.saturating_add(1)),
-                0,
+                surface.roughness_noise.map_or(0, |noise| roughness_pattern_code(noise.pattern)),
                 0,
             ],
             emission: [surface.emission[0], surface.emission[1], surface.emission[2], surface.emission_strength],
             sheen: [surface.sheen, surface.sheen_roughness, surface.bump, face.normal_strength],
-            sheen_tint: [surface.sheen_tint[0], surface.sheen_tint[1], surface.sheen_tint[2], 0.0],
-            coat_tint: [surface.coat.tint[0], surface.coat.tint[1], surface.coat.tint[2], 0.0],
+            sheen_tint: [
+                surface.sheen_tint[0],
+                surface.sheen_tint[1],
+                surface.sheen_tint[2],
+                surface.roughness_noise.map_or(0.0, |noise| noise.scale_mm.max(0.001)),
+            ],
+            coat_tint: [
+                surface.coat.tint[0],
+                surface.coat.tint[1],
+                surface.coat.tint[2],
+                surface.roughness_noise.map_or(0.0, |noise| noise.strength.clamp(0.0, 1.0)),
+            ],
         });
     }
     Ok(faces)
@@ -649,6 +670,25 @@ mod tests {
         // No coat at all is a zero in the two weights, so the shader reads a surface it always had.
         assert_eq!(surface.coat.weight, 1.0);
         assert_eq!(scene::Coat::NONE.alpha, 1.0);
+    }
+
+    #[test]
+    fn a_roughness_noise_rides_in_the_spare_channels_and_keeps_the_face_layout() {
+        // The shader needs the pattern code, its strength and its cell size. They ride in the two
+        // spare words of the decor slot and the spare channel of each tint, so the face stays 256
+        // bytes and the shader can evaluate the variation per hit (ADR 0305).
+        let noise = scene::RoughnessNoise { pattern: scene::RoughnessPattern::Grain, strength: 0.3, scale_mm: 7.0 };
+        let surface = scene::Surface { roughness_noise: Some(noise), ..scene::Surface::MATTE };
+        let mut faced = face(DVec3::ZERO, DVec3::new(10.0, 0.0, 0.0), DVec3::new(0.0, 10.0, 0.0), [0.25, 0.5, 0.75]);
+        faced.surface = surface;
+        let flat = faces(&bvh(vec![faced])).expect("a flat face list");
+        assert_eq!(flat[0].decor[2], 3, "grain is the third pattern the shader knows");
+        assert_eq!(flat[0].coat_tint[3], 0.3, "the strength in the tint's spare channel");
+        assert_eq!(flat[0].sheen_tint[3], 7.0, "the cell size in the sheen tint's");
+        assert_eq!(std::mem::size_of::<GpuFace>(), 256, "the face layout stayed twelve vec4s then sixteen");
+        let plain = faces(&bvh(vec![face(DVec3::ZERO, DVec3::X, DVec3::Y, [0.5; 3])])).expect("plain face");
+        assert_eq!(plain[0].decor[2], 0, "no noise is code zero and zero strength");
+        assert_eq!(plain[0].coat_tint[3], 0.0);
     }
 
     #[test]

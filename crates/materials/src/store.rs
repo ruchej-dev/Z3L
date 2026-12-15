@@ -20,11 +20,12 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
+use crate::catalog::{Connection, ConnectionsWire, LIBRARIES_FILE, LIBRARIES_VERSION, MAX_CONNECTIONS};
 use crate::id::MaterialId;
 use crate::library::Library;
 use crate::material::{Base, Material};
 use crate::picture::{Picture, PictureError};
-use crate::wire::{LIBRARY_VERSION, LibraryWire};
+use crate::wire::{LibraryWire, parse_library_text};
 
 /// The library's file inside the workshop's settings folder.
 pub const LIBRARY_FILE: &str = "library.json";
@@ -83,6 +84,24 @@ pub enum LoadError {
         /// What is wrong with the picture.
         reason: String,
     },
+    /// The connected-libraries file is not one this build reads.
+    #[error("{path} is not a material connections file this build reads: {reason}")]
+    Connections {
+        /// The file that was read.
+        path: PathBuf,
+        /// What is wrong with it.
+        reason: String,
+    },
+    /// Two libraries of the catalog claim one global material id.
+    #[error("material {id} is claimed by both `{other}` and `{library}`")]
+    Collision {
+        /// The library being merged when the collision was found.
+        library: String,
+        /// The library that already claimed the id.
+        other: String,
+        /// The id both libraries claim.
+        id: MaterialId,
+    },
 }
 
 /// Why a library could not be written.
@@ -135,6 +154,11 @@ pub const MAX_PICTURE_COPIES: u32 = 99;
 pub struct Revision(u64);
 
 impl Revision {
+    /// A revision from an already computed hash, for the catalog's combined stamp.
+    pub(crate) const fn from_hash(hash: u64) -> Self {
+        Self(hash)
+    }
+
     /// The number itself, for a log line or a test that prints it.
     pub fn get(self) -> u64 {
         self.0
@@ -168,6 +192,85 @@ impl Store {
         self.root.join(TEXTURES_DIR)
     }
 
+    /// The connected-libraries file beside the workspace library.
+    pub fn connections_path(&self) -> PathBuf {
+        self.root.join(LIBRARIES_FILE)
+    }
+
+    /// Whether the library file itself exists, as opposed to an empty missing-library answer.
+    pub fn has_library_file(&self) -> bool {
+        self.library_path().is_file()
+    }
+
+    /// Reads the connected external libraries, or an empty list when no file exists.
+    pub fn read_connections(&self) -> Result<Vec<Connection>, LoadError> {
+        let path = self.connections_path();
+        let text = match fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(error) => return Err(LoadError::Read { path, reason: error.to_string() }),
+        };
+        let wire: ConnectionsWire = serde_json::from_str(&text)
+            .map_err(|error| LoadError::Connections { path: path.clone(), reason: error.to_string() })?;
+        if wire.version != LIBRARIES_VERSION {
+            return Err(LoadError::Connections {
+                path,
+                reason: format!("it declares schema {}; this build reads {LIBRARIES_VERSION}", wire.version),
+            });
+        }
+        if wire.libraries.len() > MAX_CONNECTIONS {
+            return Err(LoadError::Connections {
+                path,
+                reason: format!(
+                    "it lists {} libraries; at most {MAX_CONNECTIONS} may be connected",
+                    wire.libraries.len()
+                ),
+            });
+        }
+        let mut seen_paths = std::collections::HashSet::new();
+        let mut seen_bases = std::collections::HashSet::new();
+        for connection in &wire.libraries {
+            if connection.name().trim().is_empty() {
+                return Err(LoadError::Connections { path, reason: "a connected library has no name".to_owned() });
+            }
+            if connection.path().as_os_str().is_empty() {
+                return Err(LoadError::Connections { path, reason: "a connected library has no folder".to_owned() });
+            }
+            if connection.base() == 0 {
+                return Err(LoadError::Connections {
+                    path,
+                    reason: format!(
+                        "the library `{}` has id base 0, which is the workspace's own range",
+                        connection.name()
+                    ),
+                });
+            }
+            if !seen_paths.insert(connection.path().to_path_buf()) {
+                return Err(LoadError::Connections {
+                    path,
+                    reason: format!("the folder {} is connected twice", connection.path().display()),
+                });
+            }
+            if !seen_bases.insert(connection.base()) {
+                return Err(LoadError::Connections {
+                    path,
+                    reason: format!("two connected libraries claim id base {}", connection.base()),
+                });
+            }
+        }
+        Ok(wire.libraries)
+    }
+
+    /// Writes the connected-libraries file atomically, creating the folder if it is missing.
+    pub fn write_connections(&self, connections: &[Connection]) -> Result<(), SaveError> {
+        let path = self.connections_path();
+        let wire = ConnectionsWire { version: LIBRARIES_VERSION, libraries: connections.to_vec() };
+        let mut text = serde_json::to_string_pretty(&wire)
+            .map_err(|error| SaveError::Write { path: path.clone(), reason: error.to_string() })?;
+        text.push('\n');
+        write_atomically(&path, text.as_bytes())
+    }
+
     /// Reads one whole library, or the sentence that refused it.
     ///
     /// A missing file is an empty library: a workshop that has named no material still opens a
@@ -180,12 +283,7 @@ impl Store {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Library::default()),
             Err(error) => return Err(LoadError::Read { path, reason: error.to_string() }),
         };
-        let wire: LibraryWire = serde_json::from_str(&text)
-            .map_err(|error| LoadError::Parse { path: path.clone(), reason: error.to_string() })?;
-        if wire.version != LIBRARY_VERSION {
-            return Err(LoadError::Version { path, found: wire.version, expected: LIBRARY_VERSION });
-        }
-        let library = wire.into_library(&path)?;
+        let library = parse_library_text(&text, &path)?;
         self.check_pictures(&library, &path)?;
         Ok(library)
     }
@@ -420,6 +518,7 @@ mod tests {
 
     use super::*;
     use crate::material::{Coat, Decor, Turns};
+    use crate::wire::LIBRARY_VERSION;
 
     fn id(value: u32) -> MaterialId {
         MaterialId::new(value).expect("a non-zero id")
@@ -516,7 +615,7 @@ mod tests {
         let store = scratch("duplicate");
         let error = refusal(
             &store,
-            r#"{ "version": 2, "materials": [
+            r#"{ "version": 3, "materials": [
                  { "id": 4, "name": "Oak", "base": { "colour": [0.5, 0.4, 0.3] } },
                  { "id": 4, "name": "Beech", "base": { "colour": [0.5, 0.4, 0.3] } } ] }"#,
         );
@@ -530,12 +629,12 @@ mod tests {
         let store = scratch("records");
         let nameless = refusal(
             &store,
-            r#"{ "version": 2, "materials": [ { "id": 2, "name": "  ", "base": { "colour": [0.5, 0.4, 0.3] } } ] }"#,
+            r#"{ "version": 3, "materials": [ { "id": 2, "name": "  ", "base": { "colour": [0.5, 0.4, 0.3] } } ] }"#,
         );
         assert!(nameless.to_string().contains("no name"), "{nameless}");
         let coverless = refusal(
             &store,
-            r#"{ "version": 2, "materials": [ { "id": 3, "name": "Oak", "base": { "colour": [0.5, 0.4, 0.3],
+            r#"{ "version": 3, "materials": [ { "id": 3, "name": "Oak", "base": { "colour": [0.5, 0.4, 0.3],
                  "decor": { "picture": "textures/oak.png", "width_um": 0, "height_um": 600000 } } } ] }"#,
         );
         assert!(coverless.to_string().contains("more than nothing"), "{coverless}");
@@ -546,7 +645,7 @@ mod tests {
         let store = scratch("missing-picture");
         let error = refusal(
             &store,
-            r#"{ "version": 2, "materials": [ { "id": 6, "name": "Oak", "base": { "colour": [0.5, 0.4, 0.3],
+            r#"{ "version": 3, "materials": [ { "id": 6, "name": "Oak", "base": { "colour": [0.5, 0.4, 0.3],
                  "decor": { "picture": "textures/oak.png", "width_um": 600000, "height_um": 600000 } } } ] }"#,
         );
         let text = error.to_string();

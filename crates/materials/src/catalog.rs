@@ -1,0 +1,749 @@
+//! All material libraries a workspace can draw from: the built-in standard set, its own library,
+//! and any external folders a person connects.
+//!
+//! A material id is one number in a scene and in a catalogue record, so the catalog merges its
+//! libraries into one index with stable id ranges: the workspace keeps its own `1..` numbers, the
+//! embedded standard library owns `1_000_001..`, and every connected external library is assigned a
+//! base (`2_000_000`, `3_000_000`, …) in `libraries.json` beside `library.json`. A connection keeps
+//! its base when another library is added, so a scene that names a material keeps naming it.
+//!
+//! Nothing here reads a document or draws anything: [`Catalog`] is data validation and picture
+//! lookup, and the shell watches its folder and swaps one validated snapshot into every tab.
+
+use std::collections::BTreeMap;
+use std::hash::{Hash, Hasher};
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use crate::id::MaterialId;
+use crate::library::{Composition, Library};
+use crate::material::{Base, ComposeError, Material};
+use crate::picture::Picture;
+use crate::standard;
+use crate::store::{LoadError, Revision, Store};
+
+/// The file beside `library.json` that lists connected external libraries.
+pub const LIBRARIES_FILE: &str = "libraries.json";
+
+/// The schema of `libraries.json` this build writes and reads.
+pub const LIBRARIES_VERSION: u32 = 1;
+
+/// The id range reserved for each connected external library.
+///
+/// The workspace library keeps `1..`, the standard library owns ids from one million, and each
+/// external connection starts at a multiple of this stride. A base is stored with the connection, so
+/// adding a library never renumbers another.
+pub const LIBRARY_STRIDE: u32 = 1_000_000;
+
+/// The first id base offered to an external connection.
+pub const FIRST_EXTERNAL_BASE: u32 = 2_000_000;
+
+/// The most external libraries one workspace may connect.
+pub const MAX_CONNECTIONS: usize = 64;
+
+/// The display name of the embedded standard library, before a language names it.
+pub const STANDARD_NAME: &str = "Standard";
+
+/// One external library connected to the workspace.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Connection {
+    /// The name a person reads, taken from the folder when the library was connected.
+    name: String,
+    /// The folder holding `library.json` and `textures/`.
+    path: PathBuf,
+    /// The first global id number this library's local ids are offset by.
+    base: u32,
+}
+
+impl Connection {
+    /// A connection with every field checked.
+    pub fn new(name: impl Into<String>, path: impl Into<PathBuf>, base: u32) -> Option<Self> {
+        let name = name.into();
+        let path = path.into();
+        if name.trim().is_empty() || path.as_os_str().is_empty() || base == 0 {
+            return None;
+        }
+        Some(Self { name, path, base })
+    }
+
+    /// The name a person reads.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// The folder holding `library.json` and `textures/`.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// The first global id number this library's local ids are offset by.
+    pub const fn base(&self) -> u32 {
+        self.base
+    }
+}
+
+/// The written form of `libraries.json`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ConnectionsWire {
+    /// The schema of the file.
+    pub(crate) version: u32,
+    /// The connected external libraries, in the order a person connected them.
+    #[serde(default)]
+    pub(crate) libraries: Vec<Connection>,
+}
+
+/// Which library a record came from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LibraryKind {
+    /// The built-in standard library compiled into the program.
+    Standard,
+    /// The workshop's own `library.json` beside the settings file.
+    Workspace,
+    /// A connected external folder.
+    External {
+        /// The folder holding this library.
+        path: PathBuf,
+    },
+}
+
+/// One library of a catalog, as the material window lists it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LibraryInfo {
+    index: usize,
+    name: String,
+    kind: LibraryKind,
+    base: u32,
+    count: usize,
+}
+
+impl LibraryInfo {
+    /// Where this library sits in [`Catalog::sources`].
+    pub const fn index(&self) -> usize {
+        self.index
+    }
+
+    /// The name a person reads.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// Which kind of library this is.
+    pub const fn kind(&self) -> &LibraryKind {
+        &self.kind
+    }
+
+    /// The id base this library's records are offset by.
+    pub const fn base(&self) -> u32 {
+        self.base
+    }
+
+    /// How many records this library holds.
+    pub const fn len(&self) -> usize {
+        self.count
+    }
+
+    /// Whether this library holds no record.
+    pub const fn is_empty(&self) -> bool {
+        self.count == 0
+    }
+
+    /// Whether a record of this library may be edited in the workspace.
+    pub const fn editable(&self) -> bool {
+        matches!(self.kind, LibraryKind::Workspace)
+    }
+}
+
+/// Where one source library's pictures live.
+#[derive(Clone, Debug, PartialEq)]
+enum SourceStore {
+    /// The pictures embedded in the binary.
+    Embedded,
+    /// A folder with `textures/` beside `library.json`.
+    Folder(Store),
+    /// No picture source: a catalog built around one in-memory library for tests.
+    None,
+}
+
+/// One library inside the merged catalog.
+#[derive(Clone, Debug, PartialEq)]
+struct Source {
+    info: LibraryInfo,
+    library: Library,
+    store: SourceStore,
+}
+
+/// Every material library a workspace can see, merged into one id space.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Catalog {
+    sources: Vec<Source>,
+    merged: Library,
+    lookup: BTreeMap<MaterialId, (usize, MaterialId)>,
+    connections: Vec<Connection>,
+}
+
+impl Catalog {
+    /// The embedded standard library on its own, with no workspace folder behind it.
+    pub fn standard() -> Result<Self, LoadError> {
+        Self::open(None)
+    }
+
+    /// Opens the catalog of a workspace: the embedded standard library, the workspace's own
+    /// `library.json` when `workspace` is some, and every external library its `libraries.json`
+    /// connects.
+    ///
+    /// The first broken library refuses the whole snapshot with a sentence naming the file, so the
+    /// shell keeps the records already in use instead of drawing half a catalog.
+    pub fn open(workspace: Option<&Store>) -> Result<Self, LoadError> {
+        let mut catalog = Self::default();
+        let standard = standard::library()?;
+        catalog.push_source(
+            LibraryInfo {
+                index: 0,
+                name: STANDARD_NAME.to_owned(),
+                kind: LibraryKind::Standard,
+                base: 0,
+                count: standard.len(),
+            },
+            standard,
+            SourceStore::Embedded,
+        )?;
+
+        if let Some(workspace) = workspace {
+            let library = workspace.read()?;
+            let connections = workspace.read_connections()?;
+            let workspace_index = catalog.sources.len();
+            catalog.push_source(
+                LibraryInfo {
+                    index: workspace_index,
+                    name: "Workspace".to_owned(),
+                    kind: LibraryKind::Workspace,
+                    base: 0,
+                    count: library.len(),
+                },
+                library,
+                SourceStore::Folder(workspace.clone()),
+            )?;
+
+            for connection in &connections {
+                let store = Store::at(connection.path());
+                if !store.has_library_file() {
+                    return Err(LoadError::Connections {
+                        path: workspace.connections_path(),
+                        reason: format!(
+                            "the library `{}` at {} has no {LIBRARY_FILE_INLINE}",
+                            connection.name(),
+                            connection.path().display()
+                        ),
+                    });
+                }
+                let library = store.read()?;
+                let index = catalog.sources.len();
+                catalog.push_source(
+                    LibraryInfo {
+                        index,
+                        name: connection.name().to_owned(),
+                        kind: LibraryKind::External { path: connection.path().to_path_buf() },
+                        base: connection.base(),
+                        count: library.len(),
+                    },
+                    library,
+                    SourceStore::Folder(store),
+                )?;
+            }
+            catalog.connections = connections;
+        }
+        Ok(catalog)
+    }
+
+    /// A catalog around one in-memory library, which is what a session built by a test has.
+    pub fn from_library(library: Library) -> Self {
+        let count = library.len();
+        let mut catalog = Self::default();
+        // The source is the workspace, so the material window may edit and add to it.
+        if catalog
+            .push_source(
+                LibraryInfo { index: 0, name: "Workspace".to_owned(), kind: LibraryKind::Workspace, base: 0, count },
+                library,
+                SourceStore::None,
+            )
+            .is_err()
+        {
+            return Self::default();
+        }
+        catalog
+    }
+
+    /// Adds one source, renumbering external records by its base and refusing a collision.
+    fn push_source(&mut self, mut info: LibraryInfo, library: Library, store: SourceStore) -> Result<(), LoadError> {
+        let index = self.sources.len();
+        info.index = index;
+        info.count = library.len();
+        let mut records = BTreeMap::new();
+        for record in library.records() {
+            let local = record.id();
+            let global = if info.base == 0 {
+                local
+            } else {
+                let Some(value) = info.base.checked_add(local.get()) else {
+                    return Err(LoadError::Collision {
+                        library: info.name.clone(),
+                        other: "the u32 id range".to_owned(),
+                        id: local,
+                    });
+                };
+                MaterialId::new(value).unwrap_or(local)
+            };
+            if let Some((other, _)) = self.lookup.get(&global) {
+                let other_name =
+                    self.sources.get(*other).map_or("another library".to_owned(), |source| source.info.name.clone());
+                return Err(LoadError::Collision { library: info.name.clone(), other: other_name, id: global });
+            }
+            records.insert(global, record.renumbered(global));
+            self.lookup.insert(global, (index, local));
+        }
+        self.sources.push(Source { info, library, store });
+        // Rebuild the merged library from every record, its order by global id.
+        let mut merged = BTreeMap::new();
+        for source in &self.sources {
+            for record in source.library.records() {
+                let global =
+                    if source.info.base == 0 { record.id() } else { info_of_global(source.info.base, record.id()) };
+                merged.insert(global, record.renumbered(global));
+            }
+        }
+        self.merged = Library::from_map(merged);
+        Ok(())
+    }
+
+    /// The record `id` names, or `None` when the catalog holds no such material.
+    pub fn get(&self, id: MaterialId) -> Option<&Material> {
+        self.merged.get(id)
+    }
+
+    /// Every record of the catalog, in the order the global ids sort.
+    pub fn records(&self) -> impl Iterator<Item = &Material> {
+        self.merged.records()
+    }
+
+    /// How many records the catalog holds.
+    pub fn len(&self) -> usize {
+        self.merged.len()
+    }
+
+    /// Whether the catalog holds no record at all.
+    pub fn is_empty(&self) -> bool {
+        self.merged.is_empty()
+    }
+
+    /// Resolves a base record and an optional finish record of the catalog (ADR 0243).
+    pub fn compose(&self, base: MaterialId, finish: Option<MaterialId>) -> Result<Composition<'_>, ComposeError> {
+        self.merged.compose(base, finish)
+    }
+
+    /// The next id a record added to the workspace library may take.
+    ///
+    /// It is past the workspace's own largest id and never into a number another library claims.
+    pub fn next_id(&self) -> Option<MaterialId> {
+        let mut value = self
+            .sources
+            .iter()
+            .find(|source| source.info.kind == LibraryKind::Workspace)
+            .and_then(|workspace| workspace.library.records().map(|record| record.id().get()).max())
+            .unwrap_or(0);
+        for _ in 0..=self.sources.len().saturating_add(1) {
+            value = value.checked_add(1)?;
+            let candidate = MaterialId::new(value)?;
+            if !self.lookup.contains_key(&candidate) {
+                return Some(candidate);
+            }
+        }
+        // A workspace that somehow filled a long run of taken ids falls through to the same search
+        // past every claimed number, still bounded by the registry's own count.
+        for _ in 0..=self.lookup.len() {
+            value = value.checked_add(1)?;
+            let candidate = MaterialId::new(value)?;
+            if !self.lookup.contains_key(&candidate) {
+                return Some(candidate);
+            }
+        }
+        None
+    }
+
+    /// The workspace's own library, without the standard or external sources.
+    pub fn workspace_library(&self) -> Option<&Library> {
+        self.sources.iter().find(|source| source.info.kind == LibraryKind::Workspace).map(|source| &source.library)
+    }
+
+    /// Whether `id` belongs to the workspace and may be edited there.
+    ///
+    /// An id no library holds yet is editable when the catalog has a workspace: that is the number a
+    /// new record takes and the number a deleted record leaves behind, which the window offers to
+    /// fill again (ADR 0251).
+    pub fn is_editable(&self, id: MaterialId) -> bool {
+        match self.lookup.get(&id) {
+            Some((index, _)) => {
+                self.sources.get(*index).is_some_and(|source| source.info.kind == LibraryKind::Workspace)
+            }
+            None => true,
+        }
+    }
+
+    /// Every library the catalog holds, in the order the window lists them.
+    pub fn sources(&self) -> impl Iterator<Item = &LibraryInfo> {
+        self.sources.iter().map(|source| &source.info)
+    }
+
+    /// The records of one source library, under the global ids the catalog uses.
+    pub fn records_of(&self, source: usize) -> impl Iterator<Item = &Material> {
+        self.merged
+            .records()
+            .filter(move |record| self.lookup.get(&record.id()).is_some_and(|(index, _)| *index == source))
+    }
+
+    /// The source library `id` belongs to.
+    pub fn source_of(&self, id: MaterialId) -> Option<&LibraryInfo> {
+        let index = self.lookup.get(&id)?.0;
+        self.sources.get(index).map(|source| &source.info)
+    }
+
+    /// The connected external libraries, in the order they were connected.
+    pub fn connections(&self) -> &[Connection] {
+        &self.connections
+    }
+
+    /// The next free base for a newly connected library: past every connected base by one stride.
+    pub fn next_connection_base(&self) -> Option<u32> {
+        next_connection_base(&self.connections)
+    }
+
+    /// The picture a record's decor names, decoded from the library the record came from.
+    ///
+    /// A record that is not in the catalog yet (a draft being edited) reads from the workspace
+    /// folder's pictures, because its decor path was just copied there.
+    pub fn picture(&self, material: &Material) -> Result<Option<Picture>, LoadError> {
+        let Some(Base { .. }) = material.base() else {
+            return Ok(None);
+        };
+        let Some(decor) = material.base().and_then(Base::decor) else {
+            return Ok(None);
+        };
+        let name = decor.picture();
+        match self.source_store(material.id()) {
+            Some((SourceStore::Embedded, _)) => standard::picture(material, name),
+            Some((SourceStore::Folder(store), _)) => store.picture(material),
+            _ => self.workspace_picture(material, name, false),
+        }
+    }
+
+    /// The normal-map picture a record's base names, decoded from its own library.
+    pub fn normal_picture(&self, material: &Material) -> Result<Option<Picture>, LoadError> {
+        let Some(normal) = material.base().and_then(Base::normal_map) else {
+            return Ok(None);
+        };
+        let name = normal.picture();
+        match self.source_store(material.id()) {
+            Some((SourceStore::Embedded, _)) => standard::normal_picture(material, name),
+            Some((SourceStore::Folder(store), _)) => store.normal_picture(material),
+            _ => self.workspace_picture(material, name, true),
+        }
+    }
+
+    /// Looks a record up in its source, keeping the local record for the file's own refusal.
+    fn source_store(&self, id: MaterialId) -> Option<(&SourceStore, MaterialId)> {
+        let (index, local) = self.lookup.get(&id)?;
+        let source = self.sources.get(*index)?;
+        Some((&source.store, *local))
+    }
+
+    /// Reads the picture from the workspace folder for a record the merged index does not hold yet.
+    fn workspace_picture(&self, material: &Material, name: &str, normal: bool) -> Result<Option<Picture>, LoadError> {
+        let Some(source) = self.sources.iter().find(|source| source.info.kind == LibraryKind::Workspace) else {
+            return Ok(None);
+        };
+        let SourceStore::Folder(store) = &source.store else {
+            return Ok(None);
+        };
+        let picture = store.root().join(name);
+        let decoded = Picture::read(&picture).map_err(|error| LoadError::Picture {
+            path: store.library_path(),
+            material: material.id(),
+            picture,
+            reason: error.to_string(),
+        })?;
+        let _ = normal;
+        Ok(Some(decoded))
+    }
+
+    /// The stamp of everything the catalog reads: the workspace library, its pictures, the
+    /// connections file and every connected library and its pictures.
+    ///
+    /// Two reads of an untouched workspace answer the same number; connecting a library, replacing a
+    /// picture or editing a JSON file answers another, which is what the watcher polls.
+    pub fn revision(workspace: Option<&Store>) -> Result<Revision, LoadError> {
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        if let Some(workspace) = workspace {
+            workspace.revision()?.get().hash(&mut hasher);
+            let connections = workspace.read_connections()?;
+            for connection in &connections {
+                connection.name().hash(&mut hasher);
+                connection.path().hash(&mut hasher);
+                connection.base().hash(&mut hasher);
+                Store::at(connection.path()).revision()?.get().hash(&mut hasher);
+            }
+        }
+        Ok(Revision::from_hash(hasher.finish()))
+    }
+}
+
+/// The global id a local id takes under `base`.
+fn info_of_global(base: u32, local: MaterialId) -> MaterialId {
+    base.checked_add(local.get()).and_then(MaterialId::new).unwrap_or(local)
+}
+
+const LIBRARY_FILE_INLINE: &str = "library.json";
+
+/// Where a frame asks for the decor and normal-map pictures of a record.
+///
+/// A [`Catalog`] resolves each record to the library it came from, and a bare [`Store`] serves one
+/// folder; the scene builder and the 3D preview read one trait, so neither knows which kind of
+/// library it is looking at.
+pub trait PictureSource {
+    /// The decor picture a record names, or `None` when it has no decor.
+    fn picture(&self, material: &Material) -> Result<Option<Picture>, LoadError>;
+
+    /// The normal-map picture a record's base names, or `None` when it has none.
+    fn normal_picture(&self, material: &Material) -> Result<Option<Picture>, LoadError>;
+}
+
+impl PictureSource for Store {
+    fn picture(&self, material: &Material) -> Result<Option<Picture>, LoadError> {
+        Store::picture(self, material)
+    }
+
+    fn normal_picture(&self, material: &Material) -> Result<Option<Picture>, LoadError> {
+        Store::normal_picture(self, material)
+    }
+}
+
+impl PictureSource for Catalog {
+    fn picture(&self, material: &Material) -> Result<Option<Picture>, LoadError> {
+        Catalog::picture(self, material)
+    }
+
+    fn normal_picture(&self, material: &Material) -> Result<Option<Picture>, LoadError> {
+        Catalog::normal_picture(self, material)
+    }
+}
+
+impl From<std::sync::Arc<Catalog>> for Catalog {
+    fn from(value: std::sync::Arc<Catalog>) -> Self {
+        (*value).clone()
+    }
+}
+
+/// The next free id base for a connection list, past every connected base by one stride.
+pub fn next_connection_base(connections: &[Connection]) -> Option<u32> {
+    let last = connections.iter().map(Connection::base).max().unwrap_or(FIRST_EXTERNAL_BASE - LIBRARY_STRIDE);
+    last.checked_add(LIBRARY_STRIDE).filter(|base| *base > 0)
+}
+
+impl From<Library> for Catalog {
+    fn from(library: Library) -> Self {
+        Self::from_library(library)
+    }
+}
+
+impl From<&Library> for Catalog {
+    fn from(library: &Library) -> Self {
+        Self::from_library(library.clone())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::expect_used)]
+
+    use super::*;
+    use crate::material::{Base, Decor, Turns};
+    use units::Length;
+
+    fn id(value: u32) -> MaterialId {
+        MaterialId::new(value).expect("a non-zero id")
+    }
+
+    fn board(value: u32, name: &str) -> Material {
+        let base = Base::matte([0.5, 0.4, 0.3]).expect("a board");
+        Material::of_base(id(value), name, base).expect("a record")
+    }
+
+    #[test]
+    fn the_standard_library_is_embedded_with_every_requested_group_and_procedural_roughness() {
+        let library = standard::library().expect("the embedded standard library validates");
+        assert!(library.len() >= 40, "the standard set holds the whole requested catalogue: {}", library.len());
+        for needle in [
+            "Gold",
+            "Silver",
+            "Aluminium",
+            "Nickel",
+            "Bronze",
+            "Brass",
+            "Black metal",
+            "Glass clear",
+            "Glass frosted",
+            "Mirror",
+            "Glass brown tinted",
+            "Glass yellow tinted",
+            "RAL",
+            "Pine",
+            "Oak",
+            "Ash",
+            "Mahogany",
+            "Plastic",
+            "Laminate",
+            "Paint",
+            "Wallpaper",
+            "Ceiling",
+        ] {
+            assert!(
+                library.records().any(|record| record.name().contains(needle)),
+                "the standard set names `{needle}`"
+            );
+        }
+        let bases: Vec<&Material> = library.records().filter(|record| record.base().is_some()).collect();
+        assert_eq!(bases.len(), 52, "every standard base is present");
+        for record in bases {
+            let base = record.base().expect("a base");
+            assert!(
+                base.roughness_noise().is_some(),
+                "the standard material `{}` carries procedural roughness",
+                record.name()
+            );
+        }
+        assert!(
+            library
+                .records()
+                .filter(|record| record.base().is_some() && record.base().is_some_and(|base| base.decor().is_some()))
+                .all(|record| {
+                    let decor = record.base().and_then(Base::decor).expect("a decor");
+                    standard::picture(record, decor.picture()).is_ok()
+                }),
+            "every embedded decor decodes"
+        );
+    }
+
+    #[test]
+    fn a_catalog_merges_the_standard_the_workspace_and_an_external_library_without_renumbering_the_workspace() {
+        let workspace = Store::at(testkit::scratch_dir("catalog-merge-workspace"));
+        let own = Library::new([board(1, "My oak")]).expect("one record");
+        workspace.write(&own).expect("write");
+
+        let external = testkit::scratch_dir("catalog-merge-external");
+        let external_store = Store::at(&external);
+        std::fs::create_dir_all(external_store.textures()).expect("textures folder");
+        write_png(&external_store.textures().join("oak.png"), [10, 20, 30, 255]);
+        let decor = Decor::new("textures/oak.png", Length::from_millimetres(600).expect("a length"), Turns::ALONG)
+            .expect("a decor");
+        let base = Base::new([0.6, 0.45, 0.25], Some(decor), 0.6, 0.0, 1.5, 0.0, [0.0; 3]).expect("a board");
+        let ext_record = Material::of_base(id(1), "External oak", base).expect("a record");
+        external_store.write(&Library::new([ext_record]).expect("one record")).expect("write");
+        let connection = Connection::new("External", &external, FIRST_EXTERNAL_BASE).expect("a connection");
+        workspace.write_connections(&[connection]).expect("connections");
+
+        let catalog = Catalog::open(Some(&workspace)).expect("the catalog opens");
+        assert_eq!(catalog.get(id(1)).map(Material::name), Some("My oak"), "the workspace keeps its id");
+        assert!(catalog.get(id(1_000_001)).is_some(), "the standard library owns its reserved range");
+        assert_eq!(
+            catalog.get(id(FIRST_EXTERNAL_BASE + 1)).map(Material::name),
+            Some("External oak"),
+            "an external library is offset by its base"
+        );
+        assert!(catalog.get(id(1_000_001)).is_some_and(|record| !catalog.is_editable(record.id())));
+        assert!(catalog.is_editable(id(1)));
+        assert_eq!(
+            catalog
+                .picture(catalog.get(id(FIRST_EXTERNAL_BASE + 1)).expect("the record"))
+                .expect("the picture reads")
+                .expect("a decor")
+                .texel(0, 0),
+            Some([10, 20, 30, 255])
+        );
+    }
+
+    #[test]
+    fn two_libraries_claiming_one_id_are_refused_by_name() {
+        let workspace = Store::at(testkit::scratch_dir("catalog-collision-workspace"));
+        workspace.write(&Library::new([board(2_000_001, "Mine")]).expect("one record")).expect("write");
+        let external = testkit::scratch_dir("catalog-collision-external");
+        let external_store = Store::at(&external);
+        external_store.write(&Library::new([board(1, "Theirs")]).expect("one record")).expect("write");
+        let connection = Connection::new("Collider", &external, FIRST_EXTERNAL_BASE).expect("a connection");
+        workspace.write_connections(&[connection]).expect("connections");
+        let error = Catalog::open(Some(&workspace)).expect_err("one id twice");
+        let text = error.to_string();
+        assert!(text.contains("Collider") && text.contains("2000001"), "{text}");
+    }
+
+    #[test]
+    fn connections_round_trip_and_refuse_a_duplicate_or_unusable_entry() {
+        let workspace = Store::at(testkit::scratch_dir("catalog-connections"));
+        assert_eq!(workspace.read_connections().expect("no file is empty"), Vec::new());
+        let connection = Connection::new("Woods", "/tmp/woods", FIRST_EXTERNAL_BASE).expect("a connection");
+        workspace.write_connections(std::slice::from_ref(&connection)).expect("write");
+        assert_eq!(workspace.read_connections().expect("read"), vec![connection]);
+        let base = Catalog::open(Some(&workspace)).err();
+        assert!(base.is_some(), "a connection to a folder without library.json is refused by name");
+        std::fs::write(
+            workspace.connections_path(),
+            r#"{"version":1,"libraries":[{"name":"A","path":"/tmp/a","base":0}]}"#,
+        )
+        .expect("write");
+        let error = workspace.read_connections().expect_err("base 0");
+        assert!(error.to_string().contains("base 0"), "{error}");
+        std::fs::write(
+            workspace.connections_path(),
+            r#"{"version":1,"libraries":[{"name":"A","path":"/tmp/a","base":2000000},{"name":"B","path":"/tmp/b","base":2000000}]}"#,
+        )
+        .expect("write");
+        assert!(workspace.read_connections().expect_err("one base twice").to_string().contains("id base"));
+    }
+
+    #[test]
+    fn a_new_workspace_id_is_past_the_workspace_and_never_into_another_library() {
+        let workspace = Store::at(testkit::scratch_dir("catalog-next-id"));
+        workspace.write(&Library::new([board(1, "One")]).expect("one record")).expect("write");
+        let catalog = Catalog::open(Some(&workspace)).expect("opens");
+        assert_eq!(catalog.next_id(), Some(id(2)));
+        let plain = Catalog::from(Library::new([board(4, "Four")]).expect("one record"));
+        assert_eq!(plain.next_id(), Some(id(5)));
+    }
+
+    #[test]
+    fn a_roughness_noise_is_validated_against_its_ranges() {
+        let base = Base::matte([0.5, 0.4, 0.3]).expect("a board");
+        assert!(
+            base.clone()
+                .with_roughness_noise(crate::RoughnessPattern::Fine, 1.5, Length::from_millimetres(2).expect("scale"))
+                .is_err()
+        );
+        assert!(base.clone().with_roughness_noise(crate::RoughnessPattern::Fine, 0.2, Length::ZERO).is_err());
+        assert!(
+            base.with_roughness_noise(crate::RoughnessPattern::Grain, 0.2, Length::from_millimetres(4).expect("scale"))
+                .is_ok()
+        );
+    }
+
+    fn write_png(path: &Path, texel: [u8; 4]) {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).expect("folder");
+        }
+        let file = std::fs::File::create(path).expect("file");
+        let mut encoder = png::Encoder::new(std::io::BufWriter::new(file), 1, 1);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder.write_header().expect("header");
+        writer.write_image_data(&texel).expect("texel");
+    }
+}

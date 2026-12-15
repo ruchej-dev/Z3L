@@ -11,6 +11,7 @@
 use units::Length;
 
 use crate::id::MaterialId;
+use crate::roughness::{RoughnessNoise, RoughnessPattern};
 
 /// The longest name a record may carry, in characters: a card prints it on one line.
 pub const MAX_NAME_CHARS: usize = 120;
@@ -381,6 +382,7 @@ pub struct Base {
     sheen_tint: [f32; 3],
     bump: f32,
     normal: Option<NormalMap>,
+    roughness_noise: Option<RoughnessNoise>,
 }
 
 impl Base {
@@ -414,6 +416,7 @@ impl Base {
             sheen_tint: [1.0; 3],
             bump: 0.0,
             normal: None,
+            roughness_noise: None,
         })
     }
 
@@ -448,6 +451,25 @@ impl Base {
     pub fn with_normal_map(mut self, picture: impl Into<String>, strength: f32) -> Result<Self, MaterialError> {
         self.normal = Some(NormalMap::new(picture, strength)?);
         Ok(self)
+    }
+
+    /// The same base with a procedural variation of its roughness.
+    ///
+    /// The tracer moves the base roughness by up to `strength` of itself across a value-noise
+    /// pattern whose cells are `scale` wide; no picture is read.
+    pub fn with_roughness_noise(
+        mut self,
+        pattern: RoughnessPattern,
+        strength: f32,
+        scale: Length,
+    ) -> Result<Self, MaterialError> {
+        self.roughness_noise = Some(RoughnessNoise::new(pattern, strength, scale)?);
+        Ok(self)
+    }
+
+    /// The procedural variation of the roughness, when the base names one.
+    pub const fn roughness_noise(&self) -> Option<RoughnessNoise> {
+        self.roughness_noise
     }
 
     /// Painted or veneered board: opaque, dielectric, as rough as a sample gets.
@@ -632,6 +654,13 @@ impl Material {
     /// The base alone, under `name`: a board, a paint, a metal or a patina.
     pub fn of_base(id: MaterialId, name: impl Into<String>, base: Base) -> Result<Self, MaterialError> {
         Self::new(id, name, Some(base), None)
+    }
+
+    /// The same record under another id, for the catalog's merged view of several libraries.
+    pub(crate) fn renumbered(&self, id: MaterialId) -> Self {
+        let mut copy = self.clone();
+        copy.id = id;
+        copy
     }
 
     /// The library's stable name.

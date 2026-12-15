@@ -10,7 +10,7 @@ use engine::{InstanceState, Resolve, Session};
 use geom::{Aabb, DMat4, DVec2, DVec3, MeshData};
 use kernel::TessOptions;
 use kernel_truck::TruckKernel;
-use materials::{Library, Material, MaterialId, Store};
+use materials::{Catalog, Material, MaterialId, PictureSource};
 use mesh::{CacheOwner, EvaluationCache, PanelEval};
 #[cfg(test)]
 use model::LightSpec;
@@ -74,15 +74,15 @@ pub struct Paint {
 /// against the library. The shell owns one of these per tab, so a board's picture is decoded once
 /// and every panel cut from the same record shares it ([`scene::Decors`]).
 pub struct FrameMaterials<'a> {
-    library: &'a Library,
-    pictures: Option<&'a Store>,
+    library: &'a Catalog,
+    pictures: Option<&'a dyn PictureSource>,
     decors: &'a mut Decors,
 }
 
 impl<'a> FrameMaterials<'a> {
     /// Builds the source a frame reads; `pictures` is `None` where the workshop has no folder, and
     /// then every surface keeps its flat colour.
-    pub fn new(library: &'a Library, pictures: Option<&'a Store>, decors: &'a mut Decors) -> Self {
+    pub fn new(library: &'a Catalog, pictures: Option<&'a dyn PictureSource>, decors: &'a mut Decors) -> Self {
         Self { library, pictures, decors }
     }
 
@@ -132,6 +132,17 @@ impl<'a> FrameMaterials<'a> {
                 sheen_roughness: base.sheen_roughness(),
                 sheen_tint: base.sheen_tint(),
                 bump: base.bump(),
+                roughness_noise: base.roughness_noise().map(|noise| scene::RoughnessNoise {
+                    pattern: match noise.pattern() {
+                        materials::RoughnessPattern::Fine => scene::RoughnessPattern::Fine,
+                        materials::RoughnessPattern::Brushed => scene::RoughnessPattern::Brushed,
+                        materials::RoughnessPattern::Grain => scene::RoughnessPattern::Grain,
+                        materials::RoughnessPattern::Pores => scene::RoughnessPattern::Pores,
+                        materials::RoughnessPattern::Cloud => scene::RoughnessPattern::Cloud,
+                    },
+                    strength: noise.strength(),
+                    scale_mm: noise.scale().millimetres_f64() as f32,
+                }),
                 coat,
             },
         }))
@@ -1464,6 +1475,8 @@ fn describe(error: impl std::fmt::Display) -> String {
 #[cfg(test)]
 mod tests {
     #![allow(clippy::expect_used)]
+
+    use materials::{Library, PictureSource, Store};
 
     use super::*;
     use model::{ClassCode, ContourSegment, Geometry, Path, Revision};
@@ -3100,7 +3113,7 @@ mod tests {
         let mut kernel = TruckKernel::new();
         let mut decors = Decors::new();
         decors.follow(session.materials_version());
-        let materials = FrameMaterials::new(session.materials(), Some(store), &mut decors);
+        let materials = FrameMaterials::new(session.materials(), Some(store as &dyn PictureSource), &mut decors);
         evaluate_with(&mut cache, &mut kernel, session, &ViewFlags::default(), None, materials).expect("a frame")
     }
 
@@ -3337,7 +3350,7 @@ mod tests {
         let mut cache = EvaluationCache::new();
         let mut kernel = TruckKernel::new();
         let mut decors = Decors::new();
-        let materials = FrameMaterials::new(session.materials(), Some(&store), &mut decors);
+        let materials = FrameMaterials::new(session.materials(), Some(&store as &dyn PictureSource), &mut decors);
         let scene =
             evaluate_with(&mut cache, &mut kernel, &session, &ViewFlags::default(), None, materials).expect("a frame");
         let drawable = scene.frame.drawables.first().expect("the shelf draws");

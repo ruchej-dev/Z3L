@@ -1,0 +1,1459 @@
+{
+  "version": 3,
+  "materials": [
+    {
+      "id": 1000001,
+      "name": "Gold",
+      "base": {
+        "colour": [
+          1.0,
+          0.766,
+          0.336
+        ],
+        "roughness": 0.16,
+        "metallic": 1.0,
+        "ior": 1.5,
+        "transmission": 0.0,
+        "absorption": [
+          0,
+          0,
+          0
+        ],
+        "specular": 0.0,
+        "roughness_noise": {
+          "pattern": "brushed",
+          "strength": 0.1,
+          "scale_um": 8000
+        }
+      }
+    },
+    {
+      "id": 1000002,
+      "name": "Silver",
+      "base": {
+        "colour": [
+          0.972,
+          0.96,
+          0.915
+        ],
+        "roughness": 0.12,
+        "metallic": 1.0,
+        "ior": 1.5,
+        "transmission": 0.0,
+        "absorption": [
+          0,
+          0,
+          0
+        ],
+        "specular": 0.0,
+        "roughness_noise": {
+          "pattern": "brushed",
+          "strength": 0.08,
+          "scale_um": 8000
+        }
+      }
+    },
+    {
+      "id": 1000003,
+      "name": "Aluminium",
+      "base": {
+        "colour": [
+          0.912,
+          0.92,
+          0.924
+        ],
+        "roughness": 0.28,
+        "metallic": 1.0,
+        "ior": 1.5,
+        "transmission": 0.0,
+        "absorption": [
+          0,
+          0,
+          0
+        ],
+        "specular": 0.0,
+        "roughness_noise": {
+          "pattern": "brushed",
+          "strength": 0.18,
+          "scale_um": 12000
+        }
+      }
+    },
+    {
+      "id": 1000004,
+      "name": "Nickel",
+      "base": {
+        "colour": [
+          0.66,
+          0.61,
+          0.526
+        ],
+        "roughness": 0.22,
+        "metallic": 1.0,
+        "ior": 1.5,
+        "transmission": 0.0,
+        "absorption": [
+          0,
+          0,
+          0
+        ],
+        "specular": 0.0,
+        "roughness_noise": {
+          "pattern": "fine",
+          "strength": 0.12,
+          "scale_um": 5000
+        }
+      }
+    },
+    {
+      "id": 1000005,
+      "name": "Bronze",
+      "base": {
+        "colour": [
+          0.714,
+          0.428,
+          0.225
+        ],
+        "roughness": 0.35,
+        "metallic": 1.0,
+        "ior": 1.5,
+        "transmission": 0.0,
+        "absorption": [
+          0,
+          0,
+          0
+        ],
+        "specular": 0.0,
+        "roughness_noise": {
+          "pattern": "fine",
+          "strength": 0.2,
+          "scale_um": 6000
+        }
+      }
+    },
+    {
+      "id": 1000006,
+      "name": "Brass",
+      "base": {
+        "colour": [
+          0.888,
+          0.789,
+          0.434
+        ],
+        "roughness": 0.24,
+        "metallic": 1.0,
+        "ior": 1.5,
+        "transmission": 0.0,
+        "absorption": [
+          0,
+          0,
+          0
+        ],
+        "specular": 0.0,
+        "roughness_noise": {
+          "pattern": "brushed",
+          "strength": 0.12,
+          "scale_um": 9000
+        }
+      }
+    },
+    {
+      "id": 1000007,
+      "name": "Black metal",
+      "base": {
+        "colour": [
+          0.075,
+          0.075,
+          0.08
+        ],
+        "roughness": 0.38,
+        "metallic": 1.0,
+        "ior": 1.5,
+        "transmission": 0.0,
+        "absorption": [
+          0,
+          0,
+          0
+        ],
+        "specular": 0.0,
+        "roughness_noise": {
+          "pattern": "fine",
+          "strength": 0.22,
+          "scale_um": 4000
+        }
+      }
+    },
+    {
+      "id": 1000008,
+      "name": "Glass clear",
+      "base": {
+        "colour": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "roughness": 0.0,
+        "metallic": 0.0,
+        "ior": 1.5,
+        "transmission": 0.96,
+        "absorption": [
+          0.004,
+          0.0035,
+          0.003
+        ],
+        "specular": 0.0,
+        "roughness_noise": {
+          "pattern": "fine",
+          "strength": 0.02,
+          "scale_um": 60000
+        }
+      }
+    },
+    {
+      "id": 1000009,
+      "name": "Glass frosted",
+      "base": {
+        "colour": [
+          0.95,
+          0.97,
+          0.98
+        ],
+        "roughness": 0.55,
+        "metallic": 0.0,
+        "ior": 1.5,
+        "transmission": 0.9,
+        "absorption": [
+          0.006,
+          0.006,
+          0.006
+        ],
+        "specular": 0.0,
+        "roughness_noise": {
+          "pattern": "cloud",
+          "strength": 0.35,
+          "scale_um": 4000
+        }
+      }
+    },
+    {
+      "id": 1000010,
+      "name": "Mirror",
+      "base": {
+        "colour": [
+          0.92,
+          0.93,
+          0.94
+        ],
+        "roughness": 0.015,
+        "metallic": 1.0,
+        "ior": 1.5,
+        "transmission": 0.0,
+        "absorption": [
+          0,
+          0,
+          0
+        ],
+        "specular": 0.0,
+        "roughness_noise": {
+          "pattern": "fine",
+          "strength": 0.015,
+          "scale_um": 30000
+        }
+      }
+    },
+    {
+      "id": 1000011,
+      "name": "Glass brown tinted",
+      "base": {
+        "colour": [
+          0.55,
+          0.35,
+          0.2
+        ],
+        "roughness": 0.03,
+        "metallic": 0.0,
+        "ior": 1.5,
+        "transmission": 0.95,
+        "absorption": [
+          0.16,
+          0.3,
+          0.48
+        ],
+        "specular": 0.0,
+        "roughness_noise": {
+          "pattern": "fine",
+          "strength": 0.03,
+          "scale_um": 50000
+        }
+      }
+    },
+    {
+      "id": 1000012,
+      "name": "Glass yellow tinted",
+      "base": {
+        "colour": [
+          0.75,
+          0.65,
+          0.3
+        ],
+        "roughness": 0.03,
+        "metallic": 0.0,
+        "ior": 1.5,
+        "transmission": 0.95,
+        "absorption": [
+          0.04,
+          0.1,
+          0.42
+        ],
+        "specular": 0.0,
+        "roughness_noise": {
+          "pattern": "fine",
+          "strength": 0.03,
+          "scale_um": 50000
+        }
+      }
+    },
+    {
+      "id": 1000013,
+      "name": "Glass RAL 3003 ruby",
+      "base": {
+        "colour": [
+          0.55,
+          0.08,
+          0.06
+        ],
+        "roughness": 0.03,
+        "metallic": 0.0,
+        "ior": 1.5,
+        "transmission": 0.95,
+        "absorption": [
+          0.2,
+          0.75,
+          0.8
+        ],
+        "specular": 0.0,
+        "roughness_noise": {
+          "pattern": "fine",
+          "strength": 0.03,
+          "scale_um": 50000
+        }
+      }
+    },
+    {
+      "id": 1000014,
+      "name": "Glass RAL 5005 signal blue",
+      "base": {
+        "colour": [
+          0.06,
+          0.15,
+          0.48
+        ],
+        "roughness": 0.03,
+        "metallic": 0.0,
+        "ior": 1.5,
+        "transmission": 0.95,
+        "absorption": [
+          0.75,
+          0.35,
+          0.12
+        ],
+        "specular": 0.0,
+        "roughness_noise": {
+          "pattern": "fine",
+          "strength": 0.03,
+          "scale_um": 50000
+        }
+      }
+    },
+    {
+      "id": 1000015,
+      "name": "Glass RAL 6001 emerald green",
+      "base": {
+        "colour": [
+          0.06,
+          0.32,
+          0.1
+        ],
+        "roughness": 0.03,
+        "metallic": 0.0,
+        "ior": 1.5,
+        "transmission": 0.95,
+        "absorption": [
+          0.65,
+          0.18,
+          0.7
+        ],
+        "specular": 0.0,
+        "roughness_noise": {
+          "pattern": "fine",
+          "strength": 0.03,
+          "scale_um": 50000
+        }
+      }
+    },
+    {
+      "id": 1000016,
+      "name": "Glass RAL 1023 traffic yellow",
+      "base": {
+        "colour": [
+          0.75,
+          0.62,
+          0.05
+        ],
+        "roughness": 0.03,
+        "metallic": 0.0,
+        "ior": 1.5,
+        "transmission": 0.95,
+        "absorption": [
+          0.02,
+          0.08,
+          0.55
+        ],
+        "specular": 0.0,
+        "roughness_noise": {
+          "pattern": "fine",
+          "strength": 0.03,
+          "scale_um": 50000
+        }
+      }
+    },
+    {
+      "id": 1000017,
+      "name": "Pine",
+      "base": {
+        "colour": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "roughness": 0.62,
+        "metallic": 0.0,
+        "ior": 1.5,
+        "transmission": 0.0,
+        "absorption": [
+          0,
+          0,
+          0
+        ],
+        "specular": 0.35,
+        "decor": {
+          "picture": "textures/wood_pine.png",
+          "width_um": 700000,
+          "height_um": 700000,
+          "turns": 0,
+          "projection": "planar"
+        },
+        "roughness_noise": {
+          "pattern": "grain",
+          "strength": 0.16,
+          "scale_um": 6000
+        }
+      }
+    },
+    {
+      "id": 1000018,
+      "name": "Oak",
+      "base": {
+        "colour": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "roughness": 0.58,
+        "metallic": 0.0,
+        "ior": 1.5,
+        "transmission": 0.0,
+        "absorption": [
+          0,
+          0,
+          0
+        ],
+        "specular": 0.35,
+        "decor": {
+          "picture": "textures/wood_oak.png",
+          "width_um": 600000,
+          "height_um": 600000,
+          "turns": 0,
+          "projection": "planar"
+        },
+        "roughness_noise": {
+          "pattern": "grain",
+          "strength": 0.18,
+          "scale_um": 7000
+        }
+      }
+    },
+    {
+      "id": 1000019,
+      "name": "Ash",
+      "base": {
+        "colour": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "roughness": 0.55,
+        "metallic": 0.0,
+        "ior": 1.5,
+        "transmission": 0.0,
+        "absorption": [
+          0,
+          0,
+          0
+        ],
+        "specular": 0.35,
+        "decor": {
+          "picture": "textures/wood_ash.png",
+          "width_um": 650000,
+          "height_um": 650000,
+          "turns": 0,
+          "projection": "planar"
+        },
+        "roughness_noise": {
+          "pattern": "grain",
+          "strength": 0.16,
+          "scale_um": 6000
+        }
+      }
+    },
+    {
+      "id": 1000020,
+      "name": "Mahogany",
+      "base": {
+        "colour": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "roughness": 0.48,
+        "metallic": 0.0,
+        "ior": 1.5,
+        "transmission": 0.0,
+        "absorption": [
+          0,
+          0,
+          0
+        ],
+        "specular": 0.4,
+        "decor": {
+          "picture": "textures/wood_mahogany.png",
+          "width_um": 600000,
+          "height_um": 600000,
+          "turns": 0,
+          "projection": "planar"
+        },
+        "roughness_noise": {
+          "pattern": "grain",
+          "strength": 0.16,
+          "scale_um": 6000
+        }
+      }
+    },
+    {
+      "id": 1000021,
+      "name": "Plastic white",
+      "base": {
+        "colour": [
+          0.807,
+          0.807,
+          0.7605
+        ],
+        "roughness": 0.32,
+        "metallic": 0.0,
+        "ior": 1.48,
+        "transmission": 0.0,
+        "absorption": [
+          0,
+          0,
+          0
+        ],
+        "specular": 0.55,
+        "roughness_noise": {
+          "pattern": "fine",
+          "strength": 0.08,
+          "scale_um": 1500
+        }
+      }
+    },
+    {
+      "id": 1000022,
+      "name": "Plastic black",
+      "base": {
+        "colour": [
+          0.0103,
+          0.0103,
+          0.0116
+        ],
+        "roughness": 0.32,
+        "metallic": 0.0,
+        "ior": 1.48,
+        "transmission": 0.0,
+        "absorption": [
+          0,
+          0,
+          0
+        ],
+        "specular": 0.55,
+        "roughness_noise": {
+          "pattern": "fine",
+          "strength": 0.08,
+          "scale_um": 1500
+        }
+      }
+    },
+    {
+      "id": 1000023,
+      "name": "Plastic grey",
+      "base": {
+        "colour": [
+          0.1946,
+          0.2051,
+          0.2159
+        ],
+        "roughness": 0.32,
+        "metallic": 0.0,
+        "ior": 1.48,
+        "transmission": 0.0,
+        "absorption": [
+          0,
+          0,
+          0
+        ],
+        "specular": 0.55,
+        "roughness_noise": {
+          "pattern": "fine",
+          "strength": 0.08,
+          "scale_um": 1500
+        }
+      }
+    },
+    {
+      "id": 1000024,
+      "name": "Plastic beige",
+      "base": {
+        "colour": [
+          0.6867,
+          0.5711,
+          0.3916
+        ],
+        "roughness": 0.32,
+        "metallic": 0.0,
+        "ior": 1.48,
+        "transmission": 0.0,
+        "absorption": [
+          0,
+          0,
+          0
+        ],
+        "specular": 0.55,
+        "roughness_noise": {
+          "pattern": "fine",
+          "strength": 0.08,
+          "scale_um": 1500
+        }
+      }
+    },
+    {
+      "id": 1000025,
+      "name": "Plastic blue",
+      "base": {
+        "colour": [
+          0.0242,
+          0.1046,
+          0.3916
+        ],
+        "roughness": 0.32,
+        "metallic": 0.0,
+        "ior": 1.48,
+        "transmission": 0.0,
+        "absorption": [
+          0,
+          0,
+          0
+        ],
+        "specular": 0.55,
+        "roughness_noise": {
+          "pattern": "fine",
+          "strength": 0.08,
+          "scale_um": 1500
+        }
+      }
+    },
+    {
+      "id": 1000026,
+      "name": "Plastic red",
+      "base": {
+        "colour": [
+          0.4342,
+          0.0232,
+          0.016
+        ],
+        "roughness": 0.32,
+        "metallic": 0.0,
+        "ior": 1.48,
+        "transmission": 0.0,
+        "absorption": [
+          0,
+          0,
+          0
+        ],
+        "specular": 0.55,
+        "roughness_noise": {
+          "pattern": "fine",
+          "strength": 0.08,
+          "scale_um": 1500
+        }
+      }
+    },
+    {
+      "id": 1000027,
+      "name": "Plastic green",
+      "base": {
+        "colour": [
+          0.0284,
+          0.1946,
+          0.0612
+        ],
+        "roughness": 0.32,
+        "metallic": 0.0,
+        "ior": 1.48,
+        "transmission": 0.0,
+        "absorption": [
+          0,
+          0,
+          0
+        ],
+        "specular": 0.55,
+        "roughness_noise": {
+          "pattern": "fine",
+          "strength": 0.08,
+          "scale_um": 1500
+        }
+      }
+    },
+    {
+      "id": 1000028,
+      "name": "Laminate oak",
+      "base": {
+        "colour": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "roughness": 0.36,
+        "metallic": 0.0,
+        "ior": 1.5,
+        "transmission": 0.0,
+        "absorption": [
+          0,
+          0,
+          0
+        ],
+        "specular": 0.55,
+        "decor": {
+          "picture": "textures/laminate_oak.png",
+          "width_um": 800000,
+          "height_um": 800000,
+          "turns": 0,
+          "projection": "planar"
+        },
+        "roughness_noise": {
+          "pattern": "grain",
+          "strength": 0.1,
+          "scale_um": 3000
+        }
+      }
+    },
+    {
+      "id": 1000029,
+      "name": "Laminate walnut",
+      "base": {
+        "colour": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "roughness": 0.36,
+        "metallic": 0.0,
+        "ior": 1.5,
+        "transmission": 0.0,
+        "absorption": [
+          0,
+          0,
+          0
+        ],
+        "specular": 0.55,
+        "decor": {
+          "picture": "textures/laminate_walnut.png",
+          "width_um": 800000,
+          "height_um": 800000,
+          "turns": 0,
+          "projection": "planar"
+        },
+        "roughness_noise": {
+          "pattern": "grain",
+          "strength": 0.1,
+          "scale_um": 3000
+        }
+      }
+    },
+    {
+      "id": 1000030,
+      "name": "Laminate grey oak",
+      "base": {
+        "colour": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "roughness": 0.36,
+        "metallic": 0.0,
+        "ior": 1.5,
+        "transmission": 0.0,
+        "absorption": [
+          0,
+          0,
+          0
+        ],
+        "specular": 0.55,
+        "decor": {
+          "picture": "textures/laminate_grey.png",
+          "width_um": 800000,
+          "height_um": 800000,
+          "turns": 0,
+          "projection": "planar"
+        },
+        "roughness_noise": {
+          "pattern": "grain",
+          "strength": 0.1,
+          "scale_um": 3000
+        }
+      }
+    },
+    {
+      "id": 1000031,
+      "name": "Laminate white",
+      "base": {
+        "colour": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "roughness": 0.36,
+        "metallic": 0.0,
+        "ior": 1.5,
+        "transmission": 0.0,
+        "absorption": [
+          0,
+          0,
+          0
+        ],
+        "specular": 0.55,
+        "decor": {
+          "picture": "textures/laminate_white.png",
+          "width_um": 800000,
+          "height_um": 800000,
+          "turns": 0,
+          "projection": "planar"
+        },
+        "roughness_noise": {
+          "pattern": "grain",
+          "strength": 0.1,
+          "scale_um": 3000
+        }
+      }
+    },
+    {
+      "id": 1000032,
+      "name": "Laminate beech",
+      "base": {
+        "colour": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "roughness": 0.36,
+        "metallic": 0.0,
+        "ior": 1.5,
+        "transmission": 0.0,
+        "absorption": [
+          0,
+          0,
+          0
+        ],
+        "specular": 0.55,
+        "decor": {
+          "picture": "textures/laminate_beech.png",
+          "width_um": 800000,
+          "height_um": 800000,
+          "turns": 0,
+          "projection": "planar"
+        },
+        "roughness_noise": {
+          "pattern": "grain",
+          "strength": 0.1,
+          "scale_um": 3000
+        }
+      }
+    },
+    {
+      "id": 1000033,
+      "name": "Paint white matte",
+      "base": {
+        "colour": [
+          0.8879,
+          0.8796,
+          0.8308
+        ],
+        "roughness": 0.82,
+        "metallic": 0.0,
+        "ior": 1.5,
+        "transmission": 0.0,
+        "absorption": [
+          0,
+          0,
+          0
+        ],
+        "specular": 0.25,
+        "roughness_noise": {
+          "pattern": "fine",
+          "strength": 0.07,
+          "scale_um": 3000
+        }
+      }
+    },
+    {
+      "id": 1000034,
+      "name": "Paint warm white",
+      "base": {
+        "colour": [
+          0.9131,
+          0.807,
+          0.6445
+        ],
+        "roughness": 0.8,
+        "metallic": 0.0,
+        "ior": 1.5,
+        "transmission": 0.0,
+        "absorption": [
+          0,
+          0,
+          0
+        ],
+        "specular": 0.25,
+        "roughness_noise": {
+          "pattern": "fine",
+          "strength": 0.07,
+          "scale_um": 3000
+        }
+      }
+    },
+    {
+      "id": 1000035,
+      "name": "Paint light grey",
+      "base": {
+        "colour": [
+          0.5841,
+          0.6038,
+          0.624
+        ],
+        "roughness": 0.8,
+        "metallic": 0.0,
+        "ior": 1.5,
+        "transmission": 0.0,
+        "absorption": [
+          0,
+          0,
+          0
+        ],
+        "specular": 0.25,
+        "roughness_noise": {
+          "pattern": "fine",
+          "strength": 0.07,
+          "scale_um": 3000
+        }
+      }
+    },
+    {
+      "id": 1000036,
+      "name": "Paint beige",
+      "base": {
+        "colour": [
+          0.6867,
+          0.552,
+          0.3763
+        ],
+        "roughness": 0.82,
+        "metallic": 0.0,
+        "ior": 1.5,
+        "transmission": 0.0,
+        "absorption": [
+          0,
+          0,
+          0
+        ],
+        "specular": 0.25,
+        "roughness_noise": {
+          "pattern": "fine",
+          "strength": 0.07,
+          "scale_um": 3000
+        }
+      }
+    },
+    {
+      "id": 1000037,
+      "name": "Paint sage green",
+      "base": {
+        "colour": [
+          0.3968,
+          0.4735,
+          0.3325
+        ],
+        "roughness": 0.78,
+        "metallic": 0.0,
+        "ior": 1.5,
+        "transmission": 0.0,
+        "absorption": [
+          0,
+          0,
+          0
+        ],
+        "specular": 0.25,
+        "roughness_noise": {
+          "pattern": "cloud",
+          "strength": 0.12,
+          "scale_um": 40000
+        }
+      }
+    },
+    {
+      "id": 1000038,
+      "name": "Paint dusty blue",
+      "base": {
+        "colour": [
+          0.2747,
+          0.3712,
+          0.4793
+        ],
+        "roughness": 0.78,
+        "metallic": 0.0,
+        "ior": 1.5,
+        "transmission": 0.0,
+        "absorption": [
+          0,
+          0,
+          0
+        ],
+        "specular": 0.25,
+        "roughness_noise": {
+          "pattern": "cloud",
+          "strength": 0.12,
+          "scale_um": 40000
+        }
+      }
+    },
+    {
+      "id": 1000039,
+      "name": "Paint terracotta",
+      "base": {
+        "colour": [
+          0.5395,
+          0.1559,
+          0.0823
+        ],
+        "roughness": 0.8,
+        "metallic": 0.0,
+        "ior": 1.5,
+        "transmission": 0.0,
+        "absorption": [
+          0,
+          0,
+          0
+        ],
+        "specular": 0.25,
+        "roughness_noise": {
+          "pattern": "cloud",
+          "strength": 0.12,
+          "scale_um": 40000
+        }
+      }
+    },
+    {
+      "id": 1000040,
+      "name": "Paint charcoal",
+      "base": {
+        "colour": [
+          0.0452,
+          0.0513,
+          0.0578
+        ],
+        "roughness": 0.76,
+        "metallic": 0.0,
+        "ior": 1.5,
+        "transmission": 0.0,
+        "absorption": [
+          0,
+          0,
+          0
+        ],
+        "specular": 0.25,
+        "roughness_noise": {
+          "pattern": "fine",
+          "strength": 0.08,
+          "scale_um": 3000
+        }
+      }
+    },
+    {
+      "id": 1000041,
+      "name": "RAL 9003 signal white",
+      "base": {
+        "colour": [
+          0.9047,
+          0.9047,
+          0.8714
+        ],
+        "roughness": 0.78,
+        "metallic": 0.0,
+        "ior": 1.5,
+        "transmission": 0.0,
+        "absorption": [
+          0,
+          0,
+          0
+        ],
+        "specular": 0.28,
+        "roughness_noise": {
+          "pattern": "fine",
+          "strength": 0.08,
+          "scale_um": 3000
+        }
+      }
+    },
+    {
+      "id": 1000042,
+      "name": "RAL 7035 light grey",
+      "base": {
+        "colour": [
+          0.5972,
+          0.6308,
+          0.6038
+        ],
+        "roughness": 0.78,
+        "metallic": 0.0,
+        "ior": 1.5,
+        "transmission": 0.0,
+        "absorption": [
+          0,
+          0,
+          0
+        ],
+        "specular": 0.28,
+        "roughness_noise": {
+          "pattern": "fine",
+          "strength": 0.08,
+          "scale_um": 3000
+        }
+      }
+    },
+    {
+      "id": 1000043,
+      "name": "RAL 1023 traffic yellow",
+      "base": {
+        "colour": [
+          0.9301,
+          0.6308,
+          0.0
+        ],
+        "roughness": 0.78,
+        "metallic": 0.0,
+        "ior": 1.5,
+        "transmission": 0.0,
+        "absorption": [
+          0,
+          0,
+          0
+        ],
+        "specular": 0.28,
+        "roughness_noise": {
+          "pattern": "fine",
+          "strength": 0.08,
+          "scale_um": 3000
+        }
+      }
+    },
+    {
+      "id": 1000044,
+      "name": "RAL 3001 signal red",
+      "base": {
+        "colour": [
+          0.3278,
+          0.0176,
+          0.0168
+        ],
+        "roughness": 0.78,
+        "metallic": 0.0,
+        "ior": 1.5,
+        "transmission": 0.0,
+        "absorption": [
+          0,
+          0,
+          0
+        ],
+        "specular": 0.28,
+        "roughness_noise": {
+          "pattern": "fine",
+          "strength": 0.08,
+          "scale_um": 3000
+        }
+      }
+    },
+    {
+      "id": 1000045,
+      "name": "RAL 5002 ultramarine blue",
+      "base": {
+        "colour": [
+          0.013,
+          0.0176,
+          0.117
+        ],
+        "roughness": 0.78,
+        "metallic": 0.0,
+        "ior": 1.5,
+        "transmission": 0.0,
+        "absorption": [
+          0,
+          0,
+          0
+        ],
+        "specular": 0.28,
+        "roughness_noise": {
+          "pattern": "fine",
+          "strength": 0.08,
+          "scale_um": 3000
+        }
+      }
+    },
+    {
+      "id": 1000046,
+      "name": "RAL 6001 emerald green",
+      "base": {
+        "colour": [
+          0.0242,
+          0.147,
+          0.0423
+        ],
+        "roughness": 0.78,
+        "metallic": 0.0,
+        "ior": 1.5,
+        "transmission": 0.0,
+        "absorption": [
+          0,
+          0,
+          0
+        ],
+        "specular": 0.28,
+        "roughness_noise": {
+          "pattern": "fine",
+          "strength": 0.08,
+          "scale_um": 3000
+        }
+      }
+    },
+    {
+      "id": 1000047,
+      "name": "RAL 8017 chocolate brown",
+      "base": {
+        "colour": [
+          0.0578,
+          0.0242,
+          0.0176
+        ],
+        "roughness": 0.78,
+        "metallic": 0.0,
+        "ior": 1.5,
+        "transmission": 0.0,
+        "absorption": [
+          0,
+          0,
+          0
+        ],
+        "specular": 0.28,
+        "roughness_noise": {
+          "pattern": "fine",
+          "strength": 0.08,
+          "scale_um": 3000
+        }
+      }
+    },
+    {
+      "id": 1000048,
+      "name": "RAL 9005 jet black",
+      "base": {
+        "colour": [
+          0.0044,
+          0.0044,
+          0.0052
+        ],
+        "roughness": 0.78,
+        "metallic": 0.0,
+        "ior": 1.5,
+        "transmission": 0.0,
+        "absorption": [
+          0,
+          0,
+          0
+        ],
+        "specular": 0.28,
+        "roughness_noise": {
+          "pattern": "fine",
+          "strength": 0.08,
+          "scale_um": 3000
+        }
+      }
+    },
+    {
+      "id": 1000049,
+      "name": "Wallpaper beige stripes",
+      "base": {
+        "colour": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "roughness": 0.82,
+        "metallic": 0.0,
+        "ior": 1.5,
+        "transmission": 0.0,
+        "absorption": [
+          0,
+          0,
+          0
+        ],
+        "specular": 0.15,
+        "decor": {
+          "picture": "textures/wallpaper_stripes.png",
+          "width_um": 1000000,
+          "height_um": 1000000,
+          "turns": 0,
+          "projection": "planar"
+        },
+        "roughness_noise": {
+          "pattern": "pores",
+          "strength": 0.12,
+          "scale_um": 2000
+        }
+      }
+    },
+    {
+      "id": 1000050,
+      "name": "Wallpaper golden ornament",
+      "base": {
+        "colour": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "roughness": 0.82,
+        "metallic": 0.0,
+        "ior": 1.5,
+        "transmission": 0.0,
+        "absorption": [
+          0,
+          0,
+          0
+        ],
+        "specular": 0.15,
+        "decor": {
+          "picture": "textures/wallpaper_ornament.png",
+          "width_um": 1000000,
+          "height_um": 1000000,
+          "turns": 0,
+          "projection": "planar"
+        },
+        "roughness_noise": {
+          "pattern": "pores",
+          "strength": 0.12,
+          "scale_um": 2000
+        }
+      }
+    },
+    {
+      "id": 1000051,
+      "name": "Wallpaper blue floral",
+      "base": {
+        "colour": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "roughness": 0.82,
+        "metallic": 0.0,
+        "ior": 1.5,
+        "transmission": 0.0,
+        "absorption": [
+          0,
+          0,
+          0
+        ],
+        "specular": 0.15,
+        "decor": {
+          "picture": "textures/wallpaper_floral.png",
+          "width_um": 1000000,
+          "height_um": 1000000,
+          "turns": 0,
+          "projection": "planar"
+        },
+        "roughness_noise": {
+          "pattern": "pores",
+          "strength": 0.12,
+          "scale_um": 2000
+        }
+      }
+    },
+    {
+      "id": 1000052,
+      "name": "Ceiling white matte",
+      "base": {
+        "colour": [
+          0.8879,
+          0.8879,
+          0.855
+        ],
+        "roughness": 0.95,
+        "metallic": 0.0,
+        "ior": 1.5,
+        "transmission": 0.0,
+        "absorption": [
+          0,
+          0,
+          0
+        ],
+        "specular": 0.1,
+        "roughness_noise": {
+          "pattern": "cloud",
+          "strength": 0.12,
+          "scale_um": 50000
+        }
+      }
+    },
+    {
+      "id": 1000053,
+      "name": "Lacquer gloss 90",
+      "coat": {
+        "weight": 1.0,
+        "gloss": 90.0,
+        "ior": 1.5
+      }
+    },
+    {
+      "id": 1000054,
+      "name": "Lacquer satin 40",
+      "coat": {
+        "weight": 1.0,
+        "gloss": 40.0,
+        "ior": 1.5
+      }
+    }
+  ]
+}

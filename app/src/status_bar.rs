@@ -1336,7 +1336,6 @@ mod tests {
             session,
             crate::PreservedSections::new(),
             None,
-            None,
         )
         .expect("a document");
         document.editor.select_nodes(vec![body]);

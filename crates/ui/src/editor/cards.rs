@@ -582,7 +582,7 @@ mod tests {
         use std::sync::Arc;
 
         use engine::{NodeMaterialSet, node_cmds::NODE_MATERIAL_SET_ID};
-        use materials::{Base, Library, Material, MaterialId};
+        use materials::{Base, Catalog, Library, Material, MaterialId};
         use model::MaterialRef;
 
         let (mut session, panel, cube, _) = three_kinds();
@@ -600,7 +600,7 @@ mod tests {
         let id = MaterialId::new(1).expect("a non-zero id");
         let board =
             Material::of_base(id, "Oak natural", Base::matte([0.48, 0.36, 0.24]).expect("a base")).expect("a record");
-        session.set_materials(Arc::new(Library::new([board]).expect("a library")));
+        session.set_materials(Arc::new(Catalog::from(Library::new([board]).expect("a library"))));
         let oak = MaterialRef::new(1).expect("a material");
         let params =
             json(&NodeMaterialSet { node: panel, material: Some(oak), finish: None }).expect("slot parameters");
@@ -614,7 +614,7 @@ mod tests {
         let beech = MaterialId::new(2).expect("a non-zero id");
         let other =
             Material::of_base(beech, "Beech", Base::matte([0.70, 0.55, 0.35]).expect("a base")).expect("a record");
-        session.set_materials(Arc::new(Library::new([other]).expect("a library")));
+        session.set_materials(Arc::new(Catalog::from(Library::new([other]).expect("a library"))));
         let gone = inspector_texts(&mut editor, &mut session, panel);
         assert!(drew(&gone, "Missing material 1"), "the lost number is named: {gone:?}");
         assert!(

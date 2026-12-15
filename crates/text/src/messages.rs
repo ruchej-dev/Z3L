@@ -1122,6 +1122,21 @@ messages! {
         "Записи, которыми рендер рисует доски, кромку и фурнитуру"
     ],
     MaterialsEmpty = ["The library holds no material yet.", "В библиотеке пока нет ни одного материала."],
+    MaterialsLibraryStandard = ["Standard library", "Стандартная библиотека"],
+    MaterialsLibraryWorkspace = ["Workspace library", "Библиотека рабочей области"],
+    MaterialsReadOnly = [
+        "This library is read-only; copy the record to the workspace to change it.",
+        "Эта библиотека только для чтения; скопируйте материал в рабочую область, чтобы изменить его."
+    ],
+    MaterialsConnectLibrary = ["Connect library…", "Подключить библиотеку…"],
+    MaterialsConnectLibraryHint = [
+        "Choose a folder holding library.json and its textures/ folder",
+        "Выберите папку с library.json и папкой textures/"
+    ],
+    MaterialsDisconnect = ["Disconnect", "Отключить"],
+    MaterialsDuplicate = ["Copy to workspace", "Копировать в рабочую область"],
+    ChooseMaterialLibraryTitle = ["Choose a material library folder", "Выберите папку библиотеки материалов"],
+    MaterialLibraryFolder = ["Material library", "Библиотека материалов"],
     MaterialsNoFolder = [
         "The workspace has no settings folder, so a library cannot be written.",
         "У рабочей области нет папки настроек, поэтому библиотеку некуда записать."
@@ -1140,6 +1155,14 @@ messages! {
     MaterialCoat = ["Coat", "Покрытие"],
     MaterialColour = ["Colour", "Цвет"],
     MaterialRoughness = ["Roughness", "Шероховатость"],
+    MaterialRoughnessNoise = ["Roughness variation", "Разброс шероховатости"],
+    MaterialRoughnessPattern = ["Roughness pattern", "Рисунок шероховатости"],
+    MaterialNoiseScale = ["Roughness scale", "Масштаб шероховатости"],
+    MaterialNoiseFine = ["Fine", "Мелкий"],
+    MaterialNoiseBrushed = ["Brushed", "Шлифованный"],
+    MaterialNoiseGrain = ["Grain", "По волокну"],
+    MaterialNoisePores = ["Pores", "Поры"],
+    MaterialNoiseCloud = ["Cloud", "Облака"],
     MaterialMetallic = ["Metallic", "Металличность"],
     MaterialIor = ["IOR", "Показатель преломления"],
     MaterialTransmission = ["Transmission", "Пропускание"],

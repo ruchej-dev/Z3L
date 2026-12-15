@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use catalog::Catalogue;
 use geom::Contact;
-use materials::Library;
+use materials::Catalog;
 use model::{
     BandingSpec, ClassCode, DerivedHoles, EdgeBanding, EdgeBevel, Geometry, Id, ItemId, PanelGeometry,
     PanelNominalSize, PanelOutline, PanelTrims, Placement, Project, ProjectError, WorkshopProfile,
@@ -160,7 +160,7 @@ pub struct Session {
     ///
     /// A frame is built from it and no document field holds it: a shop edits its materials once and
     /// every part that names one follows (ADR 0243, Y8).
-    materials: Arc<Library>,
+    materials: Arc<Catalog>,
     /// How often the shell installed a newer material library. The library is not the document, so a
     /// reload moves no document revision; the frame follows this counter instead.
     materials_version: u64,
@@ -256,7 +256,7 @@ impl Session {
             dirty: false,
             catalogue: catalogue.into(),
             directory_version: 0,
-            materials: Arc::new(Library::default()),
+            materials: Arc::new(Catalog::default()),
             materials_version: 0,
             edit: None,
             next_scope: 0,
@@ -486,12 +486,12 @@ impl Session {
     }
 
     /// The render's read-only material library.
-    pub fn materials(&self) -> &Library {
+    pub fn materials(&self) -> &Catalog {
         &self.materials
     }
 
     /// The library as the one value every tab shares, for a tab that is about to open.
-    pub fn materials_shared(&self) -> Arc<Library> {
+    pub fn materials_shared(&self) -> Arc<Catalog> {
         Arc::clone(&self.materials)
     }
 
@@ -506,15 +506,15 @@ impl Session {
     /// pushes no undo entry and leaves the saved-content marker alone. What was derived from it is
     /// the frame, which the shell re-derives from this counter — a picture a shop replaced is read
     /// again, and no panel, its thickness or its geometry depends on a material here.
-    pub fn set_materials(&mut self, materials: Arc<Library>) {
+    pub fn set_materials(&mut self, materials: Arc<Catalog>) {
         self.materials = materials;
         self.materials_version = self.materials_version.wrapping_add(1);
     }
 
     /// The same session sharing the render library of `other`, which is how a new tab takes the
     /// workshop's materials from the tab in front of the user.
-    pub fn with_materials(mut self, materials: impl Into<Arc<Library>>) -> Self {
-        self.materials = materials.into();
+    pub fn with_materials(mut self, materials: impl Into<Catalog>) -> Self {
+        self.materials = Arc::new(materials.into());
         self
     }
 
@@ -1978,7 +1978,8 @@ mod tests {
             materials::Base::matte([0.62, 0.42, 0.22]).expect("a board"),
         )
         .expect("a record");
-        session.set_materials(Arc::new(materials::Library::new([board]).expect("one record")));
+        session
+            .set_materials(Arc::new(materials::Catalog::from(materials::Library::new([board]).expect("one record"))));
 
         assert_eq!(session.materials().len(), 1, "the frame is built from the new snapshot");
         assert_eq!(session.materials_version(), 1, "the shell is told the frame it holds is stale");

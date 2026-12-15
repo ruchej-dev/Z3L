@@ -91,10 +91,8 @@ use crate::{Shell, Transform, theme};
 pub(crate) struct Workspace {
     /// The directory snapshot every tab shares.
     pub(crate) directory: Arc<catalog::Catalogue>,
-    /// The render's material library every tab shares.
-    pub(crate) library: Arc<materials::Library>,
-    /// The folder a record's picture lives in, when the workspace has one.
-    pub(crate) pictures: Option<materials::Store>,
+    /// The render's material libraries every tab shares.
+    pub(crate) library: Arc<materials::Catalog>,
     /// The reader for the part documents the directory's records carry (O13).
     pub(crate) parts: Option<Arc<dyn engine::PartSource>>,
 }
@@ -532,9 +530,6 @@ pub(crate) struct Document {
     /// rebuild watches the session's own counter, and a picture a shop replaced reaches the frame
     /// without a restart (Y8).
     scene_materials: u64,
-    /// The workshop's material folder, when the shell has one: where a record's decor picture is
-    /// read. A tab without it paints every surface its flat colour (Y7).
-    pictures: Option<materials::Store>,
     /// The decor pictures this tab decoded, one per material, so a board pays one decode and every
     /// panel cut from the same record shares the texels (Y8, Y7).
     decors: Decors,
@@ -743,7 +738,6 @@ impl Document {
         shell: &Shell,
         session: Session,
         extra: PreservedSections,
-        pictures: Option<materials::Store>,
         parts: Option<Arc<dyn engine::PartSource>>,
     ) -> Result<Self, String> {
         // The workshop's part documents are read before the first frame, so a hinge is drawn where
@@ -758,7 +752,8 @@ impl Document {
         // The folder is known at construction, so the first frame already shows the decors a scene
         // names instead of painting them once and rebuilding them a frame later (Y7).
         let mut decors = Decors::new();
-        let materials = crate::scene_build::FrameMaterials::new(session.materials(), pictures.as_ref(), &mut decors);
+        let source: &dyn materials::PictureSource = session.materials();
+        let materials = crate::scene_build::FrameMaterials::new(session.materials(), Some(source), &mut decors);
         let evaluated = crate::scene_build::evaluate_with(
             &mut cache,
             &mut kernel,
@@ -802,7 +797,6 @@ impl Document {
             scene_product: session.active_product(),
             scene_directory: session.directory_version(),
             scene_materials: session.materials_version(),
-            pictures,
             decors,
             rebuild: Rebuild::default(),
             osd: osd::Meter::default(),
@@ -902,8 +896,7 @@ impl Document {
             .with_materials(workspace.library)
             .with_contact(crate::scene_build::contact_engine())
             .with_mesh_boolean(crate::mesh_boolean::mesh_boolean_engine());
-        let mut document =
-            Self::new(render_state, settings, shell, session, extra, workspace.pictures, workspace.parts)?;
+        let mut document = Self::new(render_state, settings, shell, session, extra, workspace.parts)?;
         document.settings = scene_settings;
         document.file.set_path(Some(path.to_owned()));
         Ok(document)
@@ -2510,7 +2503,7 @@ impl Document {
     /// because the session's library version moved, and a replaced decor picture is read again
     /// there. The document, its revision, the selection and the undo history are untouched, because
     /// a material is not the document (`AGENTS.md` §4.2).
-    pub(crate) fn set_materials(&mut self, library: Arc<materials::Library>) {
+    pub(crate) fn set_materials(&mut self, library: Arc<materials::Catalog>) {
         self.session.set_materials(library);
     }
 
@@ -2662,8 +2655,9 @@ impl Document {
         // The resolve is the session's: a new instance, a moved one or a reloaded directory is one
         // comparison here and a walk only when something moved (O13).
         self.session.resolve_instances();
+        let source: &dyn materials::PictureSource = self.session.materials();
         let materials_source =
-            crate::scene_build::FrameMaterials::new(self.session.materials(), self.pictures.as_ref(), &mut self.decors);
+            crate::scene_build::FrameMaterials::new(self.session.materials(), Some(source), &mut self.decors);
         let evaluated = crate::scene_build::evaluate_with(
             &mut self.cache,
             &mut self.kernel,
@@ -7891,7 +7885,7 @@ mod tests {
         let revision = session.project().revision();
         let settings = Settings::default();
         let shell = Shell::default();
-        let mut document = Document::new(None, &settings, &shell, session, PreservedSections::new(), None, None)
+        let mut document = Document::new(None, &settings, &shell, session, PreservedSections::new(), None)
             .expect("a headless document");
         let area = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
         document.layout.set_kind(crate::view_layout::LayoutKind::TwoColumns);
@@ -7920,7 +7914,7 @@ mod tests {
         let shell = Shell::default();
         let open = || {
             let session = crate::scene_build::demo_session().expect("the sample scene");
-            Document::new(None, &settings, &shell, session, PreservedSections::new(), None, None)
+            Document::new(None, &settings, &shell, session, PreservedSections::new(), None)
                 .expect("a headless document")
         };
         let mut tabs = crate::tabs::Tabs::new(open());
@@ -8002,7 +7996,7 @@ mod tests {
         let session = crate::scene_build::demo_session().expect("the sample scene");
         let settings = Settings::default();
         let shell = Shell::default();
-        let mut document = Document::new(None, &settings, &shell, session, PreservedSections::new(), None, None)
+        let mut document = Document::new(None, &settings, &shell, session, PreservedSections::new(), None)
             .expect("a headless document");
 
         document.toggle_view_projection();
@@ -8042,7 +8036,7 @@ mod tests {
         let revision = session.project().revision();
         let settings = Settings::default();
         let shell = Shell::default();
-        let mut document = Document::new(None, &settings, &shell, session, PreservedSections::new(), None, None)
+        let mut document = Document::new(None, &settings, &shell, session, PreservedSections::new(), None)
             .expect("a headless document");
         let active = document.layout.active();
         let wide = document.layout.active_camera().with_projection(Projection::Orthographic { height: 2_200_000.0 });
@@ -8338,8 +8332,7 @@ mod import_tests {
         let session = crate::scene_build::demo_session().expect("the sample scene");
         let settings = Settings::default();
         let shell = Shell::default();
-        Document::new(None, &settings, &shell, session, PreservedSections::new(), None, None)
-            .expect("a headless document")
+        Document::new(None, &settings, &shell, session, PreservedSections::new(), None).expect("a headless document")
     }
 
     /// How many cutouts the document's panels carry.

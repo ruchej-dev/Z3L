@@ -16,7 +16,7 @@
 //! [`scene::DecorImage`]: https://docs.rs/scene
 
 use std::fs::File;
-use std::io::BufReader;
+use std::io::{BufRead, BufReader, Cursor, Seek};
 use std::path::{Path, PathBuf};
 
 /// The longest side one picture may have, and therefore the most texels it may hold.
@@ -95,7 +95,17 @@ impl Picture {
     pub fn read(path: &Path) -> Result<Self, PictureError> {
         let file = File::open(path)
             .map_err(|error| PictureError::Read { path: path.to_path_buf(), reason: error.to_string() })?;
-        let mut decoder = png::Decoder::new(BufReader::new(file));
+        Self::decode(BufReader::new(file), path)
+    }
+
+    /// Reads a PNG from memory under the name `path` uses in a refusal, for an embedded picture.
+    pub fn from_bytes(bytes: &[u8], path: &Path) -> Result<Self, PictureError> {
+        Self::decode(BufReader::new(Cursor::new(bytes)), path)
+    }
+
+    /// Decodes one PNG stream into eight-bit RGBA texels.
+    fn decode<R: BufRead + Seek>(reader: R, path: &Path) -> Result<Self, PictureError> {
+        let mut decoder = png::Decoder::new(reader);
         decoder.set_transformations(png::Transformations::normalize_to_color8() | png::Transformations::ALPHA);
         let mut reader = decoder
             .read_info()

@@ -59,6 +59,12 @@ impl Library {
         Ok(Self { records })
     }
 
+    /// A library assembled from an already validated map: the catalog merges several libraries and
+    /// lets a material name repeat across them, so only the ids are unique here.
+    pub(crate) fn from_map(records: BTreeMap<MaterialId, Material>) -> Self {
+        Self { records }
+    }
+
     /// The record `id` names, or `None` when this library holds no such material.
     ///
     /// A missing record is what the caller reports and never what it substitutes: a part that names

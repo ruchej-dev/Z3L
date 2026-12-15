@@ -20,10 +20,11 @@ use units::Length;
 use crate::id::MaterialId;
 use crate::library::Library;
 use crate::material::{Base, Coat, Decor, DecorProjection, Material, MaterialError, Turns};
+use crate::roughness::RoughnessPattern;
 use crate::store::LoadError;
 
 /// The schema of `library.json` this build writes and reads.
-pub const LIBRARY_VERSION: u32 = 2;
+pub const LIBRARY_VERSION: u32 = 3;
 
 /// The roughness a record that names none is: the tracer's matte, not a number invented here.
 const MATTE_ROUGHNESS: f32 = 1.0;
@@ -106,6 +107,63 @@ pub(crate) struct BaseWire {
     /// The tangent-space normal map, when the base names one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) normal: Option<NormalWire>,
+    /// The procedural variation of the roughness, when the base names one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) roughness_noise: Option<RoughnessNoiseWire>,
+}
+
+/// A procedural roughness variation, as the file holds it.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RoughnessNoiseWire {
+    /// The noise shape: `fine`, `brushed`, `grain`, `pores` or `cloud`.
+    pub(crate) pattern: RoughnessPatternWire,
+    /// The share of the base roughness the noise moves it by, `0..=1`.
+    #[serde(default)]
+    pub(crate) strength: f32,
+    /// The physical size of one noise cell, in micrometres.
+    pub(crate) scale_um: i64,
+}
+
+/// How a roughness noise is shaped, as the file spells it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum RoughnessPatternWire {
+    /// Fine isotropic grain.
+    #[default]
+    Fine,
+    /// Parallel brushed lines.
+    Brushed,
+    /// Elongated grain along a board.
+    Grain,
+    /// Small round pores.
+    Pores,
+    /// Broad soft patches.
+    Cloud,
+}
+
+impl From<RoughnessPatternWire> for RoughnessPattern {
+    fn from(value: RoughnessPatternWire) -> Self {
+        match value {
+            RoughnessPatternWire::Fine => Self::Fine,
+            RoughnessPatternWire::Brushed => Self::Brushed,
+            RoughnessPatternWire::Grain => Self::Grain,
+            RoughnessPatternWire::Pores => Self::Pores,
+            RoughnessPatternWire::Cloud => Self::Cloud,
+        }
+    }
+}
+
+impl From<RoughnessPattern> for RoughnessPatternWire {
+    fn from(value: RoughnessPattern) -> Self {
+        match value {
+            RoughnessPattern::Fine => Self::Fine,
+            RoughnessPattern::Brushed => Self::Brushed,
+            RoughnessPattern::Grain => Self::Grain,
+            RoughnessPattern::Pores => Self::Pores,
+            RoughnessPattern::Cloud => Self::Cloud,
+        }
+    }
 }
 
 /// A normal map, as the file holds it.
@@ -205,6 +263,16 @@ fn unit_strength() -> f32 {
     1.0
 }
 
+/// Parses one library file's text, checking its schema version and validating every record.
+pub(crate) fn parse_library_text(text: &str, path: &Path) -> Result<Library, LoadError> {
+    let wire: LibraryWire = serde_json::from_str(text)
+        .map_err(|error| LoadError::Parse { path: path.to_path_buf(), reason: error.to_string() })?;
+    if wire.version != LIBRARY_VERSION {
+        return Err(LoadError::Version { path: path.to_path_buf(), found: wire.version, expected: LIBRARY_VERSION });
+    }
+    wire.into_library(path)
+}
+
 impl LibraryWire {
     /// The records this file holds, validated as one library, with a refusal that names the record
     /// and the file a person has to open.
@@ -263,8 +331,16 @@ impl BaseWire {
                 .with_emission(self.emission, self.emission_strength)?
                 .with_sheen(self.sheen, self.sheen_roughness, self.sheen_tint)?
                 .with_bump(self.bump)?;
-        match self.normal {
-            Some(normal) => base.with_normal_map(normal.picture, normal.strength),
+        let base = match self.normal {
+            Some(normal) => base.with_normal_map(normal.picture, normal.strength)?,
+            None => base,
+        };
+        match self.roughness_noise {
+            Some(noise) => base.with_roughness_noise(
+                noise.pattern.into(),
+                noise.strength,
+                Length::from_micrometres(noise.scale_um),
+            ),
             None => Ok(base),
         }
     }
@@ -288,6 +364,11 @@ impl BaseWire {
             normal: base
                 .normal_map()
                 .map(|normal| NormalWire { picture: normal.picture().to_owned(), strength: normal.strength() }),
+            roughness_noise: base.roughness_noise().map(|noise| RoughnessNoiseWire {
+                pattern: noise.pattern().into(),
+                strength: noise.strength(),
+                scale_um: noise.scale().micrometres(),
+            }),
         }
     }
 }
@@ -355,7 +436,9 @@ mod tests {
             .with_bump(0.25)
             .expect("a bump")
             .with_normal_map("textures/oak-normal.png", 0.8)
-            .expect("a normal map");
+            .expect("a normal map")
+            .with_roughness_noise(crate::RoughnessPattern::Brushed, 0.15, Length::from_millimetres(8).expect("a scale"))
+            .expect("a roughness noise");
         let coat = Coat::new(0.75, 70.0, 1.62).expect("a coat").with_tint([0.9, 0.8, 0.7]).expect("a tint");
         Material::new(id(3), "Oak, 70 % lacquer", Some(base), Some(coat)).expect("a record")
     }
@@ -371,6 +454,8 @@ mod tests {
         assert!(text.contains("\"height_um\":300000"), "{text}");
         assert!(text.contains("\"turns\":1"), "{text}");
         assert!(text.contains("\"projection\":\"box\""), "{text}");
+        assert!(text.contains("\"pattern\":\"brushed\""), "{text}");
+        assert!(text.contains("\"scale_um\":8000"), "{text}");
     }
 
     #[test]
@@ -394,6 +479,7 @@ mod tests {
                 sheen_tint: [1.0; 3],
                 bump: 0.0,
                 normal: None,
+                roughness_noise: None,
             }),
             coat: None,
         })
@@ -401,7 +487,7 @@ mod tests {
         let base = material.base().expect("a base");
         assert_eq!((base.roughness(), base.metallic(), base.ior()), (1.0, 0.0, 1.5));
         let text =
-            r#"{ "version": 2, "materials": [ { "id": 1, "name": "White", "base": { "colour": [0.9, 0.9, 0.9] } } ] }"#;
+            r#"{ "version": 3, "materials": [ { "id": 1, "name": "White", "base": { "colour": [0.9, 0.9, 0.9] } } ] }"#;
         let wire: LibraryWire = serde_json::from_str(text).expect("the omitted channels are the defaults");
         let library = wire.into_library(Path::new("library.json")).expect("a library");
         assert_eq!(library.get(id(1)).and_then(Material::base).map(Base::roughness), Some(1.0));
@@ -409,13 +495,13 @@ mod tests {
 
     #[test]
     fn an_unknown_key_and_a_past_turn_are_refused() {
-        let unknown = r#"{ "version": 2, "materials": [ { "id": 1, "name": "Oak", "shininess": 4 } ] }"#;
+        let unknown = r#"{ "version": 3, "materials": [ { "id": 1, "name": "Oak", "shininess": 4 } ] }"#;
         assert!(serde_json::from_str::<LibraryWire>(unknown).is_err(), "an unknown channel is a mistake");
-        let turns = r#"{ "version": 2, "materials": [ { "id": 1, "name": "Oak", "base": { "colour": [0.5, 0.4, 0.3], "decor": { "picture": "textures/oak.png", "width_um": 600000, "height_um": 600000, "turns": 7 } } } ] }"#;
+        let turns = r#"{ "version": 3, "materials": [ { "id": 1, "name": "Oak", "base": { "colour": [0.5, 0.4, 0.3], "decor": { "picture": "textures/oak.png", "width_um": 600000, "height_um": 600000, "turns": 7 } } } ] }"#;
         let wire: LibraryWire = serde_json::from_str(turns).expect("the file parses");
         let refusal = wire.into_library(Path::new("library.json")).expect_err("seven quarter turns");
         assert!(refusal.to_string().contains("material 1") && refusal.to_string().contains("7"), "{refusal}");
-        let zero = r#"{ "version": 2, "materials": [ { "id": 0, "name": "Oak" } ] }"#;
+        let zero = r#"{ "version": 3, "materials": [ { "id": 0, "name": "Oak" } ] }"#;
         assert!(serde_json::from_str::<LibraryWire>(zero).is_err(), "zero names no material");
     }
 }
