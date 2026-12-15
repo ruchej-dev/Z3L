@@ -160,7 +160,7 @@ pub const BOARD_WITH_RADIUS: f64 = 40.0;
 pub const BOARD_WITH_RADIUS_SIZE: [f64; 2] = [200.0, 100.0];
 
 /// The field names of the header block.
-const HEADER_NAMES: &[&str] = &["", "Header", "Version", "Thumbnail", "Article", "Name", "FileType"];
+const HEADER_NAMES: &[&str] = &["", "Header", "Version", "Thumbnail", "Article", "Name", "FileType", "Code"];
 
 /// The id of a name in the document's dictionary.
 fn at(name: &str) -> u32 {
@@ -202,8 +202,31 @@ pub fn hardware_pair() -> Vec<u8> {
 
 /// The header block of a hardware document: its article and its own file type (`2`).
 fn hardware_header() -> Vec<u8> {
-    let article = object(4, &[text(5, "Держатель"), int(6, 2)]);
-    body(HEADER_NAMES, &[object(1, &[int(2, 11), article])])
+    header_with("Держатель", None, 2, None)
+}
+
+/// A hardware document whose header states the article code and the preview picture a set's file
+/// carries, for a catalogue import test that joins the document by its article.
+pub fn hardware_article(code: &str, name: &str, thumbnail: &[u8]) -> Vec<u8> {
+    let mut file = MAGIC.to_vec();
+    file.extend_from_slice(&raw(&header_with(name, Some(code), 2, Some(thumbnail))));
+    file.extend_from_slice(&raw(&hardware_document()));
+    file
+}
+
+/// One header block: version 11, an optional thumbnail, the name, the file type and an optional
+/// article code.
+fn header_with(name: &str, code: Option<&str>, file_type: i32, thumbnail: Option<&[u8]>) -> Vec<u8> {
+    let mut fields = vec![int(2, 11)];
+    if let Some(bytes) = thumbnail {
+        fields.push(blob(3, bytes));
+    }
+    let mut article = vec![text(5, name), int(6, file_type)];
+    if let Some(code) = code {
+        article.push(text(7, code));
+    }
+    fields.push(object(4, &article));
+    body(HEADER_NAMES, &[object(1, &fields)])
 }
 
 /// The document block of a hardware document: one `1004` over two `2004`s.

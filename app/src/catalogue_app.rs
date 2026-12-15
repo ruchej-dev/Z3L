@@ -187,6 +187,17 @@ impl CatalogueWindow {
         }
     }
 
+    /// Turns the toolbar's *Import hardware set* press into a folder pick.
+    fn ask_for_set(&mut self, ctx: &egui::Context) {
+        let lang = ui::language(ctx);
+        let order =
+            Order { mode: PickMode::CatalogueSet, folder: folder_of(Some(self.editor.root())), name: None, lang };
+        match self.picker.start(ctx, order) {
+            Ok(Started::Asked | Started::Busy) => {}
+            Err(reason) => log::warn!("the system file manager could not be opened: {reason}"),
+        }
+    }
+
     /// Turns the card's *Choose a model file…* press into a request to the system file manager.
     fn ask_for_model(&mut self, ctx: &egui::Context) {
         let lang = ui::language(ctx);
@@ -219,6 +230,34 @@ impl CatalogueWindow {
         let Some(path) = answer else { return };
         let lang = ui::language(ctx);
         let _ = self.attach_chosen(&path, lang);
+    }
+
+    /// Reads the chosen set folder and installs it as one package, once its answer has landed.
+    fn take_set(&mut self) {
+        let Some((order, answer)) = self.picker.take() else { return };
+        if order.mode != PickMode::CatalogueSet {
+            return;
+        }
+        let Some(folder) = answer else { return };
+        let Some(date) = today() else {
+            self.editor.set_status("the system clock cannot name today".to_owned());
+            return;
+        };
+        let root = self.editor.root().to_path_buf();
+        let currency = match crate::hardware_set::currency_of(&root) {
+            Ok(currency) => currency,
+            Err(error) => {
+                self.editor.set_status(error);
+                return;
+            }
+        };
+        match crate::hardware_set::import_folder(&root, &folder, date, currency) {
+            Ok(imported) => {
+                self.editor.set_status(imported.sentence());
+                self.editor.reload();
+            }
+            Err(error) => self.editor.set_status(error),
+        }
     }
 
     /// Hands the window's question to the worker, or answers it here when there is no worker.
@@ -262,6 +301,10 @@ impl eframe::App for CatalogueWindow {
         self.take_model(ui.ctx());
         if self.editor.take_model_request() {
             self.ask_for_model(ui.ctx());
+        }
+        self.take_set();
+        if self.editor.take_set_request() {
+            self.ask_for_set(ui.ctx());
         }
         if ui.input(|input| input.key_pressed(egui::Key::S) && input.modifiers.command) {
             let lang = ui::language(ui.ctx());

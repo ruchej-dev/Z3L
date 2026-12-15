@@ -22,6 +22,7 @@
 //! direction (`§12`); only the connected list decides what a reader loads, which is why it is the
 //! last file each of those writes touches.
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -50,6 +51,8 @@ const REGISTRY_FILE: &str = "registry.json";
 const ITEMS_DIR: &str = "items";
 /// The package's own index file, written last (O30).
 const INDEX_FILE: &str = "index.json";
+/// The folder one package's overlays live in (quotes, stock and matrices).
+const OVERLAYS_DIR: &str = "overlays";
 /// The folder one package's rule tables live in (`docs/domain/nomenclature.md` §12, §14).
 const RULES_DIR: &str = "rules";
 
@@ -134,6 +137,160 @@ pub enum WriteError {
         /// The package the write named.
         package: String,
     },
+    /// Another package already claims the number a new package would own.
+    #[error("package number {id} is already claimed by package `{existing}`")]
+    PackageIdClaimed {
+        /// The number the new package asked for.
+        id: u32,
+        /// The package that already carries it.
+        existing: String,
+    },
+    /// A file of a new package is outside `parts/` and `assets/`.
+    #[error("`{path}` is not a package file: a new package writes only `parts/` and `assets/`")]
+    NotAPackageFile {
+        /// The path that was refused.
+        path: String,
+    },
+    /// Two files of a new package claim one path.
+    #[error("`{path}` is listed twice in the package's files")]
+    DuplicateFile {
+        /// The path that repeated.
+        path: String,
+    },
+    /// A record names a part document the package draft does not carry.
+    #[error("item `{item}` names part `{path}`, which the package draft does not carry")]
+    MissingPart {
+        /// The record that names the part.
+        item: model::ItemId,
+        /// The path it names.
+        path: String,
+    },
+}
+
+/// One file a new package carries: its path relative to the package folder and its bytes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PackageFile {
+    path: String,
+    bytes: Vec<u8>,
+}
+
+impl PackageFile {
+    /// A part document at `path`, which already starts with `parts/`.
+    pub fn part(path: &str, bytes: Vec<u8>) -> Self {
+        Self { path: path.to_owned(), bytes }
+    }
+
+    /// A picture or texture at `relative`, inside the package's `assets/` folder.
+    pub fn asset(relative: &str, bytes: Vec<u8>) -> Self {
+        Self { path: format!("assets/{relative}"), bytes }
+    }
+
+    /// The path relative to the package folder.
+    pub fn path(&self) -> &str {
+        &self.path
+    }
+
+    /// The bytes the file carries.
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+}
+
+/// A package to author whole: its manifest, registry, records, overlays and files.
+///
+/// It is a draft until [`FolderWriter::install_package`] validates and writes it; every builder
+/// method keeps the value plain data so the writer is the one gate.
+#[derive(Clone, Debug)]
+pub struct PackageDraft {
+    folder: String,
+    id: u32,
+    title: String,
+    registry: RegistryWire,
+    items: Vec<NomenclatureItem>,
+    overlays: Vec<Overlay>,
+    files: Vec<PackageFile>,
+}
+
+impl PackageDraft {
+    /// A draft for package `folder`, numbered `id`, named `title`, with its registry rows.
+    pub fn new(
+        folder: impl Into<String>,
+        id: u32,
+        title: impl Into<String>,
+        registry: RegistryWire,
+    ) -> Result<Self, WriteError> {
+        let folder = folder.into();
+        if !plain_name(&folder) {
+            return Err(WriteError::BadName { name: folder });
+        }
+        let title = title.into();
+        if title.trim().is_empty() {
+            return Err(WriteError::Refused(CatalogError::Empty { row: "a package name" }));
+        }
+        if id == 0 || id == model::ItemId::BUILT_IN_PACKAGE {
+            return Err(WriteError::Refused(CatalogError::Empty { row: "a package number" }));
+        }
+        Ok(Self { folder, id, title, registry, items: Vec::new(), overlays: Vec::new(), files: Vec::new() })
+    }
+
+    /// The package folder name.
+    pub fn folder(&self) -> &str {
+        &self.folder
+    }
+
+    /// The package number.
+    pub const fn id(&self) -> u32 {
+        self.id
+    }
+
+    /// The name a person reads.
+    pub fn title(&self) -> &str {
+        &self.title
+    }
+
+    /// The registry rows the package declares.
+    pub const fn registry(&self) -> &RegistryWire {
+        &self.registry
+    }
+
+    /// The record rows the draft carries.
+    pub fn items(&self) -> &[NomenclatureItem] {
+        &self.items
+    }
+
+    /// The overlay rows the draft carries.
+    pub fn overlays(&self) -> &[Overlay] {
+        &self.overlays
+    }
+
+    /// The files the draft carries.
+    pub fn files(&self) -> &[PackageFile] {
+        &self.files
+    }
+
+    /// Adds one record.
+    pub fn push_item(&mut self, item: NomenclatureItem) {
+        self.items.push(item);
+    }
+
+    /// Adds one overlay.
+    pub fn push_overlay(&mut self, overlay: Overlay) {
+        self.overlays.push(overlay);
+    }
+
+    /// Adds one file, refusing a path outside `parts/` and `assets/`.
+    pub fn push_file(&mut self, file: PackageFile) -> Result<(), WriteError> {
+        let path = file.path().to_owned();
+        let in_prefix = path.starts_with("parts/") || path.starts_with("assets/");
+        if !in_prefix || crate::part::PartPath::new(path.clone()).is_err() {
+            return Err(WriteError::NotAPackageFile { path });
+        }
+        if self.files.iter().any(|held| held.path() == file.path()) {
+            return Err(WriteError::DuplicateFile { path });
+        }
+        self.files.push(file);
+        Ok(())
+    }
 }
 
 /// The one writer of a directory folder.
@@ -287,6 +444,114 @@ impl FolderWriter {
         write_json(&manifest_path, &manifest)?;
         write_index(&folder, manifest.package_version)?;
         Ok(paths)
+    }
+
+    /// Authors a whole new package and connects it in one act.
+    ///
+    /// The package folder is written with its files, records, overlays, registry, index and manifest
+    /// first, then validated by the same loader the reader uses, and only then connected by the
+    /// directory list. A refusal leaves the folder absent and the directory as it was; a successful
+    /// install moves the revision once because the directory list is the one visible change.
+    pub fn install_package(&mut self, draft: PackageDraft) -> Result<crate::source::Revision, WriteError> {
+        let folder = draft.folder().to_owned();
+        let landing = self.root.join(PACKAGES_DIR).join(&folder);
+        if landing.exists() {
+            return Err(WriteError::PackageExists { package: folder, path: landing });
+        }
+        // The number is what item ids are made of, so a second package may not reuse one.
+        let packages_dir = self.root.join(PACKAGES_DIR);
+        if let Ok(entries) = fs::read_dir(&packages_dir) {
+            for entry in entries.flatten() {
+                let path = entry.path().join(MANIFEST_FILE);
+                if !path.is_file() {
+                    continue;
+                }
+                let manifest: ManifestWire = read_json(&path)?;
+                if manifest.id == draft.id() {
+                    let existing = entry.file_name().to_string_lossy().into_owned();
+                    return Err(WriteError::PackageIdClaimed { id: draft.id(), existing });
+                }
+            }
+        }
+        let listing = self.listing()?;
+        if listing.packages.iter().any(|connected| connected == &folder) {
+            return Err(WriteError::PackageExists { package: folder, path: landing });
+        }
+
+        let rows = draft.registry().rows()?;
+        let kinds = crate::kind::KindRegistry::new(rows.kinds)?;
+        let properties = crate::property::PropertyRegistry::new(rows.properties)?;
+        let families = crate::family::FamilyRegistry::new(rows.families)?;
+        let systems = crate::external::ExternalSystemRegistry::new(rows.systems)?;
+        let sets = crate::set::SetRegistry::new(rows.sets)?;
+        let units = crate::unit::UnitRegistry::new(rows.units)?;
+        let folders = crate::folder::FolderRegistry::new(rows.folders)?;
+        let axes = crate::axes::AxisRegistry::new(rows.axes)?;
+        let registries = crate::catalogue::Registries {
+            kinds: kinds.clone(),
+            properties: properties.clone(),
+            families: families.clone(),
+            systems: systems.clone(),
+            sets: sets.clone(),
+            units: units.clone(),
+            folders: folders.clone(),
+            axes: axes.clone(),
+        };
+        let catalogue = Catalogue::new(draft.items().to_vec(), registries)?;
+        let _ = catalogue.with_overlays(draft.overlays().to_vec())?;
+        for overlay in draft.overlays() {
+            if !plain_name(overlay.name()) {
+                return Err(WriteError::BadName { name: overlay.name().to_owned() });
+            }
+        }
+        let written_files: BTreeSet<&str> = draft.files().iter().map(PackageFile::path).collect();
+        for item in draft.items() {
+            if let Some(part) = item.part()
+                && !written_files.contains(part.path().as_str())
+            {
+                return Err(WriteError::MissingPart { item: item.id(), path: part.path().as_str().to_owned() });
+            }
+        }
+        let wires: Vec<(NomenclatureItem, ItemWire)> = draft
+            .items()
+            .iter()
+            .map(|item| {
+                Ok((item.clone(), ItemWire::from_item(item, &kinds, &properties, &families, &folders, &units)?))
+            })
+            .collect::<Result<Vec<_>, CatalogError>>()?;
+        let manifest = ManifestWire::new(draft.id(), draft.title());
+
+        let write = |draft: &PackageDraft, landing: &Path| -> Result<(), WriteError> {
+            fs::create_dir_all(landing.join(ITEMS_DIR)).map_err(|error| refused(landing, &error))?;
+            for file in draft.files() {
+                write_atomically(&landing.join(file.path()), file.bytes())?;
+            }
+            for overlay in draft.overlays() {
+                let path = landing.join(OVERLAYS_DIR).join(format!("{}.json", overlay.name()));
+                write_json(&path, &OverlayWire::from_overlay(overlay))?;
+            }
+            let items_dir = landing.join(ITEMS_DIR);
+            for (item, wire) in &wires {
+                let path = items_dir.join(item_name(item, &wire.kind));
+                write_json(&path, wire)?;
+            }
+            write_json(&landing.join(REGISTRY_FILE), &draft.registry)?;
+            write_index(landing, manifest.package_version)?;
+            write_json(&landing.join(MANIFEST_FILE), &manifest)?;
+            let mut candidate = listing.packages.clone();
+            candidate.push(folder.clone());
+            crate::source::load(&self.root, &candidate)?;
+            let read_only: Vec<String> =
+                listing.read_only.iter().filter(|name| candidate.contains(name)).cloned().collect();
+            let next_listing = CatalogueWire { version: CATALOGUE_VERSION, packages: candidate, read_only };
+            write_json(&self.root.join(DIRECTORY_FILE), &next_listing)?;
+            Ok(())
+        };
+        if let Err(error) = write(&draft, &landing) {
+            let _ = fs::remove_dir_all(&landing);
+            return Err(error);
+        }
+        self.revision()
     }
 
     /// Writes one package's registry rows and moves the revision once.
@@ -1701,5 +1966,61 @@ mod tests {
         assert_eq!(second, "parts/drawer-1.z3l");
         assert_eq!(fs::read(package.join(&relative)).expect("the first copy stays"), bytes);
         assert_eq!(fs::read(package.join(&second)).expect("the second copy"), other);
+    }
+    #[test]
+    fn a_new_package_is_installed_whole_and_refuses_a_number_another_holds() {
+        let temp = TempDir::new("install-package");
+        let registry: RegistryWire = serde_json::from_value(serde_json::json!({
+            "version": REGISTRY_VERSION,
+            "kinds": [{
+                "code": 1, "slug": "sheet-material", "label": "Sheet material",
+                "accepts": [1], "required": [1]
+            }],
+            "properties": [
+                { "code": 1, "slug": "thickness", "label": "Thickness", "type": "length", "min_um": 1000, "max_um": 100000 }
+            ]
+        }))
+        .expect("a registry");
+        let item = NomenclatureItem::new(
+            ItemId::new(2, 1).expect("an id"),
+            KindCode::new(1).expect("a kind"),
+            "Hinge 35",
+            Slug::new("a-1").expect("a slug"),
+            BTreeMap::from([(
+                PropertyCode::new(1).expect("a property"),
+                PropertyValue::Length(units::Length::from_micrometres(18_000)),
+            )]),
+        )
+        .expect("an item");
+        let mut draft = PackageDraft::new("supplier", 2, "Supplier", registry.clone()).expect("a draft");
+        draft.push_item(item);
+        let mut writer = FolderWriter::open(temp.path()).expect("a writer");
+        writer.install_package(draft).expect("the package installs");
+        assert_eq!(FolderSource::at(temp.path()).packages().expect("the list"), ["supplier"]);
+        assert_eq!(
+            FolderSource::at(temp.path()).manifest("supplier").expect("its manifest").package_version,
+            1,
+            "the first write is one revision and one manifest version"
+        );
+        let snapshot = writer.snapshot().expect("the directory reads back");
+        assert!(snapshot.item(ItemId::new(2, 1).expect("an id")).is_some(), "the record landed");
+
+        let mut second = PackageDraft::new("other", 2, "Other", registry).expect("a draft");
+        second.push_item(
+            NomenclatureItem::new(
+                ItemId::new(2, 2).expect("an id"),
+                KindCode::new(1).expect("a kind"),
+                "Other hinge",
+                Slug::new("a-2").expect("a slug"),
+                BTreeMap::from([(
+                    PropertyCode::new(1).expect("a property"),
+                    PropertyValue::Length(units::Length::from_micrometres(18_000)),
+                )]),
+            )
+            .expect("an item"),
+        );
+        let refusal = writer.install_package(second).expect_err("number 2 is taken");
+        assert!(matches!(refusal, WriteError::PackageIdClaimed { id: 2, .. }), "{refusal}");
+        assert!(!temp.path().join(PACKAGES_DIR).join("other").exists(), "a refused install leaves no folder");
     }
 }

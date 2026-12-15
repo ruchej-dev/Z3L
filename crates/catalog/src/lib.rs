@@ -49,6 +49,7 @@ mod property;
 mod rule;
 mod select;
 mod set;
+mod set_import;
 mod slug;
 mod source;
 mod starter;
@@ -83,6 +84,10 @@ pub use rule::{
 };
 pub use select::{DEFAULT_SLUG, Selection, Slot, SlotId, Step};
 pub use set::{MAX_SET_ENTRIES, Set, SetCode, SetEntry, SetRegistry};
+pub use set_import::{
+    BaseError, BaseRow, HARDWARE_KIND_SLUG, HardwareSetSpec, PICTURE_SLUG, SetBatch, SetDocument, SetError, SetReport,
+    read_base,
+};
 pub use slug::{MAX_SLUG_CHARS, Slug};
 pub use source::{AssetState, CatalogueSource, FolderSource, LoadError, ResolvedAsset, Revision};
 pub use starter::{GROUP_SLUG, MATERIAL_SLUG, PRICE_SLUG, Starter, default_catalogue};
@@ -97,4 +102,4 @@ pub use wire::{
     MANIFEST_VERSION, ManifestWire, PropertyTypeWire, PropertyWire, REGISTRY_VERSION, RegistryWire, RequiresWire,
     SetEntryWire, SetWire, UnitWire,
 };
-pub use write::{FolderWriter, WriteError};
+pub use write::{FolderWriter, PackageDraft, PackageFile, WriteError};
