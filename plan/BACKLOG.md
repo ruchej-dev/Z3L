@@ -144,6 +144,31 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Done
 
+- `[x]` **U162** a light's symbol follows the hand
+  Why: A window's pane and outline did not move under a drag because the light's id never
+   travelled with the preview drawables, and a rectangle had no direction arrow, so its turn
+   could not be read while the hand was on the ring.
+  Shape: light_ids_under names the light nodes at or below a node, Target::drawables hands them
+   to the preview, and a rectangular light wears the same dashed direction arrow as a sun.
+  Done: Dragging or turning a window moves its pane and outline on the same frame; a rectangle
+   shows its emitting normal; the app tests pass.
+  `files: app/src/gizmo_math.rs,app/src/scene_gizmo.rs,crates/model/src/project/query.rs` — `29b879f`
+
+- `[x]` **U161** render belongs to the scene, its lights are calibrated and a window is one-sided
+  Why: The render was a window-global tab that rendered whichever scene was active, so a person
+   could not tell which tab it belonged to and a document switch showed the previous plate; the
+   lights were uncalibrated, a window was dark from behind, and a four-sample draft was
+   filtered whole into a soft picture.
+  Shape: Render is a mode of the scene's tab with its own place per document; the rail puts
+   Render first, presets choose numbers only, Cancel stands under the picture, exposure is a
+   multiplier, atmosphere presets and a denoise switch are added; one exposure calibrates watts
+   in both shaders, a rectangle is transparent from behind, drafts take 32 samples and previews
+   reach 2048 pixels; a studio still life recipe carries the test scene and its library.
+  Done: cargo xtask ci is green; a render of the still life is one lit picture with a key, a
+   fill and a rim; a window seen from behind passes the scene through in both doors; every
+   document keeps its own render place.
+  `files: app/src/header.rs,app/src/document.rs,crates/ui/src/render_page.rs,crates/final` — `afbcefa`
+
 - `[x]` **U147** a fastener line is one row and a parameter card, and the section adds with a plus
   Why: The owner, 2026-12-11: the fastener section offers a menu with one item, "add a fastener
    line", which reads badly and cannot grow; and the inline editor (record, span mode, end,
