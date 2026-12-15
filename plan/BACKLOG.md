@@ -210,22 +210,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    the card is chrome; the section no longer draws an add menu with one item; the shot is
    looked at in both themes; cargo xtask ci is green.
   `files: crates/ui/src,crates/ui/src/machining/fasten.rs,crates/ui/src/machining/mod.rs,crates/ui/src/panel_card.rs,app/src/main.rs,xtask/src/ui_rules.rs,crates/text/src/messages.rs`
-- `[ ]` **U160** a tool whose steps are its card says in the bar what the card asks for and what it refused
-  Why: U133 gave every tool of the viewport one sentence per step, read from its own draft. The
-   tools whose steps are their card are still silent: a boolean armed on a body says nothing in
-   the bar while it waits for its second operand, and a pick it refuses lands nowhere a glance
-   reads.
-  Shape: The shape U133 landed, over the tools whose steps are rows instead of clicks: the arm
-   answers its own sentence and the bar prints it beside the card, and the refusal of the last
-   pick is the arm's own Message. The boolean arm is the first — bodies and rings, the two
-   operand kinds the same gesture shares — and the joint's card the second, whose own rows
-   already name what they edit.
-  Done: A frame test arms the boolean on a body, picks a second operand and asserts the bar's
-   sentence in the language of the interface, then cancels it and asserts the idle sentence; a
-   refused pick prints its reason where the step was; and the hint of each such arm is a
-   Message, so a missing one fails the gate rather than printing an empty bar. cargo xtask ci
-   is green.
-  `files: crates/ui/src/editor/boolean.rs,app/src/status_bar.rs,crates/text/src/messages.rs`
 - `[ ]` **K31** a fixing arrives as the joint and the drilling it is, never as two 3.5 mm bodies
   Why: Measured on 81_1.k3, 2026-12-13: 1 303 units are fasteners (kind 69/70/71) and 70
    hinges, each a group holding a drilling segment and one or two instances whose bodies are
@@ -246,6 +230,23 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/import/src/k3/plan.rs,crates/import/src/plan.rs,app/src/document.rs,docs/domain/k3-file.md`
 
 ## Done
+
+- `[x]` **U160** a tool whose steps are its card says in the bar what the card asks for and what it refused
+  Why: U133 gave every tool of the viewport one sentence per step, read from its own draft. The
+   tools whose steps are their card are still silent: a boolean armed on a body says nothing in
+   the bar while it waits for its second operand, and a pick it refuses lands nowhere a glance
+   reads.
+  Shape: The shape U133 landed, over the tools whose steps are rows instead of clicks: the arm
+   answers its own sentence and the bar prints it beside the card, and the refusal of the last
+   pick is the arm's own Message. The boolean arm is the first — bodies and rings, the two
+   operand kinds the same gesture shares — and the joint's card the second, whose own rows
+   already name what they edit.
+  Done: A frame test arms the boolean on a body, picks a second operand and asserts the bar's
+   sentence in the language of the interface, then cancels it and asserts the idle sentence; a
+   refused pick prints its reason where the step was; and the hint of each such arm is a
+   Message, so a missing one fails the gate rather than printing an empty bar. cargo xtask ci
+   is green.
+  `files: crates/ui/src/editor/boolean.rs,app/src/status_bar.rs,crates/text/src/messages.rs` — `39ac173`
 
 - `[x]` **U142** the interface calls the pivot what the shop calls it
   Why: The owner, 2026-12-11: the word пивот is not understood by a Russian-speaking maker and
