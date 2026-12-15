@@ -682,6 +682,7 @@ mod tests {
             serde_json::json!({
                 "id": 2,
                 "name": "Panel",
+                "kind": "shelf",
                 "nominal_size": {"length": 700000, "width": 500000},
                 "placement": {"translation": [0.0, 0.0, 0.0], "rotation": [0.0, 0.0, 0.0, 1.0]},
                 "last_known_thickness": 18000,

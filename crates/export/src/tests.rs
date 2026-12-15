@@ -513,6 +513,33 @@ fn a_price_older_than_the_workshop_limit_is_flagged_by_the_export_time() {
 }
 
 #[test]
+fn a_post_with_its_type_and_one_turned_in_its_placement_make_the_same_package() {
+    // U139: the same board's order-package rows are unchanged from the version that carried the turn
+    // in the placement; the node row keeps the frame the board really stands in.
+    let catalog = testkit::sample_catalog();
+    let mm = testkit::millimetres;
+    let size = PanelNominalSize::new(mm(600), mm(400)).expect("a size");
+    let at = geom::DVec3::new(100.0, 200.0, 300.0);
+    let build = |kind: model::PanelType, placement: Placement| {
+        let (mut project, product) = testkit::sample_product_project();
+        project
+            .add_panel_of_kind(product, "Post", size, Some(sample_material_id()), mm(18), placement, kind)
+            .expect("a post");
+        OrderPackage::build(&project, &catalog, golden_options(&project)).expect("the package builds")
+    };
+    let stored = Placement::new(at, geom::DQuat::IDENTITY).expect("a placement");
+    let typed = build(model::PanelType::Post, stored);
+    let turned =
+        build(model::PanelType::Shelf, Placement::new(at, model::PanelType::Post.rotation()).expect("a frame"));
+
+    let first = scratch("post-typed");
+    let second = scratch("post-turned");
+    typed.write_dir(&first).expect("the typed package is written");
+    turned.write_dir(&second).expect("the turned package is written");
+    assert_dirs_equal(&first, &second);
+}
+
+#[test]
 fn the_package_matches_the_golden() {
     let package = built();
     let update = std::env::var_os("Z3L_UPDATE_GOLDEN").is_some();

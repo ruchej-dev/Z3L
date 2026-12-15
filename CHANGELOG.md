@@ -101,6 +101,13 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Changed
 
+- A saved scene's schema moves to 49, so a `.z3l` file written by an earlier build stops opening:
+  a panel now stores its type and an identity placement instead of carrying the quarter turn in the
+  quaternion (U139, ADR 0296).
+
+- A fresh shelf, post or wall is born with placement 0/0/0 and the inspector reads zero; the panel's
+  type stands it in the product, and a typed turn writes the placement directly (U139, ADR 0296).
+
 - A saved scene's schema moves to 48, so a `.z3l` file written by an earlier build stops opening: a
   node's render material is now written as its base and optional finish (O18, ADR 0096).
 

@@ -511,9 +511,12 @@ impl Walk<'_> {
                     self.resolve.states.insert(instance.id(), state);
                 }
                 Node::Panel(panel) => {
-                    // A panel's own placement is relative to the container `world` already names, so
-                    // the row's lines are placed in the frame the panel really stands in.
-                    if let Ok(placed) = Placement::compose(world, panel.placement()) {
+                    // A panel's own placement is relative to the container `world` already names,
+                    // and its type's stance stands its local frame in that parent (U139), so the
+                    // row's lines are placed in the frame the panel really stands in.
+                    if let Ok(frame) = panel.frame_placement()
+                        && let Ok(placed) = Placement::compose(world, frame)
+                    {
                         self.worlds.insert(panel.id(), placed);
                         self.fasten(panel, placed);
                     }

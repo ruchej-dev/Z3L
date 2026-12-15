@@ -21,7 +21,7 @@ use engine::scene_cmds::{CAMERA_CREATE_ID, LIGHT_CREATE_ID};
 use engine::{AssemblyCreate, CameraCreate, EditScope, LightCreate, ObjectPrimitiveCreate, PanelCreate, Session};
 use model::{
     CameraProjection, ClassCode, EdgeBevel, Envelope, Id, ItemId, LightKind, LightSize, PanelNominalSize, PanelOutline,
-    Placement, PrimitiveShape, Project,
+    PanelType, Placement, PrimitiveShape, Project,
 };
 use text::{Lang, Message};
 use units::Length;
@@ -39,6 +39,8 @@ use crate::target::creation_target;
 /// disagree about a bevel or a lap (ADR 0107, ADR 0240).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PanelShape {
+    /// The standard type the part is born as; a shelf when the caller names none (U139).
+    pub kind: PanelType,
     /// The outline the part is born with; `None` keeps the plain rectangle.
     pub outline: Option<PanelOutline>,
     /// The end bevels a shaped fill measured, one per outline edge.
@@ -156,6 +158,7 @@ impl Editor {
             name,
             nominal_size,
             material,
+            kind: shape.kind,
             placement,
             class,
             outline: shape.outline,

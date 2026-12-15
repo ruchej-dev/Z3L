@@ -14,14 +14,15 @@ use geom::DQuat;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::{ClassCode, Fill};
+use crate::{ClassCode, Fill, Placement, PlacementError};
 
 /// A standard panel: the upright, the horizontal and the board that stands in the frontal plane.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum PanelType {
     /// A horizontal board: its length runs along the product's `X`, its width along `Y`, and its
     /// thickness up `Z`.
+    #[default]
     Shelf,
     /// An upright board: its length runs up, its width along the product's depth, and its thickness
     /// across the product's `X`.
@@ -71,12 +72,63 @@ impl PanelType {
         ClassCode::from_code(self.code())
     }
 
+    /// The type a class code names, or `None` for a class that is no standard panel type.
+    ///
+    /// This is the fallback a caller reads when the document's own type is not available (U140):
+    /// `10.11` is a shelf, `10.10` a post and `10.12` a wall, and every other class — a door
+    /// included — names none.
+    pub fn from_class(class: ClassCode) -> Option<Self> {
+        Self::ALL.into_iter().find(|kind| kind.code() == class.value())
+    }
+
+    /// The type whose stance a fill's axis pair names.
+    pub const fn from_fill(fill: Fill) -> Self {
+        match fill {
+            Fill::WidthAndDepth => Self::Shelf,
+            Fill::HeightAndDepth => Self::Post,
+            Fill::WidthAndHeight => Self::Wall,
+        }
+    }
+
     /// The rotation that stands the panel's local frame in the product.
     ///
     /// The length axis never points down: a board is born standing on its base face, which is what
     /// keeps its zero corner at the bottom of the part instead of hanging the part under it (X117).
     pub fn rotation(self) -> DQuat {
         crate::project::fill::stance_rotation(self.fill())
+    }
+
+    /// The panel-local frame's stance in the product: a rotation without a translation.
+    pub fn stance(self) -> Placement {
+        Placement::new(geom::DVec3::ZERO, self.rotation()).unwrap_or(Placement::IDENTITY)
+    }
+
+    /// The frame a stored node placement really stands the panel's local geometry in.
+    ///
+    /// `stored` is what the node carries in the document (translation in the parent frame and the
+    /// part's own rotation); composing the type's stance after it turns the panel's local frame —
+    /// length `X`, width `Y`, thickness `Z` — into the parent frame (U139).
+    pub fn frame_placement(self, stored: Placement) -> Result<Placement, PlacementError> {
+        Placement::compose(stored, self.stance())
+    }
+
+    /// The node placement that makes `frame` when the type's stance is composed after it.
+    ///
+    /// This is the write side of [`Self::frame_placement`]: a creation path that measured the
+    /// panel-local frame in the parent passes the effective frame here and stores the answer, so the
+    /// stance never enters the document's placement (U139).
+    pub fn stored_placement(self, frame: Placement) -> Result<Placement, PlacementError> {
+        let inverse = Placement::new(geom::DVec3::ZERO, self.rotation().conjugate())?;
+        let composed = Placement::compose(frame, inverse)?;
+        // A rotation and its negation are the same turn; keep the representative with a positive
+        // scalar part so a part born in its own stance stores the identity quaternion exactly.
+        let rotation = composed.rotation();
+        let rotation = if rotation.w < 0.0 { -rotation } else { rotation };
+        // A frame that is the type's stance to the last floating-point bit leaves the identity
+        // exactly, so a fresh part compares equal to the identity placement as well as to it in
+        // Euler angles.
+        let rotation = if rotation.w > 1.0 - 1.0e-12 { geom::DQuat::IDENTITY } else { rotation };
+        Placement::new(composed.translation(), rotation)
     }
 }
 
@@ -113,5 +165,110 @@ mod tests {
     fn a_type_serializes_as_its_word() {
         assert_eq!(serde_json::to_value(PanelType::Post).expect("a word"), serde_json::json!("post"));
         assert_eq!(serde_json::from_value::<PanelType>(serde_json::json!("wall")).expect("a type"), PanelType::Wall);
+    }
+
+    #[test]
+    fn a_frame_stores_the_placement_without_its_stance_and_stands_it_back() {
+        // U139: a creation that measured the panel-local frame in the parent stores the node
+        // placement without the type's stance, and the type puts it back; a frame built in the
+        // type's own stance therefore stores the identity rotation.
+        for kind in PanelType::ALL {
+            let frame = kind.stance();
+            let stored = kind.stored_placement(frame).expect("the stance comes off");
+            assert_eq!(stored.rotation(), geom::DQuat::IDENTITY, "{}: a fresh part reads 0/0/0", kind.word());
+            assert_eq!(stored.translation(), geom::DVec3::ZERO, "{}: the stance has no translation", kind.word());
+            let back = kind.frame_placement(stored).expect("the stance goes back");
+            assert!(back.same_transform(frame), "{}: the frame is the one measured", kind.word());
+        }
+    }
+
+    #[test]
+    fn a_type_names_the_fill_and_the_class_it_belongs_to() {
+        assert_eq!(PanelType::from_fill(Fill::WidthAndDepth), PanelType::Shelf);
+        assert_eq!(PanelType::from_fill(Fill::HeightAndDepth), PanelType::Post);
+        assert_eq!(PanelType::from_fill(Fill::WidthAndHeight), PanelType::Wall);
+        for kind in PanelType::ALL {
+            let class = kind.class().expect("the registry carries the type");
+            assert_eq!(PanelType::from_class(class), Some(kind), "{}", kind.word());
+        }
+        let door = ClassCode::from_code(102_000).expect("a door class");
+        assert_eq!(PanelType::from_class(door), None, "a door is no standard type");
+    }
+
+    #[test]
+    fn a_board_built_with_its_type_and_a_board_turned_in_its_placement_share_the_same_world() {
+        // The same board's world vertices, bounds and machining are unchanged from the version that
+        // carried the turn in the placement (U139).
+        use crate::*;
+        use geom::{DQuat, DVec3};
+        let at = DVec3::new(100.0, 200.0, 300.0);
+        let size = PanelNominalSize::new(
+            units::Length::from_millimetres(600).expect("a length"),
+            units::Length::from_millimetres(400).expect("a width"),
+        )
+        .expect("a size");
+        let thickness = units::Length::from_millimetres(18).expect("a thickness");
+        let root = |id| Container::new(Id::new(id).expect("an id"), "Root", Placement::IDENTITY, Vec::new());
+        for kind in PanelType::ALL {
+            let mut new_project = Project::new(root(1)).expect("a project");
+            let root_id = new_project.root().id();
+            let stored = Placement::new(at, DQuat::IDENTITY).expect("a placement");
+            let new_id = new_project
+                .add_panel_of_kind(root_id, "New", size, None, thickness, stored, kind)
+                .expect("the typed panel lands");
+            new_project
+                .add_cutout(
+                    new_id,
+                    CutoutShape::Rectangle(
+                        PanelRect::new(
+                            units::Length::from_millimetres(40).expect("x"),
+                            units::Length::from_millimetres(50).expect("y"),
+                            units::Length::from_millimetres(120).expect("width"),
+                            units::Length::from_millimetres(80).expect("height"),
+                        )
+                        .expect("a cutout"),
+                    ),
+                    CutoutDepth::Through,
+                    FaceSide::A,
+                )
+                .expect("the cutout lands");
+
+            let mut old_project = Project::new(root(1)).expect("a project");
+            let old_root = old_project.root().id();
+            let turned = Placement::new(at, kind.rotation()).expect("the old placement");
+            let old_id =
+                old_project.add_panel(old_root, "Old", size, None, thickness, turned).expect("the old panel lands");
+            old_project
+                .add_cutout(
+                    old_id,
+                    CutoutShape::Rectangle(
+                        PanelRect::new(
+                            units::Length::from_millimetres(40).expect("x"),
+                            units::Length::from_millimetres(50).expect("y"),
+                            units::Length::from_millimetres(120).expect("width"),
+                            units::Length::from_millimetres(80).expect("height"),
+                        )
+                        .expect("a cutout"),
+                    ),
+                    CutoutDepth::Through,
+                    FaceSide::A,
+                )
+                .expect("the cutout lands");
+
+            let new_world = new_project.world_placement(new_id).expect("a world frame");
+            let old_world = old_project.world_placement(old_id).expect("a world frame");
+            assert!(new_world.same_transform(old_world), "{}: the same world frame", kind.word());
+            assert_eq!(
+                new_project.world_box(new_id),
+                old_project.world_box(old_id),
+                "{}: the same world box",
+                kind.word()
+            );
+            let new_panel = new_project.panel(new_id).expect("a panel");
+            let old_panel = old_project.panel(old_id).expect("a panel");
+            assert_eq!(new_panel.machining(), old_panel.machining(), "{}: machining stays panel-local", kind.word());
+            assert_eq!(new_panel.placement().rotation(), DQuat::IDENTITY, "{}: the node reads 0/0/0", kind.word());
+            assert_eq!(new_panel.kind(), kind, "{}: the type is stored", kind.word());
+        }
     }
 }

@@ -13,7 +13,7 @@
 
 use engine::Session;
 use geom::DVec3;
-use model::{ClassCode, Id, Panel, PanelOutline, role_of_plane};
+use model::{ClassCode, Id, Panel, PanelOutline, PanelType, role_of_plane};
 use text::{Lang, Message};
 use units::Length;
 
@@ -88,16 +88,20 @@ impl Editor {
                 (plane.placement().map_err(|error| error.to_string())?, size, Some(PanelOutline::Contour { contour }))
             }
         };
-        let placement = session.project().placement_in_parent(parent, frame).map_err(|error| error.to_string())?;
+        let effective = session.project().placement_in_parent(parent, frame).map_err(|error| error.to_string())?;
         // The role is measured in the parent's frame, because that is the frame the class rules
-        // speak about; a maker's choice wins over the plane's own answer.
-        let class = draft.class().or_else(|| role_of_plane(placement.transform_vector(DVec3::Z)));
+        // speak about; a maker's choice wins over the plane's own answer. The plane's own role also
+        // picks the standard type whose stance is composed after the stored placement (U139).
+        let plane_role = role_of_plane(effective.transform_vector(DVec3::Z));
+        let class = draft.class().or(plane_role);
+        let kind = plane_role.and_then(PanelType::from_class).unwrap_or(PanelType::Shelf);
+        let placement = kind.stored_placement(effective).map_err(|error| error.to_string())?;
         let id = self.create_panel_sized(
             session,
             parent,
             Message::ToolPanel.text(lang).to_owned(),
             size,
-            PanelShape { outline, ..Default::default() },
+            PanelShape { kind, outline, ..Default::default() },
             placement,
             class,
         )?;

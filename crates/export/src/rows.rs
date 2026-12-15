@@ -159,7 +159,11 @@ fn walk(
         let id = child.id();
         let path = if prefix.is_empty() { child.name().to_owned() } else { format!("{prefix}/{}", child.name()) };
         let class = project.class(id).unwrap_or(ClassCode::UNCLASSIFIED);
-        context.nodes.insert(id.get(), node_row(id, parent.get(), child.name(), child.placement(), class, &path));
+        let frame = match child {
+            Node::Panel(panel) => panel.frame_placement()?,
+            _ => child.placement(),
+        };
+        context.nodes.insert(id.get(), node_row(id, parent.get(), child.name(), frame, class, &path));
         note_class(context, class);
         note_properties(context, project.properties(id), id);
         if let Some(instance) = project.instance(id)

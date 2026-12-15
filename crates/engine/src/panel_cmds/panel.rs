@@ -62,7 +62,11 @@ pub struct PanelCreate {
     pub nominal_size: PanelNominalSize,
     /// Panel-body material from the session catalogue.
     pub material: ItemId,
-    /// Placement relative to the parent container.
+    /// The standard type of the board; a shelf when absent, which is the flat stance (U139).
+    #[serde(default)]
+    pub kind: PanelType,
+    /// Placement of the node relative to the parent container; the type's stance is composed after
+    /// it when the panel's local frame becomes the product frame (U139).
     pub placement: Placement,
     /// The furniture class the new part plays, when the tool that created it has one.
     ///
@@ -548,13 +552,14 @@ impl PanelCreateStandard {
         })?;
         let nominal_size = PanelNominalSize::new(self.length, self.width)
             .map_err(|error| CommandError::InvalidParams { command: CREATE_STANDARD_ID, message: error.to_string() })?;
-        let placement = Placement::new(DVec3::from_array(self.at), self.kind.rotation())
+        let placement = Placement::new(DVec3::from_array(self.at), geom::DQuat::IDENTITY)
             .map_err(|error| CommandError::InvalidParams { command: CREATE_STANDARD_ID, message: error.to_string() })?;
         Ok(PanelCreate {
             parent: self.parent,
             name: self.name,
             nominal_size,
             material: self.material,
+            kind: self.kind,
             placement,
             class: Some(class),
             outline: None,
@@ -620,7 +625,7 @@ pub(super) fn create_panel(
                     message: "the outline and the nominal size do not describe the same panel".to_owned(),
                 });
             }
-            project.add_panel_contour_with_bevels(
+            project.add_panel_contour_with_bevels_of_kind(
                 params.parent,
                 params.name,
                 &anchored,
@@ -628,9 +633,10 @@ pub(super) fn create_panel(
                 Some(params.material),
                 thickness,
                 params.placement,
+                params.kind,
             )?
         }
-        Some(outline) => project.add_panel_with_outline(
+        Some(outline) => project.add_panel_with_outline_of_kind(
             params.parent,
             params.name,
             params.nominal_size,
@@ -639,21 +645,23 @@ pub(super) fn create_panel(
             Some(params.material),
             thickness,
             params.placement,
+            params.kind,
         )?,
         None => {
             if params.bevels.is_empty() {
-                project.add_panel(
+                project.add_panel_of_kind(
                     params.parent,
                     params.name,
                     params.nominal_size,
                     Some(params.material),
                     thickness,
                     params.placement,
+                    params.kind,
                 )?
             } else {
                 // A bevel list with no outline still names rectangle edges, so the plain rectangle is
                 // created through the same path rather than dropping the records.
-                project.add_panel_with_outline(
+                project.add_panel_with_outline_of_kind(
                     params.parent,
                     params.name,
                     params.nominal_size,
@@ -662,6 +670,7 @@ pub(super) fn create_panel(
                     Some(params.material),
                     thickness,
                     params.placement,
+                    params.kind,
                 )?
             }
         }
@@ -728,11 +737,12 @@ fn build_set_enabled(session: &Session, params: &Value) -> bool {
 fn build_set_run(project: &mut Project, deps: &Deps<'_>, params: &Value) -> Result<CommandOutcome, CommandError> {
     let params = PanelBuildSet::parse(params)?;
     let before = project.revision();
-    let (placement, nominal_size, outline, bevels, trims) = build_plan(project, params, deps.contact)?;
+    let plan = build_plan(project, params, deps.contact)?;
     // The part keeps its id, its name, its material and its class: the plan moves it into the section
     // it fills and cuts it the way the other build reads that section (U123).
-    project.set_node_placement(params.panel, placement)?;
-    project.set_panel_shape(params.panel, nominal_size, outline, &bevels, trims)?;
+    project.set_panel_kind(params.panel, plan.kind)?;
+    project.set_node_placement(params.panel, plan.placement)?;
+    project.set_panel_shape(params.panel, plan.nominal_size, plan.outline, &plan.bevels, plan.trims)?;
     project.settle_revision(before);
     Ok(CommandOutcome::changed())
 }
@@ -742,11 +752,17 @@ fn build_set_run(project: &mut Project, deps: &Deps<'_>, params: &Value) -> Resu
 /// The void is measured on a copy of the document with the part taken out of it: a board fills the
 /// space it stands in, so measuring through it would stop at the board itself. The copy is thrown
 /// away — a command runs on the document the caller owns, and this one reads before it writes.
-fn build_plan(
-    project: &Project,
-    params: PanelBuildSet,
-    contact: &dyn Contact,
-) -> Result<(Placement, PanelNominalSize, PanelOutline, Vec<EdgeBevel>, PanelTrims), CommandError> {
+/// The part a build change writes: the type, the stored placement and the shape in one value.
+struct PanelBuild {
+    kind: PanelType,
+    placement: Placement,
+    nominal_size: PanelNominalSize,
+    outline: PanelOutline,
+    bevels: Vec<EdgeBevel>,
+    trims: PanelTrims,
+}
+
+fn build_plan(project: &Project, params: PanelBuildSet, contact: &dyn Contact) -> Result<PanelBuild, CommandError> {
     let refused = |message: &str| CommandError::InvalidParams { command: BUILD_SET_ID, message: message.to_owned() };
     let panel = project.panel(params.panel).ok_or_else(|| refused("the node is not a panel"))?;
     let class = project
@@ -806,7 +822,14 @@ fn build_plan(
     // A board that fills the opening keeps the ends it was trimmed with; a front takes the laps the
     // plan measured again.
     let trims = if mount.is_overlay() { plan.trims } else { trims };
-    Ok((plan.placement, plan.nominal_size, plan.outline, plan.bevels, trims))
+    Ok(PanelBuild {
+        kind: plan.kind,
+        placement: plan.placement,
+        nominal_size: plan.nominal_size,
+        outline: plan.outline,
+        bevels: plan.bevels,
+        trims,
+    })
 }
 
 /// Stable id of the panel rename command.
@@ -1171,6 +1194,20 @@ mod tests {
                 .expect("the typed create runs")
                 .created_id()
                 .expect("a panel id");
+            let panel = session.project().panel(created).expect("a panel");
+            assert_eq!(panel.kind(), kind, "{} stores its type as document data", kind.word());
+            let stored = panel.placement();
+            assert_eq!(stored.rotation(), geom::DQuat::IDENTITY, "{} is born at 0/0/0", kind.word());
+            let angles = stored.rotation_euler();
+            assert_eq!(angles.x, Degrees::ZERO, "{}: X is zero", kind.word());
+            assert_eq!(angles.y, Degrees::ZERO, "{}: Y is zero", kind.word());
+            assert_eq!(angles.z, Degrees::ZERO, "{}: Z is zero", kind.word());
+            assert_eq!(
+                stored.translation(),
+                DVec3::new(100.0, 200.0, 300.0),
+                "{}: the node sits at its corner",
+                kind.word()
+            );
             let placement = session.project().world_placement(created).expect("a placement");
             assert!(
                 (placement.translation() - DVec3::new(100.0, 200.0, 300.0)).length() < 1.0e-9,
@@ -1184,6 +1221,36 @@ mod tests {
             assert_eq!(born, kind.class(), "{} is born classified as its type", kind.word());
             let boxed = session.project().world_box(created).expect("a box");
             assert!((boxed.0.z - 300.0).abs() < 1.0e-9, "{} stands on its base corner: {boxed:?}", kind.word());
+        }
+    }
+
+    #[test]
+    fn a_typed_panel_at_the_origin_has_an_identity_placement() {
+        // U139: every type created through the typed command stores the identity placement, so the
+        // inspector reads 0/0/0 and the type's stance is what stands the board in the product.
+        for kind in PanelType::ALL {
+            let (project, product) = testkit::sample_product_project();
+            let mut session = Session::with_directory(project, sample_catalog());
+            assert!(session.open_product(product), "the sample product opens");
+            let request = PanelCreateStandard {
+                parent: product,
+                name: format!("{} panel", kind.word()),
+                material: ItemId::new(1, 1).expect("the sample board"),
+                kind,
+                at: [0.0, 0.0, 0.0],
+                length: Length::from_millimetres(600).expect("a length"),
+                width: Length::from_millimetres(400).expect("a width"),
+            };
+            let created = session
+                .dispatch(CREATE_STANDARD_ID, &params(&request))
+                .expect("the typed create runs")
+                .created_id()
+                .expect("a panel id");
+            let panel = session.project().panel(created).expect("a panel");
+            assert_eq!(panel.placement(), Placement::IDENTITY, "{}: identity placement", kind.word());
+            assert_eq!(panel.kind(), kind, "{}: kind stored", kind.word());
+            let angles = panel.placement().rotation_euler();
+            assert_eq!((angles.x, angles.y, angles.z), (Degrees::ZERO, Degrees::ZERO, Degrees::ZERO));
         }
     }
 

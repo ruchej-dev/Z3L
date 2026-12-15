@@ -173,7 +173,11 @@ pub struct FillPlan {
     pub outline: PanelOutline,
     /// The panel's nominal length and width.
     pub nominal_size: PanelNominalSize,
-    /// The panel's placement in the parent frame.
+    /// The type of the board the fill measured: shelf, post or wall (U139).
+    pub kind: PanelType,
+    /// The node placement the document stores: the panel's corner in the parent frame and any turn
+    /// the fill added, without the type's stance. Compose [`Self::frame_placement`] for the frame
+    /// the panel-local geometry stands in (U139).
     pub placement: Placement,
     /// The void the part was measured against.
     pub niche: Niche,
@@ -352,10 +356,15 @@ impl Project {
         if !free_low.is_finite() || !free_high.is_finite() {
             return Err(FillRefusal::NoFrame);
         }
+        // The plan measured the panel-local frame in the parent; the document stores the node
+        // placement without the type's stance (U139).
+        let kind = PanelType::from_fill(fill);
+        let placement = kind.stored_placement(placement).map_err(|_| FillRefusal::NoFrame)?;
         Ok(FillPlan {
             product,
             outline: part.outline,
             nominal_size: part.nominal_size,
+            kind,
             placement,
             niche: niche.clone(),
             corners: part.corners,
@@ -571,6 +580,11 @@ pub fn fill_row(niche: &Niche, thickness: f64, axis: usize, ask: FillRowAsk) -> 
 }
 
 impl FillPlan {
+    /// The frame the panel-local geometry stands in, relative to the parent container.
+    pub fn frame_placement(&self) -> Result<Placement, PlacementError> {
+        self.kind.frame_placement(self.placement)
+    }
+
     /// The row this board repeats into, along `axis`.
     ///
     /// The arithmetic of the gesture the owner asked for (U125): the first board is where the click
@@ -2206,14 +2220,15 @@ mod tests {
         assert!((width - 628.0).abs() < 1.0e-9, "and 628 wide, got {width}");
         assert!(!plan.outline.has_contour_features() && plan.outline.contour().is_none(), "a front is a rectangle");
         // The frame's corner is the opening's own corner, and the board runs a lap past it.
-        let placed = plan.placement.translation();
+        let frame = plan.frame_placement().expect("the plan's frame");
+        let placed = frame.translation();
         assert!((placed.z - 18.0).abs() < 1.0e-9 && (placed.x - 18.0).abs() < 1.0e-9, "the opening's corner");
         // The body runs one thickness in front of the start plane, so its inner face is that plane.
         let gap = 18.0;
         for corner in &plan.corners {
-            let inner = plan.placement.transform_point(DVec3::new(corner.x, corner.y, gap));
+            let inner = frame.transform_point(DVec3::new(corner.x, corner.y, gap));
             assert!(inner.y.abs() < 1.0e-9, "the inner face lies on the opening's plane: {inner:?}");
-            let outer = plan.placement.transform_point(DVec3::new(corner.x, corner.y, 0.0));
+            let outer = frame.transform_point(DVec3::new(corner.x, corner.y, 0.0));
             assert!(outer.y < -gap + 1.0e-9, "the body stands proud of the face: {outer:?}");
         }
         let axis = free_axis(Fill::WidthAndHeight);
@@ -2339,10 +2354,11 @@ mod tests {
     fn inside(plan: &FillPlan, thickness: Length) -> bool {
         const TOLERANCE: f64 = 2.0e-3;
         let gap = thickness.millimetres_f64();
+        let frame = plan.frame_placement().expect("the plan's frame");
         let mut points = Vec::new();
         for (corners, z) in [(&plan.corners, 0.0), (&plan.far_corners, gap)] {
             for corner in corners {
-                points.push(plan.placement.transform_point(DVec3::new(corner.x, corner.y, z)));
+                points.push(frame.transform_point(DVec3::new(corner.x, corner.y, z)));
             }
         }
         points.iter().all(|point| {
@@ -2370,10 +2386,11 @@ mod tests {
         let inward = DVec2::new(-direction.y, direction.x) / length;
         let setback = bevel.setback(thickness).expect("a setback").millimetres_f64();
         let gap = thickness.millimetres_f64();
+        let frame = plan.frame_placement().expect("the plan's frame");
         let mut worst: f64 = 0.0;
         for corner in [start, end] {
             let moved = corner + inward * setback;
-            let point = plan.placement.transform_point(DVec3::new(moved.x, moved.y, gap));
+            let point = frame.transform_point(DVec3::new(moved.x, moved.y, gap));
             worst = worst.max((normal.dot(point) - offset).abs());
         }
         worst
@@ -2648,9 +2665,10 @@ mod tests {
                     .sample(0.25)
                     .expect("the ring samples");
                 let gap = thickness.millimetres_f64();
+                let frame = plan.frame_placement().expect("the plan's frame");
                 for point in &ring {
                     for face in [0.0, gap] {
-                        let local = plan.placement.transform_point(DVec3::new(point.x, point.y, face));
+                        let local = frame.transform_point(DVec3::new(point.x, point.y, face));
                         assert!(
                             envelope.holds(DVec2::new(local.x, local.y)),
                             "{fill:?} in {mode:?} put a point of the part outside the frame: {point:?} at {face}"
@@ -2777,9 +2795,10 @@ mod tests {
                 .sample(0.25)
                 .expect("the ring samples");
             let gap = thickness.millimetres_f64();
+            let frame = plan.frame_placement().expect("the plan's frame");
             for point in &stored {
                 for face in [0.0, gap] {
-                    let local = plan.placement.transform_point(DVec3::new(point.x, point.y, face));
+                    let local = frame.transform_point(DVec3::new(point.x, point.y, face));
                     assert!(
                         envelope.holds(DVec2::new(local.x, local.y)),
                         "{mode:?} put a point of the part outside the notched frame: {point:?}"
@@ -2812,10 +2831,11 @@ mod tests {
         for fill in [Fill::WidthAndDepth, Fill::HeightAndDepth, Fill::WidthAndHeight] {
             let plan = plan(&project, product, fill, FillMode::Fit, thickness).expect("a fit plan");
             let gap = thickness.millimetres_f64();
+            let frame = plan.frame_placement().expect("the plan's frame");
             let mut points = Vec::new();
             for corner in &plan.corners {
-                let base = plan.placement.transform_point(DVec3::new(corner.x, corner.y, 0.0));
-                let far = plan.placement.transform_point(DVec3::new(corner.x, corner.y, gap));
+                let base = frame.transform_point(DVec3::new(corner.x, corner.y, 0.0));
+                let far = frame.transform_point(DVec3::new(corner.x, corner.y, gap));
                 points.extend([base, far]);
             }
             for point in points {
@@ -2848,16 +2868,17 @@ mod tests {
         let close = |first: DVec3, second: DVec3| (first - second).length() <= 1.0e-9;
         for mode in [FillMode::Fit, FillMode::Shape] {
             let wall = plan(&project, product, Fill::WidthAndHeight, mode, thickness).expect("a wall fills the void");
+            let frame = wall.frame_placement().expect("the wall's frame");
             assert_eq!(wall.nominal_size.length(), millimetres(720), "{mode:?}: length is the niche's height");
             assert_eq!(wall.nominal_size.width(), millimetres(600), "{mode:?}: width is the niche's width");
             assert_eq!(
-                wall.placement.translation(),
+                frame.translation(),
                 DVec3::new(0.0, 280.0, 0.0),
                 "{mode:?}: the node is the base corner at the pointer's depth"
             );
-            assert!(close(wall.placement.transform_vector(DVec3::X), DVec3::Z), "{mode:?}: the length runs up");
-            assert!(close(wall.placement.transform_vector(DVec3::Y), DVec3::X), "{mode:?}: the width runs across");
-            assert!(close(wall.placement.transform_vector(DVec3::Z), DVec3::Y), "{mode:?}: the material faces front");
+            assert!(close(frame.transform_vector(DVec3::X), DVec3::Z), "{mode:?}: the length runs up");
+            assert!(close(frame.transform_vector(DVec3::Y), DVec3::X), "{mode:?}: the width runs across");
+            assert!(close(frame.transform_vector(DVec3::Z), DVec3::Y), "{mode:?}: the material faces front");
             assert_eq!((wall.free_low, wall.free_high), (280.0, 298.0), "{mode:?}: one thickness of depth");
             assert!(matches!(wall.outline, PanelOutline::Rect { .. }), "{mode:?}: a box keeps the rectangle panel");
             assert!(wall.bevels.is_empty(), "{mode:?}: plumb walls ask for no end face");

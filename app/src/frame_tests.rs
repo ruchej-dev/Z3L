@@ -3113,6 +3113,52 @@ fn a_click_inside_an_open_product_selects_the_part_under_the_pointer() {
 }
 
 #[test]
+fn a_post_created_by_its_type_is_picked_where_its_board_stands() {
+    // U139: the typed post stores an identity placement and its stance stands the board, so the
+    // world box, the drawable and the pick agree and a click on the board selects it.
+    let mm = testkit::millimetres;
+    let root = model::Container::new(Id::new(1).expect("an id"), "Root", model::Placement::IDENTITY, Vec::new());
+    let mut project = model::Project::new(root).expect("an empty project");
+    let envelope = Envelope::new(mm(800), mm(600), mm(800)).expect("a box");
+    let product = project
+        .add_product(project.root().id(), "Cabinet", ClassCode::GENERAL_PRODUCT, envelope, model::Placement::IDENTITY)
+        .expect("a product");
+    let size = model::PanelNominalSize::new(mm(600), mm(400)).expect("a panel size");
+    let placement =
+        model::Placement::new(geom::DVec3::new(100.0, 100.0, 100.0), geom::DQuat::IDENTITY).expect("a placement");
+    let post = project
+        .add_panel_of_kind(product, "Post", size, None, mm(18), placement, model::PanelType::Post)
+        .expect("a post inside the product");
+    let mut session = engine::Session::with_directory(project, testkit::sample_catalog());
+    assert!(session.open_product(product), "the fixture product opens");
+    let mut harness = Harness::with_session("frame-post-pick", session);
+    harness.settle();
+    harness.app.tabs.active_mut().frame_all();
+    harness.settle();
+
+    let at = {
+        let document = harness.app.tabs.active_mut();
+        let world = document.session.project().world_placement(post).expect("a post has a frame");
+        let (low, high) = document.session.project().world_box(post).expect("a post has a box");
+        let centre = (low + high) * 0.5;
+        assert!(
+            world.transform_point(geom::DVec3::new(0.0, 0.0, 0.0)).distance(centre) > 0.0,
+            "the frame is not a point"
+        );
+        let rect = document.scene_rect().expect("a settled frame gives the scene a rectangle");
+        let at = gizmo_math::screen_point(document.camera(), rect, centre).expect("the post is on screen");
+        assert!(rect.contains(at), "the press lands on the scene: {at:?} in {rect:?}");
+        at
+    };
+    harness.click(at, egui::PointerButton::Primary);
+
+    assert_eq!(harness.selected(), vec![post], "a click lands on the upright board");
+    let panel = harness.app.tabs.active().session.project().panel(post).expect("the post");
+    assert_eq!(panel.kind(), model::PanelType::Post, "the board kept its type");
+    assert_eq!(panel.placement().rotation(), geom::DQuat::IDENTITY, "and its placement reads zero");
+}
+
+#[test]
 fn a_right_click_opens_the_actions_of_the_panel_under_the_pointer_and_writes_nothing() {
     // U92: the tree row menu was the only context menu in the program, so the actions of the piece
     // under the hand were three clicks away. A right click over the scene now opens the same list,
@@ -4191,7 +4237,9 @@ fn the_wall_cell_creates_the_frontal_board_in_one_undo_step() {
         // The wall is the niche's height by its width, and its material runs along the depth.
         assert_eq!(panel.nominal_size().length(), envelope_size.2, "the length is the niche's height");
         assert_eq!(panel.nominal_size().width(), envelope_size.0, "the width is the niche's width");
-        let rotation = panel.placement().rotation();
+        assert_eq!(panel.kind(), model::PanelType::Wall, "the filled board carries its type");
+        assert_eq!(panel.placement().rotation(), geom::DQuat::IDENTITY, "a fresh wall is born at zero");
+        let rotation = panel.frame_placement().expect("the wall's frame").rotation();
         let close = |first: geom::DVec3, second: geom::DVec3| (first - second).length() <= 1.0e-9;
         assert!(close(rotation.mul_vec3(geom::DVec3::X), geom::DVec3::Z), "the length runs up the case");
         assert!(close(rotation.mul_vec3(geom::DVec3::Y), geom::DVec3::X), "the width runs across the front");

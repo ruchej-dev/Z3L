@@ -1622,6 +1622,7 @@ impl Document {
             name: name.clone(),
             nominal_size: size,
             material: board.id,
+            kind: model::PanelType::Shelf,
             placement: node.placement,
             class: node.class,
             outline: outline.cloned(),
@@ -3868,6 +3869,7 @@ impl Document {
             bevels: anchor.bevels.clone(),
             trims: anchor.trims,
             class: Some(arm.class),
+            kind: anchor.kind,
             placement: anchor.placement,
             axis: model::free_axis(arm.fill),
             pitch: plan.pitch,
@@ -4354,6 +4356,7 @@ impl Document {
                 name,
                 ghost.nominal_size,
                 ui::PanelShape {
+                    kind: ghost.kind,
                     outline: Some(ghost.outline.clone()),
                     bevels: ghost.bevels.clone(),
                     trims: ghost.trims,

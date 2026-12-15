@@ -115,8 +115,9 @@ names the hand as well, and the hand is read from where the board stands in its 
 Every other stance is the same contour and the same extrusion turned: the post is the shelf turned a
 quarter-turn to the right about `+Y` — its contour lies in the plane `YZ` and the material is
 extruded towards `−X` — and the wall is the post turned a quarter-turn to the right about `+Z` — its
-contour lies in `XZ` and the material is extruded towards `+Y`. The three words name a position; none
-of them is panel data.
+contour lies in `XZ` and the material is extruded towards `+Y`. The three words name a position,
+and the panel stores which of them it is born as (`PanelType`: shelf, post or wall); the stance
+turns the panel-local frame into the product frame (ADR [0296](../decisions/0296-a-panel-stores-its-type-and-the-stance-is-composed.md)).
 
 **The node sits on the base face, so a standing board is offset by its thickness.** The contour's zero
 corner is the node's origin and the material grows along the panel's own `+Z` from it. A shelf grows
@@ -135,9 +136,11 @@ up is `+Z` ([0023](../decisions/0023-fasad-furniture-and-standard-views.md)):
 - the shelf reads 1 right-far and 2 left-far, both on its rear edge; seen from `A`, that is from
   above, the order is counter-clockwise as everywhere else.
 
-**A stance is a placement, not document data.** A tool that stands a part composes the stance's
-rotation with the position it measured and passes the result to `panel.create`; the panel stores the
-placement the maker can then move or turn, and nothing records which stance it was born in.
+**A panel stores its type, and the stance is composed into its frame.** The document stores
+`PanelType` on the panel and the node placement is the part's own position and turn: a fresh shelf,
+post or wall has an identity rotation and reads 0/0/0. The panel-local frame becomes the product
+frame by composing the type's stance after the stored placement, and the creation paths store the
+placement without the stance (ADR [0296](../decisions/0296-a-panel-stores-its-type-and-the-stance-is-composed.md)).
 
 ## 4. Panel dimensions
 
