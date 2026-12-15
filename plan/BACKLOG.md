@@ -144,6 +144,19 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Done
 
+- `[x]` **U164** a draft matches the window and the picture is never stretched
+  Why: The owner reported the render place picture as a small resolution stretched over a big
+   size: the draft asked for a fixed size while the room can be larger, the page enlarged the
+   texture past its own pixels, and raw checkpoints flashed over a finished picture during a
+   redraw.
+  Shape: A draft follows the picture room's physical size until a size is typed or Print is
+   chosen; the page never draws the picture larger than one point per pixel; a finished picture
+   stays while a turned camera re-renders and raw checkpoints are dropped.
+  Done: A draft takes the room's pixels at any scale within the tracer bounds, a small picture
+   is never enlarged, a typed size or Print stops following, and an in-flight redraw keeps the
+   finished picture; cargo xtask ci is green.
+  `files: crates/ui/src/render_page.rs,app/src/render_place.rs` — `e6b2125`
+
 - `[x]` **U163** the render picture turns the render's own camera
   Why: A render could only be taken from the document's camera; choosing the angle meant going
    back to the viewport first.
