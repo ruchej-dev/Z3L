@@ -3869,6 +3869,7 @@ impl Document {
             item: ghost.item,
             placement: ghost.placement,
             on_missing_model: arm.on_missing_model,
+            name: None,
         };
         let Ok(params) = serde_json::to_value(&params) else {
             return;

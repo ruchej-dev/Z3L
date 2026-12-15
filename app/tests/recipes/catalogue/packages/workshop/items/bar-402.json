@@ -1,0 +1,36 @@
+{
+  "id": "1-402",
+  "kind": "bar",
+  "name": "Hanging rail 25 x 373",
+  "slug": "bar-402",
+  "class": 200600,
+  "folder": "profiles",
+  "unit": "m",
+  "archived": false,
+  "props": {
+    "cut-multiple": {
+      "type": "length",
+      "value": 1000000
+    },
+    "diameter": {
+      "type": "length",
+      "value": 25000
+    },
+    "length": {
+      "type": "length",
+      "value": 373000
+    },
+    "price": {
+      "type": "money",
+      "value": {
+        "minor": 32000,
+        "currency": {
+          "code": "RUB",
+          "minor_scale": 100
+        },
+        "source": "typed"
+      }
+    }
+  },
+  "external": []
+}

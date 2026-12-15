@@ -998,6 +998,9 @@ pub struct ItemWire {
     pub name: String,
     /// The record's slug inside its kind.
     pub slug: String,
+    /// What the record is, in the semantic class registry (`docs/domain/classes.md`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub class: Option<model::ClassCode>,
     /// The folder the record is filed under, by slug (§4.2).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub folder: Option<String>,
@@ -1246,6 +1249,7 @@ impl ItemWire {
             kind: kind.slug().as_str().to_owned(),
             name: item.name().to_owned(),
             slug: item.slug().as_str().to_owned(),
+            class: item.class(),
             folder,
             unit,
             archived: item.is_archived(),
@@ -1287,6 +1291,9 @@ impl ItemWire {
         }
         let mut item =
             NomenclatureItem::new(self.id, kind.code(), self.name.clone(), Slug::new(self.slug.clone())?, props)?;
+        if let Some(class) = self.class {
+            item = item.classed_as(class);
+        }
         if self.archived {
             item = item.archived();
         }
@@ -1422,6 +1429,7 @@ mod tests {
             kind: "sheet-material".to_owned(),
             name: "White melamine".to_owned(),
             slug: "white".to_owned(),
+            class: None,
             folder: None,
             unit: None,
             archived: false,
@@ -1477,6 +1485,7 @@ mod tests {
             kind: "sheet-material".to_owned(),
             name: "Oak veneered chipboard".to_owned(),
             slug: "oak".to_owned(),
+            class: None,
             folder: None,
             unit: None,
             archived: false,
@@ -1539,6 +1548,7 @@ mod tests {
             kind: "sheet-material".to_owned(),
             name: "Oak board".to_owned(),
             slug: "oak".to_owned(),
+            class: None,
             folder: Some("sheets".to_owned()),
             unit: Some("sheet".to_owned()),
             archived: false,
@@ -1583,6 +1593,7 @@ mod tests {
             kind: "sheet-material".to_owned(),
             name: "Oak board".to_owned(),
             slug: "oak".to_owned(),
+            class: None,
             folder: None,
             unit: None,
             archived: false,
@@ -1634,6 +1645,7 @@ mod tests {
             kind: "sheet-material".to_owned(),
             name: "White melamine".to_owned(),
             slug: "white".to_owned(),
+            class: None,
             folder: None,
             unit: None,
             archived: false,

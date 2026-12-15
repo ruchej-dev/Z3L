@@ -1,19 +1,31 @@
 {
   "id": "1-301",
   "kind": "component",
-  "name": "Adjustable leg 60 x 60 x 50",
+  "name": "Adjustable leg 60 x 50",
   "slug": "component-301",
+  "class": 501200,
   "folder": "components",
   "unit": "piece",
   "archived": false,
   "props": {
     "depth": {
       "type": "length",
-      "value": 50000
+      "value": 60000
     },
     "length": {
       "type": "length",
-      "value": 60000
+      "value": 50000
+    },
+    "price": {
+      "type": "money",
+      "value": {
+        "minor": 18000,
+        "currency": {
+          "code": "RUB",
+          "minor_scale": 100
+        },
+        "source": "typed"
+      }
     },
     "width": {
       "type": "length",
