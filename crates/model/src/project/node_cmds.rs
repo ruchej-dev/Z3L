@@ -81,13 +81,13 @@ impl Project {
         self.set_node_pivot(id, pivot)
     }
 
-    /// Assigns or clears the render material every surface of a node wears, bumping the revision.
+    /// Assigns or clears the render appearance every surface of a node wears, bumping the revision.
     ///
-    /// A panel and an object draw a surface, so each wears one material of the workshop's library
-    /// and the frame paints all of it with that material. A container, a camera and a light draw
-    /// nothing and are refused. `None` clears the assignment, and the frame keeps its placeholder
-    /// tone until one is named (Y7).
-    pub fn set_node_material(&mut self, id: Id, material: Option<MaterialRef>) -> Result<Revision, ProjectError> {
+    /// A panel and an object draw a surface, so each wears a base material of the workshop's
+    /// library and at most one finish over it, and the frame composes the two into one surface. A
+    /// container, a camera and a light draw nothing and are refused. `None` clears the assignment,
+    /// and the frame keeps its placeholder tone until one is named (Y7, O18).
+    pub fn set_node_material(&mut self, id: Id, appearance: Option<Appearance>) -> Result<Revision, ProjectError> {
         if id == self.root.id() {
             return Err(ProjectError::RootImmutable { id });
         }
@@ -96,8 +96,8 @@ impl Project {
             return Err(ProjectError::NodeNotFound { id });
         };
         match node {
-            Node::Panel(panel) => panel.set_render_material(material),
-            Node::Object(object) => object.set_render_material(material),
+            Node::Panel(panel) => panel.set_render_material(appearance),
+            Node::Object(object) => object.set_render_material(appearance),
             Node::Container(_) | Node::Camera(_) | Node::Light(_) | Node::Instance(_) | Node::Drilling(_) => {
                 return Err(ProjectError::NodeHasNoMaterial { id });
             }
@@ -1030,16 +1030,16 @@ mod tests {
         let mut project = Project::new(root).expect("a project around one object");
         let object = Id::new(2).expect("object id");
         let root = project.root().id();
-        let oak = MaterialRef::new(1).expect("a non-zero material");
+        let oak = Appearance::base_only(MaterialRef::new(1).expect("a non-zero material"));
 
         assert_eq!(project.set_node_material(object, Some(oak)).expect("an object wears a material").get(), 1);
-        assert_eq!(project.object(object).expect("object").render_material(), Some(oak));
+        assert_eq!(project.object(object).expect("object").render_material(), Some(oak.base()));
         assert!(project.object(object).expect("object").geometry().as_mesh().is_some(), "the body is untouched");
 
         let panel = Id::new(2).expect("panel id");
         let mut project = sample_project();
         assert_eq!(project.set_node_material(panel, Some(oak)).expect("a panel wears a material").get(), 1);
-        assert_eq!(project.panel(panel).expect("panel").render_material(), Some(oak));
+        assert_eq!(project.panel(panel).expect("panel").render_material(), Some(oak.base()));
         assert_eq!(project.set_node_material(panel, None).expect("the assignment is cleared").get(), 2);
         assert_eq!(project.panel(panel).expect("panel").render_material(), None, "a cleared panel keeps no material");
 

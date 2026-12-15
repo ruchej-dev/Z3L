@@ -91,17 +91,33 @@ impl<'a> FrameMaterials<'a> {
         self.library.get(MaterialId::new(reference.get())?)
     }
 
-    /// The paint a node's material names, or `None` when the node names no material, the library
-    /// does not hold it, or the record has no base to paint with.
-    fn paint_of(&self, reference: Option<MaterialRef>) -> Option<Paint> {
-        let record = self.record(reference?)?;
-        let base = record.base()?;
+    /// The paint a node's appearance names: the base record's surface and the finish record's coat
+    /// composed into one `Surface` before the tracer sees it (ADR 0243, O18).
+    ///
+    /// A missing base or finish is the quiet placeholder every missing record has always drawn
+    /// (ADR 0148, ADR 0245). A record named as the wrong half — a finish used as a base, or a base
+    /// used as a finish — is a refusal naming the record, so a person can fix the appearance instead
+    /// of seeing a silently unpackable surface.
+    fn paint_of(&self, appearance: Option<model::Appearance>) -> Result<Option<Paint>, materials::ComposeError> {
+        let Some(appearance) = appearance else {
+            return Ok(None);
+        };
+        let composition = match engine::appearance(self.library, appearance) {
+            Ok(composition) => composition,
+            Err(
+                materials::ComposeError::MissingBase { .. }
+                | materials::ComposeError::MissingFinish { .. }
+                | materials::ComposeError::Zero,
+            ) => return Ok(None),
+            Err(refusal) => return Err(refusal),
+        };
+        let base = composition.base();
         let [red, green, blue] = base.colour();
-        // The gloss a record stores becomes the width the tracer reads here, once (ADR 0243).
-        let coat = record
+        // The gloss a finish stores becomes the width the tracer reads here, once (ADR 0243).
+        let coat = composition
             .coat()
             .map_or(scene::Coat::NONE, |coat| scene::Coat::glossed(coat.weight(), coat.gloss(), coat.ior()));
-        Some(Paint {
+        Ok(Some(Paint {
             color: [red, green, blue, 1.0],
             surface: Surface {
                 roughness: base.roughness(),
@@ -111,7 +127,7 @@ impl<'a> FrameMaterials<'a> {
                 absorption: base.absorption(),
                 coat,
             },
-        })
+        }))
     }
 
     /// The decor a node's material names, decoded once per library revision.
@@ -1134,7 +1150,10 @@ impl<'a> Evaluation<'a> {
         // 3D object carries (Y7). A panel that names none keeps the placeholder tone, so a shop
         // that has not filled its library still sees a board and not a black rectangle.
         let reference = panel.render_material();
-        let paint = self.materials.paint_of(reference);
+        let paint = self
+            .materials
+            .paint_of(panel.render_appearance())
+            .map_err(|refusal| format!("{}: {refusal}", panel.name()))?;
         let color = paint.map_or(placeholder, |paint| paint.color);
         let surface = paint.map_or(Surface::MATTE, |paint| paint.surface);
         let band_color = paint.map_or(EDGE_BAND_COLOR, |paint| paint.color);
@@ -1231,7 +1250,10 @@ impl<'a> Evaluation<'a> {
                 return Ok(bounds);
             }
             include_body(&mut bounds, evaluated.body_bounds(), transform);
-            let paint = self.materials.paint_of(object.render_material());
+            let paint = self
+                .materials
+                .paint_of(object.render_appearance())
+                .map_err(|refusal| format!("{}: {refusal}", object.name()))?;
             let color = paint.map_or(OBJECT_COLOR, |paint| paint.color);
             let surface = paint.map_or(Surface::MATTE, |paint| paint.surface);
             let decor = self.materials.decor_of(object.render_material());
@@ -2974,12 +2996,17 @@ mod tests {
 
     /// A session of one shelf wearing `slot`, with `library` in the session's hand.
     fn shelf_session(slot: Option<MaterialRef>, library: Library) -> Session {
-        shelf_session_placed(slot, library, None)
+        shelf_appearance_session(slot.map(model::Appearance::base_only), library)
     }
 
-    /// A session of one shelf wearing `slot` and, when it has one, its own decor mapping.
+    /// A session of one shelf wearing a full appearance (a base and an optional finish).
+    fn shelf_appearance_session(appearance: Option<model::Appearance>, library: Library) -> Session {
+        shelf_session_placed(appearance, library, None)
+    }
+
+    /// A session of one shelf wearing `appearance` and, when it has one, its own decor mapping.
     fn shelf_session_placed(
-        slot: Option<MaterialRef>,
+        appearance: Option<model::Appearance>,
         library: Library,
         mapping: Option<model::DecorMapping>,
     ) -> Session {
@@ -2991,7 +3018,7 @@ mod tests {
         let shelf = project
             .add_panel(root, "Shelf", size, None, millimetres(18).expect("thickness"), Placement::IDENTITY)
             .expect("a shelf");
-        project.set_node_material(shelf, slot).expect("the material slot");
+        project.set_node_material(shelf, appearance).expect("the material slot");
         project.set_node_decor(shelf, mapping).expect("the picture's placement");
         Session::new(project).with_materials(library)
     }
@@ -3003,7 +3030,7 @@ mod tests {
         let root = project.root().id();
         let sphere = model::Primitive::sphere(millimetres(40).expect("radius"), 16, 8).expect("a sphere");
         let ball = project.add_object(root, "Ball", Placement::IDENTITY, Geometry::Primitive(sphere)).expect("a ball");
-        project.set_node_material(ball, slot).expect("the material slot");
+        project.set_node_material(ball, slot.map(model::Appearance::base_only)).expect("the material slot");
         Session::new(project).with_materials(library)
     }
 
@@ -3066,7 +3093,10 @@ mod tests {
         .expect("a mapping");
 
         let quiet = paint(&shelf_session(Some(material(1)), library.clone()), &store);
-        let placed = paint(&shelf_session_placed(Some(material(1)), library, Some(mapping)), &store);
+        let placed = paint(
+            &shelf_session_placed(Some(model::Appearance::base_only(material(1))), library, Some(mapping)),
+            &store,
+        );
         let point = geom::DVec2::new(200.0, 90.0);
         assert_eq!(
             quiet.frame.drawables[0].faced().and_then(|faced| faced.mapping()),
@@ -3110,25 +3140,63 @@ mod tests {
     }
 
     #[test]
-    fn a_records_gloss_becomes_the_width_the_tracer_reads() {
-        // ADR 0243: the catalogue stores the gloss a workshop says and the frame carries the width the
-        // tracer draws, and the mapping happens once, here. A lacquer on a board is one record and one
-        // surface, never a second drawable.
+    fn a_base_and_a_finish_compose_into_one_surface_with_a_coat() {
+        // ADR 0243, O18: the veneer and the lacquer are two library records and the frame merges them
+        // into one surface before the tracer sees it, never a second drawable.
         let board = materials::Base::new([0.6, 0.45, 0.25], None, 0.8, 0.0, 1.5, 0.0, [0.0; 3]).expect("a veneer");
         let coat = materials::Coat::glossed(90.0).expect("a lacquer");
-        let record = Material::new(MaterialId::new(1).expect("id"), "Oak, lacquered", Some(board), Some(coat))
-            .expect("a record");
+        let records = [
+            Material::of_base(MaterialId::new(1).expect("id"), "Veneer oak", board).expect("a record"),
+            Material::new(MaterialId::new(2).expect("id"), "Lacquer 90", None, Some(coat)).expect("a record"),
+        ];
         let store = Store::at(testkit::scratch_dir("scene-build-coat"));
-        let library = Library::new([record]).expect("distinct ids");
+        let library = Library::new(records).expect("distinct ids");
         store.write(&library).expect("the library file");
 
-        let scene = paint(&shelf_session(Some(material(1)), library), &store);
+        let composed = model::Appearance::new(material(1), Some(material(2)));
+        let scene = paint(&shelf_appearance_session(Some(composed), library.clone()), &store);
+        assert_eq!(scene.frame.drawables.len(), 1, "one board and one surface, never a second drawable");
         let drawable = scene.frame.drawables.first().expect("the shelf draws");
         let painted = drawable.surface.coat;
         assert_eq!(painted.weight, 1.0, "a full coat covers the board");
         assert_eq!(painted.ior, scene::Coat::IOR, "and is a clear lacquer");
         assert!((painted.alpha - 0.01).abs() < 1.0e-6, "90 % gloss is a hundredth of an alpha: {}", painted.alpha);
         assert_eq!(drawable.surface.roughness, 0.8, "the base keeps its own roughness under the layer");
+        assert_eq!(drawable.color, [0.6, 0.45, 0.25, 1.0], "and its own albedo");
+
+        let bare = paint(&shelf_session(Some(material(1)), library), &store);
+        let drawable = bare.frame.drawables.first().expect("the shelf draws");
+        assert_eq!(drawable.surface.coat, scene::Coat::NONE, "a base named alone reaches the frame with no coat");
+        assert_eq!(drawable.surface.roughness, 0.8, "and the base's own surface");
+    }
+
+    #[test]
+    fn a_finish_used_as_a_base_and_a_finish_without_coat_are_refusals_naming_the_record() {
+        let board = materials::Base::matte([0.6, 0.45, 0.25]).expect("a veneer");
+        let coat = materials::Coat::glossed(90.0).expect("a lacquer");
+        let records = [
+            Material::of_base(MaterialId::new(1).expect("id"), "Veneer oak", board).expect("a record"),
+            Material::new(MaterialId::new(2).expect("id"), "Lacquer 90", None, Some(coat)).expect("a record"),
+        ];
+        let store = Store::at(testkit::scratch_dir("scene-build-refusals"));
+        let library = Library::new(records).expect("distinct ids");
+        store.write(&library).expect("the library file");
+
+        // A finish named as the base: the record has no base group to be seen through.
+        let scene =
+            paint(&shelf_appearance_session(Some(model::Appearance::base_only(material(2))), library.clone()), &store);
+        assert!(scene.frame.drawables.is_empty(), "nothing is drawn wrong");
+        let refusal = &scene.failures.first().expect("the node reports its refusal").message;
+        assert!(refusal.contains("Lacquer 90") && refusal.contains("material 2"), "{refusal}");
+
+        // A base named as the finish: the record carries no coat to lay over anything.
+        let scene = paint(
+            &shelf_appearance_session(Some(model::Appearance::new(material(1), Some(material(1)))), library),
+            &store,
+        );
+        assert!(scene.frame.drawables.is_empty(), "nothing is drawn wrong");
+        let refusal = &scene.failures.first().expect("the node reports its refusal").message;
+        assert!(refusal.contains("Veneer oak") && refusal.contains("material 1"), "{refusal}");
     }
 
     #[test]
@@ -3157,17 +3225,7 @@ mod tests {
     }
 
     #[test]
-    fn a_record_with_no_base_and_a_picture_that_cannot_be_read_keep_the_flat_colour() {
-        // A finish alone (a lacquer) paints nothing: a layer has no base to be seen through, and the
-        // catalogue's composition of the two is O18's, not this frame's.
-        let coat = materials::Coat::glossed(90.0).expect("a lacquer");
-        let lacquer = Material::new(MaterialId::new(1).expect("id"), "Lacquer", None, Some(coat)).expect("a record");
-        let store = Store::at(testkit::scratch_dir("scene-build-finish"));
-        let library = Library::new([lacquer]).expect("one record");
-        store.write(&library).expect("the library file");
-        let scene = paint(&shelf_session(Some(material(1)), library), &store);
-        assert_eq!(scene.frame.drawables.first().expect("the shelf draws").color, PANEL_COLORS[0]);
-
+    fn a_picture_that_cannot_be_read_keeps_the_flat_colour() {
         // A record that names a picture that is not there is its own colour, and the refusal names
         // the record and the file instead of drawing black.
         let missing =

@@ -95,6 +95,45 @@ pub enum MaterialError {
     },
 }
 
+/// Why a base and a finish cannot make one surface.
+///
+/// Every variant names the record a person has to open: the base the library lacks, the base that
+/// is only a coat, the finish the library lacks, or the finish that carries no coat (O18).
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum ComposeError {
+    /// The library holds no record under the base's number.
+    #[error("the base material {base} is not in the library")]
+    MissingBase {
+        /// The number the base reference named.
+        base: MaterialId,
+    },
+    /// The base reference names a record that is only a coat.
+    #[error("material {base} (`{name}`) is a finish and has no base group")]
+    BaseIsFinish {
+        /// The record wrongly named as a base.
+        base: MaterialId,
+        /// The record's name, so the sentence is one a person recognises.
+        name: String,
+    },
+    /// The library holds no record under the finish's number.
+    #[error("the finish material {finish} is not in the library")]
+    MissingFinish {
+        /// The number the finish reference named.
+        finish: MaterialId,
+    },
+    /// The finish reference names a record with no coat group.
+    #[error("material {finish} (`{name}`) is named as a finish but has no coat")]
+    FinishHasNoCoat {
+        /// The record wrongly named as a finish.
+        finish: MaterialId,
+        /// The record's name.
+        name: String,
+    },
+    /// A reference read as zero, which names no material at all.
+    #[error("material 0 names no material")]
+    Zero,
+}
+
 /// A channel that must be finite and inside `min..=max`.
 fn channel(field: &'static str, value: f32, min: f32, max: f32) -> Result<f32, MaterialError> {
     if value.is_finite() && (min..=max).contains(&value) {

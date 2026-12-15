@@ -1170,7 +1170,8 @@ fn run_action(session: &mut Session, action: &Action) -> Result<(), String> {
             }
         }
         Action::SetSurface { panel, material } => {
-            let params = json(&NodeMaterialSet { node: *panel, material: *material })?;
+            let finish = material.and(session.project().panel(*panel).and_then(|panel| panel.render_finish()));
+            let params = json(&NodeMaterialSet { node: *panel, material: *material, finish })?;
             dispatch(session, NODE_MATERIAL_SET_ID, &params)
         }
         Action::SetBand { panel, edge, material, included_in_size } => {

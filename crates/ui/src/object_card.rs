@@ -550,9 +550,12 @@ impl ObjectCard {
         // The record every surface of the body wears stands between the head and the numbers: the
         // catalogue material is the panel card's row, this one is the render's, and assigning it is
         // one command and one undo entry (ADR 0245, U129).
-        let slot = session.project().object(object_id).and_then(|object| object.render_material());
+        let (slot, finish) = session
+            .project()
+            .object(object_id)
+            .map_or((None, None), |object| (object.render_material(), object.render_finish()));
         if let Some(material) = crate::material_slot::row(ui, session, object_id, slot)
-            && let Ok(params) = json(&NodeMaterialSet { node: object_id, material })
+            && let Ok(params) = json(&NodeMaterialSet { node: object_id, material, finish: material.and(finish) })
         {
             self.error = dispatch(session, NODE_MATERIAL_SET_ID, &params).err();
         }

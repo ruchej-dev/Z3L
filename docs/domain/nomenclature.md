@@ -81,7 +81,7 @@ complete; removing a package leaves items *absent*, which is a diagnostic and ne
 | `archived` | when true the item still resolves and every card says it is out of production |
 | `unit` | optional: the unit row a stock count is read in (§5.4); absent means the kind's `PriceUnit` trait decides |
 | `props` | the typed property set, validated against the kind's schema |
-| `render_material` | optional: the number of a material of the render's library (§7) |
+| `render_material` | optional: the appearance the record wears, `{"base": N, "finish": M?}`, naming a base and an optional finish of the render's library (§7) |
 | `finish` | optional: the reportable finish (§7) |
 | `part` | optional: the part document (§8) |
 | `external` | zero or more `ExternalKey` rows (§5.3) |
@@ -306,12 +306,26 @@ Two independent blocks, because they answer two different questions:
 | `render_material` | what does it look like in the scene | `scene` and `render`, through the shell's translation |
 | `Finish` | what is it finished with, as the shop writes it | reports, order package, card |
 
-`render_material` is a **reference and never a description**: the number a material of the render's
-library hands out (`crates/materials`). The record stores no colour, no picture and no roughness of
-its own, so one edit in the library reaches every record that names it, exactly as a catalogue edit
-reaches every document (ADR 0244). The field is called `render_material` because a workshop's own
-"material" is a *property* — chipboard, abs — while the render's is the picture the surface wears;
-the two words must not become one.
+`render_material` is an **appearance: two references and never a description** (O18, ADR 0243). It
+names a **base** — a library record whose base group is the veneer, paint, metal or patina a part is
+made of — and, optionally, a **finish** — a library record whose coat group is the lacquer, with its
+weight, gloss in percent and its own index. The record stores no colour, no picture, no roughness and
+no gloss of its own, so one edit in the library reaches every record that names it, exactly as a
+catalogue edit reaches every document (ADR 0244). The field is called `render_material` because a
+workshop's own "material" is a *property* — chipboard, abs — while the render's is the picture the
+surface wears; the two words must not become one.
+
+The frame merges the two records into one `Surface` before the tracer sees it: the base supplies the
+base channels and the finish supplies the coat, never a second drawable and never a second lobe, so
+30 veneers and 5 lacquers are 35 library records and 150 composed surfaces rather than 150 records.
+The scene stores the same two ids (`model::Appearance`): a part naming a base alone reaches the frame
+with no coat, and a library edit reaches every part that names it without a document revision.
+
+A finish named without a base is a refusal naming the finish: a coat has nothing to be seen through.
+A base that is itself a finish (a record with no base group) and a finish whose record carries no
+coat are refusals naming the record, raised where the session or the frame composes the two. A
+missing base or finish stays the quiet placeholder and the diagnostic of §7 below rather than a
+substitution or a hard refusal.
 
 The workshop's two lists — sheet materials and decorative coatings — are two **kinds** and not two
 fields: a record's kind says which list it stands in, and both name their material the same way. A
@@ -319,12 +333,14 @@ board, an edge band and a hardware item therefore speak alike; what differs betw
 kind, never how they speak about a material (`view::material`).
 
 A record that names no material is complete — a workshop may know a plate it does not draw yet. A
-record that names a material the library no longer carries **still resolves**: it keeps its id, its
-kind and its numbers, and the gap is reported as a diagnostic beside the record, never as a refusal
-to load, exactly as an absent catalogue item leaves a panel working from its fallback (§9.3). The
-catalogue never reads the library's file: the side that holds both values makes the comparison.
+record that names a base or a finish the library no longer carries **still resolves**: it keeps its
+id, its kind and its numbers, and the gap is reported as a diagnostic beside the record with the
+role the missing number answers to (`MaterialRole::Base` or `Finish`), never as a refusal to load,
+exactly as an absent catalogue item leaves a panel working from its fallback (§9.3). The catalogue
+never reads the library's file: the side that holds both values makes the comparison.
 
-`Finish` is structured facets: kind (`veneer`, `lacquer`, `film`, `enamel`, `paint`, `stain`),
+`Finish` (the reportable block, distinct from a finish library record) is structured facets: kind
+(`veneer`, `lacquer`, `film`, `enamel`, `paint`, `stain`),
 material or species (`oak`, `beech`, `aluminium`), effect (`patina-gold`, `matte`, `gloss`), coat
 count, and gloss. **The report line is composed, never stored**: `crates/text` turns the facets into
 the sentence, so word order, cases and localisation live in one place. A finish detail that is an
@@ -664,8 +680,8 @@ contradicts its kind's `PriceUnit` trait; a folder's parent is missing, the fold
 is deeper than 16; a family code is unknown or a rank repeats; an external system is unknown; an
 `Asset` path leaves its package or the package does not carry the file; a part document breaks its
 contract or its hash link; the dependency graph has a cycle; a rule table is incomplete or
-overlapping; a price has no usable currency; a render material is written as zero; a package `requires` a registry revision it cannot
-satisfy; the revision file is older than the newest file it names; a record declares axes and carries
+overlapping; a price has no usable currency; a render material is written as zero, or a finish is
+written with no base; a package `requires` a registry revision it cannot satisfy; the revision file is older than the newest file it names; a record declares axes and carries
 `article` or `price`; an axis row repeats a value or a value of the wrong type; a matrix row names an
 axis the record does not use or a value the axis does not declare; two rows of one source carry one key.
 
@@ -688,8 +704,9 @@ axis the record does not use or a value the axis does not declare; two rows of o
   of one source are refused naming both files;
 - an archived item resolves and a card says so; an absent item leaves the scene open with a
   diagnostic and a placeholder of the recorded size;
-- a record answers the render material it names, and one that names none answers nothing; a record
-  naming a material the library does not carry is a diagnostic over a record that still resolves;
+- a record answers the render material and finish it names, and one that names none answers nothing;
+  a record naming a base or finish the library does not carry is a diagnostic over a record that
+  still resolves; a finish named without a base is refused naming the finish;
 - a part document that instantiates another item resolves recursively; a diamond resolves twice; a
   cycle is refused with the chain; depth and part-budget limits are enforced;
 - a part document that violates the contract is refused, and so is a part document that changes

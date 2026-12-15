@@ -2338,7 +2338,7 @@ fn the_material_window_is_painted_offscreen() {
     let mut project = testkit::sample_project();
     let panel = model::Id::new(2).expect("the fixture's panel");
     project
-        .set_node_material(panel, Some(model::MaterialRef::new(1).expect("a material")))
+        .set_node_material(panel, Some(model::Appearance::base_only(model::MaterialRef::new(1).expect("a material"))))
         .expect("the panel wears the board");
     let session = engine::Session::new(project).with_materials(library);
     let mut app = App::test_app(&ctx, Some(render_state.clone()), workspace, Settings::default(), session)

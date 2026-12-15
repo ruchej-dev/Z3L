@@ -899,8 +899,17 @@ mod tests {
         let id = ItemId::new(712, 34).expect("an item id");
         let material = MaterialRef::new(7).expect("a material");
 
-        let named = directory(item(id, 1, props()).with_render_material(material), [kind.clone()]);
+        let finish = MaterialRef::new(9).expect("a finish");
+        let named = directory(
+            item(id, 1, props()).with_appearance(model::Appearance::new(material, Some(finish))),
+            [kind.clone()],
+        );
         assert_eq!(named.material(id), Some(material), "the reference the record carries");
+        assert_eq!(
+            named.item(id).and_then(NomenclatureItem::render_finish),
+            Some(finish),
+            "and the finish its appearance names"
+        );
 
         let bare = directory(item(id, 1, props()), [kind]);
         assert_eq!(bare.material(id), None, "a record that names no material answers none");

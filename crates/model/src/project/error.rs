@@ -158,6 +158,14 @@ pub enum ProjectError {
         /// The node that was asked.
         id: Id,
     },
+    /// A finish was named without a base, and a coat has nothing to be seen through.
+    #[error("node {id} names material {finish} as a finish with no base material")]
+    FinishWithoutBase {
+        /// The node whose appearance was asked.
+        id: Id,
+        /// The finish material it named without a base.
+        finish: MaterialRef,
+    },
     /// The node draws no surface, so it has no picture to place.
     #[error("node {id} draws no surface, so it has no decor to place")]
     NodeHasNoDecor {

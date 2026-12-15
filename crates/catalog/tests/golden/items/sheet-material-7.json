@@ -11,5 +11,7 @@
     }
   },
   "external": [],
-  "render_material": 4
+  "render_material": {
+    "base": 4
+  }
 }

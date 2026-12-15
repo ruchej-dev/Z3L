@@ -18,6 +18,7 @@ use std::collections::HashSet;
 
 use units::Length;
 
+mod appearance;
 mod asset;
 mod camera;
 mod class;
@@ -52,6 +53,7 @@ mod side;
 pub mod testing;
 mod tree;
 
+pub use appearance::Appearance;
 pub use asset::{ASSET_HASH_BYTES, ASSET_HASH_CHARS, AssetHash, AssetHashError};
 pub use camera::{CameraError, CameraLens, CameraNode, CameraProjection};
 pub use class::{
