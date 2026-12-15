@@ -141,6 +141,203 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    crosses carry the holes, a degenerate prototype is counted and named, and cargo xtask ci is
    green with a test for each of the three.
   `files: crates/import/src/k3/plan.rs,crates/import/src/plan.rs,app/src/document.rs,docs/domain/k3-file.md`
+- `[ ]` **U172** A scene query reports every node's geometry, bounds and material, and flags import leftovers
+  Why: U170 kitchen cleanup needed extracting scene.json and parsing binary assets by hand:
+   `query tree` names nodes without geometry or bounds, `bounds` takes one id, and the 2 594
+   path objects and 243 micro meshes were only found with an external script.
+  Shape: Extend the read model with `nodes`: one row per node with id, name, kind,
+   parent/group, geometry kind (path/asset/feature/primitive), vertex and face counts, local
+   and world bounds in millimetres, material id or none, and the render material id; optional
+   filters kind, geometry, group, missing material and a row limit with total count, plus a
+   `leftovers` summary counting closed paths, meshes under 5 mm, flat fragments, degenerate
+   extrusions and empty containers. Reach it from `z3l query <scene> nodes` and the MCP `query`
+   tool from the same `Session::read` answer, bounded so a large scene does not fill a model's
+   context with every row.
+  Done: Tests on a fixture holding a real mesh, a path, a micro triangle, a flat sheet, a
+   degenerate extrusion and an empty container: `nodes` reports each geometry kind with its
+   counts and bounds, the material filter finds missing assignments, `leftovers` counts exactly
+   the garbage classes, an unknown filter key is a sentence, the MCP answer equals the CLI
+   answer, a large scene is bounded by the limit, and nothing is written; `cargo xtask ci` is
+   green.
+  `files: app/src/cli/query.rs,crates/engine/src/read.rs,crates/engine/src/session.rs,crates/model/src/project/query.rs,crates/mcp/src/tools.rs`
+- `[ ]` **U173** Bulk commands select nodes by kind, geometry, size, group or material and edit them in one undo entry
+  Why: U170 built an 818-line recipe with hundreds of one-id `node.material.set` and
+   `node.delete.many` inputs because a scene has no selector: assigning one material to a whole
+   cabinet group or deleting every path object needed Python to enumerate ids.
+  Shape: One serializable node selector shared by bulk commands: kind
+   (panel/object/container/drilling/camera/light), geometry kind, a subtree root, bounds bounds
+   in millimetres or a size threshold, material id or missing material, and a name substring;
+   `node.material.set_many` assigns base and optional finish to every match, `node.delete.many`
+   accepts the selector as an alternative to an explicit list, and `node.rename_many` or a
+   rename pattern if the tree task needs it; one edit scope, one undo entry, a dry-run report
+   of match count and ids, and a refusal naming an unknown selector key. Single-node commands
+   stay the primitive and the selector is executed through the same project mutations.
+  Done: Tests: one `node.material.set_many` paints a cabinet group's panels and objects and one
+   undo takes it back; one delete selector removes every path object and no mesh above the
+   threshold; an empty match writes nothing and says so; a selector naming an unknown field is
+   refused by field name; `cargo xtask ci` is green.
+  `files: crates/engine/src/node_cmds.rs,crates/engine/src/commands.rs,crates/engine/src/session.rs,crates/ui/src/inventory.rs`
+- `[ ]` **U174** Inspect names import leftovers and coplanar overlapping faces before they render as black noise
+  Why: In the U170 kitchen the old wall panels shared a face plane with cabinet backs and
+   rendered as black noise, and 2 837 tiny path and plane objects cluttered the tree; `inspect`
+   reported no finding for either and only `connection_stack` warnings existed.
+  Shape: Add inspected findings: `import_leftover` for a scene summary of closed paths, meshes
+   under 5 mm, flat fragments and empty containers, and `coplanar_faces` for two panels or wall
+   faces whose world planes agree within 0.05 mm and overlap by more than a stated area, naming
+   both nodes, the axis, the plane and the overlap. The findings are warnings, refuse no load,
+   share one threshold table, and reach `z3l inspect`, the MCP `inspect` tool and the assistant
+   findings panel from one rule function; no geometry is edited by the rule itself.
+  Done: Tests on a fixture with two overlapping wall panels at the same y, a clean pair of
+   touching shelves and a scene with path and micro-mesh objects: the overlapping pair is named
+   with both ids and the plane, clean contacts produce no finding, leftovers are counted once,
+   CLI and MCP answers match, and a clean fixture still passes with no finding; `cargo xtask
+   ci` is green.
+  `files: crates/engine/src/inspect.rs,crates/engine/src/diagnostics.rs,app/src/cli/inspect.rs,crates/mcp/src/tools.rs`
+- `[ ]` **U175** A wall can be cut away from the camera and the cutaway is saved in the scene
+  Why: U170 had to omit the camera-side walls from the kitchen because the editor's hidden flag
+   is session state and does not travel in the scene file; a reopened scene with all four walls
+   would block the interior again.
+  Shape: A saved cutaway property on a wall panel or room group (not the transient hide flag):
+   the node stays visible in the tree and in an outside view, and the frame omits it when the
+   active camera is on its outer side; one command `node.cutaway.set` writes the property in
+   one undo entry, the frame follows the active camera without a document write, and the wall
+   builder sets it on near-side walls by default. Alternatively a session cutaway plane stored
+   in workspace settings if the owner chooses that shape; no hidden-state leakage into the
+   document.
+  Done: Tests: one wall with the cutaway property disappears from the frame when the active
+   camera stands outside it and returns when the camera moves to the room side; the property
+   round-trips in a saved scene and survives undo; an ordinary hidden node keeps its
+   session-only behaviour; `cargo xtask ci` is green.
+  `files: crates/model/src/properties.rs,crates/model/src/object.rs,crates/model/src/panel/mod.rs,crates/ui/src/view_flags.rs,app/src/scene_build.rs`
+- `[ ]` **U176** A room shell command creates walls, floor, ceiling and a framed window opening without a catalogue board
+  Why: U170 built the kitchen room with twelve manual `panel.create` commands, one catalogue
+   ItemId (`1-308`), hand-computed quaternions for wall planes and four split side-wall panels
+   around the window; an imported scene has no catalogue board to borrow for walls.
+  Shape: One command that takes the room bounds, wall thickness, the side that is cut away and
+   zero or more rectangular wall openings (side, horizontal and vertical extents, optional
+   frame and glass), and creates the wall, floor and ceiling solids with render-material slots
+   independent of the board catalogue; the window gets jamb, sill, head and glass with no
+   coplanar faces, and the near side is marked for the cutaway property. The command is in the
+   scene family, is listed in the inventory and the guide, and is one undo entry;
+   `object.cuboid.create` stays the primitive box.
+  Done: Tests: the command builds a room with a window opening and the glass does not overlap
+   the wall faces coplanarly; all surfaces carry render-material slots and no catalogue id is
+   required; a window outside the wall is refused by bounds; one undo removes the shell; the
+   guide/inventory check passes; `cargo xtask ci` is green.
+  `files: crates/engine/src/scene_cmds.rs,crates/engine/src/object_cmds.rs,app/src/cli.rs,crates/ui/src/inventory.rs,crates/model/src/primitive.rs`
+- `[ ]` **U177** A camera and a light can be aimed at a point and staged from presets
+  Why: U170 aimed the kitchen camera, sun, window, fill and two point lights with hand-computed
+   quaternions in a Python script because `camera.create` and `light.create` take only a raw
+   quaternion and every light must be created one by one.
+  Shape: Optional `look_at` on `camera.create` and `light.create` (eye in placement, target
+   point in world or parent frame) computes the same unit basis the still-life helper uses and
+   refuses a coincident target; add `camera.aim.set` and `light.aim.set` to re-aim an existing
+   node, and named presets that create a small rig (sun, window area, fill area, warm ceiling
+   point, pendant point) with bounded defaults. The guide and CLI show one aiming convention
+   for camera local `-Z` and sun local `-Z`, and the card can type a target instead of Euler
+   values.
+  Done: Tests: a camera created with `look_at` has its forward on the target and its up near
+   +Z; a light created with `look_at` emits towards the target; a coincident target is refused;
+   the room preset creates the named lights with the documented roles and powers; one undo
+   takes a preset rig back; `cargo xtask ci` is green.
+  `files: crates/engine/src/scene_cmds.rs,crates/engine/src/guide.rs,app/src/cli.rs,crates/ui/src/camera_card.rs,crates/ui/src/light_card.rs`
+- `[ ]` **U178** A command lists the render materials of a workshop with their library, ids and channels
+  Why: U170 had to read `~/.config/z3l/library.json` and
+   `crates/materials/assets/standard/library.json` by hand to know that standard Gold was id
+   1000001 and EGGER Light Oak was id 1; `query materials` lists catalogue boards, not render
+   library records.
+  Shape: A read question and a `z3l materials` line that list the merged `materials::Catalog`:
+   global id, name, library origin (standard/workspace/external), read-only flag, base channels
+   and a compact decor/roughness summary, with optional `--library`, `--name` and `--id`
+   filters and a short list mode. It reads the workshop folder when present and the embedded
+   standard set always, reports a refused library as a sentence rather than an empty list, and
+   is available to the built-in assistant through the MCP `query` tool from the same read
+   function.
+  Done: Tests: the list contains standard and workspace records with their global ids and
+   origins; `--name gold` finds the standard Gold and a filter by library excludes the others;
+   an unreadable workspace library is reported by path; CLI and MCP list the same rows; the
+   command writes nothing; `cargo xtask ci` is green.
+  `files: app/src/cli.rs,app/src/cli/query.rs,crates/engine/src/read.rs,crates/materials/src/catalog.rs,crates/materials/src/standard.rs`
+- `[ ]` **U179** A render preview can frame one node or group and hide named nodes for diagnosis
+  Why: U170 diagnosed garbage and coplanar noise by deleting every other root group on scratch
+   copies, rendering each to a PNG and stitching a contact sheet; neither `z3l render` nor the
+   MCP preview can frame or hide a chosen node.
+  Shape: Add `--only <node>` (and repeated `--hide <node>`) to the headless render and the
+   preview request, evaluated on a copy of the frame with no document mutation: `--only` frames
+   the node's bounds and keeps it and its descendants, `--hide` omits the node's subtree, and a
+   node id not in the scene is refused with the id. The MCP `render_preview` takes the same
+   optional selector fields so a model can inspect one cabinet group; the default picture stays
+   the full scene.
+  Done: Tests: `render --only` on one cabinet group produces a picture whose non-background
+   pixels occupy a larger share than the full-scene draft and the document revision is
+   unchanged; removing the selected node is refused; a hidden wall leaves the image; CLI and
+   MCP preview accept the same selector; `cargo xtask ci` is green.
+  `files: app/src/cli/render.rs,app/src/cli.rs,crates/mcp/src/preview.rs,app/src/preview.rs,crates/engine/src/read.rs`
+- `[ ]` **U180** The shell can save what the viewport draws as a PNG
+  Why: U170 opened the editor with `niri` and captured the real window with `grim` to show the
+   result because the program has no command to save the viewport picture; the offscreen shot
+   path lives only in `#[cfg(test)]` shots.
+  Shape: A shell action and CLI subcommand that draws the active tab's viewport frame with the
+   same `render::ViewportRenderer` and camera, including the active authored camera when
+   present, and writes a PNG through the existing image writer; it never touches the document,
+   the selection or the undo history, reports a machine with no device as a sentence, and
+   reuses the preview port rather than creating a second renderer. Put it in the View or File
+   menu beside the render picture doors and document it in the guide.
+  Done: Tests: a headless frame with a device writes a PNG of the requested size from the
+   active camera and leaves the document revision and dirty flag unchanged; a request without a
+   device is a readable refusal; the viewport picture and the headless preview of the same view
+   agree on a flat board's colour; `cargo xtask ci` is green.
+  `files: app/src/preview.rs,app/src/document.rs,app/src/main.rs,app/src/file_menu.rs,app/src/ui_shots.rs`
+- `[ ]` **U181** A material library of another schema is reported by name and can be upgraded to the current layout
+  Why: U170 moved `library.json` from schema 2 to 3 and the owner's six EGGER records silently
+   stopped loading until the version was edited by hand; before 1.0 ADR 0096 refuses an old
+   loader, so a shop sees a refusal but has no path forward in the program.
+  Shape: `materials::Store` gains a version probe and an explicit conversion that writes a
+   schema-current copy after backing up the old file (legal only if the owner amends ADR 0096
+   for a workshop library; otherwise keep the refusal and add the file/versions sentence to the
+   material window). The shell shows the refusal in the status bar and the material window with
+   a button to convert or start from the standard set, and `z3l materials` reports the same
+   sentence; never converts silently and never overwrites the only copy.
+  Done: Tests: a schema-2 workshop library with a valid record is reported with both version
+   numbers and a backup file path; the conversion command writes a schema-current file that
+   loads with the record preserved and leaves the original beside it; declining leaves the file
+   byte for byte as it was; the material window shows the same sentence; `cargo xtask ci` is
+   green.
+  `files: app/src/materials_watch.rs,app/src/settings_store.rs,crates/materials/src/store.rs,crates/text/src/messages.rs,crates/materials/src/wire.rs`
+- `[ ]` **U182** Imported objects get meaningful names, and the scene tree finds nodes by geometry and missing material
+  Why: The U170 kitchen had 3 497 nodes called Part N, so a person or the assistant could not
+   tell the fridge from a shard without rendering isolated groups; the tree has no search or
+   filter by geometry kind or missing material.
+  Shape: An import naming pass names a node from what the geometry is when the source has no
+   name (panel, board, profile, cylinder, sphere, frame, mesh with its size; a tableware or
+   appliance template only when the source states it), never inventing a brand; one command
+   accepts a pattern or the import's names, and the scene tree gains a search field with
+   filters for geometry kind, missing render material and hidden state, showing counts. The CLI
+   nodes query from the inspection task carries the same names and filters.
+  Done: Tests: a fixture of an unnamed panel, a path shard and a mesh with no name receives a
+   readable name after import while a named node keeps its name; the tree search finds a node
+   by a substring, by missing material and by geometry kind; a count equal to the filtered rows
+   is shown; cargo xtask ci is green.
+  `files: crates/import/src/plan.rs,app/src/document.rs,crates/ui/src/scene_tree.rs,crates/ui/src/node_actions.rs,app/src/cli/query.rs,crates/engine/src/read.rs`
+- `[ ]` **U183** A panel's material carries a texture direction like K3: along length, along width or at an angle
+  Why: K3 lets a panel's material set the texture direction for non-isotropic decor: along
+   length (Вдоль B), along width (Вдоль D), or at an angle (По углу), with a drawer/front
+   switch for texture panels; Z3L has a decor turn count and a per-node mapping, but no
+   panel-material direction choice and no arbitrary angle, so grain direction is not authored
+   the way a workshop expects.
+  Shape: Extend the panel's decor direction as document data: a typed direction along length,
+   along width or angle in degrees, stored beside the panel's material slot and mapping, with
+   the existing quarter-turn mapping kept for compat; the frame computes one rotation for the
+   decor UV from it, the material record may name a default direction for anisotropic decors, a
+   command writes it in one undo entry, and the panel card exposes the three choices where the
+   material is chosen; the guide and the wiki note the K3 behaviour and the ADR records the
+   angle limit and the mapping composition.
+  Done: Tests: a striped decor on a panel shows stripes along the panel's length for along
+   length, across it for along width, and at the stated angle for angle, in both the frame UV
+   and the tracer picture; the direction round-trips in a saved scene; clearing it returns to
+   the record default; an angle outside the accepted range is refused by name; cargo xtask ci
+   is green.
+  `files: crates/model/src/decor.rs,crates/model/src/panel/mod.rs,crates/engine/src/node_cmds.rs,crates/ui/src/panel_card.rs,crates/materials/src/material.rs,crates/scene/src/decor.rs`
 
 ## Done
 
