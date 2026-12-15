@@ -11214,3 +11214,146 @@ fn the_contour_edit_says_how_a_corner_drags_and_what_applies_it() {
     assert!(harness.app.tabs.active().editor.contour_edit().is_none(), "Escape leaves the edit");
     assert!(harness.drew(Message::ViewportHint.text(Lang::En)), "and the idle sentence returns: {:?}", harness.drawn);
 }
+
+#[test]
+fn a_model_less_record_warns_before_the_click_and_a_phantom_places_one_undo_entry() {
+    // O33: a record whose library holds no model says so before the click — a row on the card and a
+    // sentence in the status line — and the click places the phantom as one undo entry.
+    let mut harness = Harness::new("frame-insert-missing-phantom");
+    harness.settle();
+    let (pointer, item, name) = {
+        let document = harness.app.tabs.active_mut();
+        let rect = document.scene_rect().expect("the scene has a rectangle");
+        let record = document.session.catalogue().items().next().expect("a record");
+        assert!(record.part().is_none(), "the sample record carries no model");
+        let item = record.id();
+        let name = record.name().to_owned();
+        document.editor.arm_insertion();
+        document.editor.set_insert_item(item);
+        (rect.center(), item, name)
+    };
+    harness.hover(pointer);
+    harness.settle();
+    let document = harness.app.tabs.active();
+    assert!(document.editor.insert_missing_model(), "the arm knows the record carries no model");
+    assert_eq!(document.editor.insert_on_missing(), Some(engine::OnMissingModel::Phantom));
+    assert!(
+        harness.drawn.iter().any(|text| text.contains("has no model in the library")),
+        "the card and the status line state the missing model: {:?}",
+        harness.drawn
+    );
+    assert!(
+        harness.drawn.iter().any(|text| text == "Place the phantom"),
+        "the card offers the phantom: {:?}",
+        harness.drawn
+    );
+    assert!(harness.drawn.iter().any(|text| text == "Wait for a model"), "and the wait: {:?}", harness.drawn);
+    let before = harness.revision();
+    harness.press_at(pointer, egui::PointerButton::Primary);
+    harness.release_at(pointer, egui::PointerButton::Primary);
+    harness.settle();
+    let document = harness.app.tabs.active();
+    let placed: Vec<Id> = document
+        .session
+        .project()
+        .root()
+        .children()
+        .iter()
+        .map(|child| child.id())
+        .filter(|id| document.session.project().is_instance(*id))
+        .collect();
+    assert_eq!(placed.len(), 1, "the phantom click placed one instance of `{name}` ({item})");
+    assert_eq!(harness.revision().get(), before.get() + 1, "one click, one revision");
+    harness.app.tabs.active_mut().undo();
+    harness.settle();
+    let document = harness.app.tabs.active();
+    assert!(!document.session.project().is_instance(placed[0]), "one undo takes the phantom away");
+}
+
+#[test]
+fn waiting_for_a_model_refuses_the_click_naming_the_record_and_writes_nothing() {
+    let mut harness = Harness::new("frame-insert-missing-refuse");
+    harness.settle();
+    let (pointer, name) = {
+        let document = harness.app.tabs.active_mut();
+        let rect = document.scene_rect().expect("the scene has a rectangle");
+        let record = document.session.catalogue().items().next().expect("a record");
+        let name = record.name().to_owned();
+        document.editor.arm_insertion();
+        document.editor.set_insert_item(record.id());
+        (rect.center(), name)
+    };
+    let ctx = harness.ctx.clone();
+    harness.app.tabs.active_mut().apply_tool_outcome(
+        &ctx,
+        ui::ToolOutcome { pick: Some(ui::ToolPick { row: 0, option: 1 }), ..ui::ToolOutcome::default() },
+    );
+    harness.hover(pointer);
+    harness.settle();
+    let document = harness.app.tabs.active();
+    assert_eq!(document.editor.insert_on_missing(), Some(engine::OnMissingModel::Refuse));
+    let before = harness.revision();
+    harness.press_at(pointer, egui::PointerButton::Primary);
+    harness.release_at(pointer, egui::PointerButton::Primary);
+    harness.settle();
+    let document = harness.app.tabs.active();
+    assert_eq!(harness.revision(), before, "waiting for a model writes nothing");
+    let instances = document
+        .session
+        .project()
+        .root()
+        .children()
+        .iter()
+        .filter(|child| document.session.project().is_instance(child.id()))
+        .count();
+    assert_eq!(instances, 0, "no phantom was placed");
+    let error = document.last_error.as_deref().unwrap_or_default();
+    assert!(error.contains(&name), "the refusal names the record `{name}`: {error}");
+}
+
+#[test]
+fn a_record_with_a_part_document_draws_no_missing_model_warning() {
+    use catalog::{ContentHash, PartPath, PartRef};
+    let base = testkit::sample_catalog();
+    let target = base.items().next().expect("a record").id();
+    let part =
+        PartRef::new(PartPath::new("parts/hinge.z3l").expect("a part path"), ContentHash::of_bytes(b"hinge"), None);
+    let items: Vec<catalog::NomenclatureItem> = base
+        .items()
+        .cloned()
+        .map(|item| if item.id() == target { item.with_part(part.clone()) } else { item })
+        .collect();
+    let registries = catalog::Registries {
+        kinds: base.kinds().clone(),
+        properties: base.properties().clone(),
+        families: base.families().clone(),
+        systems: base.systems().clone(),
+        sets: base.sets().clone(),
+        units: base.units().clone(),
+        folders: base.folders().clone(),
+    };
+    let catalogue = catalog::Catalogue::new(items, registries)
+        .expect("the catalogue builds")
+        .with_rules(base.rules().iter().cloned())
+        .expect("its rules build");
+    let mut session = engine::Session::with_directory(testkit::sample_project(), catalogue);
+    let _ = &mut session;
+    let mut harness = Harness::with_session("frame-insert-has-model", session);
+    harness.settle();
+    let pointer = {
+        let document = harness.app.tabs.active_mut();
+        let rect = document.scene_rect().expect("the scene has a rectangle");
+        document.editor.arm_insertion();
+        document.editor.set_insert_item(target);
+        rect.center()
+    };
+    harness.hover(pointer);
+    harness.settle();
+    let document = harness.app.tabs.active();
+    assert!(!document.editor.insert_missing_model(), "the record names its model");
+    assert!(
+        !harness.drawn.iter().any(|text| text.contains("no model in the library") || text == "Place the phantom"),
+        "no warning row or sentence is drawn: {:?}",
+        harness.drawn
+    );
+}

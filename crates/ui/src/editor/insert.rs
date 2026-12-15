@@ -16,6 +16,7 @@
 //! underside, and a class naming none stays free. The arm holds the preview and the sentence that
 //! refuses a surface the class does not name.
 
+use engine::OnMissingModel;
 use geom::DVec3;
 use model::{Attach, ItemId};
 use text::{Lang, Message};
@@ -89,6 +90,10 @@ pub struct InsertArm {
     preview: Option<InsertPreview>,
     /// Why the last surface was refused, cleared when a surface is accepted or the arm ends.
     refusal: Option<InsertRefusal>,
+    /// Whether the record in hand names no part model in the library (O33).
+    pub missing_model: bool,
+    /// What a click on a model-less record does: place the phantom or wait for a model.
+    pub on_missing_model: OnMissingModel,
 }
 
 impl InsertArm {
@@ -170,9 +175,12 @@ impl Editor {
     /// filling or selecting. Arming again is the same tool in the same hand — the record chosen
     /// before survives, because a maker who reopens the menu is not undoing that choice.
     pub fn arm_insertion(&mut self) {
-        let (item, attach) = self.insert.map_or((None, Attach::Free), |arm| (arm.item, arm.attach));
+        let (item, attach, missing_model, on_missing_model) =
+            self.insert.map_or((None, Attach::Free, false, OnMissingModel::Phantom), |arm| {
+                (arm.item, arm.attach, arm.missing_model, arm.on_missing_model)
+            });
         self.leave_pointer_modes();
-        self.insert = Some(InsertArm { item, attach, preview: None, refusal: None });
+        self.insert = Some(InsertArm { item, attach, preview: None, refusal: None, missing_model, on_missing_model });
     }
 
     /// The armed insertion, or `None` when the next click is not a placement.
@@ -231,6 +239,30 @@ impl Editor {
     /// The refusal of the current surface, in words for the status line or the card.
     pub fn insert_refusal(&self, lang: Lang) -> Option<String> {
         self.insert.and_then(|arm| arm.insert_refusal(lang))
+    }
+
+    /// Records whether the record in hand holds a part model; a model-less one warns before a click.
+    pub fn set_insert_missing_model(&mut self, missing: bool) {
+        if let Some(arm) = self.insert.as_mut() {
+            arm.missing_model = missing;
+        }
+    }
+
+    /// Chooses what a click on a model-less record does.
+    pub fn set_insert_on_missing(&mut self, choice: OnMissingModel) {
+        if let Some(arm) = self.insert.as_mut() {
+            arm.on_missing_model = choice;
+        }
+    }
+
+    /// What a click on a model-less record does.
+    pub fn insert_on_missing(&self) -> Option<OnMissingModel> {
+        self.insert.map(|arm| arm.on_missing_model)
+    }
+
+    /// Whether the record in hand names no model in the library.
+    pub fn insert_missing_model(&self) -> bool {
+        self.insert.is_some_and(|arm| arm.missing_model)
     }
 
     /// Replaces the armed insertion after the shell offered it a surface.

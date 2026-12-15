@@ -3546,3 +3546,23 @@ fn an_inset_foot_previews_on_an_edge_a_rail_spans_a_niche_and_a_free_class_goes_
     assert!(editor.offer_insert_surface(anywhere), "a class naming no surface stays free");
     assert_eq!(editor.insert_preview().map(|preview| preview.attach), Some(model::Attach::Free));
 }
+
+#[test]
+fn the_arm_holds_whether_the_record_has_a_model_and_what_a_click_does_about_it() {
+    // O33: the warning and the choice live in the one InsertArm value, never in a second flag.
+    let mut editor = Editor::new();
+    editor.arm_insertion();
+    let item = model::ItemId::new(2, 7).expect("a record");
+    editor.set_insert_item(item);
+    assert!(!editor.insert_missing_model(), "a new record is assumed measured until the shell says otherwise");
+    assert_eq!(editor.insert_on_missing(), Some(engine::OnMissingModel::Phantom), "the phantom is the default");
+    editor.set_insert_missing_model(true);
+    editor.set_insert_on_missing(engine::OnMissingModel::Refuse);
+    let arm = editor.insert_arm().expect("an arm");
+    assert!(arm.missing_model && arm.on_missing_model == engine::OnMissingModel::Refuse);
+    editor.arm_insertion();
+    let arm = editor.insert_arm().expect("re-armed");
+    assert!(arm.missing_model, "a second arm keeps the warning state of the record in hand");
+    editor.cancel_insertion();
+    assert!(editor.insert_arm().is_none());
+}

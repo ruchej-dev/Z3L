@@ -3822,17 +3822,15 @@ impl Document {
             return;
         };
         let parent = self.editor.creation_target(self.session.project());
-        let bounds = arm.item.and_then(|item| {
-            self.session.catalogue().item(item).and_then(|record| record.part().and_then(|part| part.bounds()))
-        });
+        let record = arm.item.and_then(|item| self.session.catalogue().item(item));
+        let bounds = record.and_then(|record| record.part().and_then(|part| part.bounds()));
         // The class names the surface a fitting clings to (O31); a record with no class stays free.
-        let attach = arm
-            .item
-            .and_then(|item| self.session.catalogue().item(item))
-            .and_then(|record| record.class())
-            .map(|class| class.attach())
-            .unwrap_or(model::Attach::Free);
+        let attach =
+            record.and_then(|record| record.class()).map(|class| class.attach()).unwrap_or(model::Attach::Free);
         self.editor.set_insert_attach(attach);
+        // A record whose library holds no model warns before the click (O33).
+        self.editor
+            .set_insert_missing_model(arm.item.is_some() && record.is_some_and(|record| record.part().is_none()));
         let Some(mut arm_copy) = self.editor.insert_arm() else {
             self.insert_gizmo.reset();
             return;
@@ -3870,7 +3868,7 @@ impl Document {
             parent,
             item: ghost.item,
             placement: ghost.placement,
-            on_missing_model: OnMissingModel::Phantom,
+            on_missing_model: arm.on_missing_model,
         };
         let Ok(params) = serde_json::to_value(&params) else {
             return;
@@ -3880,7 +3878,20 @@ impl Document {
                 // The tool stays armed: the next click is the next hinge.
                 ui.ctx().request_repaint();
             }
-            Err(error) => self.last_error = Some(error.to_string()),
+            Err(error) => {
+                let sentence = if arm.missing_model && arm.on_missing_model == OnMissingModel::Refuse {
+                    let lang = ui::language(ui.ctx());
+                    let name = self
+                        .session
+                        .catalogue()
+                        .item(ghost.item)
+                        .map_or_else(|| ghost.item.to_string(), |record| record.name().to_owned());
+                    ui::Message::InsertMissingModelRefused.with(lang, [name])
+                } else {
+                    error.to_string()
+                };
+                self.last_error = Some(sentence);
+            }
         }
     }
 
@@ -4341,6 +4352,41 @@ impl Document {
     ///
     /// The card prints words, so it is built in the person's language: an armed boolean names the
     /// base its result is born in under the operation's name (X99).
+    /// The insertion tool's card: the record, its warning when the library holds no model, the
+    /// phantom/wait choice and any surface refusal.
+    fn insert_view(&self, arm: ui::InsertArm, options: Vec<(model::ItemId, String)>, lang: ui::Lang) -> ToolView {
+        let name = arm.item.and_then(|item| options.iter().find(|(id, _)| *id == item).map(|(_, name)| name.clone()));
+        let choices = if arm.missing_model {
+            vec![ui::ToolChoice {
+                label: Some(Message::ToolMissingModel),
+                options: vec![Message::InsertPlacePhantom, Message::InsertWaitForModel],
+                chosen: match arm.on_missing_model {
+                    OnMissingModel::Phantom => 0,
+                    OnMissingModel::Refuse => 1,
+                },
+            }]
+        } else {
+            Vec::new()
+        };
+        let note = if arm.missing_model {
+            Some(
+                Message::InsertMissingModel
+                    .with(lang, [name.unwrap_or_else(|| Message::InsertNoRecord.text(lang).to_owned())]),
+            )
+        } else {
+            self.editor.insert_refusal(lang)
+        };
+        ToolView {
+            title: Some(Message::CmdInsertRecord),
+            choices,
+            records: Some(ui::ToolRecordRow { label: Message::FieldRecord, options, chosen: arm.item }),
+            rows: Vec::new(),
+            toggle: None,
+            commit: ui::ToolCommit::Gesture,
+            note,
+        }
+    }
+
     pub(crate) fn card_view(&self, lang: ui::Lang) -> Option<ToolView> {
         if let Some(view) = self.height_view() {
             return Some(view);
@@ -4362,15 +4408,7 @@ impl Document {
             // still a record, so the row draws and the ghost is the point alone.
             let options: Vec<(model::ItemId, String)> =
                 self.session.catalogue().items().map(|item| (item.id(), item.name().to_owned())).collect();
-            return Some(ToolView {
-                title: Some(Message::CmdInsertRecord),
-                choices: Vec::new(),
-                records: Some(ui::ToolRecordRow { label: Message::FieldRecord, options, chosen: arm.item }),
-                rows: Vec::new(),
-                toggle: None,
-                commit: ui::ToolCommit::Gesture,
-                note: self.editor.insert_refusal(lang),
-            });
+            return Some(self.insert_view(arm, options, lang));
         }
         if let Some(draft) = self.editor.drawing() {
             // A draft the commit would refuse draws no card: a check that answers with a refusal is
@@ -4498,15 +4536,7 @@ impl Document {
             // chosen one is what the click places (O14). No number: a record knows its own size.
             let options: Vec<(model::ItemId, String)> =
                 self.session.catalogue().items().map(|item| (item.id(), item.name().to_owned())).collect();
-            return Some(ToolView {
-                title: Some(Message::CmdInsertRecord),
-                choices: Vec::new(),
-                records: Some(ui::ToolRecordRow { label: Message::FieldRecord, options, chosen: arm.item }),
-                rows: Vec::new(),
-                toggle: None,
-                commit: ui::ToolCommit::Gesture,
-                note: self.editor.insert_refusal(lang),
-            });
+            return Some(self.insert_view(arm, options, lang));
         }
         if self.editor.fill_arm().is_some() {
             // A front laid over the frame decides its own depth, so it has no number at all; the
@@ -4584,6 +4614,18 @@ impl Document {
             && self.editor.insert_arm().is_some()
         {
             self.editor.set_insert_item(item);
+            let missing = self.session.catalogue().item(item).is_some_and(|record| record.part().is_none());
+            self.editor.set_insert_missing_model(missing);
+            ctx.request_repaint();
+        }
+        if let Some(pick) = reported.pick
+            && pick.row == 0
+            && self.editor.insert_arm().is_some()
+        {
+            self.editor.set_insert_on_missing(match pick.option {
+                1 => OnMissingModel::Refuse,
+                _ => OnMissingModel::Phantom,
+            });
             ctx.request_repaint();
         }
         // A press on the by-points card's class row chooses the role the board will carry; the card

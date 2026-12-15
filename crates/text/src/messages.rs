@@ -2077,6 +2077,17 @@ messages! {
         "This fitting attaches to a {}, not to a {}; point at a {}",
         "Эта фурнитура крепится к {}, а не к {}; укажите {}"
     ],
+    ToolMissingModel = ["Model", "Модель"],
+    InsertPlacePhantom = ["Place the phantom", "Поставить фантом"],
+    InsertWaitForModel = ["Wait for a model", "Ждать модель"],
+    InsertMissingModel = [
+        "{} has no model in the library; place the phantom or wait for a model",
+        "У записи {} нет модели в библиотеке; поставьте фантом или ждите модель"
+    ],
+    InsertMissingModelRefused = [
+        "{} has no model in the library, so nothing was placed",
+        "У записи {} нет модели в библиотеке, поэтому ничего не поставлено"
+    ],
     InsertNoNicheWalls = [
         "A niche fitting needs an opening with two walls",
         "Фурнитуре ниши нужен проём с двумя стенками"
