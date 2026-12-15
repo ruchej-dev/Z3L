@@ -288,6 +288,35 @@ impl Project {
         Some(ids)
     }
 
+    /// The ids of the light nodes at or below `id`, in tree order.
+    ///
+    /// A light draws no solid, but a rectangular one draws its face and every light draws its glyph:
+    /// the pane is a frame drawable (and its outline a line chain) carrying the light's own id, so a
+    /// drag preview moves the symbol when this list travels with the drawables. Returns `None` for an
+    /// unknown id; the list is empty for a container with no light.
+    pub fn light_ids_under(&self, id: Id) -> Option<Vec<Id>> {
+        fn collect(children: &[Node], ids: &mut Vec<Id>, depth: u32) {
+            if depth > Project::MAX_ASSEMBLY_DEPTH {
+                return;
+            }
+            for child in children {
+                match child {
+                    Node::Light(light) => ids.push(light.id()),
+                    Node::Container(container) => collect(container.children(), ids, depth.saturating_add(1)),
+                    Node::Panel(_) | Node::Object(_) | Node::Instance(_) | Node::Camera(_) | Node::Drilling(_) => {}
+                }
+            }
+        }
+
+        if let Some(light) = self.light(id) {
+            return Some(vec![light.id()]);
+        }
+        let container = self.container(id)?;
+        let mut ids = Vec::new();
+        collect(container.children(), &mut ids, 0);
+        Some(ids)
+    }
+
     /// The parent-frame position of the node's local zero, the point its content is written around.
     ///
     /// The origin is implicit in [`Placement::translation`]: it is not a separately stored field.

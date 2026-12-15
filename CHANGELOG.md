@@ -547,6 +547,10 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Fixed
 
+- A light's symbol follows the hand: a window's face and outline move and turn under the drag
+  instead of standing still until the release, and a rectangle now wears the same direction arrow as a
+  sun so its turn can be read (U162).
+
 - A rectangular light is a window and not an obstacle: seen from behind it is transparent in the
   viewport and in the final render, so the cabinet behind it is drawn instead of a dark pane (U161).
 
