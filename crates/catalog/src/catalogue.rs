@@ -802,7 +802,7 @@ impl Catalogue {
         let record = self.item(item)?;
         let rule = match rule {
             Some(name) => Slug::new(name).ok()?,
-            None => Slug::new(self.text(record, LAYOUT_RULE_SLUG)?).ok()?,
+            None => Slug::new(self.rule_name(record, LAYOUT_RULE_SLUG)?).ok()?,
         };
         let table = self.rule_for(&rule, family, item, None)?;
         let axis = Slug::new(family.key_axis()?).ok()?;
@@ -839,6 +839,24 @@ impl Catalogue {
             }
         }
         self.rules = rules;
+        // Both halves are in hand now: every record's rule reference has to name a rule of its
+        // property's family that the owner chain can answer for that record (O45). A load refusal
+        // names the record and the rule, because both are what a person opens the package to fix.
+        for item in self.items.values() {
+            for (code, value) in item.props() {
+                let Some(row) = self.properties.get(*code) else { continue };
+                let PropertyType::Rule { family } = row.ty() else { continue };
+                let mut named = Vec::new();
+                collect_rules(value, &mut named);
+                for rule in named {
+                    let reachable = Slug::new(rule.clone())
+                        .is_ok_and(|slug| self.rule_for(&slug, *family, item.id(), None).is_some());
+                    if !reachable {
+                        return Err(CatalogError::UnknownItemRule { item: item.id(), rule: rule.clone() });
+                    }
+                }
+            }
+        }
         Ok(self)
     }
 
@@ -916,6 +934,19 @@ impl Catalogue {
     /// Whether no package carries a record.
     pub fn is_empty(&self) -> bool {
         self.items.is_empty()
+    }
+}
+
+/// The rule names a property value carries, single or in a list.
+fn collect_rules(value: &PropertyValue, out: &mut Vec<String>) {
+    match value {
+        PropertyValue::Rule(rule) => out.push(rule.clone()),
+        PropertyValue::Set(values) => {
+            for value in values {
+                collect_rules(value, out);
+            }
+        }
+        _ => {}
     }
 }
 

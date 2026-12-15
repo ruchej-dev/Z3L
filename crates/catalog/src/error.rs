@@ -252,6 +252,14 @@ pub enum CatalogError {
         /// The kind it names.
         kind: KindCode,
     },
+    /// A record names a rule no connected package declares for its property's family.
+    #[error("item `{item}` names rule `{rule}`, which no connected package declares")]
+    UnknownItemRule {
+        /// The item.
+        item: ItemId,
+        /// The rule its property names, as the package wrote it.
+        rule: String,
+    },
     /// An item carries a class the semantic registry does not assign.
     #[error(
         "item `{item}` is classed `{class}`, which this build's registry does not assign; the rows are `docs/domain/classes.md`"

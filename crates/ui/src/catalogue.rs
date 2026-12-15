@@ -108,6 +108,8 @@ enum ValueDraft {
     Text(String),
     /// One slug of a closed list.
     Choice(String),
+    /// One rule the package holds, or no choice yet.
+    Rule(Option<String>),
     /// A value the card has no field for, kept exactly as the record holds it.
     Kept(PropertyValue),
 }
@@ -1194,9 +1196,18 @@ impl CatalogueEditor {
                     // The number box draws its unit as a caption beside itself, which a grid cell
                     // cannot hold: a row of its own gives the field the layout it expects.
                     let mut written = None;
-                    let aging = self.price_aging;
-                    let unit = number_unit(catalogue, row.ty());
-                    ui.horizontal(|ui| written = field(ui, row.ty(), value, aging, lang, unit));
+                    let rules = match row.ty() {
+                        PropertyType::Rule { family } => catalogue.rules_for(*family, draft.id),
+                        _ => Vec::new(),
+                    };
+                    let context = FieldContext {
+                        aging: self.price_aging,
+                        lang,
+                        unit: number_unit(catalogue, row.ty()),
+                        rules: &rules,
+                        code: row.code(),
+                    };
+                    ui.horizontal(|ui| written = field(ui, row.ty(), value, &context));
                     if let Some(value) = written {
                         draft.values.insert(row.code(), value);
                     }
@@ -1311,6 +1322,9 @@ impl Draft {
             if matches!(value, ValueDraft::Text(text) if text.trim().is_empty()) {
                 continue;
             }
+            if matches!(value, ValueDraft::Rule(None)) {
+                continue;
+            }
             props.insert(*code, value.to_value(row.ty(), number_unit(catalogue, row.ty()))?);
         }
         let slug = Slug::new(&self.slug).map_err(|error| error.to_string())?;
@@ -1334,6 +1348,7 @@ impl ValueDraft {
             }
             PropertyType::Text { .. } => Self::Text(String::new()),
             PropertyType::Enum(options) => Self::Choice(options.iter().next().cloned().unwrap_or_default()),
+            PropertyType::Rule { .. } => Self::Rule(None),
             PropertyType::Number { min, .. } => Self::Number(shown(*min, unit)),
             PropertyType::Ref | PropertyType::Date | PropertyType::Color | PropertyType::Bool | PropertyType::Asset => {
                 Self::Kept(PropertyValue::Text(String::new()))
@@ -1351,6 +1366,7 @@ impl ValueDraft {
             }
             (PropertyType::Text { .. }, PropertyValue::Text(text)) => Self::Text(text.clone()),
             (PropertyType::Enum(_), PropertyValue::Enum(slug)) => Self::Choice(slug.clone()),
+            (PropertyType::Rule { .. }, PropertyValue::Rule(rule)) => Self::Rule(Some(rule.clone())),
             (PropertyType::Number { .. }, PropertyValue::Number(number)) => Self::Number(shown(*number, unit)),
             _ => Self::Kept(value.clone()),
         }
@@ -1400,6 +1416,8 @@ impl ValueDraft {
             }
             (PropertyType::Text { .. }, Self::Text(text)) => Ok(PropertyValue::Text(text.clone())),
             (PropertyType::Enum(_), Self::Choice(slug)) => Ok(PropertyValue::Enum(slug.clone())),
+            (PropertyType::Rule { .. }, Self::Rule(Some(rule))) => Ok(PropertyValue::Rule(rule.clone())),
+            (PropertyType::Rule { .. }, Self::Rule(None)) => Err("no rule is chosen".to_owned()),
             (_, Self::Kept(value)) => Ok(value.clone()),
             _ => Err("this row's value is not the type its registry declares".to_owned()),
         }
@@ -1439,14 +1457,18 @@ fn stored(typed: f64, unit: &Unit) -> Option<i64> {
 
 /// One property's field: the one number box for a number, a line of text for a text, a list for a
 /// closed set, and a read-only value for the rows this build has no field for yet.
-fn field(
-    ui: &mut Ui,
-    ty: &PropertyType,
-    value: Option<ValueDraft>,
+struct FieldContext<'a> {
     aging: PriceAging,
     lang: Lang,
-    unit: Option<&Unit>,
-) -> Option<ValueDraft> {
+    unit: Option<&'a Unit>,
+    rules: &'a [String],
+    code: PropertyCode,
+}
+
+fn field(ui: &mut Ui, ty: &PropertyType, value: Option<ValueDraft>, context: &FieldContext<'_>) -> Option<ValueDraft> {
+    let aging = context.aging;
+    let lang = context.lang;
+    let unit = context.unit;
     let mut written = None;
     match (ty, value) {
         (PropertyType::Length { min, max }, Some(ValueDraft::Number(mut millimetres))) => {
@@ -1527,6 +1549,22 @@ fn field(
                 written = Some(ValueDraft::Text(text));
             }
         }
+        (PropertyType::Rule { .. }, Some(ValueDraft::Rule(mut chosen))) => {
+            let original = chosen.clone();
+            let label = chosen.clone().unwrap_or_else(|| Message::CatalogueNoRule.text(lang).to_owned());
+            egui::ComboBox::from_id_salt(("catalogue-rule", context.code.get())).selected_text(label).show_ui(
+                ui,
+                |ui| {
+                    ui.selectable_value(&mut chosen, None, Message::CatalogueNoRule.text(lang));
+                    for option in context.rules {
+                        ui.selectable_value(&mut chosen, Some(option.clone()), option.as_str());
+                    }
+                },
+            );
+            if chosen != original {
+                written = Some(ValueDraft::Rule(chosen));
+            }
+        }
         (PropertyType::Enum(options), Some(ValueDraft::Choice(mut chosen))) => {
             egui::ComboBox::from_id_salt(format!("catalogue-enum-{chosen}")).selected_text(chosen.clone()).show_ui(
                 ui,
@@ -1559,6 +1597,7 @@ fn describe(value: &PropertyValue) -> String {
         PropertyValue::Money(price) => format!("{price}"),
         PropertyValue::Text(text) => text.clone(),
         PropertyValue::Enum(slug) => slug.clone(),
+        PropertyValue::Rule(rule) => rule.clone(),
         PropertyValue::Number(number) => format!("{number}"),
         PropertyValue::Bool(flag) => format!("{flag}"),
         PropertyValue::Asset(asset) => format!("{} · {}", asset.path(), asset.hash()),
@@ -1692,6 +1731,7 @@ fn type_name(ty: &PropertyType, lang: Lang, unit: Option<&Unit>) -> String {
         PropertyType::Text { max_chars } => Message::TypeText.with(lang, [max_chars]),
         PropertyType::Enum(options) => Message::TypeOneOf.with(lang, [options.join(", ")]),
         PropertyType::Ref => Message::TypeAnotherItem.text(lang).to_owned(),
+        PropertyType::Rule { .. } => Message::TypeRule.text(lang).to_owned(),
         PropertyType::Date => Message::TypeDate.text(lang).to_owned(),
         PropertyType::Color => Message::TypeColour.text(lang).to_owned(),
         PropertyType::Number { unit: row, min, max } => {
@@ -3255,7 +3295,7 @@ mod tests {
         for (slug, value) in [
             ("length", ValueDraft::Number(30.0)),
             ("diameter", ValueDraft::Number(8.0)),
-            ("layout-rule", ValueDraft::Text("side-panel-pattern".to_owned())),
+            ("layout-rule", ValueDraft::Rule(Some("side-panel-pattern".to_owned()))),
         ] {
             let code = catalogue.properties().by_slug(slug).expect("the starter names the row").code();
             draft.values.insert(code, value);
@@ -3585,6 +3625,129 @@ mod tests {
         std::fs::write(package.join("manifest.json"), serde_json::to_string(&manifest).expect("a manifest"))
             .expect("the manifest");
         root
+    }
+
+    /// A writable package with a fastener kind and two rules, one fastener and one hardware.
+    fn fastener_folder(name: &str) -> PathBuf {
+        let root = folder(name);
+        let package = root.join("packages").join("starter");
+        std::fs::write(
+            package.join("registry.json"),
+            json!({
+                "version": REGISTRY_VERSION,
+                "properties": [
+                    { "code": 1, "slug": "length", "label": "Length", "type": "length", "min_um": 1000, "max_um": 6000000 },
+                    { "code": 2, "slug": "layout-rule", "label": "Layout rule", "type": "rule", "family": "fastener" }
+                ],
+                "kinds": [{
+                    "code": 1, "slug": "fastener", "label": "Fastener",
+                    "accepts": [1, 2], "required": [1, 2]
+                }]
+            })
+            .to_string(),
+        )
+        .expect("the fastener registry");
+        let rules = package.join("rules");
+        std::fs::create_dir_all(&rules).expect("the rules folder");
+        std::fs::write(
+            rules.join("system-32-side.json"),
+            json!({
+                "version": 1,
+                "id": "system-32-side",
+                "rule": "side-panel-pattern",
+                "label": "System 32 row on a side panel",
+                "family": "fastener",
+                "owner": { "kind": "standard" },
+                "axes": [{ "kind": "values", "key": "thickness", "type": "length", "values": [18000] }],
+                "result": [
+                    { "key": "pattern", "type": "positions", "required": true },
+                    { "key": "min-wall", "type": "length", "required": true },
+                    { "key": "engagement", "type": "length", "required": true }
+                ],
+                "cells": [{
+                    "keys": [18000],
+                    "result": {
+                        "pattern": { "pitch": 32000, "setback": 37000, "min_corner": 32000, "count": { "kind": "fit" } },
+                        "min-wall": 4000,
+                        "engagement": 12000
+                    }
+                }]
+            })
+            .to_string(),
+        )
+        .expect("the fastener rule");
+        std::fs::write(
+            rules.join("hinge-table.json"),
+            json!({
+                "version": 1,
+                "id": "hinge-table",
+                "rule": "overlay-rule",
+                "label": "Hinge table",
+                "family": "hardware",
+                "owner": { "kind": "standard" },
+                "axes": [{ "kind": "values", "key": "thickness", "type": "length", "values": [18000] }],
+                "result": [{ "key": "length", "type": "length", "required": true }],
+                "cells": [{ "keys": [18000], "result": { "length": 12000 } }]
+            })
+            .to_string(),
+        )
+        .expect("the hardware rule");
+        let mut manifest = ManifestWire::new(1, "Starter");
+        manifest.rules = vec!["system-32-side".to_owned(), "hinge-table".to_owned()];
+        std::fs::write(package.join("manifest.json"), serde_json::to_string(&manifest).expect("a manifest"))
+            .expect("the manifest");
+        root
+    }
+
+    #[test]
+    fn a_new_fastener_offers_the_fastener_rules_and_refuses_to_save_with_none() {
+        // O45: the card picks the layout rule from the rules the package holds; a record with no
+        // rule is refused before anything is written, and a picked rule survives the save.
+        let root = fastener_folder("catalogue-fastener-rule");
+        let before = FolderSource::at(&root).revision().expect("a stamp");
+        let mut editor = CatalogueEditor::open(&root);
+        assert!(editor.catalogue().is_some(), "the folder reads: {:?}", editor.refusal());
+        editor.new_item(Lang::En);
+        let rule_code = editor
+            .catalogue()
+            .and_then(|catalogue| catalogue.properties().by_slug("layout-rule"))
+            .expect("the row")
+            .code();
+        let draft = editor.draft.as_mut().expect("a new fastener record");
+        draft.name = "Dowel 8 x 30".to_owned();
+        draft.slug = "dowel-8-30".to_owned();
+        assert!(
+            matches!(draft.values.get(&rule_code), Some(ValueDraft::Rule(None))),
+            "a new record starts on no rule and has to choose one"
+        );
+        let refusal = editor.save(Lang::En).expect_err("no rule chosen is not a record");
+        assert!(refusal.contains("layout-rule"), "the sentence names the row: {refusal}");
+        assert_eq!(FolderSource::at(&root).revision().expect("a stamp"), before, "nothing was written");
+
+        let context = egui::Context::default();
+        crate::set_language(&context, Lang::En);
+        let drawn = frame(&context, &mut editor, Vec::new());
+        assert!(words(&drawn).iter().any(|text| text == "No rule"), "the card draws the empty picker");
+        click(&context, &mut editor, &drawn, "No rule");
+        let opened = frame(&context, &mut editor, Vec::new());
+        let offered = words(&opened);
+        assert!(
+            offered.iter().any(|text| text == "side-panel-pattern"),
+            "the picker offers the fastener rule: {offered:?}"
+        );
+        assert!(!offered.iter().any(|text| text == "overlay-rule"), "and not a hardware rule: {offered:?}");
+
+        let draft = editor.draft.as_mut().expect("the draft is still open");
+        draft.values.insert(rule_code, ValueDraft::Rule(Some("side-panel-pattern".to_owned())));
+        let id = editor.save(Lang::En).expect("a record naming a rule the package holds saves");
+        let catalogue = editor.catalogue().expect("read back");
+        let saved = catalogue.item(id).expect("the record the card wrote");
+        assert_eq!(
+            saved.prop(rule_code),
+            Some(&PropertyValue::Rule("side-panel-pattern".to_owned())),
+            "the file carries the rule reference"
+        );
+        assert_eq!(catalogue.rule_name(saved, "layout-rule"), Some("side-panel-pattern"));
     }
 
     #[test]

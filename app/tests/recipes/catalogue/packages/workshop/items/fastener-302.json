@@ -12,7 +12,7 @@
       "value": 8000
     },
     "layout-rule": {
-      "type": "text",
+      "type": "rule",
       "value": "side-panel-pattern"
     },
     "length": {
