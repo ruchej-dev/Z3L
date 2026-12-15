@@ -523,6 +523,18 @@ Rules:
   it, and a workshop with no price list types one row and is done. A record without axes is today's
   record — one article, one price — and nothing about it changes.
 
+**A mechanism is a class whose parts a rule table names.** A hinge is not one record but a system —
+a cup, a mounting plate and a cap — chosen by the build's own numbers; the same lookup serves one
+whose system is a single record, so a pantograph takes no second path. The **axes** are the build's
+numbers (carcass and door thickness, overlay, opening angle, cup mounting), the **fields** are the
+records and their counts (`<field>` a record, `<field>-count` its count, absent means one), and the
+cell that answers is the answer. The record must carry a class and name its table in its
+`layout-rule` row; a record with no class, a missing axis value, a value no row covers or a field
+naming an absent record is a refusal naming what found nothing (`Catalogue::mechanism_parts`, O32).
+The articulation stays out of it: a rule table answers which parts and never how they move. In the
+order package a mechanism node resolves to one fitting row per part, in the rule's field order, each
+priced at its record's piece price times its count.
+
 **A scene stores the axes it chose, never the cell.** An instance names the record and the axis values
 as document data; the article and the price are resolved where the matrix is read. A supplier who
 renumbers a cell, or a price list a month newer than the scene, must move nothing a person did

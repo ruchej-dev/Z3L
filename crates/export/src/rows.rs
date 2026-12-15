@@ -162,7 +162,18 @@ fn walk(
         context.nodes.insert(id.get(), node_row(id, parent.get(), child.name(), child.placement(), class, &path));
         note_class(context, class);
         note_properties(context, project.properties(id), id);
-        if level_of(class) == Some(Level::Fitting) {
+        if let Some(instance) = project.instance(id)
+            && let Some(table) = catalog.mechanism_table(instance.item())
+        {
+            // A mechanism is a class whose parts a hardware rule names (O32): one fitting row per
+            // part, in the rule's field order, each priced at its record's piece price times count.
+            let inputs = mechanism_inputs(project, id, table);
+            let parts = catalog.mechanism_parts(instance.item(), &inputs)?;
+            for (index, part) in parts.iter().enumerate() {
+                let ordinal = u64::try_from(index).unwrap_or(0).saturating_add(1);
+                context.fittings.insert((id.get(), ordinal), mechanism_part_row(project, catalog, id, ordinal, part));
+            }
+        } else if level_of(class) == Some(Level::Fitting) {
             context.fittings.insert((id.get(), 0), fitting_row(project, catalog, id, class));
         }
         // A bought bar is cut to length, so it is a row of the cut list even though it is no panel:
@@ -502,6 +513,68 @@ fn facade_row(facts: &PanelFacts<'_>, product_id: u64, glass: bool) -> Vec<Cell>
         Cell::Integer(facts.thickness.micrometres()),
         Cell::Text(supply_of(facts.class).map_or("", supply_text).to_owned()),
         Cell::Boolean(glass),
+    ]
+}
+
+/// The build's own numbers a mechanism node carries, read for the axes its rule declares.
+///
+/// A node stores its chosen axis values as its own properties, named by the axis slug: a length as a
+/// length, an angle as an angle (millidegrees), a count as an integer and a word as text or a choice.
+fn mechanism_inputs(
+    project: &Project,
+    id: Id,
+    table: &catalog::RuleTable,
+) -> BTreeMap<catalog::Slug, catalog::AxisValue> {
+    let mut inputs = BTreeMap::new();
+    let Some(properties) = project.properties(id) else { return inputs };
+    for axis in table.axes() {
+        let Some(value) = properties.get(axis.key().as_str()) else { continue };
+        let typed = match (axis.ty(), value) {
+            (catalog::AxisType::Length, PropertyValue::Length { value }) => Some(catalog::AxisValue::Length(*value)),
+            (catalog::AxisType::Number, PropertyValue::Integer { value }) => Some(catalog::AxisValue::Number(*value)),
+            (catalog::AxisType::Number, PropertyValue::Angle { value }) => {
+                Some(catalog::AxisValue::Number(value.millidegrees()))
+            }
+            (catalog::AxisType::Slug, PropertyValue::Text { value }) => {
+                catalog::Slug::new(value.clone()).ok().map(catalog::AxisValue::Slug)
+            }
+            (catalog::AxisType::Slug, PropertyValue::Choice { key, .. }) => {
+                catalog::Slug::new(key.clone()).ok().map(catalog::AxisValue::Slug)
+            }
+            _ => None,
+        };
+        if let Some(value) = typed {
+            inputs.insert(axis.key().clone(), value);
+        }
+    }
+    inputs
+}
+
+/// One fitting row of a mechanism part: the mechanism node, the part's record, its count and price.
+fn mechanism_part_row(
+    project: &Project,
+    catalog: &Catalogue,
+    id: Id,
+    ordinal: u64,
+    part: &catalog::MechanismPart,
+) -> Vec<Cell> {
+    let item = catalog.item(part.item);
+    let class = item.and_then(|item| item.class());
+    let each = item
+        .and_then(|item| catalog.price(item))
+        .filter(|price| price.unit == catalog::PriceUnit::Piece)
+        .map_or(0, |price| rounded_i64(price.value().minor() as f64).unwrap_or(0));
+    let count = i64::try_from(part.count).unwrap_or(i64::MAX);
+    vec![
+        Cell::Integer(id.get() as i64),
+        Cell::Integer(i64::try_from(ordinal).unwrap_or(i64::MAX)),
+        Cell::Integer(project.parent_of(id).map_or(0, |parent| parent.get() as i64)),
+        Cell::Integer(project.product_of(id).map_or(0, Id::get) as i64),
+        Cell::Text(class.map_or_else(String::new, class_text)),
+        Cell::Text(String::new()),
+        Cell::Integer(count),
+        Cell::Text(part.item.to_string()),
+        Cell::Integer(each.saturating_mul(count)),
     ]
 }
 

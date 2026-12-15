@@ -625,6 +625,48 @@ pub enum CatalogError {
         /// The value both cells claim.
         value: String,
     },
+    /// A mechanism record carries no class, so nothing says what it is made of.
+    #[error("record `{name}` (`{item}`) carries no class; a mechanism is a class whose parts a rule names")]
+    MechanismNoClass {
+        /// The record.
+        item: ItemId,
+        /// Its name, for the sentence.
+        name: String,
+    },
+    /// A mechanism record names no hardware rule table.
+    #[error("record `{name}` (`{item}`) names no hardware rule table")]
+    MechanismNoRule {
+        /// The record.
+        item: ItemId,
+        /// Its name.
+        name: String,
+    },
+    /// A mechanism record names a hardware rule table no package declares.
+    #[error("record `{name}` (`{item}`) names rule table `{rule}`, which no package declares")]
+    MechanismUnknownRule {
+        /// The record.
+        item: ItemId,
+        /// Its name.
+        name: String,
+        /// The rule table it named.
+        rule: String,
+    },
+    /// A rule table of a mechanism names no record field.
+    #[error("rule table `{table}` names no record a mechanism is made of")]
+    MechanismNoParts {
+        /// The table.
+        table: String,
+    },
+    /// A mechanism rule names a record the directory does not hold.
+    #[error("mechanism `{item}`: field `{field}` names record `{part}`, which the directory does not hold")]
+    MechanismUnknownPart {
+        /// The mechanism record.
+        item: ItemId,
+        /// The field that named the part.
+        field: String,
+        /// The record it named.
+        part: ItemId,
+    },
     /// A cell names a result the table does not declare.
     #[error("rule table `{table}`, cell {cell}: `{field}` is not one of its results")]
     RuleUnknownField {
