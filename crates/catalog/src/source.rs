@@ -188,6 +188,76 @@ impl Revision {
     }
 }
 
+/// Where an asset was found and whether its bytes still match the hash the record named.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AssetState {
+    /// The file matches the hash the record declared.
+    Current,
+    /// The file changed since the record declared its hash: a new version to accept, never a swap.
+    Changed {
+        /// The hash the record declared.
+        declared: String,
+        /// The hash of the bytes on disk now.
+        found: String,
+    },
+}
+
+/// One asset resolved through the package chain.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResolvedAsset {
+    /// The package whose file won, in the chain's order.
+    pub package: String,
+    /// The file on disk.
+    pub path: PathBuf,
+    /// Whether the file still matches the declared hash.
+    pub state: AssetState,
+}
+
+/// Checks every asset a record names: the package must carry the file and the path must stay
+/// inside the package, so a copied package cannot point at another folder (`§5.5`).
+fn check_assets(folder: &Path, package: &str, item_path: &Path, wire: &crate::wire::ItemWire) -> Result<(), LoadError> {
+    fn walk(
+        value: &crate::property::PropertyValue,
+        folder: &Path,
+        package: &str,
+        item_path: &Path,
+        item: model::ItemId,
+    ) -> Result<(), LoadError> {
+        match value {
+            crate::property::PropertyValue::Asset(asset) => {
+                let file = folder.join("assets").join(asset.path());
+                let refuse = |reason: String| LoadError::File {
+                    package: package.to_owned(),
+                    path: item_path.to_path_buf(),
+                    reason,
+                };
+                let canonical = fs::canonicalize(&file).map_err(|_| {
+                    refuse(format!("item `{item}` names asset `{}`, which the package does not carry", asset.path()))
+                })?;
+                let root = fs::canonicalize(folder).map_err(|error| refuse(error.to_string()))?;
+                if !canonical.starts_with(&root) || !canonical.is_file() {
+                    return Err(refuse(format!(
+                        "item `{item}` names asset `{}`, a path that leaves the package",
+                        asset.path()
+                    )));
+                }
+                Ok(())
+            }
+            crate::property::PropertyValue::Set(values) => {
+                for element in values {
+                    walk(element, folder, package, item_path, item)?;
+                }
+                Ok(())
+            }
+            _ => Ok(()),
+        }
+    }
+    for value in wire.props.values() {
+        walk(value, folder, package, item_path, wire.id)?;
+    }
+    Ok(())
+}
+
 /// A source of directory snapshots.
 ///
 /// A reader hands over one value and never a live store (`§15`), so a consumer cannot hold half a
@@ -278,6 +348,43 @@ impl FolderSource {
     pub fn registry(&self, package: &str) -> Result<RegistryWire, LoadError> {
         let path = self.root.join(PACKAGES_DIR).join(package).join(REGISTRY_FILE);
         read_json(&path, package)
+    }
+
+    /// Resolves an asset through the package chain: the workshop's own packages first, in the
+    /// order the directory lists them, then the package that declared the record (`§5.5`).
+    ///
+    /// A file at the same path whose hash differs from the one the record named is answered as
+    /// [`AssetState::Changed`] — a version to accept — and never silently swapped in.
+    pub fn resolve_asset(&self, declaring: &str, asset: &crate::property::Asset) -> Result<ResolvedAsset, LoadError> {
+        let listing = self.listing()?;
+        let mut order: Vec<String> =
+            listing.packages.iter().filter(|name| name.as_str() != declaring).cloned().collect();
+        if listing.packages.iter().any(|name| name == declaring) {
+            order.push(declaring.to_owned());
+        }
+        for package in order {
+            let folder = self.root.join(PACKAGES_DIR).join(&package).join("assets");
+            let path = folder.join(asset.path());
+            let Ok(canonical) = fs::canonicalize(&path) else { continue };
+            let Ok(root) = fs::canonicalize(self.root.join(PACKAGES_DIR).join(&package)) else { continue };
+            if !canonical.starts_with(&root) || !canonical.is_file() {
+                continue;
+            }
+            let bytes = fs::read(&canonical)
+                .map_err(|error| LoadError::Read { path: canonical.clone(), reason: error.to_string() })?;
+            let found = crate::part::ContentHash::of_bytes(&bytes);
+            let state = if found.as_str() == asset.hash() {
+                AssetState::Current
+            } else {
+                AssetState::Changed { declared: asset.hash().to_owned(), found: found.as_str().to_owned() }
+            };
+            return Ok(ResolvedAsset { package, path: canonical, state });
+        }
+        Err(LoadError::File {
+            package: declaring.to_owned(),
+            path: self.root.join(PACKAGES_DIR).join(declaring).join("assets").join(asset.path()),
+            reason: format!("the package carries no asset `{}`", asset.path()),
+        })
     }
 
     /// The connected packages, and the schema of the file that lists them.
@@ -460,6 +567,7 @@ fn load_inner(
         for entry in read_dir(&items_dir, &package)? {
             let path = items_dir.join(&entry);
             let wire: crate::wire::ItemWire = read_json(&path, &package)?;
+            check_assets(&folder, &package, &path, &wire)?;
             if wire.id.package() != owner {
                 return Err(LoadError::ForeignItem {
                     package: package.clone(),
@@ -1125,6 +1233,113 @@ mod tests {
         assert_eq!(quotes[0].currency().code(), "RUB");
         assert_eq!(quotes[0].source().as_str(), "dealer");
         assert_eq!(directory.overlays().len(), 3);
+    }
+
+    /// Two connected packages: `shop` first and `supplier` declaring one record with an asset.
+    fn asset_packages(root: &Path, declared_hash: &str, asset_path: &str) {
+        for (name, id) in [("shop", 2u32), ("supplier", 1u32)] {
+            let package = root.join(PACKAGES_DIR).join(name);
+            fs::create_dir_all(package.join(ITEMS_DIR)).expect("the package folder");
+            fs::write(
+                package.join(MANIFEST_FILE),
+                serde_json::json!({ "version": MANIFEST_VERSION, "id": id, "name": name, "package_version": 1 })
+                    .to_string(),
+            )
+            .expect("the manifest");
+            fs::write(
+                package.join(REGISTRY_FILE),
+                serde_json::json!({ "version": 2, "properties": [], "kinds": [], "families": [] }).to_string(),
+            )
+            .expect("the registry");
+        }
+        fs::write(
+            root.join(DIRECTORY_FILE),
+            serde_json::json!({ "version": 1, "packages": ["shop", "supplier"] }).to_string(),
+        )
+        .expect("the listing");
+        let supplier = root.join(PACKAGES_DIR).join("supplier");
+        fs::write(
+            supplier.join(REGISTRY_FILE),
+            serde_json::json!({
+                "version": 2,
+                "properties": [
+                    { "code": 1, "slug": "thickness", "label": "Thickness", "type": "length", "min_um": 1000, "max_um": 1000000 },
+                    { "code": 4, "slug": "picture", "label": "Picture", "type": "asset" }
+                ],
+                "kinds": [{
+                    "code": 1, "slug": "sheet-material", "label": "Sheet material",
+                    "accepts": [1, 4], "required": [1], "traits": ["sheet"]
+                }]
+            })
+            .to_string(),
+        )
+        .expect("the registry");
+        fs::write(
+            supplier.join(ITEMS_DIR).join("sheet-1.json"),
+            serde_json::json!({
+                "id": "1-1", "kind": "sheet-material", "name": "Oak", "slug": "oak",
+                "props": {
+                    "thickness": { "type": "length", "value": 18000 },
+                    "picture": { "type": "asset", "value": { "path": asset_path, "hash": declared_hash } }
+                }
+            })
+            .to_string(),
+        )
+        .expect("the record");
+    }
+
+    fn write_asset(package: &Path, relative: &str, bytes: &[u8]) {
+        let path = package.join("assets").join(relative);
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).expect("the asset folder");
+        }
+        fs::write(path, bytes).expect("the asset");
+    }
+
+    #[test]
+    fn an_asset_is_found_in_the_workshop_package_first_and_a_change_is_a_notice() {
+        let temp = TempDir::new("asset-chain");
+        let shop_hash = crate::part::ContentHash::of_bytes(b"shop picture");
+        asset_packages(&temp.0, shop_hash.as_str(), "pictures/oak.png");
+        let shop = temp.0.join(PACKAGES_DIR).join("shop");
+        let supplier = temp.0.join(PACKAGES_DIR).join("supplier");
+        write_asset(&supplier, "pictures/oak.png", b"supplier picture");
+        write_asset(&shop, "pictures/oak.png", b"shop picture");
+        let source = FolderSource::at(&temp.0);
+        let _directory = source.snapshot().expect("the package chain loads");
+        let declared = crate::property::Asset::new("pictures/oak.png", shop_hash.as_str()).expect("an asset");
+        let resolved = source.resolve_asset("supplier", &declared).expect("resolved");
+        assert_eq!(resolved.package, "shop", "the workshop package wins over the declaring one");
+        assert_eq!(resolved.path, fs::canonicalize(shop.join("assets").join("pictures/oak.png")).expect("a path"));
+        assert_eq!(resolved.state, AssetState::Current);
+
+        // The workshop replaces its picture: the record's hash no longer matches, and the answer is a
+        // version to accept rather than a silent swap.
+        write_asset(&shop, "pictures/oak.png", b"a new picture");
+        let changed = source.resolve_asset("supplier", &declared).expect("resolved");
+        assert_eq!(
+            changed.state,
+            AssetState::Changed {
+                declared: shop_hash.as_str().to_owned(),
+                found: crate::part::ContentHash::of_bytes(b"a new picture").as_str().to_owned(),
+            }
+        );
+        assert_eq!(changed.package, "shop");
+    }
+
+    #[test]
+    fn an_asset_path_leaving_its_package_or_missing_is_a_load_refusal() {
+        let temp = TempDir::new("asset-refused");
+        asset_packages(&temp.0, "abc", "../outside.png");
+        let refusal = FolderSource::at(&temp.0).snapshot().expect_err("a path leaving the package");
+        let sentence = refusal.to_string();
+        assert!(sentence.contains("outside.png"), "{sentence}");
+
+        let temp = TempDir::new("asset-missing");
+        asset_packages(&temp.0, "abc", "pictures/oak.png");
+        let refusal = FolderSource::at(&temp.0).snapshot().expect_err("the package carries no such file");
+        let sentence = refusal.to_string();
+        assert!(sentence.contains("pictures/oak.png"), "{sentence}");
     }
 
     #[test]

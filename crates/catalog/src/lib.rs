@@ -80,7 +80,7 @@ pub use rule::{
 pub use select::{DEFAULT_SLUG, Selection, Slot, SlotId, Step};
 pub use set::{MAX_SET_ENTRIES, Set, SetCode, SetEntry, SetRegistry};
 pub use slug::{MAX_SLUG_CHARS, Slug};
-pub use source::{CatalogueSource, FolderSource, LoadError, Revision};
+pub use source::{AssetState, CatalogueSource, FolderSource, LoadError, ResolvedAsset, Revision};
 pub use starter::{GROUP_SLUG, MATERIAL_SLUG, PRICE_SLUG, Starter, default_catalogue};
 pub use unit::{MAX_DECIMALS, Quantity, Unit, UnitCode, UnitRegistry};
 pub use view::{
