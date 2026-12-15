@@ -580,8 +580,8 @@ already says what happened; history before this file is `git log --oneline`.
 ### Fixed
 
 - Wheel zoom in the render place no longer stops after a few notches: the picture now zooms up to
-  4096× instead of freezing at 32×, and in Camera mode the camera keeps moving past the viewport's
-  10 mm floor down to 10 µm (U167, ADR 0304).
+  4096× instead of freezing at 32×, and in Camera mode the wheel narrows the camera's lens instead
+  of dollying into the fixed orbit target and saturating there (U167, ADR 0304).
 
 - A light's symbol follows the hand: a window's face and outline move and turn under the drag
   instead of standing still until the release, and a rectangle now wears the same direction arrow as a

@@ -1499,19 +1499,29 @@ mod tests {
     }
 
     #[test]
-    fn the_render_zoom_closes_past_the_viewports_floor() {
-        // U167: the viewport stops its dolly at 10 mm; the render place's free camera keeps going
-        // down to ten micrometres so the wheel never freezes after a few notches in a close-up.
+    fn the_render_zoom_narrows_the_lens_instead_of_stopping_at_the_orbit_target() {
+        // U167: an authored camera's orbit target is a fixed point a metre ahead; dollying toward it
+        // saturated after a couple of times of zoom (the eye reached the target and the objects
+        // beyond stopped growing). The render place's zoom narrows the lens instead, so the eye and
+        // target stay put and the picture keeps zooming across the whole working range.
         let mut camera = Camera::new(geom::DVec3::ZERO, 1_000.0).expect("a camera");
+        let before = camera.visible_height();
+        let eye = camera.eye();
         for _ in 0..30 {
             camera.zoom_render(0.8);
         }
-        assert!(camera.distance() < crate::camera::MIN_DISTANCE_MM, "the render zoom passes the viewport floor");
-        assert!(camera.distance() >= crate::camera::RENDER_MIN_DISTANCE_MM);
-        for _ in 0..200 {
+        assert_eq!(camera.distance(), 1_000.0, "the lens zoom leaves the orbit target alone");
+        assert_eq!(camera.eye(), eye, "and moves no eye");
+        assert!(
+            camera.visible_height() < before * 0.01,
+            "thirty notches shrink the view a hundredfold: {} from {before}",
+            camera.visible_height()
+        );
+        for _ in 0..400 {
             camera.zoom_render(0.5);
         }
-        assert_eq!(camera.distance(), crate::camera::RENDER_MIN_DISTANCE_MM, "with its own far lower floor");
+        let Projection::Perspective { fov_y } = camera.projection() else { panic!("a perspective camera") };
+        assert!((fov_y - crate::camera::RENDER_MIN_FOV).abs() < 1.0e-9, "with its own far lower lens floor: {fov_y}");
         let mut viewport = Camera::new(geom::DVec3::ZERO, 1_000.0).expect("a camera");
         for _ in 0..100 {
             viewport.zoom(0.5);

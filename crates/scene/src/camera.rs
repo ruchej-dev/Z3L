@@ -65,13 +65,14 @@ pub fn canonical_up(direction: DVec3) -> DVec3 {
 /// Closest camera distance from its target, in millimetres.
 pub const MIN_DISTANCE_MM: f64 = 10.0;
 
-/// Closest distance the render place's free camera may zoom to, in millimetres.
+/// The narrowest field of view the render place's free camera zooms to, in radians.
 ///
-/// The viewport stops at [`MIN_DISTANCE_MM`] because its depth buffer cares; a render view feeds
-/// analytic rays and can keep dollying far closer, so the wheel never stops on a hard wall while a
-/// person inspects a detail (U167). Ten micrometres is already a thousand times closer than the
-/// viewport's floor and far below what a furniture scene can usefully show.
-pub const RENDER_MIN_DISTANCE_MM: f64 = 0.01;
+/// A render view zooms by narrowing its lens rather than walking the eye toward the orbit target:
+/// that target is a fixed point a metre ahead of an authored camera and a dolly toward it saturated
+/// after a couple of times of zoom, so the wheel stopped (U167). A ten-thousandth of a radian is
+/// about 0.006°, some eight thousand times narrower than the default field of view and far past
+/// anything a furniture scene needs.
+pub const RENDER_MIN_FOV: f64 = 1.0e-4;
 
 /// Farthest camera distance from its target, in millimetres.
 pub const MAX_DISTANCE_MM: f64 = 1.0e6;
@@ -792,19 +793,28 @@ impl Camera {
         }
     }
 
-    /// Scales the render place's free camera by `factor`, allowing it to dolly past the viewport's
-    /// [`MIN_DISTANCE_MM`] floor down to [`RENDER_MIN_DISTANCE_MM`].
+    /// Scales the render place's free camera by `factor` by narrowing or widening its lens.
     ///
-    /// Only the render place uses this: its camera never drives the viewport's depth buffer, and
-    /// its picture is traced by analytic rays (U167). An authored, pinned camera is still left
-    /// alone; `factor <= 0` or a non-finite value is ignored.
+    /// A perspective view shrinks the tangent of half its field of view, down to [`RENDER_MIN_FOV`]
+    /// and up to the widest valid field of view; an orthographic view scales the height it shows.
+    /// The eye and the orbit target stay where they are, so the zoom never runs out of travel at the
+    /// target an authored camera's orbit was built around (U167). Only the render place uses this;
+    /// the viewport's [`Self::zoom`] keeps its distance limits and every other view stays untouched.
+    /// An authored, pinned camera is left alone; `factor <= 0` or a non-finite value is ignored.
     pub fn zoom_render(&mut self, factor: f64) {
         if self.fixed.is_some() || !factor.is_finite() || factor <= 0.0 {
             return;
         }
         match self.projection {
-            Projection::Perspective { .. } => {
-                self.distance = (self.distance * factor).clamp(RENDER_MIN_DISTANCE_MM, MAX_DISTANCE_MM);
+            Projection::Perspective { fov_y } => {
+                let half = (fov_y * 0.5).tan() * factor;
+                if !half.is_finite() || half <= 0.0 {
+                    return;
+                }
+                let fov = (2.0 * half.atan()).clamp(RENDER_MIN_FOV, PI - RENDER_MIN_FOV);
+                if fov.is_finite() {
+                    self.projection = Projection::Perspective { fov_y: fov };
+                }
             }
             Projection::Orthographic { height } => {
                 let scaled = height * factor;
