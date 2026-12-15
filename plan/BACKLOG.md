@@ -123,23 +123,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    whose runner record is missing is refused with both names; a new prototype is authored from
    the window and used without a code change; `cargo xtask ci` is green.
   `files: docs/domain/prototypes.md,docs/domain/classes.md,crates/model/src/class.rs,crates/catalog/src`
-- `[ ]` **K22** selecting and dragging one part of the imported kitchen does not stall
-  Why: The owner's report, 2026-12-10: in the imported 72 scene, selecting a стойка to move it
-   makes the program hang for a moment, and dragging the arrow stutters. Not measured yet, and
-   the three suspects are all in the way from a click to a frame: the drag opens a guarded
-   edit, so every dispatched placement copies the whole document (3 ms at 7 868 nodes), the
-   move rule and the resting guard measure obstacles against the whole scene per pointer move,
-   and a preview re-uploads every drawable's world vertices. Each of them is already a known
-   cost in docs/performance.md; what is missing is the number for this gesture.
-  Shape: Measure first, on the owner's 72.z3l: the time from the click to the gizmo appearing,
-   one frame of a drag and the dispatch inside it, and which of the three is the second. Then
-   take the biggest: a planned-style edit for a drag that is its own transaction, a move rule
-   that reads an index instead of walking the scene, or a preview that uploads one drawable.
-   The numbers go into docs/performance.md.
-  Done: Selecting a part of the imported 72.z3l and dragging its arrow holds the frame budget:
-   the click answers in under 100 ms and a drag frame costs what a still frame costs, measured
-   in docs/performance.md and asserted by a probe; cargo xtask ci is green.
-  `files: app/src/translate_gizmo.rs,app/src/document.rs,crates/model/src/project/move_query.rs,crates/model/src/project,crates/engine`
 - `[ ]` **K23** a board name is exact when two parts of its product share one band count
   Why: Measured in K20 (`plan/notes/K20.md`): a board is now named by its product block of the
    element list, and every board of both originals takes a part name (162 of 162 in `3.k3`, 155
@@ -335,6 +318,24 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/import/src/k3/plan.rs,crates/import/src/plan.rs,app/src/document.rs,docs/domain/k3-file.md`
 
 ## Done
+
+- `[x]` **K22** selecting and dragging one part of the imported kitchen does not stall
+  Why: The owner's report, 2026-12-10: in the imported 72 scene, selecting a стойка to move it
+   makes the program hang for a moment, and dragging the arrow stutters. Not measured yet, and
+   the three suspects are all in the way from a click to a frame: the drag opens a guarded
+   edit, so every dispatched placement copies the whole document (3 ms at 7 868 nodes), the
+   move rule and the resting guard measure obstacles against the whole scene per pointer move,
+   and a preview re-uploads every drawable's world vertices. Each of them is already a known
+   cost in docs/performance.md; what is missing is the number for this gesture.
+  Shape: Measure first, on the owner's 72.z3l: the time from the click to the gizmo appearing,
+   one frame of a drag and the dispatch inside it, and which of the three is the second. Then
+   take the biggest: a planned-style edit for a drag that is its own transaction, a move rule
+   that reads an index instead of walking the scene, or a preview that uploads one drawable.
+   The numbers go into docs/performance.md.
+  Done: Selecting a part of the imported 72.z3l and dragging its arrow holds the frame budget:
+   the click answers in under 100 ms and a drag frame costs what a still frame costs, measured
+   in docs/performance.md and asserted by a probe; cargo xtask ci is green.
+  `files: app/src/translate_gizmo.rs,app/src/document.rs,crates/model/src/project/move_query.rs,crates/model/src/project,crates/engine` — `c3701d4`
 
 - `[x]` **K21** a band keeps the thickness the file states, and a missing record is made rather than guessed
   Why: The owner's report, 2026-12-10: the project states an edge band of 0.45 or 0.5 mm and
