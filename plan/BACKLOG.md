@@ -144,6 +144,18 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Done
 
+- `[x]` **U169** the material window is audited with a 3D preview and the full engine-processed material channels
+  Why: The material window was a flat swatch with whole-millimetre coverage and no normal map
+   or bump, and the Render menu had no Materials row.
+  Shape: The Render menu opens the material window; the window edits the full record with a 3D
+   tracer preview, tile width and height, offset, projection, turn, specular, emission, sheen,
+   bump, normal map and coat tint; the materials crate is schema 2 and the final renderer
+   processes every channel.
+  Done: Tests: fractional tile and coat IOR survive the fields; the preview traces a picture;
+   emission and normal map change the picture; Render > Materials opens the window; cargo xtask
+   ci is green.
+  `files: crates/ui/src/material_window.rs,app/src/material_preview.rs,crates/materials/src/material.rs,crates/final/src/bsdf.rs,crates/final/src/gpu/shader.wgsl,app/src/render_menu.rs` — `053ea94`
+
 - `[x]` **U168** the render camera zoom narrows the lens instead of stopping at the orbit target
   Why: The owner scrolled the wheel in Camera mode and the zoom stopped: the render free camera
    dollied toward the authored camera's fixed placeholder target a metre ahead, so the eye
