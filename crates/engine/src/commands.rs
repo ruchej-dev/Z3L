@@ -375,7 +375,10 @@ static COMMANDS: &[CommandSpec] = &[
     drilling_cmds::DRILLING_APPLY,
     drilling_cmds::DRILLING_REMOVE,
     scene_cmds::CAMERA_CREATE,
+    scene_cmds::CAMERA_AIM_SET,
+    scene_cmds::LIGHT_AIM_SET,
     scene_cmds::LIGHT_CREATE,
+    scene_cmds::LIGHT_RIG_CREATE,
     scene_cmds::SCENE_ACTIVE_CAMERA_SET,
     scene_cmds::CAMERA_PROJECTION_SET,
     scene_cmds::CAMERA_LENS_SET,
@@ -861,6 +864,13 @@ mod tests {
         // render materials and no catalogue board (U176).
         let room = registry.get("scene.room.create").expect("scene.room.create is registered");
         assert_eq!(room.label().text(Lang::En), "Create room shell");
+        // Aiming is its own pair of commands and the room rig is one preset command (U177).
+        let aim_camera = registry.get("camera.aim.set").expect("camera.aim.set is registered");
+        assert_eq!(aim_camera.label().text(Lang::En), "Aim camera");
+        let aim_light = registry.get("light.aim.set").expect("light.aim.set is registered");
+        assert_eq!(aim_light.label().text(Lang::En), "Aim light");
+        let rig = registry.get("light.rig.create").expect("light.rig.create is registered");
+        assert_eq!(rig.label().text(Lang::En), "Stage a light rig");
         // The slot the frame reads is written by its own command, so the card, the palette and the
         // assistant all take one undo entry per assignment (U129, ADR 0245).
         let slot = registry.get("node.material.set").expect("node.material.set is registered");
@@ -889,7 +899,7 @@ mod tests {
         // records, and the line goes with it in the same act (U159).
         let join = registry.get("connection.join").expect("connection.join is registered");
         assert_eq!(join.label().text(Lang::En), "Join the fastener to a board");
-        assert_eq!(registry.specs().len(), 96);
+        assert_eq!(registry.specs().len(), 99);
     }
 
     #[test]

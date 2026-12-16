@@ -97,7 +97,8 @@ render draws the final image of a saved scene and writes it as a PNG, with no wi
 
 guide prints the domain this build works in as one JSON value: the two worlds of the program,
 the order of a build from scratch, the shapes a product frame takes, the three stances of a
-panel, the semantic classes with the words a person types for them, the units and the sides.
+panel, the semantic classes with the words a person types for them, the units, the sides, and
+the one aiming convention of cameras and lights along local -Z.
 A caller reads it before it composes anything; the same value travels in the tool server's
 `command_list` answer.
 

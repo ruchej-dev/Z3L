@@ -503,6 +503,7 @@ fn params_for(id: &str, session: &Session, context: &PaletteContext, lang: Lang)
             name: Message::ToolCamera.text(lang).to_owned(),
             placement: Placement::IDENTITY,
             projection: CameraProjection::DEFAULT,
+            look_at: None,
         }),
         LIGHT_CREATE_ID => json(&LightCreate {
             parent: create_parent(session, context),
@@ -512,6 +513,7 @@ fn params_for(id: &str, session: &Session, context: &PaletteContext, lang: Lang)
             color: [1.0, 0.97, 0.92],
             intensity: 1.0,
             size: LightSize::DEFAULT,
+            look_at: None,
         }),
         _ => Err(Message::PaletteNeedsSelection.text(lang).to_owned()),
     }

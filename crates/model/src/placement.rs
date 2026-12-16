@@ -5,7 +5,7 @@
 //! millimetres: every persisted length is a [`Length`] in micrometres and every angle is a
 //! [`Degrees`] in millidegrees.
 
-use geom::{DQuat, DVec3, EulerRot};
+use geom::{DMat3, DQuat, DVec3, EulerRot};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -113,6 +113,28 @@ impl Placement {
     /// Applies only the rotation to a direction vector.
     pub fn transform_vector(self, vector: DVec3) -> DVec3 {
         self.rotation * vector
+    }
+
+    /// A placement at `eye` whose local `-Z` points at `target` and whose local `+Y` is as close
+    /// to world `+Z` as the direction allows (U177).
+    ///
+    /// This is the one aiming convention of a camera and a light: both look and emit along local
+    /// `-Z`, so the rotation takes local `-Z` onto the normalized eye-to-target direction. Up is
+    /// world `+Z` projected onto the plane square to that direction, falling back to `+Y` when the
+    /// aim is straight up or down. A coincident target (or a non-finite point) is refused: there
+    /// is no direction to aim along.
+    pub fn looking_at(eye: DVec3, target: DVec3) -> Result<Self, PlacementError> {
+        if !eye.is_finite() || !target.is_finite() {
+            return Err(PlacementError::NonFiniteTranslation);
+        }
+        let offset = target - eye;
+        let forward = offset.try_normalize().ok_or(PlacementError::CoincidentTarget)?;
+        let up = projected_up(forward, DVec3::Z)
+            .or_else(|| projected_up(forward, DVec3::Y))
+            .ok_or(PlacementError::CoincidentTarget)?;
+        let right = forward.cross(up).normalize();
+        let rotation = DQuat::from_mat3(&DMat3::from_cols(right, up, -forward)).normalize();
+        Self::new(eye, rotation)
     }
 
     /// The translation as exact micrometre lengths, rounded to the nearest micrometre.
@@ -228,6 +250,12 @@ impl PivotLocal {
     }
 }
 
+/// The part of `reference` square to `forward`, normalized, when it is long enough to define up.
+fn projected_up(forward: DVec3, reference: DVec3) -> Option<DVec3> {
+    let up = reference - forward * forward.dot(reference);
+    (up.length_squared() > 1.0e-12).then(|| up.normalize())
+}
+
 #[derive(Clone, Copy, Debug, Error, PartialEq)]
 pub enum PlacementError {
     /// The translation contains a NaN or an infinity.
@@ -242,6 +270,9 @@ pub enum PlacementError {
         /// The length of the rejected quaternion.
         length: f64,
     },
+    /// An aim's eye and target are the same point, so there is no direction to aim along.
+    #[error("the eye and the target point are the same point, so there is no aim")]
+    CoincidentTarget,
 }
 
 /// Accepted deviation from unit length for a rotation quaternion.
@@ -460,6 +491,25 @@ mod tests {
         assert_eq!(wrapped.x, Degrees::from_millidegrees(180_000));
         assert_eq!(wrapped.y, Degrees::from_millidegrees(179_000));
         assert_eq!(wrapped.z, Degrees::from_millidegrees(180_000));
+    }
+
+    #[test]
+    fn looking_at_points_local_minus_z_at_the_target_and_keeps_up_near_world_z() {
+        let eye = DVec3::new(0.0, 0.0, 200.0);
+        let target = DVec3::new(100.0, 0.0, 100.0);
+        let placed = Placement::looking_at(eye, target).expect("an aim");
+        assert_eq!(placed.translation(), eye, "the eye is the placement's translation");
+        let forward = placed.transform_vector(-DVec3::Z);
+        let wanted = (target - eye).normalize();
+        assert!(forward.dot(wanted) > 1.0 - 1.0e-9, "local -Z points at the target: {forward:?} vs {wanted:?}");
+        let up = placed.transform_vector(DVec3::Y);
+        assert!(up.dot(DVec3::Z) > 0.5, "up stays near world +Z: {up:?}");
+
+        // Straight down: up falls back to world +Y.
+        let down = Placement::looking_at(eye, DVec3::ZERO).expect("straight down");
+        assert!((down.transform_vector(-DVec3::Z) + DVec3::Z).length() < 1.0e-9);
+        assert!((down.transform_vector(DVec3::Y) - DVec3::Y).length() < 1.0e-9);
+        assert_eq!(Placement::looking_at(eye, eye), Err(PlacementError::CoincidentTarget));
     }
 
     #[test]

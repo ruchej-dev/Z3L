@@ -22,6 +22,8 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Added
 
+- Cameras and lights can be aimed at a world point: `look_at` on `camera.create`/`light.create`, `camera.aim.set` and `light.aim.set` point local `-Z` at a target with up near world `+Z` and refuse a target at the eye, the camera and light cards carry target fields, and `light.rig.create` stages a room rig of Key sun, Window, Fill, Ceiling and Pendant lights in one undo entry (U177).
+
 - One `scene.room.create` command builds a room shell — floor, ceiling, four walls and rectangular window openings with an optional jamb/sill/head frame and centred glass — as one group of painted boards with no catalogue board needed, the near side marked for the cutaway, in one undo entry (U176).
 
 - A wall, object or room group can be marked to cut away from the camera: the saved `cutaway` flag (written by `node.cutaway.set`, one undo entry) leaves the wall out of the frame while the active camera stands outside its outer side and brings it back from the room side, so a reopened scene keeps its cutaway where the session's hidden flag does not (U175).

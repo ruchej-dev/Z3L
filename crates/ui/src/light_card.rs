@@ -11,9 +11,10 @@
 //! [ADR 0247]: ../docs/decisions/0247-a-rectangular-light-is-a-face-at-watts.md
 
 use egui::Ui;
-use engine::scene_cmds::LIGHT_PARAMS_SET_ID;
-use engine::{EditScope, LightParamsSet, Session};
-use model::{Id, LightKind, LightNode, LightSize};
+use engine::scene_cmds::{LIGHT_AIM_SET_ID, LIGHT_PARAMS_SET_ID};
+use engine::{EditScope, LightAimSet, LightParamsSet, Session};
+use geom::DVec3;
+use model::{Id, LightKind, LightNode, LightSize, Placement};
 use text::{Lang, Message};
 use units::Length;
 
@@ -31,6 +32,12 @@ const SUN_TO_POINT_THRESHOLD: f32 = 100.0;
 /// The dimmest sun a switched lamp becomes: a five-watt lamp is still a light, not a zero.
 const MIN_SUN_INTENSITY: f32 = 0.05;
 
+/// The distance along the light's local `-Z` where the Aim section's target point sits, in mm.
+const AIM_TARGET_DISTANCE_MM: f64 = 1_000.0;
+
+/// The largest target coordinate the Aim fields accept, in millimetres.
+const AIM_LIMIT_MM: f64 = model::MAX_CONTOUR_COORDINATE.micrometres() as f64 / 1_000.0;
+
 /// Persistent state of the light card.
 #[derive(Debug, Default)]
 pub(crate) struct LightCard {
@@ -42,26 +49,34 @@ pub(crate) struct LightCard {
 #[derive(Clone, Debug, PartialEq)]
 struct Draft {
     light: Id,
-    base: (LightKind, [f32; 3], f32, LightSize),
+    base: (LightKind, [f32; 3], f32, LightSize, Placement),
     kind: LightKind,
     color: [f32; 3],
     intensity: f32,
     width_mm: f64,
     height_mm: f64,
+    target: [f64; 3],
 }
 
 impl Draft {
-    fn new(light: Id, kind: LightKind, color: [f32; 3], intensity: f32, size: LightSize) -> Self {
+    fn new(light: Id, kind: LightKind, color: [f32; 3], intensity: f32, size: LightSize, world: Placement) -> Self {
         Self {
             light,
-            base: (kind, color, intensity, size),
+            base: (kind, color, intensity, size, world),
             kind,
             color,
             intensity,
             width_mm: size.width().millimetres_f64(),
             height_mm: size.height().millimetres_f64(),
+            target: aim_point(world),
         }
     }
+}
+
+/// The world target an aim shows: one metre along the light's local `-Z` from its eye.
+fn aim_point(world: Placement) -> [f64; 3] {
+    let point = world.translation() + world.transform_vector(-DVec3::Z) * AIM_TARGET_DISTANCE_MM;
+    [point.x, point.y, point.z]
 }
 
 impl LightCard {
@@ -72,10 +87,11 @@ impl LightCard {
             self.error = None;
             return;
         };
-        let base = (light.kind(), light.color(), light.intensity(), light.size());
+        let world = session.project().world_placement(light_id).unwrap_or(light.placement());
+        let base = (light.kind(), light.color(), light.intensity(), light.size(), world);
         if self.draft.as_ref().is_none_or(|draft| draft.light != light_id || draft.base != base) {
             self.error = None;
-            self.draft = Some(Draft::new(light_id, base.0, base.1, base.2, base.3));
+            self.draft = Some(Draft::new(light_id, base.0, base.1, base.2, base.3, base.4));
         }
         let Some(draft) = self.draft.as_mut() else {
             return;
@@ -85,9 +101,11 @@ impl LightCard {
         // One token per frame for the colour and intensity fields: the edit that takes it is one
         // undo entry.
         let fresh = session.edit_scope();
+        let aim_fresh = session.edit_scope();
         let previous_kind = draft.kind;
         let mut switched = false;
         let mut commit = None;
+        let mut aim_commit = None;
         let mut cancelled = Vec::new();
         let mut refused = None;
         ui.separator();
@@ -155,8 +173,33 @@ impl LightCard {
             }
         });
 
+        // The aim: a world target point the light's local -Z points at (U177), typed as three
+        // millimetres and written by its own command.
+        ui.separator();
+        section(ui, "light.aim", Message::SectionAim.text(lang), false, |ui| {
+            for (axis, value) in ["X", "Y", "Z"].into_iter().zip(draft.target.iter_mut()) {
+                ui.horizontal(|ui| {
+                    ui.label(Message::AimTargetAxis.with(lang, [axis]));
+                    let outcome = Scrub::new(value)
+                        .speed(10.0)
+                        .range(-AIM_LIMIT_MM..=AIM_LIMIT_MM)
+                        .decimals(1)
+                        .unit("mm")
+                        .policy(CommitPolicy::Live)
+                        .edit(aim_fresh)
+                        .show(ui);
+                    if outcome.commit {
+                        aim_commit = outcome.scope;
+                    }
+                    refused = refused.or(outcome.error);
+                    cancelled.extend(outcome.cancelled);
+                });
+            }
+        });
+
         // Take a snapshot so the document borrow ends before a command runs.
         let fields = draft.clone();
+        let next_target = target_from_draft(&fields, lang);
         if let Some(error) = &self.error {
             ui.colored_label(theme::danger(ui), error);
         }
@@ -164,8 +207,10 @@ impl LightCard {
         for scope in cancelled {
             session.cancel_edit(scope);
         }
+        let mut dispatched = false;
         let commit = if switched { Some(None) } else { commit.map(Some) };
         if let Some(scope) = commit {
+            dispatched = true;
             match params_from_draft(&fields, lang).and_then(|request| apply_params(session, request, scope)) {
                 Ok(()) => {
                     self.error = None;
@@ -176,10 +221,43 @@ impl LightCard {
                 }
                 Err(error) => self.error = Some(error),
             }
-            ui.ctx().request_repaint();
-        } else if let Some(message) = refused {
+        }
+        if aim_commit.is_some() {
+            dispatched = true;
+            match next_target.and_then(|target| apply_aim(session, light_id, target, aim_commit)) {
+                Ok(()) => {
+                    self.error = None;
+                    self.draft = None;
+                }
+                Err(error) => self.error = Some(error),
+            }
+        }
+        if !dispatched && let Some(message) = refused {
             self.error = Some(message.text(lang).to_owned());
         }
+        if dispatched {
+            ui.ctx().request_repaint();
+        }
+    }
+}
+
+/// Reads the draft's target fields as micrometre lengths, refusing a value outside the editable range.
+fn target_from_draft(draft: &Draft, lang: Lang) -> Result<[Length; 3], String> {
+    let mut lengths = [Length::ZERO; 3];
+    for (slot, value) in lengths.iter_mut().zip(draft.target) {
+        *slot = Length::from_millimetres_f64(value).ok_or_else(|| Message::AimTargetInvalid.text(lang).to_owned())?;
+    }
+    Ok(lengths)
+}
+
+/// Aims the light at a world target; with a scope, the whole drag is one undo entry.
+fn apply_aim(session: &mut Session, light: Id, target: [Length; 3], scope: Option<EditScope>) -> Result<(), String> {
+    let params = json(&LightAimSet { light, target })?;
+    match scope {
+        Some(scope) => {
+            session.dispatch_in(scope, LIGHT_AIM_SET_ID, &params).map(|_| ()).map_err(|error| error.to_string())
+        }
+        None => dispatch(session, LIGHT_AIM_SET_ID, &params).map(|_| ()),
     }
 }
 
@@ -303,6 +381,7 @@ mod tests {
             color: [1.0, 0.9, 0.8],
             intensity: 2.0,
             size: LightSize::DEFAULT,
+            look_at: None,
         })
         .expect("params");
         let light =
@@ -313,7 +392,7 @@ mod tests {
     #[test]
     fn the_draft_reads_the_document_and_builds_one_request() {
         let (_, light) = light_session();
-        let draft = Draft::new(light, LightKind::Sun, [1.0, 0.9, 0.8], 2.0, LightSize::DEFAULT);
+        let draft = Draft::new(light, LightKind::Sun, [1.0, 0.9, 0.8], 2.0, LightSize::DEFAULT, Placement::IDENTITY);
         assert_eq!(
             params_from_draft(&draft, Lang::En),
             Ok(LightParamsSet {
@@ -332,12 +411,13 @@ mod tests {
         let before = session.project().revision();
         let bad_color = Draft {
             light,
-            base: (LightKind::Sun, [1.0; 3], 1.0, LightSize::DEFAULT),
+            base: (LightKind::Sun, [1.0; 3], 1.0, LightSize::DEFAULT, Placement::IDENTITY),
             kind: LightKind::Point,
             color: [1.5, 0.0, 0.0],
             intensity: 1.0,
             width_mm: 1000.0,
             height_mm: 1000.0,
+            target: [0.0, 0.0, -1_000.0],
         };
         assert!(params_from_draft(&bad_color, Lang::En).is_err());
         let bad_intensity = Draft { color: [1.0; 3], intensity: f32::NAN, ..bad_color };
@@ -345,12 +425,13 @@ mod tests {
         // A window's face is checked in the card too, so a scrub past its end is a sentence.
         let bad_face = Draft {
             light,
-            base: (LightKind::Area, [1.0; 3], 40.0, LightSize::DEFAULT),
+            base: (LightKind::Area, [1.0; 3], 40.0, LightSize::DEFAULT, Placement::IDENTITY),
             kind: LightKind::Area,
             color: [1.0; 3],
             intensity: 40.0,
             width_mm: 1.0,
             height_mm: 1000.0,
+            target: [0.0, 0.0, -1_000.0],
         };
         let refusal = params_from_draft(&bad_face, Lang::En).expect_err("a 1 mm face is refused");
         assert_eq!(refusal, Message::LightSizeRange.with(Lang::En, ["10", "10000"]));
@@ -377,6 +458,24 @@ mod tests {
         assert_eq!(converted_intensity(LightKind::Area, LightKind::Point, 250.0), 250.0);
         // A lamp too dim to describe a sun still becomes a light rather than a zero.
         assert_eq!(converted_intensity(LightKind::Point, LightKind::Sun, 1.0), MIN_SUN_INTENSITY);
+    }
+
+    #[test]
+    fn the_target_field_aims_the_light_through_the_aim_command() {
+        let (mut session, light) = light_session();
+        let world = session.project().world_placement(light).expect("world");
+        let draft = Draft::new(light, LightKind::Sun, [1.0, 0.9, 0.8], 2.0, LightSize::DEFAULT, world);
+        assert_eq!(draft.target, [0.0, 0.0, -1_000.0], "the aim shows one metre along local -Z");
+
+        let aimed = Draft { target: [1_000.0, 1_000.0, 1_000.0], ..draft.clone() };
+        let target = target_from_draft(&aimed, Lang::En).expect("a target");
+        apply_aim(&mut session, light, target, None).expect("the light is aimed");
+        let forward = session.project().world_placement(light).expect("world").transform_vector(-DVec3::Z);
+        let wanted = DVec3::new(1_000.0, 1_000.0, 1_000.0).normalize();
+        assert!(forward.dot(wanted) > 1.0 - 1.0e-9, "the light emits along its -Z towards the target");
+
+        let eye = target_from_draft(&Draft { target: [0.0, 0.0, 0.0], ..draft }, Lang::En).expect("a target");
+        assert!(apply_aim(&mut session, light, eye, None).is_err(), "a target at the eye is refused");
     }
 
     #[test]

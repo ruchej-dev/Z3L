@@ -132,7 +132,12 @@ A camera or a light is an ordinary node with a name, a placement, properties, se
 document also stores which camera is active. The built-in camera and the built-in key light are
 defaults, not nodes: they cannot be selected or deleted and are used when the scene has none
 ([ADR 0036](../decisions/0036-cameras-and-lights-are-scene-objects.md)). A scene with no camera and
-no light is valid.
+no light is valid. An aim (`look_at` on `camera.create` or `light.create`, or `camera.aim.set` and
+`light.aim.set`) names a world target point in micrometres, turns the node's local `-Z` at it from
+the eye the placement puts it at and keeps local `+Y` as close to world `+Z` as the direction
+allows; a target at the eye is refused (U177). `light.rig.create` with preset `room` stages five
+named lights — Key sun, Window, Fill, Ceiling and Pendant — around a world centre in one undo
+entry.
 
 A camera looks down its local `-Z` with `+Y` up, and its projection is either a perspective vertical
 field of view or an orthographic visible height. A sun light emits along its local `-Z`; a point

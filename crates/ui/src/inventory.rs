@@ -1101,6 +1101,27 @@ pub const ROWS: &[Row] = &[
         icon: Some(crate::icons::scene::LIGHT),
     },
     Row {
+        id: "camera.aim.set",
+        label: Message::CmdSetCameraAim,
+        places: &[Place::Card],
+        applies: Applies::Context(ActsOn::Camera),
+        icon: None,
+    },
+    Row {
+        id: "light.aim.set",
+        label: Message::CmdSetLightAim,
+        places: &[Place::Card],
+        applies: Applies::Context(ActsOn::Light),
+        icon: None,
+    },
+    Row {
+        id: "light.rig.create",
+        label: Message::CmdCreateLightRig,
+        places: &[Place::Api],
+        applies: Applies::Always,
+        icon: None,
+    },
+    Row {
         id: "scene.room.create",
         label: Message::CmdCreateRoom,
         places: &[Place::Api],

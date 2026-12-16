@@ -49,6 +49,38 @@ impl Project {
         Ok(id)
     }
 
+    /// Adds several lights under `parent` in one revision (U177).
+    ///
+    /// Every draft is validated before an id is allocated or the tree moves, so a refused rig
+    /// leaves the document, its revision and the id counter as they were. Returns the new ids in
+    /// draft order.
+    pub fn add_lights(&mut self, parent: Id, drafts: &[LightDraft]) -> Result<Vec<Id>, ProjectError> {
+        if drafts.is_empty() {
+            return Ok(Vec::new());
+        }
+        let Some((depth, _)) = self.container_with_depth(parent) else {
+            return Err(ProjectError::ContainerNotFound { id: parent });
+        };
+        if depth >= Self::MAX_ASSEMBLY_DEPTH {
+            return Err(ProjectError::TooDeep { max: Self::MAX_ASSEMBLY_DEPTH });
+        }
+        let probe = Id::new(1).ok_or(ProjectError::IdSpaceExhausted)?;
+        for draft in drafts {
+            LightNode::new(probe, draft.name.clone(), draft.placement, draft.spec)?;
+        }
+        let next_revision = self.next_revision()?;
+        let count = u64::try_from(drafts.len()).map_err(|_| ProjectError::IdSpaceExhausted)?;
+        let ids = self.allocate_ids(count)?;
+        for (id, draft) in ids.iter().copied().zip(drafts) {
+            let light = LightNode::new(id, draft.name.clone(), draft.placement, draft.spec)?;
+            if self.attach(parent, None, Node::Light(light)).is_none() {
+                return Err(ProjectError::ContainerNotFound { id: parent });
+            }
+        }
+        self.revision = next_revision;
+        Ok(ids)
+    }
+
     /// Replaces a camera's projection and bumps the revision once.
     ///
     /// The projection is validated before anything changes; an id that is not a camera is

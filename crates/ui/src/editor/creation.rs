@@ -360,6 +360,7 @@ impl Editor {
             name: Self::free_name(session, parent, "Camera"),
             placement: Placement::IDENTITY,
             projection: CameraProjection::DEFAULT,
+            look_at: None,
         })?;
         let outcome = dispatch(session, CAMERA_CREATE_ID, &params)?;
         self.select_created(outcome.created_id());
@@ -376,6 +377,7 @@ impl Editor {
             color: [1.0, 0.97, 0.92],
             intensity: 1.0,
             size: LightSize::DEFAULT,
+            look_at: None,
         })?;
         let outcome = dispatch(session, LIGHT_CREATE_ID, &params)?;
         self.select_created(outcome.created_id());

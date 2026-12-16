@@ -6,9 +6,10 @@ goal: A camera and a light can be aimed at a point and staged from presets
 
 steps:
   [ ] starting the task
+  [ ] Placement::looking_at, look_at/aim commands, room rig preset, guide aiming and card target fields
 
-now: starting the task
+now: full gate: cargo xtask ci
 blocked: nothing
-run: cargo xtask task U177
-resume: read the first `files:` path and its callers
+run: cargo xtask ci
+resume: cargo xtask ci
 ```

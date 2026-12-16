@@ -106,7 +106,8 @@ pub use product_cmds::{ProductCreate, ProductEnvelopeSet};
 pub use read::{DEFAULT_NODE_LIMIT, MAX_NODE_LIMIT, NodeFilter, Query, QueryError};
 pub use resolve::{SelectionCache, Stamp, anchor_of, appearance, choice_of, resolve_slot};
 pub use scene_cmds::{
-    CameraCreate, CameraLensSet, CameraProjectionSet, CameraSizeSet, LightCreate, LightParamsSet, RoomBounds,
-    RoomOpening, RoomSide, SCENE_ROOM_CREATE_ID, SceneActiveCameraSet, SceneRoomCreate,
+    CameraAimSet, CameraCreate, CameraLensSet, CameraProjectionSet, CameraSizeSet, LIGHT_RIG_CREATE_ID, LightAimSet,
+    LightCreate, LightParamsSet, LightRigCreate, LightRigPreset, RoomBounds, RoomOpening, RoomSide,
+    SCENE_ROOM_CREATE_ID, SceneActiveCameraSet, SceneRoomCreate,
 };
 pub use session::{AgentMode, EditScope, FillRowCreate, MAX_FILL_ROW, OpenProductError, Session};

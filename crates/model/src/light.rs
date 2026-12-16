@@ -99,6 +99,20 @@ impl Default for LightSize {
     }
 }
 
+/// One light a bulk create adds in a single revision (U177).
+///
+/// The draft a preset rig lays out before the tree moves: name, placement and the validated
+/// specification of kind, colour, power and face size.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LightDraft {
+    /// User-visible name of the light.
+    pub name: String,
+    /// Placement relative to the parent container.
+    pub placement: Placement,
+    /// Kind, colour, intensity and face size.
+    pub spec: LightSpec,
+}
+
 /// A light the user authored.
 ///
 /// Like a camera it is a scene object with a parent, placement, properties, selection and undo. The

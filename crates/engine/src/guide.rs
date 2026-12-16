@@ -57,6 +57,7 @@ pub fn guide() -> Value {
         "units": units(),
         "sides": sides(),
         "placements": placements(),
+        "aiming": aiming(),
         "checks": checks(),
     })
 }
@@ -422,6 +423,30 @@ fn placements() -> Value {
     })
 }
 
+/// The one aiming convention of a camera and a light (U177).
+///
+/// A camera looks and a sun or an area light emits along its local `-Z`; a point light radiates from
+/// its origin. The guide states it once so a caller never guesses whether up is `+Z` or a second
+/// Euler triple, and the room rig's defaults with their names and powers.
+fn aiming() -> Value {
+    json!({
+        "convention": "A camera looks and a sun or a rectangular light emits along its local -Z; a \
+                       point light radiates from its origin. An aim takes local -Z onto the \
+                       direction from the eye to a world point and keeps local +Y as close to \
+                       world +Z as that direction allows.",
+        "look_at": "`camera.create` and `light.create` take an optional `look_at` world point in \
+                    micrometres: the placement's translation is the eye and its rotation is \
+                    replaced by the aimed one. `camera.aim.set` and `light.aim.set` re-aim a node \
+                    at a world `target` in micrometres (a target at the eye is refused).",
+        "commands": ["camera.aim.set", "light.aim.set", "light.rig.create"],
+        "rig": "`light.rig.create` with preset `room` stages five named lights around a world \
+                `centre` (default the origin): Key sun (sun, intensity 2.5, colour \
+                1.0/0.96/0.90), Window (area, 40 W, 1200 x 1400 mm, 0.90/0.95/1.0), Fill (area, \
+                20 W, 1000 x 1000 mm, 1.0/0.98/0.95), Ceiling (point, 60 W, 1.0/0.82/0.64) and \
+                Pendant (point, 40 W, 1.0/0.78/0.56).",
+    })
+}
+
 /// The three stances, as the guide prints them.
 fn stances() -> Value {
     Value::Array(
@@ -619,6 +644,20 @@ mod tests {
         assert!(brief.contains(&format!("open product id = {}", product.get())), "{brief}");
         assert!(brief.contains("Cabinet"), "the nodes are named: {brief}");
         assert!(brief.contains("a free body belongs under the root"), "{brief}");
+    }
+
+    #[test]
+    fn the_guide_states_one_aiming_convention_and_the_room_rig() {
+        let guide = guide();
+        let aiming = &guide["aiming"];
+        let convention = aiming["convention"].as_str().expect("a convention");
+        assert!(convention.contains("local -Z") && convention.contains("world +Z"), "{convention}");
+        let rig = aiming["rig"].as_str().expect("a rig description");
+        for (word, value) in
+            [("Key sun", "2.5"), ("Window", "40 W"), ("Fill", "20 W"), ("Ceiling", "60 W"), ("Pendant", "40 W")]
+        {
+            assert!(rig.contains(word) && rig.contains(value), "{word} {value} is missing from: {rig}");
+        }
     }
 
     #[test]

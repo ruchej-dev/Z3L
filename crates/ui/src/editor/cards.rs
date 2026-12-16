@@ -524,6 +524,7 @@ mod tests {
                     name: "Lens".to_owned(),
                     placement: Placement::IDENTITY,
                     projection: CameraProjection::DEFAULT,
+                    look_at: None,
                 })
                 .expect("camera parameters"),
             )
@@ -541,6 +542,7 @@ mod tests {
                     color: [1.0, 1.0, 1.0],
                     intensity: 1.0,
                     size: LightSize::DEFAULT,
+                    look_at: None,
                 })
                 .expect("light parameters"),
             )
@@ -692,6 +694,7 @@ mod tests {
                 name: "Lens".to_owned(),
                 placement: Placement::IDENTITY,
                 projection: CameraProjection::DEFAULT,
+                look_at: None,
             })
             .expect("camera parameters"),
         );
@@ -706,6 +709,7 @@ mod tests {
                 color: [1.0, 1.0, 1.0],
                 intensity: 1.0,
                 size: LightSize::DEFAULT,
+                look_at: None,
             })
             .expect("light parameters"),
         );

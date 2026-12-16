@@ -12,8 +12,8 @@
 use geom::{DQuat, DVec3};
 use materials::{ROOM_CEILING, ROOM_FLOOR, ROOM_FRAME, ROOM_GLASS, ROOM_WALL};
 use model::{
-    Appearance, CameraLens, CameraProjection, CameraSize, Id, LightKind, LightNode, LightSize, LightSpec, MaterialRef,
-    Panel, PanelDraft, PanelNominalSize, PanelType, Placement, Project, ProjectError,
+    Appearance, CameraLens, CameraProjection, CameraSize, Id, LightDraft, LightKind, LightNode, LightSize, LightSpec,
+    MaterialRef, Panel, PanelDraft, PanelNominalSize, PanelType, Placement, Project, ProjectError,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -43,6 +43,10 @@ pub struct CameraCreate {
     pub placement: Placement,
     /// Projection parameters, validated on the way in.
     pub projection: CameraProjection,
+    /// World point the camera is aimed at, in micrometres; when present the placement keeps its
+    /// translation as the eye and takes the rotation whose local `-Z` points at this point (U177).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub look_at: Option<[Length; 3]>,
 }
 
 /// The `camera.create` command.
@@ -53,13 +57,17 @@ fn camera_create_enabled(session: &Session, params: &Value) -> bool {
     let Ok(params) = parse::<CameraCreate>(params, CAMERA_CREATE_ID) else {
         return false;
     };
-    session.project().is_container(params.parent) && !params.name.trim().is_empty() && params.projection.is_valid()
+    session.project().is_container(params.parent)
+        && !params.name.trim().is_empty()
+        && params.projection.is_valid()
+        && aimed_placement(session.project(), params.parent, params.placement, params.look_at, CAMERA_CREATE_ID).is_ok()
 }
 
 fn camera_create_run(project: &mut Project, _deps: &Deps<'_>, params: &Value) -> Result<CommandOutcome, CommandError> {
     let params = parse::<CameraCreate>(params, CAMERA_CREATE_ID)?;
     validate_name(&params.name, CAMERA_CREATE_ID)?;
-    let id = project.add_camera(params.parent, params.name, params.placement, params.projection)?;
+    let placement = aimed_placement(project, params.parent, params.placement, params.look_at, CAMERA_CREATE_ID)?;
+    let id = project.add_camera(params.parent, params.name, placement, params.projection)?;
     Ok(CommandOutcome::created(id))
 }
 
@@ -87,6 +95,10 @@ pub struct LightCreate {
     pub intensity: f32,
     /// The face of a rectangular emitter; the two other kinds carry the default and ignore it.
     pub size: LightSize,
+    /// World point the light is aimed at, in micrometres; when present the placement keeps its
+    /// translation as the eye and takes the rotation whose local `-Z` points at this point (U177).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub look_at: Option<[Length; 3]>,
 }
 
 /// The `light.create` command.
@@ -102,6 +114,7 @@ fn light_create_enabled(session: &Session, params: &Value) -> bool {
         && valid_color(params.color)
         && valid_intensity(params.intensity)
         && valid_size(params.size)
+        && aimed_placement(session.project(), params.parent, params.placement, params.look_at, LIGHT_CREATE_ID).is_ok()
 }
 
 fn light_create_run(project: &mut Project, _deps: &Deps<'_>, params: &Value) -> Result<CommandOutcome, CommandError> {
@@ -123,8 +136,288 @@ fn light_create_run(project: &mut Project, _deps: &Deps<'_>, params: &Value) -> 
         return Err(CommandError::InvalidParams { command: LIGHT_CREATE_ID, message: size_message() });
     }
     let spec = LightSpec { kind: params.kind, color: params.color, intensity: params.intensity, size: params.size };
-    let id = project.add_light(params.parent, params.name, params.placement, spec)?;
+    let placement = aimed_placement(project, params.parent, params.placement, params.look_at, LIGHT_CREATE_ID)?;
+    let id = project.add_light(params.parent, params.name, placement, spec)?;
     Ok(CommandOutcome::created(id))
+}
+
+/// The world point a target of micrometre lengths names.
+fn target_point(target: [Length; 3]) -> DVec3 {
+    let [x, y, z] = target;
+    DVec3::new(x.millimetres_f64(), y.millimetres_f64(), z.millimetres_f64())
+}
+
+/// The world rotation that aims local `-Z` from `eye` at `target`, refusing a target on the eye.
+fn aim_rotation(eye: DVec3, target: [Length; 3], command: &'static str, field: &str) -> Result<DQuat, CommandError> {
+    let point = target_point(target);
+    if (point - eye).length_squared() <= 1.0e-12 {
+        return Err(CommandError::InvalidParams {
+            command,
+            message: format!(
+                "`{field}` names the eye itself, so there is no direction to aim along; aim at another point"
+            ),
+        });
+    }
+    Placement::looking_at(eye, point)
+        .map(|aimed| aimed.rotation())
+        .map_err(|error| CommandError::InvalidParams { command, message: format!("`{field}`: {error}") })
+}
+
+/// The placement a create command stores: as given, or — with `look_at` — the same eye in the
+/// parent frame carrying the rotation aimed at a world target (U177).
+fn aimed_placement(
+    project: &Project,
+    parent: Id,
+    placement: Placement,
+    look_at: Option<[Length; 3]>,
+    command: &'static str,
+) -> Result<Placement, CommandError> {
+    let Some(target) = look_at else {
+        return Ok(placement);
+    };
+    let parent_world = project.world_placement(parent).ok_or(ProjectError::NodeNotFound { id: parent })?;
+    let eye = parent_world.transform_point(placement.translation());
+    let world = aim_rotation(eye, target, command, "look_at")?;
+    let local = parent_world.rotation().conjugate() * world;
+    Placement::new(placement.translation(), local)
+        .map_err(|error| CommandError::InvalidParams { command, message: error.to_string() })
+}
+
+/// The placement an existing camera or light takes when aimed at a world `target` (U177).
+fn aimed_in_place(
+    project: &Project,
+    node: Id,
+    target: [Length; 3],
+    command: &'static str,
+) -> Result<Placement, CommandError> {
+    let Some(existing) = project.node(node) else {
+        return Err(ProjectError::NodeNotFound { id: node }.into());
+    };
+    let parent = project.parent_of(node).ok_or(ProjectError::NodeNotFound { id: node })?;
+    let parent_world = project.world_placement(parent).ok_or(ProjectError::NodeNotFound { id: parent })?;
+    let eye = project.world_placement(node).ok_or(ProjectError::NodeNotFound { id: node })?.translation();
+    let world = aim_rotation(eye, target, command, "target")?;
+    let local = parent_world.rotation().conjugate() * world;
+    Placement::new(existing.placement().translation(), local)
+        .map_err(|error| CommandError::InvalidParams { command, message: error.to_string() })
+}
+
+/// Stable id of the camera aiming command.
+pub const CAMERA_AIM_SET_ID: &str = "camera.aim.set";
+
+/// User-facing label of the camera aiming command.
+pub const CAMERA_AIM_SET_LABEL: Message = Message::CmdSetCameraAim;
+
+/// Parameters for `camera.aim.set`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CameraAimSet {
+    /// The camera to re-aim.
+    pub camera: Id,
+    /// World point the camera looks at, in micrometres.
+    pub target: [Length; 3],
+}
+
+/// The `camera.aim.set` command.
+pub(crate) const CAMERA_AIM_SET: CommandSpec = CommandSpec::new::<CameraAimSet>(
+    CAMERA_AIM_SET_ID,
+    CAMERA_AIM_SET_LABEL,
+    camera_aim_set_enabled,
+    camera_aim_set_run,
+);
+
+fn camera_aim_set_enabled(session: &Session, params: &Value) -> bool {
+    let Ok(params) = parse::<CameraAimSet>(params, CAMERA_AIM_SET_ID) else {
+        return false;
+    };
+    session.project().camera(params.camera).is_some()
+        && aimed_in_place(session.project(), params.camera, params.target, CAMERA_AIM_SET_ID).is_ok()
+}
+
+fn camera_aim_set_run(project: &mut Project, _deps: &Deps<'_>, params: &Value) -> Result<CommandOutcome, CommandError> {
+    let params = parse::<CameraAimSet>(params, CAMERA_AIM_SET_ID)?;
+    if project.camera(params.camera).is_none() {
+        return Err(ProjectError::CameraNotFound { id: params.camera }.into());
+    }
+    let aimed = aimed_in_place(project, params.camera, params.target, CAMERA_AIM_SET_ID)?;
+    project.set_node_placement(params.camera, aimed)?;
+    Ok(CommandOutcome::changed())
+}
+
+/// Stable id of the light aiming command.
+pub const LIGHT_AIM_SET_ID: &str = "light.aim.set";
+
+/// User-facing label of the light aiming command.
+pub const LIGHT_AIM_SET_LABEL: Message = Message::CmdSetLightAim;
+
+/// Parameters for `light.aim.set`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LightAimSet {
+    /// The light to re-aim.
+    pub light: Id,
+    /// World point the light emits towards, in micrometres.
+    pub target: [Length; 3],
+}
+
+/// The `light.aim.set` command.
+pub(crate) const LIGHT_AIM_SET: CommandSpec =
+    CommandSpec::new::<LightAimSet>(LIGHT_AIM_SET_ID, LIGHT_AIM_SET_LABEL, light_aim_set_enabled, light_aim_set_run);
+
+fn light_aim_set_enabled(session: &Session, params: &Value) -> bool {
+    let Ok(params) = parse::<LightAimSet>(params, LIGHT_AIM_SET_ID) else {
+        return false;
+    };
+    session.project().light(params.light).is_some()
+        && aimed_in_place(session.project(), params.light, params.target, LIGHT_AIM_SET_ID).is_ok()
+}
+
+fn light_aim_set_run(project: &mut Project, _deps: &Deps<'_>, params: &Value) -> Result<CommandOutcome, CommandError> {
+    let params = parse::<LightAimSet>(params, LIGHT_AIM_SET_ID)?;
+    if project.light(params.light).is_none() {
+        return Err(ProjectError::LightNotFound { id: params.light }.into());
+    }
+    let aimed = aimed_in_place(project, params.light, params.target, LIGHT_AIM_SET_ID)?;
+    project.set_node_placement(params.light, aimed)?;
+    Ok(CommandOutcome::changed())
+}
+
+/// Stable id of the light rig preset command.
+pub const LIGHT_RIG_CREATE_ID: &str = "light.rig.create";
+
+/// User-facing label of the light rig preset command.
+pub const LIGHT_RIG_CREATE_LABEL: Message = Message::CmdCreateLightRig;
+
+/// The named light rigs a caller may stage (U177).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum LightRigPreset {
+    /// The room rig: a key sun, a window area light, a fill area light, a warm ceiling point and a
+    /// warm pendant point around a centre.
+    Room,
+}
+
+/// Parameters for `light.rig.create`.
+///
+/// The rig is staged around `centre` (a world point, the origin when absent) with bounded default
+/// positions, colours, powers and sizes: Key sun (sun, 2.5), Window (area, 40 W, 1200 x 1400 mm,
+/// 0.90/0.95/1.0), Fill (area, 20 W, 1000 x 1000 mm, 1.0/0.98/0.95), Ceiling (point, 60 W,
+/// 1.0/0.82/0.64) and Pendant (point, 40 W, 1.0/0.78/0.56). One call creates the whole rig in one
+/// revision and one undo entry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LightRigCreate {
+    /// Container that receives the rig's lights.
+    pub parent: Id,
+    /// Which named rig to stage.
+    pub preset: LightRigPreset,
+    /// World point the rig is staged around, in micrometres; absent is the origin.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub centre: Option<[Length; 3]>,
+}
+
+/// The `light.rig.create` command.
+pub(crate) const LIGHT_RIG_CREATE: CommandSpec = CommandSpec::new::<LightRigCreate>(
+    LIGHT_RIG_CREATE_ID,
+    LIGHT_RIG_CREATE_LABEL,
+    light_rig_create_enabled,
+    light_rig_create_run,
+);
+
+fn light_rig_create_enabled(session: &Session, params: &Value) -> bool {
+    let Ok(params) = parse::<LightRigCreate>(params, LIGHT_RIG_CREATE_ID) else {
+        return false;
+    };
+    session.project().is_container(params.parent) && rig_drafts(session.project(), &params).is_ok()
+}
+
+fn light_rig_create_run(
+    project: &mut Project,
+    _deps: &Deps<'_>,
+    params: &Value,
+) -> Result<CommandOutcome, CommandError> {
+    let params = parse::<LightRigCreate>(params, LIGHT_RIG_CREATE_ID)?;
+    if !project.is_container(params.parent) {
+        return Err(ProjectError::ContainerNotFound { id: params.parent }.into());
+    }
+    let drafts = rig_drafts(project, &params)?;
+    let lights = project.add_lights(params.parent, &drafts)?;
+    Ok(lights.first().copied().map_or(CommandOutcome::changed(), CommandOutcome::created))
+}
+
+/// A light name that no sibling or earlier draft of the same rig holds.
+fn unique_light_name(taken: &mut Vec<String>, base: &str) -> String {
+    if !taken.iter().any(|name| name == base) {
+        taken.push(base.to_owned());
+        return base.to_owned();
+    }
+    let bound = taken.len().saturating_add(2);
+    for number in 2..=bound {
+        let candidate = format!("{base} {number}");
+        if !taken.contains(&candidate) {
+            taken.push(candidate.clone());
+            return candidate;
+        }
+    }
+    base.to_owned()
+}
+
+/// The bounded default lights a preset rig stages around its centre, as drafts (U177).
+fn rig_drafts(project: &Project, params: &LightRigCreate) -> Result<Vec<LightDraft>, CommandError> {
+    let invalid = |message: String| CommandError::InvalidParams { command: LIGHT_RIG_CREATE_ID, message };
+    let centre_lengths = params.centre.unwrap_or([Length::ZERO; 3]);
+    let limit = model::MAX_CONTOUR_COORDINATE.micrometres();
+    if centre_lengths.iter().any(|length| length.micrometres().unsigned_abs() > limit.unsigned_abs()) {
+        return Err(invalid(format!("`centre` must lie within {limit} micrometres of the origin")));
+    }
+    let centre = target_point(centre_lengths);
+    let parent_world =
+        project.world_placement(params.parent).ok_or_else(|| invalid("the parent is not the document".to_owned()))?;
+    let parent_inverse = parent_world.inverse().map_err(|error| invalid(error.to_string()))?;
+    let place = |offset: [f64; 3], target: Option<DVec3>| -> Result<Placement, CommandError> {
+        let eye = centre + DVec3::new(offset[0], offset[1], offset[2]);
+        let rotation = match target {
+            Some(point) => Placement::looking_at(eye, point)
+                .map(|aimed| aimed.rotation())
+                .map_err(|error| invalid(error.to_string()))?,
+            None => DQuat::IDENTITY,
+        };
+        let world = Placement::new(eye, rotation).map_err(|error| invalid(error.to_string()))?;
+        Placement::compose(parent_inverse, world).map_err(|error| invalid(error.to_string()))
+    };
+    let size = |width: i64, height: i64| {
+        LightSize::new(
+            Length::from_micrometres(width.saturating_mul(1_000)),
+            Length::from_micrometres(height.saturating_mul(1_000)),
+        )
+        .map_err(|error| invalid(error.to_string()))
+    };
+    let mut taken: Vec<String> = project
+        .container(params.parent)
+        .map(|container| container.children().iter().map(|child| child.name().to_owned()).collect())
+        .unwrap_or_default();
+    let mut drafts = Vec::with_capacity(5);
+    let mut push = |base: &str, placement: Placement, spec: LightSpec| {
+        drafts.push(LightDraft { name: unique_light_name(&mut taken, base), placement, spec });
+    };
+    match params.preset {
+        LightRigPreset::Room => {
+            push("Key sun", place([1_500.0, 2_000.0, 2_200.0], Some(centre))?, LightSpec::sun([1.0, 0.96, 0.90], 2.5));
+            push(
+                "Window",
+                place([-2_200.0, 500.0, 800.0], Some(centre))?,
+                LightSpec::area([0.90, 0.95, 1.0], 40.0, size(1_200, 1_400)?),
+            );
+            push(
+                "Fill",
+                place([2_200.0, -1_200.0, 900.0], Some(centre))?,
+                LightSpec::area([1.0, 0.98, 0.95], 20.0, size(1_000, 1_000)?),
+            );
+            push("Ceiling", place([0.0, 0.0, 1_400.0], None)?, LightSpec::point([1.0, 0.82, 0.64], 60.0));
+            push("Pendant", place([0.0, 300.0, 900.0], None)?, LightSpec::point([1.0, 0.78, 0.56], 40.0));
+        }
+    }
+    Ok(drafts)
 }
 
 /// Stable id of the active-camera command.
@@ -943,6 +1236,7 @@ mod tests {
             name: name.to_owned(),
             placement: Placement::IDENTITY,
             projection: CameraProjection::DEFAULT,
+            look_at: None,
         })
         .expect("params serialize")
     }
@@ -956,6 +1250,7 @@ mod tests {
             color: [1.0, 0.9, 0.8],
             intensity: 2.0,
             size: LightSize::DEFAULT,
+            look_at: None,
         })
         .expect("params serialize")
     }
@@ -991,6 +1286,7 @@ mod tests {
             name: "Camera".to_owned(),
             placement: Placement::IDENTITY,
             projection: CameraProjection::DEFAULT,
+            look_at: None,
         };
         let value = serde_json::to_value(&bad_parent).expect("params");
         assert!(session.dispatch(CAMERA_CREATE_ID, &value).is_err());
@@ -1013,6 +1309,7 @@ mod tests {
             color: [2.0, 0.0, 0.0],
             intensity: 1.0,
             size: LightSize::DEFAULT,
+            look_at: None,
         };
         let value = serde_json::to_value(&bad_light).expect("params");
         assert!(session.dispatch(LIGHT_CREATE_ID, &value).is_err());
@@ -1166,6 +1463,7 @@ mod tests {
             color: [1.0, 0.98, 0.96],
             intensity: 40.0,
             size: window,
+            look_at: None,
         })
         .expect("params");
         let light = session.dispatch(LIGHT_CREATE_ID, &create).expect("create").created_id().expect("a light id");
@@ -1438,5 +1736,178 @@ mod tests {
             .dispatch(SCENE_ROOM_CREATE_ID, &serde_json::to_value(&blank).expect("params"))
             .expect_err("a blank name is refused");
         assert!(error.to_string().contains("room name"), "{error}");
+    }
+
+    fn mm(value: i64) -> Length {
+        Length::from_millimetres(value).expect("a length")
+    }
+
+    #[test]
+    fn a_camera_created_with_look_at_looks_at_the_target_and_aim_set_re_aims_it() {
+        let mut session = Session::with_directory(sample_project(), sample_catalog());
+        let root = session.project().root().id();
+        let eye = DVec3::new(2_000.0, 3_000.0, 2_000.0);
+        let target = [mm(1_000), mm(1_000), mm(1_000)];
+        let params = serde_json::to_value(CameraCreate {
+            parent: root,
+            name: "Camera".to_owned(),
+            placement: Placement::new(eye, DQuat::IDENTITY).expect("a placement"),
+            projection: CameraProjection::DEFAULT,
+            look_at: Some(target),
+        })
+        .expect("params");
+        let camera =
+            session.dispatch(CAMERA_CREATE_ID, &params).expect("the camera is created").created_id().expect("an id");
+        let world = session.project().world_placement(camera).expect("the world placement");
+        assert_eq!(world.translation(), eye, "the eye stays the placement's translation");
+        let forward = world.transform_vector(-DVec3::Z);
+        let wanted = (DVec3::new(1_000.0, 1_000.0, 1_000.0) - eye).normalize();
+        assert!(forward.dot(wanted) > 1.0 - 1.0e-9, "the camera's local -Z points at the target");
+        let up = world.transform_vector(DVec3::Y);
+        assert!(up.z > 0.0, "the camera's up is near world +Z: {up:?}");
+
+        // camera.aim.set re-aims the same camera at another world point in one undo entry.
+        let revision = session.project().revision();
+        let other = [mm(3_000), mm(0), mm(500)];
+        let aim = serde_json::to_value(CameraAimSet { camera, target: other }).expect("params");
+        session.dispatch(CAMERA_AIM_SET_ID, &aim).expect("the camera re-aims");
+        assert_eq!(session.project().revision().get(), revision.get() + 1);
+        let world = session.project().world_placement(camera).expect("the world placement");
+        assert_eq!(world.translation(), eye, "aiming keeps the eye where it was");
+        let forward = world.transform_vector(-DVec3::Z);
+        let wanted = (DVec3::new(3_000.0, 0.0, 500.0) - eye).normalize();
+        assert!(forward.dot(wanted) > 1.0 - 1.0e-9);
+        session.undo().expect("undo the aim");
+        let backward = session.project().world_placement(camera).expect("world").transform_vector(-DVec3::Z);
+        assert!(backward.dot((DVec3::new(1_000.0, 1_000.0, 1_000.0) - eye).normalize()) > 1.0 - 1.0e-9);
+
+        // A target at the eye is refused with a sentence, for create and for aim.
+        let coincident = serde_json::to_value(CameraCreate {
+            parent: root,
+            name: "Bad".to_owned(),
+            placement: Placement::new(eye, DQuat::IDENTITY).expect("a placement"),
+            projection: CameraProjection::DEFAULT,
+            look_at: Some([mm(2_000), mm(3_000), mm(2_000)]),
+        })
+        .expect("params");
+        let error = session.dispatch(CAMERA_CREATE_ID, &coincident).expect_err("a coincident target is refused");
+        assert!(error.to_string().contains("look_at"), "{error}");
+        let error = session
+            .dispatch(
+                CAMERA_AIM_SET_ID,
+                &serde_json::to_value(CameraAimSet { camera, target: [mm(2_000), mm(3_000), mm(2_000)] })
+                    .expect("params"),
+            )
+            .expect_err("a coincident aim is refused");
+        assert!(error.to_string().contains("target"), "{error}");
+    }
+
+    #[test]
+    fn a_light_created_with_look_at_and_aimed_by_command_emits_towards_the_target() {
+        let mut session = Session::with_directory(sample_project(), sample_catalog());
+        let root = session.project().root().id();
+        let eye = DVec3::new(-2_000.0, 500.0, 800.0);
+        let params = serde_json::to_value(LightCreate {
+            parent: root,
+            name: "Window".to_owned(),
+            placement: Placement::new(eye, DQuat::IDENTITY).expect("a placement"),
+            kind: LightKind::Area,
+            color: [0.9, 0.95, 1.0],
+            intensity: 40.0,
+            size: LightSize::DEFAULT,
+            look_at: Some([mm(0), mm(0), mm(0)]),
+        })
+        .expect("params");
+        let light =
+            session.dispatch(LIGHT_CREATE_ID, &params).expect("the light is created").created_id().expect("an id");
+        let world = session.project().world_placement(light).expect("world");
+        let forward = world.transform_vector(-DVec3::Z);
+        assert!(forward.dot(-eye.normalize()) > 1.0 - 1.0e-9, "the light emits along its local -Z towards the target");
+        assert_eq!(world.translation(), eye);
+
+        let other = [mm(1_000), mm(2_000), mm(0)];
+        let aim = serde_json::to_value(LightAimSet { light, target: other }).expect("params");
+        session.dispatch(LIGHT_AIM_SET_ID, &aim).expect("the light re-aims");
+        let world = session.project().world_placement(light).expect("world");
+        let forward = world.transform_vector(-DVec3::Z);
+        let wanted = (DVec3::new(1_000.0, 2_000.0, 0.0) - eye).normalize();
+        assert!(forward.dot(wanted) > 1.0 - 1.0e-9);
+
+        let bad = serde_json::to_value(LightCreate {
+            parent: root,
+            name: "Bad".to_owned(),
+            placement: Placement::new(eye, DQuat::IDENTITY).expect("a placement"),
+            kind: LightKind::Sun,
+            color: [1.0; 3],
+            intensity: 1.0,
+            size: LightSize::DEFAULT,
+            look_at: Some([mm(-2_000), mm(500), mm(800)]),
+        })
+        .expect("params");
+        let error = session.dispatch(LIGHT_CREATE_ID, &bad).expect_err("a coincident light target is refused");
+        assert!(error.to_string().contains("look_at"), "{error}");
+    }
+
+    #[test]
+    fn the_room_preset_stages_five_named_lights_and_one_undo_takes_the_rig_back() {
+        let mut session = Session::with_directory(sample_project(), sample_catalog());
+        let root = session.project().root().id();
+        let before = session.project().revision();
+        let children = session.project().root().children().len();
+        let params = serde_json::to_value(LightRigCreate {
+            parent: root,
+            preset: LightRigPreset::Room,
+            centre: Some([mm(1_000), mm(1_000), mm(0)]),
+        })
+        .expect("params");
+        let first = session
+            .dispatch(LIGHT_RIG_CREATE_ID, &params)
+            .expect("the rig is staged")
+            .created_id()
+            .expect("a light id");
+        assert_eq!(session.project().revision().get(), before.get() + 1, "the whole rig is one revision");
+        let lights = session.project().query(&model::NodeQuery::any().with_kind(model::StructuralKind::Light));
+        assert_eq!(lights.len(), 5, "the room rig stages five lights");
+        assert!(lights.contains(&first), "the outcome names the first light");
+        let id_of = |name: &str| -> Id {
+            lights
+                .iter()
+                .copied()
+                .find(|id| session.project().light(*id).is_some_and(|light| light.name() == name))
+                .expect("the named light")
+        };
+        let sun = session.project().light(id_of("Key sun")).expect("key sun");
+        assert_eq!(sun.kind(), LightKind::Sun);
+        assert_eq!(sun.intensity(), 2.5);
+        let window = session.project().light(id_of("Window")).expect("window");
+        assert_eq!(window.kind(), LightKind::Area);
+        assert_eq!(window.intensity(), 40.0);
+        assert_eq!(window.size().width().micrometres(), 1_200_000);
+        assert_eq!(window.size().height().micrometres(), 1_400_000);
+        let fill = session.project().light(id_of("Fill")).expect("fill");
+        assert_eq!(fill.kind(), LightKind::Area);
+        assert_eq!(fill.intensity(), 20.0);
+        let ceiling = session.project().light(id_of("Ceiling")).expect("ceiling");
+        assert_eq!(ceiling.kind(), LightKind::Point);
+        assert_eq!(ceiling.intensity(), 60.0);
+        let pendant = session.project().light(id_of("Pendant")).expect("pendant");
+        assert_eq!(pendant.kind(), LightKind::Point);
+        assert_eq!(pendant.intensity(), 40.0);
+
+        // The window is aimed at the centre from its offset.
+        let world = session.project().world_placement(id_of("Window")).expect("world");
+        let eye = world.translation();
+        assert!(
+            (eye - DVec3::new(-1_200.0, 1_500.0, 800.0)).length() < 1.0e-9,
+            "centre [1000, 1000, 0] plus offset [-2200, 500, 800]: {eye:?}"
+        );
+        let centre = DVec3::new(1_000.0, 1_000.0, 0.0);
+        let forward = world.transform_vector(-DVec3::Z);
+        assert!(forward.dot((centre - eye).normalize()) > 1.0 - 1.0e-9, "the window light faces the centre");
+
+        session.undo().expect("one undo takes the rig back");
+        assert!(session.project().query(&model::NodeQuery::any().with_kind(model::StructuralKind::Light)).is_empty());
+        assert_eq!(session.project().root().children().len(), children, "every light is gone");
+        assert!(!session.can_undo(), "the rig was one undo entry");
     }
 }
