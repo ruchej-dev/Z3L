@@ -82,8 +82,12 @@ registry, the traits and the query rules live in [Semantic classes](classes.md).
 Every node carries a property bag: an ordered map from a dotted key to a typed value (`Bool`,
 `Integer`, `Length`, `Angle`, `Text`, `Choice`, `Reference`, `Class` or `Structured` JSON). Name,
 placement, pivot_local, panel size and material stay typed fields and are not duplicated in the bag.
-`component`, `class`, `prototype.id`, `prototype.version` and `prototype.parameters` are reserved
-system keys; user properties live in their own namespaces. An unknown user property survives a load
+`component`, `class`, `prototype.id`, `prototype.version`, `prototype.parameters` and `cutaway` are reserved
+system keys; user properties live in their own namespaces. `cutaway` is a saved boolean flag on a
+wall panel, object or room group (U175): when true the frame leaves the node and its subtree out
+while the document's active authored camera stands on its outer side — the node's local `+Z`,
+beyond its own box — so a reopened scene keeps its cutaway while the session's hidden flag stays
+view state and is never written. An unknown user property survives a load
 unchanged. Arrays and nested attributes that belong to a prototype are stored as one `Structured`
 JSON property and rendered in the UI as fields driven by the prototype schema.
 

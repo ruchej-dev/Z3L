@@ -868,6 +868,11 @@ struct Evaluation<'a> {
     resolve: &'a Resolve,
     /// The session's hidden set: a hidden node and its whole subtree are skipped.
     flags: &'a ViewFlags,
+    /// The world eye of the document's active camera, when one is active.
+    ///
+    /// The saved cutaway rule reads this eye: a wall marked with the `cutaway` property and the
+    /// camera on its outer side is left out of the frame without any document write (U175).
+    camera_eye: Option<DVec3>,
     /// The one open product, whose envelope takes the active ink, or `None` while none is open.
     open_product: Option<Id>,
     options: TessOptions,
@@ -897,6 +902,7 @@ impl<'a> Evaluation<'a> {
             session,
             resolve: session.instances(),
             flags,
+            camera_eye: active_camera_eye(session.project()),
             open_product,
             options: TessOptions::default(),
             frame: SceneFrame::default(),
@@ -910,9 +916,10 @@ impl<'a> Evaluation<'a> {
     fn collect(&mut self, children: &[Node], parent: Placement) -> Bounds {
         let mut bounds = Bounds::empty();
         for child in children {
-            // A hidden node takes its whole subtree with it, so the frame, its bounds, its
-            // contact shadows and picking all forget the branch in one place.
-            if self.flags.is_hidden(child.id()) {
+            // A hidden node and a cutaway wall the camera stands outside of take their whole
+            // subtree with them, so the frame, its bounds, its contact shadows and picking all
+            // forget the branch in one place.
+            if self.flags.is_hidden(child.id()) || self.cut_away(child.id()) {
                 continue;
             }
             match self.collect_child(child, parent) {
@@ -924,6 +931,11 @@ impl<'a> Evaluation<'a> {
             }
         }
         bounds
+    }
+
+    /// Whether the node is a saved cutaway wall the active camera stands outside of (U175).
+    fn cut_away(&self, id: Id) -> bool {
+        self.camera_eye.is_some_and(|eye| self.session.project().cutaway_omits(id, eye))
     }
 
     /// One child of the tree, or the sentence saying why it could not be built.
@@ -1367,6 +1379,16 @@ fn with_cached_edges(drawable: Drawable, edges: Option<&Arc<[u32]>>, all_edges: 
         Some(all_edges) => drawable.with_all_edges(Arc::clone(all_edges)),
         None => drawable,
     }
+}
+
+/// The world eye of the document's active authored camera, or `None` when none is active.
+///
+/// The cutaway rule (U175) reads the document's own active camera — never the window's view
+/// state — so the command line, a preview and the window draw one picture from one saved scene,
+/// and moving or switching the camera writes no wall property.
+fn active_camera_eye(project: &Project) -> Option<DVec3> {
+    let id = project.active_camera()?;
+    project.origin_world(id)
 }
 
 /// Places the initial camera so the whole scene fits in the viewport.
@@ -3357,5 +3379,69 @@ mod tests {
         let first = drawable.decor.as_ref().expect("a decor");
         assert_eq!(first.image().texel(0, 0), Some([200, 100, 50, 255]));
         assert_eq!(decors.len(), 1, "one record is one decoded picture per frame");
+    }
+
+    #[test]
+    fn a_cutaway_wall_follows_the_active_camera_and_survives_the_saved_scene() {
+        use model::{CameraProjection, PanelNominalSize, Properties, PropertyValue, SYSTEM_CUTAWAY};
+        use project::SceneFile;
+
+        let mm = |value: i64| units::Length::from_millimetres(value).expect("a length");
+        let root = Container::new(id(1).expect("id"), "Root", Placement::IDENTITY, Vec::new());
+        let mut project = Project::new(root).expect("a project");
+        let root = project.root().id();
+        // The wall stance maps local +Z onto world +Y: the wall spans y = 500..518 and its outer
+        // side, the local +Z side the cutaway rule reads, is +Y.
+        let wall_at = Placement::new(DVec3::new(0.0, 500.0, 0.0), DQuat::from_xyzw(-0.5, -0.5, -0.5, 0.5))
+            .expect("a wall placement");
+        let wall_size = PanelNominalSize::new(mm(600), mm(400)).expect("a wall size");
+        let wall = project.add_panel(root, "Wall", wall_size, None, mm(18), wall_at).expect("a wall");
+        project.set_property(wall, SYSTEM_CUTAWAY, PropertyValue::bool(true)).expect("a saved cutaway wall");
+        // A board on the room side, at y = 100..118.
+        let table_at = Placement::new(DVec3::new(100.0, 100.0, 0.0), DQuat::IDENTITY).expect("a table");
+        let table_size = PanelNominalSize::new(mm(100), mm(100)).expect("a table size");
+        let table = project.add_panel(root, "Table", table_size, None, mm(18), table_at).expect("a table");
+        let outside_at = Placement::new(DVec3::new(300.0, 900.0, 300.0), DQuat::IDENTITY).expect("outside");
+        let camera = project.add_camera(root, "Camera", outside_at, CameraProjection::DEFAULT).expect("a camera");
+        project.set_active_camera(Some(camera)).expect("the camera is active");
+
+        let directory = testkit::scratch_dir("cutaway-scene");
+        let path = directory.join("cutaway.z3l");
+        SceneFile::new(project).write(&path).expect("the scene is saved");
+        let loaded = SceneFile::read(&path).expect("the scene reads").into_document();
+        assert!(loaded.properties(wall).is_some_and(Properties::cutaway), "the flag survives the scene file");
+        assert_eq!(loaded.active_camera(), Some(camera), "and so does the active camera");
+
+        let mut session = Session::with_directory(loaded, sample_catalog());
+        let mut kernel = TruckKernel::new();
+        let mut cache = EvaluationCache::new();
+        let revision = session.project().revision();
+        let outside = evaluate(&mut cache, &mut kernel, &session, &ViewFlags::default(), None).expect("the frame");
+        assert!(drawn_for(&outside.frame, wall).is_empty(), "the wall is cut away from an outside camera");
+        assert!(!drawn_for(&outside.frame, table).is_empty(), "the room side is still drawn");
+        assert_eq!(session.project().revision(), revision, "evaluating writes nothing");
+
+        let room_side = serde_json::json!({
+            "node": camera.get(),
+            "placement": {"translation": [300.0, 200.0, 300.0], "rotation": [0.0, 0.0, 0.0, 1.0]},
+            "unmeasured": true,
+        });
+        session.dispatch("node.placement.set", &room_side).expect("the camera moves to the room side");
+        assert!(session.project().cutaway(wall), "moving the camera writes no cutaway flag");
+        let inside = evaluate(&mut cache, &mut kernel, &session, &ViewFlags::default(), None).expect("the frame");
+        assert!(!drawn_for(&inside.frame, wall).is_empty(), "the wall returns from the room side");
+        assert!(!drawn_for(&inside.frame, table).is_empty());
+
+        // An ordinary hidden node stays session view state: it hides for this frame only and
+        // leaves the document, its revision and the saved cutaway alone (ADR 0065).
+        let revision = session.project().revision();
+        let mut flags = ViewFlags::default();
+        flags.set_hidden(table, true);
+        let hidden = evaluate(&mut cache, &mut kernel, &session, &flags, None).expect("the frame");
+        assert!(drawn_for(&hidden.frame, table).is_empty(), "hiding a node hides its subtree in this session");
+        assert_eq!(session.project().revision(), revision, "the hidden flag writes nothing");
+        assert!(session.project().panel(table).is_some(), "the node stays in the document");
+        let shown = evaluate(&mut cache, &mut kernel, &session, &ViewFlags::default(), None).expect("the frame");
+        assert!(!drawn_for(&shown.frame, table).is_empty(), "and a fresh session shows it again");
     }
 }

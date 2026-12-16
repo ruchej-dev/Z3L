@@ -12,8 +12,8 @@ use geom::Contact;
 use std::collections::HashSet;
 
 use model::{
-    Appearance, ClassCode, DecorMapping, FrameAnchor, GeometryKind, Id, MaterialRef, PivotLocal, Placement, Project,
-    ProjectError, PropertyChange, PropertyValue, SYSTEM_CLASS, StructuralKind,
+    Appearance, ClassCode, DecorMapping, FrameAnchor, GeometryKind, Id, MaterialRef, Node, PivotLocal, Placement,
+    Project, ProjectError, PropertyChange, PropertyValue, SYSTEM_CLASS, SYSTEM_CUTAWAY, StructuralKind,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -716,6 +716,66 @@ fn node_pivot_set_enabled(session: &Session, params: &Value) -> bool {
 fn node_pivot_set_run(project: &mut Project, _deps: &Deps<'_>, params: &Value) -> Result<CommandOutcome, CommandError> {
     let params = parse::<NodePivotSet>(params, NODE_PIVOT_SET_ID)?;
     project.set_node_pivot(params.node, params.pivot)?;
+    Ok(CommandOutcome::changed())
+}
+
+/// Stable id of the saved cutaway flag command.
+pub const NODE_CUTAWAY_SET_ID: &str = "node.cutaway.set";
+
+/// User-facing label of the saved cutaway flag command.
+pub const NODE_CUTAWAY_SET_LABEL: Message = Message::CmdSetCutaway;
+
+/// Parameters for `node.cutaway.set`.
+///
+/// A wall panel, an object or a room group carries the saved `cutaway` flag: when true the frame
+/// leaves the node and its subtree out while the active camera stands on its outer side, its local
+/// `+Z` beyond its own box (U175). The flag is document data and survives a reopen and an undo; the
+/// session's hidden flag stays view state and is never written.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NodeCutawaySet {
+    /// The panel, object or container that carries the flag; the root is refused.
+    pub node: Id,
+    /// Whether the node is cut away when the active camera stands on its outer side.
+    pub cutaway: bool,
+}
+
+/// The `node.cutaway.set` command.
+pub(crate) const NODE_CUTAWAY_SET: CommandSpec = CommandSpec::new::<NodeCutawaySet>(
+    NODE_CUTAWAY_SET_ID,
+    NODE_CUTAWAY_SET_LABEL,
+    node_cutaway_set_enabled,
+    node_cutaway_set_run,
+);
+
+/// Whether a node can carry the saved cutaway flag: any node that draws or holds a box.
+fn takes_cutaway(project: &Project, id: Id) -> bool {
+    id != project.root().id() && matches!(project.node(id), Some(Node::Panel(_) | Node::Object(_) | Node::Container(_)))
+}
+
+fn node_cutaway_set_enabled(session: &Session, params: &Value) -> bool {
+    let Ok(params) = parse::<NodeCutawaySet>(params, NODE_CUTAWAY_SET_ID) else {
+        return false;
+    };
+    takes_cutaway(session.project(), params.node)
+}
+
+fn node_cutaway_set_run(
+    project: &mut Project,
+    _deps: &Deps<'_>,
+    params: &Value,
+) -> Result<CommandOutcome, CommandError> {
+    let params = parse::<NodeCutawaySet>(params, NODE_CUTAWAY_SET_ID)?;
+    if !takes_cutaway(project, params.node) {
+        return Err(CommandError::InvalidParams {
+            command: NODE_CUTAWAY_SET_ID,
+            message: format!(
+                "node {} is not a wall panel, object or group; only a node that draws or holds a box can be cut away",
+                params.node
+            ),
+        });
+    }
+    project.set_property(params.node, SYSTEM_CUTAWAY, PropertyValue::bool(params.cutaway))?;
     Ok(CommandOutcome::changed())
 }
 

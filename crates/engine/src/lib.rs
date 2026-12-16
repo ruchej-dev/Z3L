@@ -76,10 +76,10 @@ pub use inspect::{Code, Finding, Severity, SuggestedCommand, inspect};
 pub use mesh_cmds::{MESH_VERTICES_MOVE_ID, MESH_VERTICES_MOVE_LABEL, MeshVertexMove, MeshVerticesMove};
 pub use no_contact::NoContact;
 pub use node_cmds::{
-    AssemblyCreate, NodeComponentConvertToGroup, NodeDelete, NodeDeleteMany, NodeDuplicate, NodeGroup, NodeMaterialSet,
-    NodeMaterialSetMany, NodePivotCenter, NodePivotSet, NodePlacement, NodePlacementSet, NodePlacementSetMany,
-    NodePlacementWorldZero, NodeProperty, NodePropertyClear, NodePropertySet, NodePropertySetMany, NodeRename,
-    NodeSelector, NodeUngroup, SelectorBox,
+    AssemblyCreate, NodeComponentConvertToGroup, NodeCutawaySet, NodeDelete, NodeDeleteMany, NodeDuplicate, NodeGroup,
+    NodeMaterialSet, NodeMaterialSetMany, NodePivotCenter, NodePivotSet, NodePlacement, NodePlacementSet,
+    NodePlacementSetMany, NodePlacementWorldZero, NodeProperty, NodePropertyClear, NodePropertySet,
+    NodePropertySetMany, NodeRename, NodeSelector, NodeUngroup, SelectorBox,
 };
 pub use object_cmds::{
     ConstructiveStep, ConstructiveTool, OBJECT_BOOLEAN_REMOVE_ID, OBJECT_BOOLEAN_SET_ID, OBJECT_CONSTRUCTIVE_CREATE_ID,

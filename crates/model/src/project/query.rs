@@ -468,6 +468,36 @@ impl Project {
         }
     }
 
+    /// Whether the node carries the saved cutaway flag (U175).
+    pub fn cutaway(&self, id: Id) -> bool {
+        self.properties(id).is_some_and(Properties::cutaway)
+    }
+
+    /// Whether the frame leaves the node out because the camera at `eye` stands on its outer side
+    /// (U175).
+    ///
+    /// Only a node with the saved cutaway flag can be cut: its own local `+Z` is its outer side,
+    /// and a camera eye carried into the node's frame answers true when its local z lies above the
+    /// node's own box's maximum z — beyond the outer face of a wall panel or of a wall group. A node
+    /// without the flag, without a box or seen from the room side answers false, so the frame follows
+    /// the active camera with no document write.
+    pub fn cutaway_omits(&self, id: Id, eye: DVec3) -> bool {
+        if !self.cutaway(id) {
+            return false;
+        }
+        let Some((_, max)) = self.bounds_local(id) else {
+            return false;
+        };
+        let Some(placement) = self.world_placement(id) else {
+            return false;
+        };
+        let Ok(world_inverse) = placement.inverse() else {
+            return false;
+        };
+        let local = world_inverse.transform_point(eye);
+        local.is_finite() && local.z > max.z
+    }
+
     /// The class stored on a node; unclassified when the node has no class.
     pub fn class(&self, id: Id) -> Option<ClassCode> {
         match self.properties(id)?.get(SYSTEM_CLASS) {
@@ -1282,6 +1312,45 @@ mod tests {
         assert!((placement.translation().x - expected).abs() < 1e-9, "was {placement:?}");
         assert!(placement.translation().z.abs() < 1e-9, "the newcomer stands on the floor: {placement:?}");
         assert_eq!(placement.rotation(), DQuat::IDENTITY, "the frame itself is never turned by its neighbour");
+    }
+
+    #[test]
+    fn a_cutaway_wall_is_cut_only_when_the_eye_stands_beyond_its_outer_face() {
+        let wall_stance = DQuat::from_xyzw(-0.5, -0.5, -0.5, 0.5);
+        let at = Placement::new(DVec3::new(0.0, 500.0, 0.0), wall_stance).expect("a wall placement");
+        let root = Container::new(Id::new(1).expect("id"), "Root", Placement::IDENTITY, Vec::new());
+        let mut project = Project::new(root).expect("a project");
+        let root = project.root().id();
+        let size = PanelNominalSize::new(millimetres(600), millimetres(400)).expect("a size");
+        let wall = project.add_panel(root, "Wall", size, None, millimetres(18), at).expect("a wall");
+        // The wall stance maps local +Z onto world +Y, so the wall spans y = 500..518 and its
+        // outer side is the +Y side.
+        let outside = DVec3::new(100.0, 600.0, 100.0);
+        let room_side = DVec3::new(100.0, 400.0, 100.0);
+        assert!(!project.cutaway(wall) && !project.cutaway_omits(wall, outside), "an ordinary panel is never cut");
+        project.set_property(wall, SYSTEM_CUTAWAY, PropertyValue::bool(true)).expect("a saved cutaway flag");
+        assert!(project.cutaway(wall));
+        assert!(project.cutaway_omits(wall, outside), "the eye beyond the outer face cuts the wall");
+        assert!(!project.cutaway_omits(wall, room_side), "the room side keeps it");
+        assert!(
+            !project.cutaway_omits(wall, DVec3::new(100.0, 510.0, 100.0)),
+            "an eye inside the thickness is not beyond the outer face"
+        );
+        assert!(!project.cutaway_omits(Id::new(9_999).expect("id"), outside), "an unknown node is never cut");
+
+        // A room group carries the same saved flag: its local +Z beyond its own box is outside.
+        let group = project.add_component(root, "Room", Placement::IDENTITY).expect("a room group");
+        let _inner =
+            project.add_panel(group, "Inner", size, None, millimetres(18), Placement::IDENTITY).expect("a panel");
+        project.set_property(group, SYSTEM_CUTAWAY, PropertyValue::bool(true)).expect("a cutaway room group");
+        assert!(project.container(group).is_some_and(Container::cutaway));
+        assert!(project.cutaway_omits(group, DVec3::new(100.0, 100.0, 100.0)), "above the group's top face");
+        assert!(!project.cutaway_omits(group, DVec3::new(100.0, 100.0, 5.0)), "under its top face");
+
+        let text = serde_json::to_string(&project).expect("serialize the project");
+        let loaded: Project = serde_json::from_str(&text).expect("the saved scene loads back");
+        assert!(loaded.properties(wall).is_some_and(Properties::cutaway), "the flag survives the scene file");
+        assert!(loaded.panel(wall).is_some_and(Panel::cutaway), "and the panel's own accessor reads it");
     }
 
     #[test]

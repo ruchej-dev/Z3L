@@ -38,6 +38,13 @@ pub const SYSTEM_PROTOTYPE_ID: &str = "prototype.id";
 pub const SYSTEM_PROTOTYPE_VERSION: &str = "prototype.version";
 /// The nested prototype parameter record, as a script wrote it.
 pub const SYSTEM_PROTOTYPE_PARAMETERS: &str = "prototype.parameters";
+/// A wall's saved cutaway flag (U175).
+///
+/// A boolean, absent or false for an ordinary node: when true the frame leaves the node and its
+/// subtree out while the document's active camera stands on its outer side, which is its local
+/// `+Z` beyond its own box. The flag is document data so a reopened scene keeps its cutaway; the
+/// session's hidden flag stays view state and is never written (ADR 0065).
+pub const SYSTEM_CUTAWAY: &str = "cutaway";
 
 /// The element list of the K3 project a product was imported from, as the file stated it.
 ///
@@ -249,6 +256,14 @@ impl Properties {
         self.0.keys().map(String::as_str)
     }
 
+    /// Whether the saved cutaway flag is set (U175).
+    ///
+    /// It reads the reserved [`SYSTEM_CUTAWAY`] boolean: a wall the frame omits when the active
+    /// camera stands on its outer side. An absent flag is `false`.
+    pub fn cutaway(&self) -> bool {
+        matches!(self.0.get(SYSTEM_CUTAWAY), Some(PropertyValue::Bool { value: true }))
+    }
+
     /// The stored entries in key order.
     pub fn iter(&self) -> impl Iterator<Item = (&str, &PropertyValue)> {
         self.0.iter().map(|(key, value)| (key.as_str(), value))
@@ -292,7 +307,7 @@ pub enum PropertyError {
 /// Validates a property value against the reserved system keys.
 pub(crate) fn validate_property_value(key: &str, value: &PropertyValue) -> Result<(), PropertyError> {
     match key {
-        SYSTEM_COMPONENT => match value {
+        SYSTEM_COMPONENT | SYSTEM_CUTAWAY => match value {
             PropertyValue::Bool { .. } => Ok(()),
             _ => Err(PropertyError::Invalid { key: key.to_owned(), message: "must be a boolean".to_owned() }),
         },
@@ -398,11 +413,22 @@ mod tests {
     #[test]
     fn reserved_property_keys_reject_the_wrong_value_kind() {
         assert!(SYSTEM_COMPONENT.starts_with("component"));
-        for key in
-            [SYSTEM_COMPONENT, SYSTEM_CLASS, SYSTEM_PROTOTYPE_ID, SYSTEM_PROTOTYPE_VERSION, SYSTEM_PROTOTYPE_PARAMETERS]
-        {
+        for key in [
+            SYSTEM_COMPONENT,
+            SYSTEM_CUTAWAY,
+            SYSTEM_CLASS,
+            SYSTEM_PROTOTYPE_ID,
+            SYSTEM_PROTOTYPE_VERSION,
+            SYSTEM_PROTOTYPE_PARAMETERS,
+        ] {
             assert!(Properties::new().insert(key, PropertyValue::text("wrong")).is_err(), "{key} accepted text");
         }
+        let mut flags = Properties::new();
+        assert!(!flags.cutaway(), "an absent cutaway flag is false");
+        flags.insert(SYSTEM_CUTAWAY, PropertyValue::bool(true)).expect("a cutaway flag");
+        assert!(flags.cutaway());
+        flags.insert(SYSTEM_CUTAWAY, PropertyValue::bool(false)).expect("a cleared flag");
+        assert!(!flags.cutaway());
         // The import's own key is the one reserved key whose value *is* text.
         assert!(
             Properties::new().insert(K3_ELEMENTS, PropertyValue::text("Полка;264;270;16")).is_ok(),

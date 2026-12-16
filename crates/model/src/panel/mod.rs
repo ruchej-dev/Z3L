@@ -305,6 +305,14 @@ impl Panel {
         self.id
     }
 
+    /// Whether the panel is a saved cutaway wall (U175).
+    ///
+    /// The flag is the reserved `cutaway` property: the frame omits the panel when the active
+    /// camera stands on its outer side — its local `+Z`, beyond its own box.
+    pub fn cutaway(&self) -> bool {
+        self.properties.cutaway()
+    }
+
     /// The user-visible name.
     pub fn name(&self) -> &str {
         &self.name

@@ -22,6 +22,8 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Added
 
+- A wall, object or room group can be marked to cut away from the camera: the saved `cutaway` flag (written by `node.cutaway.set`, one undo entry) leaves the wall out of the frame while the active camera stands outside its outer side and brings it back from the room side, so a reopened scene keeps its cutaway where the session's hidden flag does not (U175).
+
 - The inspector now warns about two panels whose broad faces share a world plane and overlap (`coplanar_faces`, naming both parts, the axis, the plane and the area) and summarizes a scene's import leftovers once (`import_leftover`: closed paths, meshes under 5 mm, flat fragments, degenerate extrusions and empty containers); the command line, the assistant and the MCP `inspect` tool read the same list (U174).
 
 - `node.material.set_many` and a `node.delete.many` selector edit a whole group of nodes in one command and one undo entry: the selector picks by kind, geometry kind, group subtree, world box, size threshold, render material or missing material and name substring, a dry run reports the matched ids and a selector that names an unknown key or matches nothing is refused with a sentence (U173).

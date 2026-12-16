@@ -852,6 +852,13 @@ pub const ROWS: &[Row] = &[
         icon: None,
     },
     Row {
+        id: "node.cutaway.set",
+        label: Message::CmdSetCutaway,
+        places: &[Place::Api],
+        applies: Applies::Context(ActsOn::Node),
+        icon: None,
+    },
+    Row {
         id: "node.material.set",
         label: Message::CmdSetMaterial,
         places: &[Place::Card, Place::Palette],

@@ -6,9 +6,10 @@ goal: A wall can be cut away from the camera and the cutaway is saved in the sce
 
 steps:
   [ ] starting the task
+  [ ] SYSTEM_CUTAWAY property, Project::cutaway_omits, node.cutaway.set and frame cutaway
 
-now: starting the task
+now: full gate: cargo xtask ci
 blocked: nothing
-run: cargo xtask task U175
-resume: read the first `files:` path and its callers
+run: cargo xtask ci
+resume: cargo xtask ci
 ```

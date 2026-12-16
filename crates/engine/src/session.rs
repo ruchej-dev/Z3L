@@ -1143,11 +1143,11 @@ mod tests {
 
     use crate::class_rules::{ClassRefusal, Dimension};
     use crate::node_cmds::{
-        AssemblyCreate, NODE_DELETE_MANY_ID, NODE_MATERIAL_SET_MANY_ID, NodeComponentConvertToGroup, NodeDecorSet,
-        NodeDelete, NodeDeleteMany, NodeDuplicate, NodeGroup, NodeMaterialSet, NodeMaterialSetMany, NodeOriginRebase,
-        NodePivotCenter, NodePivotSet, NodePlacement, NodePlacementSet, NodePlacementSetMany, NodePlacementWorldZero,
-        NodeProperty, NodePropertyClear, NodePropertySet, NodePropertySetMany, NodeRename, NodeSelector, NodeUngroup,
-        SelectorBox,
+        AssemblyCreate, NODE_CUTAWAY_SET_ID, NODE_DELETE_MANY_ID, NODE_MATERIAL_SET_MANY_ID,
+        NodeComponentConvertToGroup, NodeCutawaySet, NodeDecorSet, NodeDelete, NodeDeleteMany, NodeDuplicate,
+        NodeGroup, NodeMaterialSet, NodeMaterialSetMany, NodeOriginRebase, NodePivotCenter, NodePivotSet,
+        NodePlacement, NodePlacementSet, NodePlacementSetMany, NodePlacementWorldZero, NodeProperty, NodePropertyClear,
+        NodePropertySet, NodePropertySetMany, NodeRename, NodeSelector, NodeUngroup, SelectorBox,
     };
     use crate::panel_cmds::{
         PanelBowClear, PanelBowSet, PanelContourCreate, PanelCornerBandingClear, PanelCornerBandingSet,
@@ -4977,6 +4977,50 @@ mod tests {
         let micro = project.add_object(group, "Shard", Placement::IDENTITY, Geometry::mesh(triangle)).expect("a shard");
         let session = Session::with_directory(project, sample_catalog());
         (session, Cabinet { group, nested, outer_panel, inner_panel, body, path_a, path_b, micro })
+    }
+
+    #[test]
+    fn a_cutaway_flag_is_one_command_one_undo_and_survives_the_scene() {
+        let mut session = sample_session();
+        let shelf = Id::new(2).expect("the shelf");
+        let revision = session.project().revision();
+        let outcome = session
+            .dispatch("node.cutaway.set", &json_params(&NodeCutawaySet { node: shelf, cutaway: true }))
+            .expect("the flag is written");
+        assert_eq!(outcome, CommandOutcome::changed());
+        assert!(session.project().cutaway(shelf), "the wall carries the saved flag");
+        assert_eq!(session.project().revision().get(), revision.get() + 1, "one revision");
+        session.undo().expect("one undo");
+        assert!(!session.project().cutaway(shelf), "one undo takes the flag back");
+        session.redo().expect("redo");
+        assert!(session.project().cutaway(shelf));
+
+        // A room group carries the flag too; the root and a node without a box are refused.
+        let root = session.project().root().id();
+        let group = session
+            .dispatch(
+                "assembly.create",
+                &json_params(&AssemblyCreate { parent: root, name: "Room".to_owned(), placement: Placement::IDENTITY }),
+            )
+            .expect("a room group")
+            .created_id()
+            .expect("an id");
+        let registry = CommandRegistry::new();
+        let cutaway = registry.get(NODE_CUTAWAY_SET_ID).expect("node.cutaway.set is registered");
+        assert!(cutaway.enabled(&session, &json_params(&NodeCutawaySet { node: group, cutaway: true })));
+        assert!(!cutaway.enabled(&session, &json_params(&NodeCutawaySet { node: root, cutaway: true })));
+        assert!(
+            !cutaway
+                .enabled(&session, &json_params(&NodeCutawaySet { node: Id::new(999).expect("id"), cutaway: true }))
+        );
+        session
+            .dispatch("node.cutaway.set", &json_params(&NodeCutawaySet { node: group, cutaway: true }))
+            .expect("a room group is a wall holder");
+        assert!(session.project().cutaway(group));
+        let error = session
+            .dispatch("node.cutaway.set", &json_params(&NodeCutawaySet { node: root, cutaway: true }))
+            .expect_err("the root is not a wall");
+        assert!(error.to_string().contains("not a wall panel"), "{error}");
     }
 
     #[test]

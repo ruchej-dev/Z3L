@@ -338,6 +338,7 @@ static COMMANDS: &[CommandSpec] = &[
     node_cmds::NODE_PLACEMENT_SET,
     node_cmds::NODE_PLACEMENT_WORLD_ZERO,
     node_cmds::NODE_PLACEMENT_SET_MANY,
+    node_cmds::NODE_CUTAWAY_SET,
     node_cmds::NODE_DECOR_SET,
     node_cmds::NODE_MATERIAL_SET,
     node_cmds::NODE_MATERIAL_SET_MANY,
@@ -851,6 +852,10 @@ mod tests {
         // to the record the library holds (Y15).
         let decor = registry.get("node.decor.set").expect("node.decor.set is registered");
         assert_eq!(decor.label().text(Lang::En), "Place the material's picture");
+        // A wall's saved cutaway flag is its own command, so the frame follows the active camera
+        // without rewriting the document (U175).
+        let cutaway = registry.get("node.cutaway.set").expect("node.cutaway.set is registered");
+        assert_eq!(cutaway.label().text(Lang::En), "Cut away from the camera");
         // The slot the frame reads is written by its own command, so the card, the palette and the
         // assistant all take one undo entry per assignment (U129, ADR 0245).
         let slot = registry.get("node.material.set").expect("node.material.set is registered");
@@ -879,7 +884,7 @@ mod tests {
         // records, and the line goes with it in the same act (U159).
         let join = registry.get("connection.join").expect("connection.join is registered");
         assert_eq!(join.label().text(Lang::En), "Join the fastener to a board");
-        assert_eq!(registry.specs().len(), 94);
+        assert_eq!(registry.specs().len(), 95);
     }
 
     #[test]

@@ -968,6 +968,14 @@ impl Object {
         &self.name
     }
 
+    /// Whether the object is a saved cutaway wall (U175).
+    ///
+    /// The flag is the reserved `cutaway` property: the frame omits the object when the active
+    /// camera stands on its outer side — its local `+Z`, beyond its own box.
+    pub fn cutaway(&self) -> bool {
+        self.properties.cutaway()
+    }
+
     /// The placement relative to the parent frame.
     pub const fn placement(&self) -> Placement {
         self.placement
