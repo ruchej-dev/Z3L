@@ -628,6 +628,11 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Fixed
 
+- A click on the visible worktop picks the worktop instead of a hidden hole, a fastener or a light's
+  translucent pane: accounting for source light panes and occlusion in the drilling overlay, a click
+  on a solid surface returns that board, a ray through a real cutout reaches the panel behind it, and
+  a light is selected by its glyph or outline (X157, ADR 0309).
+
 - Opening a scene shows a progress state at once and keeps the window responsive while a large file
   is read, decoded and prepared: the state names the file and the stage, draws a determinate bar
   while bytes are being read (and a spinner after), and lets Esc or Cancel stop the wait without

@@ -335,7 +335,8 @@ against the outline, so a cut corner and the space outside a drawn ring reserve 
 tie, so a click that hits a panel picks the panel. When several products contain the point, the
 innermost wins — measured by the reserved volume, the outline's own area times the height — which is
 how a product standing in the void of another stays reachable. A double click opens the product under
-the cursor. None of this is document data.
+the cursor. A light's translucent pane is a source drawn over the scene, not a solid: a click through it
+reaches the panel behind and a rubber band does not take it (ADR 0309). None of this is document data.
 
 ## 10. What output sees
 

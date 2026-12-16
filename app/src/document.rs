@@ -3274,7 +3274,7 @@ impl Document {
     /// radius and a drilling's line within the polyline's, whichever is nearer the hand (U131).
     fn pick_overlay(&self, rect: egui::Rect, pointer: egui::Pos2, previewed: &[(Id, Placement)]) -> Option<Id> {
         scene_gizmo::pick(self.scene.camera, rect, self.session.project(), pointer, previewed, self.editor.flags())
-            .or_else(|| crate::drilling_paint::pick(&self.drilling_shapes, self.scene.camera, rect, pointer))
+            .or_else(|| crate::drilling_paint::pick(&self.drilling_shapes, &self.scene, rect, pointer))
     }
 
     /// Whether `pointer` rests on empty space: no scene glyph, no shape and no product envelope.

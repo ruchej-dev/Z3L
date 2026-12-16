@@ -23,7 +23,7 @@
 
 use geom::{DVec2, DVec3};
 
-use crate::{Camera, SceneFrame};
+use crate::{Camera, FaceShading, SceneFrame};
 
 /// One view's rectangle in normalized device coordinates: the band a selection drag drew.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -95,6 +95,10 @@ impl SceneFrame {
             return hits;
         }
         for drawable in &self.drawables {
+            // A light's pane is a source drawn over the scene, not a body a band can take (X157).
+            if drawable.faces == FaceShading::Source {
+                continue;
+            }
             let world = |position: &[f32; 3]| {
                 drawable.world_transform.transform_point3(DVec3::new(
                     f64::from(position[0]),
@@ -476,5 +480,37 @@ mod tests {
             vec![(id(8), BandCoverage::Missed)],
             "a band cannot cover what it cannot see"
         );
+    }
+
+    #[test]
+    fn a_source_pane_is_not_a_shape_a_band_takes() {
+        // X157: a fill light's huge pane is a source drawn over the scene, not a body. A band drawn
+        // around the model must not take the light with it.
+        let camera = Camera::default();
+        let body = square(2, DVec3::ZERO, 100.0);
+        let mut frame = SceneFrame::default();
+        frame.push(body);
+        frame.push(
+            Drawable::new(
+                id(9),
+                Arc::new(MeshData {
+                    positions: vec![
+                        [-500.0, -500.0, 0.0],
+                        [500.0, -500.0, 0.0],
+                        [500.0, 500.0, 0.0],
+                        [-500.0, 500.0, 0.0],
+                    ],
+                    normals: Vec::new(),
+                    indices: vec![0, 1, 2, 0, 2, 3],
+                }),
+                DMat4::IDENTITY,
+                [1.0; 4],
+            )
+            .as_source(),
+        );
+        let all = NdcRect { min: DVec2::splat(-2.0), max: DVec2::splat(2.0) };
+        let hits = frame.band_hits(camera, ASPECT, all);
+        assert!(hits.iter().any(|(hit, _)| *hit == id(2)), "the body is taken");
+        assert!(!hits.iter().any(|(hit, _)| *hit == id(9)), "the source pane is skipped: {hits:?}");
     }
 }

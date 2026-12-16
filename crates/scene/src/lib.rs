@@ -1260,10 +1260,14 @@ impl SceneFrame {
     /// A drawable is cast only when the ray reaches the box its mesh cache measured, and not at all
     /// when that box begins behind a nearer hit, so a click costs a small multiple of the frame's
     /// objects rather than of its triangles (X59). A drawable whose box was never measured is cast
-    /// regardless.
+    /// regardless. A light's pane is a [source](FaceShading::Source) and not a body, so it is drawn
+    /// over the scene but neither answers a click nor hides what stands behind it (X157).
     pub fn pick_surface(&self, ray: Ray, viewport_height: f64) -> Option<Id> {
         let mut nearest: Option<(f64, Id)> = None;
         for drawable in &self.drawables {
+            if drawable.faces == FaceShading::Source {
+                continue;
+            }
             let limit = nearest.map_or(f64::INFINITY, |(best, _)| best);
             let Some(distance) = ray_hit_drawable(ray, drawable, limit) else {
                 continue;
@@ -1281,6 +1285,27 @@ impl SceneFrame {
             }
         }
         nearest.map(|(_, id)| id)
+    }
+
+    /// How far along `ray` the nearest solid surface stands, or `None` when no body crosses it.
+    ///
+    /// A light's pane is a [source](FaceShading::Source), not a surface: it is drawn over the scene
+    /// and neither answers a click nor hides what stands behind it (X157). Picking a drilling's
+    /// projected line asks this to tell a line visible in front of or on the material from one
+    /// hidden behind it: a ray that crosses a body before the line must select the body.
+    pub fn solid_hit_distance(&self, ray: Ray) -> Option<f64> {
+        let mut nearest = f64::INFINITY;
+        for drawable in &self.drawables {
+            if drawable.faces == FaceShading::Source {
+                continue;
+            }
+            if let Some(distance) = ray_hit_drawable(ray, drawable, nearest)
+                && distance < nearest
+            {
+                nearest = distance;
+            }
+        }
+        nearest.is_finite().then_some(nearest)
     }
 
     /// A copy of the frame with every selected drawable and line chain highlighted for picking
@@ -2715,6 +2740,24 @@ mod tests {
         assert_eq!(frame.pick(hit, 600.0), Some(id));
         let original_position = Ray::new(DVec3::new(0.5, 0.5, 10.0), -DVec3::Z).expect("ray");
         assert_eq!(frame.pick(original_position, 600.0), None);
+    }
+
+    #[test]
+    fn a_source_pane_neither_answers_a_click_nor_hides_the_body_behind_it() {
+        // X157: a rectangular light draws its emitting face as a source — blended over the scene and
+        // never a body. The pick must skip it, or a huge fill light's pane takes every click and
+        // reports the light behind which the owner's countertop disappeared.
+        let pane = Id::new(70).expect("id");
+        let body = Id::new(71).expect("id");
+        let mut frame = SceneFrame::default();
+        frame.push(
+            Drawable::new(pane, quad_mesh(), DMat4::from_translation(DVec3::new(0.0, 0.0, 5.0)), [1.0; 4]).as_source(),
+        );
+        frame.push(Drawable::new(body, quad_mesh(), DMat4::IDENTITY, [1.0; 4]));
+        let ray = Ray::new(DVec3::new(0.5, 0.5, 10.0), -DVec3::Z).expect("ray");
+        assert_eq!(frame.solid_hit_distance(ray), Some(10.0), "the pane is not the surface in the ray's way");
+        assert_eq!(frame.pick(ray, 600.0), Some(body), "the click reaches the body behind the pane");
+        assert_eq!(frame.pick_surface(ray, 600.0), Some(body));
     }
 
     #[test]

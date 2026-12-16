@@ -2002,12 +2002,12 @@ mod tests {
         let outline = frame.polylines().iter().find(|line| line.id == window).expect("the outline");
         assert_eq!(outline.points.len(), 5, "a closed ring of four corners");
 
-        // A click on the pane picks the light: the ray meets the face and answers the node it belongs
-        // to, which is what makes a window selectable without a second picking rule (L2).
-        // From in front of the face, straight at it: the pane is the nearest thing on the way down.
+        // A click on the pane's face reaches the board behind it: a source is drawn over the scene
+        // and is not a solid, so it neither answers a click nor hides what stands behind it (X157).
+        // The light is selected by its own glyph or its outline, never by clicking the whole pane.
         let eye = DVec3::new(0.0, 500.0, 3_000.0);
         let ray = scene::Ray::new(eye, -DVec3::Z).expect("a ray at the pane");
-        assert_eq!(frame.pick_surface(ray, 1_000.0), Some(window), "the pane answers the light's id");
+        assert_eq!(frame.pick_surface(ray, 1_000.0), Some(id(2).expect("id")), "the board behind the pane is picked");
         // A ray past the face's edge meets something else, or nothing: the pane is its own rectangle.
         let beside = scene::Ray::new(DVec3::new(2_000.0, 500.0, 3_000.0), -DVec3::Z).expect("a ray beside it");
         assert_ne!(frame.pick_surface(beside, 1_000.0), Some(window), "the pane is only its own face");
@@ -3585,5 +3585,129 @@ mod tests {
         let drawable = &cleared.frame.drawables[0];
         assert_eq!(drawable.faced().and_then(|faced| faced.direction()), None);
         assert!(drawable.uv(across)[0].abs() > 0.05 && drawable.uv(along)[0].abs() < 1.0e-6);
+    }
+
+    /// A 700 x 500 x 18 mm board with a through cutout in its middle, and optionally the board behind
+    /// it, all in one session. The top board is id 2; the one behind it is id 3 when present.
+    fn countertop_with_a_hole(behind: bool) -> engine::Session {
+        let mm = |value: i64| units::Length::from_micrometres(value.saturating_mul(1_000));
+        let size = PanelNominalSize::new(mm(700), mm(500)).expect("a size");
+        let top =
+            Panel::new(id(2).expect("id"), "Countertop", size, None, mm(18), Placement::IDENTITY).expect("a board");
+        let below_at =
+            Placement::new(DVec3::new(0.0, 0.0, -100.0), DQuat::IDENTITY).expect("a board below the top one");
+        let below =
+            Panel::new(id(3).expect("id"), "Cabinet body", size, None, mm(18), below_at).expect("a second board");
+        let mut children: Vec<Node> = vec![top.into()];
+        if behind {
+            children.push(below.into());
+        }
+        let root = Container::new(id(1).expect("id"), "Root", Placement::IDENTITY, children);
+        let mut project = Project::new(root).expect("a project");
+        project
+            .add_cutout(
+                id(2).expect("id"),
+                CutoutShape::Rectangle(PanelRect::new(mm(250), mm(150), mm(200), mm(200)).expect("a cutout rectangle")),
+                CutoutDepth::Through,
+                FaceSide::A,
+            )
+            .expect("the cutout");
+        Session::with_directory(project, default_catalog().expect("catalogue"))
+    }
+
+    fn ray_from_above(x: f64, y: f64) -> scene::Ray {
+        scene::Ray::new(DVec3::new(x, y, 2000.0), -DVec3::Z).expect("a ray from above")
+    }
+
+    #[test]
+    fn a_ray_through_a_cutout_reaches_the_panel_behind_it() {
+        // X157: the picked surface is the geometry the frame draws — the cutout is a hole in the
+        // countertop, so a click through it reaches the board behind instead of selecting the top.
+        let session = countertop_with_a_hole(true);
+        let mut kernel = TruckKernel::new();
+        let mut cache = EvaluationCache::new();
+        let evaluated = evaluate(&mut cache, &mut kernel, &session, &ViewFlags::default(), None).expect("the frame");
+        assert_eq!(
+            evaluated.frame.pick(ray_from_above(100.0, 100.0), 600.0),
+            Some(id(2).expect("id")),
+            "a click on the solid countertop selects the countertop"
+        );
+        assert_eq!(
+            evaluated.frame.pick(ray_from_above(350.0, 250.0), 600.0),
+            Some(id(3).expect("id")),
+            "a click through the cutout reaches the exposed board behind it"
+        );
+        let empty = countertop_with_a_hole(false);
+        let evaluated = evaluate(&mut cache, &mut kernel, &empty, &ViewFlags::default(), None).expect("the frame");
+        assert_eq!(
+            evaluated.frame.pick(ray_from_above(350.0, 250.0), 600.0),
+            None,
+            "with nothing behind the hole the click selects nothing"
+        );
+    }
+
+    #[test]
+    fn a_fastener_or_hidden_part_inside_the_countertop_does_not_take_its_click() {
+        // X157: the countertop is the nearest visible surface; a drilling line inside its material
+        // and a hidden part in front of it are not. The click returns the countertop.
+        let session = countertop_with_a_hole(false);
+        let mut project = session.project().clone();
+        let mm = |value: i64| units::Length::from_micrometres(value.saturating_mul(1_000));
+        let down = DQuat::from_rotation_x(std::f64::consts::PI);
+        project
+            .add_drilling(
+                id(1).expect("id"),
+                "Hidden bore",
+                Placement::new(DVec3::new(550.0, 250.0, 16.0), down).expect("a line"),
+                model::DrillingSpec::new(None, Some(model::Bore::through(mm(5)).expect("a bore")), mm(10), true)
+                    .expect("a line spec"),
+            )
+            .expect("the line");
+        let hidden_cube = project
+            .add_object(
+                id(1).expect("id"),
+                "Hidden cover",
+                Placement::new(DVec3::new(-500.0, -500.0, 100.0), DQuat::IDENTITY).expect("a place"),
+                Geometry::mesh(testkit::cube_mesh(mm(400))),
+            )
+            .expect("a part above the countertop");
+        let mut hidden_flags = ViewFlags::default();
+        hidden_flags.set_hidden(hidden_cube, true);
+        let session = Session::with_directory(project, default_catalog().expect("catalogue"));
+        let mut kernel = TruckKernel::new();
+        let mut cache = EvaluationCache::new();
+        let evaluated = evaluate(&mut cache, &mut kernel, &session, &hidden_flags, None).expect("the frame");
+        let pointer_point = DVec3::new(550.0, 250.0, 18.0);
+        assert_eq!(
+            evaluated.frame.pick(ray_from_above(550.0, 250.0), 600.0),
+            Some(id(2).expect("id")),
+            "a hidden part and a line inside the board leave the countertop the click"
+        );
+        let shapes = crate::drilling_paint::shapes_of(&session, &hidden_flags);
+        assert_eq!(shapes.len(), 1, "the drilling line is still in the document");
+        // From above, the line inside the board is behind the board's top face.
+        let rect = eframe::egui::Rect::from_min_size(eframe::egui::Pos2::ZERO, eframe::egui::vec2(800.0, 600.0));
+        let mut view = evaluated.frame.clone();
+        view.camera = scene::Camera::new(DVec3::new(350.0, 250.0, 2000.0), 2000.0).expect("a camera above");
+        let pointer = view
+            .camera
+            .project_ndc(pointer_point, f64::from(rect.width()) / f64::from(rect.height()))
+            .map(|ndc| {
+                eframe::egui::pos2(
+                    rect.left() + (ndc.x as f32 + 1.0) * 0.5 * rect.width(),
+                    rect.top() + (1.0 - ndc.y as f32) * 0.5 * rect.height(),
+                )
+            })
+            .expect("the point is on screen");
+        assert_eq!(
+            crate::drilling_paint::pick(&shapes, &view, rect, pointer),
+            None,
+            "the hidden line is not an overlay target under the visible countertop"
+        );
+        assert_eq!(
+            crate::mesh_pick::pick_scene(rect, &view, pointer),
+            Some(id(2).expect("id")),
+            "and the countertop owns the click"
+        );
     }
 }

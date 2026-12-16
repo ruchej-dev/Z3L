@@ -10467,10 +10467,12 @@ fn a_drilling_is_drawn_as_one_depth_tested_axis_and_a_wire_cylinder_per_bore() {
 
 #[test]
 fn a_click_on_the_line_picks_it_and_the_placement_command_moves_it() {
-    // U131: a drilling draws no body, so the line's own projection is what a click picks. Once it is
-    // selected it is a node like any other: the ordinary placement command moves the line, and the
-    // picture and the derived holes follow it.
-    let mut harness = Harness::with_session("drill-pick", crate::scene_build::confirmat_session());
+    // U131, refined by X157: a drilling draws no body, so the line's own projection is what a click
+    // picks where the line is visible — here at its mouth on the board's top face, where U131 used
+    // to pick a line hidden inside the material and take the click from the surface. Once selected
+    // it is a node like any other: the ordinary placement command moves the line, and the picture
+    // and the derived holes follow it.
+    let mut harness = Harness::with_session("drill-pick", drilled_line_session());
     harness.settle();
     // The tree selects a node when the tab opens; the click below is what must select the line.
     harness.app.tabs.active_mut().editor.select_node(None);
@@ -10479,14 +10481,14 @@ fn a_click_on_the_line_picks_it_and_the_placement_command_moves_it() {
         let document = harness.app.tabs.active();
         assert!(document.editor.selected_nodes().is_empty(), "nothing is selected to begin with");
         let shape = document.drilling_shapes.first().expect("the scene draws its line");
-        let start = shape.placement.translation() + shape.placement.rotation() * geom::DVec3::Z * 15.0;
+        let start = shape.placement.translation();
         let at = gizmo_math::screen_point(harness.camera(), harness.scene(), start).expect("the line is on screen");
         let line = shape.id;
         harness.click(at, egui::PointerButton::Primary);
         line
     };
     harness.settle();
-    assert_eq!(harness.selected(), vec![line], "a click on the line selects the line, not the post behind it");
+    assert_eq!(harness.selected(), vec![line], "a click on the visible line selects the line");
 
     let before = harness.revision();
     let placement = harness.app.tabs.active().session.project().world_placement(line).expect("a world frame");
@@ -12132,4 +12134,47 @@ fn opening_a_large_scene_paints_first_and_keeps_the_window_drawing() {
         first_paint.as_secs_f64() * 1000.0,
         total.as_secs_f64() * 1000.0
     );
+}
+
+/// X157: a click on the visible kitchen countertop selects that countertop, not a light, a
+/// drilling line or a part behind the light's pane.
+#[test]
+#[ignore = "the owner's scene: run with Z3L_SCENE, in release"]
+fn the_kitchen_camera_probe_selects_the_countertop_on_the_first_click() {
+    let Ok(path) = std::env::var("Z3L_SCENE") else {
+        println!("Z3L_SCENE names no saved scene");
+        return;
+    };
+    let scene = project::SceneFile::read(std::path::Path::new(&path)).expect("the owner's scene reads");
+    let session = engine::Session::with_directory(scene.into_document(), testkit::sample_catalog())
+        .with_contact(crate::scene_build::contact_engine())
+        .with_mesh_boolean(crate::mesh_boolean::mesh_boolean_engine());
+    let mut kernel = kernel_truck::TruckKernel::new();
+    let mut cache = mesh::EvaluationCache::new();
+    let mut evaluated =
+        crate::scene_build::evaluate(&mut cache, &mut kernel, &session, &ui::ViewFlags::default(), None)
+            .expect("the kitchen evaluates");
+    evaluated.frame.camera = crate::scene_build::scene_camera(session.project(), scene::Camera::default());
+    let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 800.0));
+    let shapes = crate::drilling_paint::shapes_of(&session, &ui::ViewFlags::default());
+    let project = session.project();
+    let points = [(687u64, geom::DVec3::new(685.2, 60.0, 858.0)), (689u64, geom::DVec3::new(60.0, 966.0, 858.0))];
+    for (id, centre) in points {
+        let pointer = gizmo_math::screen_point(evaluated.frame.camera, rect, centre).expect("on screen");
+        assert_eq!(
+            crate::drilling_paint::pick(&shapes, &evaluated.frame, rect, pointer),
+            None,
+            "no hidden line takes the countertop's click"
+        );
+        assert_eq!(
+            crate::scene_gizmo::pick(evaluated.frame.camera, rect, project, pointer, &[], &ui::ViewFlags::default()),
+            None,
+            "no light glyph takes the countertop's click"
+        );
+        assert_eq!(
+            crate::mesh_pick::pick_scene(rect, &evaluated.frame, pointer),
+            Some(model::Id::new(id).expect("id")),
+            "the first click selects the visible countertop"
+        );
+    }
 }
