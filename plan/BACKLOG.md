@@ -48,26 +48,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
 
-- `[~]` **U172** A scene query reports every node's geometry, bounds and material, and flags import leftovers
-  Why: U170 kitchen cleanup needed extracting scene.json and parsing binary assets by hand:
-   `query tree` names nodes without geometry or bounds, `bounds` takes one id, and the 2 594
-   path objects and 243 micro meshes were only found with an external script.
-  Shape: Extend the read model with `nodes`: one row per node with id, name, kind,
-   parent/group, geometry kind (path/asset/feature/primitive), vertex and face counts, local
-   and world bounds in millimetres, material id or none, and the render material id; optional
-   filters kind, geometry, group, missing material and a row limit with total count, plus a
-   `leftovers` summary counting closed paths, meshes under 5 mm, flat fragments, degenerate
-   extrusions and empty containers. Reach it from `z3l query <scene> nodes` and the MCP `query`
-   tool from the same `Session::read` answer, bounded so a large scene does not fill a model's
-   context with every row.
-  Done: Tests on a fixture holding a real mesh, a path, a micro triangle, a flat sheet, a
-   degenerate extrusion and an empty container: `nodes` reports each geometry kind with its
-   counts and bounds, the material filter finds missing assignments, `leftovers` counts exactly
-   the garbage classes, an unknown filter key is a sentence, the MCP answer equals the CLI
-   answer, a large scene is bounded by the limit, and nothing is written; `cargo xtask ci` is
-   green.
-  `files: app/src/cli/query.rs,crates/engine/src/read.rs,crates/engine/src/session.rs,crates/model/src/project/query.rs,crates/mcp/src/tools.rs`
-
 ## Bugs
 
 ## Next
@@ -323,6 +303,26 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/model/src/decor.rs,crates/model/src/panel/mod.rs,crates/engine/src/node_cmds.rs,crates/ui/src/panel_card.rs,crates/materials/src/material.rs,crates/scene/src/decor.rs`
 
 ## Done
+
+- `[x]` **U172** A scene query reports every node's geometry, bounds and material, and flags import leftovers
+  Why: U170 kitchen cleanup needed extracting scene.json and parsing binary assets by hand:
+   `query tree` names nodes without geometry or bounds, `bounds` takes one id, and the 2 594
+   path objects and 243 micro meshes were only found with an external script.
+  Shape: Extend the read model with `nodes`: one row per node with id, name, kind,
+   parent/group, geometry kind (path/asset/feature/primitive), vertex and face counts, local
+   and world bounds in millimetres, material id or none, and the render material id; optional
+   filters kind, geometry, group, missing material and a row limit with total count, plus a
+   `leftovers` summary counting closed paths, meshes under 5 mm, flat fragments, degenerate
+   extrusions and empty containers. Reach it from `z3l query <scene> nodes` and the MCP `query`
+   tool from the same `Session::read` answer, bounded so a large scene does not fill a model's
+   context with every row.
+  Done: Tests on a fixture holding a real mesh, a path, a micro triangle, a flat sheet, a
+   degenerate extrusion and an empty container: `nodes` reports each geometry kind with its
+   counts and bounds, the material filter finds missing assignments, `leftovers` counts exactly
+   the garbage classes, an unknown filter key is a sentence, the MCP answer equals the CLI
+   answer, a large scene is bounded by the limit, and nothing is written; `cargo xtask ci` is
+   green.
+  `files: app/src/cli/query.rs,crates/engine/src/read.rs,crates/engine/src/session.rs,crates/model/src/project/query.rs,crates/mcp/src/tools.rs` — `f312664`
 
 - `[x]` **K31** a fixing arrives as the joint and the drilling it is, never as two 3.5 mm bodies
   Why: Measured on 81_1.k3, 2026-12-13: 1 303 units are fasteners (kind 69/70/71) and 70
