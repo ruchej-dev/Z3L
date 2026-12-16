@@ -47,6 +47,7 @@ pub fn build(project: &Project, catalog: &Catalogue, aging: PriceAging) -> Resul
     push(&mut tables, "facades", &context.facades)?;
     push(&mut tables, "fittings", &context.fittings)?;
     push(&mut tables, "machining", &context.machining)?;
+    push(&mut tables, "profiles", &context.profiles)?;
     push_joints(&mut tables, project, catalog)?;
     push(&mut tables, "properties", &context.properties)?;
     push_sheets(&mut tables, &context.sheets)?;
@@ -68,6 +69,7 @@ struct Context {
     /// a run of fasteners names the record on its panel (`docs/domain/fasteners.md` §6).
     fittings: BTreeMap<(u64, u64), Vec<Cell>>,
     machining: BTreeMap<u64, Vec<Cell>>,
+    profiles: BTreeMap<(u64, usize), Vec<Cell>>,
     properties: BTreeMap<(u64, String), Vec<Cell>>,
     products: BTreeMap<u64, ProductAgg>,
     materials: BTreeMap<ItemId, MaterialFacts>,
@@ -283,6 +285,25 @@ fn panel_rows(project: &Project, catalog: &Catalogue, context: &mut Context, pan
                 Cell::Integer(0),
                 Cell::Integer(depth_um),
                 Cell::Json(params),
+            ],
+        );
+    }
+
+    for (seq, profile) in panel.edge_profiles().iter().enumerate() {
+        let target = serde_json::to_value(profile.target())?;
+        context.profiles.insert(
+            (panel.id().get(), seq),
+            vec![
+                Cell::Integer(panel.id().get() as i64),
+                Cell::Integer(seq as i64),
+                Cell::Json(target),
+                Cell::Text("roundover".to_owned()),
+                Cell::Integer(profile.top_radius().micrometres()),
+                Cell::Integer(profile.bottom_radius().micrometres()),
+                Cell::Integer(i64::from(profile.shift().parts())),
+                Cell::Integer(profile.offset().micrometres()),
+                Cell::Integer(profile.length().micrometres()),
+                Cell::Text(profile.finish().map_or("", model::FinishSection::slug).to_owned()),
             ],
         );
     }

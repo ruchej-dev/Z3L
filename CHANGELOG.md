@@ -22,6 +22,8 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Added
 
+- A postform end profile carries K3's full roundover section — top and bottom radii, thickness shift, offset and length along the edge, an optional finish section and a cutout/contour target — edited in the panel card, exported in the order package's `profiles` table, and the K3 operation-25 input array imports to the record; scene files from schema 51 no longer open (N39, ADR 0311).
+
 - A panel end can be rounded into a postformed worktop edge: `panel.edge_profile.set` / `.clear` give a rectangle edge a face-A roundover radius up to half the board thickness, edited in the panel card's *End profiles* section with a section preview, and planar decor now runs along the edge and across the thickness on side faces instead of smearing the end (N38, ADR 0308).
 
 - A panel's material carries a texture direction: along its length, along its width or at an angle in 0°..360°, edited on the panel card beside the render material and written through `node.decor_direction.set` in one undo entry; a material record may name a default direction, and clearing the panel's direction returns to it. The viewport and the final tracer turn the decor coordinate by it, and an angle outside the range is refused by name (U183, ADR 0307). Scene files from earlier builds no longer open (scene schema 51) and a workshop material library from schema 2 or 3 upgrades through `z3l materials --upgrade` (library schema 4).

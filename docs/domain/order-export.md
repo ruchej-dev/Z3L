@@ -40,6 +40,7 @@ cabinet-2026-11-12.fcpkg/
   fittings.jsonl
   joints.jsonl
   machining.jsonl
+  profiles.jsonl
   materials.jsonl
   sheets.jsonl
   classes.jsonl
@@ -268,6 +269,15 @@ contour cutout carries its `segments` in the same shape as the `contours` table.
 `width_um`, `offset_um` and its `span`; a milling carries its `cutter` (`package`, `serial`) and
 `offset_um`; a fastener row carries its `fastener` (`package`, `serial`) and its `span` (`whole`, or
 `bounded`/`cleared` with `from`, `inset_um` and a `length_um` or a `clearance_um`).
+
+### `profiles`
+
+One row per panel end profile, ordered by `node_id+seq`. `target` is the `ProfileTarget` JSON (an
+outline edge, the whole contour or a cutout), `kind` is `roundover`, `top_radius_um` and
+`bottom_radius_um` are the face-A and face-B radii, `shift` is K3's thickness coefficient in
+ten-thousandths (0 at face A, 10000 at face B), `offset_um` and `length_um` are the signed span along
+the edge (zero length reaches the end), and `finish` is the finish section slug or empty when none is
+named.
 
 ### `materials`
 

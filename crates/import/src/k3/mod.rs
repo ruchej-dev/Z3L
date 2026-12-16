@@ -27,6 +27,7 @@ mod bytes;
 mod class;
 pub(crate) mod container;
 pub(crate) mod element;
+pub mod end_treatment;
 pub(crate) mod face;
 pub(crate) mod plan;
 pub(crate) mod pool;
@@ -44,6 +45,7 @@ pub use board::Band;
 pub use body::Body;
 pub use class::{FurnType, PanelType, Recipe, class_of, unit_kind};
 pub use element::Element;
+pub use end_treatment::Operation25;
 
 pub use pool::Prototype;
 pub use pool::{Block, MeshRecord};

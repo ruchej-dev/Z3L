@@ -43,7 +43,8 @@ pub(crate) use machining::core_violation_of;
 use crate::panel::banding::{normalize_band_order, validate_corner_banding};
 use crate::panel::geometry::validate_dimension;
 use crate::panel_features::{
-    CornerFeature, EdgeBevel, EdgeBow, EdgeProfile, MAX_PANEL_PROFILES, PanelTrims, validate_contour_features,
+    CornerFeature, EdgeBevel, EdgeBow, EdgeProfile, MAX_PANEL_PROFILES, PanelTrims, ProfileTarget,
+    validate_contour_features,
 };
 use crate::{
     Appearance, Contour, ContourError, ContourSegmentError, ContourSegmentId, DecorDirection, DecorMapping, EdgeId, Id,
@@ -695,25 +696,36 @@ impl Panel {
 
     /// The end profile on one outline edge, if present.
     pub fn profile_at(&self, source: EdgeRef) -> Option<EdgeProfile> {
-        self.edge_profiles().iter().copied().find(|profile| profile.source() == source)
+        self.profile_on(ProfileTarget::Edge { source })
     }
 
-    /// Replaces the profile on its source, keeping the rest in application order.
+    /// The end profile on one target, if present.
+    pub fn profile_on(&self, target: ProfileTarget) -> Option<EdgeProfile> {
+        self.edge_profiles().iter().copied().find(|profile| profile.target() == target)
+    }
+
+    /// Whether an edge of the main contour is covered by a profile, either its own or a
+    /// whole-contour treatment.
+    pub fn profile_covers_edge(&self, source: EdgeRef) -> bool {
+        self.profile_at(source).is_some() || self.profile_on(ProfileTarget::WholeContour).is_some()
+    }
+
+    /// Replaces the profile on its target, keeping the rest in application order.
     pub(crate) fn upsert_profile(&mut self, profile: EdgeProfile) {
         let mut profiles = self.edge_profiles.take().map(|stored| stored.into_vec()).unwrap_or_default();
-        profiles.retain(|existing| existing.source() != profile.source());
+        profiles.retain(|existing| existing.target() != profile.target());
         profiles.push(profile);
         self.edge_profiles = Some(profiles.into_boxed_slice());
     }
 
-    /// Removes the profile on one source; returns whether it was there.
-    pub(crate) fn remove_profile(&mut self, source: EdgeRef) -> bool {
+    /// Removes the profile on one target; returns whether it was there.
+    pub(crate) fn remove_profile(&mut self, target: ProfileTarget) -> bool {
         let Some(stored) = self.edge_profiles.take() else {
             return false;
         };
         let mut profiles = stored.into_vec();
         let before = profiles.len();
-        profiles.retain(|existing| existing.source() != source);
+        profiles.retain(|existing| existing.target() != target);
         let removed = profiles.len() != before;
         if !profiles.is_empty() {
             self.edge_profiles = Some(profiles.into_boxed_slice());
@@ -721,38 +733,112 @@ impl Panel {
         removed
     }
 
-    /// Checks that every stored profile names a straight, unbanded, unbeveled edge of this panel's
-    /// own outline and that the two corner treatments do not claim one edge.
+    /// Clears every banding record and its order, used when a whole-contour profile trims them all.
+    pub(crate) fn clear_all_banding(&mut self) {
+        self.edge_banding.clear();
+        self.corner_banding.clear();
+        self.ring_banding.clear();
+        self.band_order.clear();
+    }
+
+    /// Checks that every stored profile names a real target of this panel's own outline and that
+    /// its section and span fit.
     pub(crate) fn validate_profiles(&self) -> Result<(), PanelError> {
         let profiles = self.edge_profiles();
         if profiles.len() > MAX_PANEL_PROFILES {
             return Err(PanelError::TooManyEdgeProfiles { found: profiles.len(), max: MAX_PANEL_PROFILES });
         }
         let ring = self.outline.contour();
+        let segments = self.nominal_segments().ok();
         let mut seen = HashSet::new();
+        let mut whole_contour = false;
+        let mut main_edges = 0usize;
         for profile in profiles {
-            let source = profile.source();
-            if !seen.insert(source) {
-                return Err(PanelError::DuplicateEdgeProfile { on: source });
+            let target = profile.target();
+            if !seen.insert(target) {
+                return Err(PanelError::DuplicateEdgeProfile { on: target });
             }
-            match source {
-                EdgeRef::Rect { edge } => {
-                    if ring.is_some() || !(1..=4).contains(&edge.get()) {
-                        return Err(PanelError::UnsupportedEdgeProfile { on: source });
+            let thickness = self.last_known_thickness;
+            let Some(total) = profile.total_radius() else {
+                return Err(PanelError::ProfileRadiusTooLarge { on: target, radius: profile.top_radius(), thickness });
+            };
+            if total > thickness {
+                return Err(PanelError::ProfileRadiusTooLarge { on: target, radius: total, thickness });
+            }
+            match target {
+                ProfileTarget::Edge { source } => match source {
+                    EdgeRef::Rect { edge } => {
+                        if ring.is_some() || !(1..=4).contains(&edge.get()) {
+                            return Err(PanelError::UnsupportedEdgeProfile { on: target });
+                        }
+                        if self.edge_bow(edge).is_some() {
+                            return Err(PanelError::CurvedEdgeProfile { on: source });
+                        }
                     }
-                    if self.edge_bow(edge).is_some() {
-                        return Err(PanelError::CurvedEdgeProfile { on: source });
+                    EdgeRef::Ring { .. } => {
+                        return Err(PanelError::UnsupportedEdgeProfile { on: target });
+                    }
+                },
+                ProfileTarget::WholeContour => {
+                    if ring.is_some() {
+                        return Err(PanelError::UnsupportedEdgeProfile { on: target });
+                    }
+                    if profile.is_partial() {
+                        return Err(PanelError::ProfileSpanOnWholeContour { on: target });
                     }
                 }
-                EdgeRef::Ring { .. } => {
-                    return Err(PanelError::UnsupportedEdgeProfile { on: source });
+                ProfileTarget::Cutout { machining } => {
+                    let cutout = self.machining_by_id(machining).is_some_and(|entry| entry.cutout().is_some());
+                    if !cutout {
+                        return Err(PanelError::ProfileCutoutNotFound { machining });
+                    }
                 }
             }
-            // A band on a profiled edge is trimmed away by evaluation rather than refused: a
-            // worktop's banded ends take the postform profile and lose that band (X159).
-            if self.bevel_at(source).is_some() {
-                return Err(PanelError::ProfileOnBeveledEdge { on: source });
+            if let Some(source) = target.edge() {
+                main_edges = main_edges.saturating_add(1);
+                // A band on a profiled edge is trimmed away by evaluation rather than refused: a
+                // worktop's banded ends take the postform profile and lose that band (X159).
+                if self.bevel_at(source).is_some() {
+                    return Err(PanelError::ProfileOnBeveledEdge { on: source });
+                }
+                if let (Some(segments), Some(edge_length)) = (
+                    segments.as_ref(),
+                    segments.as_ref().and_then(|segments| {
+                        segments
+                            .iter()
+                            .find(|(_, source_of)| {
+                                *source_of
+                                    == match source {
+                                        EdgeRef::Rect { edge } => SegmentSource::Edge(edge),
+                                        EdgeRef::Ring { segment } => SegmentSource::Ring(segment),
+                                    }
+                            })
+                            .map(|(segment, _)| Length::from_millimetres_f64(segment.length()))
+                    }),
+                ) {
+                    let _ = segments;
+                    let Some(edge_length) = edge_length else {
+                        return Err(PanelError::ProfileSpanOutOfRange { on: target });
+                    };
+                    if profile.span_along(edge_length).is_err() {
+                        return Err(PanelError::ProfileSpanOutOfRange { on: target });
+                    }
+                } else {
+                    return Err(PanelError::ProfileSpanOutOfRange { on: target });
+                }
             }
+            if target == ProfileTarget::WholeContour {
+                whole_contour = true;
+            }
+        }
+        if whole_contour && main_edges > 0 {
+            return Err(PanelError::ProfileOverlapsWholeContour { on: ProfileTarget::WholeContour });
+        }
+        if let Some(profile) = profiles.iter().find(|profile| profile.target() == ProfileTarget::WholeContour)
+            && let Some(bevel) = self.bevels.first()
+        {
+            let _ = profile;
+            return Err(PanelError::ProfileOnBeveledEdge { on: bevel.source() });
         }
         Ok(())
     }
@@ -794,7 +880,7 @@ impl Panel {
             if self.has_band_on(source) {
                 return Err(PanelError::BandedBevel { on: source });
             }
-            if self.profile_at(source).is_some() {
+            if self.profile_covers_edge(source) {
                 return Err(PanelError::BevelOnProfiledEdge { on: source });
             }
         }
@@ -1177,19 +1263,19 @@ pub enum PanelError {
         /// The outline edge that carries both records.
         on: EdgeRef,
     },
-    /// Two end profiles name the same outline edge.
+    /// Two end profiles name the same target.
     #[error("panel has duplicate end profile on {on}")]
     DuplicateEdgeProfile {
-        /// The duplicated outline edge.
-        on: EdgeRef,
+        /// The duplicated target.
+        on: ProfileTarget,
     },
-    /// An end profile names an edge or ring segment this panel's outline does not have.
+    /// An end profile names a target this panel's outline does not have, or one not yet evaluated.
     #[error("panel end profile uses unsupported {on}")]
     UnsupportedEdgeProfile {
-        /// The rejected outline edge.
-        on: EdgeRef,
+        /// The rejected target.
+        on: ProfileTarget,
     },
-    /// An end profile names a curved segment, which has no straight cross-section to cut.
+    /// An end profile names a curved rectangle segment, which has no straight cross-section to cut.
     #[error("panel end profile on {on} is refused: the segment is curved")]
     CurvedEdgeProfile {
         /// The rejected outline edge.
@@ -1207,7 +1293,41 @@ pub enum PanelError {
         /// The outline edge that carries both records.
         on: EdgeRef,
     },
-    /// A panel stores more end profiles than it has rectangle edges.
+    /// A profile section is thicker than the panel.
+    #[error("panel end profile on {on} has radius {radius} over the panel thickness {thickness}")]
+    ProfileRadiusTooLarge {
+        /// The target that carries the profile.
+        on: ProfileTarget,
+        /// The radii together.
+        radius: Length,
+        /// The panel thickness.
+        thickness: Length,
+    },
+    /// A profile's partial span does not fit the edge it names.
+    #[error("panel end profile on {on} does not fit its edge")]
+    ProfileSpanOutOfRange {
+        /// The target whose span is refused.
+        on: ProfileTarget,
+    },
+    /// A whole-contour profile was given an offset or length.
+    #[error("panel whole-contour profile on {on} cannot be partial")]
+    ProfileSpanOnWholeContour {
+        /// The whole-contour target.
+        on: ProfileTarget,
+    },
+    /// A edge profile and a whole-contour profile cover the same main contour.
+    #[error("panel end profile on {on} overlaps edge profiles")]
+    ProfileOverlapsWholeContour {
+        /// The whole-contour target.
+        on: ProfileTarget,
+    },
+    /// A cutout profile names a machining record that is not a cutout.
+    #[error("panel end profile names cutout {machining}, which is not a cutout")]
+    ProfileCutoutNotFound {
+        /// The missing or foreign machining id.
+        machining: MachiningId,
+    },
+    /// A panel stores more end profiles than the cap allows.
     #[error("panel carries {found} end profiles; at most {max} are supported")]
     TooManyEdgeProfiles {
         /// How many records the panel stores.
@@ -1860,17 +1980,18 @@ mod tests {
         text.replacen('}', &format!(",\"decor_direction\":{direction}}}"), 1)
     }
     #[test]
-    fn a_panel_with_more_than_four_profiles_is_refused() {
+    fn a_panel_with_more_profiles_than_the_cap_is_refused() {
         let panel = sample_panel(Id::new(2).expect("id"), "Shelf");
         let mut value = serde_json::to_value(&panel).expect("serialize panel");
-        value["edge_profiles"] = serde_json::json!([
-            {"source": {"kind": "rect", "edge": 1}, "kind": {"kind": "roundover", "radius": 2000}},
-            {"source": {"kind": "rect", "edge": 2}, "kind": {"kind": "roundover", "radius": 2000}},
-            {"source": {"kind": "rect", "edge": 3}, "kind": {"kind": "roundover", "radius": 2000}},
-            {"source": {"kind": "rect", "edge": 4}, "kind": {"kind": "roundover", "radius": 2000}},
-            {"source": {"kind": "rect", "edge": 1}, "kind": {"kind": "roundover", "radius": 1000}}
-        ]);
-        let error = serde_json::from_value::<Panel>(value).expect_err("five profiles are refused");
-        assert!(error.to_string().contains("at most 4"), "the count is refused: {error}");
+        let mut profiles = Vec::new();
+        for index in 0..=MAX_PANEL_PROFILES {
+            profiles.push(serde_json::json!({
+                "target": {"kind": "cutout", "machining": index as u64 + 10},
+                "kind": {"kind": "roundover", "top_radius": 1000, "bottom_radius": 0}
+            }));
+        }
+        value["edge_profiles"] = serde_json::Value::Array(profiles);
+        let error = serde_json::from_value::<Panel>(value).expect_err("past the cap is refused");
+        assert!(error.to_string().contains(&format!("at most {MAX_PANEL_PROFILES}")), "the count is refused: {error}");
     }
 }

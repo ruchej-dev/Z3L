@@ -11,6 +11,29 @@ use geom::Region;
 use super::scan_tree;
 use crate::*;
 
+/// Trims the banding a profile covers, in the same revision the profile is written.
+fn trim_profile_band(panel: &mut Panel, target: ProfileTarget) -> Result<(), ProjectError> {
+    match target {
+        ProfileTarget::Edge { source: EdgeRef::Rect { edge } } => {
+            if panel.has_band_on(EdgeRef::Rect { edge }) {
+                panel.clear_edge_banding_path(edge)?;
+                panel.remove_band_source(SegmentSource::Edge(edge));
+            }
+        }
+        ProfileTarget::Edge { source: EdgeRef::Ring { segment } } => {
+            if panel.has_band_on(EdgeRef::Ring { segment }) {
+                let removed = panel.remove_ring_banding(segment);
+                if removed {
+                    panel.remove_band_source(SegmentSource::Ring(segment));
+                }
+            }
+        }
+        ProfileTarget::WholeContour => panel.clear_all_banding(),
+        ProfileTarget::Cutout { .. } => {}
+    }
+    Ok(())
+}
+
 impl Project {
     /// Checks whether a panel can take a new nominal size without invalidating its machining.
     pub fn validate_panel_resize(&self, id: Id, nominal_size: PanelNominalSize) -> Result<(), ProjectError> {
@@ -339,7 +362,7 @@ impl Project {
         if panel.bevel_at(on).is_some() {
             return Err(ProjectError::BandOnBeveledEdge { panel: id, on });
         }
-        if panel.profile_at(on).is_some() {
+        if panel.profile_covers_edge(on) {
             return Err(ProjectError::BandOnProfiledEdge { panel: id, on });
         }
         let mut candidate = panel.clone();
@@ -519,7 +542,7 @@ impl Project {
         if panel.bevel_at(on).is_none() && panel.has_band_on(on) {
             return Err(ProjectError::BevelOnBandedEdge { panel: id, on });
         }
-        if panel.profile_at(on).is_some() {
+        if panel.profile_covers_edge(on) {
             return Err(ProjectError::BevelOnProfiledEdge { panel: id, on });
         }
         let mut candidate = panel.clone();
@@ -562,67 +585,68 @@ impl Project {
 
     /// Checks whether an end profile can be applied without invalidating the panel.
     ///
-    /// The profile names a straight, unbanded, unbeveled edge of the outline, and its radius must
-    /// leave a positive band at the axis: a roundover takes both faces symmetrically by at most
-    /// half the resolved thickness.
+    /// The profile names a real target of the outline; its radii together must fit the resolved
+    /// panel thickness; a band on a profiled edge is trimmed rather than refused (X159).
     pub fn validate_panel_profile(&self, id: Id, profile: EdgeProfile) -> Result<(), ProjectError> {
         let panel = self.panel(id).ok_or(ProjectError::PanelNotFound { id })?;
-        let on = profile.source();
+        let target = profile.target();
         if panel.is_contour() {
             return Err(ProjectError::ProfileNeedsRectangle { panel: id });
         }
-        if panel.bevel_at(on).is_some() {
+        if let Some(on) = target.edge()
+            && panel.bevel_at(on).is_some()
+        {
             return Err(ProjectError::ProfileOnBeveledEdge { panel: id, on });
         }
         let mut candidate = panel.clone();
         // Setting a profile on a banded edge trims that band: the command writes the profile and
         // drops the band from the same edge in one revision (X159).
-        if let EdgeRef::Rect { edge } = on
-            && candidate.has_band_on(on)
-        {
-            candidate.clear_edge_banding_path(edge)?;
-            candidate.remove_band_source(SegmentSource::Edge(edge));
-        }
+        trim_profile_band(&mut candidate, target)?;
         candidate.upsert_profile(profile);
-        candidate.validate_profiles()?;
+        if let Err(error) = candidate.validate_profiles() {
+            if let PanelError::ProfileRadiusTooLarge { on, radius, thickness } = error {
+                return Err(ProjectError::ProfileRadiusTooLarge { panel: id, on, radius, thickness });
+            }
+            return Err(ProjectError::Panel(error));
+        }
         let geometry = candidate.geometry_with_fallbacks()?;
         let thickness = geometry.thickness();
-        let half = Length::from_micrometres(thickness.micrometres() / 2);
-        if profile.radius() > half {
-            return Err(ProjectError::ProfileRadiusTooLarge { panel: id, on, radius: profile.radius(), thickness });
+        let radius = profile.total_radius().ok_or(ProjectError::ProfileRadiusTooLarge {
+            panel: id,
+            on: target,
+            radius: profile.top_radius(),
+            thickness,
+        })?;
+        if radius > thickness {
+            return Err(ProjectError::ProfileRadiusTooLarge { panel: id, on: target, radius, thickness });
         }
         Ok(())
     }
 
-    /// Adds or replaces the end profile on one outline edge and bumps the revision once.
+    /// Adds or replaces the end profile on one target and bumps the revision once.
     pub fn set_panel_profile(&mut self, id: Id, profile: EdgeProfile) -> Result<Revision, ProjectError> {
         self.validate_panel_profile(id, profile)?;
         let next_revision = self.revision.checked_next().ok_or(ProjectError::RevisionExhausted)?;
         let Some((_depth, panel)) = self.panel_mut(id) else {
             return Err(ProjectError::PanelNotFound { id });
         };
-        if let EdgeRef::Rect { edge } = profile.source()
-            && panel.has_band_on(profile.source())
-        {
-            panel.clear_edge_banding_path(edge)?;
-            panel.remove_band_source(SegmentSource::Edge(edge));
-        }
+        trim_profile_band(panel, profile.target())?;
         panel.upsert_profile(profile);
         self.revision = next_revision;
         Ok(next_revision)
     }
 
-    /// Removes the end profile on one outline edge and bumps the revision once.
-    pub fn clear_panel_profile(&mut self, id: Id, on: EdgeRef) -> Result<Revision, ProjectError> {
+    /// Removes the end profile on one target and bumps the revision once.
+    pub fn clear_panel_profile(&mut self, id: Id, target: ProfileTarget) -> Result<Revision, ProjectError> {
         let panel = self.panel(id).ok_or(ProjectError::PanelNotFound { id })?;
-        if panel.profile_at(on).is_none() {
-            return Err(ProjectError::ProfileNotFound { panel: id, on });
+        if panel.profile_on(target).is_none() {
+            return Err(ProjectError::ProfileNotFound { panel: id, on: target });
         }
         let next_revision = self.revision.checked_next().ok_or(ProjectError::RevisionExhausted)?;
         let Some((_depth, panel)) = self.panel_mut(id) else {
             return Err(ProjectError::PanelNotFound { id });
         };
-        panel.remove_profile(on);
+        panel.remove_profile(target);
         self.revision = next_revision;
         Ok(next_revision)
     }
@@ -634,7 +658,7 @@ impl Project {
         if panel.bevel_at(on).is_some() {
             return Err(ProjectError::BandOnBeveledEdge { panel: id, on });
         }
-        if panel.profile_at(on).is_some() {
+        if panel.profile_covers_edge(on) {
             return Err(ProjectError::BandOnProfiledEdge { panel: id, on });
         }
         let mut candidate = panel.clone();
@@ -2889,7 +2913,7 @@ mod tests {
         project.set_panel_profile(id, bottom).expect("set the profile");
         assert_eq!(project.revision(), revision.checked_next().expect("one revision"));
         let panel = project.panel(id).expect("panel");
-        assert_eq!(panel.profile_at(bottom.source()), Some(bottom));
+        assert_eq!(panel.profile_at(bottom.source().expect("edge")), Some(bottom));
         assert_eq!(panel.edge_profiles(), &[bottom]);
         assert_eq!(panel.nominal_size(), PanelNominalSize::new(millimetres(100), millimetres(50)).expect("size"));
 
@@ -2899,15 +2923,15 @@ mod tests {
 
         let changed = profile(RectEdge::Bottom, 2);
         project.set_panel_profile(id, changed).expect("replace the radius on the same edge");
-        assert_eq!(project.panel(id).expect("panel").profile_at(bottom.source()), Some(changed));
+        assert_eq!(project.panel(id).expect("panel").profile_at(bottom.source().expect("edge")), Some(changed));
 
-        project.clear_panel_profile(id, bottom.source()).expect("clear bottom");
-        assert_eq!(project.panel(id).expect("panel").profile_at(bottom.source()), None);
+        project.clear_panel_profile(id, bottom.target()).expect("clear bottom");
+        assert_eq!(project.panel(id).expect("panel").profile_at(bottom.source().expect("edge")), None);
         assert_eq!(
-            project.clear_panel_profile(id, bottom.source()),
-            Err(ProjectError::ProfileNotFound { panel: id, on: bottom.source() })
+            project.clear_panel_profile(id, bottom.target()),
+            Err(ProjectError::ProfileNotFound { panel: id, on: bottom.target() })
         );
-        assert_eq!(project.panel(id).expect("panel").profile_at(top.source()), Some(top));
+        assert_eq!(project.panel(id).expect("panel").profile_at(top.source().expect("edge")), Some(top));
     }
 
     #[test]
@@ -2916,19 +2940,27 @@ mod tests {
         let id = small_panel(&mut project);
         let bottom = profile(RectEdge::Bottom, 3);
 
-        // The thickness is 18 mm, so half is 9 mm: 10 mm is refused with both numbers in the error.
-        let large = profile(RectEdge::Bottom, 10);
+        // The thickness is 18 mm, so two 10 mm radii (20 mm) do not fit; 9 mm does.
+        let large = EdgeProfile::postform(
+            ProfileTarget::Edge { source: EdgeRef::Rect { edge: RectEdge::Bottom.id() } },
+            millimetres(10),
+            millimetres(10),
+            ThicknessShift::ZERO,
+        )
+        .expect("a postform profile");
         assert_eq!(
             project.validate_panel_profile(id, large),
             Err(ProjectError::ProfileRadiusTooLarge {
                 panel: id,
-                on: large.source(),
-                radius: millimetres(10),
+                on: large.target(),
+                radius: millimetres(20),
                 thickness: millimetres(18),
             })
         );
         assert!(project.set_panel_profile(id, profile(RectEdge::Bottom, 9)).is_ok(), "half the thickness is allowed");
-        project.clear_panel_profile(id, EdgeRef::Rect { edge: RectEdge::Bottom.id() }).expect("clear bottom");
+        project
+            .clear_panel_profile(id, ProfileTarget::Edge { source: EdgeRef::Rect { edge: RectEdge::Bottom.id() } })
+            .expect("clear bottom");
 
         // A profile trims the band on its own edge in the same command, and the reverse direction
         // still refuses a band added on a profiled edge.
@@ -2965,7 +2997,9 @@ mod tests {
         );
 
         // Adjacent edges now take profiles together, up to all four rectangle edges.
-        project.clear_panel_profile(id, EdgeRef::Rect { edge: RectEdge::Right.id() }).expect("clear right");
+        project
+            .clear_panel_profile(id, ProfileTarget::Edge { source: EdgeRef::Rect { edge: RectEdge::Right.id() } })
+            .expect("clear right");
         project.set_panel_profile(id, bottom).expect("profile bottom");
         project.validate_panel_profile(id, profile(RectEdge::Right, 3)).expect("adjacent profile allowed");
         for (edge, radius) in [(RectEdge::Right, 3), (RectEdge::Top, 3), (RectEdge::Left, 3)] {
@@ -2975,6 +3009,41 @@ mod tests {
             project.set_panel_profile(id, profile(edge, radius)).expect("every rectangle edge takes a profile");
         }
         assert_eq!(project.panel(id).expect("panel").edge_profiles().len(), 4);
+    }
+
+    #[test]
+    fn a_cutout_profile_round_trips_through_the_panel_wire() {
+        let mut project = sample_project();
+        let id = small_panel(&mut project);
+        let machining = project
+            .add_cutout(
+                id,
+                CutoutShape::Rectangle(
+                    PanelRect::new(millimetres(20), millimetres(15), millimetres(30), millimetres(10)).expect("rect"),
+                ),
+                CutoutDepth::Through,
+                FaceSide::A,
+            )
+            .expect("cutout");
+        let target = ProfileTarget::Cutout { machining };
+        let profile = EdgeProfile::postform(target, millimetres(3), millimetres(1), ThicknessShift::HALF)
+            .expect("postform")
+            .with_finish(FinishSection::Addition1);
+        project.set_panel_profile(id, profile).expect("a cutout profile is recorded");
+        let panel = project.panel(id).expect("panel").clone();
+        let value = serde_json::to_value(&panel).expect("serialize panel");
+        let decoded: Panel = serde_json::from_value(value).expect("deserialize panel");
+        assert_eq!(decoded.profile_on(target), Some(profile));
+        assert_eq!(decoded.edge_profiles().len(), 1);
+
+        let missing = ProfileTarget::Cutout { machining: MachiningId::new(99).expect("id") };
+        let absent = EdgeProfile::new(
+            missing,
+            EdgeProfileKind::Roundover { top_radius: millimetres(2), bottom_radius: Length::ZERO },
+        )
+        .expect("profile");
+        let error = project.validate_panel_profile(id, absent).expect_err("no such cutout");
+        assert!(error.to_string().contains("which is not a cutout"), "{error}");
     }
 
     #[test]

@@ -343,6 +343,18 @@ pub enum PanelDimensionError {
         /// The largest accepted value for this dimension.
         max: Length,
     },
+    /// A dimensionless coefficient lies outside its accepted band.
+    #[error("panel {field} must be between {min} and {max}, got {value}")]
+    CoefficientOutOfRange {
+        /// The rejected coefficient.
+        field: &'static str,
+        /// The rejected value.
+        value: i32,
+        /// The smallest accepted value.
+        min: i32,
+        /// The largest accepted value.
+        max: i32,
+    },
 }
 
 /// Why a panel cannot be resolved into core, overall and thickness.

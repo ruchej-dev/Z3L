@@ -36,6 +36,7 @@
     "nodes": 12,
     "parts": 7,
     "products": 2,
+    "profiles": 0,
     "properties": 1,
     "sheets": 1
   },
@@ -534,6 +535,57 @@
         {
           "name": "params",
           "type": "json"
+        }
+      ]
+    },
+    {
+      "name": "profiles",
+      "file": "profiles.jsonl",
+      "key": "node_id+seq",
+      "columns": [
+        {
+          "name": "node_id",
+          "type": "integer"
+        },
+        {
+          "name": "seq",
+          "type": "integer"
+        },
+        {
+          "name": "target",
+          "type": "json"
+        },
+        {
+          "name": "kind",
+          "type": "string"
+        },
+        {
+          "name": "top_radius_um",
+          "type": "integer",
+          "unit": "um"
+        },
+        {
+          "name": "bottom_radius_um",
+          "type": "integer",
+          "unit": "um"
+        },
+        {
+          "name": "shift",
+          "type": "integer"
+        },
+        {
+          "name": "offset_um",
+          "type": "integer",
+          "unit": "um"
+        },
+        {
+          "name": "length_um",
+          "type": "integer",
+          "unit": "um"
+        },
+        {
+          "name": "finish",
+          "type": "string"
         }
       ]
     },

@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use units::{Degrees, Length};
 
-use crate::{EdgeId, EdgeRef, Panel, PanelDimensionError, PanelError, VertexId};
+use crate::{EdgeId, EdgeRef, MachiningId, Panel, PanelDimensionError, PanelError, VertexId};
 
 /// A corner treatment applied to a nominal rectangle corner.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -249,25 +249,244 @@ impl TryFrom<EdgeBevelWire> for EdgeBevel {
     }
 }
 
-/// The largest number of profiled edges one panel may carry: every straight rectangle edge.
+/// The largest number of profile records one panel may carry.
 ///
-/// A rectangle has four edges, so a board can carry a postform profile all around; a contour ring
-/// is still refused and the curved plan edge belongs to its own work.
-pub const MAX_PANEL_PROFILES: usize = 4;
+/// A rectangle has four outline edges; a contour ring can have many segments and may carry one
+/// treatment per segment or one whole-contour treatment. The cap is a hostile-file bound, not a
+/// geometric rule: each target is checked to exist and to be unique separately.
+pub const MAX_PANEL_PROFILES: usize = 512;
+
+/// The scale of a thickness-shift coefficient: one whole is ten thousand parts.
+///
+/// K3 stores the coefficient as a fraction of the panel thickness (`0.5` is the middle). The
+/// document keeps whole ten-thousandths so the value is exact and stays an integer domain number;
+/// floating point exists only where the geometry is evaluated.
+pub const SHIFT_ONE: i32 = 10_000;
+
+/// A thickness-shift coefficient in ten-thousandths of the panel thickness, `0..=1`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, JsonSchema)]
+#[schemars(with = "i32")]
+pub struct ThicknessShift(i32);
+
+impl ThicknessShift {
+    /// No shift: the treatment band sits at face `A` (`z = thickness`).
+    pub const ZERO: Self = Self(0);
+
+    /// Half the thickness: the treatment band is centred.
+    pub const HALF: Self = Self(SHIFT_ONE / 2);
+
+    /// The full thickness: the treatment band sits at face `B` (`z = 0`).
+    pub const ONE: Self = Self(SHIFT_ONE);
+
+    /// Builds a coefficient from whole ten-thousandths, `0..=10_000`.
+    pub fn from_parts(parts: i32) -> Result<Self, PanelDimensionError> {
+        if !(0..=SHIFT_ONE).contains(&parts) {
+            return Err(PanelDimensionError::CoefficientOutOfRange {
+                field: "profile_shift",
+                value: parts,
+                min: 0,
+                max: SHIFT_ONE,
+            });
+        }
+        Ok(Self(parts))
+    }
+
+    /// The coefficient in whole ten-thousandths.
+    pub const fn parts(self) -> i32 {
+        self.0
+    }
+
+    /// The coefficient as a fraction of the thickness, at the geometry boundary.
+    pub fn fraction(self) -> f64 {
+        f64::from(self.0) / f64::from(SHIFT_ONE)
+    }
+}
+
+impl serde::Serialize for ThicknessShift {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_i32(self.0)
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for ThicknessShift {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let parts = i32::deserialize(deserializer)?;
+        Self::from_parts(parts).map_err(serde::de::Error::custom)
+    }
+}
+
+/// The finish section a K3 end treatment is included in.
+///
+/// K3 numbers the sections 1..=12: the four ends, the two faces, the four corners and the two
+/// additions. The document keeps the section as a typed reference so a K3 import and an export
+/// state the same word; this build draws no finishes yet, so the record only carries it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum FinishSection {
+    /// Side E, the end at `Y+` (K3 section 1).
+    EdgeE,
+    /// Side D, the end at `Y-` (2).
+    EdgeD,
+    /// Side C, the end at `X+` (3).
+    EdgeC,
+    /// Side B, the end at `X-` (4).
+    EdgeB,
+    /// Large face A, `Z+` (5).
+    FaceA,
+    /// Large face F, `Z-` (6).
+    FaceF,
+    /// Corner 1 (7).
+    Corner1,
+    /// Corner 2 (8).
+    Corner2,
+    /// Corner 3 (9).
+    Corner3,
+    /// Corner 4 (10).
+    Corner4,
+    /// Addition 1 (11).
+    Addition1,
+    /// Addition 2 (12).
+    Addition2,
+}
+
+impl FinishSection {
+    /// Every section, in K3's own order.
+    pub const ALL: &'static [Self] = &[
+        Self::EdgeE,
+        Self::EdgeD,
+        Self::EdgeC,
+        Self::EdgeB,
+        Self::FaceA,
+        Self::FaceF,
+        Self::Corner1,
+        Self::Corner2,
+        Self::Corner3,
+        Self::Corner4,
+        Self::Addition1,
+        Self::Addition2,
+    ];
+
+    /// The section a K3 number names, or `None` for a number outside `1..=12`.
+    pub const fn from_k3_code(code: u8) -> Option<Self> {
+        match code {
+            1 => Some(Self::EdgeE),
+            2 => Some(Self::EdgeD),
+            3 => Some(Self::EdgeC),
+            4 => Some(Self::EdgeB),
+            5 => Some(Self::FaceA),
+            6 => Some(Self::FaceF),
+            7 => Some(Self::Corner1),
+            8 => Some(Self::Corner2),
+            9 => Some(Self::Corner3),
+            10 => Some(Self::Corner4),
+            11 => Some(Self::Addition1),
+            12 => Some(Self::Addition2),
+            _ => None,
+        }
+    }
+
+    /// The stable English spelling of the section, matching its serialized tag.
+    pub const fn slug(self) -> &'static str {
+        match self {
+            Self::EdgeE => "edge_e",
+            Self::EdgeD => "edge_d",
+            Self::EdgeC => "edge_c",
+            Self::EdgeB => "edge_b",
+            Self::FaceA => "face_a",
+            Self::FaceF => "face_f",
+            Self::Corner1 => "corner1",
+            Self::Corner2 => "corner2",
+            Self::Corner3 => "corner3",
+            Self::Corner4 => "corner4",
+            Self::Addition1 => "addition1",
+            Self::Addition2 => "addition2",
+        }
+    }
+
+    /// The K3 number of the section.
+    pub const fn k3_code(self) -> u8 {
+        match self {
+            Self::EdgeE => 1,
+            Self::EdgeD => 2,
+            Self::EdgeC => 3,
+            Self::EdgeB => 4,
+            Self::FaceA => 5,
+            Self::FaceF => 6,
+            Self::Corner1 => 7,
+            Self::Corner2 => 8,
+            Self::Corner3 => 9,
+            Self::Corner4 => 10,
+            Self::Addition1 => 11,
+            Self::Addition2 => 12,
+        }
+    }
+}
+
+/// What a profile is attached to: one outline edge, the whole main contour or a cutout contour.
+///
+/// K3 attaches an end treatment to the main contour (`contour 1`), an insert contour (`> 1`, our
+/// cutout) and one end or the whole contour of that target. An outgrowth target the document does
+/// not model is refused before a record is made, never stored as a foreign number.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ProfileTarget {
+    /// One outline edge or ring segment.
+    Edge {
+        /// The outline edge the profile follows.
+        source: EdgeRef,
+    },
+    /// The whole main contour of the panel.
+    WholeContour,
+    /// The whole contour of one cutout (K3's insert contour).
+    Cutout {
+        /// The cutout machining record whose contour is profiled.
+        machining: MachiningId,
+    },
+}
+
+impl ProfileTarget {
+    /// The outline edge this target names, when it names one edge.
+    pub const fn edge(self) -> Option<EdgeRef> {
+        match self {
+            Self::Edge { source } => Some(source),
+            Self::WholeContour | Self::Cutout { .. } => None,
+        }
+    }
+
+    /// The cutout this target names, when it names one.
+    pub const fn cutout(self) -> Option<MachiningId> {
+        match self {
+            Self::Cutout { machining } => Some(machining),
+            Self::Edge { .. } | Self::WholeContour => None,
+        }
+    }
+}
+
+impl std::fmt::Display for ProfileTarget {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Edge { source } => source.fmt(formatter),
+            Self::WholeContour => formatter.write_str("the whole contour"),
+            Self::Cutout { machining } => write!(formatter, "cutout {machining}"),
+        }
+    }
+}
 
 /// The section cut across one outline edge, across the panel thickness.
 ///
 /// An end profile removes material from the edge's cross-section without changing the nominal
-/// rectangle or its outline; the body keeps the same length, width and thickness. A roundover
-/// cuts the corner of face `A` (the top face in the panel frame) into the end by a circular arc
-/// whose radius is at most half the thickness; face `B` and the underside corner stay square.
+/// rectangle or its outline; the body keeps the same length, width and thickness. A roundover has a
+/// top radius on the face `A` side of its band and a bottom radius on the face `B` side; either may
+/// be zero, at least one is positive, and their sum is at most the panel thickness.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum EdgeProfileKind {
-    /// A circular arc of this radius on the face `A` corner of the end, at most half the thickness.
+    /// Circular arcs on the face-`A` and face-`B` corners of the treatment band.
     Roundover {
-        /// Radius of the end's arc, in document length units.
-        radius: Length,
+        /// Radius of the arc at the face `A` end of the band, in document length units.
+        top_radius: Length,
+        /// Radius of the arc at the face `B` end of the band, in document length units.
+        bottom_radius: Length,
     },
 }
 
@@ -275,72 +494,242 @@ impl EdgeProfileKind {
     /// Checks the dimensions the record itself owns; the thickness limit is a project rule.
     pub fn validate(self) -> Result<(), PanelDimensionError> {
         match self {
-            Self::Roundover { radius } => validate_feature_dimension("profile_radius", radius),
+            Self::Roundover { top_radius, bottom_radius } => {
+                validate_optional_dimension("profile_top_radius", top_radius)?;
+                validate_optional_dimension("profile_bottom_radius", bottom_radius)?;
+                if top_radius.is_zero() && bottom_radius.is_zero() {
+                    return Err(PanelDimensionError::NonPositive { field: "profile_radius", value: Length::ZERO });
+                }
+                Ok(())
+            }
         }
     }
 
-    /// The radius the profile cuts into the end.
-    pub const fn radius(self) -> Length {
+    /// The radius at the face `A` end of the band.
+    pub const fn top_radius(self) -> Length {
         match self {
-            Self::Roundover { radius } => radius,
+            Self::Roundover { top_radius, .. } => top_radius,
+        }
+    }
+
+    /// The radius at the face `B` end of the band.
+    pub const fn bottom_radius(self) -> Length {
+        match self {
+            Self::Roundover { bottom_radius, .. } => bottom_radius,
+        }
+    }
+
+    /// Both radii together, or `None` when their sum does not fit a length.
+    pub fn total_radius(self) -> Option<Length> {
+        match self {
+            Self::Roundover { top_radius, bottom_radius } => top_radius.checked_add(bottom_radius),
         }
     }
 }
 
-/// One end profile on a nominal outline edge: a roundover across the panel thickness.
+/// One end profile: the K3 end treatment record, attached to an edge, the whole contour or a cutout.
 ///
-/// The edge is a topology reference: one edge of the nominal rectangle. The profile is stored on
-/// the panel and applied as a curved cutter after the core extrusion, side by side with the end
-/// bevel; the two cannot name the same edge, a banded edge's band is trimmed away by the profile,
-/// adjacent profiled edges meet at the corner, and a panel carries at most four profiles. A
-/// contour ring keeps its profile refusal until a curved plan edge is evaluated.
+/// The record carries the full K3 roundover section: the face-`A` and face-`B` radii, the thickness
+/// shift coefficient, a signed start offset and length along the edge (zero length reaches the end;
+/// a negative offset or length measures from the end), an optional finish section and the target
+/// contour. The nominal outline, size and thickness never change. A record on a contour ring or a
+/// cutout round-trips and is exported; the evaluator cuts the main contour of a rectangle and ring.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(try_from = "EdgeProfileWire")]
 pub struct EdgeProfile {
-    source: EdgeRef,
+    target: ProfileTarget,
     kind: EdgeProfileKind,
+    shift: ThicknessShift,
+    offset: Length,
+    length: Length,
+    finish: Option<FinishSection>,
 }
 
 impl EdgeProfile {
-    /// Creates a profile on one outline edge, checking the record's own dimensions.
-    pub fn new(source: EdgeRef, kind: EdgeProfileKind) -> Result<Self, PanelDimensionError> {
+    /// Creates a profile on one target with the record's own dimensions checked.
+    pub fn new(target: ProfileTarget, kind: EdgeProfileKind) -> Result<Self, PanelDimensionError> {
         kind.validate()?;
-        Ok(Self { source, kind })
+        Ok(Self { target, kind, shift: ThicknessShift::ZERO, offset: Length::ZERO, length: Length::ZERO, finish: None })
     }
 
-    /// Creates a roundover profile of `radius` on `source`.
+    /// Creates a face-`A` roundover of `radius` on one outline edge.
     pub fn roundover(source: EdgeRef, radius: Length) -> Result<Self, PanelDimensionError> {
-        Self::new(source, EdgeProfileKind::Roundover { radius })
+        Self::new(
+            ProfileTarget::Edge { source },
+            EdgeProfileKind::Roundover { top_radius: radius, bottom_radius: Length::ZERO },
+        )
     }
 
-    /// The outline edge this profile belongs to.
-    pub const fn source(self) -> EdgeRef {
-        self.source
+    /// Creates a postform roundover with `top` at face `A` and `bottom` at face `B`.
+    pub fn postform(
+        target: ProfileTarget,
+        top: Length,
+        bottom: Length,
+        shift: ThicknessShift,
+    ) -> Result<Self, PanelDimensionError> {
+        let kind = EdgeProfileKind::Roundover { top_radius: top, bottom_radius: bottom };
+        let mut profile = Self::new(target, kind)?;
+        profile.shift = shift;
+        Ok(profile)
     }
 
-    /// The kind and dimension of the profile.
+    /// The same record with its start offset and length along the edge replaced.
+    pub fn with_span(mut self, offset: Length, length: Length) -> Result<Self, PanelDimensionError> {
+        validate_span_dimension("profile_offset", offset)?;
+        validate_span_dimension("profile_length", length)?;
+        self.offset = offset;
+        self.length = length;
+        Ok(self)
+    }
+
+    /// The same record included in `finish`.
+    pub const fn with_finish(mut self, finish: FinishSection) -> Self {
+        self.finish = Some(finish);
+        self
+    }
+
+    /// The same record with its finish section cleared.
+    pub const fn without_finish(mut self) -> Self {
+        self.finish = None;
+        self
+    }
+
+    /// The same record with its thickness shift coefficient replaced.
+    pub const fn with_shift(mut self, shift: ThicknessShift) -> Self {
+        self.shift = shift;
+        self
+    }
+
+    /// What the profile is attached to.
+    pub const fn target(self) -> ProfileTarget {
+        self.target
+    }
+
+    /// The outline edge this profile follows, when its target is one edge.
+    pub const fn source(self) -> Option<EdgeRef> {
+        self.target.edge()
+    }
+
+    /// The kind and dimensions of the profile.
     pub const fn kind(self) -> EdgeProfileKind {
         self.kind
     }
 
-    /// The radius the profile cuts into the end.
-    pub const fn radius(self) -> Length {
-        self.kind.radius()
+    /// The radius at the face `A` end of the band.
+    pub const fn top_radius(self) -> Length {
+        self.kind.top_radius()
     }
+
+    /// The radius at the face `B` end of the band.
+    pub const fn bottom_radius(self) -> Length {
+        self.kind.bottom_radius()
+    }
+
+    /// Both radii together, or `None` when their sum does not fit a length.
+    pub fn total_radius(self) -> Option<Length> {
+        self.kind.total_radius()
+    }
+
+    /// The thickness-shift coefficient.
+    pub const fn shift(self) -> ThicknessShift {
+        self.shift
+    }
+
+    /// The signed start offset along the edge; negative measures from the end.
+    pub const fn offset(self) -> Length {
+        self.offset
+    }
+
+    /// The signed treatment length; zero reaches the end, negative measures from the end.
+    pub const fn length(self) -> Length {
+        self.length
+    }
+
+    /// The finish section the treatment is included in, when it names one.
+    pub const fn finish(self) -> Option<FinishSection> {
+        self.finish
+    }
+
+    /// Whether the treatment covers only part of its edge.
+    pub const fn is_partial(self) -> bool {
+        !self.offset.is_zero() || !self.length.is_zero()
+    }
+
+    /// The treatment span along an edge of `edge_length` as `[start, end]`, in document lengths.
+    ///
+    /// K3's convention: a negative offset starts that far from the end, a zero length runs to the
+    /// edge's end, and a negative length ends that far before the end. A span that leaves the edge,
+    /// collapses to nothing or reverses is refused.
+    pub fn span_along(self, edge_length: Length) -> Result<(Length, Length), ProfileSpanError> {
+        let edge = i128::from(edge_length.micrometres());
+        if edge <= 0 {
+            return Err(ProfileSpanError::Empty { edge: edge_length });
+        }
+        let offset = i128::from(self.offset.micrometres());
+        let length = i128::from(self.length.micrometres());
+        let start = if offset >= 0 { offset } else { edge + offset };
+        let end = if length == 0 {
+            edge
+        } else if length > 0 {
+            start.checked_add(length).ok_or(ProfileSpanError::OutOfRange { edge: edge_length })?
+        } else {
+            edge.checked_add(length).ok_or(ProfileSpanError::OutOfRange { edge: edge_length })?
+        };
+        if start < 0 || end > edge || end <= start {
+            return Err(ProfileSpanError::OutOfRange { edge: edge_length });
+        }
+        let to_length = |value: i128| -> Result<Length, ProfileSpanError> {
+            let value = i64::try_from(value).map_err(|_| ProfileSpanError::OutOfRange { edge: edge_length })?;
+            Ok(Length::from_micrometres(value))
+        };
+        Ok((to_length(start)?, to_length(end)?))
+    }
+}
+
+/// Why a profile's partial span does not fit its edge.
+#[derive(Clone, Copy, Debug, Error, PartialEq, Eq)]
+pub enum ProfileSpanError {
+    /// The edge has no length to profile.
+    #[error("edge of length {edge} has nothing to profile")]
+    Empty {
+        /// The edge length.
+        edge: Length,
+    },
+    /// The requested span leaves the edge, is empty or runs backwards.
+    #[error("profile span does not fit an edge of {edge}")]
+    OutOfRange {
+        /// The edge length the span was measured against.
+        edge: Length,
+    },
 }
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct EdgeProfileWire {
-    source: EdgeRef,
+    target: ProfileTarget,
     kind: EdgeProfileKind,
+    #[serde(default)]
+    shift: ThicknessShift,
+    #[serde(default)]
+    offset: Length,
+    #[serde(default)]
+    length: Length,
+    #[serde(default)]
+    finish: Option<FinishSection>,
 }
 
 impl TryFrom<EdgeProfileWire> for EdgeProfile {
     type Error = PanelDimensionError;
 
     fn try_from(wire: EdgeProfileWire) -> Result<Self, Self::Error> {
-        Self::new(wire.source, wire.kind)
+        let mut profile = Self::new(wire.target, wire.kind)?;
+        profile.shift = wire.shift;
+        profile.offset = wire.offset;
+        profile.length = wire.length;
+        validate_span_dimension("profile_offset", wire.offset)?;
+        validate_span_dimension("profile_length", wire.length)?;
+        profile.finish = wire.finish;
+        Ok(profile)
     }
 }
 
@@ -463,6 +852,22 @@ fn validate_feature_dimension(field: &'static str, value: Length) -> Result<(), 
         return Err(PanelDimensionError::NonPositive { field, value });
     }
     if value > Panel::MAX_LENGTH {
+        return Err(PanelDimensionError::TooLarge { field, value, max: Panel::MAX_LENGTH });
+    }
+    Ok(())
+}
+
+fn validate_optional_dimension(field: &'static str, value: Length) -> Result<(), PanelDimensionError> {
+    if value.is_zero() {
+        return Ok(());
+    }
+    validate_feature_dimension(field, value)
+}
+
+fn validate_span_dimension(field: &'static str, value: Length) -> Result<(), PanelDimensionError> {
+    let magnitude = value.micrometres().unsigned_abs();
+    let max = Panel::MAX_LENGTH.micrometres().unsigned_abs();
+    if magnitude > max {
         return Err(PanelDimensionError::TooLarge { field, value, max: Panel::MAX_LENGTH });
     }
     Ok(())
@@ -657,22 +1062,51 @@ mod tests {
     }
     #[test]
     fn an_edge_profile_round_trips_and_requires_a_positive_radius() {
+        use crate::FinishSection;
         let source = EdgeRef::Rect { edge: RectEdge::Bottom.id() };
         let profile = EdgeProfile::roundover(source, millimetres(3)).expect("a positive roundover");
-        assert_eq!(profile.source(), source);
-        assert_eq!(profile.kind(), EdgeProfileKind::Roundover { radius: millimetres(3) });
+        assert_eq!(profile.source(), Some(source));
+        assert_eq!(profile.top_radius(), millimetres(3));
+        assert_eq!(profile.bottom_radius(), Length::ZERO);
         let text = serde_json::to_string(&profile).expect("serializes");
         assert_eq!(serde_json::from_str::<EdgeProfile>(&text).expect("deserializes"), profile);
         assert!(EdgeProfile::roundover(source, Length::ZERO).is_err());
+        let postform = EdgeProfile::postform(
+            crate::ProfileTarget::Edge { source },
+            millimetres(6),
+            millimetres(2),
+            ThicknessShift::from_parts(2_500).expect("a quarter shift"),
+        )
+        .expect("a postform")
+        .with_span(millimetres(-20), millimetres(-10))
+        .expect("a span")
+        .with_finish(FinishSection::FaceA);
+        assert_eq!(postform.top_radius(), millimetres(6));
+        assert_eq!(postform.bottom_radius(), millimetres(2));
+        assert_eq!(postform.shift().parts(), 2_500);
+        assert_eq!(postform.offset(), millimetres(-20));
+        assert_eq!(postform.length(), millimetres(-10));
+        assert_eq!(postform.finish(), Some(FinishSection::FaceA));
+        let text = serde_json::to_string(&postform).expect("serializes");
+        assert_eq!(serde_json::from_str::<EdgeProfile>(&text).expect("deserializes"), postform);
+        assert_eq!(FinishSection::FaceA.k3_code(), 5);
+        assert_eq!(FinishSection::from_k3_code(5), Some(FinishSection::FaceA));
+        assert_eq!(FinishSection::from_k3_code(0), None);
         assert!(
             serde_json::from_str::<EdgeProfile>(
-                r#"{"source":{"kind":"rect","edge":1},"kind":{"kind":"roundover","radius":0}}"#
+                r#"{"target":{"kind":"edge","source":{"kind":"rect","edge":1}},"kind":{"kind":"roundover","top_radius":0,"bottom_radius":0}}"#
             )
             .is_err()
         );
         assert!(
             serde_json::from_str::<EdgeProfile>(
-                r#"{"source":{"kind":"rect","edge":1},"kind":{"kind":"bullnose","radius":1000}}"#
+                r#"{"target":{"kind":"edge","source":{"kind":"rect","edge":1}},"kind":{"kind":"roundover","top_radius":1000,"bottom_radius":0},"shift":10001}"#
+            )
+            .is_err()
+        );
+        assert!(
+            serde_json::from_str::<EdgeProfile>(
+                r#"{"target":{"kind":"edge","source":{"kind":"rect","edge":1}},"kind":{"kind":"bullnose","radius":1000}}"#
             )
             .is_err()
         );

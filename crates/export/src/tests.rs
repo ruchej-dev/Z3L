@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use catalog::{Currency, Money, Starter};
 use model::{
-    Bounds, ClassCode, EdgeId, EdgeRef, FastenEnd, FastenSpan, Fastening, ItemId, MachiningAnchor, MachiningParams,
+    Bounds, ClassCode, EdgeId, EdgeRef, FastenEnd, FastenSpan, Fastening, Id, ItemId, MachiningAnchor, MachiningParams,
     PanelNominalSize, Placement, Project, PropertyValue, SYSTEM_CLASS,
 };
 use serde_json::Value;
@@ -537,6 +537,40 @@ fn a_post_with_its_type_and_one_turned_in_its_placement_make_the_same_package() 
     typed.write_dir(&first).expect("the typed package is written");
     turned.write_dir(&second).expect("the turned package is written");
     assert_dirs_equal(&first, &second);
+}
+
+#[test]
+fn an_end_profile_round_trips_into_the_order_package() {
+    let (mut project, catalog) = fixture();
+    let panel_id = Id::new(6).expect("id");
+    assert_eq!(project.panel(panel_id).expect("side").name(), "Side");
+    let machining = project.panel(panel_id).expect("side").machining().first().expect("cutout").id();
+    let target = model::ProfileTarget::Cutout { machining };
+    let profile = model::EdgeProfile::postform(
+        target,
+        millimetres(4),
+        millimetres(2),
+        model::ThicknessShift::from_parts(2_500).expect("shift"),
+    )
+    .expect("postform")
+    .with_span(millimetres(10), millimetres(30))
+    .expect("span")
+    .with_finish(model::FinishSection::FaceA);
+    project.set_panel_profile(panel_id, profile).expect("set cutout profile");
+    let package = OrderPackage::build(&project, &catalog, golden_options(&project)).expect("the package");
+    let profiles = package.table("profiles").expect("the profiles table");
+    assert_eq!(profiles.rows().len(), 1, "one profile row for the side");
+    let row = &profiles.rows()[0];
+    assert_eq!(row[0], Cell::Integer(panel_id.get() as i64));
+    assert_eq!(row[1], Cell::Integer(0));
+    assert_eq!(row[2], Cell::Json(serde_json::to_value(target).expect("target json")));
+    assert_eq!(row[3], Cell::Text("roundover".to_owned()));
+    assert_eq!(row[4], Cell::Integer(4_000));
+    assert_eq!(row[5], Cell::Integer(2_000));
+    assert_eq!(row[6], Cell::Integer(2_500));
+    assert_eq!(row[7], Cell::Integer(10_000));
+    assert_eq!(row[8], Cell::Integer(30_000));
+    assert_eq!(row[9], Cell::Text("face_a".to_owned()));
 }
 
 #[test]

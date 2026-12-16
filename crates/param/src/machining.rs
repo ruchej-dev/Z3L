@@ -165,14 +165,8 @@ impl PanelPlan {
             plan.steps.push(PlanStep::new(BooleanOp::Difference, tool));
         }
         let profiles = panel.edge_profiles();
-        if !profiles.is_empty() && !panel.has_shaped_outline() {
-            plan.profile_mesh = Some(crate::build_profile_body(profiles, geometry)?);
-        } else {
-            for profile in profiles {
-                for tool in crate::build_profile_tools(panel, *profile, geometry)? {
-                    plan.steps.push(PlanStep::new(BooleanOp::Difference, tool));
-                }
-            }
+        if !profiles.is_empty() {
+            plan.profile_mesh = Some(crate::build_profile_body(panel, profiles, geometry)?);
         }
         Ok(plan)
     }
@@ -659,13 +653,85 @@ mod tests {
     }
 
     #[test]
-    fn a_roundover_larger_than_half_the_thickness_is_refused() {
-        let panel = profiled_panel(2);
-        let geometry = geometry(&panel);
-        let profile = model::EdgeProfile::roundover(EdgeRef::Rect { edge: RectEdge::Bottom.id() }, millimetres(10))
-            .expect("positive profile");
-        let error = crate::build_profile_tools(&panel, profile, &geometry).expect_err("too wide");
-        assert!(matches!(error, ParamError::ProfileRadiusTooLarge { .. }), "{error:?}");
-        assert!(error.to_string().contains("half the panel thickness"));
+    fn a_postform_profile_with_two_radii_a_shift_and_a_partial_span_builds_its_section() {
+        // N39: rT=4 at face A and rB=2 at face B on an 18 mm panel, the band shifted a quarter of
+        // the free thickness from face A (so it sits at z=9..15) and only 60 mm of the 100 mm end.
+        let root = Container::new(Id::new(1).expect("id"), "Root", Placement::IDENTITY, Vec::new());
+        let mut project = Project::new(root).expect("project");
+        let nominal = PanelNominalSize::new(millimetres(100), millimetres(50)).expect("panel size");
+        let panel_id = project
+            .add_panel(project.root().id(), "End", nominal, None, millimetres(18), Placement::IDENTITY)
+            .expect("add panel");
+        let target = model::ProfileTarget::Edge { source: EdgeRef::Rect { edge: RectEdge::Bottom.id() } };
+        let profile = model::EdgeProfile::postform(
+            target,
+            millimetres(4),
+            millimetres(2),
+            model::ThicknessShift::from_parts(2_500).expect("a quarter shift"),
+        )
+        .expect("postform")
+        .with_span(millimetres(20), millimetres(60))
+        .expect("a 60 mm span starting 20 mm in");
+        project.set_panel_profile(panel_id, profile).expect("set profile");
+        let panel = project.panel(panel_id).expect("panel").clone();
+        let measured = geometry(&panel);
+        let plan = PanelPlan::of_panel(&panel, &measured, NO_CUTTERS).expect("plan");
+        let mesh = plan.solid().expect("solid").base().mesh().expect("analytic mesh").clone();
+        let removed = 100.0 * 50.0 * 18.0 - volume(&plan);
+        let expected = 60.0 * (4.0 * 4.0 + 2.0 * 2.0) * (1.0 - std::f64::consts::PI / 4.0);
+        assert!(
+            (removed - expected).abs() < expected * 0.05,
+            "the partial postform removes about {expected} mm3, not {removed}"
+        );
+        let has = |y: f64, z: f64| {
+            mesh.positions().iter().any(|point| {
+                (point.y - y).abs() < 0.02 && (point.z - z).abs() < 0.02 && point.x > 19.9 && point.x < 80.1
+            })
+        };
+        assert!(has(4.0, 15.0), "the top radius reaches its 4 mm inset at the upper shelf z=15");
+        assert!(has(2.0, 9.0), "the bottom radius reaches its 2 mm inset at the lower shelf z=9");
+        assert!(
+            !mesh.positions().iter().any(|point| (point.z - 18.0).abs() < 0.01 && point.y > 0.01 && point.y < 4.0),
+            "the face A stays square because the shifted band does not reach it"
+        );
+    }
+
+    #[test]
+    fn a_cutout_profile_is_refused_by_name_when_the_body_is_built() {
+        let root = Container::new(Id::new(1).expect("id"), "Root", Placement::IDENTITY, Vec::new());
+        let mut project = Project::new(root).expect("project");
+        let nominal = PanelNominalSize::new(millimetres(100), millimetres(50)).expect("panel size");
+        let panel_id = project
+            .add_panel(project.root().id(), "End", nominal, None, millimetres(18), Placement::IDENTITY)
+            .expect("add panel");
+        let machining = project
+            .add_cutout(panel_id, CutoutShape::Rectangle(rectangle(20, 15, 30, 10)), CutoutDepth::Through, FaceSide::A)
+            .expect("cutout");
+        let target = model::ProfileTarget::Cutout { machining };
+        let profile = model::EdgeProfile::postform(target, millimetres(3), Length::ZERO, model::ThicknessShift::ZERO)
+            .expect("profile");
+        project.set_panel_profile(panel_id, profile).expect("record the cutout profile");
+        let panel = project.panel(panel_id).expect("panel").clone();
+        let error = PanelPlan::of_panel(&panel, &geometry(&panel), NO_CUTTERS).expect_err("cutout target");
+        assert!(matches!(error, ParamError::ProfileTargetUnsupported { .. }), "{error:?}");
+        assert!(error.to_string().contains("cutout"), "{error}");
+    }
+
+    #[test]
+    fn radii_together_larger_than_the_thickness_are_refused() {
+        let root = Container::new(Id::new(1).expect("id"), "Root", Placement::IDENTITY, Vec::new());
+        let mut project = Project::new(root).expect("project");
+        let nominal = PanelNominalSize::new(millimetres(100), millimetres(50)).expect("panel size");
+        let panel_id = project
+            .add_panel(project.root().id(), "End", nominal, None, millimetres(18), Placement::IDENTITY)
+            .expect("add panel");
+        let profile = model::EdgeProfile::postform(
+            model::ProfileTarget::Edge { source: EdgeRef::Rect { edge: RectEdge::Bottom.id() } },
+            millimetres(10),
+            millimetres(10),
+            model::ThicknessShift::ZERO,
+        )
+        .expect("positive profile");
+        assert!(project.set_panel_profile(panel_id, profile).is_err(), "sum 20 exceeds 18");
     }
 }

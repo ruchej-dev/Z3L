@@ -528,13 +528,13 @@ pub enum ProjectError {
         /// The panel whose body the bevels would consume.
         panel: Id,
     },
-    /// The requested outline edge has no end profile to clear.
+    /// The requested target has no end profile to clear.
     #[error("panel {panel} has no end profile on {on}")]
     ProfileNotFound {
         /// The panel that owns the profile.
         panel: Id,
-        /// The outline edge that was requested.
-        on: EdgeRef,
+        /// The target that was requested.
+        on: ProfileTarget,
     },
     /// An end profile on an edge that already carries a bevel.
     #[error("panel {panel} cannot profile {on}: the edge is beveled")]
@@ -544,16 +544,14 @@ pub enum ProjectError {
         /// The outline edge that is beveled.
         on: EdgeRef,
     },
-    /// An end profile's radius is larger than half the panel thickness.
-    #[error(
-        "panel {panel} end profile on {on} has radius {radius} over the half-thickness limit for thickness {thickness}"
-    )]
+    /// An end profile's radii together are larger than the panel thickness.
+    #[error("panel {panel} end profile on {on} has radii totalling {radius} over the panel thickness {thickness}")]
     ProfileRadiusTooLarge {
         /// The panel that owns the profile.
         panel: Id,
-        /// The outline edge that was profiled.
-        on: EdgeRef,
-        /// The rejected radius.
+        /// The target that was profiled.
+        on: ProfileTarget,
+        /// The radii together, or the offending radius.
         radius: Length,
         /// The panel thickness the limit is derived from.
         thickness: Length,

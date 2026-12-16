@@ -386,34 +386,42 @@ parameter that does (ADR 0107).
 
 ## 6.1 End profiles
 
-A postformed worktop rounds the top corner of an end into the board. `EdgeProfile` stores that
-section beside the bevels; it is a shape record, not a machining step, and never changes the
-nominal rectangle, outline or thickness.
+A postformed worktop rounds the top and bottom corners of an end into the board. `EdgeProfile`
+stores that section beside the bevels; it is a shape record, not a machining step, and never changes
+the nominal rectangle, outline or thickness.
 
-- **Record.** One `EdgeProfile` per rectangle outline edge: `EdgeProfileKind::Roundover { radius }`
-  cuts the corner of face `A` (`z = thickness`) across the thickness and leaves face `B` square.
-  The radius is positive and at most half the resolved thickness; a panel holds at most four
-  profiles, one per straight rectangle edge and adjacent edges allowed (`MAX_PANEL_PROFILES`). A
-  contour ring, an arc, a bowed edge and a beveled edge on the same source are refused by name
-  (`ProfileNeedsRectangle`, `ProfileOnBeveledEdge`, `BevelOnProfiledEdge`); a band on the profiled
-  edge is trimmed, not refused.
-- **Band trim.** `panel.edge_profile.set` removes the edge-banding record on that source in the
-  same revision, and evaluation also skips a band whose edge carries a profile, so a banded worktop
-  end takes the profile with no band strip sticking out. Adding a band back to a profiled edge
-  remains `BandOnProfiledEdge`.
-- **Geometry.** A plain rectangular panel with profiles is an analytic mesh from
-  `param::build_profile_body`: sixteen chords sample each profiled quarter-circle, the section
-  rings connect bottom to top, and adjacent profiles meet at the corner without boolean overlap.
-  A shaped rectangle (corner features or bows) uses the kernel fallback cutters. The nominal
-  rectangle, size and thickness never move; a through/blind cutout or other machining still cuts the
-  body through the kernel.
-- **Decor.** A planar decor on a face normal to `X` maps `(local.y, local.z)` and on a face normal
-  to `Y` maps `(local.x, local.z)`; the broad `Z` faces keep `(x, y)`. The end face and the rounded
-  arc therefore carry the picture along the edge's length and across the thickness instead of one
-  smeared line.
-- **Commands.** `panel.edge_profile.set` (panel, source, profile) and `panel.edge_profile.clear`
-  (panel, source), one revision and one undo entry; the card has an *End profiles* section with a
-  millimetre radius field (zero clears) and a section preview. ADR 0310 amends 0308's limits.
+- **Record.** `EdgeProfile` carries a `ProfileTarget` (one outline `EdgeRef`, the `WholeContour`, or
+  a `Cutout { machining }`), `EdgeProfileKind::Roundover { top_radius, bottom_radius }`, a
+  `ThicknessShift` coefficient in ten-thousandths (`0..=10 000`, 0 at face `A` and 1 at face `B`), a
+  signed `offset` and `length` along the edge, and an optional `FinishSection` (K3 sections 1..=12).
+  Both radii may be zero only together; their sum must fit the resolved thickness. A zero length
+  reaches the edge's end, a negative offset or length measures from the end; a span outside the edge
+  is refused by name. A whole-contour profile cannot be partial. A cutout target must name a cutout
+  machining record of the panel.
+- **Targets and bands.** On a rectangle the four ends are available; a contour ring's segments and
+  the whole contour are available; a whole-contour profile overlaps no per-edge profile. Setting a
+  profile trims the band on its edge in the same revision (every band for a whole-contour profile);
+  evaluation also skips a band on a profiled edge, so a hand-edited file never draws a strip past the
+  profile. Adding a band back remains `BandOnProfiledEdge`, and a bevel and a profile still exclude
+  each other on one edge.
+- **Geometry.** `param::build_profile_body` builds a stacked cross-section mesh: the band of height
+  `top_radius + bottom_radius` is slid along thickness by the shift coefficient, each boundary piece
+  is inset by the profile's depth at each sampled height, top and bottom arcs are sampled with
+  sixteen chords per quarter turn, adjacent line pieces mitre at their corners, and a partial span
+  splits an edge into unprofiled/profiled/unprofiled pieces with connector walls. A band detached
+  from both faces gets horizontal shelves at its ends. The caps are triangulated keeping every
+  boundary vertex. The nominal outline, size and thickness never move; through/blind cutouts and
+  other post steps still cut the mesh body through the kernel. A cutout target is recorded and
+  exported but the evaluator refuses it by name (`ProfileTargetUnsupported`) until cutting an insert
+  contour is designed.
+- **Decor.** A planar decor on a side face reads the edge's length along the boundary tangent and
+  the panel thickness across it; the broad `Z` faces keep `(x, y)`. End faces and rounded arcs
+  therefore run the picture along the edge instead of one smeared line.
+- **Commands.** `panel.edge_profile.set` (panel, target, profile kind, shift, offset, length,
+  finish) and `panel.edge_profile.clear` (panel, target), one revision and one undo entry; the card
+  lists the whole contour and each edge or ring segment with both radius fields, and an existing
+  profile expands the shift, span and finish fields beside a two-corner section preview. ADR 0311
+  carries the expanded record and schema 52.
 
 ## 7. Machining and cutouts
 

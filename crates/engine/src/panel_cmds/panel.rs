@@ -18,9 +18,9 @@ use catalog::Catalogue;
 use geom::Contact;
 use geom::DVec3;
 use model::{
-    ClassCode, Contour, EdgeBevel, EdgeId, EdgeProfile, EdgeProfileKind, EdgeRef, FillMode, FillMount, FillRequest, Id,
-    ItemId, Level, Operation, Panel, PanelNominalSize, PanelOutline, PanelTrims, PanelType, Placement, Project,
-    ProjectError, PropertyValue, SYSTEM_CLASS, Sight,
+    ClassCode, Contour, EdgeBevel, EdgeId, EdgeProfile, EdgeProfileKind, EdgeRef, FillMode, FillMount, FillRequest,
+    FinishSection, Id, ItemId, Level, Operation, Panel, PanelNominalSize, PanelOutline, PanelTrims, PanelType,
+    Placement, ProfileTarget, Project, ProjectError, PropertyValue, SYSTEM_CLASS, Sight, ThicknessShift,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -340,19 +340,30 @@ pub const EDGE_PROFILE_SET_LABEL: Message = Message::CmdSetEdgeProfile;
 
 /// Parameters for `panel.edge_profile.set`.
 ///
-/// The source is an outline edge — a rectangle edge or a ring segment — and the profile is the
-/// section cut across the panel thickness on that edge. A roundover takes both corners of the end
-/// by the same radius, at most half the resolved thickness; the nominal rectangle and the outline
-/// stay as they were.
+/// The target is an outline edge, the whole main contour or a cutout contour; the profile is the
+/// section cut across the panel thickness, with K3's full roundover section fields: the top and
+/// bottom radii, thickness shift, signed offset and length, and optional finish section.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PanelEdgeProfileSet {
     /// Id of the panel whose end is profiled.
     pub panel: Id,
-    /// The outline edge the profile runs along.
-    pub source: EdgeRef,
-    /// The profile kind and its dimensions.
+    /// The outline edge, whole contour or cutout the profile belongs to.
+    pub target: ProfileTarget,
+    /// The profile kind and its radii.
     pub profile: EdgeProfileKind,
+    /// The thickness shift coefficient, zero at face `A`.
+    #[serde(default)]
+    pub shift: ThicknessShift,
+    /// The signed start offset along the edge.
+    #[serde(default)]
+    pub offset: Length,
+    /// The signed treatment length; zero reaches the edge end.
+    #[serde(default)]
+    pub length: Length,
+    /// The finish section the treatment is included in.
+    #[serde(default)]
+    pub finish: Option<FinishSection>,
 }
 
 impl PanelEdgeProfileSet {
@@ -362,8 +373,19 @@ impl PanelEdgeProfileSet {
     }
 
     fn profile(&self) -> Result<EdgeProfile, CommandError> {
-        EdgeProfile::new(self.source, self.profile)
-            .map_err(|error| CommandError::InvalidParams { command: EDGE_PROFILE_SET_ID, message: error.to_string() })
+        let mut profile = EdgeProfile::new(self.target, self.profile).map_err(|error| CommandError::InvalidParams {
+            command: EDGE_PROFILE_SET_ID,
+            message: error.to_string(),
+        })?;
+        profile = profile.with_shift(self.shift);
+        profile = profile.with_span(self.offset, self.length).map_err(|error| CommandError::InvalidParams {
+            command: EDGE_PROFILE_SET_ID,
+            message: error.to_string(),
+        })?;
+        if let Some(finish) = self.finish {
+            profile = profile.with_finish(finish);
+        }
+        Ok(profile)
     }
 }
 
@@ -406,8 +428,8 @@ pub const EDGE_PROFILE_CLEAR_LABEL: Message = Message::CmdClearEdgeProfile;
 pub struct PanelEdgeProfileClear {
     /// Id of the panel whose end profile is removed.
     pub panel: Id,
-    /// The outline edge to clear.
-    pub source: EdgeRef,
+    /// The target to clear.
+    pub target: ProfileTarget,
 }
 
 impl PanelEdgeProfileClear {
@@ -429,12 +451,12 @@ fn profile_clear_enabled(session: &Session, params: &Value) -> bool {
     let Ok(params) = PanelEdgeProfileClear::parse(params) else {
         return false;
     };
-    session.project().panel(params.panel).is_some_and(|panel| panel.profile_at(params.source).is_some())
+    session.project().panel(params.panel).is_some_and(|panel| panel.profile_on(params.target).is_some())
 }
 
 fn profile_clear_run(project: &mut Project, _deps: &Deps<'_>, params: &Value) -> Result<CommandOutcome, CommandError> {
     let params = PanelEdgeProfileClear::parse(params)?;
-    project.clear_panel_profile(params.panel, params.source)?;
+    project.clear_panel_profile(params.panel, params.target)?;
     Ok(CommandOutcome::changed())
 }
 
@@ -1441,45 +1463,70 @@ mod tests {
         let mut session = session();
         let registry = CommandRegistry::new();
         let source = EdgeRef::Rect { edge: RectEdge::Bottom.id() };
+        let target = ProfileTarget::Edge { source };
         let request = PanelEdgeProfileSet {
             panel: panel_id(),
-            source,
-            profile: EdgeProfileKind::Roundover { radius: Length::from_millimetres(3).expect("radius") },
+            target,
+            profile: EdgeProfileKind::Roundover {
+                top_radius: Length::from_millimetres(3).expect("radius"),
+                bottom_radius: Length::ZERO,
+            },
+            shift: ThicknessShift::ZERO,
+            offset: Length::ZERO,
+            length: Length::ZERO,
+            finish: None,
         };
         let asked = params(&request);
         let spec = registry.get(EDGE_PROFILE_SET_ID).expect("registered");
         assert!(spec.enabled(&session, &asked), "the sample panel takes a profile");
         session.dispatch(EDGE_PROFILE_SET_ID, &asked).expect("set the profile");
         let panel = session.project().panel(panel_id()).expect("panel");
-        assert_eq!(panel.profile_at(source).map(EdgeProfile::radius), Some(Length::from_millimetres(3).expect("3 mm")));
+        assert_eq!(
+            panel.profile_at(source).map(EdgeProfile::top_radius),
+            Some(Length::from_millimetres(3).expect("3 mm"))
+        );
         session.undo().expect("undo the profile");
         assert!(session.project().panel(panel_id()).expect("panel").edge_profiles().is_empty());
         session.redo().expect("redo the profile");
         assert_eq!(session.project().panel(panel_id()).expect("panel").edge_profiles().len(), 1);
 
-        let clear = PanelEdgeProfileClear { panel: panel_id(), source };
+        let clear = PanelEdgeProfileClear { panel: panel_id(), target };
         assert!(registry.get(EDGE_PROFILE_CLEAR_ID).expect("registered").enabled(&session, &params(&clear)));
         session.dispatch(EDGE_PROFILE_CLEAR_ID, &params(&clear)).expect("clear the profile");
         assert!(session.project().panel(panel_id()).expect("panel").edge_profiles().is_empty());
         assert_eq!(
             session.dispatch(EDGE_PROFILE_CLEAR_ID, &params(&clear)),
-            Err(CommandError::Model(ProjectError::ProfileNotFound { panel: panel_id(), on: source }))
+            Err(CommandError::Model(ProjectError::ProfileNotFound { panel: panel_id(), on: target }))
         );
 
         let too_large = PanelEdgeProfileSet {
             panel: panel_id(),
-            source,
-            profile: EdgeProfileKind::Roundover { radius: Length::from_millimetres(10).expect("10 mm") },
+            target,
+            profile: EdgeProfileKind::Roundover {
+                top_radius: Length::from_millimetres(10).expect("10 mm"),
+                bottom_radius: Length::from_millimetres(10).expect("10 mm"),
+            },
+            shift: ThicknessShift::ZERO,
+            offset: Length::ZERO,
+            length: Length::ZERO,
+            finish: None,
         };
-        assert!(!spec.enabled(&session, &params(&too_large)), "10 mm is past half the 18 mm sample");
+        assert!(!spec.enabled(&session, &params(&too_large)), "20 mm of radii exceed the 18 mm sample");
         assert!(matches!(
             session.dispatch(EDGE_PROFILE_SET_ID, &params(&too_large)),
             Err(CommandError::Model(ProjectError::ProfileRadiusTooLarge { .. }))
         ));
         let adjacent = PanelEdgeProfileSet {
             panel: panel_id(),
-            source: EdgeRef::Rect { edge: RectEdge::Right.id() },
-            profile: EdgeProfileKind::Roundover { radius: Length::from_millimetres(3).expect("radius") },
+            target: ProfileTarget::Edge { source: EdgeRef::Rect { edge: RectEdge::Right.id() } },
+            profile: EdgeProfileKind::Roundover {
+                top_radius: Length::from_millimetres(3).expect("radius"),
+                bottom_radius: Length::ZERO,
+            },
+            shift: ThicknessShift::ZERO,
+            offset: Length::ZERO,
+            length: Length::ZERO,
+            finish: None,
         };
         session.dispatch(EDGE_PROFILE_SET_ID, &asked).expect("set bottom");
         assert!(spec.enabled(&session, &params(&adjacent)), "adjacent edges now take profiles together");
@@ -1506,8 +1553,15 @@ mod tests {
         let before = session.project().revision();
         let request = PanelEdgeProfileSet {
             panel: panel_id(),
-            source: top,
-            profile: EdgeProfileKind::Roundover { radius: Length::from_millimetres(3).expect("radius") },
+            target: ProfileTarget::Edge { source: top },
+            profile: EdgeProfileKind::Roundover {
+                top_radius: Length::from_millimetres(3).expect("radius"),
+                bottom_radius: Length::ZERO,
+            },
+            shift: ThicknessShift::ZERO,
+            offset: Length::ZERO,
+            length: Length::ZERO,
+            finish: None,
         };
         assert!(
             CommandRegistry::new().get(EDGE_PROFILE_SET_ID).expect("registered").enabled(&session, &params(&request)),

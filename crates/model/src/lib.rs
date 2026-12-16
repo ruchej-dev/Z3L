@@ -104,8 +104,9 @@ pub use panel::{
     derive_holes, ring_from_points, role_of_plane,
 };
 pub use panel_features::{
-    BevelError, CornerFeature, CornerFeatureKind, EdgeBevel, EdgeBow, EdgeProfile, EdgeProfileKind, MAX_BEVEL_ANGLE,
-    MAX_PANEL_PROFILES, MAX_TRIM, PanelTrims, TrimError,
+    BevelError, CornerFeature, CornerFeatureKind, EdgeBevel, EdgeBow, EdgeProfile, EdgeProfileKind, FinishSection,
+    MAX_BEVEL_ANGLE, MAX_PANEL_PROFILES, MAX_TRIM, PanelTrims, ProfileSpanError, ProfileTarget, SHIFT_ONE,
+    ThicknessShift, TrimError,
 };
 pub use panel_type::PanelType;
 pub use placement::{EulerAngles, PivotLocal, Placement, PlacementError};

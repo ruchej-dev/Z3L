@@ -25,9 +25,9 @@ use engine::{
 };
 use model::{
     ContourSegmentId, CornerBanding, CornerFeature, CornerFeatureKind, DecorDirection, EdgeBanding, EdgeId,
-    EdgeProfile, EdgeProfileKind, EdgeRef, Extent, Id, ItemId, MAX_BEVEL_ANGLE, MachiningAnchor, MachiningId,
-    MachiningKind, MachiningParams, MaterialRef, Operation, Panel, PanelNominalSize, PanelType, RectCorner, RectEdge,
-    RingBanding, SegmentSource, VertexId,
+    EdgeProfile, EdgeRef, Extent, FinishSection, Id, ItemId, MAX_BEVEL_ANGLE, MachiningAnchor, MachiningId,
+    MachiningKind, MachiningParams, MaterialRef, Operation, Panel, PanelNominalSize, PanelType, ProfileTarget,
+    RectCorner, RectEdge, RingBanding, SegmentSource, ThicknessShift, VertexId,
 };
 use serde_json::Value;
 use text::Message;
@@ -492,12 +492,12 @@ enum Action {
     },
     SetProfile {
         panel: Id,
-        source: EdgeRef,
-        radius: Length,
+        target: ProfileTarget,
+        profile: EdgeProfile,
     },
     ClearProfile {
         panel: Id,
-        source: EdgeRef,
+        target: ProfileTarget,
     },
     ToContour {
         panel: Id,
@@ -960,11 +960,9 @@ impl PanelCard {
         ui.add_space(theme::STEP * 2.0);
         ui.label(RichText::new(Message::SectionBevels.text(lang)).color(theme::text_dim(ui)));
         self.show_bevels(ui, panel_id, panel, actions);
-        if !panel.is_contour() {
-            ui.add_space(theme::STEP * 2.0);
-            ui.label(RichText::new(Message::SectionProfiles.text(lang)).color(theme::text_dim(ui)));
-            self.show_profiles(ui, panel_id, panel, actions);
-        }
+        ui.add_space(theme::STEP * 2.0);
+        ui.label(RichText::new(Message::SectionProfiles.text(lang)).color(theme::text_dim(ui)));
+        self.show_profiles(ui, panel_id, panel, actions);
         request
     }
 
@@ -1035,49 +1033,162 @@ impl PanelCard {
         }
     }
 
-    /// Draws one row per straight outline edge that can take an end profile.
+    /// Draws one group per profile target: the whole contour and each outline edge or ring segment.
     ///
-    /// A radius of zero clears the profile, the same gesture as the *Clear* button. The small bar
-    /// beside the field is the section across the end: its rounded corners grow with the radius,
-    /// so a person reads what the number will cut before they type it.
+    /// The radius fields edit K3's rT (face A) and rB (face F); a pair of zeros clears the profile,
+    /// the same gesture as the *Clear* button. An existing profile also shows its shift coefficient,
+    /// partial span and finish section. Every field uses the shared inspector column, and the small
+    /// bar beside the target's name is the section across the end.
     fn show_profiles(&self, ui: &mut Ui, panel_id: Id, panel: &Panel, actions: &mut Vec<Action>) {
         let lang = crate::language(ui.ctx());
-        if panel.is_contour() {
-            return;
-        }
         let kind = self.kind;
         let thickness = panel.last_known_thickness();
-        for (source, label) in bevel_sources(panel) {
-            let current = panel.profile_at(source);
-            let hover = match source {
-                EdgeRef::Rect { edge } => {
-                    rect_edge_of(edge).map(|edge| kind.rect_edge_name(edge).text(lang).to_owned())
-                }
-                EdgeRef::Ring { .. } => None,
-            };
+        for (target, label, hover) in profile_targets(panel, lang, kind) {
+            let current = panel.profile_on(target);
             ui.horizontal(|ui| {
-                labeled_hover(ui, label, hover, |ui| {
-                    let (committed, _) = millimetre_field(
-                        ui,
-                        current.map_or(Length::ZERO, EdgeProfile::radius),
-                        0.0..=MAX_THICKNESS_MM / 2.0,
-                    );
-                    if let Some(millimetres) = committed
-                        && let Some(radius) = scrub::millimetres(millimetres)
-                    {
-                        if radius.is_zero() {
-                            if current.is_some() {
-                                actions.push(Action::ClearProfile { panel: panel_id, source });
-                            }
-                        } else if current.is_none_or(|profile| profile.radius() != radius) {
-                            actions.push(Action::SetProfile { panel: panel_id, source, radius });
-                        }
+                let response = ui.label(RichText::new(&label).color(theme::text_dim(ui)));
+                if let Some(hover) = hover {
+                    response.on_hover_text(hover);
+                }
+                if current.is_some() && ui.button(Message::Clear.text(lang)).clicked() {
+                    actions.push(Action::ClearProfile { panel: panel_id, target });
+                }
+                profile_preview(
+                    ui,
+                    current.map_or(Length::ZERO, EdgeProfile::top_radius),
+                    current.map_or(Length::ZERO, EdgeProfile::bottom_radius),
+                    thickness,
+                );
+            });
+            let top = current.map_or(Length::ZERO, EdgeProfile::top_radius);
+            let bottom = current.map_or(Length::ZERO, EdgeProfile::bottom_radius);
+            let mut edited_top = None;
+            let mut edited_bottom = None;
+            labeled(ui, Message::ProfileTopRadius.text(lang), |ui| {
+                let (committed, _) = millimetre_field(ui, top, 0.0..=MAX_THICKNESS_MM);
+                if let Some(millimetres) = committed {
+                    edited_top = scrub::millimetres(millimetres);
+                }
+            });
+            labeled(ui, Message::ProfileBottomRadius.text(lang), |ui| {
+                let (committed, _) = millimetre_field(ui, bottom, 0.0..=MAX_THICKNESS_MM);
+                if let Some(millimetres) = committed {
+                    edited_bottom = scrub::millimetres(millimetres);
+                }
+            });
+            let next_top = edited_top.unwrap_or(top);
+            let next_bottom = edited_bottom.unwrap_or(bottom);
+            if (edited_top.is_some() || edited_bottom.is_some()) && (next_top != top || next_bottom != bottom) {
+                if next_top.is_zero() && next_bottom.is_zero() {
+                    if current.is_some() {
+                        actions.push(Action::ClearProfile { panel: panel_id, target });
                     }
-                    if current.is_some() && ui.button(Message::Clear.text(lang)).clicked() {
-                        actions.push(Action::ClearProfile { panel: panel_id, source });
+                } else if let Some(profile) = edited_profile(
+                    current,
+                    target,
+                    next_top,
+                    next_bottom,
+                    current.map_or(ThicknessShift::ZERO, EdgeProfile::shift),
+                    current.map_or(Length::ZERO, EdgeProfile::offset),
+                    current.map_or(Length::ZERO, EdgeProfile::length),
+                    current.and_then(EdgeProfile::finish),
+                ) {
+                    actions.push(Action::SetProfile { panel: panel_id, target, profile });
+                }
+            }
+            let Some(current) = current else { continue };
+            labeled(ui, Message::ProfileShift.text(lang), |ui| {
+                let mut shift = current.shift().fraction();
+                let outcome = Scrub::new(&mut shift)
+                    .speed(0.002)
+                    .range(0.0..=1.0)
+                    .decimals(3)
+                    .unit("×t")
+                    .policy(CommitPolicy::OnRelease)
+                    .show(ui);
+                if outcome.commit
+                    && let Ok(next) = ThicknessShift::from_parts((shift * f64::from(model::SHIFT_ONE)).round() as i32)
+                    && next != current.shift()
+                    && let Some(profile) = edited_profile(
+                        Some(current),
+                        target,
+                        current.top_radius(),
+                        current.bottom_radius(),
+                        next,
+                        current.offset(),
+                        current.length(),
+                        current.finish(),
+                    )
+                {
+                    actions.push(Action::SetProfile { panel: panel_id, target, profile });
+                }
+            });
+            if target != ProfileTarget::WholeContour {
+                labeled(ui, Message::ProfileOffset.text(lang), |ui| {
+                    let (committed, _) = millimetre_field(ui, current.offset(), -MAX_TRIM_MM..=MAX_TRIM_MM);
+                    if let Some(millimetres) = committed
+                        && let Some(offset) = signed_length(millimetres)
+                        && offset != current.offset()
+                        && let Some(profile) = edited_profile(
+                            Some(current),
+                            target,
+                            current.top_radius(),
+                            current.bottom_radius(),
+                            current.shift(),
+                            offset,
+                            current.length(),
+                            current.finish(),
+                        )
+                    {
+                        actions.push(Action::SetProfile { panel: panel_id, target, profile });
                     }
                 });
-                profile_preview(ui, current.map_or(Length::ZERO, EdgeProfile::radius), thickness);
+                labeled(ui, Message::ProfileLength.text(lang), |ui| {
+                    let (committed, _) = millimetre_field(ui, current.length(), -MAX_TRIM_MM..=MAX_TRIM_MM);
+                    if let Some(millimetres) = committed
+                        && let Some(length) = signed_length(millimetres)
+                        && length != current.length()
+                        && let Some(profile) = edited_profile(
+                            Some(current),
+                            target,
+                            current.top_radius(),
+                            current.bottom_radius(),
+                            current.shift(),
+                            current.offset(),
+                            length,
+                            current.finish(),
+                        )
+                    {
+                        actions.push(Action::SetProfile { panel: panel_id, target, profile });
+                    }
+                });
+            }
+            labeled(ui, Message::ProfileFinish.text(lang), |ui| {
+                let mut finish = f64::from(current.finish().map_or(0, FinishSection::k3_code));
+                let outcome = Scrub::new(&mut finish)
+                    .speed(0.05)
+                    .range(0.0..=12.0)
+                    .decimals(0)
+                    .policy(CommitPolicy::OnRelease)
+                    .show(ui);
+                if outcome.commit {
+                    let code = finish.round().clamp(0.0, 12.0) as u8;
+                    let section = FinishSection::from_k3_code(code);
+                    if section != current.finish()
+                        && let Some(profile) = edited_profile(
+                            Some(current),
+                            target,
+                            current.top_radius(),
+                            current.bottom_radius(),
+                            current.shift(),
+                            current.offset(),
+                            current.length(),
+                            section,
+                        )
+                    {
+                        actions.push(Action::SetProfile { panel: panel_id, target, profile });
+                    }
+                }
             });
         }
     }
@@ -1569,16 +1680,20 @@ fn run_action(session: &mut Session, action: &Action) -> Result<(), String> {
             let params = json(&PanelBevelClear { panel: *panel, source: *source })?;
             dispatch(session, BEVEL_CLEAR_ID, &params)
         }
-        Action::SetProfile { panel, source, radius } => {
+        Action::SetProfile { panel, target, profile } => {
             let params = json(&PanelEdgeProfileSet {
                 panel: *panel,
-                source: *source,
-                profile: EdgeProfileKind::Roundover { radius: *radius },
+                target: *target,
+                profile: profile.kind(),
+                shift: profile.shift(),
+                offset: profile.offset(),
+                length: profile.length(),
+                finish: profile.finish(),
             })?;
             dispatch(session, EDGE_PROFILE_SET_ID, &params)
         }
-        Action::ClearProfile { panel, source } => {
-            let params = json(&PanelEdgeProfileClear { panel: *panel, source: *source })?;
+        Action::ClearProfile { panel, target } => {
+            let params = json(&PanelEdgeProfileClear { panel: *panel, target: *target })?;
             dispatch(session, EDGE_PROFILE_CLEAR_ID, &params)
         }
         Action::SetTrim { panel, edge, trim } => {
@@ -1612,28 +1727,86 @@ pub(crate) fn edge_label(edge: u32) -> String {
 }
 
 /// The rectangle edge one stable id names, when the outline has the four rectangle edges.
-/// A tiny cross-section of the panel thickness with its face-A roundover.
+/// A tiny cross-section of the panel thickness with its face-A and face-B roundovers.
 ///
-/// The bar is the board across its thickness; the radius pushes the top-right corner in
-/// proportionally, so the drawing is a section of the same shape the cutter will take.
-fn profile_preview(ui: &mut Ui, radius: Length, thickness: Length) {
+/// The bar is the board across its thickness; the top radius rounds its top-right corner and the
+/// bottom radius its bottom-right corner in proportion to the thickness.
+fn profile_preview(ui: &mut Ui, top_radius: Length, bottom_radius: Length, thickness: Length) {
     let (rect, _) = ui.allocate_exact_size(egui::vec2(22.0, 12.0), egui::Sense::hover());
     if !ui.is_rect_visible(rect) {
         return;
     }
-    let ratio = if thickness.is_positive() {
-        (radius.millimetres_f64() / thickness.millimetres_f64()).clamp(0.0, 0.5)
-    } else {
-        0.0
+    let ratio = |radius: Length| -> u8 {
+        if thickness.is_positive() {
+            let fraction = (radius.millimetres_f64() / thickness.millimetres_f64()).clamp(0.0, 1.0);
+            (fraction * f64::from(rect.height()) * 0.5).round().clamp(0.0, 6.0) as u8
+        } else {
+            0
+        }
     };
-    let corner = (ratio * f64::from(rect.height())).round().clamp(0.0, 6.0) as u8;
     let bar = rect.shrink2(egui::vec2(3.0, 1.0));
     ui.painter().rect_stroke(
         bar,
-        egui::CornerRadius { nw: 0, ne: corner, sw: 0, se: 0 },
+        egui::CornerRadius { nw: 0, ne: ratio(top_radius), sw: 0, se: ratio(bottom_radius) },
         egui::Stroke::new(1.0, theme::text_dim(ui)),
         egui::StrokeKind::Inside,
     );
+}
+
+/// The profile targets the card offers: the whole contour on a ring, or each outline edge; a ring
+/// segment with an existing profile keeps its row so it can be edited.
+fn profile_targets(panel: &Panel, lang: crate::Lang, kind: PanelType) -> Vec<(ProfileTarget, String, Option<String>)> {
+    if let Some(contour) = panel.outline_contour() {
+        let mut targets = vec![(ProfileTarget::WholeContour, Message::ProfileWholeContour.text(lang).to_owned(), None)];
+        for entry in contour.entries() {
+            let target = ProfileTarget::Edge { source: EdgeRef::Ring { segment: entry.id() } };
+            if panel.profile_on(target).is_some() {
+                targets.push((target, entry.id().get().to_string(), None));
+            }
+        }
+        return targets;
+    }
+    let mut targets: Vec<(ProfileTarget, String, Option<String>)> = RectEdge::ALL
+        .iter()
+        .map(|edge| {
+            (
+                ProfileTarget::Edge { source: EdgeRef::Rect { edge: edge.id() } },
+                edge_label(edge.id().get()),
+                Some(kind.rect_edge_name(*edge).text(lang).to_owned()),
+            )
+        })
+        .collect();
+    if let Some(profile) = panel.profile_on(ProfileTarget::WholeContour) {
+        let _ = profile;
+        targets.push((ProfileTarget::WholeContour, Message::ProfileWholeContour.text(lang).to_owned(), None));
+    }
+    targets
+}
+
+/// Builds the profile record from one edited field while keeping the record's other fields.
+#[allow(clippy::too_many_arguments)]
+fn edited_profile(
+    current: Option<EdgeProfile>,
+    target: ProfileTarget,
+    top: Length,
+    bottom: Length,
+    shift: ThicknessShift,
+    offset: Length,
+    length: Length,
+    finish: Option<FinishSection>,
+) -> Option<EdgeProfile> {
+    if top.is_zero() && bottom.is_zero() {
+        return None;
+    }
+    let profile = EdgeProfile::postform(target, top, bottom, shift).ok()?;
+    let mut profile = profile.with_span(offset, length).ok()?;
+    if let Some(finish) = finish {
+        profile = profile.with_finish(finish);
+    }
+    if current.is_some_and(|existing| existing == profile) {
+        return None;
+    }
+    Some(profile)
 }
 
 fn rect_edge_of(edge: EdgeId) -> Option<RectEdge> {
@@ -2731,12 +2904,14 @@ mod tests {
         let mut session = Session::with_directory(testkit::sample_project(), testkit::sample_catalog());
         let panel_id = Id::new(2).expect("panel id");
         let source = EdgeRef::Rect { edge: RectEdge::Bottom.id() };
+        let target = ProfileTarget::Edge { source };
         let radius = Length::from_millimetres(3).expect("3 mm");
-        run_action(&mut session, &Action::SetProfile { panel: panel_id, source, radius }).expect("set profile");
+        let profile = EdgeProfile::roundover(source, radius).expect("a profile");
+        run_action(&mut session, &Action::SetProfile { panel: panel_id, target, profile }).expect("set profile");
         let panel = session.project().panel(panel_id).expect("panel");
-        assert_eq!(panel.profile_at(source).map(EdgeProfile::radius), Some(radius));
+        assert_eq!(panel.profile_at(source).map(EdgeProfile::top_radius), Some(radius));
 
-        run_action(&mut session, &Action::ClearProfile { panel: panel_id, source }).expect("clear profile");
+        run_action(&mut session, &Action::ClearProfile { panel: panel_id, target }).expect("clear profile");
         assert!(session.project().panel(panel_id).expect("panel").edge_profiles().is_empty());
 
         let context = egui::Context::default();
