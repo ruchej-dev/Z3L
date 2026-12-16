@@ -1,6 +1,6 @@
 # Status
 
-STATE: milestone=M7 phase=T task=- state=idle base=f312664 updated=2026-12-16
+STATE: milestone=M7 phase=T task=U173 state=doing base=f312664 updated=2026-12-16
 STREAMS: agent=J catalog=O prototypes=Q render=Y,L import=I
 
 Read this file first; the two commands print the state and one task, `AGENTS.md` §1.1 orders a broken plan.
@@ -54,7 +54,8 @@ merge (P34, ADR 0285).
 
 ## Next
 
-Nothing is scheduled: 16 open tasks wait in `## Next`.
+U173 is next: Bulk commands select nodes by kind, geometry, size, group or material and edit them in
+one undo entry
 
 ## Index
 
