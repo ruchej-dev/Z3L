@@ -181,22 +181,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    revision; the corner picker fits 640 pt and is reachable by keyboard; `cargo xtask ui-rules`
    and `cargo xtask ci` are green.
   `files: app/src/view_cluster.rs,app/src/view_layout.rs,crates/ui/src/view_flags.rs,app/src/document.rs,app/src/gizmo.rs`
-- `[ ]` **U190** A scene can be geometry-checked before render, and run/render exit nonzero when a panel or node fails to build
-  Why: During the kitchen session a profile passed dry-run and saved, yet its panel disappeared
-   at render with exit code zero; `--only` could output a blank panel and mask the error;
-   errors surfaced inconsistently and only at render. There is no headless geometry validation
-   command.
-  Shape: Add `z3l validate <scene>` / `z3l eval <scene>` that builds every panel/object through
-   the geometry kernel and reports node id + failure sentence, with a nonzero exit code and a
-   JSON mode; add `run --check-geometry` (or make run check after applying unless
-   `--no-check`); make `render` exit nonzero whenever a visible requested node has no
-   representable geometry, make `--only` fail loudly if its target cannot build, and keep
-   output channels consistent (errors on stderr). Extend `inspect --geometry` with the same
-   evaluation list.
-  Done: Tests: a corrupted/unbuildable panel makes validate/run/render return nonzero with its
-   id; a clean kitchen validates zero; render `--only` on a failed panel returns an error, not
-   a blank PNG; validate has no writes; cargo xtask ci is green.
-  `files: app/src/cli.rs,app/src/cli/render.rs,app/src/cli/recipe.rs,app/src/cli/inspect.rs,crates/param/src/lib.rs,crates/mesh/src/lib.rs`
 - `[ ]` **U191** Scene queries are script-friendly: one node in full, JSONL and field selection, bounds/group filters and scene info/diff
   Why: During the kitchen audit I had to extract scene.json with a temporary Python script,
    walk the tree, compute world transforms and list panels by world bounds. `z3l query nodes`
@@ -338,6 +322,23 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: .pi/skills/visual-render-check/SKILL.md,.pi/skills/scene-clean-materialize/SKILL.md,AGENTS.md`
 
 ## Done
+
+- `[x]` **U190** A scene can be geometry-checked before render, and run/render exit nonzero when a panel or node fails to build
+  Why: During the kitchen session a profile passed dry-run and saved, yet its panel disappeared
+   at render with exit code zero; `--only` could output a blank panel and mask the error;
+   errors surfaced inconsistently and only at render. There is no headless geometry validation
+   command.
+  Shape: Add `z3l validate <scene>` / `z3l eval <scene>` that builds every panel/object through
+   the geometry kernel and reports node id + failure sentence, with a nonzero exit code and a
+   JSON mode; add `run --check-geometry` (or make run check after applying unless
+   `--no-check`); make `render` exit nonzero whenever a visible requested node has no
+   representable geometry, make `--only` fail loudly if its target cannot build, and keep
+   output channels consistent (errors on stderr). Extend `inspect --geometry` with the same
+   evaluation list.
+  Done: Tests: a corrupted/unbuildable panel makes validate/run/render return nonzero with its
+   id; a clean kitchen validates zero; render `--only` on a failed panel returns an error, not
+   a blank PNG; validate has no writes; cargo xtask ci is green.
+  `files: app/src/cli.rs,app/src/cli/render.rs,app/src/cli/recipe.rs,app/src/cli/inspect.rs,crates/param/src/lib.rs,crates/mesh/src/lib.rs` — `5d78f5c`
 
 - `[x]` **U189** The end-profile card explains each refused edge and offers a one-click clear of its edge band
   Why: Owner, 2026-12-16: trying the 38 mm worktop edge 2 gave a cryptic `panel 687 cannot
