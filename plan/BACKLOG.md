@@ -49,6 +49,78 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 ## Now
 
 ## Bugs
+- `[ ]` **X156** Opening a large imported scene shows a progress state at once and keeps the window responsive
+  Why: Owner, 2026-12-16: pressing Open on the 13.4 MB kitchen does nothing visible for a long
+   time; the scene is slow to open and there is no reading/busy indicator. `Document::open` /
+   `open_tab` call `SceneFile::read` synchronously before a tab or first frame exists, so the
+   window cannot paint progress or answer input while the container is read and evaluated.
+  Shape: Paint an opening state immediately when a scene is opened: file name, stage (reading
+   bytes / decoding / first evaluation) and a spinner or determinate bar where bytes are known,
+   with Esc/Cancel, then install the tab when ready. Read/parse/decode off the UI frame or in
+   bounded slices and report the stages; keep the existing single-document swap and errors
+   readable in the opening state. Measure time to first paint and total open on the kitchen
+   copy and record both.
+  Done: A headless test drives a delayed reader and sees the opening state painted before
+   completion, with progress moving and cancel leaving the old tab active; the kitchen opens
+   with a measured time to first paint and without a frozen window; cargo xtask ci is green.
+  `files: app/src/main.rs,app/src/document.rs,crates/ui/src/home.rs,app/src/tabs.rs,crates/project/src/lib.rs`
+- `[ ]` **X157** A viewport click picks the visible countertop under the pointer, not a hidden hole, fastener or covered part
+  Why: Owner, 2026-12-16: clicking the countertop picked a hole, then another hidden detail,
+   and only the third click in another place selected the countertop; another click picked a
+   fastener or hole. The visible surface under the ray and the picked document id disagree, and
+   hidden/internal geometry wins over the rendered countertop.
+  Shape: Reproduce with the kitchen saved camera and a probe grid over panels 687/689: compare
+   the rendered hit (panel and surface) with `Document` picking at each point. Make picking
+   test only visible drawables and the same cut/clipped geometry the frame renders, respecting
+   hidden flags and cutaway, so a hole or fastener inside or behind a surface cannot win and
+   the nearest visible face resolves to its owning panel/object; keep outer-enclosure clicks
+   and double-click entering a level. Add regression points for a panel over a
+   hole/fastener/hidden part and the kitchen countertop.
+  Done: Tests: a ray through a countertop over a hole or hardware returns the countertop; a
+   hidden node inside or behind it is never picked; a ray through an actual cutout returns the
+   cutout rule (no hit or the exposed panel behind it as decided); the kitchen camera probe
+   selects 687 or 689 on the first click; cargo xtask ci is green.
+  `files: app/src/mesh_pick.rs,crates/scene/src/lib.rs,crates/ui/src/editor/selection.rs,app/src/document.rs,crates/render/src/geometry.rs`
+- `[ ]` **X158** Moving or editing any node in the large kitchen stays interactive and does not rebuild or upload the whole scene
+  Why: Owner, 2026-12-16: moving any object, shifting a panel or changing any parameter freezes
+   the whole program; every revision lands in `Document::refresh`, which re-evaluates the frame
+   and uploads it, and the kitchen has 3 632 nodes. A drag or a numeric edit must not pay for
+   every unchanged node on every pointer frame.
+  Shape: Profile the kitchen move and a parameter scrub: separate evaluation, pick/overlay and
+   GPU upload; keep the mesh/evaluation cache and reuse unchanged drawable buffers or upload
+   only changed nodes and transforms; carry a node preview in view state/edit scope (one
+   command on release, one undo entry) and avoid a full `refresh` per drag frame; defer
+   non-visual work where possible. Record the before/after timings and node/buffer counts in
+   docs/performance.md.
+  Done: A drag of a panel/object and a parameter scrub over the kitchen copy stays under a
+   frame budget with no full scene evaluation or upload per frame; unchanged cached meshes are
+   not rebuilt; the release commits one revision and one undo entry; perf probes in
+   docs/performance.md carry the measured numbers; cargo xtask ci is green.
+  `files: app/src/document.rs,app/src/scene_build.rs,crates/mesh/src/lib.rs,app/src/translate_gizmo.rs,app/src/rotate_gizmo.rs,app/src/scene_snap.rs,docs/performance.md`
+- `[ ]` **X159** An end profile is a smooth postform radius that trims the edge and can be set on every worktop edge K3 profiles
+  Why: Owner, 2026-12-16: on the 38 mm worktop, edge 1 with a 10 mm profile drew two straight
+   broken lines instead of a visible radius; trying edge 2 gave `panel 687 cannot profile edge
+   2: the edge is banded`, and the other edges could not take a profile either; the band still
+   sticks out and the profile should cut it. K3 wiki «Торцевые обработки» describes end
+   treatments with type (паз/скос/скругление), top and bottom radii (rT/rB),
+   shift/offset/length, on the main contour or inserts, whole contour or sides, and
+   colour/section inclusion; Z3L has only a two-tangent face-A Roundover on one or two
+   non-adjacent unbanded rectangle edges and refuses contour rings.
+  Shape: Read the K3 pages «Торцевые обработки», «Установить/Прочитать торцевую обработку» and
+   the panel parameter card, record their exact model and cite them in the task note. Make
+   Roundover a real smooth arc (analytic or enough segments/mesh path, not two chords), allow
+   it on any rectangle edge including a banded one (the profile trims/consumes or replaces that
+   edge band with a clear rule), and make adjacent edges and the 38 mm worktop edges 2/3/4 work
+   in the kernel or via a mesh-based body; keep the nominal outline/size, undo, cache and
+   side-face decor mapping. Record the measured kernel rule and the fallback for edges it still
+   cannot build.
+  Done: A 38 mm x 1704 mm worktop edge with radius 6 mm has a smooth curved section in the mesh
+   and render, not two straight chords; profiling a banded edge trims/removes the band and
+   leaves no sticking-out strip; at least the front and end edges of 687 take the profile
+   (adjacent/contour limits are named only if measured); the K3 wiki pages are cited in
+   plan/notes/X159.md; tests cover radius, band, mesh smoothness, undo and cache; cargo xtask
+   ci is green.
+  `files: crates/model/src/panel_features.rs,crates/model/src/panel/mod.rs,crates/param/src/lib.rs,crates/mesh/src/lib.rs,crates/engine/src/panel_cmds/panel.rs,crates/ui/src/panel_card.rs,docs/decisions/0308-an-end-profile-is-a-face-a-roundover-on-a-rectangular-panel.md`
 
 ## Next
 - `[ ]` **J12** the profile becomes skill cards, and a card becomes a recorded prototype
@@ -166,6 +238,255 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    library schema round-trips and an older schema is refused/upgraded per ADR 0096/0306; the
    kitchen copy turns its doors' grain vertical; cargo xtask ci is green.
   `files: crates/materials/src/material.rs,crates/materials/src/wire.rs,crates/scene/src/decor.rs,crates/materials/assets/standard/library.json,crates/ui/src/material_window.rs,app/src/scene_build.rs`
+- `[ ]` **N39** A postform end treatment carries K3's full section: top and bottom radii, shift, offset and length on a contour, insert or cutout edge
+  Why: K3 wiki «Торцевые обработки» and operation 25 let an end treatment be a groove, chamfer
+   or roundover with rT/rB, thickness-shift coefficient, offset and length, attached to the
+   main contour, an insert or an outgrowth and to a side/corner or the whole ring, with its own
+   finishing section. Z3L has one face-A Roundover relation on a rectangle edge; postformed
+   worktops, profiled doors and edge treatments on a cutout cannot be authored or imported
+   fully.
+  Shape: Extend `EdgeProfile` (or a new end-treatment record) with the K3 parameter set that
+   the owner confirms: top and bottom radii, shift/offset, length/segment span, target contour
+   (main/insert/outgrowth) and optional finish section reference; make the kernel/mesh
+   evaluator build the section along a line segment and later along a ring segment, keep
+   nominal size and caching, expose it in the card and read it on K3 import where the file
+   states operation 25. Keep the record optional and version per ADR 0096; write the ADR for
+   the expanded record.
+  Done: Tests: a rectangle edge with rT != rB, shift/offset and a partial length builds the
+   expected section and volume; an insert/cutout profile round-trips in a scene and the order
+   package; a K3 operation-25 sample imports to the record; an unsupported target is refused by
+   name; cargo xtask ci is green.
+  `files: crates/model/src/panel_features.rs,crates/param/src/lib.rs,crates/model/src/panel/mod.rs,docs/domain/panels.md,crates/ui/src/panel_card.rs`
+- `[ ]` **N40** An end profile follows a contour ring and curved plan edges, including the rounded worktop 689
+  Why: N38 models roundovers only on a rectangular outline edge; the declared-refusal
+   `ProfileNeedsRectangle` means contour panels (including the 38 mm rounded worktop 689 and
+   any curved plan corner) cannot carry an end radius. K3 applies an end treatment to the whole
+   contour or to a side/corner of a closed contour, not only to four rectangle ends.
+  Shape: Resolve a profile against a contour segment or a continuous ring path: build the swept
+   rounded section along a straight or arc segment, blend adjacent profile segments at joints,
+   reuse the mesh/kernel path selected by X159, and remove the rectangle-only refusal once the
+   body evaluates. Extend cache inputs and decor mapping along curved edges; keep the profile
+   editable per ring segment or added as one contour-wide treatment.
+  Done: A contour ring with a straight and a curved segment takes a roundover on the whole
+   path; the kitchen 689 rounded corner builds with the profile and no missing panel; a changed
+   radius rebuilds the panel; undo restores the square edge; cargo xtask ci is green.
+  `files: crates/model/src/panel/contour.rs,crates/model/src/panel_features.rs,crates/param/src/lib.rs,crates/mesh/src/lib.rs`
+- `[ ]` **U186** The inspector header names the selected node's kind and identity, and a group card says it is a group with its contents
+  Why: Owner, 2026-12-16: selecting the countertop showed `81_1` and it was unclear it was a
+   group; the card did not immediately say what type of object was selected. The owner asks for
+   a clear short type/identity line in the header and icons for panel, group, object, camera,
+   light, instance and drilling.
+  Shape: Add one shared inspector header for every card: a small kind glyph, the kind word
+   (Group / Panel / Object / Camera / Light / Instance / Drilling), the name, and for a group a
+   one-line summary of its children and an Enter-group/selection action; show the imported
+   source name beside a readable identity when different. Keep it on the first row above the
+   rename field and one column wide; use existing icons or add documented SVGs with the icon
+   rules. Test the header for every Node kind and the narrowest panel.
+  Done: Headless tests show the kind word and glyph for each node kind, a `81_1` group says
+   Group with a child count and an enter action, selection of a panel says Panel and its
+   thickness/material identity; `cargo xtask ui-rules`, `cargo xtask skills` and `cargo xtask
+   ci` are green.
+  `files: crates/ui/src/editor/cards.rs,crates/ui/src/container_card.rs,crates/ui/src/object_card.rs,crates/ui/src/panel_card.rs,app/src/side_panels.rs,crates/ui/src/icons.rs`
+- `[ ]` **U187** The context menu and a shortcut find and reveal the selected node in the scene tree
+  Why: Owner, 2026-12-16: a selected object cannot be found quickly in the tree; the context
+   menu needs a Find in tree action. The tree has search and filters but no reveal path that
+   clears a filter, opens ancestors and scrolls to the selected row.
+  Shape: Add one view-only Find in tree action in the node/viewport context menu (and a key
+   from the shortcut inventory): clear any tree search/filter that hides the target, expand
+   every ancestor, select the row and scroll the tree so the row is visible and marked. It must
+   write no document revision and do nothing for an unselected/nonexistent node; echo the same
+   action from the tree context menu and the scene tree search header.
+  Done: Tests: with filters hiding the selection, Find in tree clears them, opens the
+   ancestors, brings the selected row into the tree viewport and keeps catalog/document
+   revision unchanged; unavailable with no selection; the inventory row and label exist in both
+   languages; `cargo xtask ui-rules` and `cargo xtask ci` are green.
+  `files: crates/ui/src/scene_tree.rs,crates/ui/src/node_actions.rs,crates/ui/src/editor/mod.rs,app/src/document.rs,app/src/side_panels.rs`
+- `[ ]` **U188** A compact view and camera picker in the viewport corner switches the active view's camera or standard view quickly
+  Why: Owner, 2026-12-16: there is no fast way to switch the view camera; asked for a view
+   selector in the view panel or a small dropdown in the corner of the scene. The corner
+   currently holds the orientation cube, and the camera/render choice is far from the pointer.
+  Shape: Place a small dropdown beside the corner orientation widget (visible in every split
+   leaf or on the active leaf, decided with the UI skill) listing Free view, the authored scene
+   cameras and the standard orthographic views, marking the leaf's current camera (§U184).
+   Choosing an authored camera sets that leaf's view mode; switching standard views snaps the
+   leaf without touching `active_camera` or the document; include a camera icon and keyboard
+   access and keep it inside the corner even at the narrowest window.
+  Done: Headless tests: two split leaves show independent selections; picking a camera changes
+   only the active leaf; picking a standard view changes projection/framing without a document
+   revision; the corner picker fits 640 pt and is reachable by keyboard; `cargo xtask ui-rules`
+   and `cargo xtask ci` are green.
+  `files: app/src/view_cluster.rs,app/src/view_layout.rs,crates/ui/src/view_flags.rs,app/src/document.rs,app/src/gizmo.rs`
+- `[ ]` **U189** The end-profile card explains each refused edge and offers a one-click clear of its edge band
+  Why: Owner, 2026-12-16: trying the 38 mm worktop edge 2 gave a cryptic `panel 687 cannot
+   profile edge 2: the edge is banded`, and other edges could not be assigned; the maker could
+   not tell why or what to do. The card currently rows every straight edge without showing
+   band/bevel conflicts or an action to clear the band.
+  Shape: Have the end-profile rows state their state visibly: a banded edge draws a sentence
+   that the profile will trim/clear the band (after X159) or offers Clear band + Set profile in
+   one action; a beveled/adjacent/contour edge says why in one short sentence before a number
+   is typed, with a link/button to the conflicting feature. Keep radius field and section
+   preview, show K3-like top/bottom radii if N39 has landed, and never show only a raw engine
+   error toast after a blind edit.
+  Done: Headless card test: a banded edge row shows the band reason and Clear band action, a
+   beveled/adjacent edge shows its reason and no enabled radius field that would be refused, a
+   free edge accepts a radius; messages exist in English and Russian; `cargo xtask ui-rules`
+   and `cargo xtask ci` are green.
+  `files: crates/ui/src/panel_card.rs,crates/text/src/messages.rs,crates/ui/src/panel_card.rs`
+- `[ ]` **U190** A scene can be geometry-checked before render, and run/render exit nonzero when a panel or node fails to build
+  Why: During the kitchen session a profile passed dry-run and saved, yet its panel disappeared
+   at render with exit code zero; `--only` could output a blank panel and mask the error;
+   errors surfaced inconsistently and only at render. There is no headless geometry validation
+   command.
+  Shape: Add `z3l validate <scene>` / `z3l eval <scene>` that builds every panel/object through
+   the geometry kernel and reports node id + failure sentence, with a nonzero exit code and a
+   JSON mode; add `run --check-geometry` (or make run check after applying unless
+   `--no-check`); make `render` exit nonzero whenever a visible requested node has no
+   representable geometry, make `--only` fail loudly if its target cannot build, and keep
+   output channels consistent (errors on stderr). Extend `inspect --geometry` with the same
+   evaluation list.
+  Done: Tests: a corrupted/unbuildable panel makes validate/run/render return nonzero with its
+   id; a clean kitchen validates zero; render `--only` on a failed panel returns an error, not
+   a blank PNG; validate has no writes; cargo xtask ci is green.
+  `files: app/src/cli.rs,app/src/cli/render.rs,app/src/cli/recipe.rs,app/src/cli/inspect.rs,crates/param/src/lib.rs,crates/mesh/src/lib.rs`
+- `[ ]` **U191** Scene queries are script-friendly: one node in full, JSONL and field selection, bounds/group filters and scene info/diff
+  Why: During the kitchen audit I had to extract scene.json with a temporary Python script,
+   walk the tree, compute world transforms and list panels by world bounds. `z3l query nodes`
+   returns nested JSON with fixed fields and `--id` is rejected; there is no compact row
+   output, outline-segment world coordinates, scene summary or diff.
+  Shape: Add `z3l query node <id> --full` (placement, world matrix, outline segments with
+   local/world coordinates, banding, profiles, machining, materials), `nodes --jsonl --fields
+   ... --in-bounds x0,y0,z0,x1,y1,z1 --near x,y,z,r --under <id>`, and `scene info`/`scene diff
+   <a> <b>` summaries; keep JSON output backward compatible and include a `--compact` mode.
+   Every output is read-only and deterministic; print one row per line in JSONL.
+  Done: Tests: JSONL parses one node per line with requested fields; bounds/near/under filters
+   find the kitchen worktop 687 and round worktop 689; `query node --full` lists world outline
+   segments and profiles; scene diff reports a moved node/added profile; existing query tests
+   pass; cargo xtask ci is green.
+  `files: app/src/cli/query.rs,app/src/cli/inspect.rs,app/src/cli.rs,crates/model/src/project/query.rs`
+- `[ ]` **U192** Render crops and a batch/sweep mode make look iteration fast: crop a region and render a contact sheet of variants
+  Why: During the kitchen session every look test rendered a whole 800x600 image from a
+   hand-written Python loop, and end-face details were inspected by cropping the final PNG with
+   PIL. There is no CLI crop/region render or batch sweep.
+  Shape: Add `z3l render --crop x,y,w,h` and `--region <node>` (camera rays restricted to the
+   rectangle/framed node, same tracer and exposure) and a `render-batch`/sweep mode from a
+   manifest or repeated `--sweep key=v1,v2` for size/samples/studio/exposure/camera, writing
+   numbered PNGs plus a contact sheet and JSON metadata. Keep errors per variant clear,
+   stop/report nonzero if any variant fails geometry, and cap the job count by the same bounds
+   as images.
+  Done: Tests: crop/region produces the expected size and matches the full render over that
+   sub-rectangle; a two-variant sweep writes two PNGs, a contact sheet and JSON; bad variant
+   parameter refused by name; no document writes; cargo xtask ci is green.
+  `files: app/src/cli/render.rs,crates/final/src/lib.rs,crates/final/src/job.rs,crates/final/src/image.rs,app/src/cli.rs`
+- `[ ]` **U193** Command help carries unit-explicit examples, and a dry-run catches placement-versus-length unit mistakes before a black camera
+  Why: During the kitchen session `node.placement.set` took millimetres while
+   `camera.aim.set`/`light.aim.set` targets and `Length` fields took micrometres; placing a
+   camera at (2300,4300,1550) as micrometres produced a black frame, and light sizes were off
+   by 1000. The schemas say the units but the trap is easy in JSON recipes.
+  Shape: Add `z3l command <id> --example` (and `z3l commands --examples`) printing a valid
+   minimal parameters object with unit names and a sentence, plus a `--dry-run` echo of each
+   parsed parameter expanded with units; where a command accepts degrees or millimetres vs
+   micrometres, report it in the echo and reject a value outside the physical bound with both
+   names. Consider normalising Placement to millimetres or clearly suffixing every field;
+   preserve compatibility and document the rule in the guide.
+  Done: Tests: examples for node.placement.set, camera.aim.set, light.params.set and
+   panel.edge_profile.set parse and dispatch on the sample scene; a misplaced-by-1000
+   camera/light value is reported by dry-run/echo with a unit sentence; existing command
+   schemas unchanged where possible; cargo xtask ci is green.
+  `files: state-contract/src/cli/read.rs,app/src/cli.rs,app/src/cli/recipe.rs,crates/engine/src/commands.rs,crates/engine/src/guide.rs,crates/model/src/placement.rs`
+- `[ ]` **U194** The workshop render-material library can be edited and previewed headlessly with a backup, and a scene recipe can carry an override
+  Why: During the kitchen look tests, changing finish/roughness/coat/fibre settings required
+   the material window or hand-editing `~/.config/z3l/library.json`; the satin finish was tried
+   blindly across all wood panels and washed the wood. There is no headless `materials
+   set/preview` or scene-local material override.
+  Shape: Add `z3l materials set <id> --roughness ... --coat ... --finish ... --fibre-axis ...`
+   with validation, dry-run, atomic backup of library.json and a clear readback, and `z3l
+   materials preview <id> --out ...` using the material preview tracer; optionally add a
+   `node.material.override` or recipe-local material record so a look can be reproduced without
+   editing the workshop library. Never write an external/read-only library; name the file in
+   errors.
+  Done: Tests: a scratch workspace library changes one field, keeps a byte-for-byte backup and
+   a second apply round-trips; an external/read-only or out-of-range value is refused by name;
+   preview PNG is produced; recipe override reaches the frame without changing the workshop
+   file; cargo xtask ci is green.
+  `files: app/src/cli.rs,crates/materials/src/store.rs,crates/materials/src/material.rs,crates/ui/src/material_window.rs,app/src/material_preview.rs,crates/materials/src/library.rs`
+- `[ ]` **I8** K3 import does not treat a false stored name as the node's identity: it names from geometry and keeps the source name as a recorded alias
+  Why: Owner, 2026-12-16: K3 itself had a bug where stored names were false and the kitchen may
+   contain such names (groups called `81_1`, a countertop whose card looked like a generic
+   object). U182 names only nodes the source left unnamed; a name the file states is kept even
+   when the geometry contradicts it, so a wrong K3 label hides what the node is.
+  Shape: In the K3 reader and the import plan, classify each node from geometry (panel kinds,
+   outline, material, children) and compare with the source name; where the name is empty,
+   machine-like or contradicts the geometry, assign the geometry-derived name and keep the
+   source string as a recorded property/alias; top-level groups named after the source file
+   should summarize their role. Do not invent brand/appliance words and do not rewrite material
+   names; report mismatches in the import report and in the node card. Add a fixture with a
+   misnamed panel/group and check the kitchen scene.
+  Done: Tests: a K3 fixture with a group named `81_1` and a misnamed panel imports with a
+   geometry-derived name and the source name retained beside it; a truthful name is unchanged;
+   report counts corrected names; re-importing the kitchen shows readable identities; cargo
+   xtask ci is green.
+  `files: crates/import/src/plan.rs,crates/import/src/k3,crates/model/src/naming.rs,app/src/document.rs`
+- `[ ]` **J30** Add the agent skill render-photo-staging for lighting, camera, exposure and look iteration on a scene
+  Why: The kitchen session's photo-real result came from staging, light ratios, exposure/studio
+   balance, lens choice and contact-sheet comparison, not from the tracer; visual-render-check
+   diagnoses defects but no skill teaches how to set up and iterate a photographic scene and
+   finish a picture.
+  Shape: Write `.pi/skills/render-photo-staging/SKILL.md` (frontmatter, under 200 lines) plus
+   references for lighting rigs, camera/lens/framing, exposure/studio, material/finish look and
+   contact-sheet iteration: start from a scene copy, inspect the scene, stage practical lights
+   and window/sun, choose camera and lens, render small variants with a batch/crop command when
+   U192 exists or the existing render flags, judge noise/denoise at high samples, and save
+   scene + PNG with the exact settings. Name the existing commands and lifecycle; link
+   visual-render-check for diagnosis and call the skill in AGENTS router.
+  Done: The skill frontmatter passes `cargo xtask skills`; every path/command named exists; the
+   router in AGENTS names it; a dry walkthrough on the kitchen copy reproduces the final
+   camera, light, exposure and output path.
+  `files: .pi/skills,AGENTS.md`
+- `[ ]` **J31** Add the agent skill headless-recipe-workflow for safe and fast z3l run recipes, units and verification
+  Why: The kitchen session spent many turns on temporary scripts and unit mistakes: recipes
+   must use `$ref`, per-command units differ (Placement millimetres vs Length micrometres),
+   dry-run checks parameters but not geometry, and stdout/stderr both carry errors. No skill
+   records the safe recipe loop.
+  Shape: Write `.pi/skills/headless-recipe-workflow/SKILL.md` (under 200 lines): copy the owner
+   scene first; inspect with query/validate; one JSONL recipe per coherent change; check units
+   per command; run `--dry-run`, then write a new output; verify geometry with U190 when it
+   exists and otherwise a full render; capture both stdout and stderr and never trust `--only`
+   alone; layer recipes for repeated looks; keep original untouched and record the final
+   recipe/paths. Mention `cargo xtask task`/plan rules and when to ask the owner instead of
+   guessing.
+  Done: The skill passes `cargo xtask skills`; paths and commands exist; the router names it;
+   its units checklist matches the actual command schemas and a test recipe on the kitchen copy
+   validates.
+  `files: .pi/skills,AGENTS.md`
+- `[ ]` **J32** Add the agent skill panel-geometry-feature for kernel-backed panel features, area checks and cache/undo/UI wiring
+  Why: N38 showed the cost of not knowing the kernel envelope up front: concave spandrel
+   profiles, adjacent/contour rings and overlapping cuts failed only at render time; dozens of
+   failed compile/render cycles were spent before the safe convex-cutter envelope was measured.
+   No skill collects the panel-feature pipeline and the kernel's boolean limits.
+  Shape: Write `.pi/skills/panel-geometry-feature/SKILL.md` (under 200 lines) with the feature
+   pipeline (`model` record/validation → project command/undo → param/cutter plan → mesh cache
+   inputs → engine command/validation → UI card → docs/ADR/tests) and a kernel section: test a
+   real `TruckKernel` body and volume early, prefer convex/overshot tools, avoid coplanar faces
+   and overlapping adjacent cuts, expect contour/ring limits, and validate loaded files.
+   Include the one-compile-before-propagation rule, normal-width tests and decor/cache checks;
+   reference design-operation/place-capability/ui-design.
+  Done: The skill passes `cargo xtask skills`, every named path/command exists, the router
+   names it, and the checklist covers the failures measured in N38.
+  `files: .pi/skills,AGENTS.md`
+- `[ ]` **J33** Update visual-render-check and scene-clean-materialize: geometry failures, silent --only, units, false K3 names and texture direction
+  Why: The existing skills did not warn that `z3l render` can exit zero while a panel is
+   missing, that `--only` can hide the failure, that errors need stdout+stderr, that K3 names
+   can be false, or that `node.placement.set` uses millimetres while aims/Lengths use
+   micrometres; the kitchen audit found all of these the hard way.
+  Shape: Revise both SKILL.md files (under 200 lines): visual-render-check adds
+   exit-code/stdout/stderr checks, fail-loud validation before trusting a PNG, crop/high-sample
+   checks and never using `--only` as the sole verification; scene-clean-materialize adds
+   units, geometry-vs-name lookup, K3 false-name check, texture direction/fibre axis and K3 end
+   treatment notes and links to the new photo/recipe/geometry skills as appropriate. Keep all
+   path and command references valid.
+  Done: Both skills pass `cargo xtask skills`; the router and links are consistent; tests/docs
+   gates remain green.
+  `files: .pi/skills/visual-render-check/SKILL.md,.pi/skills/scene-clean-materialize/SKILL.md,AGENTS.md`
 
 ## Done
 
