@@ -15,12 +15,17 @@
 //!
 //! Changes when: a question is added, a report's fields change, or the resource table grows.
 
-use engine::{Query, RenderMaterialFilter, Session};
-use model::{Container, Id, Placement, Project};
-use project::SceneFile;
-use serde_json::{Value, json};
+use std::collections::{BTreeMap, BTreeSet};
 
-use super::{CliError, MaterialsArgs, QueryArgs};
+use engine::{Query, RenderMaterialFilter, Session};
+use geom::DVec3;
+use model::{
+    ClassCode, Container, DecorDirection, DecorMapping, GeometryKind, Id, Node, Placement, Project, StructuralKind,
+};
+use project::SceneFile;
+use serde_json::{Map, Value, json};
+
+use super::{CliError, MaterialsArgs, QueryArgs, SceneDiffArgs, SceneInfoArgs};
 
 /// The media type of every answer.
 pub const MIME: &str = "application/json";
@@ -123,7 +128,7 @@ pub fn resource_at(uri: &str) -> Option<&'static Resource> {
 /// Every other line opens the session the window would open and asks it one question.
 pub fn report(args: &QueryArgs) -> Result<String, CliError> {
     if args.ask == Ask::Resources {
-        return text(listing());
+        return encode(&listing(), args.compact);
     }
     let path = args
         .scene
@@ -134,7 +139,32 @@ pub fn report(args: &QueryArgs) -> Result<String, CliError> {
     let session = super::recipe::session_of(scene.into_document())?;
     let query = query_of(args, session.project())?;
     let name = query.name();
-    let rows = session.read(query).map_err(|error| CliError::Query(error.to_string()))?;
+    let mut rows = session.read(query).map_err(|error| CliError::Query(error.to_string()))?;
+    if let Some(fields) = &args.fields {
+        match args.ask {
+            Ask::Question("nodes") => {
+                if let Some(Value::Array(list)) = rows.get_mut("nodes") {
+                    for row in list {
+                        *row = select_fields(row, fields);
+                    }
+                }
+            }
+            Ask::Question("node") => rows = select_fields(&rows, fields),
+            _ => {}
+        }
+    }
+    if args.jsonl {
+        let lines: Vec<String> = match args.ask {
+            Ask::Question("nodes") => rows
+                .get("nodes")
+                .and_then(Value::as_array)
+                .map(|list| list.iter().map(Value::to_string).collect())
+                .unwrap_or_default(),
+            Ask::Question("node") => vec![rows.to_string()],
+            _ => Vec::new(),
+        };
+        return Ok(lines.join("\n"));
+    }
     let mut envelope = json!({
         "query": name,
         "document": {"file": file, "revision": session.project().revision().get()},
@@ -143,7 +173,22 @@ pub fn report(args: &QueryArgs) -> Result<String, CliError> {
     if let Ask::Resource(resource) = args.ask {
         insert(&mut envelope, "uri", Value::from(resource.uri));
     }
-    text(envelope)
+    encode(&envelope, args.compact)
+}
+
+/// Keeps only the named top-level fields of one row object; a field the row does not carry is left
+/// out rather than printed as a null.
+fn select_fields(row: &Value, fields: &[String]) -> Value {
+    let Some(object) = row.as_object() else {
+        return row.clone();
+    };
+    let mut selected = Map::new();
+    for field in fields {
+        if let Some(value) = object.get(field) {
+            selected.insert(field.clone(), value.clone());
+        }
+    }
+    Value::Object(selected)
 }
 
 /// The question a line asks, with the argument it named resolved against the document.
@@ -157,6 +202,7 @@ fn query_of(args: &QueryArgs, project: &Project) -> Result<Query, CliError> {
         Ask::Resources => Err(CliError::Usage("the resource list needs no scene".to_owned())),
         Ask::Question("tree") => Ok(Query::Tree { node: args.id }),
         Ask::Question("nodes") => Ok(Query::Nodes { filter: args.filter.clone() }),
+        Ask::Question("node") => Ok(Query::Node { node: args.id.ok_or_else(node_needs_a_node)?, full: args.full }),
         Ask::Question("box") => Ok(Query::Box { node: args.id }),
         Ask::Question("bounds") => Ok(Query::Bounds { node: args.id.ok_or_else(bounds_needs_a_node)? }),
         Ask::Question("parts") => Ok(Query::Parts),
@@ -171,6 +217,11 @@ fn query_of(args: &QueryArgs, project: &Project) -> Result<Query, CliError> {
 /// The refusal a `bounds` line without a node reads.
 fn bounds_needs_a_node() -> CliError {
     CliError::Usage("`bounds` measures one node: name it with `--id <node>`".to_owned())
+}
+
+/// The refusal a `node` line without a node reads.
+fn node_needs_a_node() -> CliError {
+    CliError::Usage("`node` reads one node: name it with `--id <node>`".to_owned())
 }
 
 /// The point `niche` measures: the one the line names, or the origin of the node it names.
@@ -237,7 +288,276 @@ pub(crate) fn materials_with(store: Option<&materials::Store>, args: &MaterialsA
         }
         return Ok(lines.join("\n"));
     }
-    text(answer)
+    encode(&answer, false)
+}
+
+/// Summarises one saved scene as one JSON object (U191): node and geometry counts, world bounds
+/// and the material references the nodes name. Nothing is written.
+pub fn scene_info(args: &SceneInfoArgs) -> Result<String, CliError> {
+    let file = args.scene.file_name().map(|name| name.to_string_lossy().into_owned());
+    let scene = SceneFile::read(&args.scene).map_err(CliError::Scene)?;
+    let project = scene.into_document();
+    let entries = project.node_entries();
+    let mut kinds: BTreeMap<&'static str, u64> = StructuralKind::ALL.iter().map(|kind| (kind.word(), 0)).collect();
+    let mut geometries: BTreeMap<&'static str, u64> = GeometryKind::ALL.iter().map(|kind| (kind.word(), 0)).collect();
+    let mut catalogue = BTreeSet::new();
+    let mut render = BTreeSet::new();
+    let mut min = DVec3::splat(f64::INFINITY);
+    let mut max = DVec3::splat(f64::NEG_INFINITY);
+    for entry in &entries {
+        if let Some(count) = kinds.get_mut(entry.kind.word()) {
+            *count = count.saturating_add(1);
+        }
+        if let Some(kind) = project.geometry_kind(entry.id)
+            && let Some(count) = geometries.get_mut(kind.word())
+        {
+            *count = count.saturating_add(1);
+        }
+        if let Some(material) = project.node_material(entry.id) {
+            catalogue.insert(material.to_string());
+        }
+        if let Some(material) = project.node_render_material(entry.id) {
+            render.insert(material.get());
+        }
+        if let Some((low, high)) = project.bounds_world(entry.id) {
+            min = min.min(low);
+            max = max.max(high);
+        }
+    }
+    let geometry_counts: Map<String, Value> =
+        geometries.into_iter().map(|(key, count)| (key.to_owned(), Value::from(count))).collect();
+    let mut counts = Map::new();
+    counts.insert("nodes".to_owned(), Value::from(entries.len() as u64));
+    for (key, count) in kinds {
+        counts.insert(key.to_owned(), Value::from(count));
+    }
+    counts.insert("products".to_owned(), Value::from(project.products().len() as u64));
+    counts.insert("geometry".to_owned(), Value::Object(geometry_counts));
+    let bounds = if min.is_finite() && max.is_finite() {
+        json!({"min_mm": [min.x, min.y, min.z], "max_mm": [max.x, max.y, max.z]})
+    } else {
+        Value::Null
+    };
+    let value = json!({
+        "document": {"file": file, "revision": project.revision().get()},
+        "root": project.root().id().get(),
+        "counts": Value::Object(counts),
+        "world_bounds_mm": bounds,
+        "materials": {"catalogue": catalogue.len() as u64, "render": render.len() as u64},
+        "active_camera": project.active_camera().map(Id::get),
+    });
+    encode(&value, args.compact)
+}
+
+/// Compares two saved scenes node by node and prints what was added, removed or changed (U191).
+/// Nodes are matched by their document ids; a changed node lists the fields whose values differ.
+pub fn scene_diff(args: &SceneDiffArgs) -> Result<String, CliError> {
+    let first_file = args.first.file_name().map(|name| name.to_string_lossy().into_owned());
+    let second_file = args.second.file_name().map(|name| name.to_string_lossy().into_owned());
+    let first_scene = SceneFile::read(&args.first).map_err(CliError::Scene)?;
+    let second_scene = SceneFile::read(&args.second).map_err(CliError::Scene)?;
+    let first = first_scene.into_document();
+    let second = second_scene.into_document();
+    let first_snaps = node_snapshots(&first);
+    let second_snaps = node_snapshots(&second);
+    let ids: BTreeSet<u64> = first_snaps.keys().chain(second_snaps.keys()).copied().collect();
+    let mut added = Vec::new();
+    let mut removed = Vec::new();
+    let mut changed = Vec::new();
+    let mut unchanged = 0_u64;
+    for id in ids {
+        match (first_snaps.get(&id), second_snaps.get(&id)) {
+            (None, Some(after)) => {
+                added.push(json!({"id": id, "name": after["name"], "kind": after["kind"]}));
+            }
+            (Some(before), None) => {
+                removed.push(json!({"id": id, "name": before["name"], "kind": before["kind"]}));
+            }
+            (Some(before), Some(after)) => {
+                let before_map = before.as_object();
+                let after_map = after.as_object();
+                let keys: BTreeSet<String> = before_map
+                    .into_iter()
+                    .flat_map(|map| map.keys().cloned())
+                    .chain(after_map.into_iter().flat_map(|map| map.keys().cloned()))
+                    .collect();
+                let mut fields = Vec::new();
+                let mut old = Map::new();
+                let mut new = Map::new();
+                for key in keys {
+                    let old_value = before_map.and_then(|map| map.get(&key));
+                    let new_value = after_map.and_then(|map| map.get(&key));
+                    if old_value != new_value {
+                        fields.push(key.clone());
+                        old.insert(key.clone(), old_value.cloned().unwrap_or(Value::Null));
+                        new.insert(key.clone(), new_value.cloned().unwrap_or(Value::Null));
+                    }
+                }
+                if fields.is_empty() {
+                    unchanged = unchanged.saturating_add(1);
+                } else {
+                    changed.push(json!({
+                        "id": id,
+                        "name": after["name"],
+                        "kind": after["kind"],
+                        "fields": fields,
+                        "before": Value::Object(old),
+                        "after": Value::Object(new),
+                    }));
+                }
+            }
+            (None, None) => {}
+        }
+    }
+    let value = json!({
+        "a": {"file": first_file, "revision": first.revision().get()},
+        "b": {"file": second_file, "revision": second.revision().get()},
+        "added": added,
+        "removed": removed,
+        "changed": changed,
+        "unchanged": unchanged,
+    });
+    encode(&value, args.compact)
+}
+
+/// Every node of a scene, the root included, as the comparable fields a diff reads.
+fn node_snapshots(project: &Project) -> BTreeMap<u64, Value> {
+    let root = project.root().id();
+    let mut snaps = BTreeMap::new();
+    snaps.insert(root.get(), node_snapshot(project, root));
+    for entry in project.node_entries() {
+        snaps.insert(entry.id.get(), node_snapshot(project, entry.id));
+    }
+    snaps
+}
+
+/// One node's comparable fields, with every value a diff needs and none of the derived copies.
+fn node_snapshot(project: &Project, id: Id) -> Value {
+    let root = project.root().id();
+    let name = if id == root {
+        project.root().name().to_owned()
+    } else {
+        project.node(id).map(Node::name).unwrap_or_default().to_owned()
+    };
+    let kind = if id == root {
+        "container".to_owned()
+    } else {
+        project.structural_kind(id).map(StructuralKind::word).unwrap_or_default().to_owned()
+    };
+    let mut map = Map::new();
+    map.insert("name".to_owned(), Value::from(name));
+    map.insert("kind".to_owned(), Value::from(kind));
+    if id != root {
+        map.insert("parent".to_owned(), Value::from(project.parent_of(id).map_or(0, Id::get)));
+        if let Some(group) = project.node_entry(id).and_then(|entry| entry.group) {
+            map.insert("group".to_owned(), Value::from(group.get()));
+        }
+    }
+    let placement = if id == root { Some(project.root().placement()) } else { project.node(id).map(Node::placement) };
+    map.insert("placement".to_owned(), placement.map_or(Value::Null, snapshot_placement));
+    map.insert("world_placement".to_owned(), project.world_placement(id).map_or(Value::Null, snapshot_placement));
+    map.insert("class".to_owned(), project.class(id).map_or(Value::Null, |class| Value::from(class_words(class))));
+    map.insert(
+        "material".to_owned(),
+        project.node_material(id).map_or(Value::Null, |material| Value::from(material.to_string())),
+    );
+    map.insert(
+        "render_material".to_owned(),
+        project.node_render_material(id).map_or(Value::Null, |material| Value::from(material.get())),
+    );
+    map.insert(
+        "properties".to_owned(),
+        project.properties(id).and_then(|properties| serde_json::to_value(properties).ok()).unwrap_or(Value::Null),
+    );
+    if let Some(panel) = project.panel(id) {
+        let size = panel.nominal_size();
+        map.insert(
+            "panel".to_owned(),
+            json!({
+                "type": panel.kind().word(),
+                "nominal_size_mm": [size.length().millimetres_f64(), size.width().millimetres_f64()],
+                "thickness_mm": panel.last_known_thickness().millimetres_f64(),
+                "is_contour": panel.is_contour(),
+                "trims": serde_json::to_value(panel.trims()).unwrap_or(Value::Null),
+                "decor": panel.decor().map_or(Value::Null, snapshot_mapping),
+                "decor_direction": panel.decor_direction().map_or(Value::Null, snapshot_direction),
+            }),
+        );
+        map.insert("outline".to_owned(), serde_json::to_value(panel.outline()).unwrap_or(Value::Null));
+        map.insert(
+            "banding".to_owned(),
+            json!({
+                "edges": panel.edge_banding().iter().map(|band| json!({
+                    "edge": band.edge().get(),
+                    "material": band.material().to_string(),
+                    "included_in_size": band.included_in_size(),
+                    "thickness_um": band.last_known_thickness().micrometres(),
+                    "width_um": band.last_known_width().micrometres(),
+                })).collect::<Vec<_>>(),
+                "corners": panel.corner_banding().iter().map(|band| json!({
+                    "corner": band.corner().get(),
+                    "material": band.material().to_string(),
+                    "included_in_size": band.included_in_size(),
+                    "thickness_um": band.last_known_thickness().micrometres(),
+                    "width_um": band.last_known_width().micrometres(),
+                })).collect::<Vec<_>>(),
+                "ring": panel.ring_banding().iter().map(|band| json!({
+                    "segment": band.segment().get(),
+                    "material": band.material().to_string(),
+                    "included_in_size": band.included_in_size(),
+                    "thickness_um": band.last_known_thickness().micrometres(),
+                    "width_um": band.last_known_width().micrometres(),
+                })).collect::<Vec<_>>(),
+            }),
+        );
+        map.insert("bevels".to_owned(), serde_json::to_value(panel.bevels()).unwrap_or(Value::Null));
+        map.insert("profiles".to_owned(), serde_json::to_value(panel.edge_profiles()).unwrap_or(Value::Null));
+        map.insert("machining".to_owned(), serde_json::to_value(panel.machining()).unwrap_or(Value::Null));
+    }
+    if let Some(object) = project.object(id) {
+        map.insert("geometry".to_owned(), Value::from(object.geometry().kind().word()));
+        map.insert(
+            "render_finish".to_owned(),
+            object.render_finish().map_or(Value::Null, |finish| Value::from(finish.get())),
+        );
+    }
+    if let Some(container) = project.container(id) {
+        map.insert(
+            "envelope".to_owned(),
+            container.envelope().and_then(|envelope| serde_json::to_value(envelope).ok()).unwrap_or(Value::Null),
+        );
+    }
+    Value::Object(map)
+}
+
+/// A placement as the diff compares it: translation and quaternion.
+fn snapshot_placement(placement: Placement) -> Value {
+    let translation = placement.translation();
+    let rotation = placement.rotation();
+    json!({
+        "translation_mm": [translation.x, translation.y, translation.z],
+        "rotation": [rotation.x, rotation.y, rotation.z, rotation.w],
+    })
+}
+
+/// A decor mapping as the diff compares it.
+fn snapshot_mapping(mapping: DecorMapping) -> Value {
+    let offset = mapping.offset();
+    json!({
+        "scale_um": mapping.scale().micrometres(),
+        "offset_um": [offset[0].micrometres(), offset[1].micrometres()],
+        "turns": mapping.turns().get(),
+    })
+}
+
+/// A decor direction as the diff compares it.
+fn snapshot_direction(direction: DecorDirection) -> Value {
+    serde_json::to_value(direction).unwrap_or(Value::Null)
+}
+
+/// A class code as its stable text.
+fn class_words(class: ClassCode) -> String {
+    class.to_string()
 }
 
 /// Refuses an argument the question the line names does not read.
@@ -246,9 +566,17 @@ pub(crate) fn materials_with(store: Option<&materials::Store>, args: &MaterialsA
 /// question is caught: a client that sends a typed selector cannot make the mistake at all.
 pub fn check(args: &QueryArgs) -> Result<(), CliError> {
     if args.ask == Ask::Resources {
-        return match (args.scene.is_some(), args.id, args.at, args.filter.is_empty()) {
-            (false, None, None, true) => Ok(()),
-            _ => Err(CliError::Usage("the resource table is printed on its own: `z3l query --resources`".to_owned())),
+        let clean = args.scene.is_none()
+            && args.id.is_none()
+            && args.at.is_none()
+            && args.filter.is_empty()
+            && !args.full
+            && !args.jsonl
+            && args.fields.is_none();
+        return if clean {
+            Ok(())
+        } else {
+            Err(CliError::Usage("the resource table is printed on its own: `z3l query --resources`".to_owned()))
         };
     }
     if args.scene.is_none() {
@@ -256,7 +584,7 @@ pub fn check(args: &QueryArgs) -> Result<(), CliError> {
     }
     let (takes_node, takes_point) = match args.ask {
         Ask::Question("niche") => (true, true),
-        Ask::Question("tree" | "box" | "bounds") => (true, false),
+        Ask::Question("tree" | "box" | "bounds" | "node") => (true, false),
         _ => (false, false),
     };
     if args.ask != Ask::Question("nodes") {
@@ -266,6 +594,12 @@ pub fn check(args: &QueryArgs) -> Result<(), CliError> {
             Some("--geometry")
         } else if args.filter.group.is_some() {
             Some("--group")
+        } else if args.filter.under.is_some() {
+            Some("--under")
+        } else if args.filter.in_bounds.is_some() {
+            Some("--in-bounds")
+        } else if args.filter.near.is_some() {
+            Some("--near")
         } else if args.filter.missing_material.is_some() {
             Some("--missing-material")
         } else if args.filter.name.is_some() {
@@ -282,8 +616,30 @@ pub fn check(args: &QueryArgs) -> Result<(), CliError> {
             )));
         }
     }
+    if args.full && args.ask != Ask::Question("node") {
+        return Err(CliError::Usage(format!(
+            "`--full` has no place: only `node` reads it, and {} does not",
+            report_name(args.ask)
+        )));
+    }
+    let row_mode = matches!(args.ask, Ask::Question("nodes" | "node"));
+    if args.jsonl && !row_mode {
+        return Err(CliError::Usage(format!(
+            "`--jsonl` has no place: only `nodes` and `node` print rows, and {} does not",
+            report_name(args.ask)
+        )));
+    }
+    if args.fields.is_some() && !row_mode {
+        return Err(CliError::Usage(format!(
+            "`--fields` has no place: only `nodes` and `node` print rows, and {} does not",
+            report_name(args.ask)
+        )));
+    }
     if args.ask == Ask::Question("bounds") && args.id.is_none() {
         return Err(bounds_needs_a_node());
+    }
+    if args.ask == Ask::Question("node") && args.id.is_none() {
+        return Err(node_needs_a_node());
     }
     if !takes_node && let Some(id) = args.id {
         return Err(CliError::Usage(format!("`--id {id}` has no place: {}", what(args.ask))));
@@ -342,9 +698,10 @@ fn no_resource(uri: &str) -> String {
     format!("`{uri}` is not a resource; read one of {}", uris())
 }
 
-/// One JSON value as the text the command writes.
-fn text(value: Value) -> Result<String, CliError> {
-    serde_json::to_string_pretty(&value).map_err(|error| CliError::Query(error.to_string()))
+/// One JSON value as the text the command writes, pretty by default or compact on request.
+fn encode(value: &Value, compact: bool) -> Result<String, CliError> {
+    let result = if compact { serde_json::to_string(value) } else { serde_json::to_string_pretty(value) };
+    result.map_err(|error| CliError::Query(error.to_string()))
 }
 
 /// Adds one field to a report object, leaving a value that is not an object alone.
@@ -399,6 +756,15 @@ mod tests {
         };
         let text = report(&args).expect("the report is written");
         serde_json::from_str(&text).expect("the report is JSON")
+    }
+
+    /// The raw text a line prints.
+    fn text_of(line: &[&str]) -> String {
+        let command = crate::cli::parse(&words(line)).expect("the line parses");
+        let crate::cli::Command::Query(args) = command else {
+            panic!("the line names a query");
+        };
+        report(&args).expect("the report is written")
     }
 
     /// The report a line is refused with.
@@ -754,6 +1120,252 @@ mod tests {
         let record = read.records().next().expect("the record is preserved");
         assert_eq!((record.id().get(), record.name()), (1, "EGGER oak"));
         assert_eq!(record.base().expect("a base").colour(), [0.55, 0.4, 0.25]);
+    }
+
+    #[test]
+    fn a_node_query_lists_its_world_outline_profiles_and_materials() {
+        let directory = scratch_dir("cli-query-node-full");
+        let mut project = sample_project();
+        let panel = Id::new(2).expect("the shelf");
+        let moved = Placement::new(DVec3::new(10.0, 20.0, 30.0), DQuat::IDENTITY).expect("a placement");
+        project.set_node_placement(panel, moved).expect("the shelf is moved");
+        let top = model::EdgeRef::Rect { edge: model::RectEdge::Top.id() };
+        let profile = model::EdgeProfile::roundover(top, millimetres(3)).expect("a profile");
+        project.set_panel_profile(panel, profile).expect("the profile is set");
+        let path = directory.join("node.z3l");
+        SceneFile::new(project).write(&path).expect("the scene writes");
+        let scene = path.display().to_string();
+
+        let answer = report_of(&["query", &scene, "node", "--id", "2", "--full"]);
+        assert_eq!(answer["query"], "node");
+        let node = &answer["rows"];
+        assert_eq!(node["id"], 2);
+        assert_eq!(node["kind"], "panel");
+        assert_eq!(node["placement"]["translation_mm"], json!([10.0, 20.0, 30.0]));
+        assert_eq!(node["world_matrix"][0][3], 10.0);
+        let segments = node["outline"]["segments"].as_array().expect("the outline segments");
+        assert_eq!(segments.len(), 4, "the rectangle is four segments");
+        assert!(
+            segments.iter().all(|segment| {
+                segment["from_local_mm"].is_array()
+                    && segment["to_local_mm"].is_array()
+                    && segment["from_world_mm"].as_array().is_some_and(|point| point.len() == 3)
+                    && segment["to_world_mm"].is_array()
+            }),
+            "{node}"
+        );
+        assert!(
+            segments.iter().any(|segment| segment["from_world_mm"] != segment["from_local_mm"]),
+            "the world coordinate carries the placement: {node}"
+        );
+        assert_eq!(node["profiles"].as_array().map(Vec::len), Some(1));
+        assert_eq!(node["profiles"][0]["kind"]["kind"], "roundover");
+        assert!(node["materials"].is_object());
+        assert!(node["banding"].is_array() && node["machining"].is_array());
+
+        let short = report_of(&["query", &scene, "node", "--id", "2"]);
+        assert!(short["rows"].get("outline").is_none(), "the short node omits the full detail");
+        let compact = text_of(&["query", &scene, "node", "--id", "2", "--full", "--compact"]);
+        assert!(!compact.contains('\n'), "compact prints one line: {compact}");
+        let parsed: Value = serde_json::from_str(&compact).expect("compact output is still JSON");
+        assert_eq!(parsed["rows"]["outline"]["segments"].as_array().map(Vec::len), Some(4));
+
+        let error = crate::cli::parse(&words(&["query", &scene, "node"])).expect_err("a node report needs a node");
+        assert!(error.to_string().contains("--id"), "{error}");
+        let error =
+            crate::cli::parse(&words(&["query", &scene, "tree", "--full"])).expect_err("only node reads --full");
+        assert!(error.to_string().contains("--full"), "{error}");
+    }
+
+    #[test]
+    fn nodes_jsonl_fields_and_spatial_filters_read_the_scene_as_rows() {
+        let directory = scratch_dir("cli-query-jsonl");
+        let mut project = sample_project();
+        let root = project.root().id();
+        let size = PanelNominalSize::new(millimetres(100), millimetres(50)).expect("a size");
+        let far = Placement::new(DVec3::new(1000.0, 0.0, 0.0), DQuat::IDENTITY).expect("a far placement");
+        let far_panel = project.add_panel(root, "Far", size, None, millimetres(18), far).expect("a far panel");
+        let path = directory.join("rows.z3l");
+        SceneFile::new(project).write(&path).expect("the scene writes");
+        let scene = path.display().to_string();
+
+        let text = text_of(&["query", &scene, "nodes", "--jsonl", "--fields", "id,name,kind"]);
+        let lines: Vec<&str> = text.lines().collect();
+        assert!(!lines.is_empty(), "the row list is not empty");
+        for line in &lines {
+            let row: Value = serde_json::from_str(line).expect("one JSON object per line");
+            let object = row.as_object().expect("a row is an object");
+            let keys: Vec<&str> = object.keys().map(String::as_str).collect();
+            assert_eq!(keys.len(), 3, "only the requested fields are printed: {row}");
+            assert!(keys.contains(&"id") && keys.contains(&"name") && keys.contains(&"kind"), "{row}");
+        }
+        let ids: Vec<u64> = lines
+            .iter()
+            .map(|line| serde_json::from_str::<Value>(line).expect("JSON")["id"].as_u64().expect("an id"))
+            .collect();
+        assert!(ids.contains(&far_panel.get()), "the far panel is one row: {ids:?}");
+
+        let boxed = report_of(&["query", &scene, "nodes", "--kind", "panel", "--in-bounds", "900,-10,-10,1200,80,80"]);
+        let boxed_ids: Vec<u64> =
+            boxed["rows"]["nodes"].as_array().expect("rows").iter().filter_map(|row| row["id"].as_u64()).collect();
+        assert!(boxed_ids.contains(&far_panel.get()), "the box holds the far panel: {boxed_ids:?}");
+        assert!(!boxed_ids.contains(&2), "the shelf at the origin is outside the box");
+
+        let near = report_of(&["query", &scene, "nodes", "--kind", "panel", "--near", "950,0,0,100"]);
+        let near_ids: Vec<u64> =
+            near["rows"]["nodes"].as_array().expect("rows").iter().filter_map(|row| row["id"].as_u64()).collect();
+        assert_eq!(near_ids, vec![far_panel.get()], "the near point selects the far panel alone");
+
+        let under = report_of(&["query", &scene, "nodes", "--under", "3"]);
+        let under_ids: Vec<u64> =
+            under["rows"]["nodes"].as_array().expect("rows").iter().filter_map(|row| row["id"].as_u64()).collect();
+        assert_eq!(under_ids, vec![3, 4], "the drawer and the front inside it");
+        let compact = text_of(&["query", &scene, "nodes", "--fields", "id", "--jsonl"]);
+        assert!(compact.lines().all(|line| serde_json::from_str::<Value>(line).is_ok()));
+
+        let error =
+            crate::cli::parse(&words(&["query", &scene, "tree", "--jsonl"])).expect_err("only rows take --jsonl");
+        assert!(error.to_string().contains("--jsonl"), "{error}");
+        let error = crate::cli::parse(&words(&["query", &scene, "nodes", "--in-bounds", "10,0,0,0,10,10"]))
+            .expect_err("an inverted box is refused");
+        assert!(error.to_string().contains("minimum"), "{error}");
+    }
+
+    #[test]
+    fn scene_info_summarises_the_scene_and_scene_diff_reports_a_move_and_a_profile() {
+        let directory = scratch_dir("cli-scene-diff");
+        let first = sample_project();
+        let panel = Id::new(2).expect("the shelf");
+        let drawer = Id::new(3).expect("the drawer");
+        let path_a = directory.join("a.z3l");
+        SceneFile::new(first.clone()).write(&path_a).expect("the first scene writes");
+        let mut second = first;
+        let moved = Placement::new(DVec3::new(100.0, 0.0, 0.0), DQuat::IDENTITY).expect("a move");
+        second.set_node_placement(drawer, moved).expect("the drawer moves");
+        let top = model::EdgeRef::Rect { edge: model::RectEdge::Top.id() };
+        second
+            .set_panel_profile(panel, model::EdgeProfile::roundover(top, millimetres(3)).expect("a profile"))
+            .expect("the profile lands");
+        let path_b = directory.join("b.z3l");
+        SceneFile::new(second).write(&path_b).expect("the second scene writes");
+
+        let info_command =
+            crate::cli::parse(&words(&["scene", "info", &path_a.display().to_string()])).expect("scene info parses");
+        let crate::cli::Command::SceneInfo(info_args) = info_command else {
+            panic!("the line names scene info");
+        };
+        let info: Value = serde_json::from_str(&scene_info(&info_args).expect("info")).expect("JSON");
+        assert_eq!(info["document"]["file"], "a.z3l");
+        assert_eq!(info["counts"]["panel"], 2);
+        assert_eq!(info["counts"]["nodes"], 3, "the shelf, the drawer and its front");
+        assert!(info["world_bounds_mm"]["min_mm"].is_array(), "the summary carries world bounds");
+        assert!(info["counts"]["geometry"]["path"].is_u64());
+
+        let diff_command =
+            crate::cli::parse(&words(&["scene", "diff", &path_a.display().to_string(), &path_b.display().to_string()]))
+                .expect("scene diff parses");
+        let crate::cli::Command::SceneDiff(diff_args) = diff_command else {
+            panic!("the line names scene diff");
+        };
+        let diff: Value = serde_json::from_str(&scene_diff(&diff_args).expect("diff")).expect("JSON");
+        assert_eq!(diff["a"]["file"], "a.z3l");
+        assert_eq!(diff["b"]["file"], "b.z3l");
+        let changed = diff["changed"].as_array().expect("changed rows");
+        let drawer_row = changed.iter().find(|row| row["id"] == drawer.get()).expect("the moved drawer is reported");
+        let drawer_fields = drawer_row["fields"].as_array().expect("the changed fields");
+        assert!(drawer_fields.iter().any(|field| field == "placement"), "{drawer_row}");
+        let panel_row = changed.iter().find(|row| row["id"] == panel.get()).expect("the profiled shelf is reported");
+        let panel_fields = panel_row["fields"].as_array().expect("the changed fields");
+        assert!(panel_fields.iter().any(|field| field == "profiles"), "{panel_row}");
+        assert_eq!(diff["added"], json!([]));
+        assert_eq!(diff["removed"], json!([]));
+        let compact_command = crate::cli::parse(&words(&[
+            "scene",
+            "diff",
+            &path_a.display().to_string(),
+            &path_b.display().to_string(),
+            "--compact",
+        ]))
+        .expect("scene diff --compact parses");
+        let crate::cli::Command::SceneDiff(diff_args) = compact_command else {
+            panic!("the line names scene diff");
+        };
+        let compact = scene_diff(&diff_args).expect("compact diff");
+        assert!(!compact.contains('\n'), "compact prints one line: {compact}");
+    }
+
+    #[test]
+    #[ignore = "the owner's scene: run with Z3L_SCENE pointing at the kitchen"]
+    fn the_kitchen_worktops_are_found_by_bounds_near_and_under() {
+        use model::Id as ModelId;
+        let Ok(scene_path) = std::env::var("Z3L_SCENE") else {
+            println!("Z3L_SCENE names no saved scene");
+            return;
+        };
+        let path = std::path::PathBuf::from(scene_path);
+        let scene = SceneFile::read(&path).expect("the kitchen reads");
+        let project = scene.into_document();
+        let worktop = ModelId::new(687).expect("the worktop");
+        let ring = ModelId::new(689).expect("the round worktop");
+        let scene_text = path.display().to_string();
+        for id in [worktop, ring] {
+            let (min, max) = project.bounds_world(id).expect("the worktop has a box");
+            let (cx, cy, cz) = ((min.x + max.x) / 2.0, (min.y + max.y) / 2.0, (min.z + max.z) / 2.0);
+            let box_text = format!("{},{},{},{},{},{}", min.x, min.y, min.z, max.x, max.y, max.z);
+            let by_box = text_of(&[
+                "query",
+                &scene_text,
+                "nodes",
+                "--kind",
+                "panel",
+                "--in-bounds",
+                &box_text,
+                "--fields",
+                "id",
+                "--jsonl",
+            ]);
+            let ids: Vec<u64> = by_box
+                .lines()
+                .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+                .filter_map(|row| row["id"].as_u64())
+                .collect();
+            assert!(ids.contains(&id.get()), "the box finds panel {id}: {ids:?}");
+            let near_text = format!("{cx},{cy},{cz},50");
+            let by_near = text_of(&[
+                "query",
+                &scene_text,
+                "nodes",
+                "--kind",
+                "panel",
+                "--near",
+                &near_text,
+                "--fields",
+                "id",
+                "--jsonl",
+            ]);
+            let near_ids: Vec<u64> = by_near
+                .lines()
+                .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+                .filter_map(|row| row["id"].as_u64())
+                .collect();
+            assert!(near_ids.contains(&id.get()), "the near point finds panel {id}: {near_ids:?}");
+            let by_under = text_of(&[
+                "query",
+                &scene_text,
+                "nodes",
+                "--under",
+                &id.get().to_string(),
+                "--fields",
+                "id",
+                "--jsonl",
+            ]);
+            let under_ids: Vec<u64> = by_under
+                .lines()
+                .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+                .filter_map(|row| row["id"].as_u64())
+                .collect();
+            assert!(under_ids.contains(&id.get()), "under {id} finds itself: {under_ids:?}");
+        }
     }
 
     #[test]

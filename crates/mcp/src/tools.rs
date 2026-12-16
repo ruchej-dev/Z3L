@@ -432,18 +432,20 @@ pub fn headless_definitions() -> Vec<Tool> {
         ),
         Tool::new(
             TOOL_QUERY,
-            "Ask the scene one question and write nothing: `tree`, `nodes`, `box`, `bounds`, `parts`, \
-             `diagnostics`, `niche`, `materials` — the records the workshop's catalogue carries, \
-             with the id a command names a board or a band by, its thickness, the sheet it is bought \
-             in and the width a band covers — or `render_materials`, the merged render material \
-             library with each record's global id, name, library origin, read-only flag, base \
-             channels and compact decor and roughness summaries, narrowed by an optional `filter` \
-             (`library`, `name`, `id`). `nodes` is one row per node with its geometry kind, \
+            "Ask the scene one question and write nothing: `tree`, `nodes`, `node`, `box`, `bounds`, \
+             `parts`, `diagnostics`, `niche`, `materials` — the records the workshop's catalogue \
+             carries, with the id a command names a board or a band by, its thickness, the sheet it \
+             is bought in and the width a band covers — or `render_materials`, the merged render \
+             material library with each record's global id, name, library origin, read-only flag, \
+             base channels and compact decor and roughness summaries, narrowed by an optional \
+             `filter` (`library`, `name`, `id`). `nodes` is one row per node with its geometry kind, \
              vertex and face counts, bounds, material and render material and its import leftover, \
              narrowed by an optional `filter` (`kind`, `geometry`, `group`, `missing_material`, \
-             `limit`); the answer carries `total`, the bounded `nodes` rows and the `leftovers` \
-             counts of the selection. The answer is the report the command line prints, so a caller \
-             and the window cannot disagree about the document.",
+             `under`, `in_bounds`, `near`, `limit`); the answer carries `total`, the bounded `nodes` \
+             rows and the `leftovers` counts of the selection. `node` reads one node in detail; \
+             `full` adds its placement, world matrix, outline segments with local and world \
+             coordinates, banding, profiles, machining and materials. The answer is the report the \
+             command line prints, so a caller and the window cannot disagree about the document.",
             object_schema::<Query>(),
         ),
         Tool::new(

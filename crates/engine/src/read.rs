@@ -20,9 +20,10 @@
 //! Changes when: a question is added, or an answer's fields change.
 
 use export::{DocumentMeta, ExportError, ExportOptions, OrderPackage, TableData};
-use geom::DVec3;
+use geom::{DVec2, DVec3, Segment};
 use model::{
-    Geometry, GeometryKind, Id, Leftover, NicheRefusal, Node, NodeEntry, NodeQuery, Project, Sight, StructuralKind,
+    Geometry, GeometryKind, Id, Leftover, NicheRefusal, Node, NodeEntry, NodeQuery, Panel, Project, Sight,
+    StructuralKind,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -37,13 +38,33 @@ pub const DEFAULT_NODE_LIMIT: u32 = 100;
 /// Largest row limit the `nodes` question accepts.
 pub const MAX_NODE_LIMIT: u32 = 1_000;
 
+/// The world box a `nodes` filter keeps, in world millimetres (U191).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BoundsFilter {
+    /// The minimum corner on each world axis, in millimetres.
+    pub min: [f64; 3],
+    /// The maximum corner on each world axis, in millimetres.
+    pub max: [f64; 3],
+}
+
+/// A sphere around a world point that a `nodes` filter keeps, in millimetres (U191).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NearFilter {
+    /// The centre of the sphere, in world millimetres.
+    pub at: [f64; 3],
+    /// The radius around the point, in millimetres; zero keeps only nodes whose box holds the point.
+    pub radius: f64,
+}
+
 /// The filter of the `nodes` question: which nodes the rows and the leftover summary cover.
 ///
 /// A filter is one JSON object of named keys, and a key it does not read is refused rather than
 /// ignored (`deny_unknown_fields`). An empty filter reads every node below the root. It is the
 /// `filter` field of the `nodes` question rather than flat fields beside the tag, because the tag
 /// itself is called `kind`.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct NodeFilter {
     /// The structural kind a node must have: `panel`, `container`, `object`, `camera`, `light`,
@@ -63,6 +84,18 @@ pub struct NodeFilter {
     /// A substring of the node's name, compared without case (U182).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    /// The node whose subtree the rows must stand in; the node itself is part of it (U191).
+    ///
+    /// Unlike `group`, any node may name a subtree: a panel's descendants (a drilling line, say)
+    /// are included and the named node itself when it appears in the walk.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub under: Option<Id>,
+    /// The world box the node's world bounds must overlap, in millimetres (U191).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub in_bounds: Option<BoundsFilter>,
+    /// A world point and radius the node's world bounds must lie within (U191).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub near: Option<NearFilter>,
     /// How many rows the answer carries, 1 to 1000; 100 when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<u32>,
@@ -76,6 +109,9 @@ impl NodeFilter {
             && self.group.is_none()
             && self.missing_material.is_none()
             && self.name.is_none()
+            && self.under.is_none()
+            && self.in_bounds.is_none()
+            && self.near.is_none()
             && self.limit.is_none()
     }
 }
@@ -222,6 +258,15 @@ pub enum Query {
         #[serde(default, skip_serializing_if = "NodeFilter::is_empty")]
         filter: NodeFilter,
     },
+    /// One node in detail; `full` adds placement, world matrix, outline segments and a panel's
+    /// banding, profiles, machining and materials (U191).
+    Node {
+        /// The node the report is about.
+        node: Id,
+        /// Whether the node's full detail is included.
+        #[serde(default)]
+        full: bool,
+    },
     /// The box every product reserves, or the one `node` names.
     ///
     /// The box is authored data: its size is the product's own envelope (ADR 0097, ADR 0101) and
@@ -272,14 +317,15 @@ pub enum Query {
 
 impl Query {
     /// Every question's name, in the order a refusal and a help text list them.
-    pub const NAMES: [&'static str; 9] =
-        ["tree", "nodes", "box", "bounds", "parts", "diagnostics", "niche", "materials", "render_materials"];
+    pub const NAMES: [&'static str; 10] =
+        ["tree", "nodes", "node", "box", "bounds", "parts", "diagnostics", "niche", "materials", "render_materials"];
 
     /// The question's own name, as the JSON tag and the command line spell it.
     pub fn name(&self) -> &'static str {
         match self {
             Self::Tree { .. } => "tree",
             Self::Nodes { .. } => "nodes",
+            Self::Node { .. } => "node",
             Self::Box { .. } => "box",
             Self::Bounds { .. } => "bounds",
             Self::Parts => "parts",
@@ -331,6 +377,9 @@ pub enum QueryError {
     /// The `group` filter names a node that holds no group of nodes.
     #[error("node {0} is not a container, so no node stands in its group")]
     NotAGroup(Id),
+    /// A `nodes` filter names a shape it cannot read.
+    #[error("{0}")]
+    Filter(String),
 }
 
 /// Answers one question, reading the session and writing nothing.
@@ -339,6 +388,7 @@ pub(crate) fn answer(session: &Session, query: Query) -> Result<Value, QueryErro
     match query {
         Query::Tree { node } => tree(project, node),
         Query::Nodes { filter } => nodes(session, &filter),
+        Query::Node { node, full } => node_report(project, session, node, full),
         Query::Box { node } => box_report(project, node),
         Query::Bounds { node } => bounds_report(project, node),
         Query::Parts => parts(project, session),
@@ -589,6 +639,24 @@ fn nodes(session: &Session, filter: &NodeFilter) -> Result<Value, QueryError> {
         }
         None => None,
     };
+    if let Some(id) = filter.under
+        && !project.contains_node(id)
+    {
+        return Err(QueryError::NoNode(id));
+    }
+    if let Some(bounds) = &filter.in_bounds {
+        if !bounds.min.iter().chain(&bounds.max).all(|value| value.is_finite()) {
+            return Err(QueryError::Filter("`in_bounds` needs six finite coordinates".to_owned()));
+        }
+        if (0..3).any(|axis| bounds.min[axis] > bounds.max[axis]) {
+            return Err(QueryError::Filter("`in_bounds` needs each minimum corner at or below its maximum".to_owned()));
+        }
+    }
+    if let Some(near) = &filter.near
+        && (!near.at.iter().all(|value| value.is_finite()) || !near.radius.is_finite() || near.radius < 0.0)
+    {
+        return Err(QueryError::Filter("`near` needs a finite point and a radius of zero or more".to_owned()));
+    }
     let mut total = 0_u64;
     let mut counts = [0_u64; 5];
     let mut rows = Vec::new();
@@ -635,6 +703,35 @@ fn node_matches(project: &Project, entry: &NodeEntry, filter: &NodeFilter, group
         && !project.is_in_subtree(entry.id, root)
     {
         return false;
+    }
+    if let Some(under) = filter.under
+        && !project.is_in_subtree(entry.id, under)
+    {
+        return false;
+    }
+    if let Some(bounds) = &filter.in_bounds {
+        let Some((min, max)) = project.bounds_world(entry.id) else {
+            return false;
+        };
+        let meets = min.x <= bounds.max[0]
+            && max.x >= bounds.min[0]
+            && min.y <= bounds.max[1]
+            && max.y >= bounds.min[1]
+            && min.z <= bounds.max[2]
+            && max.z >= bounds.min[2];
+        if !meets {
+            return false;
+        }
+    }
+    if let Some(near) = &filter.near {
+        let Some((min, max)) = project.bounds_world(entry.id) else {
+            return false;
+        };
+        let at = DVec3::new(near.at[0], near.at[1], near.at[2]);
+        let nearest = DVec3::new(at.x.clamp(min.x, max.x), at.y.clamp(min.y, max.y), at.z.clamp(min.z, max.z));
+        if (at - nearest).length_squared() > near.radius * near.radius {
+            return false;
+        }
     }
     match filter.missing_material {
         Some(true) if !project.takes_render_material(entry.id) || project.node_render_material(entry.id).is_some() => {
@@ -696,6 +793,188 @@ fn node_row(project: &Project, entry: &NodeEntry) -> Value {
         insert(&mut row, "leftover", Value::from(leftover.word()));
     }
     row
+}
+
+/// One node in detail: its row, placement and world matrix, with the full panel detail when asked
+/// (U191).
+fn node_report(project: &Project, session: &Session, id: Id, full: bool) -> Result<Value, QueryError> {
+    let root = project.root().id();
+    let mut row = if id == root {
+        json!({"id": root.get(), "name": project.root().name(), "kind": "container"})
+    } else {
+        let entry = project.node_entry(id).ok_or(QueryError::NoNode(id))?;
+        node_row(project, &entry)
+    };
+    let placement = if id == root {
+        project.root().placement()
+    } else {
+        project.node(id).map(Node::placement).ok_or(QueryError::NoNode(id))?
+    };
+    insert(&mut row, "placement", placement_json(placement));
+    let world = project.world_placement(id).ok_or(QueryError::NoNode(id))?;
+    insert(&mut row, "world_placement", placement_json(world));
+    if let Some(matrix) = project.world_matrix(id) {
+        insert(&mut row, "world_matrix", json!(matrix));
+    }
+    if full {
+        full_node_details(project, session, id, &mut row);
+    }
+    Ok(row)
+}
+
+/// The translation and quaternion of one placement, as a script reads them.
+fn placement_json(placement: model::Placement) -> Value {
+    let translation = placement.translation();
+    let rotation = placement.rotation();
+    json!({
+        "translation_mm": [translation.x, translation.y, translation.z],
+        "rotation": [rotation.x, rotation.y, rotation.z, rotation.w],
+    })
+}
+
+/// The `--full` detail of one node: properties, materials, and for a panel its ring, banding,
+/// bevels, end profiles and machining (U191).
+fn full_node_details(project: &Project, session: &Session, id: Id, row: &mut Value) {
+    if let Some(properties) = project.properties(id) {
+        insert(row, "properties", json_of(properties));
+    }
+    let mut materials = Map::new();
+    if let Some(material) = project.node_material(id) {
+        materials.insert("catalogue".to_owned(), Value::from(material.to_string()));
+        if let Some(name) = session.catalogue().item(material).map(|item| item.name().to_owned()) {
+            materials.insert("catalogue_name".to_owned(), Value::from(name));
+        }
+    }
+    if let Some(panel) = project.panel(id) {
+        if let Some(name) = panel.material_name() {
+            materials.insert("material_name".to_owned(), Value::from(name));
+        }
+        if let Some(render) = panel.render_material() {
+            materials.insert("render_material".to_owned(), Value::from(render.get()));
+        }
+        if let Some(finish) = panel.render_finish() {
+            materials.insert("render_finish".to_owned(), Value::from(finish.get()));
+        }
+        insert(row, "materials", Value::Object(materials));
+        insert(row, "panel", panel_summary(panel));
+        insert(row, "outline", outline_json(project, id, panel));
+        insert(row, "banding", banding_json(panel));
+        insert(row, "bevels", json_of(&panel.bevels()));
+        insert(row, "profiles", json_of(&panel.edge_profiles()));
+        insert(row, "machining", json_of(&panel.machining()));
+    } else {
+        if let Some(render) = project.node_render_material(id) {
+            materials.insert("render_material".to_owned(), Value::from(render.get()));
+        }
+        if let Some(object) = project.object(id)
+            && let Some(finish) = object.render_finish()
+        {
+            materials.insert("render_finish".to_owned(), Value::from(finish.get()));
+        }
+        insert(row, "materials", Value::Object(materials));
+    }
+}
+
+/// The authored numbers of one panel in the full node report.
+fn panel_summary(panel: &Panel) -> Value {
+    let size = panel.nominal_size();
+    json!({
+        "type": panel.kind().word(),
+        "nominal_size_mm": [size.length().millimetres_f64(), size.width().millimetres_f64()],
+        "thickness_mm": panel.last_known_thickness().millimetres_f64(),
+        "is_contour": panel.is_contour(),
+        "trims": json_of(&panel.trims()),
+        "decor": panel.decor().map_or(Value::Null, |decor| json_of(&decor)),
+        "decor_direction": panel.decor_direction().map_or(Value::Null, |direction| json_of(&direction)),
+    })
+}
+
+/// One panel's outline segments with their local and world endpoints (U191).
+fn outline_json(project: &Project, id: Id, panel: &Panel) -> Value {
+    let Ok((ring, sources)) = panel.contour_with_sources() else {
+        return json!({"segments": []});
+    };
+    let world = project.world_placement(id);
+    let world_point = |point: DVec2| match world {
+        Some(placement) => {
+            let point = placement.transform_point(DVec3::new(point.x, point.y, 0.0));
+            json!([point.x, point.y, point.z])
+        }
+        None => Value::Null,
+    };
+    let mut segments = Vec::with_capacity(ring.segments().len());
+    for (seq, segment) in ring.segments().iter().enumerate() {
+        let start = segment.start();
+        let end = segment.end();
+        let mut item = json!({
+            "seq": seq,
+            "source": sources.get(seq).map_or(Value::Null, json_of),
+            "kind": match segment {
+                Segment::Line(_) => "line",
+                Segment::Arc(_) => "arc",
+            },
+            "length_mm": segment.length(),
+            "from_local_mm": [start.x, start.y],
+            "to_local_mm": [end.x, end.y],
+            "from_world_mm": world_point(start),
+            "to_world_mm": world_point(end),
+        });
+        if let Segment::Arc(arc) = segment {
+            let center = arc.center();
+            item["center_local_mm"] = json!([center.x, center.y]);
+            item["center_world_mm"] = world_point(center);
+            item["radius_mm"] = json!(arc.radius());
+            item["start_angle_rad"] = json!(arc.start_angle());
+            item["sweep_angle_rad"] = json!(arc.sweep_angle());
+            item["start_angle_deg"] = json!(arc.start_angle().to_degrees());
+            item["sweep_angle_deg"] = json!(arc.sweep_angle().to_degrees());
+            item["clockwise"] = json!(arc.sweep_angle() < 0.0);
+        }
+        segments.push(item);
+    }
+    json!({"segments": segments})
+}
+
+/// One panel's banding strips, edges, corners and ring segments together (U191).
+fn banding_json(panel: &Panel) -> Value {
+    let mut rows = Vec::new();
+    for band in panel.edge_banding() {
+        rows.push(json!({
+            "kind": "edge",
+            "edge": band.edge().get(),
+            "material": band.material().to_string(),
+            "included_in_size": band.included_in_size(),
+            "thickness_um": band.last_known_thickness().micrometres(),
+            "width_um": band.last_known_width().micrometres(),
+        }));
+    }
+    for band in panel.corner_banding() {
+        rows.push(json!({
+            "kind": "corner",
+            "corner": band.corner().get(),
+            "material": band.material().to_string(),
+            "included_in_size": band.included_in_size(),
+            "thickness_um": band.last_known_thickness().micrometres(),
+            "width_um": band.last_known_width().micrometres(),
+        }));
+    }
+    for band in panel.ring_banding() {
+        rows.push(json!({
+            "kind": "ring",
+            "segment": band.segment().get(),
+            "material": band.material().to_string(),
+            "included_in_size": band.included_in_size(),
+            "thickness_um": band.last_known_thickness().micrometres(),
+            "width_um": band.last_known_width().micrometres(),
+        }));
+    }
+    Value::Array(rows)
+}
+
+/// One value as JSON, with `null` for a value that cannot be written (none of the model's own
+/// records fail, but a read must not panic on the impossible).
+fn json_of<T: Serialize>(value: &T) -> Value {
+    serde_json::to_value(value).unwrap_or(Value::Null)
 }
 
 /// The vertex and face counts of an object's derived mesh, when it can be derived without a kernel.
@@ -1346,10 +1625,11 @@ mod tests {
     #[test]
     fn every_question_has_one_name_and_the_wire_form_speaks_it() {
         // The name is the id of a question on every door, so the list a refusal prints and the tag
-        // the JSON form carries come from the same nine variants.
+        // the JSON form carries come from the same ten variants.
         let questions = [
             Query::Tree { node: None },
             Query::Nodes { filter: NodeFilter::default() },
+            Query::Node { node: Id::new(2).expect("an id"), full: false },
             Query::Box { node: None },
             Query::Bounds { node: Id::new(2).expect("an id") },
             Query::Parts,
@@ -1377,7 +1657,7 @@ mod tests {
         let error = serde_json::from_value::<Query>(json!({"kind": "boxes"})).expect_err("there is no such question");
         let message = error.to_string();
         assert!(message.contains("boxes"), "the refusal quotes the name: {message}");
-        assert!(message.contains("tree"), "and lists the nine: {message}");
+        assert!(message.contains("tree"), "and lists the ten: {message}");
 
         let filter = NodeFilter {
             kind: Some(StructuralKind::Object),
@@ -1385,11 +1665,24 @@ mod tests {
             group: Some(node),
             missing_material: Some(true),
             name: Some("oak".to_owned()),
+            under: Some(node),
+            in_bounds: Some(BoundsFilter { min: [0.0, 0.0, 0.0], max: [100.0, 200.0, 300.0] }),
+            near: Some(NearFilter { at: [10.0, 20.0, 30.0], radius: 50.0 }),
             limit: Some(10),
         };
         let wire = json!({
             "kind": "nodes",
-            "filter": {"kind": "object", "geometry": "asset", "group": 5, "missing_material": true, "name": "oak", "limit": 10}
+            "filter": {
+                "kind": "object",
+                "geometry": "asset",
+                "group": 5,
+                "missing_material": true,
+                "name": "oak",
+                "under": 5,
+                "in_bounds": {"min": [0.0, 0.0, 0.0], "max": [100.0, 200.0, 300.0]},
+                "near": {"at": [10.0, 20.0, 30.0], "radius": 50.0},
+                "limit": 10
+            }
         });
         assert_eq!(
             serde_json::from_value::<Query>(wire.clone()).expect("the nodes filter parses"),
@@ -1650,6 +1943,138 @@ mod tests {
             ..NodeFilter::default()
         });
         assert_eq!(ids_of(&named_meshes), vec![7], "the name filter combines with the others");
+    }
+
+    #[test]
+    fn the_nodes_filter_selects_by_subtree_world_box_and_near_point() {
+        let (session, ids) = nodes_session();
+        let ids_of = |answer: &Value| -> Vec<u64> {
+            answer["nodes"].as_array().expect("the rows").iter().filter_map(|row| row["id"].as_u64()).collect()
+        };
+        let read = |filter: NodeFilter| session.read(Query::Nodes { filter }).expect("the nodes answer");
+
+        let under = read(NodeFilter { under: Some(ids.group), ..NodeFilter::default() });
+        assert_eq!(ids_of(&under), vec![5, 6, 10, 11, 7, 8, 9, 12], "under names the whole subtree");
+        let under_leaf = read(NodeFilter { under: Some(ids.mesh), ..NodeFilter::default() });
+        assert_eq!(ids_of(&under_leaf), vec![7], "under accepts a leaf as well as a container");
+
+        let boxed = read(NodeFilter {
+            geometry: Some(GeometryKind::Asset),
+            in_bounds: Some(BoundsFilter { min: [5.0, 15.0, 25.0], max: [20.0, 40.0, 50.0] }),
+            ..NodeFilter::default()
+        });
+        assert_eq!(ids_of(&boxed), vec![7], "the fridge's box meets the query box; the other meshes do not");
+        let far = read(NodeFilter {
+            in_bounds: Some(BoundsFilter { min: [900.0, 900.0, 900.0], max: [1000.0, 1000.0, 1000.0] }),
+            ..NodeFilter::default()
+        });
+        assert!(ids_of(&far).is_empty(), "no node meets a box far from the scene");
+
+        let near = read(NodeFilter {
+            geometry: Some(GeometryKind::Asset),
+            near: Some(NearFilter { at: [10.0, 20.0, 30.0], radius: 1.0 }),
+            ..NodeFilter::default()
+        });
+        assert_eq!(ids_of(&near), vec![7], "the fridge's box stands 1 mm from the point; the others do not");
+        let radius = read(NodeFilter {
+            geometry: Some(GeometryKind::Asset),
+            near: Some(NearFilter { at: [50.0, 50.0, 50.0], radius: 0.0 }),
+            ..NodeFilter::default()
+        });
+        assert_eq!(ids_of(&radius), vec![7], "a zero radius keeps a box holding the point");
+        let outside = read(NodeFilter {
+            geometry: Some(GeometryKind::Asset),
+            near: Some(NearFilter { at: [-100.0, 0.0, 0.0], radius: 50.0 }),
+            ..NodeFilter::default()
+        });
+        assert!(ids_of(&outside).is_empty(), "a point far from every box keeps nothing");
+
+        let missing = Id::new(9_999).expect("an id");
+        let error = session
+            .read(Query::Nodes { filter: NodeFilter { under: Some(missing), ..NodeFilter::default() } })
+            .expect_err("an unknown under node is refused");
+        assert!(error.to_string().contains("9999"), "{error}");
+        let inverted = BoundsFilter { min: [10.0, 0.0, 0.0], max: [0.0, 10.0, 10.0] };
+        let error = session
+            .read(Query::Nodes { filter: NodeFilter { in_bounds: Some(inverted), ..NodeFilter::default() } })
+            .expect_err("an inverted box is refused");
+        assert!(error.to_string().contains("minimum"), "{error}");
+        let error = session
+            .read(Query::Nodes {
+                filter: NodeFilter { near: Some(NearFilter { at: [0.0; 3], radius: -1.0 }), ..NodeFilter::default() },
+            })
+            .expect_err("a negative radius is refused");
+        assert!(error.to_string().contains("radius"), "{error}");
+    }
+
+    #[test]
+    fn one_node_in_full_carries_the_placement_matrix_outline_banding_profiles_machining_and_materials() {
+        let mut project = sample_project();
+        let panel = Id::new(2).expect("the shelf");
+        project
+            .set_panel_material(panel, ItemId::new(1, 1).expect("a board"), millimetres(18))
+            .expect("the board is named");
+        project
+            .set_node_material(panel, Some(Appearance::base_only(MaterialRef::new(9).expect("a render material"))))
+            .expect("the render material is named");
+        let top = model::EdgeRef::Rect { edge: model::RectEdge::Top.id() };
+        project
+            .set_edge_banding(
+                panel,
+                model::EdgeBanding::new(
+                    model::RectEdge::Right.id(),
+                    ItemId::new(1, 2).expect("a band"),
+                    true,
+                    millimetres(1),
+                    millimetres(18),
+                )
+                .expect("a band"),
+            )
+            .expect("the band is set");
+        let profile = model::EdgeProfile::roundover(top, millimetres(3)).expect("a profile");
+        project.set_panel_profile(panel, profile).expect("the profile is set");
+        let rect = model::PanelRect::new(millimetres(20), millimetres(20), millimetres(80), millimetres(50))
+            .expect("a rectangle");
+        let cutout = project
+            .add_cutout(panel, model::CutoutShape::Rectangle(rect), model::CutoutDepth::Through, model::FaceSide::A)
+            .expect("a cutout");
+        let session = Session::with_directory(project, sample_catalog());
+
+        let answer = session.read(Query::Node { node: panel, full: true }).expect("the node is answered");
+        assert_eq!(answer["id"], 2);
+        assert_eq!(answer["kind"], "panel");
+        assert_eq!(answer["placement"]["translation_mm"], json!([0.0, 0.0, 0.0]));
+        assert_eq!(answer["placement"]["rotation"], json!([0.0, 0.0, 0.0, 1.0]));
+        let matrix = answer["world_matrix"].as_array().expect("a 4x4 matrix");
+        assert_eq!(matrix.len(), 4);
+        assert_eq!(answer["world_matrix"][0][0], 1.0);
+        assert_eq!(answer["world_matrix"][3][3], 1.0);
+        let segments = answer["outline"]["segments"].as_array().expect("the outline segments");
+        assert_eq!(segments.len(), 4, "a plain rectangle is four segments");
+        assert!(segments.iter().all(|segment| {
+            segment["kind"] == "line"
+                && segment["from_local_mm"].is_array()
+                && segment["from_world_mm"].is_array()
+                && segment["to_world_mm"].is_array()
+        }));
+        assert_eq!(answer["banding"].as_array().map(Vec::len), Some(1));
+        assert_eq!(answer["banding"][0]["kind"], "edge");
+        assert_eq!(answer["profiles"].as_array().map(Vec::len), Some(1));
+        assert_eq!(answer["profiles"][0]["kind"]["kind"], "roundover");
+        assert_eq!(answer["machining"].as_array().map(Vec::len), Some(1));
+        assert_eq!(answer["machining"][0]["id"], cutout.get());
+        assert_eq!(answer["materials"]["catalogue"], "1-1");
+        assert_eq!(answer["materials"]["render_material"], 9);
+        assert_eq!(answer["panel"]["nominal_size_mm"], json!([700.0, 500.0]));
+
+        let plain = session.read(Query::Node { node: panel, full: false }).expect("the short node is answered");
+        assert!(plain.get("outline").is_none(), "the short node carries its row, placement and matrix only");
+        assert!(plain["world_matrix"].is_array());
+        assert!(plain.get("profiles").is_none());
+
+        let missing = Id::new(9_999).expect("an id");
+        let error = session.read(Query::Node { node: missing, full: true }).expect_err("no such node");
+        assert!(error.to_string().contains("9999"), "{error}");
     }
 
     #[test]

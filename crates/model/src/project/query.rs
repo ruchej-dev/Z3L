@@ -213,6 +213,21 @@ impl Project {
         Some(world)
     }
 
+    /// The world transform of a node as a 4×4 row-major matrix in millimetres.
+    ///
+    /// The rotation columns and the translation of [`Self::world_placement`], with the bottom row
+    /// `[0, 0, 0, 1]`, so a script can multiply a local point by one matrix without recomposing the
+    /// placement. A panel's stance is part of the world placement and therefore of the matrix.
+    pub fn world_matrix(&self, id: Id) -> Option<[[f64; 4]; 4]> {
+        let placement = self.world_placement(id)?;
+        let rotation = placement.rotation();
+        let x = rotation * DVec3::X;
+        let y = rotation * DVec3::Y;
+        let z = rotation * DVec3::Z;
+        let t = placement.translation();
+        Some([[x.x, y.x, z.x, t.x], [x.y, y.y, z.y, t.y], [x.z, y.z, z.z, t.z], [0.0, 0.0, 0.0, 1.0]])
+    }
+
     /// The same world placement expressed in `parent`'s frame.
     ///
     /// `inverse(parent_world) ∘ world`. The root's world placement is normally the identity, so a
@@ -739,6 +754,17 @@ impl Project {
     /// `None` for an unknown id and for the root, which is no [`Node`] variant.
     pub fn structural_kind(&self, id: Id) -> Option<StructuralKind> {
         Some(structural_kind_of(self.node(id)?))
+    }
+
+    /// The entry of one node below the root, as the tree walk sees it.
+    ///
+    /// `None` for the root, an unknown id and a leaf beyond the assembly depth; a caller that asks
+    /// about one node does not have to carry the whole list.
+    pub fn node_entry(&self, id: Id) -> Option<NodeEntry> {
+        if id == self.root.id() {
+            return None;
+        }
+        self.node_entries().into_iter().find(|entry| entry.id == id)
     }
 
     /// Every node below the root in tree order, with the container that owns it and the top-level

@@ -35,7 +35,7 @@ pub use query::Ask;
 use std::io::Write as _;
 use std::path::PathBuf;
 
-use engine::{CommandError, MaterialLibrary, NodeFilter};
+use engine::{BoundsFilter, CommandError, MaterialLibrary, NearFilter, NodeFilter};
 use export::{DocumentMeta, ExportError, ExportOptions, OrderPackage, now_timestamp};
 use model::{CameraSize, GeometryKind, Id, StructuralKind};
 use project::{SceneFile, SceneFileError};
@@ -73,10 +73,14 @@ usage: z3l                 open the editor
        z3l mcp bridge    carry this process's standard streams into the open window's channel
        z3l inspect <scene.z3l> [--product <node>] [--geometry]
        z3l query --resources
-       z3l query <scene.z3l> tree|nodes|box|bounds|parts|diagnostics|niche|materials|render_materials
+       z3l query <scene.z3l> tree|nodes|node|box|bounds|parts|diagnostics|niche|materials|render_materials
                     [--id <node>] [--at <x,y,z>] [--kind <kind>] [--geometry <kind>]
-                    [--group <node>] [--missing-material] [--name <text>] [--limit <n>]
+                    [--group <node>] [--under <node>] [--in-bounds x0,y0,z0,x1,y1,z1]
+                    [--near x,y,z,r] [--missing-material] [--name <text>] [--limit <n>]
+                    [--full] [--jsonl] [--fields a,b,...] [--compact]
        z3l query <scene.z3l> z3l://scene/tree|box|parts|diagnostics
+       z3l scene info <scene.z3l> [--compact]
+       z3l scene diff <a.z3l> <b.z3l> [--compact]
        z3l materials [--library standard|workspace|external] [--name <text>] [--id <n>] [--short]
        z3l materials --upgrade
 
@@ -155,6 +159,9 @@ query reads the scene and prints one JSON answer; it never writes:
                and world bounds, material and render material, and the import leftover it is;
                `total` counts every match and `leftovers` counts the garbage classes, while the
                rows stop at `--limit` (100 by default, at most 1000)
+  node         one node in detail; `--id <node>` names it and `--full` adds its placement, world
+               matrix, properties, materials and, for a panel, its outline segments with local and
+               world coordinates, banding, bevels, end profiles and machining (U191)
   box          the box a product reserves, in its own frame and in world millimetres
   bounds       the box a node occupies, in its own frame and in the world: `--id <node>` of a
                panel, a body, a product or a container with a part in it
@@ -169,13 +176,27 @@ query reads the scene and prints one JSON answer; it never writes:
   --kind <kind>       `nodes` only: panel, container, object, camera, light, instance or drilling
   --geometry <kind>   `nodes` only: path, asset, feature or primitive
   --group <node>      `nodes` only: the container whose subtree the rows cover
+  --under <node>      `nodes` only: keep the named node and everything below it in the tree
+  --in-bounds x0,y0,z0,x1,y1,z1
+                      `nodes` only: keep rows whose world bounds overlap this world box, in mm
+  --near x,y,z,r      `nodes` only: keep rows whose world bounds lie within r mm of the point
   --missing-material  `nodes` only: keep the panels and objects with no render material
   --name <text>       `nodes` only: keep rows whose node name contains the text, without case
   --limit <n>         `nodes` only: how many rows to print, 1 to 1000
+  --full              `node` only: include the node's full detail
+  --jsonl             `nodes` and `node` only: one compact JSON object per line, no envelope
+  --fields a,b,...    `nodes` and `node` only: keep only these top-level fields on each row
+  --compact           print the JSON answer on one line instead of pretty-printed
   --resources  list the questions a client may read by URI instead of calling, and the media
                type of their answers; the reserved boxes, the tree, the cut list and the issues
                are stable, so a resource is read at z3l://scene/<name> and cached by the
                revision the answer carries
+
+scene reads one or two saved scenes without opening a window and prints one JSON summary:
+  info <scene.z3l>      node counts by kind, geometry references, world bounds and material counts
+  diff <a.z3l> <b.z3l>  nodes added, removed or changed between the two files, with the fields
+                        that differ; node ids are the document's own ids
+  --compact             print the summary on one line instead of pretty-printed
 
 inspect runs the rules over a saved scene and prints one JSON list of what they prove:
   --product <node>   the product the rules start from; a scene with one product is read without it
@@ -245,6 +266,10 @@ pub enum Command {
     McpBridge,
     /// Read the scene and print one JSON report.
     Query(QueryArgs),
+    /// Print a summary of one saved scene (U191).
+    SceneInfo(SceneInfoArgs),
+    /// Compare two saved scenes and print what changed (U191).
+    SceneDiff(SceneDiffArgs),
     /// List the workshop's render material library and exit (U178).
     Materials(MaterialsArgs),
     /// Run the inspector's rules over a saved scene and print what they prove.
@@ -301,6 +326,34 @@ pub struct QueryArgs {
     pub at: Option<[f64; 3]>,
     /// The filter of the `nodes` report; empty for every other report.
     pub filter: NodeFilter,
+    /// Whether `node` includes its full detail (U191).
+    pub full: bool,
+    /// Whether rows are printed one compact JSON object per line (U191).
+    pub jsonl: bool,
+    /// The top-level row fields to keep, when the line names them (U191).
+    pub fields: Option<Vec<String>>,
+    /// Whether the JSON answer is printed on one line (U191).
+    pub compact: bool,
+}
+
+/// One `scene info` request, already checked (U191).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SceneInfoArgs {
+    /// The saved scene to summarise.
+    pub scene: PathBuf,
+    /// Whether the JSON is printed on one line.
+    pub compact: bool,
+}
+
+/// One `scene diff` request, already checked (U191).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SceneDiffArgs {
+    /// The scene before.
+    pub first: PathBuf,
+    /// The scene after.
+    pub second: PathBuf,
+    /// Whether the JSON is printed on one line.
+    pub compact: bool,
 }
 
 /// One `materials` request, already read from the line (U178).
@@ -491,6 +544,7 @@ pub fn parse(args: &[String]) -> Result<Command, CliError> {
         Some("run") => run_args(&args[1..]),
         Some("mcp") => mcp_args(&args[1..]),
         Some("query") => query_args(&args[1..]),
+        Some("scene") => scene_query_args(&args[1..]),
         Some("materials") => materials_args(&args[1..]),
         Some("validate" | "eval") => validate_args(&args[1..]),
         Some("inspect") => inspect_args(&args[1..]),
@@ -892,6 +946,10 @@ fn query_args(args: &[String]) -> Result<Command, CliError> {
     let mut id: Option<Id> = None;
     let mut at: Option<[f64; 3]> = None;
     let mut filter = NodeFilter::default();
+    let mut full = false;
+    let mut jsonl = false;
+    let mut fields: Option<Vec<String>> = None;
+    let mut compact = false;
     let mut words = args.iter();
     while let Some(word) = words.next() {
         match word.as_str() {
@@ -902,9 +960,16 @@ fn query_args(args: &[String]) -> Result<Command, CliError> {
             "--kind" => filter.kind = Some(structural_kind(value(&mut words, "--kind")?)?),
             "--geometry" => filter.geometry = Some(geometry_kind(value(&mut words, "--geometry")?)?),
             "--group" => filter.group = Some(node_id(value(&mut words, "--group")?)?),
+            "--under" => filter.under = Some(node_id(value(&mut words, "--under")?)?),
+            "--in-bounds" => filter.in_bounds = Some(bounds_filter(value(&mut words, "--in-bounds")?)?),
+            "--near" => filter.near = Some(near_filter(value(&mut words, "--near")?)?),
             "--missing-material" => filter.missing_material = Some(true),
             "--name" => filter.name = Some(value(&mut words, "--name")?.to_owned()),
             "--limit" => filter.limit = Some(row_limit(value(&mut words, "--limit")?)?),
+            "--full" => full = true,
+            "--jsonl" => jsonl = true,
+            "--fields" => fields = Some(field_list(value(&mut words, "--fields")?)?),
+            "--compact" => compact = true,
             other if other.starts_with('-') => {
                 return Err(CliError::Usage(format!("`{other}` is not a query option; run `z3l --help`")));
             }
@@ -932,9 +997,48 @@ fn query_args(args: &[String]) -> Result<Command, CliError> {
     } else {
         report.ok_or_else(|| CliError::Usage(format!("query needs a report: {}", Ask::names())))?
     };
-    let args = QueryArgs { scene, ask, id, at, filter };
+    let args = QueryArgs { scene, ask, id, at, filter, full, jsonl, fields, compact };
     query::check(&args)?;
     Ok(Command::Query(args))
+}
+
+/// Reads the words after `scene`: `info <scene.z3l>` or `diff <a.z3l> <b.z3l>`, with `--compact`.
+fn scene_query_args(args: &[String]) -> Result<Command, CliError> {
+    let mut words = args.iter();
+    let Some(first) = words.next() else {
+        return Err(CliError::Usage("`scene` needs `info <scene.z3l>` or `diff <a.z3l> <b.z3l>`".to_owned()));
+    };
+    if matches!(first.as_str(), "-h" | "--help") {
+        return Ok(Command::Help(USAGE));
+    }
+    let mut compact = false;
+    let mut paths: Vec<PathBuf> = Vec::new();
+    for word in words {
+        match word.as_str() {
+            "-h" | "--help" => return Ok(Command::Help(USAGE)),
+            "--compact" => compact = true,
+            other if other.starts_with('-') => {
+                return Err(CliError::Usage(format!("`{other}` is not a scene option; run `z3l --help`")));
+            }
+            other => paths.push(PathBuf::from(other)),
+        }
+    }
+    match first.as_str() {
+        "info" => match paths.as_slice() {
+            [scene] => Ok(Command::SceneInfo(SceneInfoArgs { scene: scene.clone(), compact })),
+            [] => Err(CliError::Usage("`scene info` needs a scene: `z3l scene info <scene.z3l>`".to_owned())),
+            _ => Err(CliError::Usage("`scene info` reads one scene".to_owned())),
+        },
+        "diff" => match paths.as_slice() {
+            [first, second] => {
+                Ok(Command::SceneDiff(SceneDiffArgs { first: first.clone(), second: second.clone(), compact }))
+            }
+            _ => Err(CliError::Usage("`scene diff` needs two scenes: `z3l scene diff <a.z3l> <b.z3l>`".to_owned())),
+        },
+        other => Err(CliError::Usage(format!(
+            "`{other}` is not a scene report; name `scene info <scene.z3l>` or `scene diff <a.z3l> <b.z3l>`"
+        ))),
+    }
 }
 
 /// Reads one structural kind word: a node kind of the `nodes` report filter.
@@ -984,6 +1088,72 @@ fn point(text: &str) -> Result<[f64; 3], CliError> {
         return Err(CliError::Usage(format!("`{text}` needs three coordinates, not {count}")));
     }
     Ok(axes)
+}
+
+/// Reads six world millimetres separated by commas: `x0,y0,z0,x1,y1,z1`.
+fn bounds_filter(text: &str) -> Result<BoundsFilter, CliError> {
+    let values = coordinates(text, 6, "--in-bounds x0,y0,z0,x1,y1,z1")?;
+    let Some(min) = values.get(0..3).and_then(|values| <[f64; 3]>::try_from(values).ok()) else {
+        return Err(CliError::Usage(format!("`{text}` needs six coordinates")));
+    };
+    let Some(max) = values.get(3..6).and_then(|values| <[f64; 3]>::try_from(values).ok()) else {
+        return Err(CliError::Usage(format!("`{text}` needs six coordinates")));
+    };
+    if (0..3).any(|axis| min[axis] > max[axis]) {
+        return Err(CliError::Usage(format!(
+            "`{text}` is not a box: each minimum corner must be at or below its maximum"
+        )));
+    }
+    Ok(BoundsFilter { min, max })
+}
+
+/// Reads a point and a radius in world millimetres: `x,y,z,r`.
+fn near_filter(text: &str) -> Result<NearFilter, CliError> {
+    let values = coordinates(text, 4, "--near x,y,z,r")?;
+    let Some(at) = values.get(0..3).and_then(|values| <[f64; 3]>::try_from(values).ok()) else {
+        return Err(CliError::Usage(format!("`{text}` needs three coordinates and a radius")));
+    };
+    let Some(radius) = values.get(3).copied() else {
+        return Err(CliError::Usage(format!("`{text}` needs three coordinates and a radius")));
+    };
+    if radius < 0.0 {
+        return Err(CliError::Usage(format!("`{text}` has a negative radius; a radius is zero or more")));
+    }
+    Ok(NearFilter { at, radius })
+}
+
+/// Reads a comma-separated list of finite coordinates.
+fn coordinates(text: &str, count: usize, form: &str) -> Result<Vec<f64>, CliError> {
+    let mut values = Vec::new();
+    for word in text.split(',') {
+        let value =
+            word.trim().parse::<f64>().ok().filter(|value| value.is_finite()).ok_or_else(|| {
+                CliError::Usage(format!("`{word}` is not a coordinate; write `{form}` in millimetres"))
+            })?;
+        values.push(value);
+    }
+    if values.len() != count {
+        return Err(CliError::Usage(format!("`{text}` needs {count} coordinates, not {}", values.len())));
+    }
+    Ok(values)
+}
+
+/// Reads a comma-separated list of row field names for `--fields`.
+fn field_list(text: &str) -> Result<Vec<String>, CliError> {
+    let mut fields: Vec<String> = Vec::new();
+    for word in text.split(',') {
+        let field = word.trim();
+        if field.is_empty() {
+            return Err(CliError::Usage(format!("`{text}` has an empty field name")));
+        }
+        if !fields.iter().any(|known| known == field) {
+            fields.push(field.to_owned());
+        }
+    }
+    if fields.is_empty() {
+        return Err(CliError::Usage("`--fields` names at least one field".to_owned()));
+    }
+    Ok(fields)
 }
 
 /// Reads the scene and writes the package, returning one line per written table.
@@ -1069,6 +1239,14 @@ pub fn run(command: &Command) -> Option<i32> {
             Err(error) => fail(&error, EXIT_FAILED),
         }),
         Command::Query(args) => Some(match query::report(args) {
+            Ok(report) => print_stdout(&(report + "\n")),
+            Err(error) => fail(&error, EXIT_FAILED),
+        }),
+        Command::SceneInfo(args) => Some(match query::scene_info(args) {
+            Ok(report) => print_stdout(&(report + "\n")),
+            Err(error) => fail(&error, EXIT_FAILED),
+        }),
+        Command::SceneDiff(args) => Some(match query::scene_diff(args) {
             Ok(report) => print_stdout(&(report + "\n")),
             Err(error) => fail(&error, EXIT_FAILED),
         }),
@@ -1349,6 +1527,13 @@ mod tests {
             "--group",
             "--missing-material",
             "--limit",
+            "--under",
+            "--in-bounds",
+            "--near",
+            "--full",
+            "--jsonl",
+            "--fields",
+            "--compact",
             "--library",
             "--name",
             "--short",
@@ -1356,7 +1541,9 @@ mod tests {
             "materials [--library",
             "--only",
             "--hide",
-            "tree|nodes|box|bounds|parts|diagnostics|niche|materials|render_materials",
+            "tree|nodes|node|box|bounds|parts|diagnostics|niche|materials|render_materials",
+            "scene info",
+            "scene diff",
             "--version",
         ] {
             assert!(USAGE.contains(flag), "the help names `{flag}`: {USAGE}");
@@ -1436,6 +1623,10 @@ mod tests {
                 id: None,
                 at: Some([1.5, -2.0, 3.0]),
                 filter: NodeFilter::default(),
+                full: false,
+                jsonl: false,
+                fields: None,
+                compact: false,
             })
         );
         assert_eq!(
@@ -1446,6 +1637,10 @@ mod tests {
                 id: None,
                 at: None,
                 filter: NodeFilter::default(),
+                full: false,
+                jsonl: false,
+                fields: None,
+                compact: false,
             })
         );
 
@@ -1475,6 +1670,80 @@ mod tests {
             (vec!["materials", "--bogus"], "not a materials option"),
         ] {
             let error = parse(&words(&line)).expect_err("the flag is refused");
+            assert!(error.to_string().contains(expected), "`{expected}` is missing from: {error}");
+        }
+    }
+
+    #[test]
+    fn query_reads_the_new_row_and_filter_flags() {
+        let command = parse(&words(&[
+            "query",
+            "scene.z3l",
+            "nodes",
+            "--under",
+            "5",
+            "--in-bounds",
+            "0,0,0,10,20,30",
+            "--near",
+            "1,2,3,4",
+            "--jsonl",
+            "--fields",
+            "id,name",
+            "--compact",
+        ]))
+        .expect("the new query flags parse");
+        let Command::Query(args) = command else { panic!("the line names a query") };
+        assert_eq!(args.filter.under, model::Id::new(5));
+        assert_eq!(args.filter.in_bounds.expect("a box").max, [10.0, 20.0, 30.0]);
+        assert_eq!(args.filter.near.expect("a point").radius, 4.0);
+        assert!(args.jsonl && args.compact);
+        assert_eq!(args.fields.as_deref(), Some(&["id".to_owned(), "name".to_owned()][..]));
+        let node = parse(&words(&["query", "scene.z3l", "node", "--id", "5", "--full", "--fields", "id,name"]))
+            .expect("the node line parses");
+        let Command::Query(args) = node else { panic!("the line names a query") };
+        assert!(args.full);
+        assert_eq!(args.fields.as_deref(), Some(&["id".to_owned(), "name".to_owned()][..]));
+        for (line, expected) in [
+            (vec!["query", "scene.z3l", "nodes", "--under", "many"], "not a node id"),
+            (vec!["query", "scene.z3l", "nodes", "--in-bounds", "1,2,3,4,5"], "needs 6 coordinates"),
+            (vec!["query", "scene.z3l", "nodes", "--in-bounds", "0,0,0,1,1,1,1"], "needs 6 coordinates"),
+            (vec!["query", "scene.z3l", "nodes", "--near", "1,2,3"], "needs 4 coordinates"),
+            (vec!["query", "scene.z3l", "nodes", "--near", "1,2,3,-1"], "negative radius"),
+            (vec!["query", "scene.z3l", "nodes", "--fields", "id,"], "empty field name"),
+            (vec!["query", "scene.z3l", "nodes", "--fields", "id", "--id", "2"], "takes a filter"),
+        ] {
+            let error = parse(&words(&line)).expect_err("the flag is refused");
+            assert!(error.to_string().contains(expected), "`{expected}` is missing from: {error}");
+        }
+    }
+
+    #[test]
+    fn scene_info_and_diff_read_their_scenes_and_refuse_bad_lines() {
+        assert_eq!(
+            parse(&words(&["scene", "info", "a.z3l"])).expect("scene info parses"),
+            Command::SceneInfo(SceneInfoArgs { scene: PathBuf::from("a.z3l"), compact: false })
+        );
+        assert_eq!(
+            parse(&words(&["scene", "info", "a.z3l", "--compact"])).expect("scene info --compact parses"),
+            Command::SceneInfo(SceneInfoArgs { scene: PathBuf::from("a.z3l"), compact: true })
+        );
+        assert_eq!(
+            parse(&words(&["scene", "diff", "a.z3l", "b.z3l"])).expect("scene diff parses"),
+            Command::SceneDiff(SceneDiffArgs {
+                first: PathBuf::from("a.z3l"),
+                second: PathBuf::from("b.z3l"),
+                compact: false,
+            })
+        );
+        for (line, expected) in [
+            (vec!["scene"], "info <scene.z3l>"),
+            (vec!["scene", "info"], "needs a scene"),
+            (vec!["scene", "info", "a.z3l", "b.z3l"], "reads one scene"),
+            (vec!["scene", "diff", "a.z3l"], "needs two scenes"),
+            (vec!["scene", "report", "a.z3l"], "not a scene report"),
+            (vec!["scene", "info", "a.z3l", "--x"], "not a scene option"),
+        ] {
+            let error = parse(&words(&line)).expect_err("the line is refused");
             assert!(error.to_string().contains(expected), "`{expected}` is missing from: {error}");
         }
     }

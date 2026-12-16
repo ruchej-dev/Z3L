@@ -22,6 +22,8 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Added
 
+- `z3l query` is script-friendly: `node --id <n> --full` prints one node's placement, world matrix, outline segments with local and world coordinates, banding, bevels, profiles, machining and materials; `nodes` gains `--jsonl`, `--fields`, `--in-bounds x0,y0,z0,x1,y1,z1`, `--near x,y,z,r` and `--under <node>` alongside `--compact`; and `z3l scene info <scene>` and `z3l scene diff <a> <b>` print scene summaries and node-by-node changes, while the existing JSON answers keep their shape (U191).
+
 - A material's decor states which axis of its picture the board's fibre runs along — the picture's width (the default for a file written before the field) or height (a portrait scan) — and a panel's texture direction now places that fibre: a portrait material with no panel direction runs its grain along the panel's length, `AlongLength` and `AlongWidth` put the fibre on the board's X and Y, the material window draws the fibre-axis choices, the Basis import carries a panel's `TexDir`/`TexAngle`, and the order package's `grain` column follows the panel's direction (U185, ADR 0314).
 
 - A workshop material library written before schema 5 no longer opens as the current schema: it upgrades explicitly through `z3l materials --upgrade` or the material window's *Upgrade library* button, keeping the old file beside it as `library.json.v4.bak` (library schema 5, U185, ADR 0314).
