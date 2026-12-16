@@ -123,29 +123,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    whose runner record is missing is refused with both names; a new prototype is authored from
    the window and used without a code change; `cargo xtask ci` is green.
   `files: docs/domain/prototypes.md,docs/domain/classes.md,crates/model/src/class.rs,crates/catalog/src`
-- `[ ]` **N38** A panel end profile carries a radius across its thickness for postformed worktops, and the end face maps decor along its edge
-  Why: The imported kitchen's worktops are 16 mm slabs with square cut ends. panel.bevel.set
-   only cuts a planar wedge at an angle across the thickness; there is no radius, roundover or
-   postform section, although K3 worktops are postformed with radiused ends. Existing
-   EdgeBanding is a thin strip whose material the renderer ignores and which cannot coexist
-   with a bevel, and the worktop end faces read planar (x,y) decor so the texture is stretched
-   across the thickness.
-  Shape: Add a panel end profile keyed by an outline EdgeRef: at first Roundover { radius } (a
-   circular arc across the thickness), with the profile vocabulary open to a bullnose/postform
-   section. Commands panel.edge_profile.set and panel.edge_profile.clear validate the radius
-   against the thickness (at most half the thickness for a full roundover, positive), the
-   kernel sweeps the profile across the end instead of a rectangular core face, and mesh
-   bounds, caching, export and CNC see the same derivation. The panel card's Shape section gets
-   an end-profile row with a section preview and radius field; curved and flat end faces map
-   the decor along the edge's length rather than stretching planar UVs across thickness. The
-   rules for profile/banding/bevel conflicts and a flat-end fallback are decided with the
-   geometry task.
-  Done: Tests: a 16 mm board with radius 3 mm roundover has a curved end profile in the mesh
-   with nominal overall bounds; radius zero clears and radius past half thickness or over a
-   banded edge is refused by name; an edge strip decor on the end face runs along the edge
-   length and does not stretch across thickness; a profile round-trips in a saved scene and in
-   the order package; undo restores the flat end in one entry; cargo xtask ci is green.
-  `files: crates/model/src/panel_features.rs,crates/param/src/lib.rs,crates/mesh/src/lib.rs,crates/engine/src/node_cmds.rs,crates/ui/src/panel_card.rs`
 - `[ ]` **U184** Every view keeps its own camera, and the scene's active camera is only the render camera
   Why: scene_build::scene_camera(project, view) returns the document's active authored camera
    whenever project.active_camera() is set, and every tab and every leaf in app/src/document.rs
@@ -191,6 +168,30 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/materials/src/material.rs,crates/materials/src/wire.rs,crates/scene/src/decor.rs,crates/materials/assets/standard/library.json,crates/ui/src/material_window.rs,app/src/scene_build.rs`
 
 ## Done
+
+- `[x]` **N38** A panel end profile carries a radius across its thickness for postformed worktops, and the end face maps decor along its edge
+  Why: The imported kitchen's worktops are 16 mm slabs with square cut ends. panel.bevel.set
+   only cuts a planar wedge at an angle across the thickness; there is no radius, roundover or
+   postform section, although K3 worktops are postformed with radiused ends. Existing
+   EdgeBanding is a thin strip whose material the renderer ignores and which cannot coexist
+   with a bevel, and the worktop end faces read planar (x,y) decor so the texture is stretched
+   across the thickness.
+  Shape: Add a panel end profile keyed by an outline EdgeRef: at first Roundover { radius } (a
+   circular arc across the thickness), with the profile vocabulary open to a bullnose/postform
+   section. Commands panel.edge_profile.set and panel.edge_profile.clear validate the radius
+   against the thickness (at most half the thickness for a full roundover, positive), the
+   kernel sweeps the profile across the end instead of a rectangular core face, and mesh
+   bounds, caching, export and CNC see the same derivation. The panel card's Shape section gets
+   an end-profile row with a section preview and radius field; curved and flat end faces map
+   the decor along the edge's length rather than stretching planar UVs across thickness. The
+   rules for profile/banding/bevel conflicts and a flat-end fallback are decided with the
+   geometry task.
+  Done: Tests: a 16 mm board with radius 3 mm roundover has a curved end profile in the mesh
+   with nominal overall bounds; radius zero clears and radius past half thickness or over a
+   banded edge is refused by name; an edge strip decor on the end face runs along the edge
+   length and does not stretch across thickness; a profile round-trips in a saved scene and in
+   the order package; undo restores the flat end in one entry; cargo xtask ci is green.
+  `files: crates/model/src/panel_features.rs,crates/param/src/lib.rs,crates/mesh/src/lib.rs,crates/engine/src/node_cmds.rs,crates/ui/src/panel_card.rs` — `383742c`
 
 - `[x]` **U183** A panel's material carries a texture direction like K3: along length, along width or at an angle
   Why: K3 lets a panel's material set the texture direction for non-isotropic decor: along
