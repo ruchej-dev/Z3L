@@ -49,23 +49,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 ## Now
 
 ## Bugs
-- `[ ]` **X157** A viewport click picks the visible countertop under the pointer, not a hidden hole, fastener or covered part
-  Why: Owner, 2026-12-16: clicking the countertop picked a hole, then another hidden detail,
-   and only the third click in another place selected the countertop; another click picked a
-   fastener or hole. The visible surface under the ray and the picked document id disagree, and
-   hidden/internal geometry wins over the rendered countertop.
-  Shape: Reproduce with the kitchen saved camera and a probe grid over panels 687/689: compare
-   the rendered hit (panel and surface) with `Document` picking at each point. Make picking
-   test only visible drawables and the same cut/clipped geometry the frame renders, respecting
-   hidden flags and cutaway, so a hole or fastener inside or behind a surface cannot win and
-   the nearest visible face resolves to its owning panel/object; keep outer-enclosure clicks
-   and double-click entering a level. Add regression points for a panel over a
-   hole/fastener/hidden part and the kitchen countertop.
-  Done: Tests: a ray through a countertop over a hole or hardware returns the countertop; a
-   hidden node inside or behind it is never picked; a ray through an actual cutout returns the
-   cutout rule (no hit or the exposed panel behind it as decided); the kitchen camera probe
-   selects 687 or 689 on the first click; cargo xtask ci is green.
-  `files: app/src/mesh_pick.rs,crates/scene/src/lib.rs,crates/ui/src/editor/selection.rs,app/src/document.rs,crates/render/src/geometry.rs`
 - `[ ]` **X158** Moving or editing any node in the large kitchen stays interactive and does not rebuild or upload the whole scene
   Why: Owner, 2026-12-16: moving any object, shifting a panel or changing any parameter freezes
    the whole program; every revision lands in `Document::refresh`, which re-evaluates the frame
@@ -474,6 +457,24 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: .pi/skills/visual-render-check/SKILL.md,.pi/skills/scene-clean-materialize/SKILL.md,AGENTS.md`
 
 ## Done
+
+- `[x]` **X157** A viewport click picks the visible countertop under the pointer, not a hidden hole, fastener or covered part
+  Why: Owner, 2026-12-16: clicking the countertop picked a hole, then another hidden detail,
+   and only the third click in another place selected the countertop; another click picked a
+   fastener or hole. The visible surface under the ray and the picked document id disagree, and
+   hidden/internal geometry wins over the rendered countertop.
+  Shape: Reproduce with the kitchen saved camera and a probe grid over panels 687/689: compare
+   the rendered hit (panel and surface) with `Document` picking at each point. Make picking
+   test only visible drawables and the same cut/clipped geometry the frame renders, respecting
+   hidden flags and cutaway, so a hole or fastener inside or behind a surface cannot win and
+   the nearest visible face resolves to its owning panel/object; keep outer-enclosure clicks
+   and double-click entering a level. Add regression points for a panel over a
+   hole/fastener/hidden part and the kitchen countertop.
+  Done: Tests: a ray through a countertop over a hole or hardware returns the countertop; a
+   hidden node inside or behind it is never picked; a ray through an actual cutout returns the
+   cutout rule (no hit or the exposed panel behind it as decided); the kitchen camera probe
+   selects 687 or 689 on the first click; cargo xtask ci is green.
+  `files: app/src/mesh_pick.rs,crates/scene/src/lib.rs,crates/ui/src/editor/selection.rs,app/src/document.rs,crates/render/src/geometry.rs` — `ab6a353`
 
 - `[x]` **X156** Opening a large imported scene shows a progress state at once and keeps the window responsive
   Why: Owner, 2026-12-16: pressing Open on the 13.4 MB kitchen does nothing visible for a long
