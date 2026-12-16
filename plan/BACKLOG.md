@@ -48,6 +48,22 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
 
+- `[~]` **U179** A render preview can frame one node or group and hide named nodes for diagnosis
+  Why: U170 diagnosed garbage and coplanar noise by deleting every other root group on scratch
+   copies, rendering each to a PNG and stitching a contact sheet; neither `z3l render` nor the
+   MCP preview can frame or hide a chosen node.
+  Shape: Add `--only <node>` (and repeated `--hide <node>`) to the headless render and the
+   preview request, evaluated on a copy of the frame with no document mutation: `--only` frames
+   the node's bounds and keeps it and its descendants, `--hide` omits the node's subtree, and a
+   node id not in the scene is refused with the id. The MCP `render_preview` takes the same
+   optional selector fields so a model can inspect one cabinet group; the default picture stays
+   the full scene.
+  Done: Tests: `render --only` on one cabinet group produces a picture whose non-background
+   pixels occupy a larger share than the full-scene draft and the document revision is
+   unchanged; removing the selected node is refused; a hidden wall leaves the image; CLI and
+   MCP preview accept the same selector; `cargo xtask ci` is green.
+  `files: app/src/cli/render.rs,app/src/cli.rs,crates/mcp/src/preview.rs,app/src/preview.rs,crates/engine/src/read.rs`
+
 ## Bugs
 
 ## Next
@@ -123,21 +139,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    whose runner record is missing is refused with both names; a new prototype is authored from
    the window and used without a code change; `cargo xtask ci` is green.
   `files: docs/domain/prototypes.md,docs/domain/classes.md,crates/model/src/class.rs,crates/catalog/src`
-- `[ ]` **U179** A render preview can frame one node or group and hide named nodes for diagnosis
-  Why: U170 diagnosed garbage and coplanar noise by deleting every other root group on scratch
-   copies, rendering each to a PNG and stitching a contact sheet; neither `z3l render` nor the
-   MCP preview can frame or hide a chosen node.
-  Shape: Add `--only <node>` (and repeated `--hide <node>`) to the headless render and the
-   preview request, evaluated on a copy of the frame with no document mutation: `--only` frames
-   the node's bounds and keeps it and its descendants, `--hide` omits the node's subtree, and a
-   node id not in the scene is refused with the id. The MCP `render_preview` takes the same
-   optional selector fields so a model can inspect one cabinet group; the default picture stays
-   the full scene.
-  Done: Tests: `render --only` on one cabinet group produces a picture whose non-background
-   pixels occupy a larger share than the full-scene draft and the document revision is
-   unchanged; removing the selected node is refused; a hidden wall leaves the image; CLI and
-   MCP preview accept the same selector; `cargo xtask ci` is green.
-  `files: app/src/cli/render.rs,app/src/cli.rs,crates/mcp/src/preview.rs,app/src/preview.rs,crates/engine/src/read.rs`
 - `[ ]` **U180** The shell can save what the viewport draws as a PNG
   Why: U170 opened the editor with `niri` and captured the real window with `grim` to show the
    result because the program has no command to save the viewport picture; the offscreen shot
