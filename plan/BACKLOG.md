@@ -48,21 +48,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
 
-- `[~]` **U182** Imported objects get meaningful names, and the scene tree finds nodes by geometry and missing material
-  Why: The U170 kitchen had 3 497 nodes called Part N, so a person or the assistant could not
-   tell the fridge from a shard without rendering isolated groups; the tree has no search or
-   filter by geometry kind or missing material.
-  Shape: An import naming pass names a node from what the geometry is when the source has no
-   name (panel, board, profile, cylinder, sphere, frame, mesh with its size; a tableware or
-   appliance template only when the source states it), never inventing a brand; one command
-   accepts a pattern or the import's names, and the scene tree gains a search field with
-   filters for geometry kind, missing render material and hidden state, showing counts. The CLI
-   nodes query from the inspection task carries the same names and filters.
-  Done: Tests: a fixture of an unnamed panel, a path shard and a mesh with no name receives a
-   readable name after import while a named node keeps its name; the tree search finds a node
-   by a substring, by missing material and by geometry kind; a count equal to the filtered rows
-   is shown; cargo xtask ci is green.
-  `files: crates/import/src/plan.rs,app/src/document.rs,crates/ui/src/scene_tree.rs,crates/ui/src/node_actions.rs,app/src/cli/query.rs,crates/engine/src/read.rs`
 - `[ ]` **U183** A panel's material carries a texture direction like K3: along length, along width or at an angle
   Why: K3 lets a panel's material set the texture direction for non-isotropic decor: along
    length (Вдоль B), along width (Вдоль D), or at an angle (По углу), with a drawer/front
@@ -160,6 +145,22 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: docs/domain/prototypes.md,docs/domain/classes.md,crates/model/src/class.rs,crates/catalog/src`
 
 ## Done
+
+- `[x]` **U182** Imported objects get meaningful names, and the scene tree finds nodes by geometry and missing material
+  Why: The U170 kitchen had 3 497 nodes called Part N, so a person or the assistant could not
+   tell the fridge from a shard without rendering isolated groups; the tree has no search or
+   filter by geometry kind or missing material.
+  Shape: An import naming pass names a node from what the geometry is when the source has no
+   name (panel, board, profile, cylinder, sphere, frame, mesh with its size; a tableware or
+   appliance template only when the source states it), never inventing a brand; one command
+   accepts a pattern or the import's names, and the scene tree gains a search field with
+   filters for geometry kind, missing render material and hidden state, showing counts. The CLI
+   nodes query from the inspection task carries the same names and filters.
+  Done: Tests: a fixture of an unnamed panel, a path shard and a mesh with no name receives a
+   readable name after import while a named node keeps its name; the tree search finds a node
+   by a substring, by missing material and by geometry kind; a count equal to the filtered rows
+   is shown; cargo xtask ci is green.
+  `files: crates/import/src/plan.rs,app/src/document.rs,crates/ui/src/scene_tree.rs,crates/ui/src/node_actions.rs,app/src/cli/query.rs,crates/engine/src/read.rs` — `1eb8b56`
 
 - `[x]` **U181** A material library of another schema is reported by name and can be upgraded to the current layout
   Why: U170 moved `library.json` from schema 2 to 3 and the owner's six EGGER records silently
