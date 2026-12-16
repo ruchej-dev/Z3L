@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 /// reference reads as.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(try_from = "u32", into = "u32")]
-pub struct MaterialId(u32);
+pub struct MaterialId(pub(crate) u32);
 
 impl MaterialId {
     /// The material `value`, or `None` for zero, which no material is.

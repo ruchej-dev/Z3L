@@ -22,6 +22,8 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Added
 
+- One `scene.room.create` command builds a room shell — floor, ceiling, four walls and rectangular window openings with an optional jamb/sill/head frame and centred glass — as one group of painted boards with no catalogue board needed, the near side marked for the cutaway, in one undo entry (U176).
+
 - A wall, object or room group can be marked to cut away from the camera: the saved `cutaway` flag (written by `node.cutaway.set`, one undo entry) leaves the wall out of the frame while the active camera stands outside its outer side and brings it back from the room side, so a reopened scene keeps its cutaway where the session's hidden flag does not (U175).
 
 - The inspector now warns about two panels whose broad faces share a world plane and overlap (`coplanar_faces`, naming both parts, the axis, the plane and the area) and summarizes a scene's import leftovers once (`import_leftover`: closed paths, meshes under 5 mm, flat fragments, degenerate extrusions and empty containers); the command line, the assistant and the MCP `inspect` tool read the same list (U174).

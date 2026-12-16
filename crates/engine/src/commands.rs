@@ -380,6 +380,7 @@ static COMMANDS: &[CommandSpec] = &[
     scene_cmds::CAMERA_PROJECTION_SET,
     scene_cmds::CAMERA_LENS_SET,
     scene_cmds::CAMERA_SIZE_SET,
+    scene_cmds::SCENE_ROOM_CREATE,
     scene_cmds::LIGHT_PARAMS_SET,
     connection_cmds::CONNECTION_CREATE,
     connection_cmds::CONNECTION_JOIN,
@@ -856,6 +857,10 @@ mod tests {
         // without rewriting the document (U175).
         let cutaway = registry.get("node.cutaway.set").expect("node.cutaway.set is registered");
         assert_eq!(cutaway.label().text(Lang::En), "Cut away from the camera");
+        // A room shell is one scene-family command: walls, floor, ceiling, frame and glass with
+        // render materials and no catalogue board (U176).
+        let room = registry.get("scene.room.create").expect("scene.room.create is registered");
+        assert_eq!(room.label().text(Lang::En), "Create room shell");
         // The slot the frame reads is written by its own command, so the card, the palette and the
         // assistant all take one undo entry per assignment (U129, ADR 0245).
         let slot = registry.get("node.material.set").expect("node.material.set is registered");
@@ -884,7 +889,7 @@ mod tests {
         // records, and the line goes with it in the same act (U159).
         let join = registry.get("connection.join").expect("connection.join is registered");
         assert_eq!(join.label().text(Lang::En), "Join the fastener to a board");
-        assert_eq!(registry.specs().len(), 95);
+        assert_eq!(registry.specs().len(), 96);
     }
 
     #[test]

@@ -94,7 +94,7 @@ pub use panel::{
     DerivedHoles, Drilling, EdgeBanding, EdgeRef, EntryFace, FaceSide, FastenEnd, FastenSpan, Fastening, Groove,
     GrooveSpan, Hole, HoleDiagnostic, HoleError, MACHINING_DESCRIPTORS, Machining, MachiningAnchor,
     MachiningCapabilities, MachiningCategory, MachiningDescriptor, MachiningKind, MachiningParams, MachiningStage,
-    Milling, Panel, PanelContourError, PanelDimensionError, PanelError, PanelGeometry, PanelGeometryError,
+    Milling, Panel, PanelContourError, PanelDimensionError, PanelDraft, PanelError, PanelGeometry, PanelGeometryError,
     PanelNominalSize, PanelOutline, PanelRect, PanelRectError, PointsBoard, PointsError, PointsPlane, PointsRing,
     RING_TOLERANCE_MM, RectCorner, RectEdge, RingBanding, SegmentSource, board_from_three, classify_outline,
     derive_holes, ring_from_points, role_of_plane,

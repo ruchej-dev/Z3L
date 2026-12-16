@@ -1101,6 +1101,13 @@ pub const ROWS: &[Row] = &[
         icon: Some(crate::icons::scene::LIGHT),
     },
     Row {
+        id: "scene.room.create",
+        label: Message::CmdCreateRoom,
+        places: &[Place::Api],
+        applies: Applies::Always,
+        icon: None,
+    },
+    Row {
         id: "scene.active_camera.set",
         label: Message::CmdSetActiveCamera,
         places: &[Place::Palette, Place::Card],

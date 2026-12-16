@@ -14,6 +14,17 @@ use crate::picture::{Picture, PictureError};
 use crate::store::LoadError;
 use crate::wire::parse_library_text;
 
+/// The standard records a room shell wears by default (U176): a matte white wall paint, an oak
+/// laminate floor, a matte white ceiling, a white plastic window frame and clear glass.
+///
+/// The numbers are the embedded library's own ids; a node stores them as a render material
+/// reference and the frame resolves them, so a room needs no catalogue board to be built.
+pub const ROOM_WALL: MaterialId = MaterialId(1_000_033);
+pub const ROOM_FLOOR: MaterialId = MaterialId(1_000_028);
+pub const ROOM_CEILING: MaterialId = MaterialId(1_000_052);
+pub const ROOM_FRAME: MaterialId = MaterialId(1_000_021);
+pub const ROOM_GLASS: MaterialId = MaterialId(1_000_008);
+
 /// The embedded library file.
 const LIBRARY_JSON: &str = include_str!("../assets/standard/library.json");
 
@@ -89,4 +100,26 @@ fn decode(material: MaterialId, name: &str) -> Result<Option<Picture>, LoadError
 /// Every picture name a base's decor or normal map carries.
 fn picture_names(base: &Base) -> impl Iterator<Item = &str> {
     base.decor().map(|decor| decor.picture()).into_iter().chain(base.normal_map().map(|normal| normal.picture()))
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::expect_used)]
+
+    use super::*;
+
+    #[test]
+    fn the_room_defaults_are_records_of_the_embedded_library() {
+        let library = library().expect("the embedded library reads");
+        for (id, name) in [
+            (ROOM_WALL, "Paint white matte"),
+            (ROOM_FLOOR, "Laminate oak"),
+            (ROOM_CEILING, "Ceiling white matte"),
+            (ROOM_FRAME, "Plastic white"),
+            (ROOM_GLASS, "Glass clear"),
+        ] {
+            let record = library.get(id).unwrap_or_else(|| panic!("the standard library holds {id}"));
+            assert_eq!(record.name(), name, "record {id} is the room default the constant names");
+        }
+    }
 }

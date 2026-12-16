@@ -2302,6 +2302,7 @@ messages! {
     CmdSetMaterial = ["Assign material", "Назначить материал"],
     CmdSetMaterialSelection = ["Assign material to selection", "Назначить материал выделению"],
     CmdSetCutaway = ["Cut away from the camera", "Убирать со стороны камеры"],
+    CmdCreateRoom = ["Create room shell", "Создать оболочку комнаты"],
     CmdCenterPivot = ["Center pivot", "Центрировать точку вращения"],
     CmdRebaseOrigin = ["Rebase origin", "Переякорить начало"],
     CmdSetProperty = ["Set property", "Задать свойство"],
