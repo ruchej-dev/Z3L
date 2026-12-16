@@ -1126,10 +1126,11 @@ mod tests {
 
     use crate::batch::{BatchEffect, BatchOptions, BatchStep};
     use model::{
-        ClassCode, Constructive, Contour, ContourSegmentId, CornerFeatureKind, Cutout, CutoutDepth, CutoutShape,
-        DecorMapping, EdgeId, Envelope, FaceSide, FrameAnchor, Geometry, Id, Level, MachiningAnchor, MachiningParams,
-        MaterialRef, PanelContourError, PanelNominalSize, PanelOutline, PivotLocal, Placement, ProjectError,
-        PropertyValue, RectCorner, RectEdge, Revision, SYSTEM_CLASS, SegmentSource, Turns, VertexId,
+        Appearance, ClassCode, Constructive, Contour, ContourSegmentId, CornerFeatureKind, Cutout, CutoutDepth,
+        CutoutShape, DecorMapping, EdgeId, Envelope, FaceSide, FrameAnchor, Geometry, GeometryKind, Id, Level,
+        MachiningAnchor, MachiningParams, MaterialRef, Mesh, PanelContourError, PanelNominalSize, PanelOutline, Path,
+        PivotLocal, Placement, ProjectError, PropertyValue, RectCorner, RectEdge, Revision, SYSTEM_CLASS,
+        SegmentSource, StructuralKind, Turns, VertexId,
     };
     use testkit::{
         sample_band_thickness, sample_band_width, sample_blind_depth, sample_catalog, sample_cutout_rect,
@@ -1142,10 +1143,11 @@ mod tests {
 
     use crate::class_rules::{ClassRefusal, Dimension};
     use crate::node_cmds::{
-        AssemblyCreate, NodeComponentConvertToGroup, NodeDecorSet, NodeDelete, NodeDeleteMany, NodeDuplicate,
-        NodeGroup, NodeMaterialSet, NodeOriginRebase, NodePivotCenter, NodePivotSet, NodePlacement, NodePlacementSet,
-        NodePlacementSetMany, NodePlacementWorldZero, NodeProperty, NodePropertyClear, NodePropertySet,
-        NodePropertySetMany, NodeRename, NodeUngroup,
+        AssemblyCreate, NODE_DELETE_MANY_ID, NODE_MATERIAL_SET_MANY_ID, NodeComponentConvertToGroup, NodeDecorSet,
+        NodeDelete, NodeDeleteMany, NodeDuplicate, NodeGroup, NodeMaterialSet, NodeMaterialSetMany, NodeOriginRebase,
+        NodePivotCenter, NodePivotSet, NodePlacement, NodePlacementSet, NodePlacementSetMany, NodePlacementWorldZero,
+        NodeProperty, NodePropertyClear, NodePropertySet, NodePropertySetMany, NodeRename, NodeSelector, NodeUngroup,
+        SelectorBox,
     };
     use crate::panel_cmds::{
         PanelBowClear, PanelBowSet, PanelContourCreate, PanelCornerBandingClear, PanelCornerBandingSet,
@@ -3783,7 +3785,7 @@ mod tests {
         let front = Id::new(4).expect("panel id");
         let revision = session.project().revision();
 
-        let delete = NodeDeleteMany { nodes: vec![shelf, drawer, front] };
+        let delete = NodeDeleteMany { nodes: vec![shelf, drawer, front], selector: None };
         let outcome = session.dispatch("node.delete.many", &json_params(&delete)).expect("delete the selection");
         assert_eq!(outcome, CommandOutcome::changed());
         let project = session.project();
@@ -3804,7 +3806,7 @@ mod tests {
     fn deleting_one_node_is_the_same_command() {
         let mut session = sample_session();
         let shelf = Id::new(2).expect("panel id");
-        let request = NodeDeleteMany { nodes: vec![shelf] };
+        let request = NodeDeleteMany { nodes: vec![shelf], selector: None };
         session.dispatch("node.delete.many", &json_params(&request)).expect("delete one node");
         assert!(session.project().panel(shelf).is_none());
         session.undo().expect("undo it");
@@ -3819,14 +3821,16 @@ mod tests {
         let missing = Id::new(999).expect("id");
         let delete = CommandRegistry::new().get("node.delete.many").expect("registered");
 
-        assert!(delete.enabled(&session, &json_params(&NodeDeleteMany { nodes: vec![shelf] })));
-        assert!(delete.enabled(&session, &json_params(&NodeDeleteMany { nodes: vec![root, shelf] })));
-        assert!(!delete.enabled(&session, &json_params(&NodeDeleteMany { nodes: Vec::new() })));
-        assert!(!delete.enabled(&session, &json_params(&NodeDeleteMany { nodes: vec![root] })));
-        assert!(!delete.enabled(&session, &json_params(&NodeDeleteMany { nodes: vec![missing] })));
+        assert!(delete.enabled(&session, &json_params(&NodeDeleteMany { nodes: vec![shelf], selector: None })));
+        assert!(delete.enabled(&session, &json_params(&NodeDeleteMany { nodes: vec![root, shelf], selector: None })));
+        assert!(!delete.enabled(&session, &json_params(&NodeDeleteMany { nodes: Vec::new(), selector: None })));
+        assert!(!delete.enabled(&session, &json_params(&NodeDeleteMany { nodes: vec![root], selector: None })));
+        assert!(!delete.enabled(&session, &json_params(&NodeDeleteMany { nodes: vec![missing], selector: None })));
         assert!(!delete.enabled(&session, &Value::Null));
         assert!(
-            session.dispatch("node.delete.many", &json_params(&NodeDeleteMany { nodes: vec![missing] })).is_err(),
+            session
+                .dispatch("node.delete.many", &json_params(&NodeDeleteMany { nodes: vec![missing], selector: None }))
+                .is_err(),
             "a list that names nothing the tree holds is refused, not silently accepted"
         );
     }
@@ -4938,6 +4942,357 @@ mod tests {
         });
         session.dispatch("node.property.set", &set).expect("a rail hangs in a wardrobe");
         assert_eq!(session.project().class(rail), Some(rail_class));
+    }
+
+    /// A cabinet group holding panels, a nested drawer with a body, two path objects and a micro
+    /// mesh, on top of the sample project's own shelf and drawer.
+    struct Cabinet {
+        group: Id,
+        nested: Id,
+        outer_panel: Id,
+        inner_panel: Id,
+        body: Id,
+        path_a: Id,
+        path_b: Id,
+        micro: Id,
+    }
+
+    fn cabinet_session() -> (Session, Cabinet) {
+        let p = |value: i64| Length::from_millimetres(value).expect("a length");
+        let mut project = sample_project();
+        let root = project.root().id();
+        let group = project.add_component(root, "Cabinet", Placement::IDENTITY).expect("a group");
+        let nested = project.add_component(group, "Drawer", Placement::IDENTITY).expect("a nested group");
+        let size = PanelNominalSize::new(p(200), p(100)).expect("a panel size");
+        let outer_panel = project.add_panel(group, "Side", size, None, p(18), Placement::IDENTITY).expect("a panel");
+        let inner_panel = project.add_panel(nested, "Door", size, None, p(18), Placement::IDENTITY).expect("a panel");
+        let cuboid = Mesh::cuboid([p(0); 3], [p(100), p(80), p(60)]).expect("a box");
+        let body = project.add_object(nested, "Body", Placement::IDENTITY, Geometry::mesh(cuboid)).expect("a body");
+        let closed = Path::rectangle([p(0), p(0)], [p(100), p(50)]).expect("a closed rectangle");
+        let path_a = project.add_object(group, "Outline", Placement::IDENTITY, Geometry::Path(closed)).expect("a path");
+        let open = Path::polyline(vec![[p(0), p(0)], [p(100), p(0)]], false).expect("an open line");
+        let path_b = project.add_object(group, "Line", Placement::IDENTITY, Geometry::Path(open)).expect("a path");
+        let triangle = Mesh::new(vec![[p(0), p(0), p(0)], [p(3), p(0), p(0)], [p(0), p(2), p(0)]], vec![vec![0, 1, 2]])
+            .expect("a triangle");
+        let micro = project.add_object(group, "Shard", Placement::IDENTITY, Geometry::mesh(triangle)).expect("a shard");
+        let session = Session::with_directory(project, sample_catalog());
+        (session, Cabinet { group, nested, outer_panel, inner_panel, body, path_a, path_b, micro })
+    }
+
+    #[test]
+    fn a_material_selector_paints_a_cabinet_group_in_one_undo() {
+        let (mut session, ids) = cabinet_session();
+        let base = MaterialRef::new(1_000_001).expect("a material");
+        let finish = MaterialRef::new(1_000_002).expect("a finish");
+        let before = session.project().revision();
+        let request = NodeMaterialSetMany {
+            selector: NodeSelector { group: Some(ids.group), ..NodeSelector::default() },
+            material: Some(base),
+            finish: Some(finish),
+        };
+        let outcome = session
+            .dispatch(NODE_MATERIAL_SET_MANY_ID, &json_params(&request))
+            .expect("the selector paints the cabinet");
+        assert_eq!(outcome, CommandOutcome::changed());
+        let project = session.project();
+        assert_eq!(project.revision().get(), before.get() + 1, "one revision for the whole group");
+        let wanted = Appearance::new(base, Some(finish));
+        for id in [ids.outer_panel, ids.inner_panel, ids.body, ids.path_a, ids.path_b, ids.micro] {
+            let appearance = match project.node(id) {
+                Some(model::Node::Panel(panel)) => panel.render_appearance(),
+                Some(model::Node::Object(object)) => object.render_appearance(),
+                _ => None,
+            };
+            assert_eq!(appearance, Some(wanted), "node {id} wears base and finish");
+        }
+        assert_eq!(project.node_render_material(ids.group), None, "a container draws no surface");
+        assert_eq!(
+            project.node_render_material(Id::new(2).expect("the shelf")),
+            None,
+            "a node outside the group is untouched"
+        );
+        session.undo().expect("one undo");
+        let project = session.project();
+        for id in [ids.outer_panel, ids.inner_panel, ids.body, ids.path_a, ids.path_b, ids.micro] {
+            assert_eq!(project.node_render_material(id), None, "one undo takes the paint back: {id}");
+        }
+
+        session.dispatch(NODE_MATERIAL_SET_MANY_ID, &json_params(&request)).expect("paint again");
+        let clear = NodeMaterialSetMany { selector: request.selector.clone(), material: None, finish: None };
+        session.dispatch(NODE_MATERIAL_SET_MANY_ID, &json_params(&clear)).expect("the selector clears the slot");
+        assert_eq!(session.project().node_render_material(ids.outer_panel), None, "a bare selector clears it");
+    }
+
+    #[test]
+    fn a_delete_selector_removes_the_paths_and_the_micro_mesh_but_keeps_the_big_mesh() {
+        let (mut session, ids) = cabinet_session();
+        let before = session.project().revision();
+        let paths = NodeSelector { geometry: Some(GeometryKind::Path), ..NodeSelector::default() };
+        let request = NodeDeleteMany { nodes: Vec::new(), selector: Some(paths) };
+        session.dispatch(NODE_DELETE_MANY_ID, &json_params(&request)).expect("every path object goes");
+        let project = session.project();
+        assert!(project.node(ids.path_a).is_none(), "the closed path goes");
+        assert!(project.node(ids.path_b).is_none(), "the open path goes too");
+        assert!(project.object(ids.body).is_some(), "a mesh above the threshold stays");
+        assert!(project.node(ids.micro).is_some(), "an asset mesh is not a path");
+        assert_eq!(project.revision().get(), before.get() + 1);
+        session.undo().expect("one undo");
+        assert!(session.project().node(ids.path_a).is_some() && session.project().node(ids.path_b).is_some());
+
+        let small = NodeSelector {
+            geometry: Some(GeometryKind::Asset),
+            size_under: Some(Length::from_millimetres(5).expect("5 mm")),
+            ..NodeSelector::default()
+        };
+        let request = NodeDeleteMany { nodes: Vec::new(), selector: Some(small) };
+        session.dispatch(NODE_DELETE_MANY_ID, &json_params(&request)).expect("the micro mesh goes");
+        let project = session.project();
+        assert!(project.node(ids.micro).is_none(), "the shard under the threshold goes");
+        assert!(project.object(ids.body).is_some(), "and no mesh above the threshold");
+        assert!(project.node(ids.path_a).is_some(), "paths are not asset meshes");
+        session.undo().expect("one undo");
+        assert!(session.project().node(ids.micro).is_some());
+    }
+
+    #[test]
+    fn a_dry_run_reports_the_selector_match_ids_and_writes_nothing() {
+        let (mut session, ids) = cabinet_session();
+        let before = session.project().revision();
+        let delete = BatchStep::new(
+            NODE_DELETE_MANY_ID,
+            json_params(&NodeDeleteMany {
+                nodes: Vec::new(),
+                selector: Some(NodeSelector { group: Some(ids.nested), ..NodeSelector::default() }),
+            }),
+        );
+        let report = session.batch(&[delete], BatchOptions::ALL_OR_NOTHING.dry_run(true));
+        assert_eq!(report.effect(), BatchEffect::Planned);
+        assert_eq!(report.removed(), [ids.nested, ids.inner_panel, ids.body], "the match count is the id list");
+        assert_eq!(report.removed().len(), 3, "three nodes matched");
+        assert_eq!(session.project().revision(), before, "a dry run writes nothing");
+        assert!(session.project().node(ids.nested).is_some());
+        assert!(!session.is_dirty());
+
+        let base = MaterialRef::new(7).expect("a material");
+        let paint = BatchStep::new(
+            NODE_MATERIAL_SET_MANY_ID,
+            json_params(&NodeMaterialSetMany {
+                selector: NodeSelector { group: Some(ids.group), ..NodeSelector::default() },
+                material: Some(base),
+                finish: None,
+            }),
+        );
+        let report = session.batch(&[paint], BatchOptions::ALL_OR_NOTHING.dry_run(true));
+        assert_eq!(report.effect(), BatchEffect::Planned);
+        assert_eq!(report.changed().len(), 6, "the six panels and objects of the group");
+        for id in [ids.outer_panel, ids.inner_panel, ids.body, ids.path_a, ids.path_b, ids.micro] {
+            assert!(report.changed().contains(&id), "the report names {id}");
+        }
+        assert_eq!(session.project().revision(), before);
+        assert_eq!(session.project().node_render_material(ids.outer_panel), None, "a dry run paints nothing");
+    }
+
+    #[test]
+    fn a_selector_refuses_an_unknown_key_and_an_empty_match_writes_nothing() {
+        let (mut session, ids) = cabinet_session();
+        let before = session.project().revision();
+        let base = MaterialRef::new(7).expect("a material");
+
+        for (command, params) in [
+            (NODE_DELETE_MANY_ID, serde_json::json!({"selector": {"colour": "red"}})),
+            (NODE_MATERIAL_SET_MANY_ID, serde_json::json!({"selector": {"colour": "red"}, "material": 7})),
+        ] {
+            let error = session.dispatch(command, &params).expect_err("an unknown selector key is refused");
+            let message = error.to_string();
+            assert!(message.contains("colour"), "the refusal names the field: {message}");
+            assert!(message.contains("missing_material"), "and lists the selector's keys: {message}");
+        }
+
+        let nothing = NodeSelector { name: Some("no such node".to_owned()), ..NodeSelector::default() };
+        for (command, params) in [
+            (NODE_DELETE_MANY_ID, json_params(&NodeDeleteMany { nodes: Vec::new(), selector: Some(nothing.clone()) })),
+            (
+                NODE_MATERIAL_SET_MANY_ID,
+                json_params(&NodeMaterialSetMany { selector: nothing, material: Some(base), finish: None }),
+            ),
+        ] {
+            let error = session.dispatch(command, &params).expect_err("an empty match is refused");
+            assert!(error.to_string().contains("the selector matches no node"), "{error}");
+        }
+        assert_eq!(session.project().revision(), before, "nothing was written");
+        assert!(!session.can_undo(), "no undo entry for a refusal");
+
+        let containers_only = NodeSelector { kind: Some(StructuralKind::Container), ..NodeSelector::default() };
+        let error = session
+            .dispatch(
+                NODE_MATERIAL_SET_MANY_ID,
+                &json_params(&NodeMaterialSetMany { selector: containers_only, material: Some(base), finish: None }),
+            )
+            .expect_err("a container draws no surface");
+        assert!(error.to_string().contains("no panel or object"), "{error}");
+
+        let both = NodeDeleteMany {
+            nodes: vec![ids.micro],
+            selector: Some(NodeSelector { kind: Some(StructuralKind::Object), ..NodeSelector::default() }),
+        };
+        let error = session.dispatch(NODE_DELETE_MANY_ID, &json_params(&both)).expect_err("both sources");
+        assert!(error.to_string().contains("not both"), "{error}");
+        let neither = NodeDeleteMany { nodes: Vec::new(), selector: None };
+        let error = session.dispatch(NODE_DELETE_MANY_ID, &json_params(&neither)).expect_err("no source");
+        assert!(error.to_string().contains("`nodes` or `selector`"), "{error}");
+
+        let error = session
+            .dispatch(
+                NODE_DELETE_MANY_ID,
+                &json_params(&NodeDeleteMany { nodes: Vec::new(), selector: Some(NodeSelector::default()) }),
+            )
+            .expect_err("an empty selector is refused");
+        assert!(error.to_string().contains("names no criterion"), "{error}");
+        let bounds = SelectorBox {
+            min: [Length::from_millimetres(10).expect("10 mm"), Length::ZERO, Length::ZERO],
+            max: [
+                Length::ZERO,
+                Length::from_millimetres(10).expect("10 mm"),
+                Length::from_millimetres(10).expect("10 mm"),
+            ],
+        };
+        let error = session
+            .dispatch(
+                NODE_DELETE_MANY_ID,
+                &json_params(&NodeDeleteMany {
+                    nodes: Vec::new(),
+                    selector: Some(NodeSelector { bounds: Some(bounds), ..NodeSelector::default() }),
+                }),
+            )
+            .expect_err("a box whose minimum is above its maximum is refused");
+        assert!(error.to_string().contains("`bounds`") && error.to_string().contains("x axis"), "{error}");
+        let error = session
+            .dispatch(
+                NODE_DELETE_MANY_ID,
+                &json_params(&NodeDeleteMany {
+                    nodes: Vec::new(),
+                    selector: Some(NodeSelector { group: Some(ids.outer_panel), ..NodeSelector::default() }),
+                }),
+            )
+            .expect_err("a panel is no group");
+        assert!(error.to_string().contains("not a container"), "{error}");
+        let error = session
+            .dispatch(
+                NODE_DELETE_MANY_ID,
+                &json_params(&NodeDeleteMany {
+                    nodes: Vec::new(),
+                    selector: Some(NodeSelector { size_under: Some(Length::ZERO), ..NodeSelector::default() }),
+                }),
+            )
+            .expect_err("a zero size threshold is refused");
+        assert!(error.to_string().contains("`size_under`"), "{error}");
+    }
+
+    #[test]
+    fn the_selector_matches_every_criterion_the_scene_states() {
+        let (mut session, ids) = cabinet_session();
+        let base = MaterialRef::new(7).expect("a material");
+        session
+            .dispatch(
+                "node.material.set",
+                &json_params(&NodeMaterialSet { node: ids.inner_panel, material: Some(base), finish: None }),
+            )
+            .expect("paint the door");
+        let project = session.project();
+        let numbers =
+            |selector: NodeSelector| -> Vec<u64> { selector.select(project).into_iter().map(Id::get).collect() };
+        assert_eq!(
+            numbers(NodeSelector { kind: Some(StructuralKind::Panel), ..NodeSelector::default() }),
+            vec![2, 4, 8, 7],
+            "the sample's shelf and front, the nested door and the side, in tree order"
+        );
+        assert_eq!(
+            numbers(NodeSelector { kind: Some(StructuralKind::Container), ..NodeSelector::default() }),
+            vec![3, 5, 6]
+        );
+        assert_eq!(
+            numbers(NodeSelector { geometry: Some(GeometryKind::Path), ..NodeSelector::default() }),
+            vec![10, 11]
+        );
+        assert_eq!(
+            numbers(NodeSelector { geometry: Some(GeometryKind::Asset), ..NodeSelector::default() }),
+            vec![9, 12]
+        );
+        assert_eq!(
+            numbers(NodeSelector { group: Some(ids.group), ..NodeSelector::default() }),
+            vec![5, 6, 8, 9, 7, 10, 11, 12]
+        );
+        assert_eq!(numbers(NodeSelector { group: Some(ids.nested), ..NodeSelector::default() }), vec![6, 8, 9]);
+        assert_eq!(
+            numbers(NodeSelector {
+                size_under: Some(Length::from_millimetres(5).expect("5 mm")),
+                ..NodeSelector::default()
+            }),
+            vec![12],
+            "only the micro mesh fits under 5 mm"
+        );
+        let tiny = SelectorBox { min: [Length::ZERO; 3], max: [Length::from_millimetres(5).expect("5 mm"); 3] };
+        assert_eq!(numbers(NodeSelector { bounds: Some(tiny), ..NodeSelector::default() }), vec![12]);
+        let nowhere = SelectorBox {
+            min: [Length::from_millimetres(100).expect("100 mm"); 3],
+            max: [Length::from_millimetres(200).expect("200 mm"); 3],
+        };
+        assert_eq!(numbers(NodeSelector { bounds: Some(nowhere), ..NodeSelector::default() }), Vec::<u64>::new());
+        assert_eq!(numbers(NodeSelector { material: Some(base), ..NodeSelector::default() }), vec![8]);
+        assert_eq!(
+            numbers(NodeSelector { missing_material: Some(true), ..NodeSelector::default() }),
+            vec![2, 4, 9, 7, 10, 11, 12]
+        );
+        assert_eq!(numbers(NodeSelector { missing_material: Some(false), ..NodeSelector::default() }), vec![8]);
+        assert_eq!(numbers(NodeSelector { name: Some("front".to_owned()), ..NodeSelector::default() }), vec![4]);
+        assert_eq!(numbers(NodeSelector { name: Some("SHARD".to_owned()), ..NodeSelector::default() }), vec![12]);
+    }
+
+    #[test]
+    fn the_bulk_commands_enable_only_on_a_selector_that_matches_a_target() {
+        let (session, ids) = cabinet_session();
+        let registry = CommandRegistry::new();
+        let delete = registry.get(NODE_DELETE_MANY_ID).expect("node.delete.many is registered");
+        let paint = registry.get(NODE_MATERIAL_SET_MANY_ID).expect("node.material.set_many is registered");
+        let base = MaterialRef::new(7).expect("a material");
+        assert!(delete.enabled(
+            &session,
+            &json_params(&NodeDeleteMany {
+                nodes: Vec::new(),
+                selector: Some(NodeSelector { group: Some(ids.group), ..NodeSelector::default() }),
+            })
+        ));
+        assert!(!delete.enabled(
+            &session,
+            &json_params(&NodeDeleteMany {
+                nodes: Vec::new(),
+                selector: Some(NodeSelector { name: Some("nothing".to_owned()), ..NodeSelector::default() }),
+            })
+        ));
+        assert!(paint.enabled(
+            &session,
+            &json_params(&NodeMaterialSetMany {
+                selector: NodeSelector { group: Some(ids.group), ..NodeSelector::default() },
+                material: Some(base),
+                finish: None,
+            })
+        ));
+        assert!(!paint.enabled(
+            &session,
+            &json_params(&NodeMaterialSetMany {
+                selector: NodeSelector { kind: Some(StructuralKind::Container), ..NodeSelector::default() },
+                material: Some(base),
+                finish: None,
+            })
+        ));
+        assert!(!paint.enabled(
+            &session,
+            &json_params(&NodeMaterialSetMany {
+                selector: NodeSelector { group: Some(ids.group), ..NodeSelector::default() },
+                material: None,
+                finish: Some(base),
+            })
+        ));
     }
 }
 

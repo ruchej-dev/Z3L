@@ -340,6 +340,7 @@ static COMMANDS: &[CommandSpec] = &[
     node_cmds::NODE_PLACEMENT_SET_MANY,
     node_cmds::NODE_DECOR_SET,
     node_cmds::NODE_MATERIAL_SET,
+    node_cmds::NODE_MATERIAL_SET_MANY,
     node_cmds::NODE_PIVOT_SET,
     node_cmds::NODE_PIVOT_CENTER,
     node_cmds::NODE_ORIGIN_REBASE,
@@ -854,6 +855,10 @@ mod tests {
         // assistant all take one undo entry per assignment (U129, ADR 0245).
         let slot = registry.get("node.material.set").expect("node.material.set is registered");
         assert_eq!(slot.label().text(Lang::En), "Assign material");
+        // The bulk twin of the slot: one selector, one revision, one undo entry for a whole group
+        // (U173).
+        let slots = registry.get("node.material.set_many").expect("node.material.set_many is registered");
+        assert_eq!(slots.label().text(Lang::En), "Assign material to selection");
         // An imported model becomes a mesh object of its own: the payload is the file's triangles,
         // which the shell bakes once and one command stores (H1).
         let mesh = registry.get("object.mesh.create").expect("object.mesh.create is registered");
@@ -874,7 +879,7 @@ mod tests {
         // records, and the line goes with it in the same act (U159).
         let join = registry.get("connection.join").expect("connection.join is registered");
         assert_eq!(join.label().text(Lang::En), "Join the fastener to a board");
-        assert_eq!(registry.specs().len(), 93);
+        assert_eq!(registry.specs().len(), 94);
     }
 
     #[test]

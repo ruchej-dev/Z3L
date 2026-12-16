@@ -432,7 +432,7 @@ fn params_for(id: &str, session: &Session, context: &PaletteContext, lang: Lang)
         NODE_DELETE_MANY_ID => {
             // The whole selection, which is what the Delete key removes: one command, one undo entry.
             context.primary(lang)?;
-            json(&NodeDeleteMany { nodes: context.selection.clone() })
+            json(&NodeDeleteMany { nodes: context.selection.clone(), selector: None })
         }
         NODE_DUPLICATE_ID => {
             let node = context.primary(lang)?;

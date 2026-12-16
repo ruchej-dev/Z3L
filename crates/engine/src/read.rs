@@ -378,7 +378,7 @@ fn node_matches(project: &Project, entry: &NodeEntry, filter: &NodeFilter, group
         return false;
     }
     if let Some(root) = group
-        && !in_subtree(project, entry.id, root)
+        && !project.is_in_subtree(entry.id, root)
     {
         return false;
     }
@@ -390,23 +390,6 @@ fn node_matches(project: &Project, entry: &NodeEntry, filter: &NodeFilter, group
         Some(_) | None => {}
     }
     true
-}
-
-/// Whether `id` is `root` itself or stands at or below it, bounded by the document's nesting limit.
-fn in_subtree(project: &Project, id: Id, root: Id) -> bool {
-    let mut current = Some(id);
-    let mut depth = 0_u32;
-    while let Some(node) = current {
-        if node == root {
-            return true;
-        }
-        if depth >= Project::MAX_ASSEMBLY_DEPTH {
-            break;
-        }
-        depth = depth.saturating_add(1);
-        current = project.parent_of(node);
-    }
-    false
 }
 
 /// One node row: its own fields, its geometry and counts, its bounds and its materials.
@@ -432,14 +415,14 @@ fn node_row(project: &Project, entry: &NodeEntry) -> Value {
             insert(&mut row, "faces", Value::from(faces));
         }
     }
-    if let Some((min, max)) = project.bounds_local(entry.id)
-        && let Some((world_min, world_max)) = world_min_max(project, entry.id, min, max)
-    {
+    if let Some((min, max)) = project.bounds_local(entry.id) {
         insert(&mut row, "local_min_mm", json!([min.x, min.y, min.z]));
         insert(&mut row, "local_max_mm", json!([max.x, max.y, max.z]));
         insert(&mut row, "local_size_mm", json!([max.x - min.x, max.y - min.y, max.z - min.z]));
-        insert(&mut row, "world_min_mm", json!([world_min.x, world_min.y, world_min.z]));
-        insert(&mut row, "world_max_mm", json!([world_max.x, world_max.y, world_max.z]));
+        if let Some((world_min, world_max)) = project.bounds_world(entry.id) {
+            insert(&mut row, "world_min_mm", json!([world_min.x, world_min.y, world_min.z]));
+            insert(&mut row, "world_max_mm", json!([world_max.x, world_max.y, world_max.z]));
+        }
     }
     if let Some(material) = project.node_material(entry.id) {
         insert(&mut row, "material", Value::from(material.to_string()));
@@ -472,26 +455,6 @@ fn mesh_counts(geometry: &Geometry) -> Option<(usize, usize)> {
         }
         Geometry::Path(_) | Geometry::Contours(_) => None,
     }
-}
-
-/// The tightest world box around a node's local box, in millimetres.
-///
-/// The eight local corners pass through the node's world placement — the panel stance included —
-/// and the answer is the box around them, so a turned node answers the box it really stands in.
-fn world_min_max(project: &Project, id: Id, min: DVec3, max: DVec3) -> Option<(DVec3, DVec3)> {
-    let placement = project.world_placement(id)?;
-    let mut world_min = DVec3::splat(f64::INFINITY);
-    let mut world_max = DVec3::splat(f64::NEG_INFINITY);
-    for x in [min.x, max.x] {
-        for y in [min.y, max.y] {
-            for z in [min.z, max.z] {
-                let corner = placement.transform_point(DVec3::new(x, y, z));
-                world_min = world_min.min(corner);
-                world_max = world_max.max(corner);
-            }
-        }
-    }
-    if world_min.is_finite() && world_max.is_finite() { Some((world_min, world_max)) } else { None }
 }
 
 /// The box every product reserves, or the one `--id` names.

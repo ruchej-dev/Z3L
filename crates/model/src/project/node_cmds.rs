@@ -106,6 +106,38 @@ impl Project {
         Ok(next_revision)
     }
 
+    /// Assigns or clears the render appearance of many nodes, bumping the revision once (U173).
+    ///
+    /// Every node must be a panel or an object below the root; the first one that is not refuses
+    /// the whole batch and nothing is written, so a selector that happened to include a container
+    /// cannot leave half the scene painted.
+    pub fn set_nodes_material(&mut self, changes: &[(Id, Option<Appearance>)]) -> Result<Revision, ProjectError> {
+        if changes.is_empty() {
+            return Ok(self.revision);
+        }
+        for (id, _) in changes {
+            if *id == self.root.id() {
+                return Err(ProjectError::RootImmutable { id: *id });
+            }
+            match self.node(*id) {
+                Some(Node::Panel(_) | Node::Object(_)) => {}
+                Some(_) => return Err(ProjectError::NodeHasNoMaterial { id: *id }),
+                None => return Err(ProjectError::NodeNotFound { id: *id }),
+            }
+        }
+        let next_revision = self.next_revision()?;
+        for (id, appearance) in changes {
+            match self.node_mut(*id) {
+                Some(Node::Panel(panel)) => panel.set_render_material(*appearance),
+                Some(Node::Object(object)) => object.set_render_material(*appearance),
+                Some(_) => return Err(ProjectError::NodeHasNoMaterial { id: *id }),
+                None => return Err(ProjectError::NodeNotFound { id: *id }),
+            }
+        }
+        self.revision = next_revision;
+        Ok(next_revision)
+    }
+
     /// Assigns or clears where a node places its material's picture on itself, bumping the revision.
     ///
     /// A panel and an object draw a surface, so each may say how its material's picture covers it —

@@ -2394,7 +2394,7 @@ impl Document {
     /// The refusal lands in the status bar like every other failure, and a valid batch leaves the
     /// scene to the next frame's rebuild, exactly as the undo the key next to it runs (ADR 0112).
     pub(crate) fn delete_nodes(&mut self, nodes: &[Id]) {
-        let request = NodeDeleteMany { nodes: nodes.to_vec() };
+        let request = NodeDeleteMany { nodes: nodes.to_vec(), selector: None };
         let dispatched = serde_json::to_value(request)
             .map_err(|error| format!("could not encode the node batch: {error}"))
             .and_then(|params| self.session.dispatch(NODE_DELETE_MANY_ID, &params).map_err(|error| error.to_string()));

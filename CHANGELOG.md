@@ -22,6 +22,8 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Added
 
+- `node.material.set_many` and a `node.delete.many` selector edit a whole group of nodes in one command and one undo entry: the selector picks by kind, geometry kind, group subtree, world box, size threshold, render material or missing material and name substring, a dry run reports the matched ids and a selector that names an unknown key or matches nothing is refused with a sentence (U173).
+
 - `z3l query <scene> nodes` and the assistant's `query` tool list one row per node with its geometry kind, vertex and face counts, local and world bounds, material, render material and import leftover class, filtered by kind, geometry kind, group or missing material and capped by a row limit, with `total` and a `leftovers` summary of closed paths, submicro meshes, flat fragments, degenerate extrusions and empty containers (U172).
 
 - The built-in assistant carries two workflow skills inside the program — cleaning and materializing an imported scene, and checking a render visually — and reads them in full before acting when a request matches (U171).

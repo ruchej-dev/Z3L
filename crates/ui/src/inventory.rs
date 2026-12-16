@@ -859,6 +859,13 @@ pub const ROWS: &[Row] = &[
         icon: Some(crate::icons::actions::MATERIAL),
     },
     Row {
+        id: "node.material.set_many",
+        label: Message::CmdSetMaterialSelection,
+        places: &[Place::Api],
+        applies: Applies::Always,
+        icon: None,
+    },
+    Row {
         id: "node.pivot.set",
         label: Message::CmdSetPivot,
         places: &[Place::Card],

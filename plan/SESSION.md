@@ -6,9 +6,10 @@ goal: Bulk commands select nodes by kind, geometry, size, group or material and 
 
 steps:
   [ ] starting the task
+  [ ] NodeSelector, node.material.set_many and node.delete.many selector
 
-now: starting the task
+now: full gate: cargo xtask ci
 blocked: nothing
-run: cargo xtask task U173
-resume: read the first `files:` path and its callers
+run: cargo xtask ci
+resume: cargo xtask ci
 ```

@@ -2292,6 +2292,7 @@ messages! {
     CmdSetPivot = ["Set pivot", "Задать точку вращения"],
     CmdSetDecor = ["Place the material's picture", "Задать раскладку декора"],
     CmdSetMaterial = ["Assign material", "Назначить материал"],
+    CmdSetMaterialSelection = ["Assign material to selection", "Назначить материал выделению"],
     CmdCenterPivot = ["Center pivot", "Центрировать точку вращения"],
     CmdRebaseOrigin = ["Rebase origin", "Переякорить начало"],
     CmdSetProperty = ["Set property", "Задать свойство"],

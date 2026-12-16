@@ -422,6 +422,28 @@ impl Project {
         panel_bounds(container.children(), Placement::IDENTITY, 0)
     }
 
+    /// The axis-aligned box a node occupies in world millimetres.
+    ///
+    /// The local box's eight corners through the node's world placement — a panel's stance
+    /// included — and the tightest box around them, so a turned node answers the box it really
+    /// stands in. A node with no geometry answers `None`.
+    pub fn bounds_world(&self, id: Id) -> Option<(DVec3, DVec3)> {
+        let (min, max) = self.bounds_local(id)?;
+        let placement = self.world_placement(id)?;
+        let mut low = DVec3::splat(f64::INFINITY);
+        let mut high = DVec3::splat(f64::NEG_INFINITY);
+        for x in [min.x, max.x] {
+            for y in [min.y, max.y] {
+                for z in [min.z, max.z] {
+                    let corner = placement.transform_point(DVec3::new(x, y, z));
+                    low = low.min(corner);
+                    high = high.max(corner);
+                }
+            }
+        }
+        (low.is_finite() && high.is_finite()).then_some((low, high))
+    }
+
     /// The centre of the node's local axis-aligned bounding box, in its own frame.
     ///
     /// The centre of [`Self::bounds_local`], so the two cannot disagree about where a node stands.
@@ -663,6 +685,23 @@ impl Project {
         let mut ids = Vec::new();
         walk(self.root.children(), query, &mut ids, 1);
         ids
+    }
+
+    /// Whether `id` is `root` itself or stands at or below it, bounded by the document's nesting limit.
+    pub fn is_in_subtree(&self, id: Id, root: Id) -> bool {
+        let mut current = Some(id);
+        let mut depth = 0_u32;
+        while let Some(node) = current {
+            if node == root {
+                return true;
+            }
+            if depth >= Self::MAX_ASSEMBLY_DEPTH {
+                break;
+            }
+            depth = depth.saturating_add(1);
+            current = self.parent_of(node);
+        }
+        false
     }
 
     /// The structural kind a node below the root has, by its id.
