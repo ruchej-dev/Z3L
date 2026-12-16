@@ -48,6 +48,26 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
 
+- `[~]` **U172** A scene query reports every node's geometry, bounds and material, and flags import leftovers
+  Why: U170 kitchen cleanup needed extracting scene.json and parsing binary assets by hand:
+   `query tree` names nodes without geometry or bounds, `bounds` takes one id, and the 2 594
+   path objects and 243 micro meshes were only found with an external script.
+  Shape: Extend the read model with `nodes`: one row per node with id, name, kind,
+   parent/group, geometry kind (path/asset/feature/primitive), vertex and face counts, local
+   and world bounds in millimetres, material id or none, and the render material id; optional
+   filters kind, geometry, group, missing material and a row limit with total count, plus a
+   `leftovers` summary counting closed paths, meshes under 5 mm, flat fragments, degenerate
+   extrusions and empty containers. Reach it from `z3l query <scene> nodes` and the MCP `query`
+   tool from the same `Session::read` answer, bounded so a large scene does not fill a model's
+   context with every row.
+  Done: Tests on a fixture holding a real mesh, a path, a micro triangle, a flat sheet, a
+   degenerate extrusion and an empty container: `nodes` reports each geometry kind with its
+   counts and bounds, the material filter finds missing assignments, `leftovers` counts exactly
+   the garbage classes, an unknown filter key is a sentence, the MCP answer equals the CLI
+   answer, a large scene is bounded by the limit, and nothing is written; `cargo xtask ci` is
+   green.
+  `files: app/src/cli/query.rs,crates/engine/src/read.rs,crates/engine/src/session.rs,crates/model/src/project/query.rs,crates/mcp/src/tools.rs`
+
 ## Bugs
 
 ## Next
@@ -123,25 +143,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    whose runner record is missing is refused with both names; a new prototype is authored from
    the window and used without a code change; `cargo xtask ci` is green.
   `files: docs/domain/prototypes.md,docs/domain/classes.md,crates/model/src/class.rs,crates/catalog/src`
-- `[ ]` **U172** A scene query reports every node's geometry, bounds and material, and flags import leftovers
-  Why: U170 kitchen cleanup needed extracting scene.json and parsing binary assets by hand:
-   `query tree` names nodes without geometry or bounds, `bounds` takes one id, and the 2 594
-   path objects and 243 micro meshes were only found with an external script.
-  Shape: Extend the read model with `nodes`: one row per node with id, name, kind,
-   parent/group, geometry kind (path/asset/feature/primitive), vertex and face counts, local
-   and world bounds in millimetres, material id or none, and the render material id; optional
-   filters kind, geometry, group, missing material and a row limit with total count, plus a
-   `leftovers` summary counting closed paths, meshes under 5 mm, flat fragments, degenerate
-   extrusions and empty containers. Reach it from `z3l query <scene> nodes` and the MCP `query`
-   tool from the same `Session::read` answer, bounded so a large scene does not fill a model's
-   context with every row.
-  Done: Tests on a fixture holding a real mesh, a path, a micro triangle, a flat sheet, a
-   degenerate extrusion and an empty container: `nodes` reports each geometry kind with its
-   counts and bounds, the material filter finds missing assignments, `leftovers` counts exactly
-   the garbage classes, an unknown filter key is a sentence, the MCP answer equals the CLI
-   answer, a large scene is bounded by the limit, and nothing is written; `cargo xtask ci` is
-   green.
-  `files: app/src/cli/query.rs,crates/engine/src/read.rs,crates/engine/src/session.rs,crates/model/src/project/query.rs,crates/mcp/src/tools.rs`
 - `[ ]` **U173** Bulk commands select nodes by kind, geometry, size, group or material and edit them in one undo entry
   Why: U170 built an 818-line recipe with hundreds of one-id `node.material.set` and
    `node.delete.many` inputs because a scene has no selector: assigning one material to a whole
