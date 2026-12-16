@@ -48,23 +48,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
 
-- `[~]` **U177** A camera and a light can be aimed at a point and staged from presets
-  Why: U170 aimed the kitchen camera, sun, window, fill and two point lights with hand-computed
-   quaternions in a Python script because `camera.create` and `light.create` take only a raw
-   quaternion and every light must be created one by one.
-  Shape: Optional `look_at` on `camera.create` and `light.create` (eye in placement, target
-   point in world or parent frame) computes the same unit basis the still-life helper uses and
-   refuses a coincident target; add `camera.aim.set` and `light.aim.set` to re-aim an existing
-   node, and named presets that create a small rig (sun, window area, fill area, warm ceiling
-   point, pendant point) with bounded defaults. The guide and CLI show one aiming convention
-   for camera local `-Z` and sun local `-Z`, and the card can type a target instead of Euler
-   values.
-  Done: Tests: a camera created with `look_at` has its forward on the target and its up near
-   +Z; a light created with `look_at` emits towards the target; a coincident target is refused;
-   the room preset creates the named lights with the documented roles and powers; one undo
-   takes a preset rig back; `cargo xtask ci` is green.
-  `files: crates/engine/src/scene_cmds.rs,crates/engine/src/guide.rs,app/src/cli.rs,crates/ui/src/camera_card.rs,crates/ui/src/light_card.rs`
-
 ## Bugs
 
 ## Next
@@ -239,6 +222,23 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/model/src/decor.rs,crates/model/src/panel/mod.rs,crates/engine/src/node_cmds.rs,crates/ui/src/panel_card.rs,crates/materials/src/material.rs,crates/scene/src/decor.rs`
 
 ## Done
+
+- `[x]` **U177** A camera and a light can be aimed at a point and staged from presets
+  Why: U170 aimed the kitchen camera, sun, window, fill and two point lights with hand-computed
+   quaternions in a Python script because `camera.create` and `light.create` take only a raw
+   quaternion and every light must be created one by one.
+  Shape: Optional `look_at` on `camera.create` and `light.create` (eye in placement, target
+   point in world or parent frame) computes the same unit basis the still-life helper uses and
+   refuses a coincident target; add `camera.aim.set` and `light.aim.set` to re-aim an existing
+   node, and named presets that create a small rig (sun, window area, fill area, warm ceiling
+   point, pendant point) with bounded defaults. The guide and CLI show one aiming convention
+   for camera local `-Z` and sun local `-Z`, and the card can type a target instead of Euler
+   values.
+  Done: Tests: a camera created with `look_at` has its forward on the target and its up near
+   +Z; a light created with `look_at` emits towards the target; a coincident target is refused;
+   the room preset creates the named lights with the documented roles and powers; one undo
+   takes a preset rig back; `cargo xtask ci` is green.
+  `files: crates/engine/src/scene_cmds.rs,crates/engine/src/guide.rs,app/src/cli.rs,crates/ui/src/camera_card.rs,crates/ui/src/light_card.rs` — `057f5c5`
 
 - `[x]` **U176** A room shell command creates walls, floor, ceiling and a framed window opening without a catalogue board
   Why: U170 built the kitchen room with twelve manual `panel.create` commands, one catalogue
