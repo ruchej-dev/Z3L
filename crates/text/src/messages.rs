@@ -984,6 +984,17 @@ messages! {
         "Корень; задаёт мировую систему координат и не является мебельным компонентом."
     ],
     ChildrenCount = ["Children  {}", "Дочерние узлы: {}"],
+    InspectorEnterGroup = ["Enter group", "Войти в группу"],
+    InspectorPanelIdentity = ["{} mm · {}", "{} мм · {}"],
+    InspectorChildrenOne = ["{} child", "{} дочерний узел"],
+    InspectorChildrenFew = ["{} children", "{} дочерних узла"],
+    InspectorChildrenMany = ["{} children", "{} дочерних узлов"],
+    InspectorChildrenList = ["{}: {}", "{}: {}"],
+    InspectorNoChildren = ["No children", "Нет дочерних узлов"],
+    InspectorCameraPerspective = ["Perspective, {}°", "Перспективная, {}°"],
+    InspectorCameraOrthographic = ["Orthographic, {} mm", "Ортогональная, {} мм"],
+    InspectorItemMissing = ["Catalogue item {}", "Запись каталога {}"],
+    InspectorDrillingIdentity = ["Bores Ø{} mm", "Отверстия Ø{} мм"],
     SectionCreateInside = ["Create inside", "Создать внутри"],
     AddChildHint = ["The next created node lands in this container", "Следующий созданный узел попадёт в этот контейнер"],
 

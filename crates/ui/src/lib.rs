@@ -36,6 +36,7 @@ mod form;
 pub mod guides;
 pub mod home;
 pub mod icons;
+mod inspector_header;
 mod instance_card;
 pub mod inventory;
 mod joints;

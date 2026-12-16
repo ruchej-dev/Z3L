@@ -22,6 +22,8 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Added
 
+- The inspector's first row names the selected node's kind — with a glyph for panel, group, object, camera, light, instance and drilling — its name and a readable identity such as a panel's thickness and material or a group's children, and a group offers *Enter group* to open its contents without changing the document (U186).
+
 - A postform end profile follows a contour ring and curved plan edges: a whole-contour roundover on a rounded worktop and profiles on ring segments build, a baked rectangle carries its profiles onto the ring, and a decor on a curved side face reads continuously along the edge (N40, ADR 0312).
 
 - A postform end profile carries K3's full roundover section — top and bottom radii, thickness shift, offset and length along the edge, an optional finish section and a cutout/contour target — edited in the panel card, exported in the order package's `profiles` table, and the K3 operation-25 input array imports to the record; scene files from schema 51 no longer open (N39, ADR 0311).

@@ -362,6 +362,30 @@ impl Editor {
         false
     }
 
+    /// Enters one container from the inspector header: a product opens as the working product, a
+    /// group opens as a viewport level and its first child is selected.
+    ///
+    /// The whole action is view state — no field, no revision and no undo entry (U186).
+    pub fn enter_group(&mut self, session: &mut Session, container: Id) {
+        let root = session.project().root().id();
+        let Some(node) = session.project().container(container) else { return };
+        if container == root {
+            return;
+        }
+        if node.is_product() {
+            self.open_product(session, container);
+            return;
+        }
+        let first = node.children().first().map(model::Node::id);
+        self.initialized = true;
+        self.open.insert(container);
+        if let Some(child) = first {
+            self.selection.replace(child);
+        } else {
+            self.selection.replace(container);
+        }
+    }
+
     /// Closes one level and returns the selection to the container that owns it.
     ///
     /// The current node closes when it is an open container; otherwise the nearest open ancestor

@@ -1705,6 +1705,20 @@ fn double_click_enters_one_level_and_reveals_the_child_under_the_pointer() {
 }
 
 #[test]
+fn the_inspector_enter_group_opens_the_group_and_selects_its_first_child_without_a_revision() {
+    let (project, group, _drawer, _front) = grouped_project();
+    let first = project.container(group).and_then(|container| container.children().first()).map(|node| node.id());
+    let mut session = Session::with_directory(project, sample_catalog());
+    let before = session.project().revision();
+    let mut editor = Editor::new();
+
+    editor.enter_group(&mut session, group);
+    assert!(editor.open.contains(&group), "the group opens as a viewport level");
+    assert_eq!(editor.selected_node(), first, "its first child is selected");
+    assert_eq!(session.project().revision(), before, "entering a group writes no document revision");
+}
+
+#[test]
 fn escape_closes_one_level_and_returns_to_the_parent_container() {
     let (project, group, drawer, front) = grouped_project();
     let mut session = Session::with_directory(project, sample_catalog());

@@ -148,6 +148,10 @@ impl Editor {
             ui.label(Message::SelectNodeInTree.text(crate::language(ui.ctx())));
             return outcome;
         };
+        // The shared header names the kind and the readable identity above the name field (U186).
+        if let Some(container) = crate::inspector_header::show(ui, session, primary) {
+            self.enter_group(session, container);
+        }
         // The name is the card's first row for every kind, above the transform (U144).
         self.name_field.show(ui, session, primary);
         ui.separator();
@@ -752,7 +756,7 @@ mod tests {
         let cases = [
             (panel, "Dimensions", "Length"),
             (panel, "Material", "Plain 18 mm board"),
-            (panel, "Surface", "No material"),
+            (panel, "Surface", Message::PanelTextureDirection.text(crate::Lang::En)),
             (panel, "Banding", Message::AddBanding.text(crate::Lang::En)),
             (panel, "Shape", Message::SectionOutline.text(crate::Lang::En)),
             (panel, "Machining", Message::AddOperation.text(crate::Lang::En)),
@@ -760,10 +764,10 @@ mod tests {
             (panel, "Properties", Message::PropertyKindClass.text(crate::Lang::En)),
             (product, "Container", "Children"),
             (product, "Create inside", Message::TreeAddChild.text(crate::Lang::En)),
-            (camera, "Projection", Message::Perspective.text(crate::Lang::En)),
+            (camera, "Projection", Message::FieldOfView.text(crate::Lang::En)),
             (camera, "Lens", Message::LensFocus.text(crate::Lang::En)),
             (camera, "Render view", Message::RenderFromCamera.text(crate::Lang::En)),
-            (light, "Light", Message::Sun.text(crate::Lang::En)),
+            (light, "Light", Message::Intensity.text(crate::Lang::En)),
             (drill, "Drills", "\u{00d8}5 mm,"),
             (cube, "Pivot", Message::Center.text(crate::Lang::En)),
         ];
