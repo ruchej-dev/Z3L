@@ -48,6 +48,23 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
 
+- `[~]` **U176** A room shell command creates walls, floor, ceiling and a framed window opening without a catalogue board
+  Why: U170 built the kitchen room with twelve manual `panel.create` commands, one catalogue
+   ItemId (`1-308`), hand-computed quaternions for wall planes and four split side-wall panels
+   around the window; an imported scene has no catalogue board to borrow for walls.
+  Shape: One command that takes the room bounds, wall thickness, the side that is cut away and
+   zero or more rectangular wall openings (side, horizontal and vertical extents, optional
+   frame and glass), and creates the wall, floor and ceiling solids with render-material slots
+   independent of the board catalogue; the window gets jamb, sill, head and glass with no
+   coplanar faces, and the near side is marked for the cutaway property. The command is in the
+   scene family, is listed in the inventory and the guide, and is one undo entry;
+   `object.cuboid.create` stays the primitive box.
+  Done: Tests: the command builds a room with a window opening and the glass does not overlap
+   the wall faces coplanarly; all surfaces carry render-material slots and no catalogue id is
+   required; a window outside the wall is refused by bounds; one undo removes the shell; the
+   guide/inventory check passes; `cargo xtask ci` is green.
+  `files: crates/engine/src/scene_cmds.rs,crates/engine/src/object_cmds.rs,app/src/cli.rs,crates/ui/src/inventory.rs,crates/model/src/primitive.rs`
+
 ## Bugs
 
 ## Next
@@ -123,22 +140,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    whose runner record is missing is refused with both names; a new prototype is authored from
    the window and used without a code change; `cargo xtask ci` is green.
   `files: docs/domain/prototypes.md,docs/domain/classes.md,crates/model/src/class.rs,crates/catalog/src`
-- `[ ]` **U176** A room shell command creates walls, floor, ceiling and a framed window opening without a catalogue board
-  Why: U170 built the kitchen room with twelve manual `panel.create` commands, one catalogue
-   ItemId (`1-308`), hand-computed quaternions for wall planes and four split side-wall panels
-   around the window; an imported scene has no catalogue board to borrow for walls.
-  Shape: One command that takes the room bounds, wall thickness, the side that is cut away and
-   zero or more rectangular wall openings (side, horizontal and vertical extents, optional
-   frame and glass), and creates the wall, floor and ceiling solids with render-material slots
-   independent of the board catalogue; the window gets jamb, sill, head and glass with no
-   coplanar faces, and the near side is marked for the cutaway property. The command is in the
-   scene family, is listed in the inventory and the guide, and is one undo entry;
-   `object.cuboid.create` stays the primitive box.
-  Done: Tests: the command builds a room with a window opening and the glass does not overlap
-   the wall faces coplanarly; all surfaces carry render-material slots and no catalogue id is
-   required; a window outside the wall is refused by bounds; one undo removes the shell; the
-   guide/inventory check passes; `cargo xtask ci` is green.
-  `files: crates/engine/src/scene_cmds.rs,crates/engine/src/object_cmds.rs,app/src/cli.rs,crates/ui/src/inventory.rs,crates/model/src/primitive.rs`
 - `[ ]` **U177** A camera and a light can be aimed at a point and staged from presets
   Why: U170 aimed the kitchen camera, sun, window, fill and two point lights with hand-computed
    quaternions in a Python script because `camera.create` and `light.create` take only a raw
