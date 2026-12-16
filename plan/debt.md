@@ -113,9 +113,6 @@ module size, layer arrows and duplicated knowledge, `[plan]` the plan tool and i
   two cabinets a workshop apart share the same texels.
 - `[render]` An authored camera uses the scene default near and far planes because the model does not
   store them.
-- `[render]` An authored camera pins the view and disables navigation, so the only way back to the
-  navigable view is clearing the active camera in the inspector; a viewport-level "leave camera view"
-  control is not implemented.
 - `[object]` A constructive object supports one `Extrude` feature; there are no booleans, fillets or
   other feature kinds yet. Collapse is a one-way door and only undo brings the history back. The
   object card still offers `X, Y` text lines for a line-only ring beside the viewport editor.

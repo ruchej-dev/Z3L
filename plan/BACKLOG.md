@@ -123,27 +123,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    whose runner record is missing is refused with both names; a new prototype is authored from
    the window and used without a code change; `cargo xtask ci` is green.
   `files: docs/domain/prototypes.md,docs/domain/classes.md,crates/model/src/class.rs,crates/catalog/src`
-- `[ ]` **U184** Every view keeps its own camera, and the scene's active camera is only the render camera
-  Why: scene_build::scene_camera(project, view) returns the document's active authored camera
-   whenever project.active_camera() is set, and every tab and every leaf in app/src/document.rs
-   calls it. Ticking the camera card's render toggle therefore replaces the camera of every
-   viewport and every split view, and the cutaway rule reads the document active camera, unlike
-   Blender and other editors where each view keeps its own camera and the active render camera
-   is only the scene's render choice.
-  Shape: Store a per-leaf CameraMode in app/src/view_layout.rs: Free, the leaf's own navigable
-   camera, or Pinned Authored with an optional view-through-scene-camera state. The document's
-   active_camera remains the render camera only. The camera card keeps the render-camera toggle
-   and adds a per-view 'look from this camera' action with a pin/lock; navigating a non-pinned
-   view releases it to Free, and a small camera badge and lock appear on that viewport. The
-   viewport frame uses the leaf's effective eye for its own presentation and cutaway, while the
-   final render and headless render keep the document active camera; the Render tab's camera
-   choice stays its own. Choosing or leaving a view camera changes no document revision.
-  Done: Tests: two leaves with different camera modes keep different cameras after activating
-   another scene camera; ticking the render toggle changes no leaf's camera; a non-pinned view
-   returns to Free when orbited while a pinned one stays; cutaway uses each leaf's eye in the
-   viewport and active_camera in the final render; the scene still stores only active_camera;
-   cargo xtask ci is green.
-  `files: app/src/view_layout.rs,app/src/document.rs,app/src/scene_build.rs,crates/ui/src/camera_card.rs,crates/ui/src/view_flags.rs`
 - `[ ]` **U185** A material's decor records its fibre axis, so along-length direction turns a portrait picture's grain along the panel's length
   Why: The six EGGER pictures are portrait (951x2048) with the fibre along the picture's long
    side (V, image height). Decor::uv3_with maps U to the panel's local X, so every panel with
@@ -322,6 +301,28 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: .pi/skills/visual-render-check/SKILL.md,.pi/skills/scene-clean-materialize/SKILL.md,AGENTS.md`
 
 ## Done
+
+- `[x]` **U184** Every view keeps its own camera, and the scene's active camera is only the render camera
+  Why: scene_build::scene_camera(project, view) returns the document's active authored camera
+   whenever project.active_camera() is set, and every tab and every leaf in app/src/document.rs
+   calls it. Ticking the camera card's render toggle therefore replaces the camera of every
+   viewport and every split view, and the cutaway rule reads the document active camera, unlike
+   Blender and other editors where each view keeps its own camera and the active render camera
+   is only the scene's render choice.
+  Shape: Store a per-leaf CameraMode in app/src/view_layout.rs: Free, the leaf's own navigable
+   camera, or Pinned Authored with an optional view-through-scene-camera state. The document's
+   active_camera remains the render camera only. The camera card keeps the render-camera toggle
+   and adds a per-view 'look from this camera' action with a pin/lock; navigating a non-pinned
+   view releases it to Free, and a small camera badge and lock appear on that viewport. The
+   viewport frame uses the leaf's effective eye for its own presentation and cutaway, while the
+   final render and headless render keep the document active camera; the Render tab's camera
+   choice stays its own. Choosing or leaving a view camera changes no document revision.
+  Done: Tests: two leaves with different camera modes keep different cameras after activating
+   another scene camera; ticking the render toggle changes no leaf's camera; a non-pinned view
+   returns to Free when orbited while a pinned one stays; cutaway uses each leaf's eye in the
+   viewport and active_camera in the final render; the scene still stores only active_camera;
+   cargo xtask ci is green.
+  `files: app/src/view_layout.rs,app/src/document.rs,app/src/scene_build.rs,crates/ui/src/camera_card.rs,crates/ui/src/view_flags.rs` — `5e7612a`
 
 - `[x]` **U190** A scene can be geometry-checked before render, and run/render exit nonzero when a panel or node fails to build
   Why: During the kitchen session a profile passed dry-run and saved, yet its panel disappeared
