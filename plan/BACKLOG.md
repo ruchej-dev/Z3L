@@ -123,24 +123,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    whose runner record is missing is refused with both names; a new prototype is authored from
    the window and used without a code change; `cargo xtask ci` is green.
   `files: docs/domain/prototypes.md,docs/domain/classes.md,crates/model/src/class.rs,crates/catalog/src`
-- `[ ]` **K31** a fixing arrives as the joint and the drilling it is, never as two 3.5 mm bodies
-  Why: Measured on 81_1.k3, 2026-12-13: 1 303 units are fasteners (kind 69/70/71) and 70
-   hinges, each a group holding a drilling segment and one or two instances whose bodies are
-   symbols of 0,75…3,5 mm — 2 128 of the 2 344 bodies the import creates are under 70 mm on
-   every side, and about 180 prototypes are a single degenerate triangle of a few microns. In
-   our document a fastener is not a body: it is a Connection (K13) — a catalogue record and a
-   line that derives the bores and one row of the order — so a K3 fixing should arrive as that,
-   with its drilling, and its symbol should not become an object.
-  Shape: A fixing unit becomes the joint it is: the record its unit names (or the placeholder
-   the class table gives), the drilling its segment states (K30), and no mesh for the symbol; a
-   prototype whose surface has no area is counted in Skipped and named in the log instead of
-   becoming an object. The nesting the file states is kept where a fixing holds several parts,
-   and a fitting the workshop buys is named rather than invented.
-  Done: A K3 kitchen's fasteners arrive as joints with their bores and no symbol bodies: the
-   count of imported objects falls by the symbols, 81_1.k3 still imports whole, the panels it
-   crosses carry the holes, a degenerate prototype is counted and named, and cargo xtask ci is
-   green with a test for each of the three.
-  `files: crates/import/src/k3/plan.rs,crates/import/src/plan.rs,app/src/document.rs,docs/domain/k3-file.md`
 - `[ ]` **U172** A scene query reports every node's geometry, bounds and material, and flags import leftovers
   Why: U170 kitchen cleanup needed extracting scene.json and parsing binary assets by hand:
    `query tree` names nodes without geometry or bounds, `bounds` takes one id, and the 2 594
@@ -340,6 +322,25 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/model/src/decor.rs,crates/model/src/panel/mod.rs,crates/engine/src/node_cmds.rs,crates/ui/src/panel_card.rs,crates/materials/src/material.rs,crates/scene/src/decor.rs`
 
 ## Done
+
+- `[x]` **K31** a fixing arrives as the joint and the drilling it is, never as two 3.5 mm bodies
+  Why: Measured on 81_1.k3, 2026-12-13: 1 303 units are fasteners (kind 69/70/71) and 70
+   hinges, each a group holding a drilling segment and one or two instances whose bodies are
+   symbols of 0,75…3,5 mm — 2 128 of the 2 344 bodies the import creates are under 70 mm on
+   every side, and about 180 prototypes are a single degenerate triangle of a few microns. In
+   our document a fastener is not a body: it is a Connection (K13) — a catalogue record and a
+   line that derives the bores and one row of the order — so a K3 fixing should arrive as that,
+   with its drilling, and its symbol should not become an object.
+  Shape: A fixing unit becomes the joint it is: the record its unit names (or the placeholder
+   the class table gives), the drilling its segment states (K30), and no mesh for the symbol; a
+   prototype whose surface has no area is counted in Skipped and named in the log instead of
+   becoming an object. The nesting the file states is kept where a fixing holds several parts,
+   and a fitting the workshop buys is named rather than invented.
+  Done: A K3 kitchen's fasteners arrive as joints with their bores and no symbol bodies: the
+   count of imported objects falls by the symbols, 81_1.k3 still imports whole, the panels it
+   crosses carry the holes, a degenerate prototype is counted and named, and cargo xtask ci is
+   green with a test for each of the three.
+  `files: crates/import/src/k3/plan.rs,crates/import/src/plan.rs,app/src/document.rs,docs/domain/k3-file.md` — `6054107`
 
 - `[x]` **U171** The built-in assistant follows the embedded scene cleanup and visual check skills
   Why: The two workflow skills created during U170 live only in the repository; the built-in
