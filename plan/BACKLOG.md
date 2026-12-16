@@ -166,22 +166,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    library schema round-trips and an older schema is refused/upgraded per ADR 0096/0306; the
    kitchen copy turns its doors' grain vertical; cargo xtask ci is green.
   `files: crates/materials/src/material.rs,crates/materials/src/wire.rs,crates/scene/src/decor.rs,crates/materials/assets/standard/library.json,crates/ui/src/material_window.rs,app/src/scene_build.rs`
-- `[ ]` **U186** The inspector header names the selected node's kind and identity, and a group card says it is a group with its contents
-  Why: Owner, 2026-12-16: selecting the countertop showed `81_1` and it was unclear it was a
-   group; the card did not immediately say what type of object was selected. The owner asks for
-   a clear short type/identity line in the header and icons for panel, group, object, camera,
-   light, instance and drilling.
-  Shape: Add one shared inspector header for every card: a small kind glyph, the kind word
-   (Group / Panel / Object / Camera / Light / Instance / Drilling), the name, and for a group a
-   one-line summary of its children and an Enter-group/selection action; show the imported
-   source name beside a readable identity when different. Keep it on the first row above the
-   rename field and one column wide; use existing icons or add documented SVGs with the icon
-   rules. Test the header for every Node kind and the narrowest panel.
-  Done: Headless tests show the kind word and glyph for each node kind, a `81_1` group says
-   Group with a child count and an enter action, selection of a panel says Panel and its
-   thickness/material identity; `cargo xtask ui-rules`, `cargo xtask skills` and `cargo xtask
-   ci` are green.
-  `files: crates/ui/src/editor/cards.rs,crates/ui/src/container_card.rs,crates/ui/src/object_card.rs,crates/ui/src/panel_card.rs,app/src/side_panels.rs,crates/ui/src/icons.rs`
 - `[ ]` **U187** The context menu and a shortcut find and reveal the selected node in the scene tree
   Why: Owner, 2026-12-16: a selected object cannot be found quickly in the tree; the context
    menu needs a Find in tree action. The tree has search and filters but no reveal path that
@@ -384,6 +368,23 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: .pi/skills/visual-render-check/SKILL.md,.pi/skills/scene-clean-materialize/SKILL.md,AGENTS.md`
 
 ## Done
+
+- `[x]` **U186** The inspector header names the selected node's kind and identity, and a group card says it is a group with its contents
+  Why: Owner, 2026-12-16: selecting the countertop showed `81_1` and it was unclear it was a
+   group; the card did not immediately say what type of object was selected. The owner asks for
+   a clear short type/identity line in the header and icons for panel, group, object, camera,
+   light, instance and drilling.
+  Shape: Add one shared inspector header for every card: a small kind glyph, the kind word
+   (Group / Panel / Object / Camera / Light / Instance / Drilling), the name, and for a group a
+   one-line summary of its children and an Enter-group/selection action; show the imported
+   source name beside a readable identity when different. Keep it on the first row above the
+   rename field and one column wide; use existing icons or add documented SVGs with the icon
+   rules. Test the header for every Node kind and the narrowest panel.
+  Done: Headless tests show the kind word and glyph for each node kind, a `81_1` group says
+   Group with a child count and an enter action, selection of a panel says Panel and its
+   thickness/material identity; `cargo xtask ui-rules`, `cargo xtask skills` and `cargo xtask
+   ci` are green.
+  `files: crates/ui/src/editor/cards.rs,crates/ui/src/container_card.rs,crates/ui/src/object_card.rs,crates/ui/src/panel_card.rs,app/src/side_panels.rs,crates/ui/src/icons.rs` — `23fb2ac`
 
 - `[x]` **N40** An end profile follows a contour ring and curved plan edges, including the rounded worktop 689
   Why: N38 models roundovers only on a rectangular outline edge; the declared-refusal
