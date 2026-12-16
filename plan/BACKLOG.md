@@ -48,26 +48,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
 
-- `[ ]` **U183** A panel's material carries a texture direction like K3: along length, along width or at an angle
-  Why: K3 lets a panel's material set the texture direction for non-isotropic decor: along
-   length (Вдоль B), along width (Вдоль D), or at an angle (По углу), with a drawer/front
-   switch for texture panels; Z3L has a decor turn count and a per-node mapping, but no
-   panel-material direction choice and no arbitrary angle, so grain direction is not authored
-   the way a workshop expects.
-  Shape: Extend the panel's decor direction as document data: a typed direction along length,
-   along width or angle in degrees, stored beside the panel's material slot and mapping, with
-   the existing quarter-turn mapping kept for compat; the frame computes one rotation for the
-   decor UV from it, the material record may name a default direction for anisotropic decors, a
-   command writes it in one undo entry, and the panel card exposes the three choices where the
-   material is chosen; the guide and the wiki note the K3 behaviour and the ADR records the
-   angle limit and the mapping composition.
-  Done: Tests: a striped decor on a panel shows stripes along the panel's length for along
-   length, across it for along width, and at the stated angle for angle, in both the frame UV
-   and the tracer picture; the direction round-trips in a saved scene; clearing it returns to
-   the record default; an angle outside the accepted range is refused by name; cargo xtask ci
-   is green.
-  `files: crates/model/src/decor.rs,crates/model/src/panel/mod.rs,crates/engine/src/node_cmds.rs,crates/ui/src/panel_card.rs,crates/materials/src/material.rs,crates/scene/src/decor.rs`
-
 ## Bugs
 
 ## Next
@@ -145,6 +125,26 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: docs/domain/prototypes.md,docs/domain/classes.md,crates/model/src/class.rs,crates/catalog/src`
 
 ## Done
+
+- `[x]` **U183** A panel's material carries a texture direction like K3: along length, along width or at an angle
+  Why: K3 lets a panel's material set the texture direction for non-isotropic decor: along
+   length (Вдоль B), along width (Вдоль D), or at an angle (По углу), with a drawer/front
+   switch for texture panels; Z3L has a decor turn count and a per-node mapping, but no
+   panel-material direction choice and no arbitrary angle, so grain direction is not authored
+   the way a workshop expects.
+  Shape: Extend the panel's decor direction as document data: a typed direction along length,
+   along width or angle in degrees, stored beside the panel's material slot and mapping, with
+   the existing quarter-turn mapping kept for compat; the frame computes one rotation for the
+   decor UV from it, the material record may name a default direction for anisotropic decors, a
+   command writes it in one undo entry, and the panel card exposes the three choices where the
+   material is chosen; the guide and the wiki note the K3 behaviour and the ADR records the
+   angle limit and the mapping composition.
+  Done: Tests: a striped decor on a panel shows stripes along the panel's length for along
+   length, across it for along width, and at the stated angle for angle, in both the frame UV
+   and the tracer picture; the direction round-trips in a saved scene; clearing it returns to
+   the record default; an angle outside the accepted range is refused by name; cargo xtask ci
+   is green.
+  `files: crates/model/src/decor.rs,crates/model/src/panel/mod.rs,crates/engine/src/node_cmds.rs,crates/ui/src/panel_card.rs,crates/materials/src/material.rs,crates/scene/src/decor.rs` — `c6a56a6`
 
 - `[x]` **U182** Imported objects get meaningful names, and the scene tree finds nodes by geometry and missing material
   Why: The U170 kitchen had 3 497 nodes called Part N, so a person or the assistant could not
