@@ -49,22 +49,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 ## Now
 
 ## Bugs
-- `[ ]` **X158** Moving or editing any node in the large kitchen stays interactive and does not rebuild or upload the whole scene
-  Why: Owner, 2026-12-16: moving any object, shifting a panel or changing any parameter freezes
-   the whole program; every revision lands in `Document::refresh`, which re-evaluates the frame
-   and uploads it, and the kitchen has 3 632 nodes. A drag or a numeric edit must not pay for
-   every unchanged node on every pointer frame.
-  Shape: Profile the kitchen move and a parameter scrub: separate evaluation, pick/overlay and
-   GPU upload; keep the mesh/evaluation cache and reuse unchanged drawable buffers or upload
-   only changed nodes and transforms; carry a node preview in view state/edit scope (one
-   command on release, one undo entry) and avoid a full `refresh` per drag frame; defer
-   non-visual work where possible. Record the before/after timings and node/buffer counts in
-   docs/performance.md.
-  Done: A drag of a panel/object and a parameter scrub over the kitchen copy stays under a
-   frame budget with no full scene evaluation or upload per frame; unchanged cached meshes are
-   not rebuilt; the release commits one revision and one undo entry; perf probes in
-   docs/performance.md carry the measured numbers; cargo xtask ci is green.
-  `files: app/src/document.rs,app/src/scene_build.rs,crates/mesh/src/lib.rs,app/src/translate_gizmo.rs,app/src/rotate_gizmo.rs,app/src/scene_snap.rs,docs/performance.md`
 - `[ ]` **X159** An end profile is a smooth postform radius that trims the edge and can be set on every worktop edge K3 profiles
   Why: Owner, 2026-12-16: on the 38 mm worktop, edge 1 with a 10 mm profile drew two straight
    broken lines instead of a visible radius; trying edge 2 gave `panel 687 cannot profile edge
@@ -457,6 +441,23 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: .pi/skills/visual-render-check/SKILL.md,.pi/skills/scene-clean-materialize/SKILL.md,AGENTS.md`
 
 ## Done
+
+- `[x]` **X158** Moving or editing any node in the large kitchen stays interactive and does not rebuild or upload the whole scene
+  Why: Owner, 2026-12-16: moving any object, shifting a panel or changing any parameter freezes
+   the whole program; every revision lands in `Document::refresh`, which re-evaluates the frame
+   and uploads it, and the kitchen has 3 632 nodes. A drag or a numeric edit must not pay for
+   every unchanged node on every pointer frame.
+  Shape: Profile the kitchen move and a parameter scrub: separate evaluation, pick/overlay and
+   GPU upload; keep the mesh/evaluation cache and reuse unchanged drawable buffers or upload
+   only changed nodes and transforms; carry a node preview in view state/edit scope (one
+   command on release, one undo entry) and avoid a full `refresh` per drag frame; defer
+   non-visual work where possible. Record the before/after timings and node/buffer counts in
+   docs/performance.md.
+  Done: A drag of a panel/object and a parameter scrub over the kitchen copy stays under a
+   frame budget with no full scene evaluation or upload per frame; unchanged cached meshes are
+   not rebuilt; the release commits one revision and one undo entry; perf probes in
+   docs/performance.md carry the measured numbers; cargo xtask ci is green.
+  `files: app/src/document.rs,app/src/scene_build.rs,crates/mesh/src/lib.rs,app/src/translate_gizmo.rs,app/src/rotate_gizmo.rs,app/src/scene_snap.rs,docs/performance.md` — `bd6248e`
 
 - `[x]` **X157** A viewport click picks the visible countertop under the pointer, not a hidden hole, fastener or covered part
   Why: Owner, 2026-12-16: clicking the countertop picked a hole, then another hidden detail,
