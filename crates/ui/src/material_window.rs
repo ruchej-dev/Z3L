@@ -84,6 +84,9 @@ pub enum Act {
     Disconnect(PathBuf),
     /// Copy a read-only record into the workspace as a new record.
     Duplicate(MaterialId),
+    /// Rewrite the workshop's own library file in the current schema after backing up the old
+    /// bytes (ADR 0306).
+    UpgradeLibrary,
 }
 
 /// The picture the record being edited is faced with, as the shell decoded it.
@@ -133,6 +136,10 @@ pub struct MaterialWindow {
     editing: Option<Editing>,
     /// The last refusal, or what the shell said a delete did.
     notice: Option<String>,
+    /// The sentence of a refused workshop library that an explicit upgrade can bring back, shown
+    /// with the two buttons that ask for it or keep the standard set; `None` when no offer stands
+    /// (ADR 0306).
+    upgrade: Option<String>,
     /// Whether the fields hold an edit that has not been written yet.
     dirty: bool,
     /// When the fields were last touched, on the frame's clock.
@@ -174,6 +181,23 @@ impl MaterialWindow {
     /// The sentence the window shows, for a shell test that reads what the person reads.
     pub fn notice(&self) -> Option<&str> {
         self.notice.as_deref()
+    }
+
+    /// Offers the explicit upgrade of a refused workshop library, with the sentence that names the
+    /// file, both schemas and the backup path (ADR 0306).
+    pub fn offer_upgrade(&mut self, sentence: impl Into<String>) {
+        self.upgrade = Some(sentence.into());
+    }
+
+    /// The sentence the upgrade offer shows, for a shell test that reads what the person reads.
+    pub fn upgrade_notice(&self) -> Option<&str> {
+        self.upgrade.as_deref()
+    }
+
+    /// A library loaded again: an offer for the older file no longer stands.
+    pub fn library_loaded(&mut self) {
+        self.upgrade = None;
+        self.notice = None;
     }
 
     /// The record landed in the library: the draft is no longer a record being made.
@@ -383,6 +407,26 @@ pub fn show(
 /// The left column: the library groups, their records, the missing ids and the buttons that act.
 fn list(ui: &mut Ui, window: &mut MaterialWindow, library: &Catalog, used: &Use, act: &mut Option<Act>) {
     let lang = crate::language(ui.ctx());
+    if let Some(sentence) = window.upgrade.clone() {
+        ui.add(egui::Label::new(RichText::new(sentence).small().color(theme::danger(ui))).wrap());
+        ui.horizontal(|ui| {
+            if ui
+                .button(Message::MaterialsUpgradeLibrary.text(lang))
+                .on_hover_text(Message::MaterialsUpgradeLibraryHint.text(lang))
+                .clicked()
+            {
+                *act = Some(Act::UpgradeLibrary);
+            }
+            if ui
+                .button(Message::MaterialsKeepStandard.text(lang))
+                .on_hover_text(Message::MaterialsKeepStandardHint.text(lang))
+                .clicked()
+            {
+                window.upgrade = None;
+            }
+        });
+        ui.add_space(theme::STEP);
+    }
     ui.horizontal(|ui| {
         if ui.button(Message::MaterialNew.text(lang)).clicked() {
             match library.next_id() {

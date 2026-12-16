@@ -64,5 +64,8 @@ pub use material::{
 pub use picture::{MAX_PICTURE_SIDE, Picture, PictureError};
 pub use roughness::{MAX_NOISE_SCALE, MIN_NOISE_SCALE, RoughnessNoise, RoughnessPattern};
 pub use standard::{ROOM_CEILING, ROOM_FLOOR, ROOM_FRAME, ROOM_GLASS, ROOM_WALL};
-pub use store::{ImportError, LIBRARY_FILE, LoadError, MAX_PICTURE_COPIES, Revision, SaveError, Store, TEXTURES_DIR};
+pub use store::{
+    ImportError, LIBRARY_FILE, LoadError, MAX_BACKUP_COPIES, MAX_PICTURE_COPIES, Revision, SaveError, Store,
+    TEXTURES_DIR, UpgradeError, Upgraded,
+};
 pub use wire::LIBRARY_VERSION;

@@ -458,10 +458,23 @@ impl App {
             app.failed(refusal);
         }
         if let Some(refusal) = materials.refusal {
-            log::warn!("the workshop material library could not be read; no material is named: {refusal}");
-            app.failed(refusal);
+            app.apply_library_refusal(Some(refusal));
         }
         Ok(app)
+    }
+
+    /// Shows a refused workshop material library the way the window reports a workspace failure: the
+    /// status bar carries the sentence, and an older schema this build can convert also offers the
+    /// explicit upgrade in the material window (ADR 0306, U181).
+    fn apply_library_refusal(&mut self, refusal: Option<materials_watch::Refusal>) {
+        let Some(refusal) = refusal else {
+            return;
+        };
+        log::warn!("the workshop material library could not be read; no material is named: {}", refusal.sentence);
+        self.failed(refusal.sentence.clone());
+        if refusal.upgradable {
+            self.material_window.offer_upgrade(refusal.sentence);
+        }
     }
 
     /// Builds the application without a window and without a GPU.
@@ -514,7 +527,7 @@ impl App {
         let session =
             if session.materials().is_empty() { session.with_materials(start.library.clone()) } else { session };
         let materials = materials_watch::Watch::start(store.clone(), start.revision);
-        Self::build(
+        let mut app = Self::build(
             ctx,
             render_state,
             settings_store,
@@ -522,7 +535,9 @@ impl App {
             standards,
             session,
             Watching { catalogue: directory, materials },
-        )
+        )?;
+        app.apply_library_refusal(start.refusal);
+        Ok(app)
     }
 
     /// Composes the shell around one document, one workspace and, when the window has one, its GPU.
@@ -664,6 +679,7 @@ impl App {
             Some(ui::material_window::Act::ConnectLibrary) => self.ask_for_library(ctx),
             Some(ui::material_window::Act::Disconnect(path)) => self.disconnect_library(&path),
             Some(ui::material_window::Act::Duplicate(material)) => self.duplicate_material(material),
+            Some(ui::material_window::Act::UpgradeLibrary) => self.upgrade_library(ctx),
             None => {}
         }
         let draft = self.material_window.draft();
@@ -967,6 +983,40 @@ impl App {
         }
     }
 
+    /// Rewrites the workshop's own material library in the schema this build reads, after the
+    /// store keeps the old file byte for byte as a backup, then swaps the records back into every
+    /// tab (ADR 0306, U181).
+    ///
+    /// The upgrade is the person's explicit act from the material window's own button: nothing
+    /// here runs on startup or on a reload, and a refusal writes nothing and leaves the sentence in
+    /// the window.
+    fn upgrade_library(&mut self, ctx: &egui::Context) {
+        let lang = ui::language(ctx);
+        let Some(store) = self.settings_store.materials() else {
+            self.material_window.refused(text::Message::MaterialsNoFolder.text(lang));
+            return;
+        };
+        match store.upgrade() {
+            Ok(upgraded) => {
+                log::info!(
+                    target: "z3l::shell",
+                    "the workshop material library was upgraded from schema {} to {} ({} records); the old file is kept as {}",
+                    upgraded.from,
+                    upgraded.to,
+                    upgraded.records,
+                    upgraded.backup.display()
+                );
+                let refused = self.material_window.upgrade_notice().map(str::to_owned);
+                self.material_window.library_loaded();
+                if refused.is_some() && self.tabs.active().last_error == refused {
+                    self.tabs.active_mut().last_error = None;
+                }
+                self.reload_materials();
+            }
+            Err(error) => self.material_window.refused(error.to_string()),
+        }
+    }
+
     /// Re-reads the workspace catalog after a connection changed and swaps it into every tab.
     fn reload_materials(&mut self) {
         let Some(store) = self.settings_store.materials() else {
@@ -1014,13 +1064,20 @@ impl App {
         while let Some(reload) = self.watching.materials.take() {
             match reload {
                 materials_watch::Reload::Loaded(library) => {
+                    self.material_window.library_loaded();
                     for (_, document) in self.tabs.iter_mut() {
                         document.set_materials(Arc::clone(&library));
                     }
                 }
                 materials_watch::Reload::Refused(refusal) => {
-                    log::warn!("the workshop material library could not be read; the records in use stay: {refusal}");
-                    self.failed(refusal);
+                    log::warn!(
+                        "the workshop material library could not be read; the records in use stay: {}",
+                        refusal.sentence
+                    );
+                    self.failed(refusal.sentence.clone());
+                    if refusal.upgradable {
+                        self.material_window.offer_upgrade(refusal.sentence);
+                    }
                 }
             }
         }

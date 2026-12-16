@@ -250,7 +250,7 @@ impl Catalog {
                         ),
                     });
                 }
-                let library = store.read()?;
+                let library = store.read().map_err(LoadError::without_upgrade)?;
                 let index = catalog.sources.len();
                 catalog.push_source(
                     LibraryInfo {

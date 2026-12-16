@@ -16,7 +16,7 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread;
 use std::time::Duration;
 
-use materials::{Catalog, Revision, Store};
+use materials::{Catalog, LoadError, Revision, Store};
 
 /// How often the worker reads the folder's stamp.
 ///
@@ -31,6 +31,30 @@ const POLL: Duration = Duration::from_millis(400);
 #[cfg(test)]
 const POLL: Duration = Duration::from_millis(2);
 
+/// Why the workshop material library was not read, in the words the status bar and the material
+/// window show.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Refusal {
+    /// The sentence the status bar prints.
+    pub(crate) sentence: String,
+    /// Whether an explicit upgrade of the workshop file can keep its records (ADR 0306): true only
+    /// when the file declares an older schema this build converts and the offer stands for the
+    /// workshop's own library, never for a connected external folder.
+    pub(crate) upgradable: bool,
+}
+
+impl Refusal {
+    /// One refusal from a catalog load, with the offer read from the error itself.
+    fn of(error: &LoadError) -> Self {
+        Self { sentence: error.to_string(), upgradable: matches!(error, LoadError::Version { backup: Some(_), .. }) }
+    }
+
+    /// A refusal that carries no upgrade offer (a folder that cannot even be stat'ed).
+    fn plain(sentence: String) -> Self {
+        Self { sentence, upgradable: false }
+    }
+}
+
 /// The library a workspace starts from, and what the watcher must know to take over from it.
 pub(crate) struct Start {
     /// The libraries a new session opens with, the embedded standard set included.
@@ -40,7 +64,7 @@ pub(crate) struct Start {
     /// Why the workspace's library was not read, when it was not. The caller shows the sentence and
     /// works from the standard set, because a library that broke is a fact about the workshop and
     /// not a reason to draw somebody else's boards.
-    pub(crate) refusal: Option<String>,
+    pub(crate) refusal: Option<Refusal>,
 }
 
 /// Opens the workshop's catalog, or just the embedded standard set when there is no workspace.
@@ -55,7 +79,7 @@ pub(crate) fn open(store: Option<&Store>) -> Start {
         Ok(catalog) => Start { library: Arc::new(catalog), revision, refusal: None },
         Err(refusal) => {
             let fallback = Catalog::open(None).unwrap_or_default();
-            Start { library: Arc::new(fallback), revision, refusal: Some(refusal.to_string()) }
+            Start { library: Arc::new(fallback), revision, refusal: Some(Refusal::of(&refusal)) }
         }
     }
 }
@@ -65,7 +89,7 @@ pub(crate) enum Reload {
     /// A whole snapshot, validated off the frame path and ready to swap in.
     Loaded(Arc<Catalog>),
     /// A revision this build cannot read; the records in use stay in place.
-    Refused(String),
+    Refused(Refusal),
 }
 
 /// The worker that watches one folder, and the channel it hands snapshots over.
@@ -131,12 +155,12 @@ fn poll(store: Store, ticks: &Receiver<()>, events: &Sender<Reload>, held: Optio
                 // The folder cannot even be stat'ed, so no stamp can be compared: try again next
                 // poll and say so once.
                 held = None;
-                let refusal = error.to_string();
-                if reported.as_deref() != Some(refusal.as_str()) {
+                let refusal = Refusal::plain(error.to_string());
+                if reported.as_deref() != Some(refusal.sentence.as_str()) {
                     if events.send(Reload::Refused(refusal.clone())).is_err() {
                         return;
                     }
-                    reported = Some(refusal);
+                    reported = Some(refusal.sentence);
                 }
                 continue;
             }
@@ -153,12 +177,12 @@ fn poll(store: Store, ticks: &Receiver<()>, events: &Sender<Reload>, held: Optio
                 }
             }
             Err(error) => {
-                let refusal = error.to_string();
-                if reported.as_deref() != Some(refusal.as_str()) {
+                let refusal = Refusal::of(&error);
+                if reported.as_deref() != Some(refusal.sentence.as_str()) {
                     if events.send(Reload::Refused(refusal.clone())).is_err() {
                         return;
                     }
-                    reported = Some(refusal);
+                    reported = Some(refusal.sentence);
                 }
             }
         }
@@ -272,7 +296,7 @@ mod tests {
                     "the record itself is the one the file still names"
                 );
             }
-            Reload::Refused(refusal) => panic!("a replaced picture is not a broken library: {refusal}"),
+            Reload::Refused(refusal) => panic!("a replaced picture is not a broken library: {}", refusal.sentence),
         }
     }
 
@@ -288,10 +312,37 @@ mod tests {
         match wait(&watch) {
             Reload::Loaded(_) => panic!("a library of another schema is refused, not loaded"),
             Reload::Refused(refusal) => {
-                assert!(refusal.contains("99"), "the sentence names what the file declares: {refusal}");
-                assert!(refusal.contains("library.json"), "and the file a person has to open: {refusal}");
+                assert!(
+                    refusal.sentence.contains("99"),
+                    "the sentence names what the file declares: {}",
+                    refusal.sentence
+                );
+                assert!(
+                    refusal.sentence.contains("library.json"),
+                    "and the file a person has to open: {}",
+                    refusal.sentence
+                );
+                assert!(!refusal.upgradable, "a newer schema is never offered an upgrade");
             }
         }
         assert!(watch.take().is_none(), "a refusal the shell has seen again is not repeated every poll");
+    }
+
+    #[test]
+    fn a_schema_two_workshop_library_is_refused_with_an_upgrade_offer() {
+        // U181: the sentence names the file, both schema numbers and the backup sibling; the refusal
+        // carries the offer only for an older schema this build converts, and writes nothing.
+        let store = scratch("schema-two");
+        let old =
+            r#"{ "version": 2, "materials": [ { "id": 1, "name": "Oak", "base": { "colour": [0.5, 0.4, 0.3] } } ] }"#;
+        std::fs::write(store.library_path(), old).expect("the old library writes");
+        let start = open(Some(&store));
+        let refusal = start.refusal.as_ref().expect("schema 2 is refused");
+        assert!(refusal.upgradable, "the workshop library offers the explicit upgrade");
+        assert!(refusal.sentence.contains("schema 2"), "{}", refusal.sentence);
+        assert!(refusal.sentence.contains("reads 3"), "{}", refusal.sentence);
+        assert!(refusal.sentence.contains("library.json.v2.bak"), "{}", refusal.sentence);
+        assert_eq!(std::fs::read_to_string(store.library_path()).expect("the old file"), old, "nothing written");
+        assert!(start.library.workspace_library().is_none(), "the standard set stands in until the upgrade");
     }
 }

@@ -25,7 +25,9 @@ use crate::id::MaterialId;
 use crate::library::Library;
 use crate::material::{Base, Material};
 use crate::picture::{Picture, PictureError};
-use crate::wire::{LibraryWire, parse_library_text};
+use crate::wire::{
+    LIBRARY_VERSION, LibraryWire, parse_library_for_upgrade, parse_library_text, probe_version, upgradable,
+};
 
 /// The library's file inside the workshop's settings folder.
 pub const LIBRARY_FILE: &str = "library.json";
@@ -53,7 +55,7 @@ pub enum LoadError {
         reason: String,
     },
     /// The file declares a schema this build does not read.
-    #[error("{path} declares schema {found}; this build reads {expected}")]
+    #[error("{}", describe_version(path, *found, *expected, backup.as_deref()))]
     Version {
         /// The file that was read.
         path: PathBuf,
@@ -61,6 +63,9 @@ pub enum LoadError {
         found: u32,
         /// The version this build writes.
         expected: u32,
+        /// Where an explicit upgrade of an older workshop library keeps the old bytes, when this
+        /// build can upgrade it; an external folder's file is refused without an offer (ADR 0306).
+        backup: Option<PathBuf>,
     },
     /// One record of the file breaks a rule.
     #[error("{path}{}: {reason}", .material.map(|id| format!(", {}", id)).unwrap_or_default())]
@@ -115,6 +120,127 @@ pub enum SaveError {
         /// The reason the operating system gave.
         reason: String,
     },
+}
+
+/// What an explicit upgrade of a workshop material library did (ADR 0306).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Upgraded {
+    /// The library file rewritten in the schema this build reads.
+    pub library: PathBuf,
+    /// The sibling the old file's bytes were kept in.
+    pub backup: PathBuf,
+    /// The schema the file declared before.
+    pub from: u32,
+    /// The schema this build writes.
+    pub to: u32,
+    /// How many records the upgraded file keeps.
+    pub records: usize,
+}
+
+/// Why an explicit upgrade of a workshop library wrote nothing.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum UpgradeError {
+    /// The library could not be read, or its records do not validate.
+    #[error(transparent)]
+    Load(#[from] LoadError),
+    /// The upgraded file could not be written.
+    #[error(transparent)]
+    Save(#[from] SaveError),
+    /// The file is not there, so there is nothing to upgrade.
+    #[error("{path} is not there, so there is no workshop library to upgrade")]
+    Missing {
+        /// The library file the store looked for.
+        path: PathBuf,
+    },
+    /// The file already declares the schema this build reads.
+    #[error("{path} already declares schema {version}; nothing was written")]
+    Current {
+        /// The library file.
+        path: PathBuf,
+        /// The schema the file declares.
+        version: u32,
+    },
+    /// The file declares a schema newer than this build reads: a newer file is never downgraded.
+    #[error(
+        "{path} declares schema {found}, newer than {expected}; this build never downgrades a newer file, so \
+         nothing was written"
+    )]
+    Newer {
+        /// The library file.
+        path: PathBuf,
+        /// The version the file declares.
+        found: u32,
+        /// The version this build writes.
+        expected: u32,
+    },
+    /// The file declares an older schema whose layout this build no longer reads.
+    #[error(
+        "{path} declares schema {found}; this build has no conversion from it to schema {expected}, so \
+         nothing was written"
+    )]
+    Unsupported {
+        /// The library file.
+        path: PathBuf,
+        /// The version the file declares.
+        found: u32,
+        /// The version this build writes.
+        expected: u32,
+    },
+    /// Too many backups of the older schema already stand beside the library.
+    #[error("{path} already has the most backups of schema {found} this build writes; tidy them before upgrading")]
+    BackupFull {
+        /// The library file.
+        path: PathBuf,
+        /// The version the file declares.
+        found: u32,
+    },
+}
+
+/// How many backups of one older schema the upgrade keeps beside one library before it refuses
+/// to add another.
+pub const MAX_BACKUP_COPIES: u32 = 99;
+
+/// The sibling a backup of schema `found` takes, trying `library.json.v<found>.bak`, then
+/// `library.json.v<found>.2.bak` and so on until a name is free: an upgrade never overwrites an
+/// earlier backup (ADR 0306).
+pub(crate) fn free_backup_path(library: &Path, found: u32) -> Option<PathBuf> {
+    for copy in 1..=MAX_BACKUP_COPIES {
+        let name = if copy == 1 {
+            format!("{LIBRARY_FILE}.v{found}.bak")
+        } else {
+            format!("{LIBRARY_FILE}.v{found}.{copy}.bak")
+        };
+        let candidate = library.with_file_name(name);
+        if !candidate.exists() {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+/// The sentence a file of another schema is refused with: the path, both schemas and, when the
+/// workshop's own library can be upgraded, the backup sibling the old file would be kept as.
+fn describe_version(path: &Path, found: u32, expected: u32, backup: Option<&Path>) -> String {
+    let base = format!("{} declares schema {found}; this build reads {expected}", path.display());
+    match backup {
+        Some(backup) => format!(
+            "{base}. Upgrade it explicitly to keep its records: the old file is kept as {} and the current \
+             schema is written in its place",
+            backup.display()
+        ),
+        None => base,
+    }
+}
+
+impl LoadError {
+    /// The same refusal with no upgrade offer: a connected external library is its owner's file,
+    /// and this build never offers to rewrite it (ADR 0306).
+    pub fn without_upgrade(self) -> Self {
+        match self {
+            Self::Version { path, found, expected, .. } => Self::Version { path, found, expected, backup: None },
+            other => other,
+        }
+    }
 }
 
 /// Why a picture a person chose could not be moved into the library's folder.
@@ -200,6 +326,60 @@ impl Store {
     /// Whether the library file itself exists, as opposed to an empty missing-library answer.
     pub fn has_library_file(&self) -> bool {
         self.library_path().is_file()
+    }
+
+    /// The schema `library.json` declares, read from the file's version field alone, or `None`
+    /// when the file is not there (ADR 0306).
+    pub fn declared_version(&self) -> Result<Option<u32>, LoadError> {
+        let path = self.library_path();
+        let text = match fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(LoadError::Read { path, reason: error.to_string() }),
+        };
+        probe_version(&text, &path).map(Some)
+    }
+
+    /// The sibling an explicit upgrade of a schema-`found` library would keep the old bytes in, or
+    /// `None` when every backup name is already taken (ADR 0306).
+    pub fn backup_path(&self, found: u32) -> Option<PathBuf> {
+        free_backup_path(&self.library_path(), found)
+    }
+
+    /// Explicitly rewrites the workshop's own library file in the schema this build reads, after
+    /// keeping the old file byte for byte in a backup sibling (ADR 0306).
+    ///
+    /// A file already current, newer than this build, or of an older layout the current reader
+    /// cannot accept is refused and written nowhere; declining is simply not calling this. The
+    /// older layout is validated as one whole library, its records and pictures checked, before
+    /// the backup is written and the validated records are written in the current schema through
+    /// [`Store::write`]. One file is never rewritten in place without the copy beside it.
+    pub fn upgrade(&self) -> Result<Upgraded, UpgradeError> {
+        let path = self.library_path();
+        let text = match fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Err(UpgradeError::Missing { path }),
+            Err(error) => {
+                return Err(UpgradeError::Load(LoadError::Read { path, reason: error.to_string() }));
+            }
+        };
+        let found = probe_version(&text, &path)?;
+        if found == LIBRARY_VERSION {
+            return Err(UpgradeError::Current { path, version: found });
+        }
+        if found > LIBRARY_VERSION {
+            return Err(UpgradeError::Newer { path, found, expected: LIBRARY_VERSION });
+        }
+        if !upgradable(found) {
+            return Err(UpgradeError::Unsupported { path, found, expected: LIBRARY_VERSION });
+        }
+        let library = parse_library_for_upgrade(&text, &path)?;
+        self.check_pictures(&library, &path)?;
+        let backup =
+            free_backup_path(&path, found).ok_or_else(|| UpgradeError::BackupFull { path: path.clone(), found })?;
+        write_atomically(&backup, text.as_bytes())?;
+        self.write(&library)?;
+        Ok(Upgraded { library: path, backup, from: found, to: LIBRARY_VERSION, records: library.len() })
     }
 
     /// Reads the connected external libraries, or an empty list when no file exists.
@@ -489,7 +669,9 @@ fn write_atomically(target: &Path, bytes: &[u8]) -> Result<(), SaveError> {
         reason: "the library path has no folder".to_owned(),
     })?;
     fs::create_dir_all(parent).map_err(|error| refused(parent, &error))?;
-    let temporary = target.with_file_name(format!(".{LIBRARY_FILE}.tmp"));
+    let name =
+        target.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_else(|| LIBRARY_FILE.to_owned());
+    let temporary = target.with_file_name(format!(".{name}.tmp"));
     let result = (|| {
         let mut file = File::create(&temporary).map_err(|error| refused(&temporary, &error))?;
         file.write_all(bytes).map_err(|error| refused(&temporary, &error))?;
@@ -657,7 +839,10 @@ mod tests {
     fn a_file_of_another_schema_is_refused_with_both_numbers() {
         let store = scratch("version");
         let error = refusal(&store, r#"{ "version": 99, "materials": [] }"#);
-        assert_eq!(error, LoadError::Version { path: store.library_path(), found: 99, expected: LIBRARY_VERSION });
+        assert_eq!(
+            error,
+            LoadError::Version { path: store.library_path(), found: 99, expected: LIBRARY_VERSION, backup: None }
+        );
         assert!(error.to_string().contains("99") && error.to_string().contains(&LIBRARY_VERSION.to_string()));
     }
 
@@ -762,5 +947,97 @@ mod tests {
         let store = Store::at(&root);
         assert_eq!(store.library_path(), root.join("library.json"));
         assert_eq!(store.textures(), root.join("textures"));
+    }
+
+    /// A schema-2 library of one board, as a workshop that has not upgraded keeps on disk.
+    const SCHEMA_TWO: &str = r#"{
+  "version": 2,
+  "materials": [
+    { "id": 1, "name": "EGGER oak", "base": { "colour": [0.55, 0.4, 0.25], "roughness": 0.6 } }
+  ]
+}"#;
+
+    #[test]
+    fn a_schema_two_library_is_reported_with_both_schemas_and_a_backup_path_and_upgrades_explicitly() {
+        let store = scratch("upgrade-schema-two");
+        fs::create_dir_all(store.root()).expect("the folder");
+        fs::write(store.library_path(), SCHEMA_TWO).expect("the old file");
+
+        // The refusal names the file, both schema numbers and the backup sibling an upgrade would
+        // keep the old bytes in; it writes nothing.
+        let error = store.read().expect_err("schema 2 is refused by the reader");
+        let backup = store.root().join("library.json.v2.bak");
+        assert_eq!(
+            error,
+            LoadError::Version {
+                path: store.library_path(),
+                found: 2,
+                expected: LIBRARY_VERSION,
+                backup: Some(backup.clone())
+            }
+        );
+        let sentence = error.to_string();
+        assert!(sentence.contains("library.json"), "{sentence}");
+        assert!(sentence.contains("schema 2") && sentence.contains("reads 3"), "{sentence}");
+        assert!(sentence.contains("library.json.v2.bak"), "{sentence}");
+        assert_eq!(store.read().expect_err("still refused"), error, "declining leaves the file as it was");
+        assert_eq!(fs::read_to_string(store.library_path()).expect("the old file"), SCHEMA_TWO, "byte for byte");
+        assert!(!backup.exists(), "no backup before the upgrade is asked for");
+        assert_eq!(store.declared_version(), Ok(Some(2)));
+
+        // The explicit upgrade keeps the old bytes as the backup and writes the current schema with
+        // the record preserved.
+        let upgraded = store.upgrade().expect("schema 2 upgrades");
+        assert_eq!((upgraded.from, upgraded.to, upgraded.records), (2, LIBRARY_VERSION, 1));
+        assert_eq!(upgraded.backup, backup);
+        assert_eq!(fs::read_to_string(&backup).expect("the backup"), SCHEMA_TWO, "the old file is kept whole");
+        let read = store.read().expect("the upgraded file loads");
+        let record = read.get(id(1)).expect("the record is preserved");
+        assert_eq!(record.name(), "EGGER oak");
+        assert_eq!(record.base().expect("a base").colour(), [0.55, 0.4, 0.25]);
+        assert_eq!(store.declared_version(), Ok(Some(LIBRARY_VERSION)));
+        assert!(fs::read_to_string(store.library_path()).expect("the new file").contains("\"version\": 3"));
+
+        // A second upgrade of the current file is refused and writes nothing.
+        let current = fs::read_to_string(store.library_path()).expect("the new file");
+        let error = store.upgrade().expect_err("already current");
+        assert!(matches!(error, UpgradeError::Current { version, .. } if version == LIBRARY_VERSION));
+        assert_eq!(fs::read_to_string(store.library_path()).expect("the new file"), current);
+    }
+
+    #[test]
+    fn an_upgrade_of_a_newer_or_unknown_file_writes_nothing() {
+        let newer = scratch("upgrade-newer");
+        fs::create_dir_all(newer.root()).expect("the folder");
+        let text = r#"{ "version": 99, "materials": [] }"#;
+        fs::write(newer.library_path(), text).expect("the file");
+        let error = newer.upgrade().expect_err("a newer schema is refused");
+        assert!(matches!(error, UpgradeError::Newer { found: 99, .. }), "{error}");
+        assert_eq!(fs::read_to_string(newer.library_path()).expect("the file"), text, "nothing written");
+
+        let unknown = scratch("upgrade-old");
+        fs::create_dir_all(unknown.root()).expect("the folder");
+        let text = r#"{ "version": 1, "materials": [] }"#;
+        fs::write(unknown.library_path(), text).expect("the file");
+        let error = unknown.upgrade().expect_err("schema 1 has no conversion");
+        assert!(matches!(error, UpgradeError::Unsupported { found: 1, .. }), "{error}");
+        assert_eq!(fs::read_to_string(unknown.library_path()).expect("the file"), text);
+
+        let missing = scratch("upgrade-missing");
+        let error = missing.upgrade().expect_err("there is no file to upgrade");
+        assert!(matches!(error, UpgradeError::Missing { .. }), "{error}");
+    }
+
+    #[test]
+    fn an_existing_backup_is_never_overwritten_by_a_second_upgrade() {
+        let store = scratch("upgrade-backup");
+        fs::create_dir_all(store.root()).expect("the folder");
+        fs::write(store.library_path(), SCHEMA_TWO).expect("the old file");
+        let first = store.root().join("library.json.v2.bak");
+        fs::write(&first, "an earlier backup").expect("the earlier backup");
+        let upgraded = store.upgrade().expect("the upgrade takes the next free name");
+        assert_eq!(upgraded.backup, store.root().join("library.json.v2.2.bak"));
+        assert_eq!(fs::read_to_string(&first).expect("the earlier backup"), "an earlier backup");
+        assert_eq!(fs::read_to_string(&upgraded.backup).expect("the new backup"), SCHEMA_TWO);
     }
 }

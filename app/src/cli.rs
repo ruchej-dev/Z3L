@@ -75,6 +75,7 @@ usage: z3l                 open the editor
                     [--group <node>] [--missing-material] [--limit <n>]
        z3l query <scene.z3l> z3l://scene/tree|box|parts|diagnostics
        z3l materials [--library standard|workspace|external] [--name <text>] [--id <n>] [--short]
+       z3l materials --upgrade
 
 export writes an order package from a saved scene without opening a window:
   --out <path>       the package directory for `bundle`, the package file for `single`
@@ -184,6 +185,10 @@ materials lists the workshop's render material library as one JSON object; it ne
   --short            print one line per record with id, name, origin and read-only state
   It reads the embedded standard set and the workshop's library beside settings.json; a library
   that cannot be read is reported as a sentence naming the file.
+  --upgrade          rewrite the workshop's own library.json in the schema this build reads,
+                     keeping the old file beside it as a backup; an older file the current reader
+                     still accepts is validated first, and a current, newer or unconvertible file
+                     is refused with a sentence and written nowhere (ADR 0306)
 ";
 
 /// What one run of the program does.
@@ -290,6 +295,8 @@ pub struct MaterialsArgs {
     pub id: Option<u32>,
     /// Print one line per record instead of JSON.
     pub short: bool,
+    /// Rewrite the workshop's own library file in the schema this build reads, keeping a backup.
+    pub upgrade: bool,
 }
 
 /// One `inspect` request, already checked.
@@ -672,10 +679,18 @@ fn materials_args(args: &[String]) -> Result<Command, CliError> {
                     })?);
             }
             "--short" => request.short = true,
+            "--upgrade" => request.upgrade = true,
             other => {
                 return Err(CliError::Usage(format!("`{other}` is not a materials option; run `z3l --help`")));
             }
         }
+    }
+    if request.upgrade && (request.library.is_some() || request.name.is_some() || request.id.is_some() || request.short)
+    {
+        return Err(CliError::Usage(
+            "`--upgrade` writes the library, so it cannot be combined with `--library`, `--name`, `--id` or `--short`"
+                .to_owned(),
+        ));
     }
     Ok(Command::Materials(request))
 }
@@ -1263,6 +1278,7 @@ mod tests {
             "--library",
             "--name",
             "--short",
+            "--upgrade",
             "materials [--library",
             "--only",
             "--hide",
@@ -1344,8 +1360,15 @@ mod tests {
                 name: Some("oak".to_owned()),
                 id: Some(7),
                 short: true,
+                upgrade: false,
             })
         );
+        assert_eq!(
+            parse(&words(&["materials", "--upgrade"])).expect("the upgrade flag"),
+            Command::Materials(MaterialsArgs { upgrade: true, ..MaterialsArgs::default() })
+        );
+        let error = parse(&words(&["materials", "--upgrade", "--short"])).expect_err("--upgrade writes the file");
+        assert!(error.to_string().contains("--upgrade"), "{error}");
         assert_eq!(parse(&words(&["materials"])).expect("no flag"), Command::Materials(MaterialsArgs::default()));
         for (line, expected) in [
             (vec!["materials", "--library", "nowhere"], "not a material library"),

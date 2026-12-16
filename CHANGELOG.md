@@ -22,6 +22,8 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Added
 
+- A workshop's render material library of an older schema is now reported with its file, both schema numbers and the backup path an upgrade would keep the old bytes in, and can be upgraded explicitly from `z3l materials --upgrade` or the material window's *Upgrade library* button: the old file is kept byte for byte as `library.json.v<schema>.bak`, the validated records are written in the current schema, and a current, newer or unconvertible file, an external folder or a declined offer is written nowhere (U181, ADR 0306).
+
 - The viewport picture can be saved as a PNG: **File > Save viewport picture…** and `z3l viewport <scene.z3l> --out <path> [--size <w>x<h>]` write what the viewport draws — the active authored camera when the scene has one, the fitted view otherwise, at that camera's frame size or 1920×1080 — without touching the scene, its selection or its undo history (U180).
 
 - A diagnostic render can frame one node or group and omit named nodes: `z3l render --only <node>` and repeated `--hide <node>` (and the MCP `render_preview` request's `only`/`hide` fields) filter the evaluated frame on a copy without writing the scene, frame the isolated node's bounds, and refuse a node id not in the scene (U179).

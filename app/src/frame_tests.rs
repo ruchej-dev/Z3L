@@ -10693,6 +10693,71 @@ fn the_render_place_opens_the_material_window_and_a_new_record_lands_in_the_libr
 }
 
 #[test]
+fn a_schema_two_library_offers_its_upgrade_and_declining_leaves_the_file_byte_for_byte() {
+    // U181: opening the shell over an older workshop library shows the refusal with both schema
+    // numbers and the backup path in the status bar and the material window, with an explicit
+    // Upgrade button and a Keep-the-standard-set button; declining writes nothing.
+    let old = r#"{ "version": 2, "materials": [ { "id": 1, "name": "EGGER oak", "base": { "colour": [0.55, 0.4, 0.25] } } ] }"#;
+    let mut harness = Harness::in_folder(
+        "frame-materials-upgrade-decline",
+        crate::scene_build::demo_session().expect("the sample session"),
+        |folder| {
+            std::fs::write(folder.join("library.json"), old).expect("the old library");
+        },
+    );
+    harness.app.material_window.open();
+    harness.settle();
+    let sentence = harness.app.material_window.upgrade_notice().expect("the window offers the upgrade").to_owned();
+    assert!(sentence.contains("schema 2") && sentence.contains("reads 3"), "{sentence}");
+    assert!(sentence.contains("library.json.v2.bak"), "{sentence}");
+    assert_eq!(harness.app.tabs.active().last_error.as_deref(), Some(sentence.as_str()), "the bar shows it");
+    assert!(harness.drew(Message::MaterialsUpgradeLibrary.text(Lang::En)), "the upgrade button is drawn");
+    assert!(harness.drew(Message::MaterialsKeepStandard.text(Lang::En)), "the standard-set button is drawn");
+
+    let keep = Message::MaterialsKeepStandard.text(Lang::En);
+    harness.click(drawn_point(&harness, keep), egui::PointerButton::Primary);
+    harness.settle();
+    assert_eq!(harness.app.material_window.upgrade_notice(), None, "declining closes the offer");
+    assert_eq!(std::fs::read_to_string(material_store(&harness).library_path()).expect("the old file"), old);
+    assert!(!material_store(&harness).library_path().with_file_name("library.json.v2.bak").exists());
+}
+
+#[test]
+fn the_material_window_upgrades_an_older_library_from_its_button() {
+    // U181: the button rewrites the workshop's library in schema 3 with the record preserved and
+    // the old bytes kept as the named backup; the records reach the frame and the refusal leaves
+    // the status bar.
+    let old = r#"{ "version": 2, "materials": [ { "id": 1, "name": "EGGER oak", "base": { "colour": [0.55, 0.4, 0.25] } } ] }"#;
+    let mut harness = Harness::in_folder(
+        "frame-materials-upgrade-click",
+        crate::scene_build::demo_session().expect("the sample session"),
+        |folder| {
+            std::fs::write(folder.join("library.json"), old).expect("the old library");
+        },
+    );
+    harness.app.material_window.open();
+    harness.settle();
+    let upgrade = Message::MaterialsUpgradeLibrary.text(Lang::En);
+    harness.click(drawn_point(&harness, upgrade), egui::PointerButton::Primary);
+    harness.settle();
+    let store = material_store(&harness);
+    let library = store.read().expect("the upgraded file loads");
+    let record = library.records().next().expect("the record is kept");
+    assert_eq!((record.id().get(), record.name()), (1, "EGGER oak"));
+    assert_eq!(
+        std::fs::read_to_string(store.library_path().with_file_name("library.json.v2.bak")).expect("the backup"),
+        old
+    );
+    assert_eq!(harness.app.material_window.upgrade_notice(), None, "the offer is gone");
+    assert_eq!(harness.app.material_window.notice(), None, "the upgrade is not refused");
+    assert!(
+        harness.app.tabs.active().session.materials().records().any(|record| record.name() == "EGGER oak"),
+        "the upgraded records reach the frame"
+    );
+    assert_eq!(harness.app.tabs.active().last_error, None, "the refusal left the status bar");
+}
+
+#[test]
 fn a_record_the_library_refuses_leaves_the_file_untouched_and_says_which_field() {
     // The page's own ranges are the crate's, so the only record a person can build is one the crate
     // accepts; the refusal that is reachable is the library's (two records one name), and it leaves

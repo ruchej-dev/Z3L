@@ -1150,6 +1150,16 @@ messages! {
         "The workspace has no settings folder, so a library cannot be written.",
         "У рабочей области нет папки настроек, поэтому библиотеку некуда записать."
     ],
+    MaterialsUpgradeLibrary = ["Upgrade library", "Обновить библиотеку"],
+    MaterialsUpgradeLibraryHint = [
+        "Rewrite library.json in the schema this build reads, keeping the old file as a backup",
+        "Переписать library.json в схеме, которую читает эта сборка, сохранив старый файл как резервную копию"
+    ],
+    MaterialsKeepStandard = ["Keep the standard set", "Оставить стандартный набор"],
+    MaterialsKeepStandardHint = [
+        "Keep drawing with the standard materials; the old file is left as it is",
+        "Рисовать стандартными материалами; старый файл остаётся как есть"
+    ],
     MaterialNew = ["New material", "Новый материал"],
     MaterialDefaultName = ["Material {}", "Материал {}"],
     MaterialNoFreeId = ["The library has no free number left.", "В библиотеке не осталось свободного номера."],

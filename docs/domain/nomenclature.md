@@ -338,6 +338,16 @@ channels and compact decor and roughness summaries. Optional filters select one 
 name substring without case or one global id; a library that cannot be read is reported as the
 sentence naming its file, never an empty list (U178).
 
+A workshop `library.json` declaring another schema is refused with its file and both schema numbers;
+when it declares an older schema the current reader still accepts (schema 2 → 3 added one optional
+field), the refusal also names the backup sibling an explicit upgrade would keep the old bytes as
+(`library.json.v<schema>.bak`). `z3l materials --upgrade` and the material window's *Upgrade library*
+button rewrite the file explicitly: the old schema is validated through the current reader, the old
+bytes are copied byte for byte to the first free backup name, and the records are written in the
+current schema; a current, newer or unconvertible file is refused and written nowhere, and a
+declined offer leaves the file as it was. A connected external library is its owner's file and is
+never offered the upgrade (ADR 0306, U181).
+
 A record that names no material is complete — a workshop may know a plate it does not draw yet. A
 record that names a base or a finish the library no longer carries **still resolves**: it keeps its
 id, its kind and its numbers, and the gap is reported as a diagnostic beside the record with the

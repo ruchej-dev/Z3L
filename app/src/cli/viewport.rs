@@ -43,7 +43,10 @@ fn perform_with(
     crate::preview::write_picture(state, &session, size, &args.out).map_err(CliError::Viewport)?;
     let mut lines = Vec::new();
     if let Some(refusal) = workshop.refusal {
-        lines.push(format!("the workshop's material library could not be read, so no board is faced: {refusal}"));
+        lines.push(format!(
+            "the workshop's material library could not be read, so no board is faced: {}",
+            refusal.sentence
+        ));
     }
     let bytes = std::fs::metadata(&args.out).map(|metadata| metadata.len()).unwrap_or(0);
     lines.push(format!("{}: {} x {}, {} bytes", args.out.display(), size.width(), size.height(), bytes));

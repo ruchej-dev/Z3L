@@ -198,6 +198,20 @@ pub fn materials(args: &MaterialsArgs) -> Result<String, CliError> {
 /// tool and the built-in assistant use — and a library that cannot be read is a sentence naming
 /// its file rather than an empty list.
 pub(crate) fn materials_with(store: Option<&materials::Store>, args: &MaterialsArgs) -> Result<String, CliError> {
+    if args.upgrade {
+        let store = store.ok_or_else(|| {
+            CliError::Query("this build has no workshop folder, so the material library cannot be upgraded".to_owned())
+        })?;
+        let upgraded = store.upgrade().map_err(|error| CliError::Query(error.to_string()))?;
+        return Ok(format!(
+            "{}: schema {} -> {}, {} record(s); the old file is kept as {}",
+            upgraded.library.display(),
+            upgraded.from,
+            upgraded.to,
+            upgraded.records,
+            upgraded.backup.display()
+        ));
+    }
     let catalog = materials::Catalog::open(store).map_err(|error| CliError::Query(error.to_string()))?;
     let root = Container::new(
         Id::new(1).ok_or_else(|| CliError::Query("a material list needs a root id".to_owned()))?,
@@ -695,6 +709,41 @@ mod tests {
         let message = error.to_string();
         assert!(message.contains("library.json"), "the sentence names the file: {message}");
         assert!(message.contains("not a material library") || message.contains("cannot read"), "{message}");
+    }
+
+    #[test]
+    fn an_older_workspace_library_is_reported_with_its_backup_path_and_upgrades_through_the_line() {
+        // U181: the refusal names the file, both schemas and the backup an upgrade writes; the
+        // explicit --upgrade command rewrites the file in the current schema with the record kept
+        // and the old bytes beside it.
+        let directory = scratch_dir("cli-materials-upgrade");
+        let store = materials::Store::at(&directory);
+        let old = r#"{
+  "version": 2,
+  "materials": [
+    { "id": 1, "name": "EGGER oak", "base": { "colour": [0.55, 0.4, 0.25] } }
+  ]
+}"#;
+        std::fs::write(store.library_path(), old).expect("the old file writes");
+        let error = materials_with(Some(&store), &MaterialsArgs::default()).expect_err("schema 2 is refused");
+        let message = error.to_string();
+        assert!(message.contains("library.json") && message.contains("schema 2"), "{message}");
+        assert!(message.contains(&materials::LIBRARY_VERSION.to_string()), "{message}");
+        assert!(message.contains("library.json.v2.bak"), "the backup path is named: {message}");
+        assert_eq!(std::fs::read_to_string(store.library_path()).expect("the old file"), old, "nothing written");
+
+        let upgraded = materials_with(Some(&store), &MaterialsArgs { upgrade: true, ..MaterialsArgs::default() })
+            .expect("the upgrade rewrites the file");
+        assert!(upgraded.contains("schema 2 -> 3"), "{upgraded}");
+        assert!(upgraded.contains("library.json.v2.bak"), "the old file is named: {upgraded}");
+        assert_eq!(
+            std::fs::read_to_string(store.library_path().with_file_name("library.json.v2.bak")).expect("the backup"),
+            old
+        );
+        let read = store.read().expect("the upgraded file loads");
+        let record = read.records().next().expect("the record is preserved");
+        assert_eq!((record.id().get(), record.name()), (1, "EGGER oak"));
+        assert_eq!(record.base().expect("a base").colour(), [0.55, 0.4, 0.25]);
     }
 
     #[test]

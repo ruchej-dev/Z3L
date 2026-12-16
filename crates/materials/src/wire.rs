@@ -268,8 +268,48 @@ pub(crate) fn parse_library_text(text: &str, path: &Path) -> Result<Library, Loa
     let wire: LibraryWire = serde_json::from_str(text)
         .map_err(|error| LoadError::Parse { path: path.to_path_buf(), reason: error.to_string() })?;
     if wire.version != LIBRARY_VERSION {
-        return Err(LoadError::Version { path: path.to_path_buf(), found: wire.version, expected: LIBRARY_VERSION });
+        // The workshop's own library of an older schema the current reader still accepts is offered
+        // an explicit upgrade, with the sibling the old bytes would be kept as (ADR 0306). A newer
+        // file, or one whose layout this build cannot read, carries no offer.
+        let backup = if upgradable(wire.version) { crate::store::free_backup_path(path, wire.version) } else { None };
+        return Err(LoadError::Version {
+            path: path.to_path_buf(),
+            found: wire.version,
+            expected: LIBRARY_VERSION,
+            backup,
+        });
     }
+    wire.into_library(path)
+}
+
+/// The older schemas an explicit upgrade can convert into this one without a migration (ADR 0306).
+///
+/// Schema 3 added one optional field (`roughness_noise`) that defaults when absent, so the current
+/// reader accepts a schema-2 layout field for field. Schema 1 renamed `covers_um` to `width_um` and
+/// is not readable by this build, so it is refused rather than guessed.
+pub(crate) const UPGRADABLE: &[u32] = &[2];
+
+/// Whether `version` is an older schema this build can convert into the one it reads.
+pub(crate) fn upgradable(version: u32) -> bool {
+    version < LIBRARY_VERSION && UPGRADABLE.contains(&version)
+}
+
+/// The schema a library file declares, read from its `version` field alone.
+pub(crate) fn probe_version(text: &str, path: &Path) -> Result<u32, LoadError> {
+    #[derive(Deserialize)]
+    struct VersionProbe {
+        version: u32,
+    }
+    let probe: VersionProbe = serde_json::from_str(text)
+        .map_err(|error| LoadError::Parse { path: path.to_path_buf(), reason: error.to_string() })?;
+    Ok(probe.version)
+}
+
+/// Parses an older library file for an explicit upgrade, with the records validated and the version
+/// checked by the caller before any byte is written.
+pub(crate) fn parse_library_for_upgrade(text: &str, path: &Path) -> Result<Library, LoadError> {
+    let wire: LibraryWire = serde_json::from_str(text)
+        .map_err(|error| LoadError::Parse { path: path.to_path_buf(), reason: error.to_string() })?;
     wire.into_library(path)
 }
 

@@ -70,7 +70,7 @@ fn frame_of(
     let evaluated =
         crate::scene_build::evaluate_with(&mut cache, &mut kernel, &session, &ViewFlags::default(), None, materials)
             .map_err(CliError::Render)?;
-    Ok((session, evaluated, workshop.refusal))
+    Ok((session, evaluated, workshop.refusal.map(|refusal| refusal.sentence)))
 }
 
 /// Renders a saved scene to one PNG and returns the lines to print.
