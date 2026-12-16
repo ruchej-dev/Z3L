@@ -145,21 +145,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    library schema round-trips and an older schema is refused/upgraded per ADR 0096/0306; the
    kitchen copy turns its doors' grain vertical; cargo xtask ci is green.
   `files: crates/materials/src/material.rs,crates/materials/src/wire.rs,crates/scene/src/decor.rs,crates/materials/assets/standard/library.json,crates/ui/src/material_window.rs,app/src/scene_build.rs`
-- `[ ]` **U188** A compact view and camera picker in the viewport corner switches the active view's camera or standard view quickly
-  Why: Owner, 2026-12-16: there is no fast way to switch the view camera; asked for a view
-   selector in the view panel or a small dropdown in the corner of the scene. The corner
-   currently holds the orientation cube, and the camera/render choice is far from the pointer.
-  Shape: Place a small dropdown beside the corner orientation widget (visible in every split
-   leaf or on the active leaf, decided with the UI skill) listing Free view, the authored scene
-   cameras and the standard orthographic views, marking the leaf's current camera (§U184).
-   Choosing an authored camera sets that leaf's view mode; switching standard views snaps the
-   leaf without touching `active_camera` or the document; include a camera icon and keyboard
-   access and keep it inside the corner even at the narrowest window.
-  Done: Headless tests: two split leaves show independent selections; picking a camera changes
-   only the active leaf; picking a standard view changes projection/framing without a document
-   revision; the corner picker fits 640 pt and is reachable by keyboard; `cargo xtask ui-rules`
-   and `cargo xtask ci` are green.
-  `files: app/src/view_cluster.rs,app/src/view_layout.rs,crates/ui/src/view_flags.rs,app/src/document.rs,app/src/gizmo.rs`
 - `[ ]` **U191** Scene queries are script-friendly: one node in full, JSONL and field selection, bounds/group filters and scene info/diff
   Why: During the kitchen audit I had to extract scene.json with a temporary Python script,
    walk the tree, compute world transforms and list panels by world bounds. `z3l query nodes`
@@ -301,6 +286,22 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: .pi/skills/visual-render-check/SKILL.md,.pi/skills/scene-clean-materialize/SKILL.md,AGENTS.md`
 
 ## Done
+
+- `[x]` **U188** A compact view and camera picker in the viewport corner switches the active view's camera or standard view quickly
+  Why: Owner, 2026-12-16: there is no fast way to switch the view camera; asked for a view
+   selector in the view panel or a small dropdown in the corner of the scene. The corner
+   currently holds the orientation cube, and the camera/render choice is far from the pointer.
+  Shape: Place a small dropdown beside the corner orientation widget (visible in every split
+   leaf or on the active leaf, decided with the UI skill) listing Free view, the authored scene
+   cameras and the standard orthographic views, marking the leaf's current camera (§U184).
+   Choosing an authored camera sets that leaf's view mode; switching standard views snaps the
+   leaf without touching `active_camera` or the document; include a camera icon and keyboard
+   access and keep it inside the corner even at the narrowest window.
+  Done: Headless tests: two split leaves show independent selections; picking a camera changes
+   only the active leaf; picking a standard view changes projection/framing without a document
+   revision; the corner picker fits 640 pt and is reachable by keyboard; `cargo xtask ui-rules`
+   and `cargo xtask ci` are green.
+  `files: app/src/view_cluster.rs,app/src/view_layout.rs,crates/ui/src/view_flags.rs,app/src/document.rs,app/src/gizmo.rs` — `096f8a6`
 
 - `[x]` **U184** Every view keeps its own camera, and the scene's active camera is only the render camera
   Why: scene_build::scene_camera(project, view) returns the document's active authored camera
