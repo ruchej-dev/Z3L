@@ -392,6 +392,33 @@ pub struct SceneFailure {
     pub message: String,
 }
 
+/// The answer of a geometry check over the whole document, independent of view state.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GeometryCheck {
+    /// How many geometry-bearing nodes were built: panels, objects and instances.
+    pub checked: usize,
+    /// The nodes the geometry kernel refused, in tree order.
+    pub failures: Vec<SceneFailure>,
+}
+
+/// Builds every panel, object and instance of `session` through the geometry kernel, ignoring
+/// hidden flags, cutaway walls and picture framing, so a headless job can check a scene before
+/// rendering or saving it (U190).
+pub fn check_geometry(session: &Session) -> Result<GeometryCheck, String> {
+    let mut cache = EvaluationCache::new();
+    let mut kernel = TruckKernel::new();
+    let mut decors = Decors::new();
+    let materials = FrameMaterials::new(session.materials(), None, &mut decors);
+    let flags = ViewFlags::default();
+    let mut evaluation = Evaluation::new(&mut cache, &mut kernel, session, &flags, None, materials);
+    let root_world = Placement::compose(Placement::IDENTITY, session.project().root().placement()).map_err(describe)?;
+    let mut checked = 0_usize;
+    for child in session.project().root().children() {
+        checked = checked.saturating_add(evaluation.check_node(child, root_world));
+    }
+    Ok(GeometryCheck { checked, failures: std::mem::take(&mut evaluation.failures) })
+}
+
 /// Builds the demonstration project the interface tests draw.
 ///
 /// Three panels exercise face shading, through and blind cutouts, and both container kinds: an
@@ -951,6 +978,51 @@ impl<'a> Evaluation<'a> {
     /// Whether the node is a saved cutaway wall the active camera stands outside of (U175).
     fn cut_away(&self, id: Id) -> bool {
         self.camera_eye.is_some_and(|eye| self.session.project().cutaway_omits(id, eye))
+    }
+
+    /// Checks one subtree without skipping hidden or cutaway nodes, returning how many
+    /// geometry-bearing nodes it holds and recording any failure.
+    fn check_node(&mut self, child: &Node, parent: Placement) -> usize {
+        match child {
+            Node::Container(container) => {
+                let world = match Placement::compose(parent, container.placement()) {
+                    Ok(world) => world,
+                    Err(error) => {
+                        self.failures.push(SceneFailure { id: container.id(), message: describe(error) });
+                        return 0;
+                    }
+                };
+                let mut checked = 0_usize;
+                for grandchild in container.children() {
+                    checked = checked.saturating_add(self.check_node(grandchild, world));
+                }
+                if let Some(envelope) = container.envelope()
+                    && let Err(message) = self.collect_product(container.id(), envelope, world, Bounds::empty())
+                {
+                    self.failures.push(SceneFailure { id: container.id(), message });
+                }
+                checked
+            }
+            Node::Panel(panel) => {
+                if let Err(message) = self.collect_panel(panel, parent) {
+                    self.failures.push(SceneFailure { id: panel.id(), message });
+                }
+                1
+            }
+            Node::Object(object) => {
+                if let Err(message) = self.collect_object(object, parent) {
+                    self.failures.push(SceneFailure { id: object.id(), message });
+                }
+                1
+            }
+            Node::Instance(instance) => {
+                if let Err(message) = self.collect_instance(instance, parent) {
+                    self.failures.push(SceneFailure { id: instance.id(), message });
+                }
+                1
+            }
+            Node::Drilling(_) | Node::Camera(_) | Node::Light(_) => 0,
+        }
     }
 
     /// One child of the tree, or the sentence saying why it could not be built.

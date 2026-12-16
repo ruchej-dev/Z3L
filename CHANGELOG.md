@@ -22,6 +22,8 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Added
 
+- A scene can be geometry-checked before render: `z3l validate <scene>` (alias `z3l eval`) builds every panel, object and instance through the geometry kernel, reports each refused node id and sentence, exits nonzero on failure and writes nothing, with `--json` for a machine report; `z3l run` checks the result by default unless `--no-check`, `z3l render` fails instead of writing a blank picture when a visible node or its `--only` target cannot build, and `z3l inspect --geometry` carries the same checked and failures list (U190).
+
 - The panel card's end-profile rows explain a refused or banded edge before a radius is typed: a beveled edge says why and offers *Clear bevel* with no radius field, a banded edge says the profile trims its band and offers *Clear band*, an overlapping whole-contour or edge profile names its conflict, and radii over the panel thickness are refused with a sentence (U189).
 
 - *Find in tree* in the node context menu, the scene tree search header and on Ctrl+F clears the tree filter, opens every ancestor and scrolls the selected node's row into view, bringing the tree panel back if it was hidden or folded, without changing the document (U187).

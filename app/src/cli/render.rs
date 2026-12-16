@@ -89,6 +89,26 @@ fn perform_with(args: &RenderArgs, store: Option<&Store>) -> Result<Vec<String>,
     let selection = engine::FrameSelection { only: args.only, hide: args.hide.clone() };
     selection.validate(session.project()).map_err(CliError::Render)?;
     crate::scene_build::filter_frame(session.project(), &mut evaluated.frame, &selection);
+    // A visible node the kernel refused is a failed render, not a quiet blank patch (U190).
+    let visible: Vec<&crate::scene_build::SceneFailure> =
+        evaluated.failures.iter().filter(|failure| selection.shows(session.project(), failure.id)).collect();
+    if !visible.is_empty() {
+        let detail: Vec<String> =
+            visible.iter().map(|failure| format!("node {}: {}", failure.id, failure.message)).collect();
+        return Err(CliError::Render(format!(
+            "{} node(s) have no representable geometry: {}",
+            visible.len(),
+            detail.join("; ")
+        )));
+    }
+    if let Some(only) = selection.only {
+        let draws = !evaluated.frame.drawables.is_empty() || !evaluated.frame.polylines.is_empty();
+        if !draws {
+            return Err(CliError::Render(format!(
+                "`only` names node {only}, which has no representable geometry in this scene"
+            )));
+        }
+    }
     let bounds = crate::scene_build::picture_bounds(session.project(), evaluated.bounds, &selection);
     let fallback = crate::scene_build::home_camera(bounds).map_err(CliError::Render)?;
     let camera = if selection.only.is_some() {
@@ -136,16 +156,6 @@ fn perform_with(args: &RenderArgs, store: Option<&Store>) -> Result<Vec<String>,
         // Not a refusal of the run: the scene is still one image, and every board in it wears the
         // placeholder tone the shell starts from.
         lines.push(format!("the workshop's material library could not be read, so no board is faced: {refusal}"));
-    }
-    if !evaluated.failures.is_empty() {
-        // A node the kernel refuses is not in the picture; saying so beats an image nobody can explain.
-        lines.push(format!(
-            "{} node(s) of this scene had no representable geometry and are not in the image",
-            evaluated.failures.len()
-        ));
-        for failure in &evaluated.failures {
-            lines.push(format!("  {}: {}", failure.id, failure.message));
-        }
     }
     let bytes = std::fs::metadata(&args.out).map(|metadata| metadata.len()).unwrap_or(0);
     lines.push(format!(
@@ -353,6 +363,44 @@ mod tests {
 
         assert_eq!(std::fs::read(&scene).expect("the scene reads"), before, "the scene file is unchanged");
         assert_eq!(SceneFile::read(&scene).expect("the scene reads").into_document().revision(), revision);
+    }
+
+    #[test]
+    fn an_unbuildable_panel_fails_render_instead_of_writing_a_blank_picture() {
+        let directory = testkit::scratch_dir("cli-render-bad");
+        let mut project = testkit::sample_project();
+        let panel = model::Id::new(2).expect("panel id");
+        let mm = |value: i64| Length::from_millimetres(value).expect("length");
+        let rect = model::PanelRect::new(mm(20), mm(20), mm(50), mm(40)).expect("rect");
+        let machining = project
+            .add_cutout(panel, model::CutoutShape::Rectangle(rect), model::CutoutDepth::Through, model::FaceSide::A)
+            .expect("cutout");
+        let kind = model::EdgeProfileKind::Roundover { top_radius: mm(3), bottom_radius: Length::ZERO };
+        let profile = model::EdgeProfile::new(model::ProfileTarget::Cutout { machining }, kind).expect("profile");
+        project.set_panel_profile(panel, profile).expect("the document accepts it");
+        let scene = directory.join("bad.z3l");
+        SceneFile::new(project).write(&scene).expect("the scene writes");
+        for only in [None, Some(panel)] {
+            let out = directory.join(if only.is_some() { "only.png" } else { "all.png" });
+            let args = RenderArgs {
+                scene: scene.clone(),
+                out: out.clone(),
+                width: 64,
+                height: 48,
+                samples: 1,
+                exposure: 1.0,
+                studio: 30.0,
+                camera: super::super::CameraChoice::Fit,
+                no_denoise: true,
+                only,
+                hide: Vec::new(),
+            };
+            let error = perform_with(&args, None).expect_err("a failed panel fails the render");
+            let message = error.to_string();
+            assert!(message.contains("node 2"), "the render names the failed node: {message}");
+            assert!(message.contains("cutout"), "and its sentence: {message}");
+            assert!(!out.exists(), "no blank picture is written");
+        }
     }
 
     #[test]

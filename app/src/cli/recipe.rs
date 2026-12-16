@@ -64,6 +64,9 @@ pub fn perform(args: &RunArgs) -> Result<Vec<String>, CliError> {
     open_product(&mut session, args.product)?;
     let steps = parse(&read(&args.commands)?)?;
     if steps.is_empty() {
+        if args.check_geometry {
+            super::validate::ensure_geometry(&session)?;
+        }
         return Ok(vec![format!("{}: the recipe holds no step, so nothing was written", args.commands.display())]);
     }
     let batch: Vec<BatchStep> = steps.iter().map(Step::batch).collect();
@@ -73,6 +76,17 @@ pub fn perform(args: &RunArgs) -> Result<Vec<String>, CliError> {
     }
     let mut lines = performed(&steps, &report);
     let revision = session.project().revision().get();
+    if args.check_geometry {
+        // A dry run planned the batch on a copy; apply it in memory (nothing is written to disk) so
+        // the geometry check sees the document the recipe would save (U190).
+        if args.dry_run {
+            let applied = session.batch(&batch, BatchOptions::ALL_OR_NOTHING);
+            if let Some((number, error)) = applied.refusal() {
+                return Err(dispatch_error(&steps, number, error));
+            }
+        }
+        super::validate::ensure_geometry(&session)?;
+    }
     if args.dry_run {
         lines.push(format!("dry run: {} steps, revision {revision}, nothing was written", steps.len()));
         return Ok(lines);
@@ -251,6 +265,7 @@ mod tests {
 
     use model::{ClassCode, Envelope, Id, Placement};
     use testkit::{millimetres, sample_project, scratch_dir};
+    use units::Length;
 
     use super::*;
 
@@ -388,7 +403,14 @@ mod tests {
         let before = std::fs::read(&path).expect("the fixture reads");
         let recipe_path = directory.join("build.jsonl");
         std::fs::write(&recipe_path, recipe(product)).expect("the recipe is written");
-        let args = RunArgs { scene: path.clone(), commands: recipe_path, out: None, product: None, dry_run: true };
+        let args = RunArgs {
+            scene: path.clone(),
+            commands: recipe_path,
+            out: None,
+            product: None,
+            dry_run: true,
+            check_geometry: true,
+        };
         let lines = perform(&args).expect("the recipe runs");
         assert!(lines.last().is_some_and(|line| line.starts_with("dry run: 3 steps")), "{lines:?}");
         assert_eq!(std::fs::read(&path).expect("the fixture still reads"), before, "nothing was written");
@@ -408,6 +430,7 @@ mod tests {
             out: Some(out.clone()),
             product: None,
             dry_run: false,
+            check_geometry: true,
         };
         perform(&args).expect("the recipe runs");
         assert_eq!(std::fs::read(&path).expect("the scene still reads"), before, "the input is untouched");
@@ -424,7 +447,14 @@ mod tests {
         let missing = Id::new(9_999).expect("an id");
         let text = format!("{}\n{}\n", panel_line(product, "Side"), panel_line(missing, "Ghost"));
         std::fs::write(&recipe_path, text).expect("the recipe is written");
-        let args = RunArgs { scene: path.clone(), commands: recipe_path, out: None, product: None, dry_run: false };
+        let args = RunArgs {
+            scene: path.clone(),
+            commands: recipe_path,
+            out: None,
+            product: None,
+            dry_run: false,
+            check_geometry: true,
+        };
         let error = perform(&args).expect_err("the second step cannot land");
         let message = error.to_string();
         assert!(
@@ -432,6 +462,48 @@ mod tests {
             "the sentence names the line and the command: {message}"
         );
         assert_eq!(std::fs::read(&path).expect("the scene still reads"), before, "nothing was written");
+    }
+
+    #[test]
+    fn a_recipe_whose_result_cannot_build_refuses_with_the_node_id_and_writes_nothing() {
+        let directory = scratch_dir("cli-recipe-geometry");
+        let mut project = model::testing::sample_project();
+        let panel = Id::new(2).expect("panel id");
+        let rect =
+            model::PanelRect::new(millimetres(20), millimetres(20), millimetres(50), millimetres(40)).expect("rect");
+        let machining = project
+            .add_cutout(panel, model::CutoutShape::Rectangle(rect), model::CutoutDepth::Through, model::FaceSide::A)
+            .expect("cutout");
+        let kind = model::EdgeProfileKind::Roundover { top_radius: millimetres(3), bottom_radius: Length::ZERO };
+        let profile = model::EdgeProfile::new(model::ProfileTarget::Cutout { machining }, kind).expect("profile");
+        project.set_panel_profile(panel, profile).expect("the document accepts it");
+        let path = directory.join("bad.z3l");
+        SceneFile::new(project).write(&path).expect("the scene writes");
+        let recipe_path = directory.join("rename.jsonl");
+        std::fs::write(&recipe_path, format!("{}\n", rename_line(panel))).expect("the recipe writes");
+        let before = std::fs::read(&path).expect("the scene reads");
+        let out = directory.join("written.z3l");
+        let args = RunArgs {
+            scene: path.clone(),
+            commands: recipe_path.clone(),
+            out: Some(out.clone()),
+            product: None,
+            dry_run: false,
+            check_geometry: true,
+        };
+        let error = perform(&args).expect_err("the unbuildable panel fails the run");
+        let message = error.to_string();
+        assert!(message.contains("node 2") && message.contains("cutout"), "{message}");
+        assert_eq!(std::fs::read(&path).expect("the scene reads"), before, "the input is untouched");
+        assert!(!out.exists(), "nothing is written when the geometry check fails");
+
+        // `--no-check` writes the result, and so does a dry run's geometry check fail.
+        let skipped = RunArgs { check_geometry: false, ..args.clone() };
+        perform(&skipped).expect("checking can be switched off");
+        assert!(out.is_file(), "the unchecked run wrote its result");
+        let dry = RunArgs { dry_run: true, out: None, ..args };
+        let error = perform(&dry).expect_err("a dry run checks the geometry it planned");
+        assert!(error.to_string().contains("node 2"), "{error}");
     }
 
     #[test]
@@ -445,7 +517,14 @@ mod tests {
         );
         std::fs::write(&recipe_path, format!("{}\n{banding}\n", named_panel_line(product, "Side", "side")))
             .expect("the recipe is written");
-        let args = RunArgs { scene: path.clone(), commands: recipe_path, out: None, product: None, dry_run: false };
+        let args = RunArgs {
+            scene: path.clone(),
+            commands: recipe_path,
+            out: None,
+            product: None,
+            dry_run: false,
+            check_geometry: true,
+        };
         let lines = perform(&args).expect("the recipe runs");
         assert!(
             lines.first().is_some_and(|line| line.starts_with("1: panel.create created")),

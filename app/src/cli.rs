@@ -27,6 +27,7 @@ mod query;
 mod recipe;
 mod render;
 mod served;
+mod validate;
 mod viewport;
 
 pub use query::Ask;
@@ -66,9 +67,11 @@ usage: z3l                 open the editor
        z3l guide           print the domain guide a caller reads before it builds
        z3l commands [--json]
        z3l run <scene.z3l> --commands <recipe.jsonl> [--out <scene>] [--product <node>] [--dry-run]
+                    [--no-check]
+       z3l validate <scene.z3l> [--json]    (also: z3l eval <scene.z3l>)
        z3l mcp serve [<scene.z3l>] [--product <node>] [--attach]
        z3l mcp bridge    carry this process's standard streams into the open window's channel
-       z3l inspect <scene.z3l> [--product <node>]
+       z3l inspect <scene.z3l> [--product <node>] [--geometry]
        z3l query --resources
        z3l query <scene.z3l> tree|nodes|box|bounds|parts|diagnostics|niche|materials|render_materials
                     [--id <node>] [--at <x,y,z>] [--kind <kind>] [--geometry <kind>]
@@ -176,6 +179,8 @@ query reads the scene and prints one JSON answer; it never writes:
 
 inspect runs the rules over a saved scene and prints one JSON list of what they prove:
   --product <node>   the product the rules start from; a scene with one product is read without it
+  --geometry         also evaluate every panel, object and instance through the geometry kernel and
+                     add the same checked count and failure list validate prints
   Every finding carries its stable code, its severity, the document ids it blames, one sentence and
   the commands a fix would dispatch; nothing is written and the file is never changed.
 
@@ -229,6 +234,8 @@ pub enum Command {
     },
     /// Dispatch a recipe into one session and save the result once.
     Run(RunArgs),
+    /// Build every panel, object and instance through the geometry kernel and report failures (U190).
+    Validate(ValidateArgs),
     /// Serve the tools over the standard streams and exit when the client closes them.
     Mcp(McpArgs),
     /// Carry this process's standard streams into the open window's control channel and back.
@@ -257,6 +264,17 @@ pub struct RunArgs {
     pub product: Option<Id>,
     /// Whether the recipe runs without writing anything.
     pub dry_run: bool,
+    /// Whether the resulting scene is checked through the geometry kernel before writing.
+    pub check_geometry: bool,
+}
+
+/// One `validate` request, already checked (U190).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ValidateArgs {
+    /// The saved scene to check.
+    pub scene: PathBuf,
+    /// Whether the answer is one JSON object instead of human lines.
+    pub json: bool,
 }
 
 /// One `mcp serve` request, already checked.
@@ -307,6 +325,8 @@ pub struct InspectArgs {
     pub scene: PathBuf,
     /// The product the rules start from; the document's only product when it is absent.
     pub product: Option<Id>,
+    /// Whether to evaluate the scene's geometry and include the validation list (U190).
+    pub geometry: bool,
 }
 
 /// One `export` request, already checked.
@@ -432,6 +452,8 @@ pub enum CliError {
     Viewport(String),
     /// The tool server cannot start, or stopped with a failure.
     Mcp(String),
+    /// A geometry check refused, naming the nodes that could not build (U190).
+    Geometry(String),
 }
 
 impl std::fmt::Display for CliError {
@@ -447,6 +469,7 @@ impl std::fmt::Display for CliError {
             Self::Render(message) => formatter.write_str(message),
             Self::Viewport(message) => formatter.write_str(message),
             Self::Mcp(message) => formatter.write_str(message),
+            Self::Geometry(message) => formatter.write_str(message),
         }
     }
 }
@@ -469,6 +492,7 @@ pub fn parse(args: &[String]) -> Result<Command, CliError> {
         Some("mcp") => mcp_args(&args[1..]),
         Some("query") => query_args(&args[1..]),
         Some("materials") => materials_args(&args[1..]),
+        Some("validate" | "eval") => validate_args(&args[1..]),
         Some("inspect") => inspect_args(&args[1..]),
         Some("render") => render_args(&args[1..]),
         Some("viewport") => viewport_args(&args[1..]),
@@ -727,6 +751,7 @@ fn run_args(args: &[String]) -> Result<Command, CliError> {
     let mut out: Option<PathBuf> = None;
     let mut product: Option<Id> = None;
     let mut dry_run = false;
+    let mut check_geometry = true;
     let mut words = args.iter();
     while let Some(word) = words.next() {
         match word.as_str() {
@@ -735,6 +760,8 @@ fn run_args(args: &[String]) -> Result<Command, CliError> {
             "--out" => out = Some(PathBuf::from(value(&mut words, "--out")?)),
             "--product" => product = Some(node_id(value(&mut words, "--product")?)?),
             "--dry-run" => dry_run = true,
+            "--check-geometry" => check_geometry = true,
+            "--no-check" => check_geometry = false,
             other if other.starts_with('-') => {
                 return Err(CliError::Usage(format!("`{other}` is not a run option; run `z3l --help`")));
             }
@@ -748,7 +775,7 @@ fn run_args(args: &[String]) -> Result<Command, CliError> {
         .ok_or_else(|| CliError::Usage("run needs a scene: `z3l run <scene.z3l> --commands <recipe>`".to_owned()))?;
     let commands =
         commands.ok_or_else(|| CliError::Usage("run needs `--commands <path>` to know what to dispatch".to_owned()))?;
-    Ok(Command::Run(RunArgs { scene, commands, out, product, dry_run }))
+    Ok(Command::Run(RunArgs { scene, commands, out, product, dry_run, check_geometry }))
 }
 
 /// Reads the words after `mcp`: the two subcommands `serve` and `bridge`, and `serve`'s own scene,
@@ -807,15 +834,39 @@ fn bridge_args(mut words: std::slice::Iter<'_, String>) -> Result<Command, CliEr
     }
 }
 
+/// Reads the words after `validate` / `eval`: one scene and an optional `--json`.
+fn validate_args(args: &[String]) -> Result<Command, CliError> {
+    let mut scene: Option<PathBuf> = None;
+    let mut json = false;
+    for word in args {
+        match word.as_str() {
+            "-h" | "--help" => return Ok(Command::Help(USAGE)),
+            "--json" => json = true,
+            other if other.starts_with('-') => {
+                return Err(CliError::Usage(format!("`{other}` is not a validate option; run `z3l --help`")));
+            }
+            other if scene.is_some() => {
+                return Err(CliError::Usage(format!("validate reads one scene, so `{other}` has no place")));
+            }
+            other => scene = Some(PathBuf::from(other)),
+        }
+    }
+    let scene =
+        scene.ok_or_else(|| CliError::Usage("validate needs a scene: `z3l validate <scene.z3l>`".to_owned()))?;
+    Ok(Command::Validate(ValidateArgs { scene, json }))
+}
+
 /// Reads the words after `inspect`: one scene and an optional product.
 fn inspect_args(args: &[String]) -> Result<Command, CliError> {
     let mut scene: Option<PathBuf> = None;
     let mut product: Option<Id> = None;
+    let mut geometry = false;
     let mut words = args.iter();
     while let Some(word) = words.next() {
         match word.as_str() {
             "-h" | "--help" => return Ok(Command::Help(USAGE)),
             "--product" => product = Some(node_id(value(&mut words, "--product")?)?),
+            "--geometry" => geometry = true,
             other if other.starts_with('-') => {
                 return Err(CliError::Usage(format!("`{other}` is not an inspect option; run `z3l --help`")));
             }
@@ -826,7 +877,7 @@ fn inspect_args(args: &[String]) -> Result<Command, CliError> {
         }
     }
     let scene = scene.ok_or_else(|| CliError::Usage("inspect needs a scene: `z3l inspect <scene.z3l>`".to_owned()))?;
-    Ok(Command::Inspect(InspectArgs { scene, product }))
+    Ok(Command::Inspect(InspectArgs { scene, product, geometry }))
 }
 
 /// Reads the words after `query`: the resource table, or one scene and one report.
@@ -997,6 +1048,18 @@ pub fn run(command: &Command) -> Option<i32> {
             Ok(lines) => print_stdout(&(lines.join("\n") + "\n")),
             Err(error) => fail(&error, EXIT_FAILED),
         }),
+        Command::Validate(args) => Some(match validate::perform(args) {
+            Ok(outcome) => {
+                let code = if outcome.failed { EXIT_FAILED } else { EXIT_OK };
+                let written = if outcome.failed && !outcome.json {
+                    print_stderr(&outcome.text)
+                } else {
+                    print_stdout(&(outcome.text + "\n"))
+                };
+                if written == EXIT_OK { code } else { written }
+            }
+            Err(error) => fail(&error, EXIT_FAILED),
+        }),
         Command::Render(args) => Some(match render::perform(args) {
             Ok(lines) => print_stdout(&(lines.join("\n") + "\n")),
             Err(error) => fail(&error, EXIT_FAILED),
@@ -1039,6 +1102,15 @@ pub fn fail(error: &CliError, code: i32) -> i32 {
 fn print_stdout(text: &str) -> i32 {
     let mut stream = std::io::stdout().lock();
     match stream.write_all(text.as_bytes()).and_then(|()| stream.flush()) {
+        Ok(()) => EXIT_OK,
+        Err(_) => EXIT_FAILED,
+    }
+}
+
+/// Writes a failure report to standard error and returns the exit code the write earned.
+fn print_stderr(text: &str) -> i32 {
+    let mut stream = std::io::stderr().lock();
+    match stream.write_all(text.as_bytes()).and_then(|()| stream.write_all(b"\n")).and_then(|()| stream.flush()) {
         Ok(()) => EXIT_OK,
         Err(_) => EXIT_FAILED,
     }
@@ -1301,6 +1373,30 @@ mod tests {
     }
 
     #[test]
+    fn validate_eval_and_the_geometry_flags_parse() {
+        assert_eq!(
+            parse(&words(&["validate", "scene.z3l", "--json"])).expect("validate parses"),
+            Command::Validate(ValidateArgs { scene: PathBuf::from("scene.z3l"), json: true })
+        );
+        assert_eq!(
+            parse(&words(&["eval", "scene.z3l"])).expect("eval is the same command"),
+            Command::Validate(ValidateArgs { scene: PathBuf::from("scene.z3l"), json: false })
+        );
+        let run = parse(&words(&["run", "scene.z3l", "--commands", "recipe.jsonl", "--no-check"])).expect("run parses");
+        let Command::Run(args) = run else { panic!("the line names a run") };
+        assert!(!args.check_geometry, "--no-check switches the geometry check off");
+        let by_default =
+            parse(&words(&["run", "scene.z3l", "--commands", "recipe.jsonl"])).expect("run parses without flags");
+        let Command::Run(args) = by_default else { panic!("the line names a run") };
+        assert!(args.check_geometry, "run checks geometry by default");
+        let inspect = parse(&words(&["inspect", "scene.z3l", "--geometry"])).expect("inspect --geometry parses");
+        let Command::Inspect(args) = inspect else { panic!("the line names an inspect") };
+        assert!(args.geometry);
+        let error = parse(&words(&["validate"])).expect_err("validate needs a scene");
+        assert!(error.to_string().contains("scene.z3l"), "{error}");
+    }
+
+    #[test]
     fn the_headless_commands_read_their_own_flags() {
         assert_eq!(parse(&words(&["commands"])).expect("no flag"), Command::Commands { json: false });
         assert_eq!(parse(&words(&["commands", "--json"])).expect("`--json`"), Command::Commands { json: true });
@@ -1327,6 +1423,7 @@ mod tests {
                 out: Some(PathBuf::from("built.z3l")),
                 product: model::Id::new(5),
                 dry_run: true,
+                check_geometry: true,
             })
         );
 
