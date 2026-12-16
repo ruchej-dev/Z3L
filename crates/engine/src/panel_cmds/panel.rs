@@ -1482,7 +1482,49 @@ mod tests {
             profile: EdgeProfileKind::Roundover { radius: Length::from_millimetres(3).expect("radius") },
         };
         session.dispatch(EDGE_PROFILE_SET_ID, &asked).expect("set bottom");
-        assert!(!spec.enabled(&session, &params(&adjacent)), "adjacent edges meet at a corner");
+        assert!(spec.enabled(&session, &params(&adjacent)), "adjacent edges now take profiles together");
+        session.dispatch(EDGE_PROFILE_SET_ID, &params(&adjacent)).expect("the adjacent edge takes the profile");
+        assert_eq!(session.project().panel(panel_id()).expect("panel").edge_profiles().len(), 2);
+    }
+
+    #[test]
+    fn a_profile_trims_the_band_on_its_edge_in_one_undo_entry() {
+        let mut session = session();
+        let top = EdgeRef::Rect { edge: RectEdge::Top.id() };
+        session
+            .dispatch(
+                "panel.edge_banding.set",
+                &params(&crate::panel_cmds::PanelEdgeBandingSet {
+                    panel: panel_id(),
+                    edge: RectEdge::Top.id(),
+                    material: testkit::sample_edge_material_id(),
+                    included_in_size: false,
+                }),
+            )
+            .expect("band the top edge");
+        assert!(session.project().panel(panel_id()).expect("panel").has_band_on(top));
+        let before = session.project().revision();
+        let request = PanelEdgeProfileSet {
+            panel: panel_id(),
+            source: top,
+            profile: EdgeProfileKind::Roundover { radius: Length::from_millimetres(3).expect("radius") },
+        };
+        assert!(
+            CommandRegistry::new().get(EDGE_PROFILE_SET_ID).expect("registered").enabled(&session, &params(&request)),
+            "a banded edge takes the profile and trims its band"
+        );
+        session.dispatch(EDGE_PROFILE_SET_ID, &params(&request)).expect("profile the banded edge");
+        assert_eq!(session.project().revision().get(), before.get() + 1, "one command, one revision");
+        let panel = session.project().panel(panel_id()).expect("panel");
+        assert!(panel.profile_at(top).is_some(), "the profile is stored");
+        assert!(!panel.has_band_on(top), "the band on that edge is trimmed away");
+        session.undo().expect("one undo takes back both writes");
+        let panel = session.project().panel(panel_id()).expect("panel");
+        assert!(panel.profile_at(top).is_none(), "no profile after undo");
+        assert!(panel.has_band_on(top), "and the band is back");
+        session.redo().expect("redo repeats the trim");
+        let panel = session.project().panel(panel_id()).expect("panel");
+        assert!(panel.profile_at(top).is_some() && !panel.has_band_on(top));
     }
 
     #[test]

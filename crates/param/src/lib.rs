@@ -314,6 +314,11 @@ where
     let bands = panel.edge_banding();
     let mut parts = Vec::with_capacity(bands.len());
     for (index, band) in bands.iter().enumerate() {
+        // A profile trims its edge's strip: the band record is dropped by the command and a file
+        // that still carries both does not draw the strip past the rounded corner (X159).
+        if panel.profile_at(EdgeRef::Rect { edge: band.edge() }).is_some() {
+            continue;
+        }
         let rect = band_rect(geometry, bands, index, band, &band_profile)?;
         let profile = Profile::new(
             vec![
@@ -385,6 +390,11 @@ where
     let mut parts = Vec::new();
     let mut solids = Vec::new();
     for (order_index, source) in panel.band_order().iter().enumerate() {
+        if let SegmentSource::Edge(edge) = *source
+            && panel.profile_at(EdgeRef::Rect { edge }).is_some()
+        {
+            continue;
+        }
         let Some(segment_index) = segments.iter().position(|(_, candidate)| candidate == source) else {
             continue;
         };
@@ -793,12 +803,111 @@ pub(crate) fn build_bevel_tool(
     extrusion_plan(profile, frame, length + 2.0 * TOOL_OVERSHOOT_MM)
 }
 
-/// Builds the convex corner cutters that round the face-A corner of one straight end.
+/// Builds the rectangular panel body with sampled circular roundovers on its profiled edges.
 ///
-/// Each tangent plane to the quarter-circle at the corner cuts a small convex triangular prism;
-/// two tangents leave a polygon that circumscribes the arc by a small fraction of its radius.
-/// Convex prisms are what the geometry kernel's booleans resolve reliably on a rectangular panel;
-/// the contour ring is refused by the model before evaluation.
+/// The section at each height `z` is the core rectangle inset on the profiled edges by the arc's
+/// offset at that height; connecting the sampled rings gives a closed, outward-wound mesh with a
+/// sixteen-chord quarter arc per profiled edge. That keeps the profile smooth and makes adjacent
+/// profiles meet at the corner without the kernel's overlapping boolean cutters (X159).
+pub(crate) fn build_profile_body(
+    profiles: &[EdgeProfile],
+    geometry: &PanelGeometry,
+) -> Result<kernel::MeshBody, ParamError> {
+    const ARC_SEGMENTS: usize = 16;
+    let thickness = geometry.thickness().millimetres_f64();
+    if !thickness.is_finite() || thickness <= 0.0 {
+        return Err(ParamError::Kernel(kernel::KernelError::InvalidInput(
+            "a profiled panel needs a positive thickness".into(),
+        )));
+    }
+    let x0 = geometry.core_x().millimetres_f64();
+    let y0 = geometry.core_y().millimetres_f64();
+    let x1 = x0 + geometry.core_length().millimetres_f64();
+    let y1 = y0 + geometry.core_width().millimetres_f64();
+    // The four rectangle edges in RectEdge order, as (radius, side) where side names which bound
+    // moves inward: 0 y-min, 1 x-max, 2 y-max, 3 x-min.
+    let mut radii = [0.0f64; 4];
+    for profile in profiles {
+        let EdgeRef::Rect { edge } = profile.source() else {
+            return Err(ParamError::ProfileNotStraight { on: profile.source() });
+        };
+        let radius = profile.radius().millimetres_f64();
+        let half = thickness * 0.5;
+        if !radius.is_finite() || radius <= 0.0 || radius > half {
+            return Err(ParamError::ProfileRadiusTooLarge {
+                on: profile.source(),
+                radius: profile.radius(),
+                thickness: geometry.thickness(),
+            });
+        }
+        let slot = match edge.get() {
+            1 => 0,
+            2 => 1,
+            3 => 2,
+            4 => 3,
+            _ => return Err(ParamError::ProfileNotStraight { on: profile.source() }),
+        };
+        radii[slot] = radius;
+    }
+    // Z levels: the bottom, then every sampled point of each profiled arc in ascending height.
+    let mut levels: Vec<f64> = vec![0.0];
+    for radius in radii.into_iter().filter(|radius| *radius > 0.0) {
+        let start = thickness - radius;
+        for step in 0..=ARC_SEGMENTS {
+            let angle = std::f64::consts::FRAC_PI_2 * step as f64 / ARC_SEGMENTS as f64;
+            levels.push(start + radius * angle.sin());
+        }
+    }
+    levels.sort_by(f64::total_cmp);
+    levels.dedup_by(|left, right| (*left - *right).abs() <= 1.0e-9);
+    let inset = |radius: f64, z: f64| {
+        if radius <= 0.0 || z <= thickness - radius {
+            return 0.0;
+        }
+        let rise = z - (thickness - radius);
+        let remaining = (radius * radius - rise * rise).max(0.0).sqrt();
+        radius - remaining
+    };
+    let mut positions: Vec<DVec3> = Vec::with_capacity(levels.len().saturating_mul(4));
+    let mut triangles: Vec<[u32; 3]> = Vec::new();
+    for &z in &levels {
+        let d = [inset(radii[0], z), inset(radii[1], z), inset(radii[2], z), inset(radii[3], z)];
+        let (low_x, high_x, low_y, high_y) = (x0 + d[3], x1 - d[1], y0 + d[0], y1 - d[2]);
+        if !(high_x > low_x && high_y > low_y) {
+            return Err(ParamError::Kernel(kernel::KernelError::InvalidInput(
+                "a profile consumes too much of the panel face".into(),
+            )));
+        }
+        positions.push(DVec3::new(low_x, low_y, z));
+        positions.push(DVec3::new(high_x, low_y, z));
+        positions.push(DVec3::new(high_x, high_y, z));
+        positions.push(DVec3::new(low_x, high_y, z));
+    }
+    let level_count = levels.len();
+    let base = |level: usize, corner: usize| -> u32 { (level.saturating_mul(4).saturating_add(corner)) as u32 };
+    for level in 0..level_count.saturating_sub(1) {
+        for corner in 0..4 {
+            let next = (corner + 1) % 4;
+            let (a, b) = (base(level, corner), base(level, next));
+            let (c, d) = (base(level + 1, next), base(level + 1, corner));
+            triangles.push([a, b, c]);
+            triangles.push([a, c, d]);
+        }
+    }
+    let top = level_count.saturating_sub(1);
+    triangles.push([base(0, 0), base(0, 2), base(0, 1)]);
+    triangles.push([base(0, 0), base(0, 3), base(0, 2)]);
+    triangles.push([base(top, 0), base(top, 1), base(top, 2)]);
+    triangles.push([base(top, 0), base(top, 2), base(top, 3)]);
+    kernel::MeshBody::new(positions, triangles).map_err(ParamError::Kernel)
+}
+
+/// Builds the fallback tangent cutters for a profiled edge of a shaped outline.
+///
+/// Plain rectangular panels use [`build_profile_body`] — an analytic mesh with a sampled arc — so
+/// their profiles are smooth and adjacent edges resolve without boolean overlap (X159). A shaped
+/// rectangle (corner features or bows) still takes the kernel's path; these are the convex tangent
+/// prisms that path can cut with.
 pub(crate) fn build_profile_tools(
     panel: &Panel,
     profile: EdgeProfile,
@@ -834,10 +943,10 @@ pub(crate) fn build_profile_tools(
     if !length.is_finite() || length <= 0.0 {
         return Err(ParamError::ProfileNotStraight { on });
     }
-    /// How far a cutter overshoots the panel faces so no cutter face is coplanar with them.
+    /// How far the cutter overshoots the panel faces so no cutter face is coplanar with them.
     const OVERSHOOT_MM: f64 = 0.05;
-    /// Two tangent planes per corner; the circumscribed polygon stays within a fraction of a pixel.
-    const TANGENT_CUTS: usize = 2;
+    /// Four tangent prisms approximate the arc for the shaped-outline fallback.
+    const TANGENT_CUTS: usize = 4;
     let direction = line.direction();
     let inward = line.left_normal();
     let frame = Frame::from_origin_axes(

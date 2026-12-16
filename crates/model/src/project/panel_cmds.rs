@@ -6,7 +6,7 @@
 use crate::contour::{MAX_SELF_INTERSECTION_PAIRS, SELF_INTERSECTION_TOLERANCE_MICROMETRES, SegBounds, segments_touch};
 use crate::panel::{core_violation_of, rects_overlap, validate_ring_banding};
 use crate::tree::Parents;
-use geom::{DVec2, Region};
+use geom::Region;
 
 use super::scan_tree;
 use crate::*;
@@ -571,35 +571,18 @@ impl Project {
         if panel.is_contour() {
             return Err(ProjectError::ProfileNeedsRectangle { panel: id });
         }
-        if panel.profile_at(on).is_none() && panel.has_band_on(on) {
-            return Err(ProjectError::ProfileOnBandedEdge { panel: id, on });
-        }
         if panel.bevel_at(on).is_some() {
             return Err(ProjectError::ProfileOnBeveledEdge { panel: id, on });
         }
-        let touches = |a: EdgeRef, b: EdgeRef| -> Result<bool, ProjectError> {
-            let segments = panel.nominal_segments().map_err(ProjectError::PanelContour)?;
-            let endpoints = |source: EdgeRef| -> Option<(DVec2, DVec2)> {
-                let want = match source {
-                    EdgeRef::Rect { edge } => SegmentSource::Edge(edge),
-                    EdgeRef::Ring { segment } => SegmentSource::Ring(segment),
-                };
-                segments
-                    .iter()
-                    .find(|(_, candidate)| *candidate == want)
-                    .map(|(segment, _)| (segment.start(), segment.end()))
-            };
-            let Some((a0, a1)) = endpoints(a) else { return Ok(false) };
-            let Some((b0, b1)) = endpoints(b) else { return Ok(false) };
-            let near = |p: DVec2, q: DVec2| (p - q).length() <= 1.0e-6;
-            Ok(near(a0, b0) || near(a0, b1) || near(a1, b0) || near(a1, b1))
-        };
-        for existing in panel.edge_profiles() {
-            if existing.source() != on && touches(on, existing.source())? {
-                return Err(ProjectError::ProfilesTouch { panel: id, on, other: existing.source() });
-            }
-        }
         let mut candidate = panel.clone();
+        // Setting a profile on a banded edge trims that band: the command writes the profile and
+        // drops the band from the same edge in one revision (X159).
+        if let EdgeRef::Rect { edge } = on
+            && candidate.has_band_on(on)
+        {
+            candidate.clear_edge_banding_path(edge)?;
+            candidate.remove_band_source(SegmentSource::Edge(edge));
+        }
         candidate.upsert_profile(profile);
         candidate.validate_profiles()?;
         let geometry = candidate.geometry_with_fallbacks()?;
@@ -618,6 +601,12 @@ impl Project {
         let Some((_depth, panel)) = self.panel_mut(id) else {
             return Err(ProjectError::PanelNotFound { id });
         };
+        if let EdgeRef::Rect { edge } = profile.source()
+            && panel.has_band_on(profile.source())
+        {
+            panel.clear_edge_banding_path(edge)?;
+            panel.remove_band_source(SegmentSource::Edge(edge));
+        }
         panel.upsert_profile(profile);
         self.revision = next_revision;
         Ok(next_revision)
@@ -2922,7 +2911,7 @@ mod tests {
     }
 
     #[test]
-    fn a_profile_refuses_a_large_radius_a_band_a_bevel_and_a_touching_edge() {
+    fn a_profile_refuses_a_large_radius_and_a_bevel_and_trims_a_band_and_adjacent_edge() {
         let mut project = sample_project();
         let id = small_panel(&mut project);
         let bottom = profile(RectEdge::Bottom, 3);
@@ -2941,7 +2930,8 @@ mod tests {
         assert!(project.set_panel_profile(id, profile(RectEdge::Bottom, 9)).is_ok(), "half the thickness is allowed");
         project.clear_panel_profile(id, EdgeRef::Rect { edge: RectEdge::Bottom.id() }).expect("clear bottom");
 
-        // A band excludes a profile on the same edge, in both directions.
+        // A profile trims the band on its own edge in the same command, and the reverse direction
+        // still refuses a band added on a profiled edge.
         let left = RectEdge::Left;
         project
             .set_edge_banding(
@@ -2949,11 +2939,11 @@ mod tests {
                 EdgeBanding::new(left.id(), sample_material(), false, millimetres(2), millimetres(22)).expect("band"),
             )
             .expect("band left");
-        assert_eq!(
-            project.validate_panel_profile(id, profile(left, 3)),
-            Err(ProjectError::ProfileOnBandedEdge { panel: id, on: EdgeRef::Rect { edge: left.id() } })
+        project.set_panel_profile(id, profile(left, 3)).expect("the profile trims the band");
+        assert!(
+            !project.panel(id).expect("panel").has_band_on(EdgeRef::Rect { edge: left.id() }),
+            "the profiled edge loses its band"
         );
-        project.clear_edge_banding(id, left.id()).expect("clear band");
         project.set_panel_profile(id, profile(RectEdge::Right, 3)).expect("profile right");
         let band = EdgeBanding::new(RectEdge::Right.id(), sample_material(), false, millimetres(2), millimetres(22))
             .expect("band");
@@ -2974,18 +2964,17 @@ mod tests {
             Err(ProjectError::BevelOnProfiledEdge { panel: id, on: EdgeRef::Rect { edge: RectEdge::Right.id() } })
         );
 
-        // Adjacent edges share a corner and the kernel refuses overlapping corner cuts, so the
-        // model refuses the second before geometry is involved.
+        // Adjacent edges now take profiles together, up to all four rectangle edges.
         project.clear_panel_profile(id, EdgeRef::Rect { edge: RectEdge::Right.id() }).expect("clear right");
         project.set_panel_profile(id, bottom).expect("profile bottom");
-        assert_eq!(
-            project.validate_panel_profile(id, profile(RectEdge::Right, 3)),
-            Err(ProjectError::ProfilesTouch {
-                panel: id,
-                on: EdgeRef::Rect { edge: RectEdge::Right.id() },
-                other: bottom.source(),
-            })
-        );
+        project.validate_panel_profile(id, profile(RectEdge::Right, 3)).expect("adjacent profile allowed");
+        for (edge, radius) in [(RectEdge::Right, 3), (RectEdge::Top, 3), (RectEdge::Left, 3)] {
+            if edge == RectEdge::Top {
+                project.clear_panel_bevel(id, bevel(RectEdge::Top, 45_000).source()).expect("clear bevel");
+            }
+            project.set_panel_profile(id, profile(edge, radius)).expect("every rectangle edge takes a profile");
+        }
+        assert_eq!(project.panel(id).expect("panel").edge_profiles().len(), 4);
     }
 
     #[test]

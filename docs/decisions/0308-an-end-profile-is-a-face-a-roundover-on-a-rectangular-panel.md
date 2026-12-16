@@ -1,6 +1,6 @@
 # 0308. An end profile is a face-A roundover on a rectangular panel
 
-- Status: Accepted; panel wire gains an optional `edge_profiles` list
+- Status: Accepted; the limits and tangent cutters amended by 0310
 - Date: 2026-12-16
 
 ## Context

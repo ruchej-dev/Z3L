@@ -536,14 +536,6 @@ pub enum ProjectError {
         /// The outline edge that was requested.
         on: EdgeRef,
     },
-    /// An end profile on an edge that already carries a band.
-    #[error("panel {panel} cannot profile {on}: the edge is banded")]
-    ProfileOnBandedEdge {
-        /// The panel that owns both records.
-        panel: Id,
-        /// The outline edge that is banded.
-        on: EdgeRef,
-    },
     /// An end profile on an edge that already carries a bevel.
     #[error("panel {panel} cannot profile {on}: the edge is beveled")]
     ProfileOnBeveledEdge {
@@ -579,16 +571,6 @@ pub enum ProjectError {
     ProfileNeedsRectangle {
         /// The panel that is not a rectangle.
         panel: Id,
-    },
-    /// Two profiled edges meet at one outline corner.
-    #[error("panel {panel} cannot profile {on}: its corner is shared with profiled edge {other}")]
-    ProfilesTouch {
-        /// The panel that owns both profiles.
-        panel: Id,
-        /// The new outline edge.
-        on: EdgeRef,
-        /// The existing profiled edge at the corner.
-        other: EdgeRef,
     },
     /// A band on an edge that already carries an end profile.
     #[error("panel {panel} cannot band {on}: the edge carries an end profile")]

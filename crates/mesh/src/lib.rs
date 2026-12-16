@@ -2035,6 +2035,43 @@ mod tests {
     }
 
     #[test]
+    fn a_roundover_profile_meshes_a_smooth_arc_not_two_chords() {
+        // X159: the worktop's 6 mm roundover must show a sampled curve in the mesh, not the two
+        // tangent chords of N38. Count the distinct vertices along the quarter-circle section on
+        // the profiled edge of a 38 mm x 1704 mm worktop.
+        use model::Project;
+
+        let mut kernel = TruckKernel::new();
+        let mut cache = EvaluationCache::new();
+        let mut project: Project = crate::tests::project_with_two_panels();
+        let id = Id::new(1).expect("id");
+        let profile =
+            EdgeProfile::roundover(EdgeRef::Rect { edge: RectEdge::Bottom.id() }, millimetres(6)).expect("profile");
+        project.set_panel_profile(id, profile).expect("profile");
+        let panel = project.panel(id).expect("panel").clone();
+        let geometry = panel.geometry_with_fallbacks().expect("geometry");
+        cache.start();
+        let built = cache
+            .panel(project.revision(), &plain(&panel, &geometry), &mut kernel, &TessOptions::default())
+            .expect("the profiled panel");
+        cache.finish();
+        let mesh = built.body().expect("the panel body");
+        let thickness = geometry.thickness().millimetres_f64();
+        let radius = 6.0;
+        let mut arc: std::collections::BTreeSet<(i64, i64)> = std::collections::BTreeSet::new();
+        for position in &mesh.positions {
+            let (y, z) = (f64::from(position[1]), f64::from(position[2]));
+            if y > 0.05 && y < radius - 0.05 && z > thickness - radius + 0.05 && z < thickness - 0.05 {
+                let distance = (y - radius).hypot(z - (thickness - radius));
+                if (distance - radius).abs() < 0.02 {
+                    arc.insert(((y * 1000.0).round() as i64, (z * 1000.0).round() as i64));
+                }
+            }
+        }
+        assert!(arc.len() >= 10, "the roundover section is a sampled arc, not two chords: {} arc points", arc.len());
+    }
+
+    #[test]
     fn a_trim_moves_one_end_and_rebuilds_the_board_it_shortens() {
         // A trim is document data the panel's ring reads, so it changes the body the cache holds:
         // without it in the key the document revision moved, the mesh was reused, and the card's

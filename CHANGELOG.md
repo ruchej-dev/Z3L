@@ -628,6 +628,12 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Fixed
 
+- An end profile on a 38 mm worktop is now a real smooth roundover instead of two straight chords:
+  the profiled body is an analytic mesh with sixteen arc chords per edge, a banded edge takes the
+  profile and has its band trimmed away in the same undo entry, and adjacent rectangle edges — the
+  front and end of the worktop — take profiles together up to all four edges; contour rings still
+  refuse by name (X159, ADR 0310).
+
 - Editing a large scene stays responsive: parameter and placement scrubs show their number live and
   commit one command, one revision and one undo entry on release instead of rebuilding the whole
   scene every pointer frame, and a rebuild reads and decodes each material decor once instead of

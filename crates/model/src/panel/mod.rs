@@ -748,9 +748,8 @@ impl Panel {
                     return Err(PanelError::UnsupportedEdgeProfile { on: source });
                 }
             }
-            if self.has_band_on(source) {
-                return Err(PanelError::BandedProfile { on: source });
-            }
+            // A band on a profiled edge is trimmed away by evaluation rather than refused: a
+            // worktop's banded ends take the postform profile and lose that band (X159).
             if self.bevel_at(source).is_some() {
                 return Err(PanelError::ProfileOnBeveledEdge { on: source });
             }
@@ -1196,12 +1195,6 @@ pub enum PanelError {
         /// The rejected outline edge.
         on: EdgeRef,
     },
-    /// A profiled edge also carries an edge band, which cannot follow its rounded end.
-    #[error("panel end profile on {on} is refused while the edge is banded")]
-    BandedProfile {
-        /// The outline edge that carries both records.
-        on: EdgeRef,
-    },
     /// An edge profile and a bevel name the same outline edge.
     #[error("panel end profile on {on} is refused while the edge is beveled")]
     ProfileOnBeveledEdge {
@@ -1214,7 +1207,7 @@ pub enum PanelError {
         /// The outline edge that carries both records.
         on: EdgeRef,
     },
-    /// A panel stores more end profiles than the geometry kernel evaluates together.
+    /// A panel stores more end profiles than it has rectangle edges.
     #[error("panel carries {found} end profiles; at most {max} are supported")]
     TooManyEdgeProfiles {
         /// How many records the panel stores.
@@ -1867,15 +1860,17 @@ mod tests {
         text.replacen('}', &format!(",\"decor_direction\":{direction}}}"), 1)
     }
     #[test]
-    fn a_panel_with_more_than_two_profiles_is_refused() {
+    fn a_panel_with_more_than_four_profiles_is_refused() {
         let panel = sample_panel(Id::new(2).expect("id"), "Shelf");
         let mut value = serde_json::to_value(&panel).expect("serialize panel");
         value["edge_profiles"] = serde_json::json!([
             {"source": {"kind": "rect", "edge": 1}, "kind": {"kind": "roundover", "radius": 2000}},
+            {"source": {"kind": "rect", "edge": 2}, "kind": {"kind": "roundover", "radius": 2000}},
             {"source": {"kind": "rect", "edge": 3}, "kind": {"kind": "roundover", "radius": 2000}},
+            {"source": {"kind": "rect", "edge": 4}, "kind": {"kind": "roundover", "radius": 2000}},
             {"source": {"kind": "rect", "edge": 1}, "kind": {"kind": "roundover", "radius": 1000}}
         ]);
-        let error = serde_json::from_value::<Panel>(value).expect_err("three profiles are refused");
-        assert!(error.to_string().contains("at most 2"), "the count is refused: {error}");
+        let error = serde_json::from_value::<Panel>(value).expect_err("five profiles are refused");
+        assert!(error.to_string().contains("at most 4"), "the count is refused: {error}");
     }
 }

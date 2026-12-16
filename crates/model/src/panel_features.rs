@@ -249,11 +249,11 @@ impl TryFrom<EdgeBevelWire> for EdgeBevel {
     }
 }
 
-/// The largest number of profiled edges one panel may carry.
+/// The largest number of profiled edges one panel may carry: every straight rectangle edge.
 ///
-/// The geometry kernel resolves two profiled edges on one panel cleanly; more overlapping tangent
-/// cuts on one body were refused, so the model bounds the list before evaluation.
-pub const MAX_PANEL_PROFILES: usize = 2;
+/// A rectangle has four edges, so a board can carry a postform profile all around; a contour ring
+/// is still refused and the curved plan edge belongs to its own work.
+pub const MAX_PANEL_PROFILES: usize = 4;
 
 /// The section cut across one outline edge, across the panel thickness.
 ///
@@ -290,10 +290,10 @@ impl EdgeProfileKind {
 /// One end profile on a nominal outline edge: a roundover across the panel thickness.
 ///
 /// The edge is a topology reference: one edge of the nominal rectangle. The profile is stored on
-/// the panel and applied as convex tangent cutters after the core extrusion, side by side with
-/// the end bevel; the two cannot name the same edge, neither can a banded edge, two profiled edges
-/// cannot meet at a corner, and a panel carries at most two profiles. The kernel did not resolve
-/// the same cutters on a contour ring, so a ring profile is refused before evaluation.
+/// the panel and applied as a curved cutter after the core extrusion, side by side with the end
+/// bevel; the two cannot name the same edge, a banded edge's band is trimmed away by the profile,
+/// adjacent profiled edges meet at the corner, and a panel carries at most four profiles. A
+/// contour ring keeps its profile refusal until a curved plan edge is evaluated.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(try_from = "EdgeProfileWire")]
 pub struct EdgeProfile {

@@ -392,21 +392,28 @@ nominal rectangle, outline or thickness.
 
 - **Record.** One `EdgeProfile` per rectangle outline edge: `EdgeProfileKind::Roundover { radius }`
   cuts the corner of face `A` (`z = thickness`) across the thickness and leaves face `B` square.
-  The radius is positive and at most half the resolved thickness; a contour ring, an arc, a bowed
-  edge, a banded edge, a beveled edge and a second profile sharing a corner are refused by name
-  (`ProfileNeedsRectangle`, `ProfileOnBandedEdge`, `ProfileOnBeveledEdge`, `ProfilesTouch`), and a
-  panel holds at most two profiles (`MAX_PANEL_PROFILES`).
-- **Geometry.** `param::build_profile_tools` builds two convex tangent triangular prisms at the
-  corner and the panel plan subtracts each with `BooleanOp::Difference` after the core extrusion.
-  The two tangents circumscribe the quarter-circle; the cant is small at a worktop radius, and the
-  convex prisms are what the geometry kernel resolves cleanly on a rectangular body.
+  The radius is positive and at most half the resolved thickness; a panel holds at most four
+  profiles, one per straight rectangle edge and adjacent edges allowed (`MAX_PANEL_PROFILES`). A
+  contour ring, an arc, a bowed edge and a beveled edge on the same source are refused by name
+  (`ProfileNeedsRectangle`, `ProfileOnBeveledEdge`, `BevelOnProfiledEdge`); a band on the profiled
+  edge is trimmed, not refused.
+- **Band trim.** `panel.edge_profile.set` removes the edge-banding record on that source in the
+  same revision, and evaluation also skips a band whose edge carries a profile, so a banded worktop
+  end takes the profile with no band strip sticking out. Adding a band back to a profiled edge
+  remains `BandOnProfiledEdge`.
+- **Geometry.** A plain rectangular panel with profiles is an analytic mesh from
+  `param::build_profile_body`: sixteen chords sample each profiled quarter-circle, the section
+  rings connect bottom to top, and adjacent profiles meet at the corner without boolean overlap.
+  A shaped rectangle (corner features or bows) uses the kernel fallback cutters. The nominal
+  rectangle, size and thickness never move; a through/blind cutout or other machining still cuts the
+  body through the kernel.
 - **Decor.** A planar decor on a face normal to `X` maps `(local.y, local.z)` and on a face normal
   to `Y` maps `(local.x, local.z)`; the broad `Z` faces keep `(x, y)`. The end face and the rounded
   arc therefore carry the picture along the edge's length and across the thickness instead of one
   smeared line.
 - **Commands.** `panel.edge_profile.set` (panel, source, profile) and `panel.edge_profile.clear`
-  (panel, source), one undo entry; the card has an *End profiles* section with a millimetre radius
-  field (zero clears) and a section preview. ADR 0308 records the limits.
+  (panel, source), one revision and one undo entry; the card has an *End profiles* section with a
+  millimetre radius field (zero clears) and a section preview. ADR 0310 amends 0308's limits.
 
 ## 7. Machining and cutouts
 

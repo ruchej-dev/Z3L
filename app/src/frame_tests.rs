@@ -12278,3 +12278,58 @@ fn a_kitchen_parameter_scrub_evaluates_once_on_release_and_not_per_frame() {
         assert!(first_frame < 16.7, "the one evaluation frame stays inside the budget: {first_frame:.1} ms");
     }
 }
+
+/// X159: the owner's 687 worktop takes the profile on its banded front and end edges, trims those
+/// bands and meshes a smooth arc; the contour worktop 689 still refuses a profile by name.
+#[test]
+#[ignore = "the owner's scene: run with Z3L_SCENE, in release"]
+fn the_kitchen_worktops_take_the_profile_and_trim_their_bands() {
+    let Ok(path) = std::env::var("Z3L_SCENE") else {
+        println!("Z3L_SCENE names no saved scene");
+        return;
+    };
+    let scene = project::SceneFile::read(std::path::Path::new(&path)).expect("the owner's scene reads");
+    let mut project = scene.into_document();
+    let worktop = model::Id::new(687).expect("the worktop");
+    let ring = model::Id::new(689).expect("the contour worktop");
+    assert!(!project.panel(worktop).expect("worktop").is_contour());
+    assert!(project.panel(ring).expect("ring worktop").is_contour());
+    let right = model::EdgeRef::Rect { edge: model::RectEdge::Right.id() };
+    let top = model::EdgeRef::Rect { edge: model::RectEdge::Top.id() };
+    for (edge, radius) in [(right, 6), (top, 6)] {
+        let profile = model::EdgeProfile::roundover(edge, testkit::millimetres(radius)).expect("profile");
+        project.set_panel_profile(worktop, profile).expect("the banded worktop edge takes the profile");
+    }
+    let panel = project.panel(worktop).expect("worktop");
+    assert!(panel.profile_at(right).is_some() && panel.profile_at(top).is_some());
+    assert!(!panel.has_band_on(right), "the end band is trimmed");
+    assert!(!panel.has_band_on(top), "the front band is trimmed");
+    assert!(panel.edge_banding().is_empty(), "both bands of 687 were on the profiled edges");
+    let profile = model::EdgeProfile::roundover(right, testkit::millimetres(6)).expect("profile");
+    assert_eq!(
+        project.validate_panel_profile(ring, profile),
+        Err(model::ProjectError::ProfileNeedsRectangle { panel: ring }),
+        "a contour ring still names the rectangle limit"
+    );
+
+    let session = engine::Session::with_directory(project, testkit::sample_catalog());
+    let mut kernel = kernel_truck::TruckKernel::new();
+    let mut cache = mesh::EvaluationCache::new();
+    let evaluated = crate::scene_build::evaluate(&mut cache, &mut kernel, &session, &ui::ViewFlags::default(), None)
+        .expect("the profiled kitchen evaluates");
+    assert!(evaluated.failures.is_empty(), "no profile failure: {:?}", evaluated.failures);
+    let drawable =
+        evaluated.frame.drawables().iter().find(|drawable| drawable.id == worktop).expect("the worktop body draws");
+    let mut arc: std::collections::BTreeSet<(i64, i64)> = std::collections::BTreeSet::new();
+    for position in &drawable.mesh.positions {
+        let (y, z) = (f64::from(position[1]), f64::from(position[2]));
+        if y > 600.0 - 6.0 + 0.05 && y < 600.0 - 0.05 && z > 32.05 && z < 37.95 {
+            let distance = (y - 594.0).hypot(z - 32.0);
+            if (distance - 6.0).abs() < 0.02 {
+                arc.insert(((y * 1000.0).round() as i64, (z * 1000.0).round() as i64));
+            }
+        }
+    }
+    println!("kitchen worktop arc points {}", arc.len());
+    assert!(arc.len() >= 10, "the front roundover is a smooth sampled arc: {} points", arc.len());
+}
