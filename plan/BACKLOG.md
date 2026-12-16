@@ -48,6 +48,24 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
 
+- `[~]` **U178** A command lists the render materials of a workshop with their library, ids and channels
+  Why: U170 had to read `~/.config/z3l/library.json` and
+   `crates/materials/assets/standard/library.json` by hand to know that standard Gold was id
+   1000001 and EGGER Light Oak was id 1; `query materials` lists catalogue boards, not render
+   library records.
+  Shape: A read question and a `z3l materials` line that list the merged `materials::Catalog`:
+   global id, name, library origin (standard/workspace/external), read-only flag, base channels
+   and a compact decor/roughness summary, with optional `--library`, `--name` and `--id`
+   filters and a short list mode. It reads the workshop folder when present and the embedded
+   standard set always, reports a refused library as a sentence rather than an empty list, and
+   is available to the built-in assistant through the MCP `query` tool from the same read
+   function.
+  Done: Tests: the list contains standard and workspace records with their global ids and
+   origins; `--name gold` finds the standard Gold and a filter by library excludes the others;
+   an unreadable workspace library is reported by path; CLI and MCP list the same rows; the
+   command writes nothing; `cargo xtask ci` is green.
+  `files: app/src/cli.rs,app/src/cli/query.rs,crates/engine/src/read.rs,crates/materials/src/catalog.rs,crates/materials/src/standard.rs`
+
 ## Bugs
 
 ## Next
@@ -123,23 +141,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
    whose runner record is missing is refused with both names; a new prototype is authored from
    the window and used without a code change; `cargo xtask ci` is green.
   `files: docs/domain/prototypes.md,docs/domain/classes.md,crates/model/src/class.rs,crates/catalog/src`
-- `[ ]` **U178** A command lists the render materials of a workshop with their library, ids and channels
-  Why: U170 had to read `~/.config/z3l/library.json` and
-   `crates/materials/assets/standard/library.json` by hand to know that standard Gold was id
-   1000001 and EGGER Light Oak was id 1; `query materials` lists catalogue boards, not render
-   library records.
-  Shape: A read question and a `z3l materials` line that list the merged `materials::Catalog`:
-   global id, name, library origin (standard/workspace/external), read-only flag, base channels
-   and a compact decor/roughness summary, with optional `--library`, `--name` and `--id`
-   filters and a short list mode. It reads the workshop folder when present and the embedded
-   standard set always, reports a refused library as a sentence rather than an empty list, and
-   is available to the built-in assistant through the MCP `query` tool from the same read
-   function.
-  Done: Tests: the list contains standard and workspace records with their global ids and
-   origins; `--name gold` finds the standard Gold and a filter by library excludes the others;
-   an unreadable workspace library is reported by path; CLI and MCP list the same rows; the
-   command writes nothing; `cargo xtask ci` is green.
-  `files: app/src/cli.rs,app/src/cli/query.rs,crates/engine/src/read.rs,crates/materials/src/catalog.rs,crates/materials/src/standard.rs`
 - `[ ]` **U179** A render preview can frame one node or group and hide named nodes for diagnosis
   Why: U170 diagnosed garbage and coplanar noise by deleting every other root group on scratch
    copies, rendering each to a PNG and stitching a contact sheet; neither `z3l render` nor the
