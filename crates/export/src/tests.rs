@@ -414,6 +414,37 @@ fn the_manifest_declares_the_rules_and_the_currency() {
 }
 
 #[test]
+fn a_panels_texture_direction_is_the_grain_column_of_its_part_row() {
+    // U185: the panel's own texture direction fills the cutting list's grain column; a panel with no
+    // direction or an angle the three-value contract does not carry writes none.
+    let (mut project, product) = testkit::sample_product_project();
+    let catalog = testkit::sample_catalog();
+    let size = model::PanelNominalSize::new(millimetres(600), millimetres(400)).expect("a size");
+    let panel = project
+        .add_panel(product, "Shelf", size, Some(sample_material_id()), millimetres(18), Placement::IDENTITY)
+        .expect("a panel");
+    let grain = |project: &Project| {
+        let package = OrderPackage::build(project, &catalog, golden_options(project)).expect("a package");
+        package
+            .table("parts")
+            .expect("the parts table")
+            .rows()
+            .iter()
+            .find(|row| row.first() == Some(&Cell::Integer(panel.get() as i64)))
+            .and_then(|row| row.get(10))
+            .cloned()
+    };
+    assert_eq!(grain(&project), Some(Cell::Text("none".to_owned())));
+    project.set_node_decor_direction(panel, Some(model::DecorDirection::AlongLength)).expect("the direction writes");
+    assert_eq!(grain(&project), Some(Cell::Text("length".to_owned())));
+    project.set_node_decor_direction(panel, Some(model::DecorDirection::AlongWidth)).expect("the direction writes");
+    assert_eq!(grain(&project), Some(Cell::Text("width".to_owned())));
+    let angle = model::DecorDirection::angle(units::Degrees::from_millidegrees(45_000)).expect("45 degrees");
+    project.set_node_decor_direction(panel, Some(angle)).expect("the direction writes");
+    assert_eq!(grain(&project), Some(Cell::Text("none".to_owned())));
+}
+
+#[test]
 fn a_catalogue_without_stock_writes_no_sheet_row_and_no_currency() {
     let (project, _) = fixture();
     let catalog = catalog::Starter::new()

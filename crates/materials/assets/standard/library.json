@@ -1,5 +1,5 @@
 {
-  "version": 4,
+  "version": 5,
   "materials": [
     {
       "id": 1000001,
@@ -441,7 +441,8 @@
           "width_um": 700000,
           "height_um": 700000,
           "turns": 0,
-          "projection": "planar"
+          "projection": "planar",
+          "fibre": "width"
         },
         "roughness_noise": {
           "pattern": "grain",
@@ -474,7 +475,8 @@
           "width_um": 600000,
           "height_um": 600000,
           "turns": 0,
-          "projection": "planar"
+          "projection": "planar",
+          "fibre": "width"
         },
         "roughness_noise": {
           "pattern": "grain",
@@ -507,7 +509,8 @@
           "width_um": 650000,
           "height_um": 650000,
           "turns": 0,
-          "projection": "planar"
+          "projection": "planar",
+          "fibre": "width"
         },
         "roughness_noise": {
           "pattern": "grain",
@@ -540,7 +543,8 @@
           "width_um": 600000,
           "height_um": 600000,
           "turns": 0,
-          "projection": "planar"
+          "projection": "planar",
+          "fibre": "width"
         },
         "roughness_noise": {
           "pattern": "grain",
@@ -755,7 +759,8 @@
           "width_um": 800000,
           "height_um": 800000,
           "turns": 0,
-          "projection": "planar"
+          "projection": "planar",
+          "fibre": "width"
         },
         "roughness_noise": {
           "pattern": "grain",
@@ -788,7 +793,8 @@
           "width_um": 800000,
           "height_um": 800000,
           "turns": 0,
-          "projection": "planar"
+          "projection": "planar",
+          "fibre": "width"
         },
         "roughness_noise": {
           "pattern": "grain",
@@ -821,7 +827,8 @@
           "width_um": 800000,
           "height_um": 800000,
           "turns": 0,
-          "projection": "planar"
+          "projection": "planar",
+          "fibre": "width"
         },
         "roughness_noise": {
           "pattern": "grain",
@@ -854,7 +861,8 @@
           "width_um": 800000,
           "height_um": 800000,
           "turns": 0,
-          "projection": "planar"
+          "projection": "planar",
+          "fibre": "width"
         },
         "roughness_noise": {
           "pattern": "grain",
@@ -887,7 +895,8 @@
           "width_um": 800000,
           "height_um": 800000,
           "turns": 0,
-          "projection": "planar"
+          "projection": "planar",
+          "fibre": "width"
         },
         "roughness_noise": {
           "pattern": "grain",
@@ -1336,7 +1345,8 @@
           "width_um": 1000000,
           "height_um": 1000000,
           "turns": 0,
-          "projection": "planar"
+          "projection": "planar",
+          "fibre": "width"
         },
         "roughness_noise": {
           "pattern": "pores",
@@ -1369,7 +1379,8 @@
           "width_um": 1000000,
           "height_um": 1000000,
           "turns": 0,
-          "projection": "planar"
+          "projection": "planar",
+          "fibre": "width"
         },
         "roughness_noise": {
           "pattern": "pores",
@@ -1402,7 +1413,8 @@
           "width_um": 1000000,
           "height_um": 1000000,
           "turns": 0,
-          "projection": "planar"
+          "projection": "planar",
+          "fibre": "width"
         },
         "roughness_noise": {
           "pattern": "pores",

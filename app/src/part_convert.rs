@@ -70,7 +70,7 @@ fn create_node(project: &mut Project, parent: Id, name: String, node: &Planned) 
             .add_object(parent, name, node.placement, Geometry::mesh(mesh.clone()))
             .map_err(|error| error.to_string())?,
         PlannedKind::Primitive { solid } => create_primitive(project, parent, name, node.placement, *solid)?,
-        PlannedKind::Panel { outline, size, thickness, holes, machining, .. } => {
+        PlannedKind::Panel { outline, size, thickness, holes, machining, decor_direction, .. } => {
             let panel = match outline {
                 Some(outline) => project
                     .add_panel_with_outline(parent, name, *size, outline.clone(), &[], None, *thickness, node.placement)
@@ -90,6 +90,9 @@ fn create_node(project: &mut Project, parent: Id, name: String, node: &Planned) 
             }
             for operation in machining {
                 add_machining(project, panel, operation)?;
+            }
+            if let Some(direction) = decor_direction {
+                project.set_node_decor_direction(panel, Some(*direction)).map_err(|error| error.to_string())?;
             }
             panel
         }

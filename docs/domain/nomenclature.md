@@ -332,9 +332,11 @@ fields: a record's kind says which list it stands in, and both name their materi
 board, an edge band and a hardware item therefore speak alike; what differs between them is their
 kind, never how they speak about a material (`view::material`).
 
-A material's decor record may name a default texture direction for an anisotropic picture — along
-the surface's length, along its width or at an angle in `0°..360°` — which a panel's own direction
-overrides and clearing returns to (ADR 0307, U183).
+A material's decor record names which axis of its picture the board's fibre runs along —
+`"fibre": "width"` (the picture's `U`, the default for a file written before the field) or
+`"height"` (its `V`, for a portrait scan) — and may name a default texture direction for an
+anisotropic picture — along the surface's length, along its width or at an angle in `0°..360°` —
+which a panel's own direction overrides and clearing returns to (ADR 0307, ADR 0314, U183, U185).
 
 `z3l materials` and the `render_materials` read question list the merged library: each record's
 global id, name, library origin (`standard`, `workspace` or `external`), read-only flag, base
@@ -344,7 +346,8 @@ sentence naming its file, never an empty list (U178).
 
 A workshop `library.json` declaring another schema is refused with its file and both schema numbers;
 when it declares an older schema the current reader still accepts (schema 2 → 3 added one optional
-field), the refusal also names the backup sibling an explicit upgrade would keep the old bytes as
+field, schema 4 the optional decor direction and schema 5 the decor fibre axis), the refusal also
+names the backup sibling an explicit upgrade would keep the old bytes as
 (`library.json.v<schema>.bak`). `z3l materials --upgrade` and the material window's *Upgrade library*
 button rewrite the file explicitly: the old schema is validated through the current reader, the old
 bytes are copied byte for byte to the first free backup name, and the records are written in the

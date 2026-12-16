@@ -1312,6 +1312,13 @@ messages! {
     ],
     MaterialTurns = ["Turn", "Поворот"],
     MaterialTurn = ["{}°", "{}°"],
+    MaterialFibre = ["Fibre axis", "Ось волокна"],
+    MaterialFibreWidth = ["Along picture width", "Вдоль ширины рисунка"],
+    MaterialFibreHeight = ["Along picture height", "Вдоль высоты рисунка"],
+    MaterialFibreHint = [
+        "Which axis of the picture the board's grain runs along",
+        "По какой оси рисунка идёт волокно доски"
+    ],
     MaterialWeight = ["Weight", "Вес"],
     MaterialGloss = ["Gloss", "Глянец"],
     MaterialCoatIor = ["Coat IOR", "Показатель преломления покрытия"],

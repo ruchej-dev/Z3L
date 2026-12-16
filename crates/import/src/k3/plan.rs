@@ -496,6 +496,7 @@ impl Builder<'_> {
                 holes: found.holes,
                 machining: Vec::new(),
                 material: None,
+                decor_direction: None,
             },
         });
         for (at, child) in children.iter().enumerate() {
@@ -1592,6 +1593,7 @@ mod tests {
                 holes: Vec::new(),
                 machining: Vec::new(),
                 material: None,
+                decor_direction: None,
             },
         };
         let mut nodes = vec![panel(1), panel(2)];

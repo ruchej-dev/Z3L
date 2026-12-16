@@ -47,8 +47,8 @@ pub use camera::{
     Projection, ProjectionToggle, canonical_up,
 };
 pub use decor::{
-    Decor, DecorDirection, DecorError, DecorId, DecorImage, DecorMapping, DecorProjection, Faced, MAX_DECOR_SIDE,
-    NormalMap, Turns,
+    Decor, DecorDirection, DecorError, DecorId, DecorImage, DecorMapping, DecorProjection, Faced, FibreAxis,
+    MAX_DECOR_SIDE, NormalMap, Turns,
 };
 pub use ray::{LINE_PICK_RADIUS_POINTS, Ray, ray_segment, ray_triangle};
 

@@ -475,6 +475,8 @@ struct PanelPlan<'a> {
     machining: &'a [import::plan::PlannedMachining],
     /// The board's material as the file names it, which only a Basis document states.
     material: Option<&'a import::plan::Material>,
+    /// The texture direction the file states for the board, when it states one.
+    decor_direction: Option<model::DecorDirection>,
     banding: Option<u32>,
 }
 
@@ -1662,7 +1664,17 @@ impl Document {
             }
             // A panel is one command and the holes it carries are its own machining, in the same
             // scope: a click on a file is still one undo entry.
-            PlannedKind::Panel { outline, size, thickness, holes, bands, outline_bands, machining, material } => {
+            PlannedKind::Panel {
+                outline,
+                size,
+                thickness,
+                holes,
+                bands,
+                outline_bands,
+                machining,
+                material,
+                decor_direction,
+            } => {
                 let plan = PanelPlan {
                     size: *size,
                     thickness: *thickness,
@@ -1672,6 +1684,7 @@ impl Document {
                     outline_bands,
                     machining,
                     material: material.as_ref(),
+                    decor_direction: *decor_direction,
                     banding,
                 };
                 return self.create_panel(scope, parent, name, node, plan);
@@ -1697,7 +1710,18 @@ impl Document {
         node: &import::plan::Planned,
         plan: PanelPlan<'_>,
     ) -> Result<Option<model::Id>, String> {
-        let PanelPlan { size, thickness, outline, holes, bands, outline_bands, machining, material, banding } = plan;
+        let PanelPlan {
+            size,
+            thickness,
+            outline,
+            holes,
+            bands,
+            outline_bands,
+            machining,
+            material,
+            decor_direction,
+            banding,
+        } = plan;
         // A Basis document names its board, so a catalogue row of that name is the record the panel
         // is built from when it states the same thickness; K3 states none, and there the door is the
         // plain board of the file's thickness (O36, D8).
@@ -1748,6 +1772,15 @@ impl Document {
                 "{name}: the file states a {} mm board that no panel may have, so the panel keeps the catalogue board's number",
                 thickness.millimetres_f64()
             );
+        }
+        // A file's texture direction is written by the same panel command the card dispatches: a
+        // board imported from a shop's file keeps the grain the shop stated (U185).
+        if let Some(direction) = decor_direction {
+            let request = engine::NodeDecorDirectionSet { node: panel, direction: Some(direction) };
+            let request = serde_json::to_value(request).map_err(|error| error.to_string())?;
+            self.session
+                .dispatch_in(scope, engine::node_cmds::NODE_DECOR_DIRECTION_SET_ID, &request)
+                .map_err(|error| error.to_string())?;
         }
         // Each hole goes through the same guarded door the bands and the machining do: a class that
         // admits no cutout keeps the board whole with a sentence, and the rest of the file still
@@ -9718,6 +9751,7 @@ mod import_tests {
                 outline_bands: Vec::new(),
                 machining: Vec::new(),
                 material: None,
+                decor_direction: None,
             },
         }
     }

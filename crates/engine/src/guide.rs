@@ -261,10 +261,13 @@ fn texture_direction() -> Value {
         "field": "decor_direction",
         "says": "A panel may name the direction its material picture's grain runs: along the panel's \
                  length (local +X, 0°), along its width (local +Y, 90°), or at an angle in degrees \
-                 measured anticlockwise from the length. The direction sits on the panel beside its \
-                 material slot and decor mapping; a material record may name a default direction \
-                 for an anisotropic decor, and clearing the panel's direction returns to it, and \
-                 then to the quarter-turn mapping. K3-Mebel names the first two by its end letters \
+                 measured anticlockwise from the length. The direction places the fibre axis the \
+                 material record names for its decor picture (width by default, height for a \
+                 portrait scan); a record with no direction puts a height fibre along the length \
+                 and a width fibre as its quarter turns always did. The direction sits on the panel \
+                 beside its material slot and decor mapping; a material record may name a default \
+                 direction for an anisotropic decor, and clearing the panel's direction returns to \
+                 it, and then to the quarter turns. K3-Mebel names the first two by its end letters \
                  and the third by the angle; Z3L names the direction in its own words and never by \
                  an edge letter.",
         "choices": ["along_length", "along_width", {"angle": "millidegrees"}],

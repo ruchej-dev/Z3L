@@ -107,6 +107,31 @@ pub enum DecorProjection {
     Box,
 }
 
+/// Which axis of a decor picture the board's fibre runs along (U185).
+///
+/// A portrait scan has its grain along the picture's height (`V`) while a square or landscape scan
+/// has it along its width (`U`). The direction names the panel axis the fibre lies along, and this
+/// value says which picture axis that fibre is. A record written before the field carries `Width`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum FibreAxis {
+    /// The fibre runs along the picture's width, its `U` axis.
+    #[default]
+    Width,
+    /// The fibre runs along the picture's height, its `V` axis.
+    Height,
+}
+
+impl FibreAxis {
+    /// The rotation the fibre axis adds to a direction angle, in radians: zero for a width fibre and
+    /// a negative quarter turn for a height fibre, so a direction at `0°` places the fibre along `+X`.
+    pub const fn base_radians(self) -> f64 {
+        match self {
+            Self::Width => 0.0,
+            Self::Height => -std::f64::consts::FRAC_PI_2,
+        }
+    }
+}
+
 /// How a decor picture is oriented on a surface: along its length, along its width, or at an angle
 /// measured anticlockwise from the length (U183).
 ///
@@ -336,6 +361,8 @@ pub struct Decor {
     projection: DecorProjection,
     /// The record's default texture direction, when it names one (U183).
     direction: Option<DecorDirection>,
+    /// Which axis of the picture the board's fibre runs along (U185).
+    fibre: FibreAxis,
 }
 
 impl Decor {
@@ -369,7 +396,7 @@ impl Decor {
                 return Err(DecorError::Covers { covers: size });
             }
         }
-        Ok(Self { id, image, width, height, offset, turns, projection, direction: None })
+        Ok(Self { id, image, width, height, offset, turns, projection, direction: None, fibre: FibreAxis::Width })
     }
 
     /// The decor's stable name.
@@ -420,6 +447,17 @@ impl Decor {
     /// The same decor with a default texture direction.
     pub const fn with_direction(mut self, direction: DecorDirection) -> Self {
         self.direction = Some(direction);
+        self
+    }
+
+    /// Which axis of the picture the board's fibre runs along.
+    pub const fn fibre(&self) -> FibreAxis {
+        self.fibre
+    }
+
+    /// The same decor with its fibre along `fibre`.
+    pub const fn with_fibre(mut self, fibre: FibreAxis) -> Self {
+        self.fibre = fibre;
         self
     }
 
@@ -495,20 +533,41 @@ impl Decor {
         };
         let x = u - offset[0].millimetres_f64();
         let y = v - offset[1].millimetres_f64();
+        // The fibre axis turns the picture's own frame by a quarter turn when the grain is along `V`,
+        // so a direction of `0°` always puts the fibre along the panel's local `+X`. Without a
+        // direction the record's quarter turns still rotate the picture as they always did.
         let (x, y) = match direction.or(self.direction) {
-            Some(direction) => {
-                let (sin, cos) = direction.radians().sin_cos();
-                (x * cos + y * sin, -x * sin + y * cos)
-            }
-            None => match turns.get() {
-                1 => (y, -x),
-                2 => (-x, -y),
-                3 => (-y, x),
-                _ => (x, y),
+            Some(direction) => match (self.fibre, direction) {
+                (FibreAxis::Width, DecorDirection::AlongLength) => (x, y),
+                (FibreAxis::Width, DecorDirection::AlongWidth) => (y, -x),
+                (FibreAxis::Height, DecorDirection::AlongLength) => (-y, x),
+                (FibreAxis::Height, DecorDirection::AlongWidth) => (x, y),
+                (FibreAxis::Width, DecorDirection::Angle(degrees)) => rotate(x, y, degrees.radians_f64()),
+                (FibreAxis::Height, DecorDirection::Angle(degrees)) => {
+                    rotate(x, y, degrees.radians_f64() - std::f64::consts::FRAC_PI_2)
+                }
             },
+            None => {
+                let (x, y) = match turns.get() {
+                    1 => (y, -x),
+                    2 => (-x, -y),
+                    3 => (-y, x),
+                    _ => (x, y),
+                };
+                match self.fibre {
+                    FibreAxis::Width => (x, y),
+                    FibreAxis::Height => (-y, x),
+                }
+            }
         };
         [(x / across) as f32, (y / down) as f32]
     }
+}
+
+/// The picture coordinate `(x, y)` turned by `angle` radians anticlockwise around the surface normal.
+fn rotate(x: f64, y: f64, angle: f64) -> (f64, f64) {
+    let (sin, cos) = angle.sin_cos();
+    (x * cos + y * sin, -x * sin + y * cos)
 }
 
 /// The two local coordinates a planar decor reads on a face.
@@ -545,6 +604,7 @@ impl PartialEq for Decor {
             && self.turns == other.turns
             && self.projection == other.projection
             && self.direction == other.direction
+            && self.fibre == other.fibre
     }
 }
 
@@ -562,6 +622,7 @@ pub struct Picture {
     turns: Turns,
     projection: DecorProjection,
     direction: Option<DecorDirection>,
+    fibre: FibreAxis,
 }
 
 impl Picture {
@@ -582,7 +643,7 @@ impl Picture {
         turns: Turns,
         projection: DecorProjection,
     ) -> Self {
-        Self { image, width, height, offset, turns, projection, direction: None }
+        Self { image, width, height, offset, turns, projection, direction: None, fibre: FibreAxis::Width }
     }
 
     /// The texels, shared with every drawable faced with this decor.
@@ -628,6 +689,17 @@ impl Picture {
     /// The same picture with a default texture direction.
     pub const fn with_direction(mut self, direction: DecorDirection) -> Self {
         self.direction = Some(direction);
+        self
+    }
+
+    /// Which axis of the picture the board's fibre runs along.
+    pub const fn fibre(&self) -> FibreAxis {
+        self.fibre
+    }
+
+    /// The same picture with its fibre along `fibre`.
+    pub const fn with_fibre(mut self, fibre: FibreAxis) -> Self {
+        self.fibre = fibre;
         self
     }
 }
@@ -737,6 +809,7 @@ impl Decors {
                     picture.projection,
                 )
                 .ok()?;
+                let decor = decor.with_fibre(picture.fibre);
                 let decor = match picture.direction {
                     Some(direction) => decor.with_direction(direction),
                     None => decor,
@@ -984,5 +1057,63 @@ mod tests {
         assert_eq!(first, second, "the id names the decor, not the bytes");
         let turned = Decor::new(id, image(4, 4), covers, Turns::ACROSS).expect("a decor");
         assert_ne!(first, turned, "a turn is a different decor");
+    }
+
+    fn portrait(height_fibre: FibreAxis) -> Decor {
+        let width = Length::from_millimetres(600).expect("600 mm");
+        let height = Length::from_millimetres(1200).expect("1200 mm");
+        let id = DecorId::new(11).expect("eleven");
+        Decor::sized(id, image(1, 2), width, height, [Length::ZERO; 2], Turns::ALONG, DecorProjection::Planar)
+            .expect("a portrait decor")
+            .with_fibre(height_fibre)
+    }
+
+    fn close(a: [f32; 2], b: [f32; 2]) -> bool {
+        (a[0] - b[0]).abs() < 1e-5 && (a[1] - b[1]).abs() < 1e-5
+    }
+
+    #[test]
+    fn a_height_fibre_with_along_length_puts_the_grain_on_the_x_axis() {
+        let decor = portrait(FibreAxis::Height);
+        // Moving along local +Y crosses the grain, so U changes; moving along local +X does not.
+        let origin = decor.uv_with(DVec2::new(0.0, 0.0), None, Some(DecorDirection::AlongLength));
+        let across = decor.uv_with(DVec2::new(0.0, 100.0), None, Some(DecorDirection::AlongLength));
+        let along = decor.uv_with(DVec2::new(100.0, 0.0), None, Some(DecorDirection::AlongLength));
+        assert!(close(origin, [0.0, 0.0]));
+        assert!((across[0] - (-100.0 / 600.0)).abs() < 1e-5, "U varies across local Y: {across:?}");
+        assert!(across[1].abs() < 1e-5);
+        assert!((along[1] - 100.0 / 1200.0).abs() < 1e-5, "V runs along local X: {along:?}");
+        assert!(along[0].abs() < 1e-5);
+    }
+
+    #[test]
+    fn a_height_fibre_with_along_width_puts_the_grain_on_the_y_axis() {
+        let decor = portrait(FibreAxis::Height);
+        let across = decor.uv_with(DVec2::new(100.0, 0.0), None, Some(DecorDirection::AlongWidth));
+        let along = decor.uv_with(DVec2::new(0.0, 100.0), None, Some(DecorDirection::AlongWidth));
+        assert!((across[0] - 100.0 / 600.0).abs() < 1e-5, "U varies across local X: {across:?}");
+        assert!((along[1] - 100.0 / 1200.0).abs() < 1e-5, "V runs along local Y: {along:?}");
+        assert!(along[0].abs() < 1e-5);
+    }
+
+    #[test]
+    fn a_square_width_fibre_decor_keeps_its_old_coordinate_and_clearing_returns_to_the_record_default() {
+        let width = Length::from_millimetres(600).expect("600 mm");
+        let id = DecorId::new(12).expect("twelve");
+        let square =
+            Decor::sized(id, image(1, 1), width, width, [Length::ZERO; 2], Turns::ALONG, DecorProjection::Planar)
+                .expect("a square decor");
+        let point = DVec2::new(300.0, 150.0);
+        let old = square.uv(point, None);
+        assert!(close(old, [0.5, 0.25]), "the width-fibre square keeps U along X and V along Y: {old:?}");
+        let turned =
+            Decor::sized(id, image(1, 1), width, width, [Length::ZERO; 2], Turns::ACROSS, DecorProjection::Planar)
+                .expect("a turned square");
+        assert!(close(turned.uv(point, None), [0.25, -0.5]), "the old quarter-turn mapping stays");
+        let defaulted = portrait(FibreAxis::Height).with_direction(DecorDirection::AlongWidth);
+        let cleared = defaulted.uv_with(DVec2::new(0.0, 100.0), None, None);
+        assert!(cleared[0].abs() < 1e-5 && (cleared[1] - 100.0 / 1200.0).abs() < 1e-5, "{cleared:?}");
+        let chosen = defaulted.uv_with(DVec2::new(0.0, 100.0), None, Some(DecorDirection::AlongLength));
+        assert!((chosen[0] + 100.0 / 600.0).abs() < 1e-5, "the panel direction overrides it: {chosen:?}");
     }
 }

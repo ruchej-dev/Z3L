@@ -221,6 +221,33 @@ impl Turns {
     }
 }
 
+/// Which axis of a decor picture the board's fibre runs along (U185).
+///
+/// A scan of a board sample has its grain along one picture axis: a landscape scan along its width
+/// (the picture's `U`) and a portrait scan along its height (the picture's `V`). The direction a
+/// panel or a record names orients that fibre axis, never a fixed picture axis; a record written
+/// before this field carries `Width`, which is the axis the old quarter-turn mapping assumed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FibreAxis {
+    /// The fibre runs along the picture's width, its `U` axis.
+    #[default]
+    Width,
+    /// The fibre runs along the picture's height, its `V` axis.
+    Height,
+}
+
+impl FibreAxis {
+    /// The quarter turn a direction adds to the picture's own frame: zero for a width fibre, and a
+    /// negative quarter turn for a height fibre, so `0°` puts the grain along the surface's `+X`.
+    pub const fn base_radians(self) -> f64 {
+        match self {
+            Self::Width => 0.0,
+            Self::Height => -std::f64::consts::FRAC_PI_2,
+        }
+    }
+}
+
 /// How a material's picture is oriented on a surface: along its length, along its width, or at an
 /// angle measured anticlockwise from the length (U183).
 ///
@@ -282,6 +309,8 @@ pub struct Decor {
     projection: DecorProjection,
     /// The default direction the record names for an anisotropic decor, or `None` for the turns.
     direction: Option<DecorDirection>,
+    /// Which axis of the picture the board's fibre runs along.
+    fibre: FibreAxis,
 }
 
 impl Decor {
@@ -335,7 +364,7 @@ impl Decor {
                 return Err(MaterialError::Covers { covers: shift });
             }
         }
-        Ok(Self { picture, width, height, offset, turns, projection, direction: None })
+        Ok(Self { picture, width, height, offset, turns, projection, direction: None, fibre: FibreAxis::Width })
     }
 
     /// The picture, as a path relative to the library's folder.
@@ -381,6 +410,17 @@ impl Decor {
     /// The record with a default texture direction for an anisotropic decor.
     pub const fn with_direction(mut self, direction: DecorDirection) -> Self {
         self.direction = Some(direction);
+        self
+    }
+
+    /// Which axis of the picture the board's fibre runs along.
+    pub const fn fibre(&self) -> FibreAxis {
+        self.fibre
+    }
+
+    /// The record with the given fibre axis.
+    pub const fn with_fibre(mut self, fibre: FibreAxis) -> Self {
+        self.fibre = fibre;
         self
     }
 }

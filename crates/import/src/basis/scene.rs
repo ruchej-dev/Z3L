@@ -34,7 +34,7 @@ use std::f64::consts::FRAC_1_SQRT_2;
 
 use geom::{DQuat, DVec3};
 use model::{BooleanOp, Bore, BoreDepth, Contour, DrillingSpec, Mesh, PanelNominalSize, PanelOutline, Placement};
-use units::Length;
+use units::{Degrees, Length};
 
 use crate::basis::contour::{self, Record};
 use crate::basis::cut::{self, Reading};
@@ -452,6 +452,7 @@ impl<'a> Builder<'a> {
         let bands = self.bands(node, &outline_shape.ring, &seats);
         let machining = self.cuts(node, &ring, &seats, shift, thickness)?;
         let material = node.text("Mat").map(Material::of).filter(|material| !material.name().is_empty());
+        let decor_direction = texture_direction(node);
         Ok(Some(PlannedPanel {
             placement: anchored(placement, anchor),
             kind: PlannedKind::Panel {
@@ -463,6 +464,7 @@ impl<'a> Builder<'a> {
                 holes: carried,
                 machining,
                 material,
+                decor_direction,
             },
         }))
     }
@@ -1091,6 +1093,31 @@ impl<'a> Builder<'a> {
     }
 }
 
+/// The texture direction a `4002` panel states, when it states one (U185).
+///
+/// The corpus states `TexDir` as `1` or `2` and `TexAngle` in radians (`1.570796` is a quarter
+/// turn); `TexDir` `1` without an angle is the common default and reads as along the panel's
+/// length, `TexDir` `2` as along its width, and a non-zero `TexAngle` as an angle anticlockwise
+/// from the length, normalised to `0°..360°`. The two directions are measured values; which axis
+/// the shop calls first is read from that common default and falls back to the length.
+fn texture_direction(node: &Node) -> Option<model::DecorDirection> {
+    let angle = node.number("TexAngle").filter(|value| value.is_finite() && *value != 0.0);
+    if let Some(angle) = angle {
+        let degrees = Degrees::from_radians(angle)?;
+        let normalized = degrees.millidegrees().rem_euclid(360_000);
+        return match normalized {
+            0 => Some(model::DecorDirection::AlongLength),
+            90_000 => Some(model::DecorDirection::AlongWidth),
+            millidegrees => model::DecorDirection::angle(Degrees::from_millidegrees(millidegrees)).ok(),
+        };
+    }
+    match node.int("TexDir") {
+        Some(1) => Some(model::DecorDirection::AlongLength),
+        Some(2) => Some(model::DecorDirection::AlongWidth),
+        _ => None,
+    }
+}
+
 /// A panel the file states, with the placement its anchored outline needs.
 struct PlannedPanel {
     placement: Placement,
@@ -1293,6 +1320,8 @@ mod tests {
         "Trajectory",
         "Params",
         "typ",
+        "TexDir",
+        "TexAngle",
     ];
 
     /// The id of a name in the fixtures' dictionary.
@@ -1505,6 +1534,56 @@ mod tests {
             ContourRecord::Line([x1, y1], [x0, y1]),
             ContourRecord::Line([x0, y1], [x0, y0]),
         ]
+    }
+
+    #[test]
+    fn a_panels_tex_dir_and_tex_angle_become_its_texture_direction() {
+        // U185: the panel states its texture direction in `TexDir` (1 or 2) and `TexAngle` radians;
+        // the plan carries the direction so the shell writes it on the board the file describes.
+        let ring = rectangle(0.0, 0.0, 100.0, 50.0);
+        let roots = vec![container(
+            "Блок",
+            Some([0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0]),
+            &[
+                panel("Длина", 18.0, "ДСП", &ring, &[fixtures::int(at("TexDir"), 1)]),
+                panel("Ширина", 18.0, "ДСП", &ring, &[fixtures::int(at("TexDir"), 2)]),
+                panel(
+                    "Угол",
+                    18.0,
+                    "ДСП",
+                    &ring,
+                    &[fixtures::int(at("TexDir"), 1), fixtures::real(at("TexAngle"), 0.5)],
+                ),
+                panel(
+                    "Пол-оборота",
+                    18.0,
+                    "ДСП",
+                    &ring,
+                    &[fixtures::int(at("TexDir"), 1), fixtures::real(at("TexAngle"), std::f64::consts::FRAC_PI_2)],
+                ),
+                panel("Нет", 18.0, "ДСП", &ring, &[]),
+            ],
+        )];
+        let document = document(1, &roots, &[]);
+        let plan = document.plan().expect("a scene plans");
+        let directions: Vec<Option<model::DecorDirection>> = plan
+            .nodes()
+            .iter()
+            .filter_map(|node| match &node.kind {
+                PlannedKind::Panel { decor_direction, .. } => Some(*decor_direction),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            directions,
+            vec![
+                Some(model::DecorDirection::AlongLength),
+                Some(model::DecorDirection::AlongWidth),
+                Some(model::DecorDirection::Angle(Degrees::from_radians(0.5).expect("a finite angle"))),
+                Some(model::DecorDirection::AlongWidth),
+                None,
+            ]
+        );
     }
 
     #[test]

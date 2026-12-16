@@ -184,6 +184,7 @@ impl<'a> FrameMaterials<'a> {
                     Turns::new(decor.turns().get()),
                     projection,
                 );
+                let frame_picture = frame_picture.with_fibre(frame_fibre_of(decor.fibre()));
                 let frame_picture = match decor.direction() {
                     Some(direction) => frame_picture.with_direction(frame_direction_of(direction)),
                     None => frame_picture,
@@ -1490,6 +1491,14 @@ fn frame_direction(direction: model::DecorDirection) -> scene::DecorDirection {
         model::DecorDirection::AlongLength => scene::DecorDirection::AlongLength,
         model::DecorDirection::AlongWidth => scene::DecorDirection::AlongWidth,
         model::DecorDirection::Angle(degrees) => scene::DecorDirection::Angle(degrees),
+    }
+}
+
+/// The material record's fibre axis in the frame's own terms (U185).
+fn frame_fibre_of(fibre: materials::FibreAxis) -> scene::FibreAxis {
+    match fibre {
+        materials::FibreAxis::Width => scene::FibreAxis::Width,
+        materials::FibreAxis::Height => scene::FibreAxis::Height,
     }
 }
 
@@ -3807,6 +3816,48 @@ mod tests {
         let drawable = &cleared.frame.drawables[0];
         assert_eq!(drawable.faced().and_then(|faced| faced.direction()), None);
         assert!(drawable.uv(across)[0].abs() > 0.05 && drawable.uv(along)[0].abs() < 1.0e-6);
+    }
+
+    #[test]
+    fn a_portrait_height_fibre_decor_turns_its_grain_along_the_length_by_default() {
+        // U185: a portrait scan's fibre runs along the picture's height; a record with no direction
+        // still puts that fibre along the panel's length, and a panel direction moves it outright.
+        let decor =
+            materials::Decor::new("textures/portrait.png", millimetres(600).expect("covers"), materials::Turns::ALONG)
+                .expect("a decor")
+                .with_fibre(materials::FibreAxis::Height);
+        let (store, library) = store_of("scene-build-fibre", [board(1, [0.6, 0.45, 0.25], Some(decor))]);
+        write_png(&store.textures().join("portrait.png"), 1, 2, &[[255, 0, 0, 255], [0, 0, 255, 255]]);
+        let along = geom::DVec2::new(120.0, 0.0);
+        let across = geom::DVec2::new(0.0, 120.0);
+
+        // No direction: the fibre (V) runs along the length, so moving along the length moves V and
+        // moving across the panel changes U.
+        let default = paint(&shelf_session(Some(material(1)), library.clone()), &store);
+        let drawable = &default.frame.drawables[0];
+        assert!(
+            drawable.uv(across)[0].abs() > 0.05 && drawable.uv(along)[0].abs() < 1.0e-6,
+            "the portrait fibre runs along X: {:?} {:?}",
+            drawable.uv(along),
+            drawable.uv(across)
+        );
+        assert_eq!(drawable.faced().map(|faced| faced.decor().fibre()), Some(scene::FibreAxis::Height));
+
+        // Along the width: the fibre now runs along Y, so a width step moves V and a length step U.
+        let session = shelf_session_directed(
+            Some(model::Appearance::base_only(material(1))),
+            library,
+            None,
+            Some(model::DecorDirection::AlongWidth),
+        );
+        let painted = paint(&session, &store);
+        let drawable = &painted.frame.drawables[0];
+        assert!(
+            drawable.uv(along)[0].abs() > 0.05 && drawable.uv(across)[0].abs() < 1.0e-6,
+            "along width puts the fibre along Y: {:?} {:?}",
+            drawable.uv(along),
+            drawable.uv(across)
+        );
     }
 
     /// A 700 x 500 x 18 mm board with a through cutout in its middle, and optionally the board behind

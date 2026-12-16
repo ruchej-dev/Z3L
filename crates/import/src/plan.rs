@@ -355,6 +355,8 @@ pub enum PlannedKind {
         machining: Vec<PlannedMachining>,
         /// The board's material as the file names it, when it names one.
         material: Option<Material>,
+        /// The texture direction the file states for the board, when it states one.
+        decor_direction: Option<model::DecorDirection>,
     },
     /// A guide line, in the frame of the container it is created in.
     Guide {
@@ -547,6 +549,7 @@ mod tests {
                 holes: Vec::new(),
                 machining: Vec::new(),
                 material: None,
+                decor_direction: None,
             },
         );
         assert_eq!(panel.fallback_name("kitchen.k3"), "Panel 600 × 400 × 18 mm");

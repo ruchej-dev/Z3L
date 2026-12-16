@@ -58,7 +58,7 @@ pub use catalog::{
 pub use id::MaterialId;
 pub use library::{Composition, Library};
 pub use material::{
-    Base, Coat, ComposeError, Decor, DecorDirection, DecorProjection, MAX_ABSORPTION, MAX_DECOR_SIZE,
+    Base, Coat, ComposeError, Decor, DecorDirection, DecorProjection, FibreAxis, MAX_ABSORPTION, MAX_DECOR_SIZE,
     MAX_EMISSION_STRENGTH, MAX_IOR, MAX_NAME_CHARS, MAX_NORMAL_STRENGTH, MAX_PICTURE_CHARS, Material, MaterialError,
     NormalMap, Turns,
 };

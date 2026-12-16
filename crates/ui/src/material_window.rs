@@ -21,8 +21,8 @@ use std::path::PathBuf;
 use egui::{Align2, Color32, Context, FontId, Id, Rect, Response, RichText, Sense, Stroke, StrokeKind, TextureHandle};
 use egui::{Ui, Window, pos2};
 use materials::{
-    Base, Catalog, Coat, Decor, DecorProjection, LibraryKind, MAX_ABSORPTION, MAX_EMISSION_STRENGTH, MAX_IOR,
-    MAX_NORMAL_STRENGTH, Material, MaterialError, MaterialId, RoughnessPattern, Turns,
+    Base, Catalog, Coat, Decor, DecorProjection, FibreAxis, LibraryKind, MAX_ABSORPTION, MAX_EMISSION_STRENGTH,
+    MAX_IOR, MAX_NORMAL_STRENGTH, Material, MaterialError, MaterialId, RoughnessPattern, Turns,
 };
 use text::{Lang, Message};
 use units::Length;
@@ -763,69 +763,7 @@ fn editor(
                         ui.label(RichText::new(editing.picture.as_str()).color(theme::text_dim(ui)));
                     }
                 });
-                if editing.decor {
-                    egui::Grid::new("material.decor").num_columns(2).spacing([theme::STEP * 3.0, theme::STEP]).show(
-                        ui,
-                        |ui| {
-                            length_row(
-                                ui,
-                                &mut flags,
-                                lang,
-                                Message::MaterialCovers,
-                                &mut editing.tile_width_mm,
-                                1.0..=10_000.0,
-                            );
-                            length_row(
-                                ui,
-                                &mut flags,
-                                lang,
-                                Message::MaterialTileHeight,
-                                &mut editing.tile_height_mm,
-                                1.0..=10_000.0,
-                            );
-                            length_row(
-                                ui,
-                                &mut flags,
-                                lang,
-                                Message::MaterialOffsetX,
-                                &mut editing.offset_x_mm,
-                                -10_000.0..=10_000.0,
-                            );
-                            length_row(
-                                ui,
-                                &mut flags,
-                                lang,
-                                Message::MaterialOffsetY,
-                                &mut editing.offset_y_mm,
-                                -10_000.0..=10_000.0,
-                            );
-                            ui.label(Message::MaterialProjection.text(lang));
-                            ui.horizontal(|ui| {
-                                for (label, projection) in [
-                                    (Message::MaterialProjectionPlanar, DecorProjection::Planar),
-                                    (Message::MaterialProjectionBox, DecorProjection::Box),
-                                ] {
-                                    if ui.selectable_label(editing.projection == projection, label.text(lang)).clicked()
-                                    {
-                                        editing.projection = projection;
-                                        flags.switched(ui);
-                                    }
-                                }
-                            });
-                            ui.end_row();
-                            ui.label(Message::MaterialTurns.text(lang));
-                            ui.horizontal(|ui| {
-                                for quarter in 0..4u8 {
-                                    let label = Message::MaterialTurn.with(lang, [u32::from(quarter) * 90]);
-                                    if ui.radio_value(&mut editing.turns, quarter, label).changed() {
-                                        flags.switched(ui);
-                                    }
-                                }
-                            });
-                            ui.end_row();
-                        },
-                    );
-                }
+                decor_fields(ui, &mut flags, lang, &mut editing);
                 ui.add_space(theme::STEP);
                 ui.horizontal(|ui| {
                     ui.label(Message::MaterialNormalMap.text(lang));
@@ -1055,6 +993,7 @@ struct Editing {
     offset_y_mm: f64,
     turns: u8,
     projection: DecorProjection,
+    fibre: FibreAxis,
     normal_picture: String,
     normal_strength: f32,
     coat: bool,
@@ -1097,6 +1036,7 @@ impl Editing {
             offset_y_mm: 0.0,
             turns: 0,
             projection: DecorProjection::Planar,
+            fibre: FibreAxis::Width,
             normal_picture: String::new(),
             normal_strength: 1.0,
             coat: false,
@@ -1145,6 +1085,7 @@ impl Editing {
             offset_y_mm: decor.map_or(0.0, |decor| mm(decor.offset()[1])),
             turns: decor.map_or(0, |decor| decor.turns().get()),
             projection: decor.map_or(DecorProjection::Planar, Decor::projection),
+            fibre: decor.map_or(FibreAxis::Width, Decor::fibre),
             normal_picture: normal.map_or_else(String::new, |normal| normal.picture().to_owned()),
             normal_strength: normal.map_or(1.0, |normal| normal.strength()),
             coat: coat.is_some(),
@@ -1170,7 +1111,7 @@ impl Editing {
                             .ok_or(MaterialError::Covers { covers: Length::ZERO })?,
                     ];
                     let turns = Turns::new(self.turns).ok_or(MaterialError::Turns { turns: self.turns })?;
-                    Some(Decor::mapped(picture, width, height, offset, turns, self.projection)?)
+                    Some(Decor::mapped(picture, width, height, offset, turns, self.projection)?.with_fibre(self.fibre))
                 }
                 _ => None,
             };
@@ -1206,6 +1147,51 @@ impl Editing {
         };
         Material::new(self.id, self.name.clone(), base, coat)
     }
+}
+
+/// The decor section's tile, offset, projection, turn and fibre fields.
+fn decor_fields(ui: &mut Ui, flags: &mut Flags, lang: Lang, editing: &mut Editing) {
+    egui::Grid::new("material.decor").num_columns(2).spacing([theme::STEP * 3.0, theme::STEP]).show(ui, |ui| {
+        length_row(ui, flags, lang, Message::MaterialCovers, &mut editing.tile_width_mm, 1.0..=10_000.0);
+        length_row(ui, flags, lang, Message::MaterialTileHeight, &mut editing.tile_height_mm, 1.0..=10_000.0);
+        length_row(ui, flags, lang, Message::MaterialOffsetX, &mut editing.offset_x_mm, -10_000.0..=10_000.0);
+        length_row(ui, flags, lang, Message::MaterialOffsetY, &mut editing.offset_y_mm, -10_000.0..=10_000.0);
+        ui.label(Message::MaterialProjection.text(lang));
+        ui.horizontal(|ui| {
+            for (label, projection) in [
+                (Message::MaterialProjectionPlanar, DecorProjection::Planar),
+                (Message::MaterialProjectionBox, DecorProjection::Box),
+            ] {
+                if ui.selectable_label(editing.projection == projection, label.text(lang)).clicked() {
+                    editing.projection = projection;
+                    flags.switched(ui);
+                }
+            }
+        });
+        ui.end_row();
+        ui.label(Message::MaterialTurns.text(lang));
+        ui.horizontal(|ui| {
+            for quarter in 0..4u8 {
+                let label = Message::MaterialTurn.with(lang, [u32::from(quarter) * 90]);
+                if ui.radio_value(&mut editing.turns, quarter, label).changed() {
+                    flags.switched(ui);
+                }
+            }
+        });
+        ui.end_row();
+        ui.label(Message::MaterialFibre.text(lang)).on_hover_text(Message::MaterialFibreHint.text(lang));
+        ui.horizontal(|ui| {
+            for (label, fibre) in
+                [(Message::MaterialFibreWidth, FibreAxis::Width), (Message::MaterialFibreHeight, FibreAxis::Height)]
+            {
+                if ui.selectable_label(editing.fibre == fibre, label.text(lang)).clicked() {
+                    editing.fibre = fibre;
+                    flags.switched(ui);
+                }
+            }
+        });
+        ui.end_row();
+    });
 }
 
 #[cfg(test)]
@@ -1308,13 +1294,15 @@ mod tests {
     #[test]
     fn a_record_reads_back_as_the_fields_it_was_made_of() {
         let decor = Decor::new("textures/oak.png", Length::from_millimetres(900).expect("a length"), Turns::ACROSS)
-            .expect("a decor");
+            .expect("a decor")
+            .with_fibre(FibreAxis::Height);
         let base = Base::new([0.62, 0.42, 0.22], Some(decor), 0.7, 0.0, 1.9, 0.3, [0.5, 1.5, 2.5]).expect("a board");
         let coat = Coat::new(0.75, 70.0, 1.62).expect("a coat");
         let record = Material::new(id(7), "Oak", Some(base), Some(coat)).expect("a record");
         let fields = Editing::of(&record, true);
         assert_eq!(fields.tile_width_mm, 900.0);
         assert_eq!(fields.turns, Turns::ACROSS.get());
+        assert_eq!(fields.fibre, FibreAxis::Height);
         let rebuilt = fields.record().expect("the fields describe the record they came from");
         assert_eq!(rebuilt, record, "a record the window opened and wrote back is the same record");
     }
@@ -1332,6 +1320,7 @@ mod tests {
         fields.offset_y_mm = 7.5;
         fields.turns = 1;
         fields.projection = DecorProjection::Box;
+        fields.fibre = FibreAxis::Height;
         fields.coat = true;
         fields.weight = 0.75;
         fields.gloss = 82.5;
@@ -1351,6 +1340,7 @@ mod tests {
         assert_eq!(decor.offset()[1].micrometres(), 7_500);
         assert_eq!(decor.projection(), DecorProjection::Box);
         assert_eq!(decor.turns(), Turns::ACROSS);
+        assert_eq!(decor.fibre(), FibreAxis::Height);
         let coat = record.coat().expect("a coat");
         assert!((coat.ior() - 1.62).abs() < 1.0e-6, "the coat keeps its fraction: {}", coat.ior());
         assert_eq!(coat.tint(), [0.9, 0.8, 0.7]);
@@ -1411,6 +1401,36 @@ mod tests {
         assert_eq!(window.editing(), Some(id(1)), "the window opens on the library's record");
         assert!(texts.iter().any(|text| text == "70"), "the gloss number is drawn: {texts:?}");
         assert!(texts.iter().any(|text| text == "%"), "and its unit stands beside it: {texts:?}");
+    }
+
+    #[test]
+    fn a_decor_draws_its_fibre_axis_choices() {
+        // U185: the decor section names the fibre axis so a portrait scan can be marked as grain
+        // along the picture's height.
+        let context = egui::Context::default();
+        crate::set_language(&context, Lang::En);
+        let decor = Decor::new("textures/oak.png", Length::from_millimetres(600).expect("a length"), Turns::ALONG)
+            .expect("a decor")
+            .with_fibre(FibreAxis::Height);
+        let base = Base::new([0.6, 0.45, 0.25], Some(decor), 1.0, 0.0, 1.5, 0.0, [0.0; 3]).expect("a board");
+        let record = Material::of_base(id(2), "Oak", base).expect("a record");
+        let mut editing = Editing::of(&record, true);
+        let mut flags = Flags::default();
+        let screen = Rect::from_min_size(pos2(0.0, 0.0), egui::vec2(900.0, 900.0));
+        let mut texts = Vec::new();
+        for _ in 0..2 {
+            let output = context.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    decor_fields(ui, &mut flags, Lang::En, &mut editing);
+                });
+            });
+            texts = drawn_texts(&output.shapes);
+            output.drop_without_applying_deltas();
+        }
+        assert_eq!(editing.fibre, FibreAxis::Height, "the field opens on the record's fibre axis");
+        assert!(texts.iter().any(|text| text == "Fibre axis"), "the row is drawn: {texts:?}");
+        assert!(texts.iter().any(|text| text == "Along picture width"), "{texts:?}");
+        assert!(texts.iter().any(|text| text == "Along picture height"), "{texts:?}");
     }
 
     #[test]

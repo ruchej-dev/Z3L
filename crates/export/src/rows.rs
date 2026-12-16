@@ -229,7 +229,7 @@ fn panel_rows(project: &Project, catalog: &Catalogue, context: &mut Context, pan
             Cell::Integer(facts.geometry.overall_length().micrometres()),
             Cell::Integer(facts.geometry.overall_width().micrometres()),
             Cell::Integer(area_mm2),
-            Cell::Text("none".to_owned()),
+            Cell::Text(grain_text(panel.decor_direction()).to_owned()),
             Cell::Text(nesting_text(class).to_owned()),
             Cell::Integer(facts.banding_total_um),
             Cell::Integer(price_minor),
@@ -1316,6 +1316,16 @@ fn level_of(class: ClassCode) -> Option<Level> {
 /// The supply trait of a class, or nothing when the class is unknown.
 fn supply_of(class: ClassCode) -> Option<Supply> {
     class.traits().map(|traits| traits.supply())
+}
+
+/// The grain a panel states for the cutting list: its own texture direction when it names one of the
+/// two axes, and `none` when it names none or an angle the package's three values do not carry (U185).
+fn grain_text(direction: Option<model::DecorDirection>) -> &'static str {
+    match direction {
+        Some(model::DecorDirection::AlongLength) => "length",
+        Some(model::DecorDirection::AlongWidth) => "width",
+        Some(model::DecorDirection::Angle(_)) | None => "none",
+    }
 }
 
 /// The nesting flag of a class, or empty when the class says nothing.
