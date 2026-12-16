@@ -1,14 +1,14 @@
 # Session
 
 ```text
-task: U181
-goal: A material library of another schema is reported by name and can be upgraded to the current layout
+task: U182
+goal: Imported objects get meaningful names, and the scene tree finds nodes by geometry and missing material
 
 steps:
   [ ] starting the task
 
-now: waiting for the owner's ADR 0096 decision on converting an old library.json
+now: waiting for the owner's answer on the naming command and default name words
 blocked: nothing
-run: cargo xtask task U181
-resume: ask the owner: amend ADR 0096 for library.json or keep the refusal; then implement
+run: cargo xtask task U182
+resume: ask the owner about U182's naming command; then implement naming pass, tree search/filter and query name filter
 ```

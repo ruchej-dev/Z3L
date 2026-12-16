@@ -48,7 +48,7 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
 
-- `[ ]` **U182** Imported objects get meaningful names, and the scene tree finds nodes by geometry and missing material
+- `[~]` **U182** Imported objects get meaningful names, and the scene tree finds nodes by geometry and missing material
   Why: The U170 kitchen had 3 497 nodes called Part N, so a person or the assistant could not
    tell the fridge from a shard without rendering isolated groups; the tree has no search or
    filter by geometry kind or missing material.
