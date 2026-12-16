@@ -5241,6 +5241,20 @@ impl Document {
         self.scene.camera = self.active_view_camera();
     }
 
+    /// Snaps the active leaf to a standard orthographic view, leaving an authored camera view (U188).
+    ///
+    /// The picker's standard views and the view preset menu both end here; the leaf returns to Free
+    /// and takes the standard direction, projection and framing with no document revision.
+    fn apply_standard_view(&mut self, preset: ui::display::OpeningView) {
+        let active = self.layout.active();
+        let fit = self.scene_fit();
+        if let Some(leaf) = self.layout.leaf_mut(active) {
+            leaf.set_camera_mode(CameraMode::Free);
+            leaf.apply_preset(preset, fit);
+        }
+        self.scene.camera = self.active_view_camera();
+    }
+
     /// Switches the active view's projection and refreshes the camera the viewport draws with.
     ///
     /// The ribbon, the Display popover and the corner widget all end here, so the three entry points
@@ -6472,6 +6486,36 @@ impl Document {
                 }
             }
             self.scene.camera = self.leaf_camera(target_leaf);
+        }
+
+        // The compact camera picker beside the orientation widget lists the active leaf's camera
+        // choices and snaps standard views without touching the document (U188).
+        if shell.cluster.widget_visible()
+            && let Some(widget) = gizmo_rect
+            && let Some(picker_rect) = gizmo::camera_picker_rect(rect, chrome, widget)
+        {
+            let project = self.session.project();
+            let cameras: Vec<(model::Id, String)> = project
+                .query(&model::NodeQuery::any().with_kind(model::StructuralKind::Camera))
+                .into_iter()
+                .filter_map(|id| project.camera(id).map(|camera| (id, camera.name().to_owned())))
+                .collect();
+            let view = view_cluster::CameraPickerView {
+                cameras: &cameras,
+                mode: self.layout.active_camera_mode(),
+                preset: self.layout.preset(target_leaf),
+            };
+            if let Some(pick) = view_cluster::camera_picker(ui, content, picker_rect, &mut shell.cluster, view, opacity)
+            {
+                match pick {
+                    view_cluster::CameraPick::Free => self.apply_view_camera_request(ViewCameraRequest::Free),
+                    view_cluster::CameraPick::Authored(id) => {
+                        self.apply_view_camera_request(ViewCameraRequest::LookFrom { camera: id, pinned: false });
+                    }
+                    view_cluster::CameraPick::Preset(preset) => self.apply_standard_view(preset),
+                }
+                ui.ctx().request_repaint();
+            }
         }
 
         // The on-screen display hangs below the corner widget, or in the corner itself while the
@@ -8666,6 +8710,71 @@ mod tests {
         let bytes = project::SceneFile::new(project).to_bytes().expect("scene bytes");
         let loaded = project::SceneFile::parse(&bytes).expect("reads").into_document();
         assert_eq!(loaded.active_camera(), Some(camera), "only the active render camera survives");
+    }
+
+    #[test]
+    fn the_corner_picker_changes_only_the_active_leaf_and_a_standard_view_keeps_the_revision() {
+        let mut project = sample_project();
+        let root = project.root().id();
+        let first =
+            project.add_camera(root, "First", Placement::IDENTITY, CameraProjection::DEFAULT).expect("first camera");
+        let second =
+            project.add_camera(root, "Second", Placement::IDENTITY, CameraProjection::DEFAULT).expect("second camera");
+        let outside =
+            project.add_camera(root, "Outside", Placement::IDENTITY, CameraProjection::DEFAULT).expect("render camera");
+        project.set_active_camera(Some(outside)).expect("render camera");
+        let session = engine::Session::with_directory(project, testkit::sample_catalog());
+        let settings = Settings::default();
+        let shell = Shell::default();
+        let mut document =
+            Document::new(None, &settings, &shell, session, PreservedSections::new(), None).expect("a document");
+        document.set_layout(LayoutKind::TwoColumns);
+        let area = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
+        let ids: Vec<LeafId> = document.layout.regions(area).into_iter().map(|(leaf, _)| leaf).collect();
+        let left = ids[0];
+        let right = ids[1];
+        document.layout.leaf_mut(left).expect("left").set_camera_mode(CameraMode::Authored(first));
+        document.layout.leaf_mut(right).expect("right").set_camera_mode(CameraMode::Pinned(second));
+        let right_before = document.layout.leaf(right).expect("right").effective_camera(document.session.project());
+        let right_mode = document.layout.leaf(right).expect("right").camera_mode();
+
+        // The active leaf is the left one: picking another camera changes only it.
+        assert_eq!(document.layout.active_camera_mode(), CameraMode::Authored(first));
+        document.apply_view_camera_request(ViewCameraRequest::LookFrom { camera: second, pinned: true });
+        assert_eq!(document.layout.leaf(left).expect("left").camera_mode(), CameraMode::Pinned(second));
+        assert_eq!(
+            document.layout.leaf(right).expect("right").effective_camera(document.session.project()),
+            right_before
+        );
+        assert_eq!(document.layout.leaf(right).expect("right").camera_mode(), right_mode);
+
+        // The two split leaves keep independent camera selections.
+        document.layout.set_active(right);
+        assert_eq!(document.layout.active_camera_mode(), CameraMode::Pinned(second));
+        document.layout.leaf_mut(left).expect("left").set_camera_mode(CameraMode::Free);
+        document.layout.leaf_mut(right).expect("right").set_camera_mode(CameraMode::Authored(first));
+        document.layout.set_active(left);
+        assert_eq!(document.layout.active_camera_mode(), CameraMode::Free);
+        document.layout.set_active(right);
+        assert_eq!(document.layout.active_camera_mode(), CameraMode::Authored(first));
+        document.layout.set_active(left);
+        document.layout.leaf_mut(left).expect("left").set_camera_mode(CameraMode::Pinned(second));
+
+        // A standard view from the picker snaps the active leaf to Free orthographic framing with no
+        // document revision, leaving the other leaf alone.
+        let revision = document.session.project().revision();
+        let before = document.layout.leaf(left).expect("left").effective_camera(document.session.project());
+        document.apply_standard_view(ui::display::OpeningView::Top);
+        let after = document.layout.leaf(left).expect("left").effective_camera(document.session.project());
+        assert!(document.layout.active_camera_mode().is_free(), "a standard view leaves the authored mode");
+        assert_eq!(document.layout.preset(left), Some(ui::display::OpeningView::Top));
+        assert!(matches!(after.projection(), Projection::Orthographic { .. }), "a standard view is orthographic");
+        assert!((after.eye().z - before.eye().z).abs() > 1.0, "the framing snapped to the top view");
+        assert_eq!(document.session.project().revision(), revision, "a standard view writes no document field");
+        assert_eq!(
+            document.layout.leaf(right).expect("right").effective_camera(document.session.project()),
+            right_before
+        );
     }
 }
 

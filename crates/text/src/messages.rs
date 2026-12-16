@@ -807,6 +807,7 @@ messages! {
     ViewCameraPin = ["Pin view", "Закрепить вид"],
     ViewCameraPinHint = ["Navigation keeps this camera in the view", "Навигация не покидает эту камеру"],
     ViewCameraBadge = ["Camera: {}", "Камера: {}"],
+    ViewCameraPicker = ["View camera", "Камера вида"],
     FieldOfViewError = ["Field of view: {}.", "Поле зрения: {}."],
     FovMustBeBetween = ["Field of view must be between {} and {}.", "Поле зрения должно быть от {} до {}."],
     OrthoHeightError = ["Orthographic height: {}.", "Ортогональная высота: {}."],

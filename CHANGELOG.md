@@ -22,6 +22,8 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Added
 
+- A compact camera button beside the viewport's orientation widget opens a picker that lists the active view's choices — *Free view*, the scene's authored cameras and the five standard orthographic views — marks the active leaf's current camera or standard view, and switches it without touching the document or the render camera; it fits beside the corner even at the narrowest window and opens from the keyboard (U188).
+
 - Every viewport leaf keeps its own camera: the camera card can make the active view look through an authored scene camera or pin it, navigating an unpinned view returns to its free camera, a pinned view shows a camera badge with a lock, and the scene's active camera is only the render camera, so ticking the render toggle no longer replaces every view; the viewport cutaway follows the view's eye while the final render follows the active camera, and the scene still stores only `active_camera` (U184, ADR 0313).
 
 - A scene can be geometry-checked before render: `z3l validate <scene>` (alias `z3l eval`) builds every panel, object and instance through the geometry kernel, reports each refused node id and sentence, exits nonzero on failure and writes nothing, with `--json` for a machine report; `z3l run` checks the result by default unless `--no-check`, `z3l render` fails instead of writing a blank picture when a visible node or its `--only` target cannot build, and `z3l inspect --geometry` carries the same checked and failures list (U190).

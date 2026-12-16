@@ -166,7 +166,8 @@ room from the middle of the face, at the same power. The document's active camer
 commands and the Render place's default read it. Each viewport leaf keeps its own camera mode — Free
 (its navigable camera), Authored (a temporary look through an authored scene camera) or Pinned
 (locked to that camera) — and the document active camera never replaces it. The camera card's *Look
-from this camera* / *Free view* and *Pin view* choose the active leaf's mode; navigating an unpinned
+from this camera* / *Free view* and *Pin view* choose the active leaf's mode, and the viewport corner's
+camera picker lists those choices beside the standard orthographic views; navigating an unpinned
 authored view returns to Free, while a pinned view ignores navigation and the projection toggle.
 Choosing or leaving a view camera writes no field and moves no revision; the scene file stores only
 `active_camera`, never a per-view camera ([ADR 0313](../decisions/0313-every-view-keeps-its-own-camera.md)).
