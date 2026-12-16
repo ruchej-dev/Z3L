@@ -724,6 +724,14 @@ messages! {
         "Joint {} measures the contact patch and {} touches nothing along that end, so the run places no fasteners.",
         "Соединение {} учитывает пятно контакта, а {} не касается его по этому торцу, поэтому крепёж не ставится."
     ],
+    FindingImportLeftover = [
+        "The scene carries {} import leftovers: closed paths {}, meshes under 5 mm {}, flat fragments {}, degenerate extrusions {} and empty containers {}.",
+        "В сцене {} объектов импорта: замкнутых контуров {}, сеток меньше 5 мм {}, плоских фрагментов {}, вырожденных выдавливаний {} и пустых контейнеров {}."
+    ],
+    FindingCoplanarFaces = [
+        "{} and {} share a face plane at {} = {} mm and their faces overlap by {} mm².",
+        "{} и {} лежат в одной плоскости граней {} = {} мм, а их грани перекрываются на {} мм²."
+    ],
     FindingSheet = [
         "{} is {} x {} mm and does not fit the {} x {} mm sheet.",
         "{} — {} x {} мм и не помещается на лист {} x {} мм."

@@ -156,7 +156,7 @@ query reads the scene and prints one JSON answer; it never writes:
                are stable, so a resource is read at z3l://scene/<name> and cached by the
                revision the answer carries
 
-inspect runs the seven rules over a saved scene and prints one JSON list of what they prove:
+inspect runs the rules over a saved scene and prints one JSON list of what they prove:
   --product <node>   the product the rules start from; a scene with one product is read without it
   Every finding carries its stable code, its severity, the document ids it blames, one sentence and
   the commands a fix would dispatch; nothing is written and the file is never changed.

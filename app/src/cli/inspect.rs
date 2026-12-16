@@ -30,3 +30,63 @@ pub fn report(args: &InspectArgs) -> Result<String, CliError> {
     });
     serde_json::to_string_pretty(&envelope).map_err(|error| CliError::Query(error.to_string()))
 }
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::expect_used)]
+
+    use model::{Container, Geometry, Id, Mesh, PanelNominalSize, Path, Placement, Project};
+    use testkit::{millimetres, scratch_dir};
+
+    use super::*;
+
+    #[test]
+    fn the_cli_and_the_server_report_the_same_findings() {
+        let directory = scratch_dir("cli-inspect-findings");
+        let root = Container::new(Id::new(1).expect("id"), "Root", Placement::IDENTITY, Vec::new());
+        let mut project = Project::new(root).expect("a project");
+        let root = project.root().id();
+        let wall_size = PanelNominalSize::new(millimetres(600), millimetres(400)).expect("a wall size");
+        let stance = geom::DQuat::from_xyzw(-0.5, -0.5, -0.5, 0.5);
+        let at = Placement::new(geom::DVec3::new(0.0, 500.0, 0.0), stance).expect("a wall placement");
+        let first = project.add_panel(root, "Wall A", wall_size, None, millimetres(18), at).expect("a wall");
+        let second = project.add_panel(root, "Wall B", wall_size, None, millimetres(18), at).expect("a wall");
+        let closed = Path::rectangle([millimetres(0), millimetres(0)], [millimetres(100), millimetres(50)])
+            .expect("a closed path");
+        let path =
+            project.add_object(root, "Outline", Placement::IDENTITY, Geometry::Path(closed)).expect("a closed path");
+        let triangle = Mesh::new(
+            vec![
+                [millimetres(0), millimetres(0), millimetres(0)],
+                [millimetres(3), millimetres(0), millimetres(0)],
+                [millimetres(0), millimetres(2), millimetres(0)],
+            ],
+            vec![vec![0, 1, 2]],
+        )
+        .expect("a micro triangle");
+        let micro =
+            project.add_object(root, "Shard", Placement::IDENTITY, Geometry::mesh(triangle)).expect("a micro mesh");
+        let file = directory.join("walls.z3l");
+        SceneFile::new(project).write(&file).expect("the scene is saved");
+
+        let args = InspectArgs { scene: file.clone(), product: None };
+        let report: Value = serde_json::from_str(&report(&args).expect("the rules run")).expect("a report");
+        let findings = report["findings"].as_array().expect("findings");
+        assert!(
+            findings.iter().any(|finding| finding["code"] == json!("coplanar_faces")
+                && finding["nodes"] == json!([first.get(), second.get()])),
+            "the overlapping pair is named with both ids: {report}"
+        );
+        assert!(
+            findings.iter().any(|finding| finding["code"] == json!("import_leftover")
+                && finding["nodes"] == json!([path.get(), micro.get()])),
+            "the leftovers are one finding naming the path and the micro mesh: {report}"
+        );
+
+        let scene = SceneFile::read(&file).expect("the saved scene reads");
+        let session = super::super::recipe::session_of(scene.into_document()).expect("a session");
+        let served = mcp::findings(&session);
+        assert_eq!(report["findings"], served["findings"], "the CLI and the MCP answers are the same list");
+        assert_eq!(report["document"]["revision"], served["revision"], "and the same revision");
+    }
+}

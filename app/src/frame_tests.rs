@@ -9254,6 +9254,24 @@ fn the_assistant_panel_lists_what_the_rules_found() {
     // explains it. The fixture's panel is 700 mm wide in a 600 mm envelope, so the one finding is
     // the envelope rule and it names the panel the person can select.
     let (mut harness, panel) = chat_fixture("frame-findings");
+    // The sample's own shelf and front stand at the origin in the same plane as the new side panel,
+    // and two broad faces in one plane are a `coplanar_faces` finding of their own; move them apart
+    // so the envelope is the one mistake the fixture carries.
+    for (node, x) in [(2_u64, 1000.0), (4, 2000.0)] {
+        harness
+            .app
+            .tabs
+            .active_mut()
+            .session
+            .dispatch(
+                "node.placement.set",
+                &serde_json::json!({
+                    "node": node,
+                    "placement": {"translation": [x, 0, 0], "rotation": [0, 0, 0, 1]},
+                }),
+            )
+            .expect("the sample panel moves aside");
+    }
     harness.app.assistant_open = true;
     harness.frame();
     let findings = harness.app.chat_mut().findings();

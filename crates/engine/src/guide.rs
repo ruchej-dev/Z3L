@@ -220,7 +220,7 @@ fn steps() -> Value {
 
 /// The two doors that check a build, and the question each one answers.
 ///
-/// They are not two answers to one question: the rules' findings are the seven mistakes a build can
+/// They are not two answers to one question: the rules' findings are the mistakes a build can
 /// carry — a part outside its product's envelope included — and the panel diagnostics are the
 /// problems a panel's own derivation resolves. A caller that reads the wrong one concludes the
 /// scene is clean, which is exactly what an acceptance run did before this section existed (X116).
@@ -228,14 +228,18 @@ fn checks() -> Value {
     json!([
         {
             "question": "inspect",
-            "says": "The seven mistakes the rules can prove, in severity order: a part outside the \
+            "says": "The mistakes the rules can prove, in severity order: a part outside the \
                      product's envelope (`envelope_out`), two bodies sharing volume \
                      (`body_overlap`), a shelf that does not fit its opening (`shelf_fit`), a rail \
                      where the workshop does not hang it (`rail_place`), an exposed edge with no band \
                      (`edge_band`), a door gap that is not the gap the class asks for (`door_gap`), \
-                     and a part that leaves its sheet (`sheet_fit`). Each finding names the ids it \
-                     blames and the commands that would fix it. `inspect` writes nothing and runs on \
-                     the open document.",
+                     a part that leaves its sheet (`sheet_fit`), a fastener run that does not fit \
+                     its board (`fasten_fit`), a joint whose panel is gone (`connection_lost`), two \
+                     joints stacked on one end (`connection_stack`), a joint whose contact patch is \
+                     empty (`connection_patch`), two panels whose broad faces lie in one plane and \
+                     overlap (`coplanar_faces`), and the scene's import leftovers \
+                     (`import_leftover`). Each finding names the ids it blames and the commands that \
+                     would fix it. `inspect` writes nothing and runs on the open document.",
         },
         {
             "question": "diagnostics",

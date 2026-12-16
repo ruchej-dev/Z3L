@@ -6,9 +6,10 @@ goal: Inspect names import leftovers and coplanar overlapping faces before they 
 
 steps:
   [ ] starting the task
+  [ ] import_leftover and coplanar_faces rules with shared thresholds
 
-now: starting the task
+now: full gate: cargo xtask ci
 blocked: nothing
-run: cargo xtask task U174
-resume: read the first `files:` path and its callers
+run: cargo xtask ci
+resume: cargo xtask ci
 ```
