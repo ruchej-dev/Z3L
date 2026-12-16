@@ -21,7 +21,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use geom::{DVec2, DVec3};
-use units::Length;
+use units::{Degrees, Length};
 
 /// The longest side one decor may have, and therefore the most texels it may hold.
 ///
@@ -107,6 +107,34 @@ pub enum DecorProjection {
     Box,
 }
 
+/// How a decor picture is oriented on a surface: along its length, along its width, or at an angle
+/// measured anticlockwise from the length (U183).
+///
+/// `0°` is along the surface's local `+X` (a panel's length), `90°` along its local `+Y` (its
+/// width), and an angle is accepted from `0°` up to, and not including, `360°`. The direction
+/// replaces the quarter-turn rotation as one rotation; the quarter-turn mapping stays the default
+/// when neither the node nor its record names a direction.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum DecorDirection {
+    /// The picture's grain runs along the surface's length, local `+X`.
+    AlongLength,
+    /// The picture's grain runs along the surface's width, local `+Y`.
+    AlongWidth,
+    /// The picture's grain runs at this angle anticlockwise from the length, in `0..360°`.
+    Angle(Degrees),
+}
+
+impl DecorDirection {
+    /// The rotation the direction names, in radians anticlockwise from local `+X`.
+    pub fn radians(self) -> f64 {
+        match self {
+            Self::AlongLength => 0.0,
+            Self::AlongWidth => std::f64::consts::FRAC_PI_2,
+            Self::Angle(degrees) => degrees.radians_f64(),
+        }
+    }
+}
+
 /// Quarter turns the picture is turned by around the surface's normal, `0..=3`.
 ///
 /// A decor has a grain, and a piece of board is cut along it or across it. The document does not store
@@ -188,12 +216,24 @@ impl DecorMapping {
 pub struct Faced<'a> {
     decor: &'a Decor,
     mapping: Option<DecorMapping>,
+    direction: Option<DecorDirection>,
 }
 
 impl<'a> Faced<'a> {
     /// The picture `decor`, placed by `mapping` or by the record's own numbers.
     pub const fn new(decor: &'a Decor, mapping: Option<DecorMapping>) -> Self {
-        Self { decor, mapping }
+        Self { decor, mapping, direction: None }
+    }
+
+    /// The same faced picture with the node's own texture direction, overriding the record's.
+    pub const fn with_direction(mut self, direction: Option<DecorDirection>) -> Self {
+        self.direction = direction;
+        self
+    }
+
+    /// The node's own texture direction, or `None` for the record's default.
+    pub const fn direction(&self) -> Option<DecorDirection> {
+        self.direction
     }
 
     /// The picture itself, which is what a device uploads once per id.
@@ -208,12 +248,12 @@ impl<'a> Faced<'a> {
 
     /// The texture coordinate of `local`, a point in the drawable's own frame in millimetres.
     pub fn uv(&self, local: DVec2) -> [f32; 2] {
-        self.decor.uv(local, self.mapping)
+        self.decor.uv_with(local, self.mapping, self.direction)
     }
 
     /// The texture coordinate of a local point with its face normal, for a box projection.
     pub fn uv3(&self, local: DVec3, normal: DVec3) -> [f32; 2] {
-        self.decor.uv3(local, normal, self.mapping)
+        self.decor.uv3_with(local, normal, self.mapping, self.direction)
     }
 }
 
@@ -294,6 +334,8 @@ pub struct Decor {
     offset: [Length; 2],
     turns: Turns,
     projection: DecorProjection,
+    /// The record's default texture direction, when it names one (U183).
+    direction: Option<DecorDirection>,
 }
 
 impl Decor {
@@ -327,7 +369,7 @@ impl Decor {
                 return Err(DecorError::Covers { covers: size });
             }
         }
-        Ok(Self { id, image, width, height, offset, turns, projection })
+        Ok(Self { id, image, width, height, offset, turns, projection, direction: None })
     }
 
     /// The decor's stable name.
@@ -370,6 +412,17 @@ impl Decor {
         self.projection
     }
 
+    /// The default texture direction the record names, or `None` when the turns decide (U183).
+    pub const fn direction(&self) -> Option<DecorDirection> {
+        self.direction
+    }
+
+    /// The same decor with a default texture direction.
+    pub const fn with_direction(mut self, direction: DecorDirection) -> Self {
+        self.direction = Some(direction);
+        self
+    }
+
     /// The texture coordinate of `local`, a point in the drawable's own frame in millimetres.
     ///
     /// The picture is projected flat onto the drawable's own `XY` plane, which is the panel's frame
@@ -385,12 +438,33 @@ impl Decor {
     /// A coordinate past the picture is not clamped: the renderer's sampler repeats the image, which
     /// is what a board's decor does — a sample is a window onto a repeating print.
     pub fn uv(&self, local: DVec2, mapping: Option<DecorMapping>) -> [f32; 2] {
-        self.uv3(DVec3::new(local.x, local.y, 0.0), DVec3::Z, mapping)
+        self.uv_with(local, mapping, None)
+    }
+
+    /// The texture coordinate of `local` with the node's own direction overriding the record's.
+    pub fn uv_with(&self, local: DVec2, mapping: Option<DecorMapping>, direction: Option<DecorDirection>) -> [f32; 2] {
+        self.uv3_with(DVec3::new(local.x, local.y, 0.0), DVec3::Z, mapping, direction)
     }
 
     /// The texture coordinate of `local` with the face's normal, choosing the projection the record
     /// names: planar `XY` or box along the dominant normal axis.
     pub fn uv3(&self, local: DVec3, normal: DVec3, mapping: Option<DecorMapping>) -> [f32; 2] {
+        self.uv3_with(local, normal, mapping, None)
+    }
+
+    /// The texture coordinate of `local` with the face's normal and the node's own direction
+    /// overriding the record's (U183).
+    ///
+    /// The coordinate is the local projection less the node's offset, rotated by the node's
+    /// direction when it names one, else by the record's direction when it names one, else by the
+    /// quarter turns; then divided by the tile width and height. One rotation, one division.
+    pub fn uv3_with(
+        &self,
+        local: DVec3,
+        normal: DVec3,
+        mapping: Option<DecorMapping>,
+        direction: Option<DecorDirection>,
+    ) -> [f32; 2] {
         let (width, height, offset, turns) = match mapping {
             Some(mapping) => {
                 let width = mapping.scale;
@@ -421,11 +495,17 @@ impl Decor {
         };
         let x = u - offset[0].millimetres_f64();
         let y = v - offset[1].millimetres_f64();
-        let (x, y) = match turns.get() {
-            1 => (y, -x),
-            2 => (-x, -y),
-            3 => (-y, x),
-            _ => (x, y),
+        let (x, y) = match direction.or(self.direction) {
+            Some(direction) => {
+                let (sin, cos) = direction.radians().sin_cos();
+                (x * cos + y * sin, -x * sin + y * cos)
+            }
+            None => match turns.get() {
+                1 => (y, -x),
+                2 => (-x, -y),
+                3 => (-y, x),
+                _ => (x, y),
+            },
         };
         [(x / across) as f32, (y / down) as f32]
     }
@@ -439,6 +519,7 @@ impl PartialEq for Decor {
             && self.offset == other.offset
             && self.turns == other.turns
             && self.projection == other.projection
+            && self.direction == other.direction
     }
 }
 
@@ -455,6 +536,7 @@ pub struct Picture {
     offset: [Length; 2],
     turns: Turns,
     projection: DecorProjection,
+    direction: Option<DecorDirection>,
 }
 
 impl Picture {
@@ -475,7 +557,7 @@ impl Picture {
         turns: Turns,
         projection: DecorProjection,
     ) -> Self {
-        Self { image, width, height, offset, turns, projection }
+        Self { image, width, height, offset, turns, projection, direction: None }
     }
 
     /// The texels, shared with every drawable faced with this decor.
@@ -511,6 +593,17 @@ impl Picture {
     /// How the picture is projected onto a surface.
     pub const fn projection(&self) -> DecorProjection {
         self.projection
+    }
+
+    /// The default texture direction the record names, when it names one (U183).
+    pub const fn direction(&self) -> Option<DecorDirection> {
+        self.direction
+    }
+
+    /// The same picture with a default texture direction.
+    pub const fn with_direction(mut self, direction: DecorDirection) -> Self {
+        self.direction = Some(direction);
+        self
     }
 }
 
@@ -619,6 +712,10 @@ impl Decors {
                     picture.projection,
                 )
                 .ok()?;
+                let decor = match picture.direction {
+                    Some(direction) => decor.with_direction(direction),
+                    None => decor,
+                };
                 Some(Arc::new(decor))
             });
             self.entries.insert(key, entry);

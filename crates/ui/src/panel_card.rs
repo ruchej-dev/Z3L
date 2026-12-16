@@ -8,7 +8,7 @@
 //! writes its one command when it is confirmed (U146, ADR 0292).
 
 use egui::{Button, ComboBox, RichText, TextEdit, Ui};
-use engine::node_cmds::NODE_MATERIAL_SET_ID;
+use engine::node_cmds::{NODE_DECOR_DIRECTION_SET_ID, NODE_MATERIAL_SET_ID};
 use engine::panel_cmds::{
     BEVEL_CLEAR_ID, BEVEL_SET_ID, BOW_CLEAR_ID, BOW_SET_ID, CORNER_BANDING_CLEAR_ID, CORNER_BANDING_SET_ID,
     CORNER_CLEAR_ID, CORNER_SET_ID, EDGE_BANDING_CLEAR_ID, EDGE_BANDING_SET_ID, MACHINING_ADD_ID, MACHINING_UPDATE_ID,
@@ -16,16 +16,16 @@ use engine::panel_cmds::{
     TRIM_SET_ID,
 };
 use engine::{
-    CONNECTION_JOIN_ID, ConnectionJoin, Dimension, EditScope, NodeMaterialSet, NodeRules, PanelBevelClear,
-    PanelBevelSet, PanelBowClear, PanelBowSet, PanelCornerBandingClear, PanelCornerBandingSet, PanelCornerClear,
-    PanelCornerSet, PanelDiagnostic, PanelEdgeBandingClear, PanelEdgeBandingSet, PanelMachiningAdd,
+    CONNECTION_JOIN_ID, ConnectionJoin, Dimension, EditScope, NodeDecorDirectionSet, NodeMaterialSet, NodeRules,
+    PanelBevelClear, PanelBevelSet, PanelBowClear, PanelBowSet, PanelCornerBandingClear, PanelCornerBandingSet,
+    PanelCornerClear, PanelCornerSet, PanelDiagnostic, PanelEdgeBandingClear, PanelEdgeBandingSet, PanelMachiningAdd,
     PanelMachiningUpdate, PanelMaterialSet, PanelOutlineToContour, PanelResize, PanelRingBandingClear,
     PanelRingBandingSet, PanelThicknessSet, PanelTrimSet, Session,
 };
 use model::{
-    ContourSegmentId, CornerBanding, CornerFeature, CornerFeatureKind, EdgeBanding, EdgeId, EdgeRef, Extent, Id,
-    ItemId, MAX_BEVEL_ANGLE, MachiningAnchor, MachiningId, MachiningKind, MachiningParams, MaterialRef, Operation,
-    Panel, PanelNominalSize, PanelType, RectCorner, RectEdge, RingBanding, SegmentSource, VertexId,
+    ContourSegmentId, CornerBanding, CornerFeature, CornerFeatureKind, DecorDirection, EdgeBanding, EdgeId, EdgeRef,
+    Extent, Id, ItemId, MAX_BEVEL_ANGLE, MachiningAnchor, MachiningId, MachiningKind, MachiningParams, MaterialRef,
+    Operation, Panel, PanelNominalSize, PanelType, RectCorner, RectEdge, RingBanding, SegmentSource, VertexId,
 };
 use serde_json::Value;
 use text::Message;
@@ -421,6 +421,10 @@ enum Action {
         panel: Id,
         material: Option<MaterialRef>,
     },
+    SetDecorDirection {
+        panel: Id,
+        direction: Option<DecorDirection>,
+    },
     SetBand {
         panel: Id,
         edge: EdgeId,
@@ -722,6 +726,7 @@ impl PanelCard {
             if let Some(material) = crate::material_slot::field(ui, session, panel_id, panel.render_material()) {
                 actions.push(Action::SetSurface { panel: panel_id, material });
             }
+            direction_field(ui, lang, panel_id, panel.decor_direction(), &mut actions);
         });
         ui.separator();
         section(ui, "panel.banding", Message::SectionBanding.text(lang), false, |ui| {
@@ -1434,6 +1439,10 @@ fn run_action(session: &mut Session, action: &Action) -> Result<(), String> {
             let params = json(&NodeMaterialSet { node: *panel, material: *material, finish })?;
             dispatch(session, NODE_MATERIAL_SET_ID, &params)
         }
+        Action::SetDecorDirection { panel, direction } => {
+            let params = json(&NodeDecorDirectionSet { node: *panel, direction: *direction })?;
+            dispatch(session, NODE_DECOR_DIRECTION_SET_ID, &params)
+        }
         Action::SetBand { panel, edge, material, included_in_size } => {
             let params = json(&PanelEdgeBandingSet {
                 panel: *panel,
@@ -1603,6 +1612,66 @@ pub(crate) fn positive_length(millimetres: f64) -> Option<Length> {
 
 pub(crate) fn signed_length(millimetres: f64) -> Option<Length> {
     scrub::millimetres(millimetres)
+}
+
+/// The panel's texture direction row, drawn under the render material slot where the material is
+/// chosen (U183): default, along the length, along the width, or an angle from the length with a
+/// number field when the angle is the choice.
+fn direction_field(
+    ui: &mut Ui,
+    lang: text::Lang,
+    panel: Id,
+    current: Option<DecorDirection>,
+    actions: &mut Vec<Action>,
+) {
+    ui.horizontal_wrapped(|ui| {
+        ui.label(Message::PanelTextureDirection.text(lang));
+        if ui.selectable_label(current.is_none(), Message::PanelDirectionDefault.text(lang)).clicked() {
+            actions.push(Action::SetDecorDirection { panel, direction: None });
+        }
+        if ui
+            .selectable_label(
+                matches!(current, Some(DecorDirection::AlongLength)),
+                Message::PanelDirectionAlongLength.text(lang),
+            )
+            .clicked()
+        {
+            actions.push(Action::SetDecorDirection { panel, direction: Some(DecorDirection::AlongLength) });
+        }
+        if ui
+            .selectable_label(
+                matches!(current, Some(DecorDirection::AlongWidth)),
+                Message::PanelDirectionAlongWidth.text(lang),
+            )
+            .clicked()
+        {
+            actions.push(Action::SetDecorDirection { panel, direction: Some(DecorDirection::AlongWidth) });
+        }
+        let angled = ui
+            .selectable_label(
+                matches!(current, Some(DecorDirection::Angle(_))),
+                Message::PanelDirectionAngle.text(lang),
+            )
+            .on_hover_text(Message::PanelDirectionAngleHint.text(lang));
+        if angled.clicked() {
+            let degrees = match current {
+                Some(DecorDirection::Angle(degrees)) => degrees,
+                _ => Degrees::from_millidegrees(45_000),
+            };
+            if let Ok(direction) = DecorDirection::angle(degrees) {
+                actions.push(Action::SetDecorDirection { panel, direction: Some(direction) });
+            }
+        }
+        if let Some(DecorDirection::Angle(degrees)) = current {
+            let (committed, _) = degrees_field(ui, degrees, 0.0..=359.99);
+            if let Some(edited) = committed.and_then(angle_in_band)
+                && DecorDirection::angle(edited).is_ok()
+                && edited != degrees
+            {
+                actions.push(Action::SetDecorDirection { panel, direction: DecorDirection::angle(edited).ok() });
+            }
+        }
+    });
 }
 
 /// A degree value that lives in the document, read from a field whose unit is the degree.
@@ -3501,5 +3570,40 @@ mod tests {
         let id = catalog::temporary_banding_id(Length::from_micrometres(500), mm(16)).expect("a temporary band");
         assert_eq!(material_name(&session, id, crate::Lang::En), "Temporary 0.5 × 16 mm edge band");
         assert_eq!(material_name(&session, id, crate::Lang::Ru), "Временная кромка 0.5 × 16 мм");
+    }
+    #[test]
+    fn the_panel_card_offers_the_three_texture_directions_and_writes_one_undo_entry() {
+        // U183: the choices sit beside the render material slot where the material is chosen, and
+        // the card's action writes the panel's direction through the command in one undo entry.
+        let (mut session, panel) = classed_panel_session(None);
+        let context = egui::Context::default();
+        crate::theme::install(&context);
+        let texts = drawn_texts(&context, &mut session, panel);
+        for label in [
+            Message::PanelTextureDirection,
+            Message::PanelDirectionDefault,
+            Message::PanelDirectionAlongLength,
+            Message::PanelDirectionAlongWidth,
+            Message::PanelDirectionAngle,
+        ] {
+            assert!(
+                texts.iter().any(|text| text.contains(label.text(crate::Lang::En))),
+                "`{}` is drawn: {texts:?}",
+                label.text(crate::Lang::En)
+            );
+        }
+        let revision = session.project().revision();
+        run_action(
+            &mut session,
+            &Action::SetDecorDirection { panel, direction: Some(model::DecorDirection::AlongWidth) },
+        )
+        .expect("the card's action writes the direction");
+        assert_eq!(
+            session.project().panel(panel).and_then(model::Panel::decor_direction),
+            Some(model::DecorDirection::AlongWidth)
+        );
+        assert_eq!(session.project().revision().get(), revision.get() + 1, "one revision");
+        session.undo().expect("one undo");
+        assert_eq!(session.project().panel(panel).and_then(model::Panel::decor_direction), None);
     }
 }

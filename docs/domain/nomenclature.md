@@ -332,6 +332,10 @@ fields: a record's kind says which list it stands in, and both name their materi
 board, an edge band and a hardware item therefore speak alike; what differs between them is their
 kind, never how they speak about a material (`view::material`).
 
+A material's decor record may name a default texture direction for an anisotropic picture — along
+the surface's length, along its width or at an angle in `0°..360°` — which a panel's own direction
+overrides and clearing returns to (ADR 0307, U183).
+
 `z3l materials` and the `render_materials` read question list the merged library: each record's
 global id, name, library origin (`standard`, `workspace` or `external`), read-only flag, base
 channels and compact decor and roughness summaries. Optional filters select one library origin, a

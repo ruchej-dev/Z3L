@@ -54,6 +54,8 @@ Related decisions: [0005](../decisions/0005-material-catalogue.md),
   - `last_known_thickness`;
   - placement;
   - machining;
+  - `decor` (the per-node picture placement: scale, offset, quarter turns) and `decor_direction`
+    (along the length, along the width, or an angle in `0°..360°`, absent for the record default);
 - panel edge banding:
   - `edge_id`;
   - `material_id`;

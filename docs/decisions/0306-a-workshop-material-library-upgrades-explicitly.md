@@ -44,9 +44,10 @@ for the workshop's own library file, decided by the owner on 2026-12-16.
 - A shop whose library file was written by an older build keeps its records by one explicit act;
   the old file stays beside the new one as the backup that act names.
 - The exception does not reopen a general migration policy: `UPGRADABLE` in `wire.rs` lists the
-  older schemas whose layout the current reader still accepts, and every other version stays a
-  refusal naming both numbers. The day schema 4 no longer reads schema 2, schema 2 drops out of the
-  list and the refusal stands.
+  older schemas whose layout the current reader still accepts — schema 2 and schema 3 under schema
+  4, whose only addition is an optional decor direction (ADR 0307) — and every other version stays
+  a refusal naming both numbers. The day a schema no longer reads an older layout, that schema
+  drops out of the list and the refusal stands.
 - An external library folder is never offered the upgrade even when it declares schema 2: the file
   belongs to whoever owns the folder, and `Catalog::open` strips the offer from an external
   library's version refusal.

@@ -59,6 +59,7 @@ pub fn guide() -> Value {
         "placements": placements(),
         "aiming": aiming(),
         "checks": checks(),
+        "texture_direction": texture_direction(),
     })
 }
 
@@ -251,6 +252,24 @@ fn checks() -> Value {
                      which `inspect` answers.",
         },
     ])
+}
+
+/// How a panel's material picture is oriented, and the K3 convention it follows (U183).
+fn texture_direction() -> Value {
+    json!({
+        "command": crate::node_cmds::NODE_DECOR_DIRECTION_SET_ID,
+        "field": "decor_direction",
+        "says": "A panel may name the direction its material picture's grain runs: along the panel's \
+                 length (local +X, 0°), along its width (local +Y, 90°), or at an angle in degrees \
+                 measured anticlockwise from the length. The direction sits on the panel beside its \
+                 material slot and decor mapping; a material record may name a default direction \
+                 for an anisotropic decor, and clearing the panel's direction returns to it, and \
+                 then to the quarter-turn mapping. K3-Mebel names the first two by its end letters \
+                 and the third by the angle; Z3L names the direction in its own words and never by \
+                 an edge letter.",
+        "choices": ["along_length", "along_width", {"angle": "millidegrees"}],
+        "angle": {"min_millidegrees": 0, "max_exclusive_millidegrees": 360_000},
+    })
 }
 
 /// The shapes a product frame may take, with one real envelope a caller can read and copy.

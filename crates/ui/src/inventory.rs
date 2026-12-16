@@ -859,6 +859,13 @@ pub const ROWS: &[Row] = &[
         icon: None,
     },
     Row {
+        id: "node.decor_direction.set",
+        label: Message::CmdSetTextureDirection,
+        places: &[Place::Card],
+        applies: Applies::Context(ActsOn::Panel),
+        icon: None,
+    },
+    Row {
         id: "node.cutaway.set",
         label: Message::CmdSetCutaway,
         places: &[Place::Api],

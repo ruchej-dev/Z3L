@@ -166,6 +166,38 @@ impl Project {
         Ok(next_revision)
     }
 
+    /// Assigns or clears the texture direction of a panel's material picture, bumping the revision
+    /// once (U183).
+    ///
+    /// Only a panel carries a texture direction: an object, a container, a camera, a light, an
+    /// instance and a drilling draw no panel material slot and are refused with the node id. `None`
+    /// clears the direction, so the frame falls back to the record's default and then to the
+    /// quarter-turn mapping.
+    pub fn set_node_decor_direction(
+        &mut self,
+        id: Id,
+        direction: Option<DecorDirection>,
+    ) -> Result<Revision, ProjectError> {
+        if id == self.root.id() {
+            return Err(ProjectError::RootImmutable { id });
+        }
+        let next_revision = self.next_revision()?;
+        let Some(node) = self.node_mut(id) else {
+            return Err(ProjectError::NodeNotFound { id });
+        };
+        match node {
+            Node::Panel(panel) => panel.set_decor_direction(direction),
+            Node::Object(_)
+            | Node::Container(_)
+            | Node::Camera(_)
+            | Node::Light(_)
+            | Node::Instance(_)
+            | Node::Drilling(_) => return Err(ProjectError::NodeHasNoTextureDirection { id }),
+        }
+        self.revision = next_revision;
+        Ok(next_revision)
+    }
+
     /// Checks that `nodes` can be wrapped in one new group.
     ///
     /// Grouping needs at least two distinct non-root nodes that share one parent container, and the

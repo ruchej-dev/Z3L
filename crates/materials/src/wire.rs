@@ -19,12 +19,12 @@ use units::Length;
 
 use crate::id::MaterialId;
 use crate::library::Library;
-use crate::material::{Base, Coat, Decor, DecorProjection, Material, MaterialError, Turns};
+use crate::material::{Base, Coat, Decor, DecorDirection, DecorProjection, Material, MaterialError, Turns};
 use crate::roughness::RoughnessPattern;
 use crate::store::LoadError;
 
 /// The schema of `library.json` this build writes and reads.
-pub const LIBRARY_VERSION: u32 = 3;
+pub const LIBRARY_VERSION: u32 = 4;
 
 /// The roughness a record that names none is: the tracer's matte, not a number invented here.
 const MATTE_ROUGHNESS: f32 = 1.0;
@@ -196,6 +196,9 @@ pub(crate) struct DecorWire {
     /// Projection: `planar` or `box`.
     #[serde(default)]
     pub(crate) projection: ProjectionWire,
+    /// The default texture direction for an anisotropic decor, when the record names one (U183).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) direction: Option<DecorDirection>,
 }
 
 /// A coat, as its file holds it.
@@ -287,7 +290,7 @@ pub(crate) fn parse_library_text(text: &str, path: &Path) -> Result<Library, Loa
 /// Schema 3 added one optional field (`roughness_noise`) that defaults when absent, so the current
 /// reader accepts a schema-2 layout field for field. Schema 1 renamed `covers_um` to `width_um` and
 /// is not readable by this build, so it is refused rather than guessed.
-pub(crate) const UPGRADABLE: &[u32] = &[2];
+pub(crate) const UPGRADABLE: &[u32] = &[2, 3];
 
 /// Whether `version` is an older schema this build can convert into the one it reads.
 pub(crate) fn upgradable(version: u32) -> bool {
@@ -416,14 +419,18 @@ impl BaseWire {
 impl DecorWire {
     fn into_decor(self) -> Result<Decor, MaterialError> {
         let turns = Turns::new(self.turns).ok_or(MaterialError::Turns { turns: self.turns })?;
-        Decor::mapped(
+        let decor = Decor::mapped(
             self.picture,
             Length::from_micrometres(self.width_um),
             Length::from_micrometres(self.height_um),
             [Length::from_micrometres(self.offset_um[0]), Length::from_micrometres(self.offset_um[1])],
             turns,
             self.projection.into(),
-        )
+        )?;
+        Ok(match self.direction {
+            Some(direction) => decor.with_direction(direction),
+            None => decor,
+        })
     }
 
     fn of(decor: &Decor) -> Self {
@@ -435,6 +442,7 @@ impl DecorWire {
             offset_um: [offset[0].micrometres(), offset[1].micrometres()],
             turns: decor.turns().get(),
             projection: decor.projection().into(),
+            direction: decor.direction(),
         }
     }
 }
@@ -527,7 +535,7 @@ mod tests {
         let base = material.base().expect("a base");
         assert_eq!((base.roughness(), base.metallic(), base.ior()), (1.0, 0.0, 1.5));
         let text =
-            r#"{ "version": 3, "materials": [ { "id": 1, "name": "White", "base": { "colour": [0.9, 0.9, 0.9] } } ] }"#;
+            r#"{ "version": 4, "materials": [ { "id": 1, "name": "White", "base": { "colour": [0.9, 0.9, 0.9] } } ] }"#;
         let wire: LibraryWire = serde_json::from_str(text).expect("the omitted channels are the defaults");
         let library = wire.into_library(Path::new("library.json")).expect("a library");
         assert_eq!(library.get(id(1)).and_then(Material::base).map(Base::roughness), Some(1.0));
@@ -535,13 +543,30 @@ mod tests {
 
     #[test]
     fn an_unknown_key_and_a_past_turn_are_refused() {
-        let unknown = r#"{ "version": 3, "materials": [ { "id": 1, "name": "Oak", "shininess": 4 } ] }"#;
+        let unknown = r#"{ "version": 4, "materials": [ { "id": 1, "name": "Oak", "shininess": 4 } ] }"#;
         assert!(serde_json::from_str::<LibraryWire>(unknown).is_err(), "an unknown channel is a mistake");
-        let turns = r#"{ "version": 3, "materials": [ { "id": 1, "name": "Oak", "base": { "colour": [0.5, 0.4, 0.3], "decor": { "picture": "textures/oak.png", "width_um": 600000, "height_um": 600000, "turns": 7 } } } ] }"#;
+        let turns = r#"{ "version": 4, "materials": [ { "id": 1, "name": "Oak", "base": { "colour": [0.5, 0.4, 0.3], "decor": { "picture": "textures/oak.png", "width_um": 600000, "height_um": 600000, "turns": 7 } } } ] }"#;
         let wire: LibraryWire = serde_json::from_str(turns).expect("the file parses");
         let refusal = wire.into_library(Path::new("library.json")).expect_err("seven quarter turns");
         assert!(refusal.to_string().contains("material 1") && refusal.to_string().contains("7"), "{refusal}");
-        let zero = r#"{ "version": 3, "materials": [ { "id": 0, "name": "Oak" } ] }"#;
+        let zero = r#"{ "version": 4, "materials": [ { "id": 0, "name": "Oak" } ] }"#;
         assert!(serde_json::from_str::<LibraryWire>(zero).is_err(), "zero names no material");
+    }
+    #[test]
+    fn a_decor_direction_round_trips_and_a_bad_angle_is_refused_by_the_file() {
+        let decor = Decor::new("textures/oak.png", Length::from_millimetres(600).expect("a size"), Turns::ALONG)
+            .expect("a decor")
+            .with_direction(DecorDirection::angle(units::Degrees::from_millidegrees(45_000)).expect("45 degrees"));
+        let base = Base::new([0.6, 0.45, 0.25], Some(decor), 1.0, 0.0, 1.5, 0.0, [0.0; 3]).expect("a board");
+        let record = Material::of_base(id(1), "Oak", base).expect("a record");
+        let text = serde_json::to_string(&record.to_wire()).expect("serialise");
+        assert!(text.contains("\"angle\":45000"), "{text}");
+        let read: MaterialWire = serde_json::from_str(&text).expect("parse");
+        assert_eq!(read.into_material().expect("a record"), record);
+        let back = record.base().and_then(Base::decor).expect("a decor");
+        assert_eq!(back.direction(), Some(DecorDirection::Angle(units::Degrees::from_millidegrees(45_000))));
+        let bad = r#"{ "version": 4, "materials": [ { "id": 1, "name": "Oak", "base": { "colour": [0.5, 0.4, 0.3], "decor": { "picture": "textures/oak.png", "width_um": 600000, "height_um": 600000, "direction": { "angle": 360000 } } } } ] }"#;
+        let error = serde_json::from_str::<LibraryWire>(bad).expect_err("a full turn is refused");
+        assert!(error.to_string().contains("360000"), "{error}");
     }
 }

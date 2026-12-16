@@ -744,7 +744,7 @@ mod tests {
 
         let upgraded = materials_with(Some(&store), &MaterialsArgs { upgrade: true, ..MaterialsArgs::default() })
             .expect("the upgrade rewrites the file");
-        assert!(upgraded.contains("schema 2 -> 3"), "{upgraded}");
+        assert!(upgraded.contains(&format!("schema 2 -> {}", materials::LIBRARY_VERSION)), "{upgraded}");
         assert!(upgraded.contains("library.json.v2.bak"), "the old file is named: {upgraded}");
         assert_eq!(
             std::fs::read_to_string(store.library_path().with_file_name("library.json.v2.bak")).expect("the backup"),

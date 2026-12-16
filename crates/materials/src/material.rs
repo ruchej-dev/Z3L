@@ -8,7 +8,8 @@
 //! Every number is validated where the record is built, and a refusal names the field and the range:
 //! a hostile file is a sentence a person can act on, never a surface that shades itself.
 
-use units::Length;
+use serde::{Deserialize, Serialize};
+use units::{Degrees, Length};
 
 use crate::id::MaterialId;
 use crate::roughness::{RoughnessNoise, RoughnessPattern};
@@ -114,6 +115,15 @@ pub enum MaterialError {
         /// The count that was given.
         turns: u8,
     },
+    /// A texture direction angle outside `0°` up to, and not including, `360°`.
+    #[error(
+        "a texture direction angle of {millidegrees} millidegrees is outside the accepted range 0 to 360000 \
+         (0° up to, not including, 360°)"
+    )]
+    Direction {
+        /// The rejected angle in millidegrees.
+        millidegrees: i64,
+    },
     /// An id two records claim.
     #[error("the library holds material {id} twice: an id is one record")]
     Duplicate {
@@ -211,6 +221,56 @@ impl Turns {
     }
 }
 
+/// How a material's picture is oriented on a surface: along its length, along its width, or at an
+/// angle measured anticlockwise from the length (U183).
+///
+/// A record may name a default direction for an anisotropic decor; a panel's own direction
+/// overrides it, and a panel that names none returns to this default. `0°` is along the local `+X`
+/// (the length), `90°` along the local `+Y` (the width), and an angle is accepted from `0°` up to,
+/// and not including, `360°`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DecorDirection {
+    /// The picture's grain runs along the surface's length, local `+X`.
+    AlongLength,
+    /// The picture's grain runs along the surface's width, local `+Y`.
+    AlongWidth,
+    /// The picture's grain runs at this angle anticlockwise from the length, in `0..360°`.
+    Angle(Degrees),
+}
+
+/// The wire form of [`DecorDirection`], with the angle checked on the way in.
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+enum DecorDirectionWire {
+    AlongLength,
+    AlongWidth,
+    Angle(Degrees),
+}
+
+impl<'de> Deserialize<'de> for DecorDirection {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let wire = DecorDirectionWire::deserialize(deserializer)?;
+        match wire {
+            DecorDirectionWire::AlongLength => Ok(Self::AlongLength),
+            DecorDirectionWire::AlongWidth => Ok(Self::AlongWidth),
+            DecorDirectionWire::Angle(degrees) => Self::angle(degrees).map_err(serde::de::Error::custom),
+        }
+    }
+}
+
+impl DecorDirection {
+    /// The direction at `degrees` anticlockwise from the length, refused outside `0..360°`.
+    pub fn angle(degrees: Degrees) -> Result<Self, MaterialError> {
+        let millidegrees = degrees.millidegrees();
+        if (0..360_000).contains(&millidegrees) {
+            Ok(Self::Angle(degrees))
+        } else {
+            Err(MaterialError::Direction { millidegrees })
+        }
+    }
+}
+
 /// The picture a base is faced with, how much board it covers and the way its grain runs.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Decor {
@@ -220,6 +280,8 @@ pub struct Decor {
     offset: [Length; 2],
     turns: Turns,
     projection: DecorProjection,
+    /// The default direction the record names for an anisotropic decor, or `None` for the turns.
+    direction: Option<DecorDirection>,
 }
 
 impl Decor {
@@ -273,7 +335,7 @@ impl Decor {
                 return Err(MaterialError::Covers { covers: shift });
             }
         }
-        Ok(Self { picture, width, height, offset, turns, projection })
+        Ok(Self { picture, width, height, offset, turns, projection, direction: None })
     }
 
     /// The picture, as a path relative to the library's folder.
@@ -309,6 +371,17 @@ impl Decor {
     /// How the picture is projected onto a surface.
     pub const fn projection(&self) -> DecorProjection {
         self.projection
+    }
+
+    /// The default texture direction the record names, or `None` when the turns decide (U183).
+    pub const fn direction(&self) -> Option<DecorDirection> {
+        self.direction
+    }
+
+    /// The record with a default texture direction for an anisotropic decor.
+    pub const fn with_direction(mut self, direction: DecorDirection) -> Self {
+        self.direction = Some(direction);
+        self
     }
 }
 

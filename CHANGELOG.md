@@ -22,6 +22,8 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Added
 
+- A panel's material carries a texture direction: along its length, along its width or at an angle in 0°..360°, edited on the panel card beside the render material and written through `node.decor_direction.set` in one undo entry; a material record may name a default direction, and clearing the panel's direction returns to it. The viewport and the final tracer turn the decor coordinate by it, and an angle outside the range is refused by name (U183, ADR 0307). Scene files from earlier builds no longer open (scene schema 51) and a workshop material library from schema 2 or 3 upgrades through `z3l materials --upgrade` (library schema 4).
+
 - An import names a node the source left unnamed from what its geometry is — a panel, board, profile, frame, cylinder, sphere, cone or mesh with its size — and keeps a name the source states; `node.name.auto` names existing nodes by an explicit list, a name pattern or the import's placeholders, and the scene tree gains a search field with kind, geometry, missing-material and hidden filters, a match count, and the same name filter on `z3l query nodes --name` (U182).
 
 - A workshop's render material library of an older schema is now reported with its file, both schema numbers and the backup path an upgrade would keep the old bytes in, and can be upgraded explicitly from `z3l materials --upgrade` or the material window's *Upgrade library* button: the old file is kept byte for byte as `library.json.v<schema>.bak`, the validated records are written in the current schema, and a current, newer or unconvertible file, an external folder or a declined offer is written nowhere (U181, ADR 0306).

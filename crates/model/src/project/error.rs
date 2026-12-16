@@ -172,6 +172,12 @@ pub enum ProjectError {
         /// The node that was asked.
         id: Id,
     },
+    /// The node is not a panel, so it has no material texture direction.
+    #[error("node {id} is not a panel, so it carries no texture direction")]
+    NodeHasNoTextureDirection {
+        /// The node that was asked.
+        id: Id,
+    },
     /// The root container cannot be deleted, moved, grouped, ungrouped or dissolved.
     #[error("root container {id} cannot be changed this way")]
     RootImmutable {

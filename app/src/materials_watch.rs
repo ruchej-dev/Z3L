@@ -340,7 +340,7 @@ mod tests {
         let refusal = start.refusal.as_ref().expect("schema 2 is refused");
         assert!(refusal.upgradable, "the workshop library offers the explicit upgrade");
         assert!(refusal.sentence.contains("schema 2"), "{}", refusal.sentence);
-        assert!(refusal.sentence.contains("reads 3"), "{}", refusal.sentence);
+        assert!(refusal.sentence.contains(&format!("reads {}", materials::LIBRARY_VERSION)), "{}", refusal.sentence);
         assert!(refusal.sentence.contains("library.json.v2.bak"), "{}", refusal.sentence);
         assert_eq!(std::fs::read_to_string(store.library_path()).expect("the old file"), old, "nothing written");
         assert!(start.library.workspace_library().is_none(), "the standard set stands in until the upgrade");

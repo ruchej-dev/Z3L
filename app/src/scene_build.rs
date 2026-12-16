@@ -179,6 +179,10 @@ impl<'a> FrameMaterials<'a> {
             Turns::new(decor.turns().get()),
             projection,
         );
+        let frame_picture = match decor.direction() {
+            Some(direction) => frame_picture.with_direction(frame_direction_of(direction)),
+            None => frame_picture,
+        };
         self.decors.decor(u64::from(reference.get()), || Some(frame_picture)).cloned()
     }
 
@@ -1231,7 +1235,7 @@ impl<'a> Evaluation<'a> {
             include_body(&mut bounds, evaluated.body_bounds(), transform);
             let drawable = Drawable::with_box(pick, Arc::clone(body), transform, color, evaluated.body_bounds())
                 .with_surface(surface);
-            let drawable = faced(drawable, decor.as_ref(), mapping);
+            let drawable = faced(drawable, decor.as_ref(), mapping, panel.decor_direction());
             let drawable = match normal.as_ref() {
                 Some(normal) => drawable.with_normal_map(normal.clone()),
                 None => drawable,
@@ -1246,7 +1250,7 @@ impl<'a> Evaluation<'a> {
             include_body(&mut bounds, band_bounds, transform);
             let drawable =
                 Drawable::with_box(pick, Arc::clone(mesh), transform, band_color, band_bounds).with_surface(surface);
-            let drawable = faced(drawable, decor.as_ref(), mapping);
+            let drawable = faced(drawable, decor.as_ref(), mapping, panel.decor_direction());
             let drawable = match normal.as_ref() {
                 Some(normal) => drawable.with_normal_map(normal.clone()),
                 None => drawable,
@@ -1329,7 +1333,7 @@ impl<'a> Evaluation<'a> {
             let normal = self.materials.normal_of(object.render_material());
             let drawable = Drawable::with_box(pick, Arc::clone(mesh), transform, color, evaluated.body_bounds())
                 .with_surface(surface);
-            let drawable = faced(drawable, decor.as_ref(), object.decor());
+            let drawable = faced(drawable, decor.as_ref(), object.decor(), None);
             let drawable = match normal {
                 Some(normal) => drawable.with_normal_map(normal),
                 None => drawable,
@@ -1345,14 +1349,41 @@ impl<'a> Evaluation<'a> {
 ///
 /// A node with no material, or with a record that names no picture, keeps the flat colour it was
 /// given; a node that carries no mapping draws the record's own coverage and turn (Y15).
-fn faced(drawable: Drawable, decor: Option<&Decor>, mapping: Option<model::DecorMapping>) -> Drawable {
+fn faced(
+    drawable: Drawable,
+    decor: Option<&Decor>,
+    mapping: Option<model::DecorMapping>,
+    direction: Option<model::DecorDirection>,
+) -> Drawable {
     let Some(decor) = decor else {
         return drawable;
     };
     let drawable = drawable.with_decor(decor.clone());
-    match mapping {
+    let drawable = match mapping {
         Some(mapping) => drawable.with_decor_mapping(frame_mapping(mapping)),
         None => drawable,
+    };
+    match direction {
+        Some(direction) => drawable.with_decor_direction(frame_direction(direction)),
+        None => drawable,
+    }
+}
+
+/// A material record's or a panel's texture direction in the frame's own terms (U183).
+fn frame_direction(direction: model::DecorDirection) -> scene::DecorDirection {
+    match direction {
+        model::DecorDirection::AlongLength => scene::DecorDirection::AlongLength,
+        model::DecorDirection::AlongWidth => scene::DecorDirection::AlongWidth,
+        model::DecorDirection::Angle(degrees) => scene::DecorDirection::Angle(degrees),
+    }
+}
+
+/// The same for the material library's direction type.
+fn frame_direction_of(direction: materials::DecorDirection) -> scene::DecorDirection {
+    match direction {
+        materials::DecorDirection::AlongLength => scene::DecorDirection::AlongLength,
+        materials::DecorDirection::AlongWidth => scene::DecorDirection::AlongWidth,
+        materials::DecorDirection::Angle(degrees) => scene::DecorDirection::Angle(degrees),
     }
 }
 
@@ -3130,6 +3161,27 @@ mod tests {
         shelf_session_placed(appearance, library, None)
     }
 
+    /// A session of one shelf wearing `appearance`, with its own decor mapping and texture direction.
+    fn shelf_session_directed(
+        appearance: Option<model::Appearance>,
+        library: Library,
+        mapping: Option<model::DecorMapping>,
+        direction: Option<model::DecorDirection>,
+    ) -> Session {
+        let root = Container::new(id(1).expect("root"), "Root", Placement::IDENTITY, Vec::new());
+        let mut project = Project::new(root).expect("a project");
+        let root = project.root().id();
+        let size = PanelNominalSize::new(millimetres(600).expect("length"), millimetres(400).expect("length"))
+            .expect("a size");
+        let shelf = project
+            .add_panel(root, "Shelf", size, None, millimetres(18).expect("thickness"), Placement::IDENTITY)
+            .expect("a shelf");
+        project.set_node_material(shelf, appearance).expect("the material slot");
+        project.set_node_decor(shelf, mapping).expect("the picture's placement");
+        project.set_node_decor_direction(shelf, direction).expect("the texture direction");
+        Session::new(project).with_materials(library)
+    }
+
     /// A session of one shelf wearing `appearance` and, when it has one, its own decor mapping.
     fn shelf_session_placed(
         appearance: Option<model::Appearance>,
@@ -3474,5 +3526,64 @@ mod tests {
         assert!(session.project().panel(table).is_some(), "the node stays in the document");
         let shown = evaluate(&mut cache, &mut kernel, &session, &ViewFlags::default(), None).expect("the frame");
         assert!(!drawn_for(&shown.frame, table).is_empty(), "and a fresh session shows it again");
+    }
+    #[test]
+    fn a_panels_texture_direction_turns_the_decor_uv_and_clearing_returns_to_the_record_default() {
+        // U183: the frame UV follows a panel's three choices; the record's default direction stands
+        // when the panel names none, and clearing the panel's direction returns to it.
+        let decor =
+            materials::Decor::new("textures/stripes.png", millimetres(600).expect("covers"), materials::Turns::ALONG)
+                .expect("a decor")
+                .with_direction(materials::DecorDirection::AlongWidth);
+        let (store, library) = store_of("scene-build-direction", [board(1, [0.6, 0.45, 0.25], Some(decor))]);
+        write_png(&store.textures().join("stripes.png"), 2, 1, &[[255, 0, 0, 255], [0, 0, 255, 255]]);
+        let along = geom::DVec2::new(120.0, 0.0);
+        let across = geom::DVec2::new(0.0, 120.0);
+        let appearance = || Some(model::Appearance::base_only(material(1)));
+
+        // The record's default direction runs along the width: a step along the width moves U, a
+        // step along the length moves V.
+        let default = paint(&shelf_session_placed(appearance(), library.clone(), None), &store);
+        let drawable = &default.frame.drawables[0];
+        assert!(
+            drawable.uv(across)[0].abs() > 0.05 && drawable.uv(along)[0].abs() < 1.0e-6,
+            "the record default runs along width: {:?} {:?}",
+            drawable.uv(along),
+            drawable.uv(across)
+        );
+
+        // Along the length: the length step moves U and the width step does not.
+        let mut session =
+            shelf_session_directed(appearance(), library.clone(), None, Some(model::DecorDirection::AlongLength));
+        let painted = paint(&session, &store);
+        let drawable = &painted.frame.drawables[0];
+        assert!(drawable.uv(along)[0].abs() > 0.05 && drawable.uv(across)[0].abs() < 1.0e-6);
+        assert_eq!(drawable.faced().and_then(|faced| faced.direction()), Some(scene::DecorDirection::AlongLength));
+
+        // Along the width: the width step moves U now.
+        session
+            .dispatch("node.decor_direction.set", &serde_json::json!({"node": 2, "direction": "along_width"}))
+            .expect("the direction writes in one command");
+        let painted = paint(&session, &store);
+        let drawable = &painted.frame.drawables[0];
+        assert!(drawable.uv(across)[0].abs() > 0.05 && drawable.uv(along)[0].abs() < 1.0e-6);
+
+        // An angle: 45° splits a length step equally over U and V.
+        let angle = model::DecorDirection::angle(units::Degrees::from_millidegrees(45_000)).expect("45 degrees");
+        let angled = paint(&shelf_session_directed(appearance(), library.clone(), None, Some(angle)), &store);
+        let uv = angled.frame.drawables[0].uv(along);
+        assert!(
+            uv[0].abs() > 0.05 && (uv[0].abs() - uv[1].abs()).abs() < 1.0e-4,
+            "45 degrees splits the length step over both axes: {uv:?}"
+        );
+
+        // Clearing the direction returns to the record's default direction.
+        session
+            .dispatch("node.decor_direction.set", &serde_json::json!({"node": 2, "direction": null}))
+            .expect("the direction clears");
+        let cleared = paint(&session, &store);
+        let drawable = &cleared.frame.drawables[0];
+        assert_eq!(drawable.faced().and_then(|faced| faced.direction()), None);
+        assert!(drawable.uv(across)[0].abs() > 0.05 && drawable.uv(along)[0].abs() < 1.0e-6);
     }
 }

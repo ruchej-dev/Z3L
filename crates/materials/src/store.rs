@@ -797,7 +797,7 @@ mod tests {
         let store = scratch("duplicate");
         let error = refusal(
             &store,
-            r#"{ "version": 3, "materials": [
+            r#"{ "version": 4, "materials": [
                  { "id": 4, "name": "Oak", "base": { "colour": [0.5, 0.4, 0.3] } },
                  { "id": 4, "name": "Beech", "base": { "colour": [0.5, 0.4, 0.3] } } ] }"#,
         );
@@ -811,12 +811,12 @@ mod tests {
         let store = scratch("records");
         let nameless = refusal(
             &store,
-            r#"{ "version": 3, "materials": [ { "id": 2, "name": "  ", "base": { "colour": [0.5, 0.4, 0.3] } } ] }"#,
+            r#"{ "version": 4, "materials": [ { "id": 2, "name": "  ", "base": { "colour": [0.5, 0.4, 0.3] } } ] }"#,
         );
         assert!(nameless.to_string().contains("no name"), "{nameless}");
         let coverless = refusal(
             &store,
-            r#"{ "version": 3, "materials": [ { "id": 3, "name": "Oak", "base": { "colour": [0.5, 0.4, 0.3],
+            r#"{ "version": 4, "materials": [ { "id": 3, "name": "Oak", "base": { "colour": [0.5, 0.4, 0.3],
                  "decor": { "picture": "textures/oak.png", "width_um": 0, "height_um": 600000 } } } ] }"#,
         );
         assert!(coverless.to_string().contains("more than nothing"), "{coverless}");
@@ -827,7 +827,7 @@ mod tests {
         let store = scratch("missing-picture");
         let error = refusal(
             &store,
-            r#"{ "version": 3, "materials": [ { "id": 6, "name": "Oak", "base": { "colour": [0.5, 0.4, 0.3],
+            r#"{ "version": 4, "materials": [ { "id": 6, "name": "Oak", "base": { "colour": [0.5, 0.4, 0.3],
                  "decor": { "picture": "textures/oak.png", "width_um": 600000, "height_um": 600000 } } } ] }"#,
         );
         let text = error.to_string();
@@ -978,7 +978,7 @@ mod tests {
         );
         let sentence = error.to_string();
         assert!(sentence.contains("library.json"), "{sentence}");
-        assert!(sentence.contains("schema 2") && sentence.contains("reads 3"), "{sentence}");
+        assert!(sentence.contains("schema 2") && sentence.contains(&format!("reads {LIBRARY_VERSION}")), "{sentence}");
         assert!(sentence.contains("library.json.v2.bak"), "{sentence}");
         assert_eq!(store.read().expect_err("still refused"), error, "declining leaves the file as it was");
         assert_eq!(fs::read_to_string(store.library_path()).expect("the old file"), SCHEMA_TWO, "byte for byte");
@@ -996,13 +996,35 @@ mod tests {
         assert_eq!(record.name(), "EGGER oak");
         assert_eq!(record.base().expect("a base").colour(), [0.55, 0.4, 0.25]);
         assert_eq!(store.declared_version(), Ok(Some(LIBRARY_VERSION)));
-        assert!(fs::read_to_string(store.library_path()).expect("the new file").contains("\"version\": 3"));
+        assert!(
+            fs::read_to_string(store.library_path())
+                .expect("the new file")
+                .contains(&format!("\"version\": {LIBRARY_VERSION}"))
+        );
 
         // A second upgrade of the current file is refused and writes nothing.
         let current = fs::read_to_string(store.library_path()).expect("the new file");
         let error = store.upgrade().expect_err("already current");
         assert!(matches!(error, UpgradeError::Current { version, .. } if version == LIBRARY_VERSION));
         assert_eq!(fs::read_to_string(store.library_path()).expect("the new file"), current);
+    }
+
+    #[test]
+    fn a_schema_three_library_upgrades_to_the_current_schema_with_its_decor_kept() {
+        // ADR 0307 added an optional decor direction as schema 4; schema 3 still reads field for
+        // field, so the explicit upgrade path carries it too.
+        let store = scratch("upgrade-schema-three");
+        fs::create_dir_all(store.root()).expect("the folder");
+        let old = r#"{ "version": 3, "materials": [ { "id": 1, "name": "EGGER oak", "base": { "colour": [0.5, 0.4, 0.25], "decor": { "picture": "textures/oak.png", "width_um": 600000, "height_um": 300000, "turns": 1 } } } ] }"#;
+        fs::write(store.library_path(), old).expect("the old file");
+        write_png(&store.textures().join("oak.png"), &[[10, 20, 30, 255]]);
+        let upgraded = store.upgrade().expect("schema 3 upgrades");
+        assert_eq!((upgraded.from, upgraded.to), (3, LIBRARY_VERSION));
+        assert_eq!(fs::read_to_string(&upgraded.backup).expect("the backup"), old);
+        let library = store.read().expect("the upgraded file loads");
+        let record = library.get(id(1)).expect("the record is kept");
+        let decor = record.base().and_then(Base::decor).expect("the decor is kept");
+        assert_eq!((decor.turns().get(), decor.direction()), (1, None));
     }
 
     #[test]

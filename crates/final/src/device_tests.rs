@@ -1715,3 +1715,50 @@ fn a_normal_map_tilts_the_shading_normal_toward_the_light() {
     let (a, b) = (centre(&plain), centre(&mapped));
     assert!(b[0] > a[0] * 1.1, "the tilted normal faces the light: plain {a:?}, mapped {b:?}");
 }
+
+#[test]
+fn a_texture_direction_turns_a_decor_in_the_traced_picture() {
+    // U183: along the length the two stripes stand left and right; along the width they cross the
+    // board; at 45 degrees the boundary runs diagonally, so the top right is the blue half and
+    // the top left is the red one.
+    let Some((device, queue)) = gpu_device() else {
+        println!("this machine has no GPU adapter to trace a directed decor with");
+        return;
+    };
+    const SIDE: f32 = 2000.0;
+    let request = Request::new(32, 32, 8).expect("a small render");
+    let camera = Camera::default().looked_from(DVec3::new(0.0, 0.0, 2000.0), DVec3::X, DVec3::Y, -DVec3::Z);
+    let frame = |direction: scene::DecorDirection, covers: i64| {
+        let mut frame = SceneFrame::default();
+        let drawable =
+            Drawable::new(id(1), board(SIDE), DMat4::from_translation(DVec3::new(-1000.0, -1000.0, 0.0)), [1.0; 4])
+                .with_decor(two_tone(covers, Turns::ALONG))
+                .with_decor_direction(direction);
+        frame.push(drawable);
+        frame.lighting.key_color = [0.0; 3];
+        frame.lighting.points.clear();
+        frame.lighting.environment = [1.0, 1.0, 1.0];
+        frame
+    };
+    let pixel = |linear: &[[f32; 3]], x: usize, y: usize| linear.get(y * 32 + x).copied().expect("a pixel");
+    let red = |p: [f32; 3]| p[0] > 0.9 && p[2] < 0.1;
+    let blue = |p: [f32; 3]| p[2] > 0.9 && p[0] < 0.1;
+
+    let straight =
+        linear_of(&trace_linear(&device, &queue, &frame(scene::DecorDirection::AlongLength, 2000), camera, request));
+    assert!(red(pixel(&straight, 4, 16)) && blue(pixel(&straight, 28, 16)), "along the length: left red, right blue");
+
+    let across =
+        linear_of(&trace_linear(&device, &queue, &frame(scene::DecorDirection::AlongWidth, 2000), camera, request));
+    assert!(blue(pixel(&across, 16, 4)) && red(pixel(&across, 16, 28)), "along the width: top blue, bottom red");
+
+    let angle = scene::DecorDirection::Angle(units::Degrees::from_millidegrees(45_000));
+    let diagonal = linear_of(&trace_linear(&device, &queue, &frame(angle, 4000), camera, request));
+    assert!(
+        blue(pixel(&diagonal, 30, 1)) && red(pixel(&diagonal, 1, 1)) && red(pixel(&diagonal, 30, 30)),
+        "45 degrees puts the boundary on the diagonal: top-right {:?}, top-left {:?}, bottom-right {:?}",
+        pixel(&diagonal, 30, 1),
+        pixel(&diagonal, 1, 1),
+        pixel(&diagonal, 30, 30)
+    );
+}

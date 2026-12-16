@@ -341,6 +341,7 @@ static COMMANDS: &[CommandSpec] = &[
     node_cmds::NODE_PLACEMENT_SET_MANY,
     node_cmds::NODE_CUTAWAY_SET,
     node_cmds::NODE_DECOR_SET,
+    node_cmds::NODE_DECOR_DIRECTION_SET,
     node_cmds::NODE_MATERIAL_SET,
     node_cmds::NODE_MATERIAL_SET_MANY,
     node_cmds::NODE_PIVOT_SET,
@@ -904,7 +905,7 @@ mod tests {
         // placeholders or an explicit list (U182).
         let name = registry.get("node.name.auto").expect("node.name.auto is registered");
         assert_eq!(name.label().text(Lang::En), "Name by geometry");
-        assert_eq!(registry.specs().len(), 100);
+        assert_eq!(registry.specs().len(), 101);
     }
 
     #[test]

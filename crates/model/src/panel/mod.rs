@@ -44,9 +44,9 @@ use crate::panel::banding::{normalize_band_order, validate_corner_banding};
 use crate::panel::geometry::validate_dimension;
 use crate::panel_features::{CornerFeature, EdgeBevel, EdgeBow, PanelTrims, validate_contour_features};
 use crate::{
-    Appearance, Contour, ContourError, ContourSegmentError, ContourSegmentId, DecorMapping, EdgeId, Id, ItemId,
-    MachiningId, MaterialRef, PanelType, PivotLocal, Placement, ProjectError, Properties, PropertyError, PropertyValue,
-    VertexId,
+    Appearance, Contour, ContourError, ContourSegmentError, ContourSegmentId, DecorDirection, DecorMapping, EdgeId, Id,
+    ItemId, MachiningId, MaterialRef, PanelType, PivotLocal, Placement, ProjectError, Properties, PropertyError,
+    PropertyValue, VertexId,
 };
 
 /// One panel a bulk create adds in a single revision (U176).
@@ -163,6 +163,13 @@ pub struct Panel {
     /// field existed; present, it overrides them for this board alone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     decor: Option<DecorMapping>,
+    /// How this panel orients its material's picture: along its length, along its width or at an
+    /// angle in its own plane (U183).
+    ///
+    /// Absent means the record's default direction when the record names one, and otherwise the
+    /// quarter-turn mapping; present, it replaces the turns as one rotation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    decor_direction: Option<DecorDirection>,
     last_known_thickness: Length,
     placement: Placement,
     pivot_local: PivotLocal,
@@ -227,6 +234,7 @@ impl Panel {
             properties: Properties::new(),
             render_material: None,
             decor: None,
+            decor_direction: None,
         })
     }
 
@@ -265,6 +273,7 @@ impl Panel {
             properties: Properties::new(),
             render_material: None,
             decor: None,
+            decor_direction: None,
         })
     }
 
@@ -405,6 +414,11 @@ impl Panel {
         self.decor
     }
 
+    /// How this panel orients its material's picture, or `None` for the record's default (U183).
+    pub const fn decor_direction(&self) -> Option<DecorDirection> {
+        self.decor_direction
+    }
+
     /// The fallback thickness used when the material is absent.
     pub const fn last_known_thickness(&self) -> Length {
         self.last_known_thickness
@@ -495,6 +509,11 @@ impl Panel {
     /// Assigns or clears this panel's own placement of its material's picture.
     pub(crate) fn set_decor(&mut self, decor: Option<DecorMapping>) {
         self.decor = decor;
+    }
+
+    /// Assigns or clears how this panel orients its material's picture.
+    pub(crate) fn set_decor_direction(&mut self, direction: Option<DecorDirection>) {
+        self.decor_direction = direction;
     }
 
     /// Replaces the fallback thickness used when the catalogue has no entry.
@@ -1097,6 +1116,8 @@ pub(crate) struct PanelWire {
     render_material: Option<Appearance>,
     #[serde(default)]
     decor: Option<DecorMapping>,
+    #[serde(default)]
+    decor_direction: Option<DecorDirection>,
     last_known_thickness: Length,
     placement: Placement,
     #[serde(default)]
@@ -1163,6 +1184,7 @@ impl TryFrom<PanelWire> for Panel {
         panel.properties = wire.properties;
         panel.render_material = wire.render_material;
         panel.decor = wire.decor;
+        panel.decor_direction = wire.decor_direction;
         Ok(panel)
     }
 }
@@ -1671,5 +1693,49 @@ mod tests {
         }]);
         let error = serde_json::from_value::<Panel>(value).expect_err("a cutout cannot follow an edge");
         assert!(error.to_string().contains("cannot be anchored"), "{error}");
+    }
+    #[test]
+    fn a_panels_texture_direction_round_trips_and_clearing_writes_no_field() {
+        // U183: the direction is panel data and survives a save; a panel with no direction writes
+        // no `decor_direction` key, so a scene without it loads as the record default.
+        let mm = |value: i64| Length::from_millimetres(value).expect("a length");
+        let mut panel = Panel::new(
+            Id::new(2).expect("an id"),
+            "Shelf",
+            PanelNominalSize::new(mm(600), mm(400)).expect("a size"),
+            None,
+            mm(18),
+            Placement::IDENTITY,
+        )
+        .expect("a panel");
+        let direction = DecorDirection::angle(units::Degrees::from_millidegrees(30_500)).expect("30.5 degrees");
+        panel.set_decor_direction(Some(direction));
+        let text = serde_json::to_string(&panel).expect("the panel serializes");
+        assert!(text.contains("\"decor_direction\":{\"angle\":30500}"), "{text}");
+        let read: Panel = serde_json::from_str(&text).expect("the panel reads back");
+        assert_eq!(read.decor_direction(), Some(direction));
+        panel.set_decor_direction(None);
+        let cleared = serde_json::to_string(&panel).expect("the panel serializes");
+        assert!(!cleared.contains("decor_direction"), "a cleared direction writes no key: {cleared}");
+        let read: Panel = serde_json::from_str(&cleared).expect("the cleared panel reads back");
+        assert_eq!(read.decor_direction(), None);
+        let bad = panel_text_with_direction("{\"angle\":360000}");
+        assert!(serde_json::from_str::<Panel>(&bad).is_err(), "a full turn is refused by the file");
+    }
+
+    /// The serialized panel with one direction literal, for the wire refusal test.
+    fn panel_text_with_direction(direction: &str) -> String {
+        let mm = |value: i64| Length::from_millimetres(value).expect("a length");
+        let panel = Panel::new(
+            Id::new(2).expect("an id"),
+            "Shelf",
+            PanelNominalSize::new(mm(600), mm(400)).expect("a size"),
+            None,
+            mm(18),
+            Placement::IDENTITY,
+        )
+        .expect("a panel");
+        let text = serde_json::to_string(&panel).expect("the panel serializes");
+        text.replacen('}', &format!(",\"decor_direction\":{direction}}}"), 1)
     }
 }

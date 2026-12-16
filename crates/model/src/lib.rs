@@ -72,7 +72,10 @@ pub use contour::{
 };
 pub use contour_edit::{ContourEditError, CornerMove, PathCorner};
 pub use contour_frames::{ArcFrame, CircleFrame, PolygonFrame, RectangleFrame};
-pub use decor::{DecorMapping, DecorMappingError, MAX_DECOR_EXTENT, Turns};
+pub use decor::{
+    DecorDirection, DecorDirectionError, DecorMapping, DecorMappingError, MAX_DECOR_EXTENT, MAX_DIRECTION_MILLIDEGREES,
+    MIN_DIRECTION_MILLIDEGREES, Turns,
+};
 pub use drilling::{
     Bore, BoreDepth, DrillingError, DrillingSegment, DrillingSpec, MAX_BORE_DEPTH, MAX_BORE_DIAMETER, MAX_LINE_LENGTH,
 };

@@ -47,7 +47,8 @@ pub use camera::{
     Projection, ProjectionToggle, canonical_up,
 };
 pub use decor::{
-    Decor, DecorError, DecorId, DecorImage, DecorMapping, DecorProjection, Faced, MAX_DECOR_SIDE, NormalMap, Turns,
+    Decor, DecorDirection, DecorError, DecorId, DecorImage, DecorMapping, DecorProjection, Faced, MAX_DECOR_SIDE,
+    NormalMap, Turns,
 };
 pub use ray::{LINE_PICK_RADIUS_POINTS, Ray, ray_segment, ray_triangle};
 
@@ -661,6 +662,9 @@ pub struct Drawable {
     /// [`Decor::uv`] for both frames: a scale, an offset and a quarter turn (Y15). It changes the
     /// vertices and never the texture, so a cabinet's boards still share one picture.
     pub decor_mapping: Option<DecorMapping>,
+    /// How the node orients its material's picture, or `None` for the record's default direction
+    /// and then its quarter turns (U183).
+    pub decor_direction: Option<DecorDirection>,
     /// The box around the mesh in its own frame, as the mesh cache measured it (X56).
     ///
     /// `None` means the box was never measured, not that the drawable is empty: a view keeps a
@@ -705,6 +709,7 @@ impl Drawable {
             decor: None,
             normal_map: None,
             decor_mapping: None,
+            decor_direction: None,
             local_bounds,
             faces: FaceShading::Lit,
         }
@@ -745,13 +750,19 @@ impl Drawable {
         self
     }
 
+    /// The same drawable whose picture is oriented by the node's own direction (U183).
+    pub fn with_decor_direction(mut self, direction: DecorDirection) -> Self {
+        self.decor_direction = Some(direction);
+        self
+    }
+
     /// The picture and the node's placement of it, or `None` for a surfaced drawable with no decor.
     ///
     /// This is what a vertex builder reads: one value, so the viewport and the tracer cannot take
     /// the picture without the placement that belongs to it.
     pub fn faced(&self) -> Option<Faced<'_>> {
         let decor = self.decor.as_ref()?;
-        Some(Faced::new(decor, self.decor_mapping))
+        Some(Faced::new(decor, self.decor_mapping).with_direction(self.decor_direction))
     }
 
     /// The texture coordinate of `local`, a point in the drawable's own frame in millimetres.

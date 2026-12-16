@@ -12,8 +12,8 @@ use geom::Contact;
 use std::collections::HashSet;
 
 use model::{
-    Appearance, ClassCode, DecorMapping, FrameAnchor, GeometryKind, Id, MaterialRef, Node, PivotLocal, Placement,
-    Project, ProjectError, PropertyChange, PropertyValue, SYSTEM_CLASS, SYSTEM_CUTAWAY, StructuralKind,
+    Appearance, ClassCode, DecorDirection, DecorMapping, FrameAnchor, GeometryKind, Id, MaterialRef, Node, PivotLocal,
+    Placement, Project, ProjectError, PropertyChange, PropertyValue, SYSTEM_CLASS, SYSTEM_CUTAWAY, StructuralKind,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -981,6 +981,54 @@ fn node_decor_set_enabled(session: &Session, params: &Value) -> bool {
 fn node_decor_set_run(project: &mut Project, _deps: &Deps<'_>, params: &Value) -> Result<CommandOutcome, CommandError> {
     let params = parse::<NodeDecorSet>(params, NODE_DECOR_SET_ID)?;
     project.set_node_decor(params.node, params.mapping)?;
+    Ok(CommandOutcome::changed())
+}
+
+/// Stable id of the panel texture direction command.
+pub const NODE_DECOR_DIRECTION_SET_ID: &str = "node.decor_direction.set";
+
+/// User-facing label of the panel texture direction command.
+pub const NODE_DECOR_DIRECTION_SET_LABEL: Message = Message::CmdSetTextureDirection;
+
+/// Parameters for `node.decor_direction.set` (U183).
+///
+/// Names how a panel's material picture is oriented on it: along its length, along its width, or
+/// at an angle in degrees from its length (0 up to, not including, 360). `None` clears the
+/// direction, so the frame falls back to the record's default and then to the quarter-turn
+/// mapping. Only a panel carries a texture direction.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NodeDecorDirectionSet {
+    /// Panel whose texture direction changes.
+    pub node: Id,
+    /// The direction to store, or `None` for the record's default.
+    #[serde(default)]
+    pub direction: Option<DecorDirection>,
+}
+
+/// The `node.decor_direction.set` command.
+pub(crate) const NODE_DECOR_DIRECTION_SET: CommandSpec = CommandSpec::new::<NodeDecorDirectionSet>(
+    NODE_DECOR_DIRECTION_SET_ID,
+    NODE_DECOR_DIRECTION_SET_LABEL,
+    node_decor_direction_set_enabled,
+    node_decor_direction_set_run,
+);
+
+fn node_decor_direction_set_enabled(session: &Session, params: &Value) -> bool {
+    let Ok(params) = parse::<NodeDecorDirectionSet>(params, NODE_DECOR_DIRECTION_SET_ID) else {
+        return false;
+    };
+    let project = session.project();
+    params.node != project.root().id() && project.panel(params.node).is_some()
+}
+
+fn node_decor_direction_set_run(
+    project: &mut Project,
+    _deps: &Deps<'_>,
+    params: &Value,
+) -> Result<CommandOutcome, CommandError> {
+    let params = parse::<NodeDecorDirectionSet>(params, NODE_DECOR_DIRECTION_SET_ID)?;
+    project.set_node_decor_direction(params.node, params.direction)?;
     Ok(CommandOutcome::changed())
 }
 

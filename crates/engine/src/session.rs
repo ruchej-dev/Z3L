@@ -1144,10 +1144,11 @@ mod tests {
     use crate::class_rules::{ClassRefusal, Dimension};
     use crate::node_cmds::{
         AssemblyCreate, NODE_CUTAWAY_SET_ID, NODE_DELETE_MANY_ID, NODE_MATERIAL_SET_MANY_ID, NODE_NAME_AUTO_ID,
-        NodeComponentConvertToGroup, NodeCutawaySet, NodeDecorSet, NodeDelete, NodeDeleteMany, NodeDuplicate,
-        NodeGroup, NodeMaterialSet, NodeMaterialSetMany, NodeNameAuto, NodeOriginRebase, NodePivotCenter, NodePivotSet,
-        NodePlacement, NodePlacementSet, NodePlacementSetMany, NodePlacementWorldZero, NodeProperty, NodePropertyClear,
-        NodePropertySet, NodePropertySetMany, NodeRename, NodeSelector, NodeUngroup, SelectorBox,
+        NodeComponentConvertToGroup, NodeCutawaySet, NodeDecorDirectionSet, NodeDecorSet, NodeDelete, NodeDeleteMany,
+        NodeDuplicate, NodeGroup, NodeMaterialSet, NodeMaterialSetMany, NodeNameAuto, NodeOriginRebase,
+        NodePivotCenter, NodePivotSet, NodePlacement, NodePlacementSet, NodePlacementSetMany, NodePlacementWorldZero,
+        NodeProperty, NodePropertyClear, NodePropertySet, NodePropertySetMany, NodeRename, NodeSelector, NodeUngroup,
+        SelectorBox,
     };
     use crate::panel_cmds::{
         PanelBowClear, PanelBowSet, PanelContourCreate, PanelCornerBandingClear, PanelCornerBandingSet,
@@ -4422,6 +4423,80 @@ mod tests {
             "the refusal names the command and the field"
         );
         assert_eq!(session.project().revision(), revision, "a refused placement writes nothing");
+    }
+
+    #[test]
+    fn a_panels_texture_direction_is_one_command_and_one_undo_entry() {
+        // U183: the texture direction is panel data written in one revision and one undo entry; an
+        // object, the root and an out-of-range angle are refused by name, and clearing returns to
+        // the record's default.
+        let mut session = Session::with_directory(sample_project(), sample_catalog());
+        let panel = Id::new(2).expect("the shelf");
+        let drawer = Id::new(3).expect("the drawer");
+        let root = session.project().root().id();
+        let revision = session.project().revision();
+        session
+            .dispatch(
+                "node.decor_direction.set",
+                &json_params(&NodeDecorDirectionSet {
+                    node: panel,
+                    direction: Some(model::DecorDirection::AlongLength),
+                }),
+            )
+            .expect("along the length");
+        assert_eq!(
+            session.project().panel(panel).and_then(model::Panel::decor_direction),
+            Some(model::DecorDirection::AlongLength)
+        );
+        assert_eq!(session.project().revision().get(), revision.get() + 1, "one revision");
+        session.undo().expect("one undo");
+        assert_eq!(
+            session.project().panel(panel).and_then(model::Panel::decor_direction),
+            None,
+            "one undo clears the direction"
+        );
+
+        let angled = model::DecorDirection::angle(units::Degrees::from_millidegrees(30_500)).expect("30.5 degrees");
+        session
+            .dispatch(
+                "node.decor_direction.set",
+                &json_params(&NodeDecorDirectionSet { node: panel, direction: Some(angled) }),
+            )
+            .expect("an angle");
+        assert_eq!(session.project().panel(panel).and_then(model::Panel::decor_direction), Some(angled));
+
+        let registry = CommandRegistry::new();
+        let command = registry.get("node.decor_direction.set").expect("node.decor_direction.set is registered");
+        assert!(command.enabled(
+            &session,
+            &json_params(&NodeDecorDirectionSet { node: panel, direction: Some(model::DecorDirection::AlongWidth) })
+        ));
+        assert!(!command.enabled(
+            &session,
+            &json_params(&NodeDecorDirectionSet { node: drawer, direction: Some(model::DecorDirection::AlongWidth) })
+        ));
+        assert!(!command.enabled(&session, &json_params(&NodeDecorDirectionSet { node: root, direction: None })));
+        let error = session
+            .dispatch(
+                "node.decor_direction.set",
+                &json_params(&NodeDecorDirectionSet {
+                    node: drawer,
+                    direction: Some(model::DecorDirection::AlongWidth),
+                }),
+            )
+            .expect_err("an object carries no texture direction");
+        let message = error.to_string();
+        assert!(message.contains("texture direction") && message.contains(&drawer.to_string()), "{message}");
+
+        let bad = serde_json::json!({"node": panel, "direction": {"angle": 360000}});
+        let error = session.dispatch("node.decor_direction.set", &bad).expect_err("a full turn is out of range");
+        let message = error.to_string();
+        assert!(message.contains("360000") && message.contains("360"), "{message}");
+
+        session
+            .dispatch("node.decor_direction.set", &serde_json::json!({"node": panel, "direction": null}))
+            .expect("clearing is one command");
+        assert_eq!(session.project().panel(panel).and_then(model::Panel::decor_direction), None);
     }
 
     #[test]

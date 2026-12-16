@@ -10733,7 +10733,10 @@ fn a_schema_two_library_offers_its_upgrade_and_declining_leaves_the_file_byte_fo
     harness.app.material_window.open();
     harness.settle();
     let sentence = harness.app.material_window.upgrade_notice().expect("the window offers the upgrade").to_owned();
-    assert!(sentence.contains("schema 2") && sentence.contains("reads 3"), "{sentence}");
+    assert!(
+        sentence.contains("schema 2") && sentence.contains(&format!("reads {}", materials::LIBRARY_VERSION)),
+        "{sentence}"
+    );
     assert!(sentence.contains("library.json.v2.bak"), "{sentence}");
     assert_eq!(harness.app.tabs.active().last_error.as_deref(), Some(sentence.as_str()), "the bar shows it");
     assert!(harness.drew(Message::MaterialsUpgradeLibrary.text(Lang::En)), "the upgrade button is drawn");
