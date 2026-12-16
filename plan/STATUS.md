@@ -1,6 +1,6 @@
 # Status
 
-STATE: milestone=M7 phase=T task=U176 state=doing base=43918ca updated=2026-12-16
+STATE: milestone=M7 phase=T task=- state=idle base=904471e updated=2026-12-16
 STREAMS: agent=J catalog=O prototypes=Q render=Y,L import=I
 
 Read this file first; the two commands print the state and one task, `AGENTS.md` §1.1 orders a broken plan.
@@ -54,8 +54,7 @@ merge (P34, ADR 0285).
 
 ## Next
 
-U176 is next: A room shell command creates walls, floor, ceiling and a framed window opening without
-a catalogue board
+Nothing is scheduled: 12 open tasks wait in `## Next`.
 
 ## Index
 

@@ -48,23 +48,6 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
 
 ## Now
 
-- `[~]` **U176** A room shell command creates walls, floor, ceiling and a framed window opening without a catalogue board
-  Why: U170 built the kitchen room with twelve manual `panel.create` commands, one catalogue
-   ItemId (`1-308`), hand-computed quaternions for wall planes and four split side-wall panels
-   around the window; an imported scene has no catalogue board to borrow for walls.
-  Shape: One command that takes the room bounds, wall thickness, the side that is cut away and
-   zero or more rectangular wall openings (side, horizontal and vertical extents, optional
-   frame and glass), and creates the wall, floor and ceiling solids with render-material slots
-   independent of the board catalogue; the window gets jamb, sill, head and glass with no
-   coplanar faces, and the near side is marked for the cutaway property. The command is in the
-   scene family, is listed in the inventory and the guide, and is one undo entry;
-   `object.cuboid.create` stays the primitive box.
-  Done: Tests: the command builds a room with a window opening and the glass does not overlap
-   the wall faces coplanarly; all surfaces carry render-material slots and no catalogue id is
-   required; a window outside the wall is refused by bounds; one undo removes the shell; the
-   guide/inventory check passes; `cargo xtask ci` is green.
-  `files: crates/engine/src/scene_cmds.rs,crates/engine/src/object_cmds.rs,app/src/cli.rs,crates/ui/src/inventory.rs,crates/model/src/primitive.rs`
-
 ## Bugs
 
 ## Next
@@ -255,6 +238,23 @@ name it; fixing it moves it to `## Done` with the commit, like any task.
   `files: crates/model/src/decor.rs,crates/model/src/panel/mod.rs,crates/engine/src/node_cmds.rs,crates/ui/src/panel_card.rs,crates/materials/src/material.rs,crates/scene/src/decor.rs`
 
 ## Done
+
+- `[x]` **U176** A room shell command creates walls, floor, ceiling and a framed window opening without a catalogue board
+  Why: U170 built the kitchen room with twelve manual `panel.create` commands, one catalogue
+   ItemId (`1-308`), hand-computed quaternions for wall planes and four split side-wall panels
+   around the window; an imported scene has no catalogue board to borrow for walls.
+  Shape: One command that takes the room bounds, wall thickness, the side that is cut away and
+   zero or more rectangular wall openings (side, horizontal and vertical extents, optional
+   frame and glass), and creates the wall, floor and ceiling solids with render-material slots
+   independent of the board catalogue; the window gets jamb, sill, head and glass with no
+   coplanar faces, and the near side is marked for the cutaway property. The command is in the
+   scene family, is listed in the inventory and the guide, and is one undo entry;
+   `object.cuboid.create` stays the primitive box.
+  Done: Tests: the command builds a room with a window opening and the glass does not overlap
+   the wall faces coplanarly; all surfaces carry render-material slots and no catalogue id is
+   required; a window outside the wall is refused by bounds; one undo removes the shell; the
+   guide/inventory check passes; `cargo xtask ci` is green.
+  `files: crates/engine/src/scene_cmds.rs,crates/engine/src/object_cmds.rs,app/src/cli.rs,crates/ui/src/inventory.rs,crates/model/src/primitive.rs` — `904471e`
 
 - `[x]` **U175** A wall can be cut away from the camera and the cutaway is saved in the scene
   Why: U170 had to omit the camera-side walls from the kitchen because the editor's hidden flag
