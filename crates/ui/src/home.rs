@@ -13,6 +13,121 @@ use text::Message;
 
 use crate::theme;
 
+/// How far an opening scene has got, as the surface that paints the wait says it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OpeningStage {
+    /// Raw bytes are being read from the scene file; `total` is its size when known.
+    Reading {
+        /// How many bytes have been read so far.
+        done: u64,
+        /// The file's own size from metadata, when the file stated one.
+        total: Option<u64>,
+    },
+    /// The bytes are in memory and the container, envelope and assets are being decoded.
+    Decoding,
+    /// The scene is being prepared for its first frame.
+    Preparing,
+}
+
+/// What the opening surface is showing: a wait in progress or the sentence that stopped it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OpeningStatus<'a> {
+    /// The open is still running, at this stage.
+    Loading {
+        /// The stage to name and, while bytes are known, to measure.
+        stage: OpeningStage,
+    },
+    /// The open could not finish; the sentence is readable until the person closes it.
+    Failed {
+        /// The refusal the reader or the first evaluation reported.
+        error: &'a str,
+    },
+}
+
+/// What the opening surface asked for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OpeningAction {
+    /// Stop the open and keep whatever scene was in front before it started.
+    Cancel,
+    /// Put the failed opening sentence away.
+    Dismiss,
+}
+
+/// How far a reading stage has got, as a `0.0..=1.0` bar fraction, when the file's size is known.
+pub fn reading_fraction(done: u64, total: u64) -> f32 {
+    if total == 0 {
+        return 0.0;
+    }
+    done.min(total) as f32 / total as f32
+}
+
+/// Draws the opening state for `file_name` and returns the one action it asked for, if any.
+///
+/// The surface is a modal so the window underneath keeps drawing but takes no gesture while a scene
+/// is read and prepared on its worker: the file name, the stage, a determinate bar while bytes are
+/// known or a spinner otherwise, and a Cancel that leaves the tab in front untouched (X156).
+pub fn show_opening(ctx: &Context, file_name: &str, status: OpeningStatus<'_>) -> Option<OpeningAction> {
+    let mut action = None;
+    let response = Modal::new(Id::unique("opening_scene")).backdrop_color(theme::scrim()).show(ctx, |ui| {
+        ui.set_width(420.0);
+        let lang = crate::language(ui.ctx());
+        ui.label(RichText::new(Message::OpeningScene.text(lang)).color(theme::text_dim(ui)));
+        ui.add(egui::Label::new(RichText::new(file_name).strong()).wrap_mode(egui::TextWrapMode::Truncate));
+        ui.add_space(theme::STEP * 1.5);
+        match status {
+            OpeningStatus::Loading { stage } => {
+                let label = match stage {
+                    OpeningStage::Reading { .. } => Message::OpeningReading,
+                    OpeningStage::Decoding => Message::OpeningDecoding,
+                    OpeningStage::Preparing => Message::OpeningPreparing,
+                };
+                ui.label(RichText::new(label.text(lang)).color(theme::text_dim(ui)));
+                ui.add_space(theme::STEP);
+                match stage {
+                    OpeningStage::Reading { done, total } => match total {
+                        Some(total) if total > 0 => {
+                            let fraction = reading_fraction(done, total);
+                            ui.add(egui::ProgressBar::new(fraction).corner_radius(theme::RADIUS).show_percentage());
+                        }
+                        _ => {
+                            ui.add(egui::Spinner::new());
+                        }
+                    },
+                    OpeningStage::Decoding | OpeningStage::Preparing => {
+                        ui.add(egui::Spinner::new());
+                    }
+                }
+                ui.add_space(theme::STEP * 1.5);
+                if ui.button(Message::CancelEsc.text(lang)).clicked() {
+                    action = Some(OpeningAction::Cancel);
+                }
+            }
+            OpeningStatus::Failed { error } => {
+                ui.label(RichText::new(Message::OpeningFailed.text(lang)).strong());
+                ui.add_space(theme::STEP);
+                ui.add(egui::Label::new(RichText::new(error).color(theme::danger(ui))).wrap());
+                ui.add_space(theme::STEP * 1.5);
+                if ui.button(Message::OpeningClose.text(lang)).clicked() {
+                    action = Some(OpeningAction::Dismiss);
+                }
+            }
+        }
+    });
+    if response.should_close() && action.is_none() {
+        action = Some(match status {
+            OpeningStatus::Loading { .. } => OpeningAction::Cancel,
+            OpeningStatus::Failed { .. } => OpeningAction::Dismiss,
+        });
+    }
+    if action.is_none() && ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+        action = Some(match status {
+            OpeningStatus::Loading { .. } => OpeningAction::Cancel,
+            OpeningStatus::Failed { .. } => OpeningAction::Dismiss,
+        });
+    }
+    action
+}
+
 /// What the Home surface asked for.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum HomeAction {
@@ -189,5 +304,43 @@ mod tests {
     fn home_says_so_when_nothing_was_opened_yet() {
         let texts = drawn_home(&[]);
         assert!(texts.iter().any(|text| text.contains("No scene opened yet")), "{texts:?}");
+    }
+
+    #[test]
+    fn the_opening_state_names_the_file_its_stage_and_a_refusal() {
+        let ctx = Context::default();
+        theme::install(&ctx);
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 800.0))),
+            ..Default::default()
+        };
+        let first = ctx.run_ui(input.clone(), |ui| {
+            show_opening(
+                ui.ctx(),
+                "kitchen.z3l",
+                OpeningStatus::Loading { stage: OpeningStage::Reading { done: 25, total: Some(100) } },
+            );
+        });
+        first.drop_without_applying_deltas();
+        let second = ctx.run_ui(input.clone(), |ui| {
+            show_opening(
+                ui.ctx(),
+                "kitchen.z3l",
+                OpeningStatus::Loading { stage: OpeningStage::Reading { done: 25, total: Some(100) } },
+            );
+        });
+        let texts = drawn_text(&second.shapes);
+        second.drop_without_applying_deltas();
+        for expected in ["Opening scene", "kitchen.z3l", "Reading bytes", "25%"] {
+            assert!(texts.iter().any(|text| text.contains(expected)), "{expected} is missing: {texts:?}");
+        }
+        let failed = ctx.run_ui(input, |ui| {
+            show_opening(ui.ctx(), "broken.z3l", OpeningStatus::Failed { error: "not a scene file" });
+        });
+        let texts = drawn_text(&failed.shapes);
+        failed.drop_without_applying_deltas();
+        for expected in ["broken.z3l", "The scene could not be opened", "not a scene file"] {
+            assert!(texts.iter().any(|text| text.contains(expected)), "{expected} is missing: {texts:?}");
+        }
     }
 }

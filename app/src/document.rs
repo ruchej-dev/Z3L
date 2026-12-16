@@ -34,7 +34,6 @@ use geom::{DQuat, DVec3};
 use kernel_truck::TruckKernel;
 use mesh::{EvaluationCache, object_mesh};
 use model::{ClassCode, CornerMove, Geometry, Id, NodeQuery, Placement, Project, Revision, StructuralKind};
-use project::SceneFile;
 use render::{ViewSpec, ViewportRenderer};
 use scene::decor::Decors;
 use scene::{Camera, Lighting, Polyline, Projection, SceneColors, SceneFrame};
@@ -88,6 +87,7 @@ use crate::{Shell, Transform, theme};
 /// A document is built from the workspace and never from a path of its own: the catalogue, the
 /// material library and the reader for the part documents a record names all belong to the workshop,
 /// so a tab opened beside another one opens on the same ones (Y7, Y8, O13).
+#[derive(Clone)]
 pub(crate) struct Workspace {
     /// The directory snapshot every tab shares.
     pub(crate) directory: Arc<catalog::Catalogue>,
@@ -724,6 +724,27 @@ pub(crate) struct SnapChoice {
     pub(crate) mode: model::SnapMode,
 }
 
+/// The CPU half of a document prepared off the window's thread (X156).
+///
+/// Reading the file, decoding it and evaluating the first frame are the slow part of opening a large
+/// scene; none of them needs the window's GPU state or its view state, so they travel back as this
+/// value and [`Document::finish`] builds the tab on the frame it lands. It carries no `Rc` and no GPU
+/// handle, which is what lets the worker thread send it.
+pub(crate) struct Prepared {
+    session: Session,
+    kernel: TruckKernel,
+    cache: EvaluationCache,
+    decors: Decors,
+    scene: SceneFrame,
+    scene_bounds: Bounds,
+    level_bounds: Vec<LevelBounds>,
+    scene_failures: Vec<crate::scene_build::SceneFailure>,
+    drilling_shapes: Vec<crate::drilling_paint::DrillingShape>,
+    extra: PreservedSections,
+    scene_settings: project::SceneSettings,
+    path: Option<std::path::PathBuf>,
+}
+
 impl Document {
     /// Builds a document around a session: evaluates the scene, fits every view and, when the window
     /// has a GPU, registers its own render target.
@@ -740,6 +761,56 @@ impl Document {
         extra: PreservedSections,
         parts: Option<Arc<dyn engine::PartSource>>,
     ) -> Result<Self, String> {
+        let prepared = Self::prepare(session, extra, parts)?;
+        Self::finish(prepared, render_state, settings, shell.colors)
+    }
+
+    /// Prepares the slow CPU half of a document: resolves the workshop's instances and evaluates the
+    /// first frame into the cache and the scene. `progress` names the stage and `cancel` stops the wait
+    /// before the file is decoded; the work itself needs no window and no GPU (X156).
+    pub(crate) fn prepare_open(
+        path: &Path,
+        workspace: Workspace,
+        reader: &crate::opening::SceneReader,
+        progress: &mut dyn FnMut(ui::home::OpeningStage),
+        cancel: &dyn Fn() -> bool,
+    ) -> Result<Prepared, String> {
+        let scene = reader(
+            path,
+            &mut |stage| {
+                progress(match stage {
+                    project::ReadStage::Reading { bytes, total } => {
+                        ui::home::OpeningStage::Reading { done: bytes, total }
+                    }
+                    project::ReadStage::Decoding => ui::home::OpeningStage::Decoding,
+                });
+            },
+            cancel,
+        )?;
+        if cancel() {
+            return Err(project::SceneFileError::Cancelled.to_string());
+        }
+        progress(ui::home::OpeningStage::Preparing);
+        let extra = scene.extra().clone();
+        let scene_settings = scene.settings();
+        let project = scene.into_document();
+        let session = Session::with_directory(project, workspace.directory)
+            .with_materials(workspace.library)
+            .with_contact(crate::scene_build::contact_engine())
+            .with_mesh_boolean(crate::mesh_boolean::mesh_boolean_engine());
+        let mut prepared = Self::prepare(session, extra, workspace.parts)?;
+        prepared.scene_settings = scene_settings;
+        prepared.path = Some(path.to_path_buf());
+        Ok(prepared)
+    }
+
+    /// Evaluates a session's first frame off the window's thread, keeping everything the finished
+    /// document derives from the scene before view state is applied.
+    fn prepare(
+        session: Session,
+        extra: PreservedSections,
+        parts: Option<Arc<dyn engine::PartSource>>,
+    ) -> Result<Prepared, String> {
         // The workshop's part documents are read before the first frame, so a hinge is drawn where
         // its record puts it instead of appearing a frame later (O13).
         let mut session = match parts {
@@ -762,17 +833,54 @@ impl Document {
             session.active_product(),
             materials,
         )?;
-        let scene_bounds = evaluated.bounds;
-        let level_bounds = evaluated.levels;
+        // The drillings the file already holds are drawn from the first frame, exactly as a rebuild
+        // draws them: a hole the document keeps must not wait for the first edit to appear (ADR 0272).
+        let drilling_shapes = crate::drilling_paint::shapes_of(&session, &ViewFlags::default());
+        Ok(Prepared {
+            session,
+            kernel,
+            cache,
+            decors,
+            scene: evaluated.frame,
+            scene_bounds: evaluated.bounds,
+            level_bounds: evaluated.levels,
+            scene_failures: evaluated.failures,
+            drilling_shapes,
+            extra,
+            scene_settings: project::SceneSettings::default(),
+            path: None,
+        })
+    }
+
+    /// Finishes a prepared document on the frame it lands: fits the views, applies the workspace's
+    /// display state and, when the window has a GPU, registers and uploads this tab's target.
+    pub(crate) fn finish(
+        prepared: Prepared,
+        render_state: Option<&egui_wgpu::RenderState>,
+        settings: &Settings,
+        colors: SceneColors,
+    ) -> Result<Self, String> {
+        let Prepared {
+            session,
+            kernel,
+            cache,
+            decors,
+            mut scene,
+            scene_bounds,
+            level_bounds,
+            scene_failures,
+            drilling_shapes,
+            extra,
+            scene_settings,
+            path,
+        } = prepared;
         // A node the kernel refuses is reported from the first frame, exactly as it is from every
         // rebuild afterwards (W1).
-        let scene_failures = evaluated.failures.clone();
         let scene_error = scene_failures.first().map(|failure| failure.message.clone());
         let last_error = scene_error.clone();
         let fit = home_camera(scene_bounds)?;
         let layout = Layout::new(fit, settings.viewport.opening_view, settings.viewport.style);
-        let display = Display::of(&settings.viewport, shell.colors);
-        let mut scene = evaluated.frame;
+        let display = Display::of(&settings.viewport, colors);
         layout.apply_frame_display(&mut scene);
         display.apply(&mut scene);
         scene.camera = crate::scene_build::scene_camera(session.project(), layout.active_camera());
@@ -786,9 +894,8 @@ impl Document {
         if let Some(target) = target.as_mut() {
             target.upload(&scene)?;
         }
-        // The drillings the file already holds are drawn from the first frame, exactly as a rebuild
-        // draws them: a hole the document keeps must not wait for the first edit to appear (ADR 0272).
-        let drilling_shapes = crate::drilling_paint::shapes_of(&session, editor.flags());
+        let mut file = FileMenu::new();
+        file.set_path(path);
 
         Ok(Self {
             scene_revision: session.project().revision(),
@@ -822,9 +929,9 @@ impl Document {
             import_run: None,
             import_dropped: 0,
             target,
-            file: FileMenu::new(),
+            file,
             extra,
-            settings: project::SceneSettings::default(),
+            settings: scene_settings,
             translate_gizmo: TranslateGizmo::default(),
             cursor_hidden: false,
             rotate_gizmo: RotateGizmo::default(),
@@ -874,32 +981,6 @@ impl Document {
             render_place: crate::render_place::RenderPlace::new(),
             render_open: false,
         })
-    }
-
-    /// Reads a scene file into a new document.
-    ///
-    /// Opening is not an undoable document edit: it installs a session, so this tab starts with an
-    /// empty history, an empty selection and a fresh evaluation. The catalogue is the workspace's —
-    /// it is session state, not scene data, and the file never carries it.
-    pub(crate) fn open(
-        render_state: Option<&egui_wgpu::RenderState>,
-        settings: &Settings,
-        shell: &Shell,
-        path: &Path,
-        workspace: Workspace,
-    ) -> Result<Self, String> {
-        let scene = SceneFile::read(path).map_err(|error| error.to_string())?;
-        let extra = scene.extra().clone();
-        let scene_settings = scene.settings();
-        let project = scene.into_document();
-        let session = Session::with_directory(project, workspace.directory)
-            .with_materials(workspace.library)
-            .with_contact(crate::scene_build::contact_engine())
-            .with_mesh_boolean(crate::mesh_boolean::mesh_boolean_engine());
-        let mut document = Self::new(render_state, settings, shell, session, extra, workspace.parts)?;
-        document.settings = scene_settings;
-        document.file.set_path(Some(path.to_owned()));
-        Ok(document)
     }
 
     /// Installs the workshop's numbers the shell read at start (O2).

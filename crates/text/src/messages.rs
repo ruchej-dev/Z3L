@@ -1286,6 +1286,14 @@ messages! {
     HomeUseTemplate = ["Use template", "Взять шаблон"],
     HomeUnnamed = ["(unnamed)", "(без имени)"],
 
+    // ── Opening a scene ─────────────────────────────────────────────────────
+    OpeningScene = ["Opening scene", "Открытие сцены"],
+    OpeningReading = ["Reading bytes", "Чтение байтов"],
+    OpeningDecoding = ["Decoding scene", "Разбор сцены"],
+    OpeningPreparing = ["Preparing scene", "Подготовка сцены"],
+    OpeningFailed = ["The scene could not be opened", "Сцену не удалось открыть"],
+    OpeningClose = ["Close  (Esc)", "Закрыть  (Esc)"],
+
     // ── Command palette ─────────────────────────────────────────────────────
     PaletteHeading = ["Commands", "Команды"],
     PaletteSearch = ["Search commands…", "Поиск команд…"],

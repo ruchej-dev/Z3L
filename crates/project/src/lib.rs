@@ -27,7 +27,7 @@
 
 use std::collections::BTreeMap;
 use std::fs::{self, File};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
 use model::Project;
@@ -63,6 +63,29 @@ pub const FORMAT_VERSION: u32 = 2;
 
 /// Largest scene file this build reads, so a hostile file cannot force an unbounded allocation.
 pub const MAX_SCENE_BYTES: u64 = 1 << 30;
+
+/// How much of a scene file one read step asks the operating system for.
+///
+/// A kitchen is tens of megabytes: one read of the whole file reports no progress and cannot stop at
+/// the next step when the person cancels, while chunks keep both answers cheap (X156).
+const READ_CHUNK_BYTES: usize = 256 * 1024;
+
+/// What a staged scene read is doing now.
+///
+/// The enum is the reader's own vocabulary: the shell adds its preparation stage beside it, and one
+/// callback carries the answer to whatever surface paints the wait (X156).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReadStage {
+    /// Raw bytes are being read from the file.
+    Reading {
+        /// How many bytes have been read so far.
+        bytes: u64,
+        /// The file's own size from metadata, when the file stated one.
+        total: Option<u64>,
+    },
+    /// The bytes are in memory and the container, envelope and assets are being decoded.
+    Decoding,
+}
 
 /// The lap an overlay front takes past the opening when a scene carries no number of its own.
 ///
@@ -188,6 +211,9 @@ pub enum SceneFileError {
         /// The deepest nesting this build reads.
         limit: usize,
     },
+    /// The caller asked the read to stop before it finished.
+    #[error("the scene read was cancelled")]
+    Cancelled,
 }
 
 /// A loaded scene: the document, the factory's numbers and any top-level sections this build does
@@ -301,16 +327,81 @@ impl SceneFile {
 
     /// Reads and parses a scene file from disk.
     pub fn read(path: &Path) -> Result<Self, SceneFileError> {
+        Self::read_reporting(path, &mut |_| {}, &|| false)
+    }
+
+    /// Reads and parses a scene file from disk, reporting its stages and stopping when `cancel` asks.
+    ///
+    /// The bytes arrive a bounded chunk at a time, so a large scene can report how far its read is and
+    /// stop at the next chunk; once the bytes are in memory the reader reports [`ReadStage::Decoding`]
+    /// before it validates the container and reads the document. A cancelled read returns
+    /// [`SceneFileError::Cancelled`] and leaves nothing opened, so the shell can keep the scene it
+    /// already had in front (X156).
+    pub fn read_reporting(
+        path: &Path,
+        progress: &mut dyn FnMut(ReadStage),
+        cancel: &dyn Fn() -> bool,
+    ) -> Result<Self, SceneFileError> {
+        if cancel() {
+            return Err(SceneFileError::Cancelled);
+        }
         let metadata = fs::metadata(path).map_err(|source| SceneFileError::Read { path: path.to_owned(), source })?;
-        if metadata.len() > MAX_SCENE_BYTES {
-            return Err(SceneFileError::TooLarge {
-                path: Some(path.to_owned()),
-                bytes: metadata.len(),
-                max: MAX_SCENE_BYTES,
+        let total = metadata.len();
+        if total > MAX_SCENE_BYTES {
+            return Err(SceneFileError::TooLarge { path: Some(path.to_owned()), bytes: total, max: MAX_SCENE_BYTES });
+        }
+        let mut file = File::open(path).map_err(|source| SceneFileError::Read { path: path.to_owned(), source })?;
+        let mut bytes = Vec::new();
+        if let Ok(capacity) = usize::try_from(total)
+            && bytes.try_reserve_exact(capacity).is_err()
+        {
+            return Err(SceneFileError::Read {
+                path: path.to_owned(),
+                source: io::Error::new(io::ErrorKind::OutOfMemory, "the scene is too large to hold in memory"),
             });
         }
-        let bytes = fs::read(path).map_err(|source| SceneFileError::Read { path: path.to_owned(), source })?;
-        Self::parse(&bytes)
+        let mut chunk = vec![0u8; READ_CHUNK_BYTES];
+        let mut done = 0u64;
+        progress(ReadStage::Reading { bytes: 0, total: Some(total) });
+        loop {
+            if cancel() {
+                return Err(SceneFileError::Cancelled);
+            }
+            let read = match file.read(&mut chunk) {
+                Ok(0) => break,
+                Ok(read) => read,
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                Err(source) => return Err(SceneFileError::Read { path: path.to_owned(), source }),
+            };
+            done = done.saturating_add(read as u64);
+            if done > MAX_SCENE_BYTES {
+                return Err(SceneFileError::TooLarge {
+                    path: Some(path.to_owned()),
+                    bytes: done,
+                    max: MAX_SCENE_BYTES,
+                });
+            }
+            if bytes.try_reserve(read).is_err() {
+                return Err(SceneFileError::Read {
+                    path: path.to_owned(),
+                    source: io::Error::new(io::ErrorKind::OutOfMemory, "the scene is too large to hold in memory"),
+                });
+            }
+            bytes.extend_from_slice(chunk.get(..read).unwrap_or_default());
+            progress(ReadStage::Reading { bytes: done, total: Some(total.max(done)) });
+        }
+        if cancel() {
+            return Err(SceneFileError::Cancelled);
+        }
+        progress(ReadStage::Decoding);
+        if cancel() {
+            return Err(SceneFileError::Cancelled);
+        }
+        let parsed = Self::parse(&bytes)?;
+        if cancel() {
+            return Err(SceneFileError::Cancelled);
+        }
+        Ok(parsed)
     }
 
     /// A scene around a document this build built, with no sections it does not understand.

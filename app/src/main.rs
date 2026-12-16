@@ -57,6 +57,7 @@ mod mesh_boolean;
 mod mesh_pick;
 mod model_list;
 mod open_frame;
+mod opening;
 /// The on-screen display: the diagnostic block in the free corner (U106).
 mod osd;
 mod part_convert;
@@ -352,6 +353,12 @@ struct App {
     /// The tab that asked for the pick in flight, so its answer lands there and not in whichever tab
     /// is in front when the file manager returns (ADR 0081).
     pick_tab: Option<TabId>,
+    /// The reader a scene open uses: the disk reader in the window and a test's own staged one in a
+    /// headless run (X156).
+    scene_reader: crate::opening::SceneReader,
+    /// The scene open in flight, or the sentence a failed one stopped on, drawn over the workspace
+    /// until it is cancelled or dismissed (X156).
+    opening: Option<crate::opening::Opening>,
     /// The close or the deletion that is waiting for the user's answer.
     pending_question: Option<PendingQuestion>,
     /// Whether the frame should close the window: the context that sends the command is only at
@@ -587,6 +594,8 @@ impl App {
             standards: standards.standards,
             picker: Picker::new(),
             pick_tab: None,
+            scene_reader: crate::opening::disk_reader(),
+            opening: None,
             pending_question: None,
             quit_requested: false,
             pending_render: false,
@@ -1220,8 +1229,9 @@ impl App {
         let lang = ui::language(ctx);
         self.tabs.active_mut().last_error = None;
         let recorded = match &action {
-            FileAction::Open(path) | FileAction::Save(path) => Some(path.clone()),
-            FileAction::New
+            FileAction::Save(path) => Some(path.clone()),
+            FileAction::Open(_)
+            | FileAction::New
             | FileAction::Pick(_)
             | FileAction::Import(_)
             | FileAction::ImportProject(_)
@@ -1280,19 +1290,89 @@ impl App {
     fn open_tab(&mut self, path: &Path) -> Result<(), String> {
         if let Some(id) = self.tabs.find(|document| document.path() == Some(path)) {
             self.tabs.activate(id);
+            self.settings.remember(path);
+            self.persist_settings();
             return Ok(());
         }
         // A tab opened beside another one opens on the same shared snapshots: the directory the
-        // window holds and the materials every tab is drawn with (Y8, Y7).
+        // window holds and the materials every tab is drawn with (Y8, Y7). The read, the decode and
+        // the first evaluation run on the opening worker, so the opening state paints on the next
+        // frame and the window keeps drawing while the file is prepared (X156).
+        self.cancel_opening();
         let workspace = crate::document::Workspace {
             directory: self.tabs.active().session.catalogue_shared(),
             library: self.tabs.active().session.materials_shared(),
             parts: self.settings_store.parts(),
         };
-        let mut document = Document::open(self.render_state.as_ref(), &self.settings, &self.shell, path, workspace)?;
-        document.use_standards(&self.standards);
-        self.tabs.add(document);
+        self.opening = Some(crate::opening::Opening::start(path, workspace, Arc::clone(&self.scene_reader)));
         Ok(())
+    }
+
+    /// Takes what the opening worker left since the last frame and installs the tab when ready.
+    ///
+    /// A refusal does not vanish into the status bar: it becomes the sentence the opening surface
+    /// keeps until the person dismisses it, and whatever tab was in front stays exactly as it was
+    /// (X156).
+    fn poll_opening(&mut self) {
+        let Some(polled) = self.opening.as_mut().and_then(crate::opening::Opening::poll) else {
+            return;
+        };
+        self.opening = None;
+        match polled.result {
+            Ok(prepared) => {
+                let finished =
+                    Document::finish(prepared, self.render_state.as_ref(), &self.settings, self.shell.colors);
+                match finished {
+                    Ok(mut document) => {
+                        document.use_standards(&self.standards);
+                        self.tabs.add(document);
+                        self.settings.remember(&polled.path);
+                        self.persist_settings();
+                    }
+                    Err(error) => {
+                        self.opening = Some(crate::opening::Opening::Failed { path: polled.path, error });
+                    }
+                }
+            }
+            Err(error) => {
+                self.opening = Some(crate::opening::Opening::Failed { path: polled.path, error });
+            }
+        }
+    }
+
+    /// Stops the open in flight, if there is one, and clears the opening state.
+    fn cancel_opening(&mut self) {
+        if let Some(opening) = self.opening.as_mut() {
+            opening.cancel();
+        }
+        self.opening = None;
+    }
+
+    /// Draws the opening state and performs the one action it asked for.
+    fn opening_surface(&mut self, ctx: &egui::Context) {
+        let action = {
+            let Some(opening) = self.opening.as_ref() else {
+                return;
+            };
+            let path = opening.path();
+            let file_name = path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .map(str::to_owned)
+                .unwrap_or_else(|| path.display().to_string());
+            let status = match opening {
+                crate::opening::Opening::Loading(_) => ui::home::OpeningStatus::Loading {
+                    stage: opening.stage().unwrap_or(ui::home::OpeningStage::Reading { done: 0, total: None }),
+                },
+                crate::opening::Opening::Failed { error, .. } => ui::home::OpeningStatus::Failed { error },
+            };
+            ui::home::show_opening(ctx, &file_name, status)
+        };
+        match action {
+            Some(ui::home::OpeningAction::Cancel) => self.cancel_opening(),
+            Some(ui::home::OpeningAction::Dismiss) => self.opening = None,
+            None => {}
+        }
     }
 
     /// Opens an empty *Untitled* scene in a new tab.
@@ -2378,6 +2458,12 @@ impl App {
         // The system cursor is the base the whole frame starts from: every surface may ask for an
         // icon of its own, and the shell replaces a `Default` with its square at the end (X40).
         ui.ctx().set_cursor_icon(egui::CursorIcon::Default);
+        // A scene open answers at the frame boundary, before anything this frame derives: the tab
+        // lands ready to draw, or its refusal takes the opening surface's sentence (X156).
+        self.poll_opening();
+        if self.opening.as_ref().is_some_and(crate::opening::Opening::is_loading) {
+            ui.ctx().request_repaint();
+        }
         // An agent's call is answered here, between frames, before anything this frame derives: a
         // command lands in the active document and the scene is built from what it left (ADR 0187).
         self.serve_channel(ui.ctx());
@@ -2460,6 +2546,7 @@ impl App {
         // Treating it as a modal is what made Delete do nothing with the chat open (X123).
         let modals = self.settings_open
             || self.home_open
+            || self.opening.is_some()
             || self.palette.is_open()
             || self.product_card.is_open()
             || self.pending_question.is_some()
@@ -2629,6 +2716,7 @@ impl App {
         self.take_snaps();
         self.product_frame_card(ui.ctx());
         self.home_surface(ui.ctx());
+        self.opening_surface(ui.ctx());
         self.draw_work_cursor(ui.ctx());
         // The close command needs the context, which only the frame has: everything else a quit
         // touches — the questions, the settings write — has already happened by now.

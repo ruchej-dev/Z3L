@@ -18,7 +18,8 @@ use model::{
     StructuralKind, ToolBody,
 };
 use project::{
-    Container, DEFAULT_OVERLAY_LAP, FORMAT, FORMAT_VERSION, MAX_SCENE_BYTES, SceneFile, SceneFileError, SceneSettings,
+    Container, DEFAULT_OVERLAY_LAP, FORMAT, FORMAT_VERSION, MAX_SCENE_BYTES, ReadStage, SceneFile, SceneFileError,
+    SceneSettings,
 };
 use units::{Degrees, Length};
 
@@ -505,4 +506,44 @@ fn an_empty_scene_has_no_camera_or_light() {
     assert!(again.document().query(&NodeQuery::any().with_kind(StructuralKind::Light)).is_empty());
     assert!(again.document().query(&NodeQuery::any().with_kind(StructuralKind::Object)).is_empty());
     assert!(again.document().root().children().is_empty(), "the empty scene holds no nodes");
+}
+
+#[test]
+fn a_staged_read_reports_its_bytes_and_its_decoding_step() {
+    // X156: a scene large enough to be read in chunks reports the bytes as they arrive and says when
+    // decoding starts, so the opening surface can paint a determinate bar and then a spinner.
+    let dir = TempDir::new("staged-read");
+    let target = dir.path().join("scene.z3l");
+    let scene = SceneFile::parse(GOLDEN).expect("the golden loads");
+    scene.write(&target).expect("write");
+
+    let mut stages = Vec::new();
+    let loaded = SceneFile::read_reporting(&target, &mut |stage| stages.push(stage), &|| false)
+        .expect("the golden reads through the staged door");
+    assert_eq!(loaded.document(), scene.document());
+    let total = fs::metadata(&target).expect("the written file").len();
+    assert_eq!(
+        stages.first(),
+        Some(&ReadStage::Reading { bytes: 0, total: Some(total) }),
+        "the read opens by naming the file's size"
+    );
+    let last_reading = stages.iter().rev().find_map(|stage| match stage {
+        ReadStage::Reading { bytes, total } => Some((*bytes, *total)),
+        ReadStage::Decoding => None,
+    });
+    assert_eq!(last_reading, Some((total, Some(total))), "the last reading row reaches the whole file");
+    assert_eq!(stages.last(), Some(&ReadStage::Decoding), "decoding is named after the bytes are in memory");
+}
+
+#[test]
+fn a_cancelled_read_stops_and_reports_cancelled() {
+    // X156: cancelling an open must not wait for a file to be read; the reader stops at its next
+    // chunk and answers a cancelled read that the shell ignores.
+    let dir = TempDir::new("staged-cancel");
+    let target = dir.path().join("scene.z3l");
+    let scene = SceneFile::parse(GOLDEN).expect("the golden loads");
+    scene.write(&target).expect("write");
+
+    let error = SceneFile::read_reporting(&target, &mut |_| {}, &|| true).expect_err("a cancelled read stops");
+    assert!(matches!(error, SceneFileError::Cancelled), "error was {error}");
 }

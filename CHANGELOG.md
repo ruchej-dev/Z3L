@@ -628,6 +628,12 @@ already says what happened; history before this file is `git log --oneline`.
 
 ### Fixed
 
+- Opening a scene shows a progress state at once and keeps the window responsive while a large file
+  is read, decoded and prepared: the state names the file and the stage, draws a determinate bar
+  while bytes are being read (and a spinner after), and lets Esc or Cancel stop the wait without
+  changing the tab in front; a refusal stays readable in the same surface, and a scene file is read
+  in bounded chunks (X156).
+
 - Wheel zoom in the render place no longer stops after a few notches: the picture now zooms up to
   4096× instead of freezing at 32×, and in Camera mode the wheel narrows the camera's lens instead
   of dollying into the fixed orbit target and saturating there (U167, ADR 0304).

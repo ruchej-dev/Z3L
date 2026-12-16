@@ -262,6 +262,27 @@ scene twice per pointer move; the press is still the one shot that carries `meas
 scans of the kitchen's surfaces and the drop the one guarded document copy plus the resting guard,
 both paid once per gesture and not per pointer move.
 
+### 1.7 Opening a large scene
+
+Release, headless, 2026-12-16, the owner's `kitchen.z3l` (13 MB, 3 631 nodes), probe
+`opening_a_large_scene_paints_first_and_keeps_the_window_drawing` (`app/src/frame_tests.rs`), which
+drives the real `App::frame` with the disk reader and the opening worker; run with
+`Z3L_SCENE=/path/kitchen.z3l cargo test --release -p app --bin z3l opening_a_large_scene -- --ignored --nocapture`.
+Three runs:
+
+| cost (release) | |
+|---|---|
+| the first frame that paints the opening state | **1.3 ms** |
+| the whole open, until the tab lands | **701.8–707.3 ms** |
+
+Before X156 the read, decode and first evaluation all ran inside `Document::open` before eframe
+could paint a frame, so the window showed nothing for the whole wait. The open now runs on its own
+worker: bytes arrive from `project::SceneFile::read_reporting` in 256 KiB chunks with a determinate
+bar and a stage sentence (reading, decoding, preparing), cancellation is one flag checked at every
+chunk and stage boundary, and the prepared scene returns without a GPU handle so the window finishes
+and installs the tab on the frame it lands. The first painting frame is the second pass of the modal
+surface — 1.3 ms after Open — against 0.7 s of work the worker does while the window keeps drawing.
+
 ## 2. Memory layout and alignment
 
 ### 2.1 The four mechanisms, and what each is good for

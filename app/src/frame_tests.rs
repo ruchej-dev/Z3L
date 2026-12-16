@@ -11921,3 +11921,215 @@ fn a_drag_of_one_part_in_the_imported_kitchen_holds_the_frame_budget() {
         assert!(drag_best < 16.7, "a drag frame cost {drag_best:.1} ms: {drags:?}");
     }
 }
+
+/// A reader the test drives: it names a stage and waits for the next command, so the opening state
+/// can be looked at between two steps instead of racing a real file (X156).
+enum ReaderStep {
+    /// Report these bytes against a hundred-byte file.
+    Reading(u64),
+    /// Report the decoding stage and let the reader return the real scene at `source`.
+    Finish,
+    /// Put the decoding stage on screen and then hand the scene over to evaluate.
+    Decoding,
+}
+
+fn driven_reader(
+    source: std::path::PathBuf,
+) -> (crate::opening::SceneReader, std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<ReaderStep>) {
+    use std::sync::mpsc;
+
+    let (started, started_rx) = mpsc::channel();
+    let (steps, steps_rx) = mpsc::channel::<ReaderStep>();
+    let steps_rx = std::sync::Arc::new(std::sync::Mutex::new(steps_rx));
+    let reader: crate::opening::SceneReader = std::sync::Arc::new(
+        move |path: &std::path::Path, progress: &mut dyn FnMut(project::ReadStage), cancel: &dyn Fn() -> bool| {
+            progress(project::ReadStage::Reading { bytes: 25, total: Some(100) });
+            let _ = started.send(());
+            loop {
+                if cancel() {
+                    return Err("cancelled".to_owned());
+                }
+                let next = match steps_rx.lock() {
+                    Ok(inbox) => inbox.try_recv(),
+                    Err(_) => return Err("the test reader's lock was poisoned".to_owned()),
+                };
+                match next {
+                    Ok(ReaderStep::Reading(bytes)) => {
+                        progress(project::ReadStage::Reading { bytes, total: Some(100) });
+                    }
+                    Ok(ReaderStep::Decoding) => {
+                        progress(project::ReadStage::Decoding);
+                    }
+                    Ok(ReaderStep::Finish) => break,
+                    Err(mpsc::TryRecvError::Empty) => {
+                        std::thread::sleep(std::time::Duration::from_millis(1));
+                    }
+                    Err(mpsc::TryRecvError::Disconnected) => break,
+                }
+            }
+            if path != source.as_path() {
+                return Err("the reader was asked for another file".to_owned());
+            }
+            project::SceneFile::read(path).map_err(|error| error.to_string())
+        },
+    );
+    (reader, started_rx, steps)
+}
+
+#[test]
+fn a_delayed_reader_paints_the_opening_state_and_cancel_keeps_the_old_tab() {
+    use std::time::Duration;
+
+    let mut harness = Harness::new("frame-open-cancel");
+    harness.settle();
+    let directory = testkit::scratch_dir("frame-open-cancel-scene");
+    let path = directory.join("delayed.z3l");
+    project::SceneFile::new(testkit::sample_project()).write(&path).expect("the fixture scene writes");
+    let (reader, started, steps) = driven_reader(path.clone());
+    harness.app.scene_reader = reader;
+    let previous = harness.app.tabs.active_id();
+    let tabs = harness.app.tabs.iter().count();
+    let ctx = harness.ctx.clone();
+
+    harness.app.handle_file_action(FileAction::Open(path.clone()), &ctx);
+    assert!(started.recv_timeout(Duration::from_secs(5)).is_ok(), "the worker started reading");
+    // A modal measures its content on one pass and paints it on the next, exactly as the live window
+    // does when the frame asks for the repaint the loading state requests (X156).
+    harness.frame();
+    harness.frame();
+    assert!(harness.drew(Message::OpeningScene.text(Lang::En)), "the surface names itself: {:?}", harness.drawn);
+    assert!(harness.drew("delayed.z3l"), "the surface names the file: {:?}", harness.drawn);
+    assert!(harness.drew(Message::OpeningReading.text(Lang::En)), "the reading stage is drawn: {:?}", harness.drawn);
+    assert!(harness.drew("25%"), "the determinate bar shows the bytes read: {:?}", harness.drawn);
+
+    steps.send(ReaderStep::Reading(75)).expect("the delayed reader takes the next step");
+    assert!(
+        harness.until(|app| {
+            app.opening
+                .as_ref()
+                .and_then(crate::opening::Opening::stage)
+                .is_some_and(|stage| stage == ui::home::OpeningStage::Reading { done: 75, total: Some(100) })
+        }),
+        "the stage follows the worker's progress"
+    );
+    harness.frame();
+    harness.frame();
+    assert!(harness.drew("75%"), "the bar moves with the bytes: {:?}", harness.drawn);
+
+    // Esc cancels the wait at once and leaves the tab that was in front as it was.
+    harness.press(egui::Key::Escape, egui::Modifiers::NONE);
+    assert!(harness.app.opening.is_none(), "Escape clears the opening state");
+    assert_eq!(harness.app.tabs.iter().count(), tabs, "a cancelled open adds no tab");
+    assert_eq!(harness.app.tabs.active_id(), previous, "the old tab stays in front");
+    assert!(harness.app.tabs.active().last_error.is_none(), "a cancel is not a failure");
+    drop(steps);
+}
+
+#[test]
+fn a_delayed_reader_shows_the_stage_and_installs_the_tab_when_ready() {
+    use std::time::Duration;
+
+    let mut harness = Harness::new("frame-open-ready");
+    harness.settle();
+    let directory = testkit::scratch_dir("frame-open-ready-scene");
+    let path = directory.join("ready.z3l");
+    project::SceneFile::new(testkit::sample_project()).write(&path).expect("the fixture scene writes");
+    let (reader, started, steps) = driven_reader(path.clone());
+    harness.app.scene_reader = reader;
+    let tabs = harness.app.tabs.iter().count();
+    let ctx = harness.ctx.clone();
+
+    harness.app.handle_file_action(FileAction::Open(path.clone()), &ctx);
+    assert!(started.recv_timeout(Duration::from_secs(5)).is_ok(), "the worker started reading");
+    harness.frame();
+    steps.send(ReaderStep::Decoding).expect("the delayed reader names decoding");
+    assert!(
+        harness.until(|app| {
+            app.opening
+                .as_ref()
+                .and_then(crate::opening::Opening::stage)
+                .is_some_and(|stage| stage == ui::home::OpeningStage::Decoding)
+        }),
+        "the decoding stage is reported"
+    );
+    harness.frame();
+    assert!(harness.drew(Message::OpeningDecoding.text(Lang::En)), "the surface names decoding: {:?}", harness.drawn);
+    steps.send(ReaderStep::Finish).expect("the delayed reader finishes");
+    assert!(
+        harness.until(|app| app.tabs.iter().count() == tabs + 1 && app.opening.is_none()),
+        "the prepared tab lands when the worker is ready"
+    );
+    assert_eq!(harness.app.tabs.active().path(), Some(path.as_path()), "the new tab is in front");
+    assert!(harness.app.settings.recent.contains(&path), "a successful open is remembered");
+}
+
+#[test]
+fn a_failed_open_keeps_its_sentence_in_the_opening_surface() {
+    let mut harness = Harness::new("frame-open-failed");
+    harness.settle();
+    let directory = testkit::scratch_dir("frame-open-failed-scene");
+    let path = directory.join("missing.z3l");
+    let tabs = harness.app.tabs.iter().count();
+    let ctx = harness.ctx.clone();
+
+    harness.app.handle_file_action(FileAction::Open(path.clone()), &ctx);
+    assert!(
+        harness.until(|app| app
+            .opening
+            .as_ref()
+            .is_some_and(|opening| matches!(opening, crate::opening::Opening::Failed { .. }))),
+        "the missing file stops the open with a sentence"
+    );
+    harness.frame();
+    harness.frame();
+    assert!(harness.drew("missing.z3l"), "the failed surface names the file: {:?}", harness.drawn);
+    assert!(harness.drew(Message::OpeningFailed.text(Lang::En)), "{:?}", harness.drawn);
+    assert_eq!(harness.app.tabs.iter().count(), tabs, "the failed open adds no tab");
+
+    harness.press(egui::Key::Escape, egui::Modifiers::NONE);
+    assert!(harness.app.opening.is_none(), "Escape dismisses the sentence");
+    assert!(harness.app.tabs.active().last_error.is_none(), "the old tab is untouched");
+}
+
+/// X156: how long a large scene takes to show its opening state and how long the whole open takes.
+///
+/// The owner's kitchen is 13 MB and thousands of nodes; the probe drives the real window frame, the
+/// disk reader and the worker, and prints the time to the first frame that painted the opening state
+/// and the total until the tab landed. It runs only when `Z3L_SCENE` names a scene, because the file
+/// belongs to the owner.
+#[test]
+#[ignore = "the owner's scene: run with Z3L_SCENE, in release"]
+fn opening_a_large_scene_paints_first_and_keeps_the_window_drawing() {
+    use std::time::{Duration, Instant};
+
+    let Ok(path) = std::env::var("Z3L_SCENE") else {
+        println!("Z3L_SCENE names no saved scene");
+        return;
+    };
+    let mut harness = Harness::new("frame-open-kitchen");
+    harness.settle();
+    let tabs = harness.app.tabs.iter().count();
+    let ctx = harness.ctx.clone();
+    let started = Instant::now();
+    harness.app.handle_file_action(FileAction::Open(std::path::PathBuf::from(&path)), &ctx);
+    harness.frame();
+    harness.frame();
+    let first_paint = started.elapsed();
+    assert!(
+        harness.drew(Message::OpeningScene.text(Lang::En)),
+        "the opening state painted before the scene was ready: {:?}",
+        harness.drawn
+    );
+    while harness.app.opening.is_some() {
+        std::thread::sleep(Duration::from_millis(2));
+        harness.frame();
+    }
+    let total = started.elapsed();
+    assert_eq!(harness.app.tabs.iter().count(), tabs + 1, "the kitchen opened as a new tab");
+    let nodes = harness.app.tabs.active().session.project().query(&model::NodeQuery::any()).len();
+    println!(
+        "opening a {nodes}-node scene: first paint {:.1} ms, total open {:.1} ms",
+        first_paint.as_secs_f64() * 1000.0,
+        total.as_secs_f64() * 1000.0
+    );
+}
