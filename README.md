@@ -1,6 +1,6 @@
 # Z3L
 
-Native, free and open-source 3D editor for parametric cabinet furniture: set dimensions, panels,
+Native, free, source-available 3D editor for parametric cabinet furniture: set dimensions, panels,
 materials and hardware, get a 3D model — and, later, drawings and CNC programs.
 
 Built with Rust, `wgpu` and `egui`: a native binary, with no Electron, no Tauri, no web UI and no
@@ -70,5 +70,10 @@ the format is what tells whether a saved scene still opens.
 
 ## License
 
-Apache-2.0 — [`LICENSE`](LICENSE); the attribution notices are in [`NOTICE`](NOTICE).
-Copyright 2026 Alexander Grigoryevich Vinogradov.
+Z3L is proprietary, source-available software distributed under the
+[`Z3L Non-Commercial License 1.0`](LICENSE). Personal, non-commercial use is permitted; commercial
+use, commercial copying, renaming and rebranding, republication, and publication in any app store,
+marketplace, public software repository or website are prohibited without the prior written
+permission of the copyright holder. Attribution notices are in [`NOTICE`](NOTICE).
+
+Copyright 2026 Alexander Grigoryevich Vinogradov. All rights reserved.
